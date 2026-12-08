@@ -30,8 +30,8 @@ use super::lists::Key as ListKey;
 use super::presence::{self, Caret};
 use super::rendered_markdown::{
     ActiveBlockStyle, LiveUnit, LiveUnitKind, ParsedTable, TableAlign, active_block_style,
-    inline_decorations, parse_gfm_table, render_inline_styled, split_live_units_with,
-    toggle_inline_format, unit_typography,
+    callout_body_lines, inline_decorations, math_block_body, parse_gfm_table, render_inline_styled,
+    split_live_units_with, toggle_inline_format, unit_typography,
 };
 use super::text::{line_and_column, map_offset};
 use super::theme_parts::{self, Themed as _, block_part, content_chain, editor_chain, within};
@@ -96,6 +96,8 @@ pub struct RenderedEditor<B: Hooks> {
     active_table: Option<ActiveTableCell>,
     /// Open Grab menu on a table row/column handle.
     table_menu: Option<TableGrabMenu>,
+    /// Per-callout fold state keyed by opening byte offset.
+    callout_collapsed: HashMap<usize, bool>,
     input: Entity<TextareaState>,
     /// The client's rendering of blocks, by their Markdown.
     views: HashMap<String, AnyView>,
@@ -215,6 +217,7 @@ impl<B: Hooks> RenderedEditor<B> {
             active: None,
             active_table: None,
             table_menu: None,
+            callout_collapsed: HashMap::new(),
             input,
             views: HashMap::new(),
             carets: Vec::new(),
@@ -490,7 +493,7 @@ impl<B: Hooks> RenderedEditor<B> {
                             ))
                         })
                         .when(!display.is_empty(), |this| {
-                            this.child(Self::render_inline_element(
+                            this.child(self.render_inline_for_unit(
                                 ElementId::NamedInteger(
                                     "rendered-table-inline".into(),
                                     ((index as u64) << 16) | ((r as u64) << 8) | (c as u64),
@@ -1157,6 +1160,30 @@ impl<B: Hooks> RenderedEditor<B> {
             }
         }
         self.decorate(cx);
+        cx.notify();
+    }
+
+    /// Jumps to a footnote definition (`[^id]: ...`) within the current document.
+    fn jump_to_footnote(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(index) = self.units.iter().position(|u| {
+            matches!(&u.kind, LiveUnitKind::FootnoteDef { id: def_id, .. } if def_id == id)
+        }) {
+            if self.read_only {
+                let frac = index as f32 / self.units.len().max(1) as f32;
+                self.set_scroll_fraction(frac, cx);
+            } else {
+                self.edit_unit(index, false, window, cx);
+            }
+        }
+    }
+
+    fn toggle_callout_fold(&mut self, start: usize, default_collapsed: bool, cx: &mut Context<Self>) {
+        let current = self
+            .callout_collapsed
+            .get(&start)
+            .copied()
+            .unwrap_or(default_collapsed);
+        self.callout_collapsed.insert(start, !current);
         cx.notify();
     }
 
@@ -2915,11 +2942,12 @@ impl<B: Hooks> RenderedEditor<B> {
     /// Renders one inline Markdown string using GPUI `StyledText` (or
     /// `InteractiveText` when links are present so clicking a link navigates
     /// directly without entering edit mode).
-    fn render_inline_element(
+    fn render_inline_for_unit(
+        &self,
         id: ElementId,
         source: &str,
         strike_all: bool,
-        cx: &App,
+        cx: &mut Context<Self>,
     ) -> AnyElement {
         let mut rendered = render_inline_styled(source, cx);
         if strike_all && !rendered.text.is_empty() {
@@ -2945,11 +2973,19 @@ impl<B: Hooks> RenderedEditor<B> {
             let ranges: Vec<Range<usize>> =
                 rendered.links.iter().map(|(r, _)| r.clone()).collect();
             let urls: Vec<String> = rendered.links.into_iter().map(|(_, u)| u).collect();
+            let entity = cx.entity().downgrade();
             InteractiveText::new(id, styled)
                 .on_click(ranges, move |idx, window, cx| {
                     if let Some(url) = urls.get(idx) {
                         cx.stop_propagation();
-                        super::links::activate(url, window, cx);
+                        if let Some(fn_id) = url.strip_prefix("#fn:") {
+                            let fn_id = fn_id.to_owned();
+                            let _ = entity.update(cx, |this, cx| {
+                                this.jump_to_footnote(&fn_id, window, cx);
+                            });
+                        } else {
+                            super::links::activate(url, window, cx);
+                        }
                     }
                 })
                 .into_any_element()
@@ -3167,7 +3203,7 @@ impl<B: Hooks> RenderedEditor<B> {
                     .text_size(fs)
                     .line_height(lh)
                     .font_weight(fw)
-                    .child(Self::render_inline_element(
+                    .child(self.render_inline_for_unit(
                         ElementId::NamedInteger("rendered-inline".into(), index as u64),
                         body,
                         false,
@@ -3235,7 +3271,7 @@ impl<B: Hooks> RenderedEditor<B> {
                     .text_size(fs)
                     .line_height(lh)
                     .font_weight(fw)
-                    .child(Self::render_inline_element(
+                    .child(self.render_inline_for_unit(
                         ElementId::NamedInteger("rendered-inline".into(), index as u64),
                         &source,
                         false,
@@ -3266,7 +3302,7 @@ impl<B: Hooks> RenderedEditor<B> {
                     .line_height(lh)
                     .font_weight(fw)
                     .text_color(cx.theme().muted_foreground)
-                    .child(Self::render_inline_element(
+                    .child(self.render_inline_for_unit(
                         ElementId::NamedInteger("rendered-inline".into(), index as u64),
                         body,
                         false,
@@ -3382,7 +3418,7 @@ impl<B: Hooks> RenderedEditor<B> {
                             .text_size(fs)
                             .line_height(lh)
                             .font_weight(fw)
-                            .child(Self::render_inline_element(
+                            .child(self.render_inline_for_unit(
                                 ElementId::NamedInteger("rendered-inline".into(), index as u64),
                                 body,
                                 checked,
@@ -3652,6 +3688,210 @@ impl<B: Hooks> RenderedEditor<B> {
                     .child(card)
                     .into_any_element();
             }
+            LiveUnitKind::FootnoteDef { id, content_start } => {
+                let (fs, lh, _) = unit_typography(ActiveBlockStyle::Body);
+                let body = source.get(*content_start..).unwrap_or("");
+                let muted = cx.theme().muted_foreground;
+                h_flex()
+                    .w_full()
+                    .min_h(lh)
+                    .gap_2()
+                    .items_start()
+                    .text_size(fs * 0.9)
+                    .line_height(lh)
+                    .text_color(muted)
+                    .child(
+                        div()
+                            .id(ElementId::NamedInteger(
+                                "rendered-footnote-def".into(),
+                                index as u64,
+                            ))
+                            .test_support()
+                            .flex_shrink_0()
+                            .px(px(4.))
+                            .rounded(px(4.))
+                            .bg(cx.theme().muted.opacity(0.6))
+                            .text_xs()
+                            .text_color(cx.theme().link)
+                            .child(format!("[{id}]")),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(self.render_inline_for_unit(
+                                ElementId::NamedInteger("rendered-inline".into(), index as u64),
+                                body,
+                                false,
+                                cx,
+                            )),
+                    )
+                    .into_any_element()
+            }
+            LiveUnitKind::Callout {
+                kind,
+                title,
+                foldable,
+            } => {
+                let (accent, icon, radius, fg) = {
+                    let theme = cx.theme();
+                    let (accent, icon) = match kind.as_str() {
+                        "tip" | "hint" | "important" => (theme.success, "✦"),
+                        "warning" | "caution" | "attention" => (theme.warning, "⚠"),
+                        "danger" | "error" | "bug" | "failure" | "fail" | "missing" => {
+                            (theme.danger, "✕")
+                        }
+                        "example" => (theme.accent_foreground, "≡"),
+                        "quote" | "cite" => (theme.muted_foreground, "❝"),
+                        "success" | "check" | "done" => (theme.success, "✓"),
+                        "question" | "help" | "faq" => (theme.warning, "?"),
+                        _ => (theme.primary, "ℹ"),
+                    };
+                    (accent, icon, theme.radius, theme.foreground)
+                };
+                let default_collapsed = *foldable == Some(false);
+                let collapsed = self
+                    .callout_collapsed
+                    .get(&unit.range.start)
+                    .copied()
+                    .unwrap_or(default_collapsed);
+                let start_offset = unit.range.start;
+                let (fs, lh, _) = unit_typography(ActiveBlockStyle::Body);
+                let header = h_flex()
+                    .w_full()
+                    .gap_2()
+                    .items_center()
+                    .text_size(fs)
+                    .line_height(lh)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(accent)
+                    .child(icon)
+                    .child(div().flex_1().min_w_0().child(title.clone()))
+                    .when(foldable.is_some(), |this| {
+                        this.child(
+                            div()
+                                .id(ElementId::NamedInteger(
+                                    "callout-fold".into(),
+                                    index as u64,
+                                ))
+                                .test_support()
+                                .px_1()
+                                .rounded(px(4.))
+                                .cursor_pointer()
+                                .text_xs()
+                                .hover(|s| s.bg(accent.opacity(0.15)))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.toggle_callout_fold(start_offset, default_collapsed, cx);
+                                }))
+                                .child(if collapsed { "▸" } else { "▾" }),
+                        )
+                    });
+                let body_lines = callout_body_lines(&source);
+                let mut card = v_flex()
+                    .id(ElementId::NamedInteger(
+                        "rendered-callout".into(),
+                        index as u64,
+                    ))
+                    .test_support()
+                    .w_full()
+                    .px_3()
+                    .py_2()
+                    .gap_1()
+                    .rounded(radius)
+                    .bg(accent.opacity(0.08))
+                    .border_l_4()
+                    .border_color(accent)
+                    .child(header);
+                if !collapsed {
+                    for (line_idx, body_line) in body_lines.into_iter().enumerate() {
+                        card = card.child(
+                            div()
+                                .w_full()
+                                .min_h(lh)
+                                .text_size(fs)
+                                .line_height(lh)
+                                .text_color(fg)
+                                .when(!body_line.is_empty(), |this| {
+                                    this.child(self.render_inline_for_unit(
+                                        ElementId::NamedInteger(
+                                            "rendered-callout-line".into(),
+                                            ((index as u64) << 16) | (line_idx as u64),
+                                        ),
+                                        body_line,
+                                        false,
+                                        cx,
+                                    ))
+                                }),
+                        );
+                    }
+                }
+                div().w_full().py_1().child(card).into_any_element()
+            }
+            LiveUnitKind::MathBlock => {
+                let expr = math_block_body(&source);
+                let fenced = format!("```math\n{expr}\n```");
+                let view = match self.views.get(&fenced) {
+                    Some(view) => Some(view.clone()),
+                    None if !B::renders_block(&fenced) => None,
+                    None => {
+                        let created = B::markdown_view(
+                            &self.backend,
+                            fenced.clone().into(),
+                            workspace,
+                            window,
+                            cx,
+                        );
+                        if let Some(view) = &created {
+                            if let Ok(preview) =
+                                view.clone().downcast::<super::preview::Preview>()
+                            {
+                                preview.update(cx, |preview, cx| preview.set_inline(true, cx));
+                            }
+                            self.views.insert(fenced, view.clone());
+                        }
+                        created
+                    }
+                };
+                if let Some(view) = view {
+                    div()
+                        .id(ElementId::NamedInteger(
+                            "rendered-math-block".into(),
+                            index as u64,
+                        ))
+                        .test_support()
+                        .w_full()
+                        .py_1()
+                        .child(view.into_any_element())
+                        .into_any_element()
+                } else {
+                    let (fs, lh, _) = unit_typography(ActiveBlockStyle::Code);
+                    div()
+                        .id(ElementId::NamedInteger(
+                            "rendered-math-block".into(),
+                            index as u64,
+                        ))
+                        .test_support()
+                        .w_full()
+                        .py_1()
+                        .child(
+                            div()
+                                .w_full()
+                                .px_3()
+                                .py_2()
+                                .rounded(cx.theme().radius)
+                                .bg(cx.theme().muted.opacity(0.35))
+                                .font_family(cx.theme().mono_font_family.clone())
+                                .text_size(fs)
+                                .line_height(lh)
+                                .text_center()
+                                .italic()
+                                .text_color(cx.theme().foreground)
+                                .child(expr.to_owned()),
+                        )
+                        .into_any_element()
+                }
+            }
             LiveUnitKind::Table => {
                 if let Some(table) = parse_gfm_table(&source) {
                     return self.render_table_unit(index, unit, &table, row_selected, visual_bg, cx);
@@ -3908,13 +4148,18 @@ impl<B: Hooks> Render for RenderedEditor<B> {
             children.push(self.render_input(cx));
         }
         // Views of blocks that are gone are dropped.
-        let sources: std::collections::HashSet<&str> = units
+        let mut sources: std::collections::HashSet<String> = units
             .iter()
             .filter(|u| u.kind.is_multiline_block() || matches!(u.kind, LiveUnitKind::Paragraph))
-            .map(|u| &self.text[u.range.clone()])
+            .map(|u| match u.kind {
+                LiveUnitKind::MathBlock => {
+                    format!("```math\n{}\n```", math_block_body(&self.text[u.range.clone()]))
+                }
+                _ => self.text[u.range.clone()].to_owned(),
+            })
             .collect();
         self.views
-            .retain(|source, _| sources.contains(source.as_str()));
+            .retain(|source, _| sources.remove(source) || sources.contains(source));
         // The placeholders follow the interface's language: this view's,
         // and those of the document's title and text it shows.
         let language = crate::i18n::current();

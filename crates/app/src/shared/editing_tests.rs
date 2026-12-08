@@ -2453,3 +2453,43 @@ fn rendered_table_inline_cell_editing_and_navigation(cx: &mut TestAppContext) {
         );
     });
 }
+
+/// Callouts (including fold toggle), `$$ ... $$` math blocks, and footnote
+/// definitions render cleanly in Rendered editing.
+#[gpui_kit::test]
+fn rendered_callouts_math_blocks_and_footnotes(cx: &mut TestAppContext) {
+    init(cx);
+    let (backend, _) = Memory::new();
+    backend.texts.borrow_mut().insert(
+        ALPHA,
+        "> [!tip]- Hint\n> Hidden body\n\n$$\nE = mc^2\n$$\n\n[^1]: Note text".into(),
+    );
+    let (handle, workbench) = open(cx, &backend);
+    act(cx, handle, &workbench, |wb, window, cx| {
+        wb.set_open_mode(super::layout::OpenMode::Rendered, cx);
+        wb.open_document(ALPHA, window, cx);
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let callout = ElementId::NamedInteger("rendered-callout".into(), 0);
+        let collapsed_h = window.find(callout.clone()).bounds().size.height;
+        window.click(ElementId::NamedInteger("callout-fold".into(), 0), cx);
+        window.render_frame(cx);
+        let expanded_h = window.find(callout).bounds().size.height;
+        assert!(
+            expanded_h > collapsed_h,
+            "expanding callout should grow height: collapsed={collapsed_h:?}, expanded={expanded_h:?}"
+        );
+        assert!(
+            window
+                .try_find(ElementId::NamedInteger("rendered-math-block".into(), 2))
+                .is_some()
+        );
+        assert!(
+            window
+                .try_find(ElementId::NamedInteger("rendered-footnote-def".into(), 4))
+                .is_some()
+        );
+    })
+    .unwrap();
+}

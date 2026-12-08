@@ -77,16 +77,33 @@ pub enum LiveUnitKind {
     Code {
         language: String,
     },
+    /// Display math block delimited by `$$ ... $$`.
+    MathBlock,
+    /// Callout block starting with `> [!type]` and optional `+`/`-` fold marker.
+    Callout {
+        kind: String,
+        title: String,
+        foldable: Option<bool>,
+    },
+    /// Footnote definition line (`[^id]: text`).
+    FootnoteDef {
+        id: String,
+        content_start: usize,
+    },
     Table,
 }
 
 impl LiveUnitKind {
-    /// Whether this unit is a multi-line block (FrontMatter, Code, Table) that
-    /// expands as a whole block when entered, rather than a single line.
+    /// Whether this unit is a multi-line block (FrontMatter, Code, MathBlock,
+    /// Callout, Table) that expands as a whole block when entered.
     pub fn is_multiline_block(&self) -> bool {
         matches!(
             self,
-            Self::FrontMatter | Self::Code { .. } | Self::Table
+            Self::FrontMatter
+                | Self::Code { .. }
+                | Self::MathBlock
+                | Self::Callout { .. }
+                | Self::Table
         )
     }
 }
@@ -203,6 +220,85 @@ fn parse_list_item(line: &str) -> Option<LiveUnitKind> {
         task,
         content_start,
     })
+}
+
+/// Parsed callout header: `(kind_lowercase, display_title, foldable)`.
+pub fn parse_callout_header(line: &str) -> Option<(String, String, Option<bool>)> {
+    let trimmed = line.trim_start();
+    if line.len() - trimmed.len() > 3 || !trimmed.starts_with('>') {
+        return None;
+    }
+    let after_gt = trimmed[1..].trim_start();
+    let rest = after_gt.strip_prefix("[!")?;
+    let close = rest.find(']')?;
+    let raw_kind = rest[..close].trim();
+    if raw_kind.is_empty()
+        || !raw_kind
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return None;
+    }
+    let after_bracket = &rest[close + 1..];
+    let (foldable, title_raw) = if let Some(r) = after_bracket.strip_prefix('+') {
+        (Some(true), r.trim())
+    } else if let Some(r) = after_bracket.strip_prefix('-') {
+        (Some(false), r.trim())
+    } else {
+        (None, after_bracket.trim())
+    };
+    let kind = raw_kind.to_ascii_lowercase();
+    let title = if title_raw.is_empty() {
+        let mut chars = kind.chars();
+        match chars.next() {
+            Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
+            None => String::new(),
+        }
+    } else {
+        title_raw.to_owned()
+    };
+    Some((kind, title, foldable))
+}
+
+/// Extracts the body lines of a callout block (everything after the header
+/// line, with one leading `>` and optional space stripped per line).
+pub fn callout_body_lines(source: &str) -> Vec<&str> {
+    source
+        .lines()
+        .skip(1)
+        .map(|line| {
+            let trimmed = line.trim_start();
+            let rest = trimmed.strip_prefix('>').unwrap_or(trimmed);
+            rest.strip_prefix(' ').unwrap_or(rest)
+        })
+        .collect()
+}
+
+/// Extracts the inner LaTeX expression from a `$$ ... $$` math block.
+pub fn math_block_body(source: &str) -> &str {
+    let trimmed = source.trim();
+    let inner = trimmed
+        .strip_prefix("$$")
+        .and_then(|s| s.strip_suffix("$$"))
+        .unwrap_or(trimmed);
+    inner.trim()
+}
+
+fn parse_footnote_def(line: &str) -> Option<(String, usize)> {
+    let trimmed = line.trim_start();
+    let leading = line.len() - trimmed.len();
+    if leading > 3 || !trimmed.starts_with("[^") {
+        return None;
+    }
+    let close = trimmed[2..].find("]:")?;
+    let id = &trimmed[2..2 + close];
+    if id.is_empty() || id.contains(char::is_whitespace) {
+        return None;
+    }
+    let after = leading + 2 + close + 2;
+    let rest = &line[after..];
+    let ws = rest.len() - rest.trim_start().len();
+    Some((id.to_owned(), after + ws))
 }
 
 fn parse_quote_line(line: &str) -> Option<LiveUnitKind> {
@@ -323,6 +419,55 @@ pub fn split_live_units_with(
             continue;
         }
 
+        // Display math block (`$$ ... $$`, single-line or multi-line).
+        let trimmed_line = line.text.trim();
+        if trimmed_line.starts_with("$$") {
+            let first = i;
+            if trimmed_line.len() > 2 && trimmed_line.ends_with("$$") {
+                units.push(LiveUnit {
+                    range: lines[first].start..lines[first].end,
+                    kind: LiveUnitKind::MathBlock,
+                });
+                i += 1;
+                continue;
+            }
+            if trimmed_line == "$$" {
+                i += 1;
+                while i < lines.len() {
+                    let closing = lines[i].text.trim() == "$$";
+                    i += 1;
+                    if closing {
+                        break;
+                    }
+                }
+                let last = i - 1;
+                units.push(LiveUnit {
+                    range: lines[first].start..lines[last].end,
+                    kind: LiveUnitKind::MathBlock,
+                });
+                continue;
+            }
+        }
+
+        // Callout block (`> [!type]` followed by contiguous `>` lines).
+        if let Some((kind, title, foldable)) = parse_callout_header(line.text) {
+            let first = i;
+            i += 1;
+            while i < lines.len() && parse_quote_line(lines[i].text).is_some() {
+                i += 1;
+            }
+            let last = i - 1;
+            units.push(LiveUnit {
+                range: lines[first].start..lines[last].end,
+                kind: LiveUnitKind::Callout {
+                    kind,
+                    title,
+                    foldable,
+                },
+            });
+            continue;
+        }
+
         // GFM pipe table (multi-line).
         if i + 1 < lines.len()
             && line.text.contains('|')
@@ -353,6 +498,8 @@ pub fn split_live_units_with(
             LiveUnitKind::Heading(level)
         } else if is_rule_line(line.text) && parse_list_item(line.text).is_none() {
             LiveUnitKind::Rule
+        } else if let Some((id, content_start)) = parse_footnote_def(line.text) {
+            LiveUnitKind::FootnoteDef { id, content_start }
         } else if let Some(quote) = parse_quote_line(line.text) {
             quote
         } else if let Some(item) = parse_list_item(line.text) {
@@ -574,6 +721,37 @@ fn render_inline_span(
                 out.push_str("%%");
                 push_highlight(highlights, s..out.len(), base);
                 i += 2;
+            }
+            b'$' => {
+                // Inline math `$expr$` (skip `$$`, whitespace-padded, or unclosed).
+                let is_double = i + 1 < to && bytes[i + 1] == b'$';
+                if !is_double
+                    && i + 1 < to
+                    && !bytes[i + 1].is_ascii_whitespace()
+                    && let Some(rel_close) = source[i + 1..to].find('$')
+                {
+                    let close = i + 1 + rel_close;
+                    let valid_end = close > i + 1
+                        && !bytes[close - 1].is_ascii_whitespace()
+                        && (close + 1 >= to || bytes[close + 1] != b'$');
+                    if valid_end {
+                        let s = out.len();
+                        out.push_str(&source[i + 1..close]);
+                        let math_style = HighlightStyle {
+                            color: Some(palette.code.color.unwrap_or_default()),
+                            background_color: palette.code.background_color,
+                            font_style: Some(FontStyle::Italic),
+                            ..Default::default()
+                        };
+                        push_highlight(highlights, s..out.len(), merge_highlight(base, math_style));
+                        i = close + 1;
+                        continue;
+                    }
+                }
+                let s = out.len();
+                out.push('$');
+                push_highlight(highlights, s..out.len(), base);
+                i += 1;
             }
             b'`' => {
                 let ticks = bytes[i..to].iter().take_while(|&&b| b == b'`').count();
@@ -1148,6 +1326,27 @@ fn scan_inline(
                     .next()
                     .map_or(1, char::len_utf8);
                 i += 1 + next_len;
+            }
+            b'$' => {
+                let is_double = i + 1 < to && bytes[i + 1] == b'$';
+                if !is_double
+                    && i + 1 < to
+                    && !bytes[i + 1].is_ascii_whitespace()
+                    && let Some(rel_close) = source[i + 1..to].find('$')
+                {
+                    let close = i + 1 + rel_close;
+                    let valid_end = close > i + 1
+                        && !bytes[close - 1].is_ascii_whitespace()
+                        && (close + 1 >= to || bytes[close + 1] != b'$');
+                    if valid_end {
+                        out.push(TextDecoration::new(i..i + 1, styles.syntax));
+                        out.push(TextDecoration::new(i + 1..close, styles.code));
+                        out.push(TextDecoration::new(close..close + 1, styles.syntax));
+                        i = close + 1;
+                        continue;
+                    }
+                }
+                i += 1;
             }
             b'%' if i + 1 < to && bytes[i + 1] == b'%' => {
                 if let Some(rel_close) = source[i + 2..to].find("%%") {
@@ -1772,6 +1971,9 @@ mod tests {
                     LiveUnitKind::CodeLine { .. } => "code-line",
                     LiveUnitKind::CodeFenceClose { .. } => "code-close",
                     LiveUnitKind::Code { .. } => "code",
+                    LiveUnitKind::MathBlock => "math",
+                    LiveUnitKind::Callout { .. } => "callout",
+                    LiveUnitKind::FootnoteDef { .. } => "footnote-def",
                     LiveUnitKind::Table => "table",
                 };
                 (kind, &doc[u.range.clone()])
@@ -1878,11 +2080,36 @@ mod tests {
                     .any(|(r, s)| &hl.text[r.clone()] == "mark" && s.background_color.is_some())
             );
 
-            // Footnote reference, inline footnote, and trailing ^block-id.
-            let fn_line = render_inline_styled("text[^1] ^[note] ^my-block", cx);
-            assert_eq!(fn_line.text, "text[1] (note) ^my-block");
+            // Footnote reference, inline footnote, inline math, and trailing ^block-id.
+            let fn_line = render_inline_styled("text[^1] ^[note] $x^2$ ^my-block", cx);
+            assert_eq!(fn_line.text, "text[1] (note) x^2 ^my-block");
             assert_eq!(fn_line.links.len(), 1);
             assert_eq!(fn_line.links[0].1, "#fn:1");
         });
+    }
+
+    #[test]
+    fn splits_callouts_math_blocks_and_footnote_defs() {
+        let doc = "> [!warning]- Watch out\n> Line 1\n> Line 2\n\n$$\na^2 + b^2 = c^2\n$$\n\n[^1]: Footnote body";
+        let units = split_live_units(doc);
+        assert_eq!(units.len(), 5);
+        assert_eq!(
+            units[0].kind,
+            LiveUnitKind::Callout {
+                kind: "warning".into(),
+                title: "Watch out".into(),
+                foldable: Some(false),
+            }
+        );
+        assert_eq!(callout_body_lines(&doc[units[0].range.clone()]), vec!["Line 1", "Line 2"]);
+        assert_eq!(units[2].kind, LiveUnitKind::MathBlock);
+        assert_eq!(math_block_body(&doc[units[2].range.clone()]), "a^2 + b^2 = c^2");
+        assert_eq!(
+            units[4].kind,
+            LiveUnitKind::FootnoteDef {
+                id: "1".into(),
+                content_start: 6,
+            }
+        );
     }
 }
