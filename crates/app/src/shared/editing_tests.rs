@@ -2533,3 +2533,58 @@ fn rendered_embeds_and_external_images(cx: &mut TestAppContext) {
     })
     .unwrap();
 }
+
+/// Headings and parent list items fold and unfold their child sections in
+/// Rendered editing and View mode.
+#[gpui_kit::test]
+fn rendered_folds_headings_and_nested_lists(cx: &mut TestAppContext) {
+    init(cx);
+    let (backend, _) = Memory::new();
+    backend.texts.borrow_mut().insert(
+        ALPHA,
+        "# Section 1\nBody under 1\n# Section 2\n- parent\n  - child".into(),
+    );
+    let (handle, workbench) = open(cx, &backend);
+    act(cx, handle, &workbench, |wb, window, cx| {
+        wb.set_open_mode(super::layout::OpenMode::Rendered, cx);
+        wb.open_document(ALPHA, window, cx);
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        // Unit 1 ("Body under 1") is visible before folding Section 1 (unit 0).
+        assert!(
+            window
+                .try_find(ElementId::NamedInteger("rendered-block".into(), 1))
+                .is_some()
+        );
+        window.click(ElementId::NamedInteger("rendered-fold-toggle".into(), 0), cx);
+        window.render_frame(cx);
+        assert!(
+            window
+                .try_find(ElementId::NamedInteger("rendered-block".into(), 1))
+                .is_none(),
+            "folding heading must hide child paragraph"
+        );
+        // Unit 2 ("# Section 2") remains visible.
+        assert!(
+            window
+                .try_find(ElementId::NamedInteger("rendered-block".into(), 2))
+                .is_some()
+        );
+        // Fold parent list item (unit 3) -> hides nested child (unit 4).
+        assert!(
+            window
+                .try_find(ElementId::NamedInteger("rendered-block".into(), 4))
+                .is_some()
+        );
+        window.click(ElementId::NamedInteger("rendered-fold-toggle".into(), 3), cx);
+        window.render_frame(cx);
+        assert!(
+            window
+                .try_find(ElementId::NamedInteger("rendered-block".into(), 4))
+                .is_none(),
+            "folding parent list item must hide nested child"
+        );
+    })
+    .unwrap();
+}

@@ -105,6 +105,8 @@ pub struct RenderedEditor<B: Hooks> {
     table_menu: Option<TableGrabMenu>,
     /// Per-callout fold state keyed by opening byte offset.
     callout_collapsed: HashMap<usize, bool>,
+    /// Folded heading / parent list item byte offsets.
+    folded_starts: std::collections::HashSet<usize>,
     /// Cached embedded-note excerpts keyed by raw embed spec (`target#heading`).
     embed_cache: HashMap<String, EmbedCacheEntry>,
     input: Entity<TextareaState>,
@@ -227,6 +229,7 @@ impl<B: Hooks> RenderedEditor<B> {
             active_table: None,
             table_menu: None,
             callout_collapsed: HashMap::new(),
+            folded_starts: std::collections::HashSet::new(),
             embed_cache: HashMap::new(),
             input,
             views: HashMap::new(),
@@ -1269,6 +1272,13 @@ impl<B: Hooks> RenderedEditor<B> {
                 self.edit_unit(index, false, window, cx);
             }
         }
+    }
+
+    fn toggle_fold(&mut self, start: usize, cx: &mut Context<Self>) {
+        if !self.folded_starts.remove(&start) {
+            self.folded_starts.insert(start);
+        }
+        cx.notify();
     }
 
     fn toggle_callout_fold(&mut self, start: usize, default_collapsed: bool, cx: &mut Context<Self>) {
@@ -4211,12 +4221,18 @@ impl<B: Hooks> RenderedEditor<B> {
             }
         };
 
+        let foldable = fold_end_index(&self.units, index).is_some();
+        let is_folded = foldable && self.folded_starts.contains(&unit.range.start);
+        let fold_start = unit.range.start;
+        let muted = cx.theme().muted_foreground;
+
         h_flex()
             .id(ElementId::NamedInteger(
                 "rendered-block".into(),
                 index as u64,
             ))
             .test_support()
+            .relative()
             .w_full()
             .items_start()
             .gap_2()
@@ -4235,6 +4251,37 @@ impl<B: Hooks> RenderedEditor<B> {
                     }
                 },
             ))
+            .when(foldable, |this| {
+                this.child(
+                    div()
+                        .id(ElementId::NamedInteger(
+                            "rendered-fold-toggle".into(),
+                            index as u64,
+                        ))
+                        .test_support()
+                        .absolute()
+                        .left(px(-16.))
+                        .top(px(2.))
+                        .w(px(16.))
+                        .h(px(20.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .text_xs()
+                        .text_color(if is_folded {
+                            muted
+                        } else {
+                            transparent_black()
+                        })
+                        .hover(|s| s.text_color(muted))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.toggle_fold(fold_start, cx);
+                        }))
+                        .child(if is_folded { "▸" } else { "▾" }),
+                )
+            })
             .child(div().flex_1().min_w_0().child(content))
             .into_any_element()
     }
@@ -4352,6 +4399,7 @@ impl<B: Hooks> Render for RenderedEditor<B> {
         let mut children: Vec<AnyElement> = Vec::new();
         let mut input_shown = false;
         let active = self.active.clone();
+        let mut hidden_until: Option<usize> = None;
         for (index, unit) in units.iter().enumerate() {
             let overlaps = active
                 .as_ref()
@@ -4361,6 +4409,11 @@ impl<B: Hooks> Render for RenderedEditor<B> {
                     children.push(self.render_input(cx));
                     input_shown = true;
                 }
+                continue;
+            }
+            if let Some(until) = hidden_until
+                && index <= until
+            {
                 continue;
             }
             if let Some(active) = &active
@@ -4378,6 +4431,11 @@ impl<B: Hooks> Render for RenderedEditor<B> {
                 window,
                 cx,
             ));
+            if self.folded_starts.contains(&unit.range.start)
+                && let Some(end_idx) = fold_end_index(&units, index)
+            {
+                hidden_until = Some(hidden_until.map_or(end_idx, |cur| cur.max(end_idx)));
+            }
         }
         if active.is_some() && !input_shown {
             children.push(self.render_input(cx));
@@ -4823,6 +4881,42 @@ impl<B: Hooks> RenderedEditor<B> {
     /// The index of the block that holds a byte offset of the text.
     pub fn block_index_at(&self, offset: usize) -> Option<usize> {
         block_at(&self.blocks, offset)
+    }
+}
+
+/// Returns the last unit index hidden when `units[index]` (a heading or parent
+/// list item) is folded, or `None` if it has no foldable children.
+fn fold_end_index(units: &[LiveUnit], index: usize) -> Option<usize> {
+    match units.get(index)?.kind {
+        LiveUnitKind::Heading(level) => {
+            let mut last = None;
+            for (i, u) in units.iter().enumerate().skip(index + 1) {
+                if let LiveUnitKind::Heading(other) = u.kind
+                    && other <= level
+                {
+                    break;
+                }
+                last = Some(i);
+            }
+            last
+        }
+        LiveUnitKind::ListItem { indent, .. } => {
+            let mut last_child = None;
+            for (i, u) in units.iter().enumerate().skip(index + 1) {
+                match u.kind {
+                    LiveUnitKind::ListItem {
+                        indent: child_indent,
+                        ..
+                    } if child_indent > indent => {
+                        last_child = Some(i);
+                    }
+                    LiveUnitKind::Blank => {}
+                    _ => break,
+                }
+            }
+            last_child
+        }
+        _ => None,
     }
 }
 
