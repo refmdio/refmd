@@ -11,7 +11,7 @@ use wasm_bindgen::prelude::*;
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{MessageEvent, Worker, WorkerOptions, WorkerType};
 
-use crate::shared::nvim::msgpack::decode_one;
+use crate::shared::nvim::msgpack::decode_nvim_rpc_one;
 use crate::shared::nvim::protocol::{self, BOOTSTRAP_LUA, RpcMessage};
 use crate::shared::nvim::{NvimBridge, NvimEvent, NvimRuntime};
 
@@ -107,11 +107,14 @@ impl WebNvim {
                     let old_len = st.buf.len();
                     st.buf.resize(old_len + arr.length() as usize, 0);
                     arr.copy_to(&mut st.buf[old_len..]);
+                    let mut offset = 0usize;
                     loop {
-                        match decode_one(&st.buf) {
-                            Ok(Some((val, consumed))) => {
-                                st.buf.drain(..consumed);
-                                if let Ok(rpc) = RpcMessage::from_value(val) {
+                        match decode_nvim_rpc_one(&st.buf[offset..]) {
+                            Ok(Some((maybe_val, consumed))) => {
+                                offset += consumed;
+                                if let Some(val) = maybe_val
+                                    && let Ok(rpc) = RpcMessage::from_value(val)
+                                {
                                     let is_bootstrap_done = matches!(
                                         &rpc,
                                         RpcMessage::Response { msgid, .. } if *msgid == st.bootstrap_id
@@ -130,9 +133,13 @@ impl WebNvim {
                             Err(err) => {
                                 st.events.push_back(NvimEvent::Error(err));
                                 st.buf.clear();
+                                offset = 0;
                                 break;
                             }
                         }
+                    }
+                    if offset > 0 {
+                        st.buf.drain(..offset);
                     }
                     if !st.events.is_empty() {
                         st.wake();

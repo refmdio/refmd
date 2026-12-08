@@ -15,7 +15,7 @@ use wasmtime_wasi::p1::{self, WasiP1Ctx};
 use wasmtime_wasi::p2::{OutputStream, Pollable, StreamError, StreamResult};
 use wasmtime_wasi::{FsPerms, WasiCtxBuilder};
 
-use crate::shared::nvim::msgpack::decode_one;
+use crate::shared::nvim::msgpack::decode_nvim_rpc_one;
 use crate::shared::nvim::protocol::{self, BOOTSTRAP_LUA, RpcMessage};
 use crate::shared::nvim::{NvimBridge, NvimEvent};
 
@@ -482,11 +482,14 @@ impl OutputStream for RpcStdoutSink {
         };
         state.buf.extend_from_slice(&bytes);
         let mut emitted = false;
+        let mut offset = 0usize;
         loop {
-            match decode_one(&state.buf) {
-                Ok(Some((val, consumed))) => {
-                    state.buf.drain(..consumed);
-                    if let Ok(rpc) = RpcMessage::from_value(val) {
+            match decode_nvim_rpc_one(&state.buf[offset..]) {
+                Ok(Some((maybe_val, consumed))) => {
+                    offset += consumed;
+                    if let Some(val) = maybe_val
+                        && let Ok(rpc) = RpcMessage::from_value(val)
+                    {
                         let is_bootstrap_done = matches!(
                             &rpc,
                             RpcMessage::Response { msgid, .. } if *msgid == state.bootstrap_id
@@ -513,9 +516,13 @@ impl OutputStream for RpcStdoutSink {
                     emitted = true;
                     let _ = state.events.send(NvimEvent::Error(err));
                     state.buf.clear();
+                    offset = 0;
                     break;
                 }
             }
+        }
+        if offset > 0 {
+            state.buf.drain(..offset);
         }
         if emitted && let Ok(mut list) = state.wakers.lock() {
             list.retain(|tx| tx.unbounded_send(()).is_ok());

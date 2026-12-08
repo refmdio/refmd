@@ -252,6 +252,280 @@ pub fn decode_one(buf: &[u8]) -> Result<Option<(Value, usize)>, String> {
     }
 }
 
+/// Advances past one complete MessagePack value in `buf` without allocating.
+/// Returns `Ok(Some(consumed))` when a full value is present, or `Ok(None)`
+/// when more bytes are needed.
+pub fn skip_one(buf: &[u8]) -> Result<Option<usize>, String> {
+    let mut pos = 0usize;
+    if skip_at(buf, &mut pos)? {
+        Ok(Some(pos))
+    } else {
+        Ok(None)
+    }
+}
+
+/// Decodes one complete Neovim RPC frame from the prefix of `buf`.
+///
+/// Checks frame completeness with zero allocations first (avoiding repeated
+/// allocation when large frames arrive across multiple chunks), and skips
+/// unused `redraw` UI batches (such as `grid_line`) without allocating.
+/// Returns `Ok(Some((None, consumed)))` when a frame was skipped completely.
+pub fn decode_nvim_rpc_one(buf: &[u8]) -> Result<Option<(Option<Value>, usize)>, String> {
+    let Some(consumed) = skip_one(buf)? else {
+        return Ok(None);
+    };
+    let frame = &buf[..consumed];
+    // Fast-path `[2, "redraw", [...]]` notifications so grid_line bursts do
+    // not allocate thousands of unused `Value` nodes.
+    if frame.len() >= 9 && frame[0] == 0x93 && frame[1] == 0x02 && &frame[2..9] == b"\xa6redraw" {
+        let mut pos = 9usize;
+        if let Some(batch_count) = read_array_len(frame, &mut pos)? {
+            let mut kept = Vec::new();
+            for _ in 0..batch_count {
+                let batch_start = pos;
+                if is_kept_redraw_batch(frame, batch_start) {
+                    if let Some(batch) = decode_at(frame, &mut pos, 0)? {
+                        kept.push(batch);
+                    }
+                } else if !skip_at(frame, &mut pos)? {
+                    return Ok(None);
+                }
+            }
+            if kept.is_empty() {
+                return Ok(Some((None, consumed)));
+            }
+            return Ok(Some((
+                Some(Value::Array(vec![
+                    Value::Uint(2),
+                    Value::from("redraw"),
+                    Value::Array(kept),
+                ])),
+                consumed,
+            )));
+        }
+    }
+    match decode_one(frame)? {
+        Some((val, _)) => Ok(Some((Some(val), consumed))),
+        None => Ok(None),
+    }
+}
+
+fn read_array_len(buf: &[u8], pos: &mut usize) -> Result<Option<usize>, String> {
+    let Some(first) = need(buf, pos, 1) else {
+        return Ok(None);
+    };
+    match first[0] {
+        0x90..=0x9f => Ok(Some(usize::from(first[0] & 0x0f))),
+        0xdc => Ok(need(buf, pos, 2).map(|b| usize::from(u16::from_be_bytes([b[0], b[1]])))),
+        0xdd => Ok(
+            need(buf, pos, 4).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as usize),
+        ),
+        _ => Ok(None),
+    }
+}
+
+fn read_str_bytes<'a>(buf: &'a [u8], pos: &mut usize) -> Option<&'a [u8]> {
+    let first = need(buf, pos, 1)?[0];
+    let len = match first {
+        0xa0..=0xbf => usize::from(first & 0x1f),
+        0xd9 => usize::from(need(buf, pos, 1)?[0]),
+        0xda => {
+            let b = need(buf, pos, 2)?;
+            usize::from(u16::from_be_bytes([b[0], b[1]]))
+        }
+        0xdb => {
+            let b = need(buf, pos, 4)?;
+            u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as usize
+        }
+        _ => return None,
+    };
+    need(buf, pos, len)
+}
+
+fn is_kept_redraw_batch(buf: &[u8], start: usize) -> bool {
+    let mut pos = start;
+    let Ok(Some(len)) = read_array_len(buf, &mut pos) else {
+        return false;
+    };
+    if len == 0 {
+        return false;
+    }
+    matches!(
+        read_str_bytes(buf, &mut pos),
+        Some(
+            b"cmdline_show"
+                | b"cmdline_pos"
+                | b"cmdline_hide"
+                | b"msg_showcmd"
+                | b"msg_show"
+                | b"msg_clear"
+        )
+    )
+}
+
+fn skip_at(buf: &[u8], pos: &mut usize) -> Result<bool, String> {
+    let mut remaining = 1usize;
+    while remaining > 0 {
+        remaining -= 1;
+        let Some(first) = need(buf, pos, 1) else {
+            return Ok(false);
+        };
+        let tag = first[0];
+        match tag {
+            0x00..=0x7f | 0xe0..=0xff | 0xc0 | 0xc2 | 0xc3 => {}
+            0xa0..=0xbf => {
+                if need(buf, pos, usize::from(tag & 0x1f)).is_none() {
+                    return Ok(false);
+                }
+            }
+            0x90..=0x9f => {
+                remaining = remaining
+                    .checked_add(usize::from(tag & 0x0f))
+                    .ok_or_else(|| "msgpack container overflow".to_owned())?;
+            }
+            0x80..=0x8f => {
+                remaining = remaining
+                    .checked_add(usize::from(tag & 0x0f) * 2)
+                    .ok_or_else(|| "msgpack container overflow".to_owned())?;
+            }
+            0xc4 | 0xd9 => {
+                let Some(len) = need(buf, pos, 1) else {
+                    return Ok(false);
+                };
+                if need(buf, pos, usize::from(len[0])).is_none() {
+                    return Ok(false);
+                }
+            }
+            0xc5 | 0xda => {
+                let Some(len) = need(buf, pos, 2) else {
+                    return Ok(false);
+                };
+                if need(buf, pos, usize::from(u16::from_be_bytes([len[0], len[1]]))).is_none() {
+                    return Ok(false);
+                }
+            }
+            0xc6 | 0xdb => {
+                let Some(len) = need(buf, pos, 4) else {
+                    return Ok(false);
+                };
+                let n = u32::from_be_bytes([len[0], len[1], len[2], len[3]]) as usize;
+                if need(buf, pos, n).is_none() {
+                    return Ok(false);
+                }
+            }
+            0xc7 => {
+                let Some(len) = need(buf, pos, 1) else {
+                    return Ok(false);
+                };
+                if need(buf, pos, usize::from(len[0]) + 1).is_none() {
+                    return Ok(false);
+                }
+            }
+            0xc8 => {
+                let Some(len) = need(buf, pos, 2) else {
+                    return Ok(false);
+                };
+                let n = usize::from(u16::from_be_bytes([len[0], len[1]])) + 1;
+                if need(buf, pos, n).is_none() {
+                    return Ok(false);
+                }
+            }
+            0xc9 => {
+                let Some(len) = need(buf, pos, 4) else {
+                    return Ok(false);
+                };
+                let Some(n) =
+                    (u32::from_be_bytes([len[0], len[1], len[2], len[3]]) as usize).checked_add(1)
+                else {
+                    return Ok(false);
+                };
+                if need(buf, pos, n).is_none() {
+                    return Ok(false);
+                }
+            }
+            0xca | 0xce | 0xd2 => {
+                if need(buf, pos, 4).is_none() {
+                    return Ok(false);
+                }
+            }
+            0xcb | 0xcf | 0xd3 => {
+                if need(buf, pos, 8).is_none() {
+                    return Ok(false);
+                }
+            }
+            0xcc | 0xd0 => {
+                if need(buf, pos, 1).is_none() {
+                    return Ok(false);
+                }
+            }
+            0xcd | 0xd1 | 0xd4 => {
+                if need(buf, pos, 2).is_none() {
+                    return Ok(false);
+                }
+            }
+            0xd5 => {
+                if need(buf, pos, 3).is_none() {
+                    return Ok(false);
+                }
+            }
+            0xd6 => {
+                if need(buf, pos, 5).is_none() {
+                    return Ok(false);
+                }
+            }
+            0xd7 => {
+                if need(buf, pos, 9).is_none() {
+                    return Ok(false);
+                }
+            }
+            0xd8 => {
+                if need(buf, pos, 17).is_none() {
+                    return Ok(false);
+                }
+            }
+            0xdc => {
+                let Some(len) = need(buf, pos, 2) else {
+                    return Ok(false);
+                };
+                remaining = remaining
+                    .checked_add(usize::from(u16::from_be_bytes([len[0], len[1]])))
+                    .ok_or_else(|| "msgpack container overflow".to_owned())?;
+            }
+            0xdd => {
+                let Some(len) = need(buf, pos, 4) else {
+                    return Ok(false);
+                };
+                remaining = remaining
+                    .checked_add(u32::from_be_bytes([len[0], len[1], len[2], len[3]]) as usize)
+                    .ok_or_else(|| "msgpack container overflow".to_owned())?;
+            }
+            0xde => {
+                let Some(len) = need(buf, pos, 2) else {
+                    return Ok(false);
+                };
+                let pairs = usize::from(u16::from_be_bytes([len[0], len[1]]));
+                remaining = remaining
+                    .checked_add(pairs * 2)
+                    .ok_or_else(|| "msgpack container overflow".to_owned())?;
+            }
+            0xdf => {
+                let Some(len) = need(buf, pos, 4) else {
+                    return Ok(false);
+                };
+                let pairs = u32::from_be_bytes([len[0], len[1], len[2], len[3]]) as usize;
+                let items = pairs
+                    .checked_mul(2)
+                    .ok_or_else(|| "msgpack container overflow".to_owned())?;
+                remaining = remaining
+                    .checked_add(items)
+                    .ok_or_else(|| "msgpack container overflow".to_owned())?;
+            }
+            0xc1 => return Err("invalid msgpack tag 0xc1".into()),
+        }
+    }
+    Ok(true)
+}
+
 const MAX_DEPTH: usize = 64;
 
 fn need<'a>(buf: &'a [u8], pos: &mut usize, n: usize) -> Option<&'a [u8]> {
@@ -559,10 +833,66 @@ mod tests {
         encode(&frame, &mut bytes);
 
         for cut in 0..bytes.len() {
+            assert_eq!(skip_one(&bytes[..cut]).unwrap(), None);
             assert_eq!(decode_one(&bytes[..cut]).unwrap(), None);
         }
+        assert_eq!(skip_one(&bytes).unwrap(), Some(bytes.len()));
         let (decoded, consumed) = decode_one(&bytes).unwrap().unwrap();
         assert_eq!(consumed, bytes.len());
         assert_eq!(decoded, frame);
+    }
+
+    #[test]
+    fn decode_nvim_rpc_one_skips_grid_lines_and_keeps_messages() {
+        let grid_only = Value::Array(vec![
+            Value::Uint(2),
+            Value::from("redraw"),
+            Value::Array(vec![
+                Value::Array(vec![
+                    Value::from("grid_line"),
+                    Value::Array(vec![
+                        Value::Uint(1),
+                        Value::Uint(0),
+                        Value::Uint(0),
+                        Value::Array(vec![Value::Array(vec![Value::from("a")])]),
+                    ]),
+                ]),
+                Value::Array(vec![Value::from("flush")]),
+            ]),
+        ]);
+        let mut bytes = Vec::new();
+        encode(&grid_only, &mut bytes);
+        assert_eq!(
+            decode_nvim_rpc_one(&bytes).unwrap(),
+            Some((None, bytes.len()))
+        );
+
+        let mixed = Value::Array(vec![
+            Value::Uint(2),
+            Value::from("redraw"),
+            Value::Array(vec![
+                Value::Array(vec![Value::from("grid_line"), Value::Array(vec![])]),
+                Value::Array(vec![
+                    Value::from("msg_show"),
+                    Value::Array(vec![
+                        Value::from(""),
+                        Value::Array(vec![Value::Array(vec![
+                            Value::Uint(0),
+                            Value::from("120 lines yanked"),
+                        ])]),
+                    ]),
+                ]),
+                Value::Array(vec![Value::from("flush")]),
+            ]),
+        ]);
+        bytes.clear();
+        encode(&mixed, &mut bytes);
+        let (Some(decoded), consumed) = decode_nvim_rpc_one(&bytes).unwrap().unwrap() else {
+            panic!("expected msg_show batch to be preserved");
+        };
+        assert_eq!(consumed, bytes.len());
+        let batches = decoded.as_array().unwrap()[2].as_array().unwrap();
+        assert_eq!(batches.len(), 1);
+        assert_eq!(batches[0].as_array().unwrap()[0].as_str(), Some("msg_show"));
     }
 }

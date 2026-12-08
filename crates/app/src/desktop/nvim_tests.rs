@@ -1644,3 +1644,45 @@ fn integ_09_system_clipboard_provider() {
         "apple\nbanana\ncherry\nfrom-host"
     );
 }
+
+#[test]
+fn visual_all_yank_and_delete_transition_to_insert_promptly() {
+    let Some((_tmp, nvim)) = start_test_nvim() else {
+        return;
+    };
+    let doc = (0..120)
+        .map(|i| format!("Line {i:03}: The quick brown fox jumps over the lazy dog in markdown."))
+        .collect::<Vec<_>>()
+        .join("\n");
+    sync_and_assert_no_echo(&nvim, &doc, Some((0, 0)));
+
+    nvim.send_input("ggVG");
+    assert_mode_and_cursor(&nvim, NvimMode::VisualLine, 119, 0);
+    nvim.send_input("y");
+    let _ = wait_for_state(&nvim, |s| s.mode == NvimMode::Normal).unwrap();
+    let t1 = std::time::Instant::now();
+    nvim.send_input("i");
+    let st_i = wait_for_state(&nvim, |s| s.mode == NvimMode::Insert).unwrap();
+    let dt_i = t1.elapsed();
+    assert_eq!(st_i.mode, NvimMode::Insert);
+    nvim.send_input("<Esc>");
+    assert_mode_and_cursor(&nvim, NvimMode::Normal, 0, 0);
+
+    nvim.send_input("ggVG");
+    assert_mode_and_cursor(&nvim, NvimMode::VisualLine, 119, 0);
+    nvim.send_input("d");
+    let _ = wait_for_state(&nvim, |s| s.mode == NvimMode::Normal).unwrap();
+    let t3 = std::time::Instant::now();
+    nvim.send_input("i");
+    let st_i2 = wait_for_state(&nvim, |s| s.mode == NvimMode::Insert).unwrap();
+    let dt_i2 = t3.elapsed();
+    assert_eq!(st_i2.mode, NvimMode::Insert);
+    assert!(
+        dt_i < Duration::from_millis(500),
+        "yank->insert too slow: {dt_i:?}"
+    );
+    assert!(
+        dt_i2 < Duration::from_millis(500),
+        "delete->insert too slow: {dt_i2:?}"
+    );
+}
