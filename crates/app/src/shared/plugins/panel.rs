@@ -69,6 +69,8 @@ pub struct PluginsPanel {
     /// The address of a plugin to install, while its field is open, and
     /// what is wrong with the address typed.
     address: Entity<InputState>,
+    /// Live filter over the installed plugins list.
+    search: Entity<InputState>,
     address_open: bool,
     address_error: Option<SharedString>,
     downloading: bool,
@@ -104,15 +106,21 @@ impl PluginsPanel {
     pub fn new(admin: Rc<dyn PluginAdmin>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let address =
             cx.new(|cx| InputState::new(window, cx).placeholder("https://example.com/plugin.wasm"));
-        // Enter installs from the address typed.
-        let subscriptions =
-            vec![
-                cx.subscribe_in(&address, window, |this, _, event, window, cx| {
-                    if let gpui_kit::component::input::InputEvent::PressEnter { .. } = event {
-                        this.install_typed(window, cx);
-                    }
-                }),
-            ];
+        let search =
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr("plugins.search_placeholder")));
+        // Enter installs from the address typed; typing in search filters live.
+        let subscriptions = vec![
+            cx.subscribe_in(&address, window, |this, _, event, window, cx| {
+                if let gpui_kit::component::input::InputEvent::PressEnter { .. } = event {
+                    this.install_typed(window, cx);
+                }
+            }),
+            cx.subscribe(&search, |_, _, event, cx| {
+                if matches!(event, gpui_kit::component::input::InputEvent::Change) {
+                    cx.notify();
+                }
+            }),
+        ];
         let mut panel = Self {
             admin,
             plugins: Vec::new(),
@@ -121,6 +129,7 @@ impl PluginsPanel {
             origins: HashMap::new(),
             message: None,
             address,
+            search,
             address_open: false,
             address_error: None,
             downloading: false,
@@ -775,88 +784,120 @@ impl PluginsPanel {
         v_flex()
             .id(("plugin", index))
             .gap_2()
-            .p_3()
-            .rounded(cx.theme().radius)
-            .border_1()
+            .py_3()
+            .border_b_1()
             .border_color(cx.theme().border)
             .child(
                 h_flex()
-                    .gap_2()
+                    .gap_3()
                     .items_center()
                     .child(
                         v_flex()
                             .flex_1()
                             .min_w_0()
-                            .child(Label::new(plugin.name()).font_weight(FontWeight::SEMIBOLD))
+                            .gap_0p5()
                             .child(
-                                Label::new(format!(
-                                    "{} · {}{}",
-                                    plugin.manifest.version,
-                                    plugin.manifest.publisher,
-                                    if plugin.official {
-                                        format!(" · {}", tr("plugins.bundled"))
-                                    } else {
-                                        String::new()
-                                    }
+                                h_flex()
+                                    .gap_2()
+                                    .items_baseline()
+                                    .flex_wrap()
+                                    .child(
+                                        Label::new(plugin.name())
+                                            .text_sm()
+                                            .font_weight(FontWeight::SEMIBOLD),
+                                    )
+                                    .child(
+                                        Label::new(format!(
+                                            "{} · {}{}",
+                                            plugin.manifest.version,
+                                            plugin.manifest.publisher,
+                                            if plugin.official {
+                                                format!(" · {}", tr("plugins.bundled"))
+                                            } else {
+                                                String::new()
+                                            }
+                                        ))
+                                        .text_xs()
+                                        .text_color(muted),
+                                    ),
+                            )
+                            .child(
+                                Label::new(crate::shared::plugins::localized(
+                                    &plugin.manifest.description,
                                 ))
                                 .text_xs()
                                 .text_color(muted),
                             ),
                     )
-                    .when(has_settings_view, |this| {
-                        this.child(
-                            Button::new(SharedString::from(format!("plugin-settings-{index}")))
-                                .ghost()
-                                .small()
-                                .label(tr("plugins.settings"))
-                                .on_click(cx.listener(move |_, _, _, cx| {
-                                    cx.emit(PluginsEvent::OpenSettings {
-                                        plugin: settings_id.clone(),
-                                    });
-                                })),
-                        )
-                    })
                     .child(
-                        Switch::new(SharedString::from(format!("plugin-enabled-{index}")))
-                            .accessibility_label(tr_with(
-                                "plugins.turn_on",
-                                &[("name", &plugin.name())],
-                            ))
-                            .checked(enabled)
-                            .on_click(cx.listener(move |this, checked: &bool, _, cx| {
-                                this.set_enabled(&toggle_id, *checked, cx)
-                            })),
-                    ),
-            )
-            .child(
-                Label::new(crate::shared::plugins::localized(
-                    &plugin.manifest.description,
-                ))
-                .text_sm()
-                .text_color(muted),
-            )
-            .when(has_details || !plugin.official, |this| {
-                this.child(
-                    h_flex().child(
-                        Button::new(SharedString::from(format!("plugin-details-{index}")))
-                            .ghost()
-                            .small()
-                            .label(if expanded {
-                                tr("plugins.hide_settings")
-                            } else {
-                                tr("plugins.show_settings")
+                        h_flex()
+                            .flex_none()
+                            .gap_1()
+                            .items_center()
+                            .when(has_settings_view, |this| {
+                                this.child(
+                                    Button::new(SharedString::from(format!(
+                                        "plugin-settings-{index}"
+                                    )))
+                                    .ghost()
+                                    .small()
+                                    .icon(gpui_kit::assets::IconName::Settings)
+                                    .tooltip(tr("plugins.settings"))
+                                    .accessibility_label(tr("plugins.settings"))
+                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                        cx.emit(PluginsEvent::OpenSettings {
+                                            plugin: settings_id.clone(),
+                                        });
+                                    })),
+                                )
                             })
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.expanded = if this.expanded.as_deref() == Some(&details_id) {
-                                    None
+                            .when(has_details || !plugin.official, |this| {
+                                let label = if expanded {
+                                    tr("plugins.hide_settings")
                                 } else {
-                                    Some(details_id.clone())
+                                    tr("plugins.show_settings")
                                 };
-                                cx.notify();
-                            })),
+                                this.child(
+                                    Button::new(SharedString::from(format!(
+                                        "plugin-details-{index}"
+                                    )))
+                                    .ghost()
+                                    .small()
+                                    .icon(if expanded {
+                                        gpui_kit::assets::IconName::ChevronUp
+                                    } else {
+                                        gpui_kit::assets::IconName::ChevronDown
+                                    })
+                                    .tooltip(label.clone())
+                                    .accessibility_label(label)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.expanded =
+                                            if this.expanded.as_deref() == Some(&details_id) {
+                                                None
+                                            } else {
+                                                Some(details_id.clone())
+                                            };
+                                        cx.notify();
+                                    })),
+                                )
+                            })
+                            .child(
+                                Switch::new(SharedString::from(format!(
+                                    "plugin-enabled-{index}"
+                                )))
+                                .accessibility_label(tr_with(
+                                    "plugins.turn_on",
+                                    &[("name", &plugin.name())],
+                                ))
+                                .checked(enabled)
+                                .on_click(cx.listener(
+                                    move |this, checked: &bool, _, cx| {
+                                        this.set_enabled(&toggle_id, *checked, cx)
+                                    },
+                                )),
+                            ),
                     ),
-                )
-            })
+            )
             .when(open && !plugin.commands().is_empty(), |this| {
                 this.child(h_flex().gap_2().flex_wrap().children(
                     plugin.commands().into_iter().enumerate().map(
@@ -1150,11 +1191,27 @@ impl Render for PluginsPanel {
                 ))
             })
             .child(
-                crate::shared::workbench::section_heading(
-                    "heading-plugins-installed",
-                    tr("plugins.installed_heading"),
-                )
-                .pt_3(),
+                v_flex()
+                    .pt_4()
+                    .border_t_1()
+                    .border_color(cx.theme().border)
+                    .gap_2()
+                    .child(
+                        crate::shared::workbench::section_heading(
+                            "heading-plugins-installed",
+                            tr_with(
+                                "plugins.installed_count",
+                                &[("count", &plugins.len().to_string())],
+                            ),
+                        ),
+                    )
+                    .when(!plugins.is_empty(), |this| {
+                        this.child(
+                            Input::new(&self.search)
+                                .small()
+                                .aria_label(tr("plugins.search_placeholder")),
+                        )
+                    }),
             )
             .when(plugins.is_empty(), |this| {
                 this.child(
@@ -1163,12 +1220,38 @@ impl Render for PluginsPanel {
                         .text_color(cx.theme().muted_foreground),
                 )
             })
-            .children(
-                plugins
+            .map(|this| {
+                let query = self.search.read(cx).value().trim().to_lowercase();
+                let filtered: Vec<(usize, &Installed)> = plugins
                     .iter()
                     .enumerate()
-                    .map(|(index, plugin)| self.render_plugin(index, plugin, cx)),
-            )
+                    .filter(|(_, plugin)| {
+                        query.is_empty()
+                            || plugin.name().to_lowercase().contains(&query)
+                            || plugin.manifest.id.to_lowercase().contains(&query)
+                            || plugin.manifest.publisher.to_lowercase().contains(&query)
+                            || crate::shared::plugins::localized(&plugin.manifest.description)
+                                .to_lowercase()
+                                .contains(&query)
+                    })
+                    .collect();
+                if !plugins.is_empty() && filtered.is_empty() {
+                    this.child(
+                        div()
+                            .py_6()
+                            .text_center()
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(tr("plugins.no_matches")),
+                    )
+                } else {
+                    this.children(
+                        filtered
+                            .into_iter()
+                            .map(|(index, plugin)| self.render_plugin(index, plugin, cx)),
+                    )
+                }
+            })
     }
 }
 
