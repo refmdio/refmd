@@ -20,7 +20,12 @@ defmodule Mix.Tasks.Refmd.WebPlugins do
 
   use Mix.Task
 
-  @packages ["refmd-plugin-mermaid", "refmd-plugin-math", "refmd-plugin-journal"]
+  @packages [
+    "refmd-plugin-mermaid",
+    "refmd-plugin-math",
+    "refmd-plugin-journal",
+    "refmd-plugin-pdf"
+  ]
   @built "plugins/target/wasm32-unknown-unknown/release"
   @out "priv/static/plugins/web"
 
