@@ -543,8 +543,18 @@ fn handle_key<B: Hooks>(
     };
     let workspace = editor.read(cx).workspace();
     let resource = editor.read(cx).resource();
-    let name = name_in(&editor.read(cx).body().read(cx).value(), &key)
-        .or_else(|| key.strip_prefix("attachments/").map(str::to_owned));
+    let key_name = key.strip_prefix("attachments/").map(str::to_owned);
+    let link_name = name_in(&editor.read(cx).body().read(cx).value(), &key);
+    let name = match (link_name, key_name) {
+        (Some(link), Some(key_file))
+            if media_type(&link) == "application/octet-stream"
+                && media_type(&key_file) != "application/octet-stream" =>
+        {
+            Some(key_file)
+        }
+        (Some(link), _) => Some(link),
+        (None, key_file) => key_file,
+    };
     let reply = this.backend().document_attachments(workspace, resource);
     settle_in(this, window, cx, reply, move |this, result, window, cx| {
         let Some(attachment) = result.ok().and_then(|map| map.get(&key).copied()) else {
