@@ -824,8 +824,15 @@ impl<B: Hooks> Workbench<B> {
                     .into_any_element()
             });
         }
-        pages.push(editor_page(cx.entity().downgrade()));
-        pages.push(core_plugins_page(cx.entity().downgrade()));
+        let editor = editor_page(cx.entity().downgrade());
+        let core = core_plugins_page(cx.entity().downgrade());
+        if let Some(pos) = pages.iter().position(|p| p.id == "plugins") {
+            pages.insert(pos, editor);
+            pages.insert(pos + 1, core);
+        } else {
+            pages.push(editor);
+            pages.push(core);
+        }
         let this = cx.entity().downgrade();
         let keymap = self.editing.keymap.clone();
         let shortcuts = cx.new(|cx| super::shortcuts::ShortcutsView::new(this, keymap, cx));
