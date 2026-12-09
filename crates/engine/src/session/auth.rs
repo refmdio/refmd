@@ -305,7 +305,8 @@ impl Authorization {
                         let _ = respond(&mut socket, 400, PAGE_FAILED).await;
                         return Err(AuthError::Denied("no authorization code".into()));
                     };
-                    let _ = respond(&mut socket, 200, PAGE_SIGNED_IN).await;
+                    let target = format!("{}/", self.server.origin());
+                    let _ = respond_redirect(&mut socket, &target).await;
                     return Ok(Zeroizing::new(code));
                 }
             }
@@ -347,10 +348,24 @@ async fn read_request(
     (socket, target)
 }
 
-const PAGE_SIGNED_IN: &str = "<!doctype html><meta charset=utf-8><title>RefMD</title>\
-<p>You are signed in. You can close this tab and return to RefMD.</p>";
 const PAGE_FAILED: &str = "<!doctype html><meta charset=utf-8><title>RefMD</title>\
 <p>The sign-in was not completed. Return to RefMD and try again.</p>";
+
+async fn respond_redirect(
+    socket: &mut tokio::net::TcpStream,
+    location: &str,
+) -> std::io::Result<()> {
+    let body = format!(
+        "<!doctype html><meta charset=utf-8><title>RefMD</title>\
+         <p>Signed in. Continuing to <a href=\"{location}\">RefMD</a> to approve this device…</p>"
+    );
+    let response = format!(
+        "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    socket.write_all(response.as_bytes()).await?;
+    socket.shutdown().await
+}
 
 async fn respond(
     socket: &mut tokio::net::TcpStream,
@@ -358,7 +373,6 @@ async fn respond(
     body: &str,
 ) -> std::io::Result<()> {
     let reason = match status {
-        200 => "OK",
         400 => "Bad Request",
         _ => "Not Found",
     };
@@ -583,7 +597,9 @@ mod tests {
             http::request("GET", &callback, &[], None).await.unwrap()
         });
         let tokens = authorization.finish().await.unwrap();
-        assert_eq!(browser.await.unwrap().status, 200);
+        let reply = browser.await.unwrap();
+        assert_eq!(reply.status, 302);
+        assert_eq!(reply.location.as_deref(), Some(format!("{}/", server.origin()).as_str()));
         assert_eq!(tokens.refresh_token(), Some("refresh-2"));
 
         let refreshed = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -636,6 +652,6 @@ mod tests {
             .expect("the sign-in finishes")
             .unwrap();
         assert_eq!(tokens.refresh_token(), Some("refresh-2"));
-        assert_eq!(browser.await.unwrap(), 200);
+        assert_eq!(browser.await.unwrap(), 302);
     }
 }
