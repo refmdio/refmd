@@ -34,6 +34,7 @@ pub struct PdfViewer {
     name: String,
     raw: Option<Arc<Vec<u8>>>,
     page_count: usize,
+    start_page: usize,
     zoom_index: usize,
     error: Option<String>,
 }
@@ -44,6 +45,7 @@ impl Default for PdfViewer {
             name: String::new(),
             raw: None,
             page_count: 0,
+            start_page: 1,
             zoom_index: DEFAULT_ZOOM_INDEX,
             error: None,
         }
@@ -58,13 +60,34 @@ impl PdfViewer {
         match Pdf::new(data.clone()) {
             Ok(pdf) if !pdf.pages().is_empty() => {
                 self.page_count = pdf.pages().len();
+                self.start_page = self.start_page.clamp(1, self.page_count);
                 self.raw = Some(data);
                 self.error = None;
             }
             _ => {
                 self.page_count = 0;
+                self.start_page = 1;
                 self.raw = None;
                 self.error = Some("This file is not a valid PDF document.".to_owned());
+            }
+        }
+    }
+
+    fn apply_fragment(&mut self, fragment: Option<&str>) {
+        let Some(frag) = fragment else {
+            return;
+        };
+        for pair in frag.trim_start_matches('#').split('&') {
+            if let Some((k, v)) = pair.split_once('=')
+                && k.eq_ignore_ascii_case("page")
+                && let Ok(page) = v.trim().parse::<usize>()
+                && page >= 1
+            {
+                self.start_page = if self.page_count > 0 {
+                    page.min(self.page_count)
+                } else {
+                    page
+                };
             }
         }
     }
@@ -81,7 +104,9 @@ impl PdfViewer {
         let interpreter = InterpreterSettings::default();
         let render_settings = RenderSettings::default();
         let mut rendered = Vec::new();
-        for (index, page) in pdf.pages().iter().take(MAX_PAGES).enumerate() {
+        let skip = self.start_page.saturating_sub(1);
+        for (offset, page) in pdf.pages().iter().skip(skip).take(MAX_PAGES).enumerate() {
+            let page_num = skip + offset + 1;
             let (pt_w, pt_h) = page.render_dimensions();
             if pt_w <= 0.0 || pt_h <= 0.0 {
                 continue;
@@ -113,7 +138,7 @@ impl PdfViewer {
             };
             let data_url = format!("data:image/png;base64,{}", Base64::encode_string(&png_bytes));
             rendered.push(json!({
-                "number": index + 1,
+                "number": page_num,
                 "image": data_url,
                 "width": display_w,
                 "height": display_h,
@@ -129,16 +154,20 @@ impl PdfViewer {
             Vec::new()
         };
         let counter = if self.page_count > 0 {
-            format!("1 of {}", self.page_count)
+            format!("{} of {}", self.start_page.clamp(1, self.page_count), self.page_count)
         } else {
             "0 of 0".to_owned()
         };
+        let multi_page = self.page_count > 1;
         json!({
             "template": "viewer",
             "title": if self.name.is_empty() { "PDF".to_owned() } else { self.name.clone() },
             "data": {
                 "name": if self.name.is_empty() { "PDF".to_owned() } else { self.name.clone() },
                 "page_counter": counter,
+                "multi_page": multi_page,
+                "has_prev": self.start_page > 1,
+                "has_next": self.start_page < self.page_count,
                 "can_zoom_out": self.zoom_index > 0,
                 "can_zoom_in": self.zoom_index + 1 < ZOOM_LEVELS.len(),
                 "pages": pages,
@@ -153,6 +182,8 @@ impl Plugin for PdfViewer {
         match method {
             "plugin.activate" | "view.close" => Ok(Value::Null),
             "view.open" => {
+                self.start_page = 1;
+                self.apply_fragment(params["fragment"].as_str());
                 if let Some(attachment) = params["attachment"].as_str() {
                     let reply: Value =
                         call("attachment.get", &json!({ "attachment": attachment }))?;
@@ -166,6 +197,8 @@ impl Plugin for PdfViewer {
             }
             "view.event" => {
                 match params["action"].as_str() {
+                    Some("prev_page") if self.start_page > 1 => self.start_page -= 1,
+                    Some("next_page") if self.start_page < self.page_count => self.start_page += 1,
                     Some("zoom_out") => self.zoom_index = self.zoom_index.saturating_sub(1),
                     Some("zoom_in") if self.zoom_index + 1 < ZOOM_LEVELS.len() => {
                         self.zoom_index += 1;
@@ -245,5 +278,14 @@ mod tests {
         viewer.load_bytes("bad.pdf".into(), b"not a pdf".to_vec());
         assert!(viewer.error.is_some());
         assert!(viewer.view()["data"]["pages"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn applies_page_fragment_and_clamps() {
+        let mut viewer = PdfViewer::default();
+        viewer.apply_fragment(Some("page=3&height=400"));
+        assert_eq!(viewer.start_page, 3);
+        viewer.load_bytes("demo.pdf".into(), minimal_pdf());
+        assert_eq!(viewer.start_page, 1);
     }
 }

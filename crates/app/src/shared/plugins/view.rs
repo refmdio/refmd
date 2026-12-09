@@ -249,6 +249,8 @@ pub struct PluginView {
     workspace: Option<String>,
     /// The attachment shown, for an attachment viewer (section 6.19).
     attachment: Option<String>,
+    /// Optional URL fragment (e.g. `page=2&height=400`) from an inline embed.
+    fragment: Option<String>,
     /// The signed-in user's label and whether the document can be edited.
     author: Option<String>,
     editable: bool,
@@ -366,6 +368,7 @@ impl PluginView {
             document,
             workspace: None,
             attachment: None,
+            fragment: None,
             author: None,
             editable: true,
             id,
@@ -516,6 +519,22 @@ impl PluginView {
         id: impl Into<SharedString>,
         cx: &mut Context<Self>,
     ) -> Self {
+        Self::open_attachment_with_fragment(host, plugin, view, document, attachment, None, id, cx)
+    }
+
+    /// An attachment viewer with an optional URL fragment (such as
+    /// `page=2&height=400`) forwarded in `view.open` parameters.
+    #[allow(clippy::too_many_arguments)]
+    pub fn open_attachment_with_fragment(
+        host: Host,
+        plugin: impl Into<String>,
+        view: impl Into<String>,
+        document: String,
+        attachment: String,
+        fragment: Option<String>,
+        id: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let mut this = Self::blank(
             host,
             plugin.into(),
@@ -526,6 +545,7 @@ impl PluginView {
             cx,
         );
         this.attachment = Some(attachment);
+        this.fragment = fragment.filter(|f| !f.trim().is_empty());
         this.follow_theme(cx);
         this.reopen(cx);
         this
@@ -584,6 +604,9 @@ impl PluginView {
         }
         if let Some(attachment) = &self.attachment {
             params["attachment"] = attachment.clone().into();
+        }
+        if let Some(fragment) = &self.fragment {
+            params["fragment"] = fragment.clone().into();
         }
         if let Some(author) = &self.author {
             params["author"] = author.clone().into();

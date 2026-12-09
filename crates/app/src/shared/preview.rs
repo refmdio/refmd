@@ -147,6 +147,28 @@ pub fn attachment_key(url: &str) -> Option<&str> {
     Some(key)
 }
 
+/// Parses `#page=N&height=H` fragment parameters from an attachment embed URL.
+pub fn parse_embed_fragment(url: &str) -> (Option<String>, Option<u32>) {
+    let Some((_, raw)) = url.trim().split_once('#') else {
+        return (None, None);
+    };
+    let frag = raw.trim();
+    if frag.is_empty() {
+        return (None, None);
+    }
+    let mut height = None;
+    for pair in frag.split('&') {
+        if let Some((k, v)) = pair.split_once('=')
+            && k.eq_ignore_ascii_case("height")
+            && let Ok(n) = v.trim().parse::<u32>()
+            && (160..=1600).contains(&n)
+        {
+            height = Some(n);
+        }
+    }
+    (Some(frag.to_owned()), height)
+}
+
 /// Resolves a relative attachment URL (`./attachments/<name>`) against the
 /// document's attachment map.
 pub fn resolve_attachment(
@@ -386,6 +408,8 @@ struct EmbeddedViewer {
     view: String,
     document: String,
     attachment: String,
+    fragment: Option<String>,
+    height: Option<u32>,
 }
 
 /// The preview of a document's text.
@@ -500,8 +524,12 @@ impl Preview {
     ) -> Option<Entity<super::plugins::view::PluginView>> {
         let host = self.plugin_host.clone()?;
         let cache_key = format!(
-            "att\0{}\0{}\0{}\0{}",
-            viewer.plugin, viewer.view, viewer.document, viewer.attachment
+            "att\0{}\0{}\0{}\0{}\0{}",
+            viewer.plugin,
+            viewer.view,
+            viewer.document,
+            viewer.attachment,
+            viewer.fragment.as_deref().unwrap_or(""),
         );
         let entity = self
             .block_views
@@ -510,12 +538,13 @@ impl Preview {
             .or_insert_with(|| {
                 let id = format!("inline-viewer-{}-{}", viewer.view, viewer.attachment);
                 cx.new(|cx| {
-                    super::plugins::view::PluginView::open_attachment(
+                    super::plugins::view::PluginView::open_attachment_with_fragment(
                         host,
                         viewer.plugin.clone(),
                         viewer.view.clone(),
                         viewer.document.clone(),
                         viewer.attachment.clone(),
+                        viewer.fragment.clone(),
                         id,
                         cx,
                     )
@@ -835,6 +864,7 @@ impl Render for Preview {
                             document.encode(),
                             attachment.encode()
                         );
+                        let (fragment, height) = parse_embed_fragment(&image.url);
                         return Some(
                             MarkdownNode::new(
                                 VIEWER_NODE,
@@ -843,6 +873,8 @@ impl Render for Preview {
                                     view: viewer.id,
                                     document: doc_id,
                                     attachment: att_id,
+                                    fragment,
+                                    height,
                                 },
                             )
                             .text(label.clone())
@@ -970,7 +1002,13 @@ impl Render for Preview {
                     .ok()
                     .flatten();
                 match entity {
-                    Some(entity) => div().w_full().my_2().child(entity).into_any_element(),
+                    Some(entity) => {
+                        let mut wrap = div().w_full().my_2();
+                        if let Some(height) = embedded.height {
+                            wrap = wrap.max_h(px(height as f32 + 39.)).overflow_hidden();
+                        }
+                        wrap.child(entity).into_any_element()
+                    }
                     None => div().into_any_element(),
                 }
             })
@@ -1217,5 +1255,21 @@ mod tests {
         // Explicit WxH within column width is preserved.
         let (w, h) = super::fit_image_size(1200., 600., 640., Some(400), Some(250));
         assert_eq!((w, h), (400., 250.));
+    }
+
+    #[test]
+    fn parses_embed_fragments() {
+        assert_eq!(
+            super::parse_embed_fragment("./attachments/doc.pdf#page=3&height=420"),
+            (Some("page=3&height=420".into()), Some(420))
+        );
+        assert_eq!(
+            super::parse_embed_fragment("./attachments/doc.pdf#height=50"),
+            (Some("height=50".into()), None)
+        );
+        assert_eq!(
+            super::parse_embed_fragment("./attachments/doc.pdf"),
+            (None, None)
+        );
     }
 }
