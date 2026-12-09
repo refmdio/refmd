@@ -1052,7 +1052,8 @@ pub(crate) fn agent_share_prompt(
         "You have temporary access to RefMD content via an end-to-end encrypted share link.\n\n\
          - Permission: {permission}\n\
          - Share link: {url}\n\n\
-         Use the local `refmd` CLI to inspect and work with it (all encryption/decryption happens locally):\n\n\
+         Use the local `refmd` CLI to inspect and work with it (all encryption/decryption happens locally).\n\
+         If `refmd` is not installed, obtain the signed `refmd-cli` archive for your platform from the official releases (https://github.com/refmdio/refmd/releases) and verify it against `SHA256SUMS` before running.\n\n\
          ```sh\n\
          {commands}\
          ```\n"
@@ -1071,6 +1072,7 @@ mod prompt_tests {
             ShareLevel::View,
             false,
         );
+        assert!(view.contains("https://github.com/refmdio/refmd/releases"));
         assert!(view.contains("refmd share read"));
         assert!(view.contains("refmd share comments"));
         assert!(!view.contains("refmd share comment "));
