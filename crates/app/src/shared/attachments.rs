@@ -582,18 +582,43 @@ fn handle<B: Hooks>(
     else {
         return;
     };
+    let document = editor.as_ref().map(|editor| editor.read(cx).resource());
     let name = name.unwrap_or_else(|| tr("attachments.unnamed").to_string());
     let file = File {
         source,
         workspace,
+        document,
         attachment,
         name,
     };
     match request {
         Request::Choose => choose(this, file, window, cx),
         Request::Save => confirm(this, file, Request::Save, window, cx),
-        Request::Open => confirm(this, file, Request::Open, window, cx),
+        Request::Open => open_or_confirm(this, file, window, cx),
     }
+}
+
+/// Opens the attachment in an enabled plugin viewer tab (such as the PDF
+/// viewer) when one handles its media type, falling back to external open.
+fn open_or_confirm<B: Hooks>(
+    this: &mut Workbench<B>,
+    file: File,
+    window: &mut Window,
+    cx: &mut Context<Workbench<B>>,
+) {
+    if let Some(document) = file.document
+        && this.open_attachment_viewer(
+            file.workspace,
+            document,
+            file.attachment,
+            &file.name,
+            window,
+            cx,
+        )
+    {
+        return;
+    }
+    confirm(this, file, Request::Open, window, cx);
 }
 
 /// An attachment the user acts on.
@@ -601,6 +626,7 @@ fn handle<B: Hooks>(
 struct File {
     source: Rc<dyn AttachmentSource>,
     workspace: ItemId,
+    document: Option<ItemId>,
     attachment: ItemId,
     name: String,
 }
@@ -653,7 +679,7 @@ fn choose<B: Hooks>(
                                         window.close_dialog(cx);
                                         let file = open_file.clone();
                                         open.update(cx, |this, cx| {
-                                            confirm(this, file, Request::Open, window, cx)
+                                            open_or_confirm(this, file, window, cx)
                                         })
                                         .ok();
                                     }),
