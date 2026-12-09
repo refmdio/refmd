@@ -1,0 +1,18 @@
+[package]
+name = "refmd-plugin-slides"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The official Marp-compatible slide deck preview plugin for RefMD."
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+refmd-plugin-sdk = { path = "../../crates/plugin-sdk" }
+serde_json = "1.0.154"
+
+[lints]
+workspace = true

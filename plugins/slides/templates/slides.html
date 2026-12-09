@@ -1,0 +1,60 @@
+<section id="stage" class="slides-root" data-keys="ArrowLeft ArrowRight ArrowUp ArrowDown Space PageUp PageDown Home End n g">
+  <header class="slides-toolbar">
+    <div class="slides-nav">
+      <button id="prev" class="slides-btn" data-click="prev" {% if not can_prev %}disabled{% endif %} aria-label="{{ t('prev') }}">‹</button>
+      <span class="slides-counter">{{ counter }}</span>
+      <button id="next" class="slides-btn" data-click="next" {% if not can_next %}disabled{% endif %} aria-label="{{ t('next') }}">›</button>
+    </div>
+    <div class="slides-actions">
+      <span class="slides-badge">{{ theme }}</span>
+      <button id="toggle-follow" class="slides-chip {% if follow_cursor %}active{% endif %}" data-click="toggle-follow">{{ t('follow') }}</button>
+      <button id="toggle-notes" class="slides-chip {% if show_notes %}active{% endif %}" data-click="toggle-notes">{{ t('notes') }}</button>
+      <button id="toggle-overview" class="slides-chip {% if overview %}active{% endif %}" data-click="toggle-overview">{% if overview %}{{ t('slide_view') }}{% else %}{{ t('overview') }}{% endif %}</button>
+    </div>
+  </header>
+
+  {% if overview %}
+  <div class="slides-grid">
+    {% for item in slides %}
+    <button id="jump-{{ item.index }}" class="slides-thumb {% if item.active %}active{% endif %}" data-click="jump-{{ item.index }}">
+      <span class="slides-thumb-num">{{ item.number }}</span>
+      <span class="slides-thumb-title">{{ item.summary }}</span>
+    </button>
+    {% endfor %}
+  </div>
+  {% else %}
+  <div class="slides-stage">
+    <article class="{{ slide_class }}">
+      {% if header %}
+      <div class="slide-header">{{ header }}</div>
+      {% endif %}
+      <div class="slide-body">
+        {% if body %}
+        <refmd-markdown class="slide-markdown">{{ body }}</refmd-markdown>
+        {% else %}
+        <p class="slide-empty">{{ t('empty') }}</p>
+        {% endif %}
+      </div>
+      {% if footer or paginate %}
+      <div class="slide-footer">
+        <span class="slide-footer-text">{{ footer }}</span>
+        {% if paginate %}
+        <span class="slide-page-num">{{ page_label }}</span>
+        {% endif %}
+      </div>
+      {% endif %}
+    </article>
+
+    {% if show_notes %}
+    <aside class="slides-notes">
+      <div class="slides-notes-title">{{ t('notes') }}</div>
+      {% if notes %}
+      <p class="slides-notes-body">{{ notes }}</p>
+      {% else %}
+      <p class="slides-notes-empty">{{ t('no_notes') }}</p>
+      {% endif %}
+    </aside>
+    {% endif %}
+  </div>
+  {% endif %}
+</section>

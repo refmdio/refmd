@@ -24,7 +24,8 @@ defmodule Mix.Tasks.Refmd.WebPlugins do
     "refmd-plugin-mermaid",
     "refmd-plugin-math",
     "refmd-plugin-journal",
-    "refmd-plugin-pdf"
+    "refmd-plugin-pdf",
+    "refmd-plugin-slides"
   ]
   @built "plugins/target/wasm32-unknown-unknown/release"
   @out "priv/static/plugins/web"

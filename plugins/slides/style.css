@@ -1,0 +1,237 @@
+.slides-root {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-height: 100vh;
+  background: var(--muted-background);
+}
+
+.slides-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  column-gap: 12px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--border);
+  background: var(--background);
+}
+
+.slides-nav {
+  display: flex;
+  align-items: center;
+  column-gap: 6px;
+}
+
+.slides-actions {
+  display: flex;
+  align-items: center;
+  column-gap: 6px;
+}
+
+.slides-btn {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--background);
+  color: var(--foreground);
+  font-size: 16px;
+}
+
+.slides-btn:hover {
+  background: var(--secondary-background);
+}
+
+.slides-counter {
+  min-width: 56px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--muted-foreground);
+}
+
+.slides-badge {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--muted-background);
+  color: var(--muted-foreground);
+  font-size: 11px;
+}
+
+.slides-chip {
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 12px;
+}
+
+.slides-chip:hover {
+  background: var(--secondary-background);
+  color: var(--foreground);
+}
+
+.slides-chip.active {
+  border-color: var(--ring);
+  background: var(--accent-background);
+  color: var(--link);
+}
+
+.slides-stage {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  row-gap: 16px;
+  padding: 24px 20px;
+  flex-grow: 1;
+}
+
+.slide-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  width: 100%;
+  max-width: 920px;
+  min-height: 480px;
+  padding: 36px 48px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--background);
+  color: var(--foreground);
+}
+
+.ratio-4-3 {
+  max-width: 760px;
+  min-height: 540px;
+}
+
+.theme-gaia {
+  border-width: 2px;
+  background: var(--card);
+}
+
+.theme-uncover {
+  text-align: center;
+  padding: 48px 56px;
+}
+
+.theme-dark,
+.slide-invert {
+  background: var(--foreground);
+  color: var(--background);
+  border-color: var(--border);
+}
+
+.slide-lead {
+  justify-content: center;
+  align-items: center;
+  text-align: center;
+}
+
+.slide-header {
+  font-size: 12px;
+  color: var(--muted-foreground);
+  padding-bottom: 12px;
+}
+
+.slide-body {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  flex-grow: 1;
+  width: 100%;
+  padding: 12px 0;
+}
+
+.slide-markdown {
+  font-size: 18px;
+  line-height: 30px;
+}
+
+.slide-empty {
+  color: var(--muted-foreground);
+  text-align: center;
+  font-size: 14px;
+}
+
+.slide-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-top: 12px;
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+
+.slides-notes {
+  display: flex;
+  flex-direction: column;
+  row-gap: 6px;
+  width: 100%;
+  max-width: 920px;
+  padding: 14px 18px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--background);
+}
+
+.slides-notes-title {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted-foreground);
+}
+
+.slides-notes-body {
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--foreground);
+}
+
+.slides-notes-empty {
+  font-size: 13px;
+  color: var(--muted-foreground);
+}
+
+.slides-grid {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 12px;
+  row-gap: 12px;
+  padding: 20px;
+}
+
+.slides-thumb {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  row-gap: 6px;
+  width: 220px;
+  min-height: 110px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--background);
+  text-align: left;
+}
+
+.slides-thumb:hover {
+  border-color: var(--ring);
+  background: var(--secondary-background);
+}
+
+.slides-thumb.active {
+  border-color: var(--ring);
+  background: var(--accent-background);
+}
+
+.slides-thumb-num {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted-foreground);
+}
+
+.slides-thumb-title {
+  font-size: 14px;
+  color: var(--foreground);
+}
