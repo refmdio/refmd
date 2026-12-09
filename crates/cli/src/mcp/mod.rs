@@ -155,17 +155,73 @@ pub struct Server<'a> {
     /// Whether the client of an `initialize` handshake can ask the user.
     legacy_elicitation: bool,
     pending: BTreeMap<String, Pending>,
+    /// The document currently advertised over live presence.
+    active_presence: Option<(refmd_engine::Id, refmd_engine::Id)>,
+    /// Whether an explicit presence display name was configured by `--name`.
+    custom_name: bool,
+}
+
+impl Drop for Server<'_> {
+    fn drop(&mut self) {
+        if let Some((workspace, resource)) = self.active_presence.take()
+            && let Some(presence) = self.remote.presence()
+        {
+            presence.close(workspace, resource);
+        }
+    }
 }
 
 impl<'a> Server<'a> {
+    #[cfg(test)]
     pub fn new(remote: &'a mut dyn Remote, access: Access) -> Self {
+        Self::new_with_name(remote, access, None)
+    }
+
+    pub fn new_with_name(
+        remote: &'a mut dyn Remote,
+        access: Access,
+        name: Option<String>,
+    ) -> Self {
+        let custom_name = name
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|n| !n.is_empty());
+        if let Some(presence) = remote.presence() {
+            let initial = name
+                .map(|n| n.trim().to_owned())
+                .filter(|n| !n.is_empty())
+                .or_else(|| Some("AI Agent".to_owned()));
+            presence.set_display_name(initial);
+        }
         Self {
             remote,
             access,
             legacy: None,
             legacy_elicitation: false,
             pending: BTreeMap::new(),
+            active_presence: None,
+            custom_name,
         }
+    }
+
+    fn show_presence(
+        &mut self,
+        workspace: refmd_engine::Id,
+        resource: refmd_engine::Id,
+        anchor: usize,
+        head: usize,
+    ) {
+        let Some(presence) = self.remote.presence() else {
+            return;
+        };
+        if let Some((prev_ws, prev_res)) = self.active_presence
+            && (prev_ws, prev_res) != (workspace, resource)
+        {
+            presence.close(prev_ws, prev_res);
+        }
+        presence.open(workspace, resource);
+        presence.update(workspace, resource, anchor, head);
+        self.active_presence = Some((workspace, resource));
     }
 
     /// Serves messages from `input` until it ends, writing replies to
@@ -363,6 +419,17 @@ impl<'a> Server<'a> {
             .get("capabilities")
             .and_then(|capabilities| capabilities.get("elicitation"))
             .is_some_and(supports_form);
+        if !self.custom_name
+            && let Some(client_name) = params
+                .get("clientInfo")
+                .and_then(|info| info.get("name"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|n| !n.is_empty())
+            && let Some(presence) = self.remote.presence()
+        {
+            presence.set_display_name(Some(client_name.to_owned()));
+        }
         json!({
             "protocolVersion": version,
             "capabilities": capabilities(),
@@ -420,15 +487,22 @@ impl<'a> Server<'a> {
                 Confirmation::Refused(message) => return Ok(tool_failure(&message)),
             }
         }
-        let mut runner = Runner {
-            remote: &mut *self.remote,
-            access: &self.access,
+        let outcome = {
+            let mut runner = Runner {
+                remote: &mut *self.remote,
+                access: &self.access,
+            };
+            runner.call(name, arguments)
         };
-        Ok(match runner.call(name, arguments) {
+        Ok(match outcome {
             Ok(Output {
                 content,
                 structured,
+                presence,
             }) => {
+                if let Some((workspace, resource, anchor, head)) = presence {
+                    self.show_presence(workspace, resource, anchor, head);
+                }
                 let mut result = json!({ "content": content, "isError": false });
                 if let Some(structured) = structured {
                     result["structuredContent"] = structured;

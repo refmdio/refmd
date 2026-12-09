@@ -140,6 +140,22 @@ impl Engine {
         sent: u64,
         generations: &mut Generations,
     ) -> Result<Vec<u8>, Error> {
+        self.seal_presence_with_name(workspace, resource, (anchor, head), sent, None, generations)
+    }
+
+    /// Seals this device's selection in a document like [`Engine::seal_presence`],
+    /// optionally overriding the display name shown on other devices' cursors
+    /// without changing the account's own display name.
+    pub fn seal_presence_with_name(
+        &self,
+        workspace: Id,
+        resource: Id,
+        selection: (usize, usize),
+        sent: u64,
+        display_name: Option<&str>,
+        generations: &mut Generations,
+    ) -> Result<Vec<u8>, Error> {
+        let (anchor, head) = selection;
         let view = self.workspace(&workspace).ok_or(Error::NoWorkspace)?;
         let latest = view.log().current();
         let version = view
@@ -152,11 +168,15 @@ impl Engine {
             .ok_or(Error::Refused("no key for the document"))?;
         let (_, certificate, _, _) = self.identity()?;
         let text = document::load(connection, workspace, resource, &certificate)?;
+        let name = match display_name.map(str::trim).filter(|n| !n.is_empty()) {
+            Some(override_name) => presence_name(Some(override_name.to_owned())),
+            None => presence_name(self.own_display_name()?),
+        };
         let state = PresenceState {
             sent,
             anchor: text.cursor_at(anchor).unwrap_or_default(),
             head: text.cursor_at(head).unwrap_or_default(),
-            name: presence_name(self.own_display_name()?),
+            name,
         };
         let mut base = b"presence".to_vec();
         base.extend_from_slice(&workspace.0);
@@ -322,6 +342,9 @@ mod hub {
         /// The open documents and the last selection sent for each, sent
         /// again after a reconnection.
         open: Mutex<BTreeMap<Document, Option<(usize, usize)>>>,
+        /// Optional device-local display name for presence cursors (e.g. an AI
+        /// tool or CLI session), leaving the account's own display name intact.
+        display_name: Mutex<Option<String>>,
     }
 
     impl Default for PresenceHub {
@@ -334,11 +357,21 @@ mod hub {
                 events,
                 taken: Mutex::new(Some(taken)),
                 open: Mutex::default(),
+                display_name: Mutex::default(),
             }
         }
     }
 
     impl PresenceHub {
+        /// Overrides the display name reported in presence updates sent by this
+        /// session without altering the account's profile.
+        pub fn set_display_name(&self, name: Option<String>) {
+            if let Ok(mut slot) = self.display_name.lock() {
+                *slot = name
+                    .map(|n| n.trim().to_owned())
+                    .filter(|n| !n.is_empty());
+            }
+        }
         /// Joins the presence of a document that this device opened.
         pub fn open(&self, workspace: Id, resource: Id) {
             if let Ok(mut open) = self.open.lock() {
@@ -386,7 +419,8 @@ mod hub {
             for (document, at) in open {
                 self.join(&engine, client, &mut joined, document).await;
                 if let Some((anchor, head)) = at {
-                    send(&engine, &joined, &mut generations, document, anchor, head).await;
+                    self.send(&engine, &joined, &mut generations, document, anchor, head)
+                        .await;
                 }
             }
             // Commands queued while disconnected are covered by the above.
@@ -410,7 +444,8 @@ mod hub {
                         if !joined.contains_key(&document) {
                             self.join(&engine, client, &mut joined, document).await;
                         }
-                        send(&engine, &joined, &mut generations, document, anchor, head).await;
+                        self.send(&engine, &joined, &mut generations, document, anchor, head)
+                            .await;
                     }
                     Command::Close(document) => {
                         if let Some(channel) = joined.remove(&document) {
@@ -463,30 +498,39 @@ mod hub {
             });
             joined.insert(document, channel);
         }
-    }
 
-    async fn send(
-        engine: &Arc<Mutex<Engine>>,
-        joined: &BTreeMap<Document, NativeChannel>,
-        generations: &mut Generations,
-        document: Document,
-        anchor: usize,
-        head: usize,
-    ) {
-        let Some(channel) = joined.get(&document) else {
-            return;
-        };
-        let sent = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|elapsed| elapsed.as_millis() as u64)
-            .unwrap_or(0);
-        let sealed = engine.lock().ok().and_then(|engine| {
-            engine
-                .seal_presence(document.0, document.1, anchor, head, sent, generations)
-                .ok()
-        });
-        if let Some(bytes) = sealed {
-            let _ = channel.cast("presence", Payload::Binary(bytes)).await;
+        async fn send(
+            &self,
+            engine: &Arc<Mutex<Engine>>,
+            joined: &BTreeMap<Document, NativeChannel>,
+            generations: &mut Generations,
+            document: Document,
+            anchor: usize,
+            head: usize,
+        ) {
+            let Some(channel) = joined.get(&document) else {
+                return;
+            };
+            let sent = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|elapsed| elapsed.as_millis() as u64)
+                .unwrap_or(0);
+            let override_name = self.display_name.lock().ok().and_then(|n| n.clone());
+            let sealed = engine.lock().ok().and_then(|engine| {
+                engine
+                    .seal_presence_with_name(
+                        document.0,
+                        document.1,
+                        (anchor, head),
+                        sent,
+                        override_name.as_deref(),
+                        generations,
+                    )
+                    .ok()
+            });
+            if let Some(bytes) = sealed {
+                let _ = channel.cast("presence", Payload::Binary(bytes)).await;
+            }
         }
     }
 }

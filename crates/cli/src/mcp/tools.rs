@@ -295,6 +295,9 @@ pub fn offered(access: &Access) -> impl Iterator<Item = &'static Tool> {
 pub struct Output {
     pub content: Vec<Value>,
     pub structured: Option<Value>,
+    /// Document and character selection `(workspace, resource, anchor, head)` to
+    /// advertise over live presence after this tool runs.
+    pub presence: Option<(Id, Id, usize, usize)>,
 }
 
 impl Output {
@@ -303,7 +306,13 @@ impl Output {
         Self {
             content: vec![text(&value.to_string())],
             structured: Some(value),
+            presence: None,
         }
+    }
+
+    fn with_presence(mut self, workspace: Id, resource: Id, anchor: usize, head: usize) -> Self {
+        self.presence = Some((workspace, resource, anchor, head));
+        self
     }
 }
 
@@ -484,6 +493,7 @@ impl Runner<'_> {
         Ok(Output {
             content: vec![self::text(&metadata.to_string()), self::text(&text)],
             structured: Some(json!({ "document": metadata, "text": text })),
+            presence: Some((workspace, item.resource, 0, 0)),
         })
     }
 
@@ -601,7 +611,7 @@ impl Runner<'_> {
         let text = arguments.optional_string("text")?.unwrap_or_default();
         let create_folders = arguments.boolean("create_folders", false)?;
         let parsed = Path::parse(&target)?;
-        let (workspace, resource) = {
+        let (workspace, resource, head) = {
             let mut engine = self.remote.lock()?;
             let workspace = items::visible_workspace(&engine, self.access, &parsed, &target)?;
             items::check(&engine, self.access, workspace, None, Action::Edit, &target)?;
@@ -623,9 +633,11 @@ impl Runner<'_> {
             let resource =
                 engine.create_document(workspace, title, KIND_MARKDOWN, parent, now())?;
             engine.set_document_text(workspace, resource, &text, now())?;
-            (workspace, resource)
+            (workspace, resource, text.chars().count())
         };
-        self.changed(workspace, resource, Map::new())
+        Ok(self
+            .changed(workspace, resource, Map::new())?
+            .with_presence(workspace, resource, 0, head))
     }
 
     fn edit(&mut self, arguments: &Arguments<'_>) -> Result<Output, CliError> {
@@ -634,12 +646,13 @@ impl Runner<'_> {
             Some(Value::Array(edits)) if !edits.is_empty() => edits,
             _ => return Err(CliError::usage("`edits` must list at least one edit")),
         };
-        let (workspace, resource) = {
+        let (workspace, resource, anchor, head) = {
             let mut engine = self.remote.lock()?;
             let (workspace, item) =
                 items::document(&engine, self.access, &reference, Action::Edit)?;
             self.check_shared_item(&engine, workspace, item.resource, &reference)?;
             let mut text = engine.document_text(workspace, item.resource)?;
+            let mut last_range = (0usize, 0usize);
             for (index, edit) in edits.iter().enumerate() {
                 let number = index + 1;
                 let (Some(old), Some(new)) = (
@@ -660,7 +673,12 @@ impl Runner<'_> {
                     .map(|(position, _)| position)
                     .collect();
                 match found.as_slice() {
-                    [position] => text.replace_range(*position..position + old.len(), new),
+                    [position] => {
+                        let start_chars = text[..*position].chars().count();
+                        let end_chars = start_chars + new.chars().count();
+                        text.replace_range(*position..position + old.len(), new);
+                        last_range = (start_chars, end_chars);
+                    }
                     [] => {
                         return Err(CliError::usage(format!(
                             "edit {number}: `old_text` does not occur in the document; read it again and copy \
@@ -677,27 +695,31 @@ impl Runner<'_> {
                 }
             }
             engine.set_document_text(workspace, item.resource, &text, now())?;
-            (workspace, item.resource)
+            (workspace, item.resource, last_range.0, last_range.1)
         };
         let mut extra = Map::new();
         extra.insert("edits".into(), json!(edits.len()));
-        self.changed(workspace, resource, extra)
+        Ok(self
+            .changed(workspace, resource, extra)?
+            .with_presence(workspace, resource, anchor, head))
     }
 
     fn replace(&mut self, arguments: &Arguments<'_>) -> Result<Output, CliError> {
         let reference = arguments.string("document")?;
         let text = arguments.string("text")?;
-        let (workspace, resource, changed) = {
+        let (workspace, resource, changed, head) = {
             let mut engine = self.remote.lock()?;
             let (workspace, item) =
                 items::document(&engine, self.access, &reference, Action::Edit)?;
             self.check_shared_item(&engine, workspace, item.resource, &reference)?;
             let changed = engine.set_document_text(workspace, item.resource, &text, now())?;
-            (workspace, item.resource, changed)
+            (workspace, item.resource, changed, text.chars().count())
         };
         let mut extra = Map::new();
         extra.insert("changed".into(), json!(changed));
-        self.changed(workspace, resource, extra)
+        Ok(self
+            .changed(workspace, resource, extra)?
+            .with_presence(workspace, resource, 0, head))
     }
 
     fn create_folder(&mut self, arguments: &Arguments<'_>) -> Result<Output, CliError> {

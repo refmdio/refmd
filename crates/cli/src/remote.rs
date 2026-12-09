@@ -32,6 +32,11 @@ pub trait Remote {
     /// without waiting.
     fn refresh(&mut self) {}
 
+    /// The live presence hub of this session, if connected to a server.
+    fn presence(&self) -> Option<&Arc<refmd_engine::presence::PresenceHub>> {
+        None
+    }
+
     /// Locks the engine.
     fn lock(&self) -> Result<MutexGuard<'_, Engine>, CliError> {
         self.engine()
@@ -185,6 +190,10 @@ impl Online {
 impl Remote for Online {
     fn engine(&self) -> &Arc<Mutex<Engine>> {
         self.session.engine()
+    }
+
+    fn presence(&self) -> Option<&Arc<refmd_engine::presence::PresenceHub>> {
+        Some(self.session.presence())
     }
 
     fn refresh(&mut self) {

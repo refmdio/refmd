@@ -232,6 +232,10 @@ enum Command {
         /// the server runs only on a device with limited access.
         #[arg(long)]
         full_device: bool,
+        /// Display name shown on live presence cursors while this MCP server
+        /// reads or edits documents (defaults to the MCP client name or "AI Agent").
+        #[arg(long, env = "REFMD_MCP_NAME")]
+        name: Option<String>,
     },
     /// Publishes a document as a public web page, as plaintext.
     Publish {
@@ -710,6 +714,7 @@ fn run(cli: Cli) -> Result<Report, CliError> {
             offline,
             allow_shared,
             full_device,
+            name,
         } => serve_mcp(
             &context,
             &McpOptions {
@@ -718,6 +723,7 @@ fn run(cli: Cli) -> Result<Report, CliError> {
                 offline,
                 allow_shared,
                 full_device,
+                name,
             },
         ),
     }
@@ -1197,7 +1203,7 @@ fn serve_mcp(context: &Context, options: &McpOptions) -> Result<Report, CliError
     );
     let stdin = std::io::stdin().lock();
     let stdout = std::io::stdout().lock();
-    mcp::Server::new(&mut *remote, access).serve(stdin, stdout)?;
+    mcp::Server::new_with_name(&mut *remote, access, options.name.clone()).serve(stdin, stdout)?;
     Ok(Report {
         silent: true,
         ..Report::default()
@@ -1211,6 +1217,7 @@ struct McpOptions {
     offline: bool,
     allow_shared: bool,
     full_device: bool,
+    name: Option<String>,
 }
 
 /// Whether `refmd mcp` may run on this device: a device with limited access
