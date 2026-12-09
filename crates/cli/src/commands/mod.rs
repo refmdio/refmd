@@ -243,6 +243,31 @@ pub fn cat(remote: &dyn Remote, target: &str) -> Result<Report, CliError> {
     })
 }
 
+/// Attaches a file to an existing document (encrypted end-to-end) and reports
+/// its relative Markdown path (`./attachments/...`).
+pub fn attach(
+    remote: &dyn Remote,
+    target: &str,
+    name: &str,
+    bytes: &[u8],
+) -> Result<Report, CliError> {
+    let mut engine = remote.lock()?;
+    let (workspace, item) = document(&engine, target)?;
+    let (attachment, relative_path) =
+        engine.add_named_attachment(workspace, item.resource, name, bytes, now())?;
+    Ok(Report::new(
+        relative_path.clone(),
+        json!({
+            "workspace": encode_id(&workspace),
+            "document": encode_id(&item.resource),
+            "attachment": encode_id(&attachment),
+            "path": relative_path,
+            "name": name,
+            "bytes": bytes.len(),
+        }),
+    ))
+}
+
 /// Resolves the parent folder of a new item, creating missing folders when
 /// `parents` is set. Returns the workspace, the parent, and the new item's
 /// last segment.

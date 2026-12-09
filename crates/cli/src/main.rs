@@ -248,6 +248,19 @@ enum Command {
         #[arg(long, conflicts_with = "withdraw")]
         allow_search_engines: bool,
     },
+    /// Attaches a local file to a document (encrypted end-to-end) and prints
+    /// its relative path (`attachments/...`) for Markdown links or images.
+    Attach {
+        /// Target document path or `@id`.
+        document: String,
+        /// Path to the local file to attach.
+        file: PathBuf,
+        /// Optional attachment filename (defaults to the file's basename).
+        #[arg(long)]
+        name: Option<String>,
+        #[command(flatten)]
+        change: Change,
+    },
     /// Works with documents through an E2EE share link as a guest.
     Share(share::ShareArgs),
 }
@@ -697,6 +710,26 @@ fn run(cli: Cli) -> Result<Report, CliError> {
         } => change(&context, &options, |remote| {
             commands::import(remote, &source, &path, overwrite)
         }),
+        Command::Attach {
+            document,
+            file,
+            name,
+            change: options,
+        } => {
+            let bytes = std::fs::read(&file)
+                .map_err(|error| CliError::failure(format!("{}: {error}", file.display())))?;
+            let filename = name
+                .filter(|value| !value.trim().is_empty())
+                .or_else(|| {
+                    file.file_name()
+                        .and_then(|s| s.to_str())
+                        .map(str::to_owned)
+                })
+                .ok_or_else(|| CliError::usage("give an attachment filename with --name"))?;
+            change(&context, &options, |remote| {
+                commands::attach(remote, &document, &filename, &bytes)
+            })
+        }
         Command::Share(args) => share::run(
             args,
             context.guest_root.clone(),
