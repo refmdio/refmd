@@ -13,7 +13,7 @@ use refmd_plugin_sdk::{Error, Plugin, call};
 use serde_json::{Value, json};
 
 refmd_plugin_sdk::manifest!(
-    r#"{"id":"org.refmd.pdf","name":{"en":"PDF Viewer","ja":"PDF ビューア"},"version":"0.2.0","publisher":"RefMD","description":{"en":"Renders and views PDF attachments inside RefMD.","ja":"添付された PDF ファイルをページ画像として RefMD 内で表示します。"},"format":1,"capabilities":[],"messages":{"en":{"prev":"Previous","next":"Next","no_text":"This page could not be rendered.","invalid":"This file is not a valid PDF document."},"ja":{"prev":"前へ","next":"次へ","no_text":"このページを描画できませんでした。","invalid":"有効な PDF ファイルではありません。"}},"contributes":{"viewers":[{"id":"pdf","title":{"en":"PDF","ja":"PDF"},"types":["application/pdf"]}]}}"#
+    r#"{"id":"org.refmd.pdf","name":{"en":"PDF Viewer","ja":"PDF ビューア"},"version":"0.2.0","publisher":"RefMD","description":{"en":"Renders and views PDF attachments inside RefMD.","ja":"添付された PDF ファイルをページ画像として RefMD 内で表示します。"},"format":1,"capabilities":[],"messages":{"en":{"no_text":"This PDF could not be rendered.","invalid":"This file is not a valid PDF document."},"ja":{"no_text":"この PDF を描画できませんでした。","invalid":"有効な PDF ファイルではありません。"}},"contributes":{"viewers":[{"id":"pdf","title":{"en":"PDF","ja":"PDF"},"types":["application/pdf"]}]}}"#
 );
 
 refmd_plugin_sdk::templates!(
@@ -26,15 +26,14 @@ refmd_plugin_sdk::plugin!(crate::PdfViewer);
 
 const ZOOM_LEVELS: [u32; 5] = [75, 100, 125, 150, 200];
 const DEFAULT_ZOOM_INDEX: usize = 1;
-const MAX_DISPLAY_WIDTH: f32 = 760.0;
-const MAX_RASTER_DIM: f32 = 1600.0;
+const MAX_DISPLAY_WIDTH: f32 = 720.0;
+const MAX_RASTER_DIM: f32 = 1400.0;
+const MAX_PAGES: usize = 20;
 
 pub struct PdfViewer {
     name: String,
-    size: usize,
     raw: Option<Arc<Vec<u8>>>,
     page_count: usize,
-    page: usize,
     zoom_index: usize,
     error: Option<String>,
 }
@@ -43,10 +42,8 @@ impl Default for PdfViewer {
     fn default() -> Self {
         Self {
             name: String::new(),
-            size: 0,
             raw: None,
             page_count: 0,
-            page: 0,
             zoom_index: DEFAULT_ZOOM_INDEX,
             error: None,
         }
@@ -56,8 +53,6 @@ impl Default for PdfViewer {
 impl PdfViewer {
     fn load_bytes(&mut self, name: String, bytes: Vec<u8>) {
         self.name = name;
-        self.size = bytes.len();
-        self.page = 0;
         self.zoom_index = DEFAULT_ZOOM_INDEX;
         let data = Arc::new(bytes);
         match Pdf::new(data.clone()) {
@@ -74,74 +69,79 @@ impl PdfViewer {
         }
     }
 
-    fn render_current_page(&self) -> Option<(String, u32, u32)> {
-        let data = self.raw.as_ref()?.clone();
-        let pdf = Pdf::new(data).ok()?;
-        let pages = pdf.pages();
-        let page = pages.get(self.page)?;
-        let (pt_w, pt_h) = page.render_dimensions();
-        if pt_w <= 0.0 || pt_h <= 0.0 {
-            return None;
-        }
+    fn render_pages(&self) -> Vec<Value> {
+        let Some(data) = self.raw.as_ref().cloned() else {
+            return Vec::new();
+        };
+        let Ok(pdf) = Pdf::new(data) else {
+            return Vec::new();
+        };
         let zoom = ZOOM_LEVELS[self.zoom_index] as f32 / 100.0;
-        let fit = (MAX_DISPLAY_WIDTH / pt_w).min(1.5);
-        let display_scale = (fit * zoom).max(0.25);
-        let display_w = (pt_w * display_scale).round().max(1.0) as u32;
-        let display_h = (pt_h * display_scale).round().max(1.0) as u32;
-
-        // Render at up to 1.5x display resolution while capping raster dimensions
-        // so memory and CPU stay well within plugin limits.
-        let max_side = pt_w.max(pt_h);
-        let raster_scale = (display_scale * 1.5).min(MAX_RASTER_DIM / max_side).max(0.25);
         let cache = RenderCache::new();
-        let pixmap = hayro::render(
-            page,
-            &cache,
-            &InterpreterSettings::default(),
-            &RenderSettings::default(),
-            &PixmapSettings {
-                x_scale: raster_scale,
-                y_scale: raster_scale,
-                bg_color: WHITE,
-            },
-        );
-        let png_bytes = encode_png(
-            pixmap.width() as u32,
-            pixmap.height() as u32,
-            pixmap.data_as_u8_slice(),
-        )?;
-        let data_url = format!("data:image/png;base64,{}", Base64::encode_string(&png_bytes));
-        Some((data_url, display_w, display_h))
+        let interpreter = InterpreterSettings::default();
+        let render_settings = RenderSettings::default();
+        let mut rendered = Vec::new();
+        for (index, page) in pdf.pages().iter().take(MAX_PAGES).enumerate() {
+            let (pt_w, pt_h) = page.render_dimensions();
+            if pt_w <= 0.0 || pt_h <= 0.0 {
+                continue;
+            }
+            let fit = (MAX_DISPLAY_WIDTH / pt_w).min(1.5);
+            let display_scale = (fit * zoom).max(0.25);
+            let display_w = (pt_w * display_scale).round().max(1.0) as u32;
+            let display_h = (pt_h * display_scale).round().max(1.0) as u32;
+
+            let max_side = pt_w.max(pt_h);
+            let raster_scale = (display_scale * 1.4).min(MAX_RASTER_DIM / max_side).max(0.25);
+            let pixmap = hayro::render(
+                page,
+                &cache,
+                &interpreter,
+                &render_settings,
+                &PixmapSettings {
+                    x_scale: raster_scale,
+                    y_scale: raster_scale,
+                    bg_color: WHITE,
+                },
+            );
+            let Some(png_bytes) = encode_png(
+                pixmap.width() as u32,
+                pixmap.height() as u32,
+                pixmap.data_as_u8_slice(),
+            ) else {
+                continue;
+            };
+            let data_url = format!("data:image/png;base64,{}", Base64::encode_string(&png_bytes));
+            rendered.push(json!({
+                "number": index + 1,
+                "image": data_url,
+                "width": display_w,
+                "height": display_h,
+            }));
+        }
+        rendered
     }
 
     fn view(&self) -> Value {
-        let total = self.page_count.max(1);
-        let current = self.page.min(total - 1);
-        let zoom = ZOOM_LEVELS[self.zoom_index];
-        let info = format_size(self.size);
-        let (page_image, page_width, page_height) = if self.error.is_none() {
-            match self.render_current_page() {
-                Some((url, w, h)) => (Some(url), Some(w), Some(h)),
-                None => (None, None, None),
-            }
+        let pages = if self.error.is_none() {
+            self.render_pages()
         } else {
-            (None, None, None)
+            Vec::new()
+        };
+        let counter = if self.page_count > 0 {
+            format!("1 of {}", self.page_count)
+        } else {
+            "0 of 0".to_owned()
         };
         json!({
             "template": "viewer",
             "title": if self.name.is_empty() { "PDF".to_owned() } else { self.name.clone() },
             "data": {
                 "name": if self.name.is_empty() { "PDF".to_owned() } else { self.name.clone() },
-                "info": info,
-                "page_label": format!("{} / {}", current + 1, total),
-                "has_prev": current > 0,
-                "has_next": current + 1 < total,
-                "zoom_label": format!("{zoom}%"),
+                "page_counter": counter,
                 "can_zoom_out": self.zoom_index > 0,
                 "can_zoom_in": self.zoom_index + 1 < ZOOM_LEVELS.len(),
-                "page_image": page_image,
-                "page_width": page_width,
-                "page_height": page_height,
+                "pages": pages,
                 "error": self.error.as_deref(),
             }
         })
@@ -166,8 +166,6 @@ impl Plugin for PdfViewer {
             }
             "view.event" => {
                 match params["action"].as_str() {
-                    Some("prev") => self.page = self.page.saturating_sub(1),
-                    Some("next") if self.page + 1 < self.page_count => self.page += 1,
                     Some("zoom_out") => self.zoom_index = self.zoom_index.saturating_sub(1),
                     Some("zoom_in") if self.zoom_index + 1 < ZOOM_LEVELS.len() => {
                         self.zoom_index += 1;
@@ -194,16 +192,6 @@ fn encode_png(width: u32, height: u32, rgba: &[u8]) -> Option<Vec<u8>> {
         writer.write_image_data(rgba).ok()?;
     }
     Some(out)
-}
-
-fn format_size(bytes: usize) -> String {
-    if bytes < 1024 {
-        format!("{bytes} B")
-    } else if bytes < 1024 * 1024 {
-        format!("{:.1} KB", bytes as f64 / 1024.0)
-    } else {
-        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
-    }
 }
 
 #[cfg(test)]
@@ -236,16 +224,19 @@ mod tests {
     }
 
     #[test]
-    fn renders_pdf_page_to_png_data_url() {
+    fn renders_pdf_pages_to_png_data_urls() {
         let mut viewer = PdfViewer::default();
         viewer.load_bytes("demo.pdf".into(), minimal_pdf());
         assert_eq!(viewer.page_count, 1);
         assert!(viewer.error.is_none());
         let view = viewer.view();
-        let url = view["data"]["page_image"].as_str().expect("rendered png");
+        assert_eq!(view["data"]["page_counter"].as_str(), Some("1 of 1"));
+        let pages = view["data"]["pages"].as_array().expect("pages array");
+        assert_eq!(pages.len(), 1);
+        let url = pages[0]["image"].as_str().expect("rendered png");
         assert!(url.starts_with("data:image/png;base64,"));
-        assert!(view["data"]["page_width"].as_u64().unwrap() > 0);
-        assert!(view["data"]["page_height"].as_u64().unwrap() > 0);
+        assert!(pages[0]["width"].as_u64().unwrap() > 0);
+        assert!(pages[0]["height"].as_u64().unwrap() > 0);
     }
 
     #[test]
@@ -253,6 +244,6 @@ mod tests {
         let mut viewer = PdfViewer::default();
         viewer.load_bytes("bad.pdf".into(), b"not a pdf".to_vec());
         assert!(viewer.error.is_some());
-        assert!(viewer.view()["data"]["page_image"].is_null());
+        assert!(viewer.view()["data"]["pages"].as_array().unwrap().is_empty());
     }
 }

@@ -1,65 +1,70 @@
-.pdf-viewer {
+.pdf-embed {
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  padding: 12px 16px;
-}
-
-.pdf-bar {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 10px;
-  padding-bottom: 10px;
-  border-bottom: 1px solid var(--border);
-}
-
-.pdf-meta {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-}
-
-.pdf-info {
-  font-size: 12px;
-  color: var(--muted-foreground);
-}
-
-.pdf-nav {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.pdf-page-num,
-.pdf-zoom {
-  font-size: 12px;
-  color: var(--muted-foreground);
-}
-
-.pdf-canvas {
-  display: flex;
-  justify-content: center;
-  padding: 12px;
+  width: 100%;
   border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--muted);
-  overflow: auto;
-}
-
-.pdf-page-image {
   border-radius: 4px;
-  border: 1px solid var(--border);
+  overflow: hidden;
+  background: var(--card);
+}
+
+.pdf-toolbar {
+  height: 39px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 0 8px;
+  border-bottom: 1px solid var(--border);
+  color: var(--muted-foreground);
+  font-size: 13px;
+}
+
+.pdf-counter {
+  font-size: 13px;
+  color: var(--muted-foreground);
+}
+
+.pdf-zoom-controls {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.pdf-zoom-btn {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 16px;
+}
+
+.pdf-container {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 0;
+  max-height: 680px;
+  overflow: auto;
+  background: var(--muted);
+}
+
+.pdf-page {
   background: #ffffff;
 }
 
 .pdf-empty {
+  padding: 16px;
   color: var(--muted-foreground);
   font-size: 13px;
 }
 
 .pdf-error {
+  padding: 16px;
   color: var(--danger);
   font-size: 13px;
 }

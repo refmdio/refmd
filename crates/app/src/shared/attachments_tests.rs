@@ -200,7 +200,7 @@ mod workbench {
             }])
         }
         fn document_text(&self, _: ItemId, _: ItemId) -> Reply<String> {
-            now("# Plan\n\n[notes.txt](./attachments/notes.txt)\n".to_owned())
+            now("# Plan\n\n![notes.txt](./attachments/notes.txt)\n".to_owned())
         }
         fn document_attachments(
             &self,

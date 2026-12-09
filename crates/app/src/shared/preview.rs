@@ -128,10 +128,11 @@ pub fn fenced_language(source: &str) -> Option<String> {
     })
 }
 
-/// Whether a block of Markdown embeds an attachment, which rendered editing
-/// draws as the preview does, with its images.
+/// Whether a block of Markdown embeds an attachment (`![...](./attachments/...)`),
+/// which rendered editing draws as the preview does.
 pub fn embeds_attachment(source: &str) -> bool {
-    source.contains("](./attachments/") || source.contains("](attachments/")
+    source.contains("![")
+        && (source.contains("](./attachments/") || source.contains("](attachments/"))
 }
 
 /// The normalized attachment map key (`attachments/<name>`) for a relative
@@ -868,41 +869,6 @@ impl Render for Preview {
                         .accessibility_label(label),
                     )
                 }
-                // A link alone to a file that isn't an image is drawn as the
-                // file's card.
-                [markdown_ast::Node::Link(link)] => {
-                    let key = attachment_key(&link.url)?;
-                    let attachment = attachments_for_parser.get(key).copied()?;
-                    let key_name = key.strip_prefix("attachments/").unwrap_or(key);
-                    let link_text: String = link
-                        .children
-                        .iter()
-                        .map(|child| child.to_string())
-                        .collect::<String>()
-                        .trim()
-                        .to_owned();
-                    let label = if link_text.is_empty() {
-                        key_name.to_owned()
-                    } else {
-                        link_text
-                    };
-                    let name = if super::attachments::media_type(&label)
-                        == "application/octet-stream"
-                        && super::attachments::media_type(key_name) != "application/octet-stream"
-                    {
-                        key_name.to_owned()
-                    } else {
-                        label.clone()
-                    };
-                    Some(
-                        MarkdownNode::new(
-                            FILE_NODE,
-                            super::attachments::EmbeddedFile { attachment, name },
-                        )
-                        .text(label.clone())
-                        .accessibility_label(label),
-                    )
-                }
                 // Images among other text are drawn too, each below the text
                 // before it.
                 children => {
@@ -1004,15 +970,7 @@ impl Render for Preview {
                     .ok()
                     .flatten();
                 match entity {
-                    Some(entity) => div()
-                        .w_full()
-                        .max_w(px(760.))
-                        .rounded(cx.theme().radius)
-                        .border_1()
-                        .border_color(cx.theme().border)
-                        .overflow_hidden()
-                        .child(entity)
-                        .into_any_element(),
+                    Some(entity) => div().w_full().my_2().child(entity).into_any_element(),
                     None => div().into_any_element(),
                 }
             })
