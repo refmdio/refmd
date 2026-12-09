@@ -297,7 +297,22 @@ impl<B: Hooks> Workbench<B> {
                 cx,
             ),
         ];
-        actions.extend(B::ribbon_actions(self, cx));
+        if self.core_plugins.templates {
+            actions.push(action(
+                "ribbon-insert-template",
+                Lucide::FileCode,
+                Command::InsertTemplate,
+                cx,
+            ));
+        }
+        if self.core_plugins.workspaces {
+            actions.push(action(
+                "ribbon-workspace-layouts",
+                Lucide::Columns2,
+                Command::LoadWorkspaceLayout,
+                cx,
+            ));
+        }
         // Plugins' commands that ask for a button here.
         for command in self
             .plugin_commands()
@@ -321,6 +336,21 @@ impl<B: Hooks> Workbench<B> {
                 .into_any_element(),
             );
         }
+        let mut footer_actions = B::ribbon_actions(self, cx);
+        footer_actions.push(action(
+            "ribbon-shortcuts",
+            Lucide::Keyboard,
+            Command::KeyboardShortcuts,
+            cx,
+        ));
+        footer_actions.push(ribbon_button(
+            "open-settings",
+            Lucide::Settings,
+            tr("shell.settings"),
+            cx.listener(|this, _, window, cx| {
+                this.open_settings(None, window, cx);
+            }),
+        ));
         v_flex()
             .id("ribbon")
             .role(Role::Toolbar)
@@ -355,9 +385,9 @@ impl<B: Hooks> Workbench<B> {
                 v_flex()
                     .relative()
                     .flex_1()
+                    .justify_between()
                     .items_center()
-                    .pt_2()
-                    .gap(px(6.))
+                    .py_2()
                     .child(
                         div()
                             .absolute()
@@ -367,7 +397,8 @@ impl<B: Hooks> Workbench<B> {
                             .w(px(1.))
                             .bg(theme.sidebar_border),
                     )
-                    .children(actions),
+                    .child(v_flex().items_center().gap(px(6.)).children(actions))
+                    .child(v_flex().items_center().gap(px(6.)).children(footer_actions)),
             )
             .into_any_element()
     }
@@ -1336,15 +1367,18 @@ impl<B: Hooks> Workbench<B> {
         } else {
             switcher.into_any_element()
         };
-        let settings = Button::new("open-settings")
-            .ghost()
-            .small()
-            .icon(Icon::new(Lucide::Settings))
-            .tooltip(tr("shell.settings"))
-            .accessibility_label(tr("shell.settings"))
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.open_settings(None, window, cx);
-            }));
+        let show_footer_settings = !ribbon_shown(cx);
+        let settings = show_footer_settings.then(|| {
+            Button::new("open-settings")
+                .ghost()
+                .small()
+                .icon(Icon::new(Lucide::Settings))
+                .tooltip(tr("shell.settings"))
+                .accessibility_label(tr("shell.settings"))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.open_settings(None, window, cx);
+                }))
+        });
         h_flex()
             .id("workspace-profile")
             .flex_none()
@@ -1357,7 +1391,7 @@ impl<B: Hooks> Workbench<B> {
             .themed(&chain(&["window", "sidebar", "workspace-switcher"]), cx)
             .child(div().flex_1().min_w_0().child(left_control))
             .children(B::status_actions(self, cx))
-            .child(settings)
+            .children(settings)
             .into_any_element()
     }
 

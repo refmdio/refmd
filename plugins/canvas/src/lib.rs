@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use board::CanvasDoc;
 
 refmd_plugin_sdk::manifest!(
-    r#"{"id":"org.refmd.canvas","name":{"en":"Canvas","ja":"キャンバス"},"version":"0.1.0","publisher":"RefMD","description":{"en":"Infinite whiteboard with cards, groups, arrows, and freehand vector shapes synced inside a RefMD document.","ja":"カード・グループ・矢印・手描き図形を無限キャンバス上に配置し、文書として E2EE 同期します。"},"format":1,"capabilities":[],"messages":{"en":{"card_placeholder":"New card text…","add_card":"Add card","add_group":"Add group","add_arrow":"Add arrow","clear":"Clear","items":"shapes","default_card":"Note card","default_group":"Group"},"ja":{"card_placeholder":"新しいカードのテキスト…","add_card":"カード追加","add_group":"グループ追加","add_arrow":"矢印追加","clear":"すべて消去","items":"図形","default_card":"メモカード","default_group":"グループ"}},"contributes":{"document_types":[{"id":"canvas","name":{"en":"Canvas","ja":"キャンバス"},"icon":"palette"}]}}"#
+    r#"{"id":"org.refmd.canvas","name":{"en":"Canvas","ja":"キャンバス"},"version":"0.1.0","publisher":"RefMD","description":{"en":"Infinite whiteboard with cards, groups, arrows, and freehand vector shapes synced inside a RefMD document.","ja":"カード・グループ・矢印・手描き図形を無限キャンバス上に配置し、文書として E2EE 同期します。"},"format":1,"capabilities":[],"messages":{"en":{"card_placeholder":"New card text…","add_card":"Add card","add_group":"Add group","add_arrow":"Add arrow","clear":"Clear","items":"shapes","default_card":"Note card","default_group":"Group"},"ja":{"card_placeholder":"新しいカードのテキスト…","add_card":"カード追加","add_group":"グループ追加","add_arrow":"矢印追加","clear":"すべて消去","items":"図形","default_card":"メモカード","default_group":"グループ"}},"contributes":{"document_types":[{"id":"canvas","name":{"en":"Canvas","ja":"キャンバス"},"icon":"palette"}],"commands":[{"id":"new-canvas","title":{"en":"New Canvas","ja":"新規キャンバス"},"icon":"palette","ribbon":true}]}}"#
 );
 
 refmd_plugin_sdk::templates! {
@@ -99,6 +99,26 @@ impl Plugin for CanvasPlugin {
         let key = Self::key(&params);
         match method {
             "plugin.activate" | "plugin.deactivate" | "event" => Ok(Value::Null),
+            "command.run" if params["command"] == "new-canvas" => {
+                if let Some(ws) = params["workspace"].as_str() {
+                    let created = call::<_, Value>(
+                        "document.create",
+                        &json!({
+                            "workspace": ws,
+                            "title": "Untitled Canvas",
+                            "type": "canvas",
+                            "text": CanvasDoc::default().to_document(),
+                        }),
+                    )?;
+                    if let Some(doc) = created["document"].as_str() {
+                        let _ = call::<_, Value>(
+                            "workspace.open",
+                            &json!({ "document": doc, "place": "new_tab" }),
+                        );
+                    }
+                }
+                Ok(Value::Null)
+            }
             "view.open" | "view.update" => {
                 let state = self.views.entry(key).or_default();
                 if let Some(editable) = params["editable"].as_bool() {
