@@ -5,7 +5,7 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use gpui_kit::component::command::{Command as Palette, CommandItem, CommandState};
 use gpui_kit::component::label::Label;
@@ -101,7 +101,7 @@ struct DynamicState {
     items: Vec<ChoiceItem>,
     in_flight: bool,
     pending_query: Option<String>,
-    last_sent: Option<Instant>,
+    last_sent: Option<u64>,
     closed: bool,
 }
 
@@ -356,8 +356,10 @@ fn schedule_choice_query(
             return;
         }
         s.in_flight = true;
-        s.last_sent
-            .and_then(|last| QUERY_INTERVAL.checked_sub(last.elapsed()))
+        s.last_sent.and_then(|last| {
+            let elapsed = Duration::from_millis(crate::shared::text::now_millis().saturating_sub(last));
+            QUERY_INTERVAL.checked_sub(elapsed)
+        })
     };
     window
         .spawn(cx, async move |cx| {
@@ -375,7 +377,7 @@ fn schedule_choice_query(
                         s.in_flight = false;
                         return;
                     };
-                    s.last_sent = Some(Instant::now());
+                    s.last_sent = Some(crate::shared::text::now_millis());
                     query
                 };
                 let reply = cx.update(|_, cx| {

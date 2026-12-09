@@ -309,7 +309,7 @@ pub struct PluginView {
     /// status bar items (sections 6.12 and 6.13).
     pending_text: Option<(Option<String>, (usize, usize))>,
     sending_text: bool,
-    last_text_sent: Option<std::time::Instant>,
+    last_text_sent: Option<i64>,
     last_text: Option<String>,
     last_selection: Option<(usize, usize)>,
 }
@@ -765,9 +765,10 @@ impl PluginView {
             return;
         }
         self.sending_text = true;
-        let delay = self
-            .last_text_sent
-            .and_then(|last| std::time::Duration::from_millis(50).checked_sub(last.elapsed()));
+        let delay = self.last_text_sent.and_then(|last| {
+            let elapsed = Duration::from_millis((now_millis() - last).max(0) as u64);
+            Duration::from_millis(50).checked_sub(elapsed)
+        });
         cx.spawn(async move |this, cx| {
             if let Some(delay) = delay {
                 cx.background_executor().timer(delay).await;
@@ -779,7 +780,7 @@ impl PluginView {
                             this.sending_text = false;
                             return None;
                         };
-                        this.last_text_sent = Some(std::time::Instant::now());
+                        this.last_text_sent = Some(now_millis());
                         let mut params = json!({
                             "instance": this.instance,
                             "view": this.view,
