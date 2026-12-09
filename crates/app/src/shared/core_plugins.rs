@@ -127,6 +127,107 @@ fn inside_markdown_link(text: &str, start: usize, end: usize) -> bool {
     in_brackets || in_url
 }
 
+/// Expands template placeholders (`{{title}}`, `{{date}}`, `{{time}}`).
+pub fn expand_template(template: &str, title: &str, date: &str, time: &str) -> String {
+    template
+        .replace("{{title}}", title)
+        .replace("{{date}}", date)
+        .replace("{{time}}", time)
+}
+
+/// Parses a standalone note embed (`![[Title]]`, `![[Title#Heading]]`, or
+/// `![[Title#Heading|Alias]]`). Returns `(target_title, optional_heading)`.
+pub fn parse_note_embed(source: &str) -> Option<(String, Option<String>)> {
+    let trimmed = source.trim();
+    let inner = trimmed.strip_prefix("![[")?.strip_suffix("]]")?;
+    if inner.is_empty() || inner.contains('\n') || inner.contains("]]") {
+        return None;
+    }
+    let target = inner.split('|').next()?.trim();
+    if target.is_empty() {
+        return None;
+    }
+    let (doc, heading) = match target.split_once('#') {
+        Some((doc, heading)) => {
+            let h = heading.trim();
+            (
+                doc.trim().to_owned(),
+                (!h.is_empty()).then(|| h.to_owned()),
+            )
+        }
+        None => (target.to_owned(), None),
+    };
+    if doc.is_empty() {
+        return None;
+    }
+    Some((doc, heading))
+}
+
+/// Extracts the Markdown section starting at the heading matching `heading`
+/// (case-insensitive) up to the next heading of the same or higher level.
+pub fn extract_heading_section(markdown: &str, heading: &str) -> Option<String> {
+    let want = heading.trim().to_ascii_lowercase();
+    if want.is_empty() {
+        return None;
+    }
+    let mut collecting_level: Option<usize> = None;
+    let mut lines = Vec::new();
+    for line in markdown.lines() {
+        let trimmed = line.trim_start();
+        let hashes = trimmed.bytes().take_while(|&b| b == b'#').count();
+        let is_heading = (1..=6).contains(&hashes)
+            && trimmed
+                .as_bytes()
+                .get(hashes)
+                .is_some_and(|b| b.is_ascii_whitespace());
+        if let Some(level) = collecting_level {
+            if is_heading && hashes <= level {
+                break;
+            }
+            lines.push(line);
+        } else if is_heading {
+            let text = trimmed[hashes..].trim().trim_end_matches('#').trim();
+            if text.to_ascii_lowercase() == want {
+                collecting_level = Some(hashes);
+                lines.push(line);
+            }
+        }
+    }
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
+/// Replaces nested `![[...]]` note embeds inside an already-embedded note with
+/// plain bracketed labels so recursive embeds cannot loop infinitely.
+pub fn strip_nested_note_embeds(markdown: &str) -> String {
+    let mut out = String::with_capacity(markdown.len());
+    for (idx, line) in markdown.lines().enumerate() {
+        if idx > 0 {
+            out.push('\n');
+        }
+        if let Some((doc, heading)) = parse_note_embed(line) {
+            match heading {
+                Some(h) => out.push_str(&format!("*{doc} § {h}*")),
+                None => out.push_str(&format!("*{doc}*")),
+            }
+        } else {
+            out.push_str(line);
+        }
+    }
+    out
+}
+
+/// Derives a default title for an extracted note from its first non-empty line.
+pub fn default_extract_title(selection: &str) -> String {
+    selection
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(|line| line.trim_start_matches('#').trim())
+        .filter(|line| !line.is_empty())
+        .map(|line| line.chars().take(60).collect())
+        .unwrap_or_else(|| "Extracted note".to_owned())
+}
+
 /// Identifiers of built-in core plugins.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CorePluginId {
@@ -442,5 +543,38 @@ mod tests {
 
         let linked = link_first_mention(&text, "Roadmap", "[Roadmap](refmd://items/x/y)").unwrap();
         assert!(linked.contains("[Roadmap](refmd://items/x/y)"));
+    }
+
+    #[test]
+    fn template_and_transclusion_helpers_work() {
+        use super::{
+            default_extract_title, expand_template, extract_heading_section, parse_note_embed,
+            strip_nested_note_embeds,
+        };
+
+        assert_eq!(
+            expand_template("# {{title}}\n{{date}} {{time}}", "Daily", "2026-12-10", "09:30"),
+            "# Daily\n2026-12-10 09:30"
+        );
+        assert_eq!(
+            parse_note_embed("![[Design Doc]]"),
+            Some(("Design Doc".into(), None))
+        );
+        assert_eq!(
+            parse_note_embed("![[Design Doc#Goals|Summary]]"),
+            Some(("Design Doc".into(), Some("Goals".into())))
+        );
+        assert_eq!(parse_note_embed("[[Not an embed]]"), None);
+
+        let md = "# Top\nintro\n## Goals\nline 1\n### Sub\nline 2\n## Next\nother";
+        assert_eq!(
+            extract_heading_section(md, "goals").as_deref(),
+            Some("## Goals\nline 1\n### Sub\nline 2")
+        );
+        assert_eq!(
+            strip_nested_note_embeds("before\n![[Other#Sec]]\nafter"),
+            "before\n*Other § Sec*\nafter"
+        );
+        assert_eq!(default_extract_title("\n## My Section\nbody"), "My Section");
     }
 }

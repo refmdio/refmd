@@ -1289,6 +1289,9 @@ impl<B: Hooks> Workbench<B> {
             Command::ToggleBookmark => self.toggle_bookmark_current(window, cx),
             Command::SaveWorkspaceLayout => self.prompt_save_workspace_preset(window, cx),
             Command::LoadWorkspaceLayout => self.open_workspace_presets_picker(window, cx),
+            Command::InsertTemplate => self.open_template_picker(window, cx),
+            Command::ExtractToNewNote => self.prompt_extract_to_new_note(window, cx),
+            Command::MergeWithDocument => self.open_merge_document_picker(window, cx),
             Command::SplitView => self.split_view(window, cx),
             Command::AddComment => self.add_comment(window, cx),
             Command::ToggleComments => self.toggle_comments(window, cx),
@@ -1440,6 +1443,10 @@ impl<B: Hooks> Workbench<B> {
                 Command::ToggleBookmark => self.core_plugins.bookmarks,
                 Command::SaveWorkspaceLayout | Command::LoadWorkspaceLayout => {
                     self.core_plugins.workspaces
+                }
+                Command::InsertTemplate => self.core_plugins.templates,
+                Command::ExtractToNewNote | Command::MergeWithDocument => {
+                    self.core_plugins.note_composer
                 }
                 _ => true,
             })

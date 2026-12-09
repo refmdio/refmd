@@ -38,6 +38,9 @@ pub enum Command {
     ToggleBookmark,
     SaveWorkspaceLayout,
     LoadWorkspaceLayout,
+    InsertTemplate,
+    ExtractToNewNote,
+    MergeWithDocument,
     SplitView,
     AddComment,
     ToggleComments,
@@ -62,7 +65,7 @@ pub enum Command {
 }
 
 impl Command {
-    pub const ALL: [Command; 40] = [
+    pub const ALL: [Command; 43] = [
         Command::ShowCommands,
         Command::KeyboardShortcuts,
         Command::GoToDocument,
@@ -85,6 +88,9 @@ impl Command {
         Command::ToggleBookmark,
         Command::SaveWorkspaceLayout,
         Command::LoadWorkspaceLayout,
+        Command::InsertTemplate,
+        Command::ExtractToNewNote,
+        Command::MergeWithDocument,
         Command::SplitView,
         Command::AddComment,
         Command::ToggleComments,
@@ -130,6 +136,9 @@ impl Command {
             Command::ToggleBookmark => "toggle_bookmark",
             Command::SaveWorkspaceLayout => "save_workspace_layout",
             Command::LoadWorkspaceLayout => "load_workspace_layout",
+            Command::InsertTemplate => "insert_template",
+            Command::ExtractToNewNote => "extract_to_new_note",
+            Command::MergeWithDocument => "merge_with_document",
             Command::SplitView => "split_view",
             Command::AddComment => "add_comment",
             Command::ToggleComments => "toggle_comments",
@@ -171,6 +180,9 @@ impl Command {
                 | Command::ShowPreview
                 | Command::TogglePreview
                 | Command::ToggleBookmark
+                | Command::InsertTemplate
+                | Command::ExtractToNewNote
+                | Command::MergeWithDocument
                 | Command::SplitView
                 | Command::AddComment
                 | Command::ToggleComments
