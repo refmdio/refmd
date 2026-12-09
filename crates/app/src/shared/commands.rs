@@ -35,6 +35,9 @@ pub enum Command {
     ShowPreview,
     TogglePreview,
     ToggleNvimMode,
+    ToggleBookmark,
+    SaveWorkspaceLayout,
+    LoadWorkspaceLayout,
     SplitView,
     AddComment,
     ToggleComments,
@@ -59,7 +62,7 @@ pub enum Command {
 }
 
 impl Command {
-    pub const ALL: [Command; 37] = [
+    pub const ALL: [Command; 40] = [
         Command::ShowCommands,
         Command::KeyboardShortcuts,
         Command::GoToDocument,
@@ -79,6 +82,9 @@ impl Command {
         Command::ShowPreview,
         Command::TogglePreview,
         Command::ToggleNvimMode,
+        Command::ToggleBookmark,
+        Command::SaveWorkspaceLayout,
+        Command::LoadWorkspaceLayout,
         Command::SplitView,
         Command::AddComment,
         Command::ToggleComments,
@@ -121,6 +127,9 @@ impl Command {
             Command::ShowPreview => "show_preview",
             Command::TogglePreview => "toggle_preview",
             Command::ToggleNvimMode => "toggle_nvim_mode",
+            Command::ToggleBookmark => "toggle_bookmark",
+            Command::SaveWorkspaceLayout => "save_workspace_layout",
+            Command::LoadWorkspaceLayout => "load_workspace_layout",
             Command::SplitView => "split_view",
             Command::AddComment => "add_comment",
             Command::ToggleComments => "toggle_comments",
@@ -161,6 +170,7 @@ impl Command {
                 | Command::EditRendered
                 | Command::ShowPreview
                 | Command::TogglePreview
+                | Command::ToggleBookmark
                 | Command::SplitView
                 | Command::AddComment
                 | Command::ToggleComments

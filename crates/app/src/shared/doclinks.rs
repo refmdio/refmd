@@ -29,6 +29,20 @@ pub fn typed_wiki_open(text: &str, selection: std::ops::Range<usize>) -> bool {
     before.ends_with(WIKI_OPEN) && !before.ends_with("[[[")
 }
 
+/// Whether `/` was just typed at the start of a line or after whitespace,
+/// with nothing selected, so the slash-command picker should open.
+pub fn typed_slash_open(text: &str, selection: std::ops::Range<usize>) -> bool {
+    if !selection.is_empty() || selection.end > text.len() || selection.end == 0 {
+        return false;
+    }
+    let before = &text[..selection.end];
+    if !before.ends_with('/') {
+        return false;
+    }
+    let prev = before[..before.len() - 1].chars().next_back();
+    prev.is_none_or(char::is_whitespace)
+}
+
 /// Watches an input of a document's text and offers a document to link to
 /// when `[[` is typed in it.
 pub fn watch<B: Hooks, T: super::text_input::TextInput>(
@@ -40,16 +54,25 @@ pub fn watch<B: Hooks, T: super::text_input::TextInput>(
         if !matches!(event, InputEvent::Change) {
             return;
         }
-        let typed = {
+        let (typed_wiki, typed_slash) = {
             let state = input.read(cx);
             // Changes from others also arrive as changes; only typing in
             // the focused input counts.
-            state.focus_handle_of(cx).is_focused(window)
-                && !state.is_composing()
-                && typed_wiki_open(&state.value(), state.selected_range())
+            if state.focus_handle_of(cx).is_focused(window) && !state.is_composing() {
+                let value = state.value();
+                let range = state.selected_range();
+                (
+                    typed_wiki_open(&value, range.clone()),
+                    this.core_plugins.slash_commands && typed_slash_open(&value, range),
+                )
+            } else {
+                (false, false)
+            }
         };
-        if typed {
+        if typed_wiki {
             this.link_to_document(WIKI_OPEN.len(), window, cx);
+        } else if typed_slash {
+            this.open_slash_palette(1, window, cx);
         }
     })
 }
@@ -143,6 +166,77 @@ impl<B: Hooks> Workbench<B> {
             window,
             cx,
         );
+    }
+
+    /// Opens the slash-command picker when `CorePluginId::SlashCommands` is
+    /// enabled, replacing `replace_back` bytes before the caret with the
+    /// selected snippet.
+    pub fn open_slash_palette(
+        &mut self,
+        replace_back: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.core_plugins.slash_commands {
+            return;
+        }
+        let entries = super::core_plugins::slash_suggestions("")
+            .into_iter()
+            .map(|s| {
+                (
+                    SharedString::from(s.label),
+                    SharedString::from(s.detail.unwrap_or_default()),
+                    s.insert,
+                )
+            })
+            .collect();
+        self.show_choice_picker(
+            tr("core_plugins.slash_commands"),
+            tr("core_plugins.slash_commands_hint"),
+            entries,
+            Rc::new(move |this, snippet, window, cx| {
+                this.insert_text_at_caret(&snippet, replace_back, window, cx)
+            }),
+            window,
+            cx,
+        );
+    }
+
+    /// Inserts `snippet` at the caret of the open document, replacing
+    /// `replace_back` bytes before the caret.
+    pub fn insert_text_at_caret(
+        &mut self,
+        snippet: &str,
+        replace_back: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let rendering = self.mode() == Some(Mode::Rendered);
+        let Some(tab) = self.active_tab() else {
+            return;
+        };
+        let (editor, rendered) = (
+            tab.editor.clone(),
+            tab.rendered
+                .clone()
+                .filter(|rendered| rendering && rendered.read(cx).active_range().is_some()),
+        );
+        match &rendered {
+            Some(rendered) => {
+                let input = rendered.read(cx).input().clone();
+                put_link(&input, snippet, replace_back, window, cx);
+            }
+            None => {
+                let input = editor.read(cx).body().clone();
+                put_link(&input, snippet, replace_back, window, cx);
+            }
+        }
+        match rendered {
+            Some(rendered) => {
+                rendered.update(cx, |rendered, cx| rendered.input_changed(window, cx))
+            }
+            None => editor.update(cx, |editor, cx| editor.save_now(cx)),
+        }
     }
 
     /// Puts the link to a document at the caret of the open document.

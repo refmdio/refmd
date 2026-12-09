@@ -1,0 +1,446 @@
+//! Built-in core plugins that users can individually enable or disable in
+//! Settings → Core plugins.
+//!
+//! Opinionated or workflow-specific features (such as slash commands,
+//! templates, and layout presets) start disabled by default so minimal setups
+//! stay uncluttered; foundational navigation and editing helpers start enabled.
+
+use serde::{Deserialize, Serialize};
+
+use super::model::{DocumentItem, ItemId};
+
+/// A pinned document bookmark persisted per device.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Bookmark {
+    pub workspace: ItemId,
+    pub resource: ItemId,
+    pub title: String,
+}
+
+/// A named snapshot of open document tabs for quick layout switching.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceLayoutPreset {
+    pub name: String,
+    pub documents: Vec<(ItemId, ItemId)>,
+    pub active: Option<(ItemId, ItemId)>,
+}
+
+/// Finds outgoing links (`refmd://items/{workspace}/{item}`) in `text` that
+/// target documents in `documents`.
+pub fn outgoing_links(
+    text: &str,
+    workspace: ItemId,
+    current: ItemId,
+    documents: &[DocumentItem],
+) -> Vec<DocumentItem> {
+    let prefix = format!("refmd://items/{}/", workspace.encode());
+    let mut found = Vec::new();
+    let mut rest = text;
+    while let Some(pos) = rest.find(&prefix) {
+        let after = &rest[pos + prefix.len()..];
+        let id_len = after
+            .find(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_')
+            .unwrap_or(after.len());
+        let encoded = &after[..id_len];
+        if let Some(target) = ItemId::decode(encoded)
+            && target != current
+            && !found.iter().any(|d: &DocumentItem| d.resource == target)
+            && let Some(doc) = documents
+                .iter()
+                .find(|d| d.resource == target && !d.is_folder())
+        {
+            found.push(doc.clone());
+        }
+        rest = &after[id_len..];
+    }
+    found
+}
+
+/// Finds documents in `documents` whose title appears in `text` outside of
+/// already-linked occurrences, excluding `current` and already-linked targets.
+pub fn unlinked_mentions(
+    text: &str,
+    workspace: ItemId,
+    current: ItemId,
+    documents: &[DocumentItem],
+) -> Vec<DocumentItem> {
+    let linked = outgoing_links(text, workspace, current, documents);
+    let mut mentions = Vec::new();
+    for doc in documents {
+        if doc.resource == current || doc.is_folder() {
+            continue;
+        }
+        let title = doc.title.trim();
+        if title.chars().count() < 2 {
+            continue;
+        }
+        if linked.iter().any(|d| d.resource == doc.resource) {
+            continue;
+        }
+        if find_unlinked_mention(text, title).is_some() {
+            mentions.push(doc.clone());
+        }
+    }
+    mentions
+}
+
+/// Finds the byte range of the first occurrence of `title` in `text` that is
+/// not inside a Markdown link `[...](...)`.
+pub fn find_unlinked_mention(text: &str, title: &str) -> Option<std::ops::Range<usize>> {
+    if title.is_empty() {
+        return None;
+    }
+    let mut offset = 0;
+    while let Some(rel) = text[offset..].find(title) {
+        let start = offset + rel;
+        let end = start + title.len();
+        if !inside_markdown_link(text, start, end) {
+            return Some(start..end);
+        }
+        offset = end;
+    }
+    None
+}
+
+/// Replaces the first unlinked occurrence of `title` in `text` with `link`.
+pub fn link_first_mention(text: &str, title: &str, link: &str) -> Option<String> {
+    let range = find_unlinked_mention(text, title)?;
+    let mut out = String::with_capacity(text.len() + link.len());
+    out.push_str(&text[..range.start]);
+    out.push_str(link);
+    out.push_str(&text[range.end..]);
+    Some(out)
+}
+
+fn inside_markdown_link(text: &str, start: usize, end: usize) -> bool {
+    let line_start = text[..start].rfind('\n').map_or(0, |i| i + 1);
+    let line_end = text[end..].find('\n').map_or(text.len(), |i| end + i);
+    let before = &text[line_start..start];
+    let after = &text[end..line_end];
+    // Inside `[...](...)` label or URL.
+    let in_brackets = before.rfind('[').is_some_and(|open| {
+        before[open..].find(']').is_none() && after.contains("](")
+    });
+    let in_url = before.rfind("](").is_some_and(|open| {
+        before[open..].find(')').is_none() && after.contains(')')
+    });
+    in_brackets || in_url
+}
+
+/// Identifiers of built-in core plugins.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum CorePluginId {
+    Backlinks,
+    OutgoingLinks,
+    Outline,
+    PagePreview,
+    Properties,
+    Bookmarks,
+    NoteComposer,
+    SlashCommands,
+    Templates,
+    Workspaces,
+}
+
+impl CorePluginId {
+    /// Display order in Settings → Core plugins.
+    pub const ALL: [Self; 10] = [
+        Self::Backlinks,
+        Self::OutgoingLinks,
+        Self::Outline,
+        Self::PagePreview,
+        Self::Properties,
+        Self::Bookmarks,
+        Self::NoteComposer,
+        Self::SlashCommands,
+        Self::Templates,
+        Self::Workspaces,
+    ];
+
+    /// Stable element/setting identifier.
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Backlinks => "backlinks",
+            Self::OutgoingLinks => "outgoing_links",
+            Self::Outline => "outline",
+            Self::PagePreview => "page_preview",
+            Self::Properties => "properties",
+            Self::Bookmarks => "bookmarks",
+            Self::NoteComposer => "note_composer",
+            Self::SlashCommands => "slash_commands",
+            Self::Templates => "templates",
+            Self::Workspaces => "workspaces",
+        }
+    }
+
+    /// Translation key for the plugin's display name.
+    pub const fn title_key(self) -> &'static str {
+        match self {
+            Self::Backlinks => "core_plugins.backlinks",
+            Self::OutgoingLinks => "core_plugins.outgoing_links",
+            Self::Outline => "core_plugins.outline",
+            Self::PagePreview => "core_plugins.page_preview",
+            Self::Properties => "core_plugins.properties",
+            Self::Bookmarks => "core_plugins.bookmarks",
+            Self::NoteComposer => "core_plugins.note_composer",
+            Self::SlashCommands => "core_plugins.slash_commands",
+            Self::Templates => "core_plugins.templates",
+            Self::Workspaces => "core_plugins.workspaces",
+        }
+    }
+
+    /// Translation key for the plugin's description.
+    pub const fn hint_key(self) -> &'static str {
+        match self {
+            Self::Backlinks => "core_plugins.backlinks_hint",
+            Self::OutgoingLinks => "core_plugins.outgoing_links_hint",
+            Self::Outline => "core_plugins.outline_hint",
+            Self::PagePreview => "core_plugins.page_preview_hint",
+            Self::Properties => "core_plugins.properties_hint",
+            Self::Bookmarks => "core_plugins.bookmarks_hint",
+            Self::NoteComposer => "core_plugins.note_composer_hint",
+            Self::SlashCommands => "core_plugins.slash_commands_hint",
+            Self::Templates => "core_plugins.templates_hint",
+            Self::Workspaces => "core_plugins.workspaces_hint",
+        }
+    }
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// Per-device enablement state of every built-in core plugin.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CorePlugins {
+    #[serde(default = "default_true")]
+    pub backlinks: bool,
+    #[serde(default = "default_true")]
+    pub outgoing_links: bool,
+    #[serde(default = "default_true")]
+    pub outline: bool,
+    #[serde(default = "default_true")]
+    pub page_preview: bool,
+    #[serde(default = "default_true")]
+    pub properties: bool,
+    #[serde(default = "default_true")]
+    pub bookmarks: bool,
+    #[serde(default = "default_true")]
+    pub note_composer: bool,
+    #[serde(default)]
+    pub slash_commands: bool,
+    #[serde(default)]
+    pub templates: bool,
+    #[serde(default)]
+    pub workspaces: bool,
+}
+
+impl Default for CorePlugins {
+    fn default() -> Self {
+        Self {
+            backlinks: true,
+            outgoing_links: true,
+            outline: true,
+            page_preview: true,
+            properties: true,
+            bookmarks: true,
+            note_composer: true,
+            slash_commands: false,
+            templates: false,
+            workspaces: false,
+        }
+    }
+}
+
+impl CorePlugins {
+    pub fn is_enabled(&self, id: CorePluginId) -> bool {
+        match id {
+            CorePluginId::Backlinks => self.backlinks,
+            CorePluginId::OutgoingLinks => self.outgoing_links,
+            CorePluginId::Outline => self.outline,
+            CorePluginId::PagePreview => self.page_preview,
+            CorePluginId::Properties => self.properties,
+            CorePluginId::Bookmarks => self.bookmarks,
+            CorePluginId::NoteComposer => self.note_composer,
+            CorePluginId::SlashCommands => self.slash_commands,
+            CorePluginId::Templates => self.templates,
+            CorePluginId::Workspaces => self.workspaces,
+        }
+    }
+
+    pub fn set_enabled(&mut self, id: CorePluginId, enabled: bool) {
+        match id {
+            CorePluginId::Backlinks => self.backlinks = enabled,
+            CorePluginId::OutgoingLinks => self.outgoing_links = enabled,
+            CorePluginId::Outline => self.outline = enabled,
+            CorePluginId::PagePreview => self.page_preview = enabled,
+            CorePluginId::Properties => self.properties = enabled,
+            CorePluginId::Bookmarks => self.bookmarks = enabled,
+            CorePluginId::NoteComposer => self.note_composer = enabled,
+            CorePluginId::SlashCommands => self.slash_commands = enabled,
+            CorePluginId::Templates => self.templates = enabled,
+            CorePluginId::Workspaces => self.workspaces = enabled,
+        }
+    }
+}
+
+/// Built-in slash command suggestions narrowed by `query`.
+pub fn slash_suggestions(query: &str) -> Vec<super::suggestions::Suggestion> {
+    use super::suggestions::Suggestion;
+    let items = vec![
+        Suggestion {
+            label: "h1 — Heading 1".into(),
+            detail: Some("# ".into()),
+            insert: "# ".into(),
+        },
+        Suggestion {
+            label: "h2 — Heading 2".into(),
+            detail: Some("## ".into()),
+            insert: "## ".into(),
+        },
+        Suggestion {
+            label: "h3 — Heading 3".into(),
+            detail: Some("### ".into()),
+            insert: "### ".into(),
+        },
+        Suggestion {
+            label: "todo — Task list".into(),
+            detail: Some("- [ ] ".into()),
+            insert: "- [ ] ".into(),
+        },
+        Suggestion {
+            label: "bullet — Bulleted list".into(),
+            detail: Some("- ".into()),
+            insert: "- ".into(),
+        },
+        Suggestion {
+            label: "quote — Blockquote".into(),
+            detail: Some("> ".into()),
+            insert: "> ".into(),
+        },
+        Suggestion {
+            label: "callout — Callout".into(),
+            detail: Some("> [!note]".into()),
+            insert: "> [!note]\n> ".into(),
+        },
+        Suggestion {
+            label: "code — Code block".into(),
+            detail: Some("```".into()),
+            insert: "```\n\n```".into(),
+        },
+        Suggestion {
+            label: "table — Table".into(),
+            detail: Some("| Col 1 | Col 2 |".into()),
+            insert: "| Column 1 | Column 2 |\n| --- | --- |\n|  |  |".into(),
+        },
+        Suggestion {
+            label: "math — Math block".into(),
+            detail: Some("$$".into()),
+            insert: "$$\n\n$$".into(),
+        },
+        Suggestion {
+            label: "divider — Horizontal rule".into(),
+            detail: Some("---".into()),
+            insert: "---\n".into(),
+        },
+    ];
+    super::suggestions::narrow(items, query)
+}
+
+/// The `/` trigger for built-in slash commands, active only while
+/// `CorePluginId::SlashCommands` is enabled.
+pub fn slash_trigger(
+    enabled: impl Fn(&gpui_kit::App) -> bool + 'static,
+) -> super::suggestions::Trigger {
+    super::suggestions::Trigger {
+        prefix: "/",
+        word_start: true,
+        spaces: false,
+        source: std::rc::Rc::new(move |query, cx| {
+            if enabled(cx) {
+                slash_suggestions(query)
+            } else {
+                Vec::new()
+            }
+        }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CorePluginId, CorePlugins};
+
+    #[test]
+    fn defaults_keep_opinionated_plugins_off() {
+        let cfg = CorePlugins::default();
+        assert!(cfg.is_enabled(CorePluginId::Backlinks));
+        assert!(cfg.is_enabled(CorePluginId::OutgoingLinks));
+        assert!(cfg.is_enabled(CorePluginId::Outline));
+        assert!(cfg.is_enabled(CorePluginId::PagePreview));
+        assert!(cfg.is_enabled(CorePluginId::Properties));
+        assert!(cfg.is_enabled(CorePluginId::Bookmarks));
+        assert!(cfg.is_enabled(CorePluginId::NoteComposer));
+        assert!(!cfg.is_enabled(CorePluginId::SlashCommands));
+        assert!(!cfg.is_enabled(CorePluginId::Templates));
+        assert!(!cfg.is_enabled(CorePluginId::Workspaces));
+    }
+
+    #[test]
+    fn partial_json_preserves_defaults() {
+        let cfg: CorePlugins = serde_json::from_str(r#"{"slash_commands":true,"outline":false}"#)
+            .expect("parse partial json");
+        assert!(cfg.slash_commands);
+        assert!(!cfg.outline);
+        assert!(cfg.backlinks);
+        assert!(!cfg.templates);
+    }
+
+    #[test]
+    fn outgoing_links_and_unlinked_mentions_work() {
+        use super::{link_first_mention, outgoing_links, unlinked_mentions};
+        use crate::shared::model::{DocumentItem, ItemId};
+
+        let ws = ItemId([1; 16]);
+        let doc_a = ItemId([2; 16]);
+        let doc_b = ItemId([3; 16]);
+        let doc_c = ItemId([4; 16]);
+        let docs = vec![
+            DocumentItem {
+                resource: doc_a,
+                title: "Current".into(),
+                kind: "markdown".into(),
+                parent: None,
+                trashed: None,
+            },
+            DocumentItem {
+                resource: doc_b,
+                title: "Architecture".into(),
+                kind: "markdown".into(),
+                parent: None,
+                trashed: None,
+            },
+            DocumentItem {
+                resource: doc_c,
+                title: "Roadmap".into(),
+                kind: "markdown".into(),
+                parent: None,
+                trashed: None,
+            },
+        ];
+        let text = format!(
+            "See [Architecture](refmd://items/{}/{}) and check the Roadmap soon.",
+            ws.encode(),
+            doc_b.encode()
+        );
+        let out = outgoing_links(&text, ws, doc_a, &docs);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].resource, doc_b);
+
+        let mentions = unlinked_mentions(&text, ws, doc_a, &docs);
+        assert_eq!(mentions.len(), 1);
+        assert_eq!(mentions[0].resource, doc_c);
+
+        let linked = link_first_mention(&text, "Roadmap", "[Roadmap](refmd://items/x/y)").unwrap();
+        assert!(linked.contains("[Roadmap](refmd://items/x/y)"));
+    }
+}

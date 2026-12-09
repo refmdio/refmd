@@ -512,6 +512,46 @@ fn open_nvim_plugins_dialog<B: Hooks>(
     );
 }
 
+/// Built-in core plugins that users can individually toggle on or off.
+fn core_plugins_page<B: Hooks>(workbench: WeakEntity<Workbench<B>>) -> SettingsPage {
+    SettingsPage::new(
+        "core-plugins",
+        Icon::new(gpui_kit::assets::IconName::SlidersHorizontal),
+        tr("core_plugins.title"),
+        move |_, cx| {
+            let current = workbench
+                .upgrade()
+                .map(|wb| wb.read(cx).core_plugins.clone())
+                .unwrap_or_default();
+            let mut list = v_flex().gap_4().child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(tr("core_plugins.hint")),
+            );
+            for id in super::core_plugins::CorePluginId::ALL {
+                let checked = current.is_enabled(id);
+                let wb = workbench.clone();
+                let switch_id = SharedString::from(format!("core-plugin-{}", id.key()));
+                list = list.child(setting_row(
+                    tr(id.title_key()),
+                    Some(tr(id.hint_key())),
+                    gpui_kit::component::switch::Switch::new(switch_id)
+                        .checked(checked)
+                        .accessibility_label(tr(id.title_key()))
+                        .on_click(move |checked, _, cx| {
+                            let enabled = *checked;
+                            wb.update(cx, |this, cx| this.set_core_plugin(id, enabled, cx))
+                                .ok();
+                        }),
+                    cx,
+                ));
+            }
+            list.into_any_element()
+        },
+    )
+}
+
 /// The settings of the editor: how documents open and optional Neovim mode.
 fn editor_page<B: Hooks>(workbench: WeakEntity<Workbench<B>>) -> SettingsPage {
     SettingsPage::new(
@@ -785,6 +825,7 @@ impl<B: Hooks> Workbench<B> {
             });
         }
         pages.push(editor_page(cx.entity().downgrade()));
+        pages.push(core_plugins_page(cx.entity().downgrade()));
         let this = cx.entity().downgrade();
         let keymap = self.editing.keymap.clone();
         let shortcuts = cx.new(|cx| super::shortcuts::ShortcutsView::new(this, keymap, cx));

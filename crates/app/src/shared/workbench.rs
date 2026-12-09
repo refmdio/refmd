@@ -368,6 +368,12 @@ pub struct Workbench<B: Hooks> {
     dismissed_prompt: Option<String>,
     /// The preview of a linked document the pointer rests on.
     pub link_preview: Option<super::link_preview::LinkPreview>,
+    /// Per-device enablement of built-in core plugins.
+    pub core_plugins: super::core_plugins::CorePlugins,
+    /// Pinned document bookmarks stored on this device.
+    pub bookmarks: Vec<super::core_plugins::Bookmark>,
+    /// Saved workspace tab layout presets stored on this device.
+    pub workspace_presets: Vec<super::core_plugins::WorkspaceLayoutPreset>,
     /// Whether optional Neovim mode is enabled for this device.
     pub nvim_enabled: bool,
     /// Whether relative line numbers are shown in rendered editing when Neovim
@@ -465,6 +471,9 @@ impl<B: Hooks> Workbench<B> {
             enrollment_prompt: None,
             dismissed_prompt: None,
             link_preview: None,
+            core_plugins: super::core_plugins::CorePlugins::default(),
+            bookmarks: Vec::new(),
+            workspace_presets: Vec::new(),
             nvim_enabled: false,
             nvim_relative_line_numbers: false,
             nvim_init_lua: String::new(),
@@ -479,6 +488,7 @@ impl<B: Hooks> Workbench<B> {
         }
         workbench.refresh_lists(cx);
         workbench.load_nvim_setting(window, cx);
+        workbench.load_core_plugins_setting(window, cx);
         window.focus(&workbench.focus, cx);
         workbench.start_editing(window, cx);
         let this = cx.entity().downgrade();
@@ -753,6 +763,337 @@ impl<B: Hooks> Workbench<B> {
         if !window.is_window_active() {
             window.activate_window();
         }
+    }
+
+    /// Loads the saved core plugin enablement toggles, bookmarks, and layout
+    /// presets for this device.
+    fn load_core_plugins_setting(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let reply = self.backend.setting("core_plugins");
+        super::backend::settle_in(self, window, cx, reply, |this, result, _window, cx| {
+            if let Ok(Some(json)) = result
+                && let Ok(parsed) = serde_json::from_str::<super::core_plugins::CorePlugins>(&json)
+            {
+                this.core_plugins = parsed;
+                cx.notify();
+            }
+        });
+        let bookmarks_reply = self.backend.setting("bookmarks");
+        super::backend::settle_in(
+            self,
+            window,
+            cx,
+            bookmarks_reply,
+            |this, result, _window, cx| {
+                if let Ok(Some(json)) = result
+                    && let Ok(parsed) =
+                        serde_json::from_str::<Vec<super::core_plugins::Bookmark>>(&json)
+                {
+                    this.bookmarks = parsed;
+                    cx.notify();
+                }
+            },
+        );
+        let presets_reply = self.backend.setting("workspace_presets");
+        super::backend::settle_in(
+            self,
+            window,
+            cx,
+            presets_reply,
+            |this, result, _window, cx| {
+                if let Ok(Some(json)) = result
+                    && let Ok(parsed) = serde_json::from_str::<
+                        Vec<super::core_plugins::WorkspaceLayoutPreset>,
+                    >(&json)
+                {
+                    this.workspace_presets = parsed;
+                    cx.notify();
+                }
+            },
+        );
+    }
+
+    /// Whether `(workspace, resource)` is bookmarked.
+    pub fn is_bookmarked(&self, workspace: ItemId, resource: ItemId) -> bool {
+        self.bookmarks
+            .iter()
+            .any(|b| b.workspace == workspace && b.resource == resource)
+    }
+
+    /// Toggles the bookmark of the currently open document.
+    pub fn toggle_bookmark_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.core_plugins.bookmarks {
+            return;
+        }
+        let Some((workspace, resource, title)) = self.editor.as_ref().map(|ed| {
+            let ed = ed.read(cx);
+            let title = self
+                .documents
+                .iter()
+                .find(|d| d.resource == ed.resource())
+                .map(|d| d.title.clone())
+                .unwrap_or_else(|| tr("workbench.untitled").to_string());
+            (ed.workspace(), ed.resource(), title)
+        }) else {
+            return;
+        };
+        if let Some(pos) = self
+            .bookmarks
+            .iter()
+            .position(|b| b.workspace == workspace && b.resource == resource)
+        {
+            self.bookmarks.remove(pos);
+            notify(window, tr("bookmarks.removed"), cx);
+        } else {
+            self.bookmarks.push(super::core_plugins::Bookmark {
+                workspace,
+                resource,
+                title,
+            });
+            notify(window, tr("bookmarks.added"), cx);
+        }
+        self.persist_bookmarks(cx);
+        cx.notify();
+    }
+
+    /// Removes a specific bookmark.
+    pub fn remove_bookmark(
+        &mut self,
+        workspace: ItemId,
+        resource: ItemId,
+        cx: &mut Context<Self>,
+    ) {
+        let before = self.bookmarks.len();
+        self.bookmarks
+            .retain(|b| !(b.workspace == workspace && b.resource == resource));
+        if self.bookmarks.len() != before {
+            self.persist_bookmarks(cx);
+            cx.notify();
+        }
+    }
+
+    fn persist_bookmarks(&mut self, cx: &mut Context<Self>) {
+        if let Ok(json) = serde_json::to_string(&self.bookmarks) {
+            let reply = self.backend.set_setting("bookmarks", json);
+            super::backend::settle(self, cx, reply, |_, _, _| {});
+        }
+    }
+
+    /// Saves the currently open tabs under `name`.
+    pub fn save_workspace_preset(
+        &mut self,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let name = name.trim().to_owned();
+        if name.is_empty() {
+            return;
+        }
+        let mut documents = Vec::new();
+        for pane in self.editing.layout.panes() {
+            for tab in &pane.tabs {
+                if let Some(doc) = tab.document()
+                    && !documents.contains(&doc)
+                {
+                    documents.push(doc);
+                }
+            }
+        }
+        let active = self
+            .editing
+            .layout
+            .active_tab()
+            .and_then(|tab| tab.document());
+        let preset = super::core_plugins::WorkspaceLayoutPreset {
+            name: name.clone(),
+            documents,
+            active,
+        };
+        if let Some(existing) = self.workspace_presets.iter_mut().find(|p| p.name == name) {
+            *existing = preset;
+        } else {
+            self.workspace_presets.push(preset);
+            self.workspace_presets.sort_by(|a, b| a.name.cmp(&b.name));
+        }
+        self.persist_workspace_presets(cx);
+        notify(
+            window,
+            tr_with("workspaces_preset.saved", &[("name", &name)]),
+            cx,
+        );
+        cx.notify();
+    }
+
+    /// Restores the saved layout preset named `name`.
+    pub fn load_workspace_preset(
+        &mut self,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(preset) = self
+            .workspace_presets
+            .iter()
+            .find(|p| p.name == name)
+            .cloned()
+        else {
+            return;
+        };
+        for (workspace, resource) in &preset.documents {
+            if self.workspace != Some(*workspace) {
+                self.select_workspace(*workspace, cx);
+            }
+            self.open_document(*resource, window, cx);
+        }
+        if let Some((workspace, resource)) = preset.active {
+            if self.workspace != Some(workspace) {
+                self.select_workspace(workspace, cx);
+            }
+            self.open_document(resource, window, cx);
+        }
+        notify(
+            window,
+            tr_with("workspaces_preset.loaded", &[("name", &preset.name)]),
+            cx,
+        );
+    }
+
+    /// Prompts for a preset name and saves the current tab layout.
+    pub fn prompt_save_workspace_preset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.core_plugins.workspaces {
+            return;
+        }
+        let input = cx.new(|cx| {
+            let state = InputState::new(window, cx)
+                .placeholder(tr("workspaces_preset.name_placeholder"));
+            state.focus(window, cx);
+            state
+        });
+        let this = cx.entity().downgrade();
+        window.open_dialog(
+            cx,
+            dialog_part(move |dialog, _, _| {
+                let this = this.clone();
+                let input_ok = input.clone();
+                dialog
+                    .title(tr("workspaces_preset.save_title"))
+                    .w(px(360.))
+                    .on_ok(move |_, window, cx| {
+                        let name = input_ok.read(cx).value().to_string();
+                        if name.trim().is_empty() {
+                            return false;
+                        }
+                        this.update(cx, |wb, cx| wb.save_workspace_preset(name, window, cx))
+                            .ok();
+                        true
+                    })
+                    .child(
+                        Input::new(&input)
+                            .id("workspace-preset-name")
+                            .aria_label(tr("workspaces_preset.name_placeholder")),
+                    )
+                    .footer(
+                        DialogFooter::new()
+                            .child(
+                                DialogClose::new()
+                                    .trigger(|button| button.label(tr("common.cancel"))),
+                            )
+                            .child(
+                                DialogAction::new().child(
+                                    Button::new("save-workspace-preset")
+                                        .primary()
+                                        .label(tr("common.save")),
+                                ),
+                            ),
+                    )
+            }),
+        );
+    }
+
+    /// Opens a picker to switch to any saved workspace layout preset.
+    pub fn open_workspace_presets_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.core_plugins.workspaces {
+            return;
+        }
+        if self.workspace_presets.is_empty() {
+            notify(window, tr("workspaces_preset.none"), cx);
+            return;
+        }
+        let entries = self
+            .workspace_presets
+            .iter()
+            .map(|p| {
+                (
+                    SharedString::from(p.name.clone()),
+                    SharedString::from(format!("{} docs", p.documents.len())),
+                    p.name.clone(),
+                )
+            })
+            .collect();
+        self.show_choice_picker(
+            tr("workspaces_preset.load_title"),
+            tr("workspaces_preset.load_placeholder"),
+            entries,
+            Rc::new(|this, name, window, cx| this.load_workspace_preset(&name, window, cx)),
+            window,
+            cx,
+        );
+    }
+
+    fn persist_workspace_presets(&mut self, cx: &mut Context<Self>) {
+        if let Ok(json) = serde_json::to_string(&self.workspace_presets) {
+            let reply = self.backend.set_setting("workspace_presets", json);
+            super::backend::settle(self, cx, reply, |_, _, _| {});
+        }
+    }
+
+    /// Replaces the first unlinked mention of `title` in the active document
+    /// with a Markdown link to `(workspace, target)`.
+    pub fn link_unlinked_mention(
+        &mut self,
+        workspace: ItemId,
+        target: ItemId,
+        title: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(editor) = self.editor.clone() else {
+            return;
+        };
+        let current_text = editor.read(cx).body().read(cx).value().to_string();
+        let link = super::tags::markdown_link(title, workspace, target);
+        let Some(updated) = super::core_plugins::link_first_mention(&current_text, title, &link)
+        else {
+            return;
+        };
+        editor.update(cx, |ed, cx| {
+            ed.body()
+                .update(cx, |body, cx| body.set_value(updated.clone(), window, cx));
+            ed.save_now(cx);
+        });
+        cx.notify();
+    }
+
+    /// Enables or disables a built-in core plugin and persists the setting on
+    /// this device.
+    pub fn set_core_plugin(
+        &mut self,
+        id: super::core_plugins::CorePluginId,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.core_plugins.is_enabled(id) == enabled {
+            return;
+        }
+        self.core_plugins.set_enabled(id, enabled);
+        if let Ok(json) = serde_json::to_string(&self.core_plugins) {
+            let reply = self.backend.set_setting("core_plugins", json);
+            super::backend::settle(self, cx, reply, |_, _, _| {});
+        }
+        if id == super::core_plugins::CorePluginId::PagePreview && !enabled {
+            self.link_preview = None;
+        }
+        cx.notify();
     }
 
     /// Loads the saved Neovim configuration (`init.lua`, Pure Lua plugins, and

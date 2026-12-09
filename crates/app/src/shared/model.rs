@@ -1,7 +1,7 @@
 //! What the shared user interface shows, independent of the engine.
 
 /// The identifier of a workspace, document, or folder.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
 pub struct ItemId(pub [u8; 16]);
 
 impl ItemId {

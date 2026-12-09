@@ -448,12 +448,20 @@ impl<B: Hooks> Workbench<B> {
             // Typed `[[`, the documents to link to are suggested, alongside
             // enabled plugins' completion providers (docs/plugins.md, 6.6).
             let this = cx.entity().downgrade();
+            let this_slash = cx.entity().downgrade();
             super::suggestions::Suggestions::install_with_plugins(
-                vec![super::doclinks::link_trigger(move |query, cx| {
-                    this.upgrade()
-                        .map(|this| this.read(cx).link_suggestions(workspace, resource, query))
-                        .unwrap_or_default()
-                })],
+                vec![
+                    super::doclinks::link_trigger(move |query, cx| {
+                        this.upgrade()
+                            .map(|this| this.read(cx).link_suggestions(workspace, resource, query))
+                            .unwrap_or_default()
+                    }),
+                    super::core_plugins::slash_trigger(move |cx| {
+                        this_slash
+                            .upgrade()
+                            .is_some_and(|this| this.read(cx).core_plugins.slash_commands)
+                    }),
+                ],
                 self.plugin_host(),
                 Some(super::plugins::document_id(workspace, resource)),
                 &body,
@@ -1278,6 +1286,9 @@ impl<B: Hooks> Workbench<B> {
             Command::ShowPreview => self.set_mode(Mode::Preview, window, cx),
             Command::TogglePreview => self.toggle_preview_mode(window, cx),
             Command::ToggleNvimMode => self.toggle_nvim_mode(window, cx),
+            Command::ToggleBookmark => self.toggle_bookmark_current(window, cx),
+            Command::SaveWorkspaceLayout => self.prompt_save_workspace_preset(window, cx),
+            Command::LoadWorkspaceLayout => self.open_workspace_presets_picker(window, cx),
             Command::SplitView => self.split_view(window, cx),
             Command::AddComment => self.add_comment(window, cx),
             Command::ToggleComments => self.toggle_comments(window, cx),
@@ -1425,6 +1436,13 @@ impl<B: Hooks> Workbench<B> {
             .filter(|command| *command != Command::ShowCommands)
             .filter(|command| open || !command.needs_document())
             .filter(|command| !guest || *command != Command::NewDocument)
+            .filter(|command| match command {
+                Command::ToggleBookmark => self.core_plugins.bookmarks,
+                Command::SaveWorkspaceLayout | Command::LoadWorkspaceLayout => {
+                    self.core_plugins.workspaces
+                }
+                _ => true,
+            })
             .collect()
     }
 
@@ -1553,6 +1571,19 @@ impl<B: Hooks> Workbench<B> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.show_choice_picker(title, placeholder, entries, choose, window, cx);
+    }
+
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn show_choice_picker<V: Clone + 'static>(
+        &mut self,
+        title: SharedString,
+        placeholder: SharedString,
+        entries: Vec<(SharedString, SharedString, V)>,
+        choose: Rc<dyn Fn(&mut Self, V, &mut Window, &mut Context<Self>)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let previous = window.focused(cx);
         let state = cx.new(|cx| CommandState::new(window, cx));
         state.update(cx, |state, cx| state.focus(window, cx));
@@ -1561,7 +1592,7 @@ impl<B: Hooks> Workbench<B> {
             cx,
             dialog_part(move |dialog, _, cx| {
                 let query = state.read(cx).query(cx).to_string();
-                let mut found: Vec<(i32, usize, &(SharedString, SharedString, ItemId))> = entries
+                let mut found: Vec<(i32, usize, &(SharedString, SharedString, V))> = entries
                     .iter()
                     .enumerate()
                     .filter_map(|(order, entry)| {
@@ -1570,7 +1601,7 @@ impl<B: Hooks> Workbench<B> {
                     })
                     .collect();
                 found.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
-                let chosen: Vec<ItemId> = found.iter().map(|(_, _, entry)| entry.2).collect();
+                let chosen: Vec<V> = found.iter().map(|(_, _, entry)| entry.2.clone()).collect();
                 let items = found.iter().map(|(_, _, (name, detail, _))| {
                     let (name, detail) = (name.clone(), detail.clone());
                     CommandItem::new().label(name.clone()).child(move |_, cx| {
@@ -1600,7 +1631,7 @@ impl<B: Hooks> Workbench<B> {
                             .items(items)
                             .on_query(|_, window, _| window.refresh())
                             .on_confirm(move |path, window, cx| {
-                                let Some(item) = chosen.get(path.row).copied() else {
+                                let Some(item) = chosen.get(path.row).cloned() else {
                                     return;
                                 };
                                 window.close_dialog(cx);

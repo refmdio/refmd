@@ -36,6 +36,7 @@ pub enum LeftView {
     #[default]
     Files,
     Search,
+    Bookmarks,
     /// A view of a plugin's own (docs/plugins.md, section 6.10), named in
     /// `left_plugin`.
     Plugin,
@@ -529,6 +530,19 @@ impl<B: Hooks> Workbench<B> {
                 left == LeftView::Search,
             ),
         ];
+        if self.core_plugins.bookmarks {
+            views.push((
+                Self::view_button(
+                    "view-bookmarks",
+                    Icon::new(Lucide::Bookmark),
+                    tr("core_plugins.bookmarks"),
+                    left == LeftView::Bookmarks,
+                    |this, _, cx| this.show_left_view(LeftView::Bookmarks, cx),
+                    cx,
+                ),
+                left == LeftView::Bookmarks,
+            ));
+        }
         // The plugins' views that show in the left sidebar (section 6.10).
         for own in self.own_views().into_iter().filter(|own| own.left) {
             let selected = left == LeftView::Plugin
@@ -556,6 +570,8 @@ impl<B: Hooks> Workbench<B> {
         let body = match left {
             LeftView::Files => self.render_files(cx),
             LeftView::Search => self.render_search(cx),
+            LeftView::Bookmarks if self.core_plugins.bookmarks => self.render_bookmarks(cx),
+            LeftView::Bookmarks => self.render_files(cx),
             LeftView::Plugin => self
                 .render_left_view()
                 .unwrap_or_else(|| self.render_files(cx)),
@@ -1367,28 +1383,34 @@ impl<B: Hooks> Workbench<B> {
             .active_tab()
             .and_then(|tab| tab.document())
             .and(self.comments_view().cloned());
-        let mut views = vec![(
-            Self::view_button(
-                "view-outline",
-                Icon::new(Lucide::ListTree),
-                tr("shell.outline"),
+        let mut views = Vec::new();
+        if self.core_plugins.outline {
+            views.push((
+                Self::view_button(
+                    "view-outline",
+                    Icon::new(Lucide::ListTree),
+                    tr("shell.outline"),
+                    right == RightView::Outline,
+                    |this, _, cx| this.show_right_view(RightView::Outline, cx),
+                    cx,
+                ),
                 right == RightView::Outline,
-                |this, _, cx| this.show_right_view(RightView::Outline, cx),
-                cx,
-            ),
-            right == RightView::Outline,
-        )];
-        let details = self
-            .shell
-            .details
-            .as_ref()
-            .filter(|(document, _)| {
-                self.editor.as_ref().is_some_and(|editor| {
-                    let editor = editor.read(cx);
-                    *document == (editor.workspace(), editor.resource())
-                })
+            ));
+        }
+        let details = (self.core_plugins.backlinks || self.core_plugins.outgoing_links)
+            .then(|| {
+                self.shell
+                    .details
+                    .as_ref()
+                    .filter(|(document, _)| {
+                        self.editor.as_ref().is_some_and(|editor| {
+                            let editor = editor.read(cx);
+                            *document == (editor.workspace(), editor.resource())
+                        })
+                    })
+                    .map(|(_, view)| view.clone())
             })
-            .map(|(_, view)| view.clone());
+            .flatten();
         if details.is_some() {
             views.push((
                 Self::view_button(
@@ -1448,13 +1470,26 @@ impl<B: Hooks> Workbench<B> {
         }
         let body = match (right, comments, details) {
             (RightView::Comments, Some(comments), _) => comments.into_any_element(),
-            (RightView::Links, _, Some(details)) => div()
-                .id("links-view")
-                .size_full()
-                .overflow_y_scroll()
-                .p_3()
-                .child(details)
-                .into_any_element(),
+            (RightView::Links, _, details)
+                if self.core_plugins.backlinks || self.core_plugins.outgoing_links =>
+            {
+                let mut col = v_flex().w_full().gap_4();
+                if self.core_plugins.backlinks
+                    && let Some(details) = details
+                {
+                    col = col.child(details);
+                }
+                if self.core_plugins.outgoing_links {
+                    col = col.child(self.render_outgoing_links(cx));
+                }
+                div()
+                    .id("links-view")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .p_3()
+                    .child(col)
+                    .into_any_element()
+            }
             _ => self.render_outline(cx),
         };
         let _ = window;
@@ -1545,6 +1580,215 @@ impl<B: Hooks> Workbench<B> {
                         editor.update(cx, |editor, cx| editor.go_to_line(line, window, cx));
                     })
             }))
+            .into_any_element()
+    }
+
+    /// Left-sidebar bookmarks view (`CorePluginId::Bookmarks`).
+    fn render_bookmarks(&self, cx: &mut Context<Self>) -> AnyElement {
+        let muted = cx.theme().muted_foreground;
+        let active_doc = self.editor.as_ref().map(|ed| {
+            let ed = ed.read(cx);
+            (ed.workspace(), ed.resource())
+        });
+        let is_pinned = active_doc.is_some_and(|(w, r)| self.is_bookmarked(w, r));
+        let mut col = v_flex()
+            .id("bookmarks-list")
+            .size_full()
+            .px_2()
+            .py_2()
+            .gap_1()
+            .overflow_y_scroll();
+        if active_doc.is_some() {
+            col = col.child(
+                Button::new("bookmark-toggle-current")
+                    .ghost()
+                    .small()
+                    .w_full()
+                    .icon(Icon::new(Lucide::Bookmark))
+                    .label(if is_pinned {
+                        tr("bookmarks.unpin_current")
+                    } else {
+                        tr("bookmarks.pin_current")
+                    })
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.toggle_bookmark_current(window, cx);
+                    })),
+            );
+        }
+        if self.bookmarks.is_empty() {
+            col = col.child(
+                div()
+                    .px_2()
+                    .py_2()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(tr("bookmarks.empty")),
+            );
+        } else {
+            for (index, bookmark) in self.bookmarks.iter().enumerate() {
+                let ws = bookmark.workspace;
+                let res = bookmark.resource;
+                let title = if bookmark.title.trim().is_empty() {
+                    tr("workbench.untitled").to_string()
+                } else {
+                    bookmark.title.clone()
+                };
+                col = col.child(
+                    h_flex()
+                        .id(("bookmark-item", index))
+                        .w_full()
+                        .items_center()
+                        .gap_1()
+                        .px_2()
+                        .h(rems(1.75))
+                        .rounded(rems(0.4))
+                        .hover(|s| s.bg(cx.theme().sidebar_accent))
+                        .child(
+                            div()
+                                .id(("bookmark-open", index))
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(rems(0.8125))
+                                .truncate()
+                                .child(title)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    if this.workspace != Some(ws) {
+                                        this.select_workspace(ws, cx);
+                                    }
+                                    this.open_document(res, window, cx);
+                                })),
+                        )
+                        .child(
+                            Button::new(("bookmark-remove", index))
+                                .ghost()
+                                .xsmall()
+                                .icon(IconName::Close)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.remove_bookmark(ws, res, cx);
+                                })),
+                        ),
+                );
+            }
+        }
+        col.into_any_element()
+    }
+
+    /// Outgoing links and unlinked mentions for the active document
+    /// (`CorePluginId::OutgoingLinks`).
+    fn render_outgoing_links(&self, cx: &mut Context<Self>) -> AnyElement {
+        let muted = cx.theme().muted_foreground;
+        let Some((workspace, resource, text)) = self.editor.as_ref().map(|ed| {
+            let ed = ed.read(cx);
+            (ed.workspace(), ed.resource(), ed.body().read(cx).value().to_string())
+        }) else {
+            return div().into_any_element();
+        };
+        let outgoing = super::core_plugins::outgoing_links(
+            &text,
+            workspace,
+            resource,
+            &self.documents,
+        );
+        let unlinked = super::core_plugins::unlinked_mentions(
+            &text,
+            workspace,
+            resource,
+            &self.documents,
+        );
+        let mut out_section = v_flex().gap_1p5().child(
+            super::workbench::section_heading("heading-outgoing", tr("outgoing.title")),
+        );
+        if outgoing.is_empty() {
+            out_section = out_section.child(
+                div()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(tr("outgoing.none")),
+            );
+        } else {
+            for (index, doc) in outgoing.into_iter().enumerate() {
+                let target = doc.resource;
+                let title = if doc.title.trim().is_empty() {
+                    tr("workbench.untitled").to_string()
+                } else {
+                    doc.title
+                };
+                out_section = out_section.child(
+                    div()
+                        .id(("outgoing-link", index))
+                        .w_full()
+                        .px_2()
+                        .py_1()
+                        .rounded(rems(0.4))
+                        .text_size(rems(0.8125))
+                        .hover(|s| s.bg(cx.theme().sidebar_accent))
+                        .child(div().truncate().child(title))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.open_document(target, window, cx);
+                        })),
+                );
+            }
+        }
+        let mut unlinked_section = v_flex().gap_1p5().child(
+            super::workbench::section_heading("heading-unlinked", tr("outgoing.unlinked_title")),
+        );
+        if unlinked.is_empty() {
+            unlinked_section = unlinked_section.child(
+                div()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(tr("outgoing.unlinked_none")),
+            );
+        } else {
+            for (index, doc) in unlinked.into_iter().enumerate() {
+                let target = doc.resource;
+                let title = doc.title.clone();
+                let title_for_link = doc.title;
+                unlinked_section = unlinked_section.child(
+                    h_flex()
+                        .id(("unlinked-mention", index))
+                        .w_full()
+                        .items_center()
+                        .gap_1()
+                        .px_2()
+                        .py_1()
+                        .rounded(rems(0.4))
+                        .hover(|s| s.bg(cx.theme().sidebar_accent))
+                        .child(
+                            div()
+                                .id(("unlinked-open", index))
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(rems(0.8125))
+                                .truncate()
+                                .child(title)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.open_document(target, window, cx);
+                                })),
+                        )
+                        .child(
+                            Button::new(("unlinked-link-btn", index))
+                                .ghost()
+                                .xsmall()
+                                .label(tr("outgoing.link_action"))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.link_unlinked_mention(
+                                        workspace,
+                                        target,
+                                        &title_for_link,
+                                        window,
+                                        cx,
+                                    );
+                                })),
+                        ),
+                );
+            }
+        }
+        v_flex()
+            .w_full()
+            .gap_4()
+            .child(out_section)
+            .child(unlinked_section)
             .into_any_element()
     }
 

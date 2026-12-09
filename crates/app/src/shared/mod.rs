@@ -15,6 +15,7 @@ pub mod comments;
 pub mod comments_host;
 pub mod comments_view;
 pub mod contrast;
+pub mod core_plugins;
 pub mod doclinks;
 pub mod dragging;
 pub mod editor;

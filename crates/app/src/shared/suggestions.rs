@@ -79,7 +79,7 @@ impl Suggestions {
             lsp.completion_provider = Some(provider);
             // What was typed shows where it is in each label.
             lsp.set_completion_highlighter(Rc::new(|query: &str, item: &CompletionItem| {
-                highlight_contains(query.trim_start_matches(['@', '[', '#']), item)
+                highlight_contains(query.trim_start_matches(['@', '[', '#', '/']), item)
             }));
         });
     }
