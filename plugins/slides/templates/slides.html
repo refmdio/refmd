@@ -6,7 +6,7 @@
       <button id="next" class="slides-btn" data-click="next" {% if not can_next %}disabled{% endif %} aria-label="{{ t('next') }}">›</button>
     </div>
     <div class="slides-actions">
-      <span class="slides-badge">{{ theme }}</span>
+      <span class="slides-badge">{{ deck_theme }}</span>
       <button id="toggle-follow" class="slides-chip {% if follow_cursor %}active{% endif %}" data-click="toggle-follow">{{ t('follow') }}</button>
       <button id="toggle-notes" class="slides-chip {% if show_notes %}active{% endif %}" data-click="toggle-notes">{{ t('notes') }}</button>
       <button id="toggle-overview" class="slides-chip {% if overview %}active{% endif %}" data-click="toggle-overview">{% if overview %}{{ t('slide_view') }}{% else %}{{ t('overview') }}{% endif %}</button>

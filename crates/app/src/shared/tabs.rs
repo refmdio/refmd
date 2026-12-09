@@ -630,7 +630,7 @@ impl<B: Hooks> Workbench<B> {
                     .tabs
                     .iter_mut()
                     .find(|tab| tab.document() == Some((key.1, key.2)))
-                && tab.mode == Mode::Rendered
+                && matches!(tab.mode, Mode::Rendered | Mode::Source)
             {
                 tab.mode = Mode::Preview;
             }

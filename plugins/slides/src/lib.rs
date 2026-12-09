@@ -88,7 +88,7 @@ impl ViewState {
                     "show_notes": false,
                     "follow_cursor": self.follow_cursor,
                     "has_notes": false,
-                    "theme": "default",
+                    "deck_theme": "default",
                     "slide_class": "slide-card theme-default",
                     "body": "",
                     "header": "",
@@ -147,7 +147,7 @@ impl ViewState {
                 "show_notes": self.show_notes,
                 "follow_cursor": self.follow_cursor,
                 "has_notes": !slide.notes.is_empty(),
-                "theme": deck.theme,
+                "deck_theme": deck.theme,
                 "slide_class": classes.join(" "),
                 "body": slide.body,
                 "header": slide.header,
@@ -251,6 +251,7 @@ impl Plugin for SlidesPlugin {
     fn handle(&mut self, method: &str, params: Value) -> Result<Value, Error> {
         let key = Self::view_key(&params);
         match method {
+            "plugin.activate" | "plugin.deactivate" | "event" => Ok(Value::Null),
             "view.open" => {
                 let state = self.views.entry(key).or_default();
                 if let Some(text) = params["text"].as_str() {
@@ -301,7 +302,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(view["data"]["counter"], "1 / 2");
-        assert_eq!(view["data"]["theme"], "uncover");
+        assert_eq!(view["data"]["deck_theme"], "uncover");
         assert_eq!(view["data"]["has_notes"], true);
 
         let next = plugin

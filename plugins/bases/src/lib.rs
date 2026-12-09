@@ -124,6 +124,7 @@ impl Plugin for BasesPlugin {
     fn handle(&mut self, method: &str, params: Value) -> Result<Value, Error> {
         let key = Self::key(&params);
         match method {
+            "plugin.activate" | "plugin.deactivate" | "event" => Ok(Value::Null),
             "view.open" | "view.update" => {
                 let state = self.views.entry(key).or_default();
                 if let Some(editable) = params["editable"].as_bool() {

@@ -1176,3 +1176,233 @@ fn plugins_are_told_of_documents_opened_saved_and_changed(cx: &mut TestAppContex
         })
     });
 }
+
+#[gpui_kit::test]
+fn official_plugin_slides_preview_opens_and_renders_marp_deck(cx: &mut TestAppContext) {
+    init(cx);
+    let (backend, engine) = local_backend();
+    if backend.plugins().plugin("org.refmd.slides").is_none() {
+        eprintln!("org.refmd.slides isn't built; build plugins/ to run this test");
+        return;
+    }
+    let workspace = engine.lock().unwrap().create_workspace("Notes", 2).unwrap();
+    backend.changed();
+    let slides_doc = {
+        let mut engine = engine.lock().unwrap();
+        let doc = engine
+            .create_document(workspace, "Slides", KIND_MARKDOWN, None, 3)
+            .unwrap();
+        engine
+            .set_document_text(
+                workspace,
+                doc,
+                "---\nmarp: true\ntheme: gaia\npaginate: true\n---\n\n# First Slide\n\n---\n\n# Second Slide\n",
+                3,
+            )
+            .unwrap();
+        doc
+    };
+    backend.changed();
+    let (handle, workbench) = cx.update(|cx| {
+        let backend = Rc::clone(&backend);
+        gpui_kit::open_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| Workbench::new(backend, window, cx))
+        })
+        .expect("open test window")
+    });
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |workbench, cx| {
+            workbench.open_document(slides_doc.into(), window, cx)
+        })
+    })
+    .unwrap();
+    cx.run_until_parked();
+    settle(cx, "slides preview to open and render", &|cx| {
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let mode = workbench.read(cx).mode();
+            let has_preview = window.try_find("plugin-preview-org.refmd.slides-marp").is_some();
+            let has_next = window.try_find("plugin-next").is_some();
+            let has_err = window.try_find("plugin-error").is_some();
+            has_preview && has_next && !has_err && mode == Some(crate::shared::layout::Mode::Preview)
+        })
+        .unwrap()
+    });
+    // Click next slide button and verify it advances to slide 2.
+    cx.update_window(handle, |_, window, cx| {
+        window.click("plugin-next", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    settle(cx, "slides next button to advance", &|cx| {
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.try_find("plugin-prev").is_some() && window.try_find("plugin-error").is_none()
+        })
+        .unwrap()
+    });
+}
+
+#[gpui_kit::test]
+fn official_plugin_bases_queries_documents_and_switches_views(cx: &mut TestAppContext) {
+    init(cx);
+    let (backend, engine) = local_backend();
+    if backend.plugins().plugin("org.refmd.bases").is_none() {
+        eprintln!("org.refmd.bases isn't built; build plugins/ to run this test");
+        return;
+    }
+    let workspace = engine.lock().unwrap().create_workspace("Notes", 2).unwrap();
+    backend.changed();
+    // Grant documents:read and workspace access to org.refmd.bases.
+    backend
+        .plugins()
+        .set_grant(
+            "org.refmd.bases",
+            refmd_plugins::capability::Capability::ReadDocuments,
+            true,
+        )
+        .unwrap();
+    backend.plugins().set_workspace(
+        "org.refmd.bases",
+        &crate::shared::model::ItemId::from(workspace).encode(),
+        true,
+    );
+    let base_doc = {
+        let mut engine = engine.lock().unwrap();
+        let note = engine
+            .create_document(workspace, "Project Alpha", KIND_MARKDOWN, None, 3)
+            .unwrap();
+        engine
+            .set_document_text(
+                workspace,
+                note,
+                "---\nstatus: Active\ntags: [project]\n---\n\n- [x] Done\n- [ ] Todo\n",
+                3,
+            )
+            .unwrap();
+        let base = engine
+            .create_document(workspace, "Projects Base", "org.refmd.bases/base", None, 4)
+            .unwrap();
+        engine
+            .set_document_text(
+                workspace,
+                base,
+                "```json\n{\"view\":\"table\",\"tag\":\"project\",\"group_by\":\"status\"}\n```\n",
+                4,
+            )
+            .unwrap();
+        base
+    };
+    backend.changed();
+    let (handle, workbench) = cx.update(|cx| {
+        let backend = Rc::clone(&backend);
+        gpui_kit::open_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| Workbench::new(backend, window, cx))
+        })
+        .expect("open test window")
+    });
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |workbench, cx| {
+            workbench.open_document(base_doc.into(), window, cx)
+        })
+    })
+    .unwrap();
+    cx.run_until_parked();
+    settle(cx, "bases view to render queried rows", &|cx| {
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let has_view = window.try_find("plugin-document-view").is_some();
+            let has_tab = window.try_find("plugin-view-kanban").is_some();
+            let has_err = window.try_find("plugin-error").is_some();
+            has_view && has_tab && !has_err
+        })
+        .unwrap()
+    });
+    // Switch to kanban view and verify it persists to the document.
+    cx.update_window(handle, |_, window, cx| {
+        window.click("plugin-view-kanban", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    settle(cx, "bases view switch to persist kanban", &|cx| {
+        cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+            .unwrap();
+        let text = engine
+            .lock()
+            .unwrap()
+            .document_text(workspace, base_doc)
+            .unwrap_or_default();
+        text.contains("\"kanban\"")
+    });
+}
+
+#[gpui_kit::test]
+fn official_plugin_canvas_renders_board_and_adds_card(cx: &mut TestAppContext) {
+    init(cx);
+    let (backend, engine) = local_backend();
+    if backend.plugins().plugin("org.refmd.canvas").is_none() {
+        eprintln!("org.refmd.canvas isn't built; build plugins/ to run this test");
+        return;
+    }
+    let workspace = engine.lock().unwrap().create_workspace("Notes", 2).unwrap();
+    backend.changed();
+    let canvas_doc = {
+        let mut engine = engine.lock().unwrap();
+        let doc = engine
+            .create_document(workspace, "Board", "org.refmd.canvas/canvas", None, 3)
+            .unwrap();
+        engine
+            .set_document_text(
+                workspace,
+                doc,
+                "```json\n{\"shapes\":[{\"id\":\"r1\",\"kind\":\"rect\",\"x\":40,\"y\":40,\"width\":160,\"height\":80}]}\n```\n",
+                3,
+            )
+            .unwrap();
+        doc
+    };
+    backend.changed();
+    let (handle, workbench) = cx.update(|cx| {
+        let backend = Rc::clone(&backend);
+        gpui_kit::open_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| Workbench::new(backend, window, cx))
+        })
+        .expect("open test window")
+    });
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |workbench, cx| {
+            workbench.open_document(canvas_doc.into(), window, cx)
+        })
+    })
+    .unwrap();
+    cx.run_until_parked();
+    settle(cx, "canvas view to render", &|cx| {
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let has_view = window.try_find("plugin-document-view").is_some();
+            let has_add = window.try_find("plugin-add-card").is_some();
+            let has_err = window.try_find("plugin-error").is_some();
+            has_view && has_add && !has_err
+        })
+        .unwrap()
+    });
+    // Click add-card and verify new shapes are saved to the document.
+    cx.update_window(handle, |_, window, cx| {
+        window.click("plugin-add-card", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    settle(cx, "canvas add-card to persist new shape", &|cx| {
+        cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+            .unwrap();
+        let text = engine
+            .lock()
+            .unwrap()
+            .document_text(workspace, canvas_doc)
+            .unwrap_or_default();
+        text.contains("card-2") && text.contains("Note card")
+    });
+}
