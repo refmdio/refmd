@@ -624,9 +624,9 @@ async fn new_named_user(server: &str) -> (String, String) {
     let email = format!("live-{suffix}@example.com");
     let password = "correct horse battery staple";
 
-    let login = base.join("/login").unwrap();
+    let login = base.join("/register").unwrap();
     let (status, headers, body) = raw_get(&login, "").await;
-    assert_eq!(status, 200, "the sign-in page");
+    assert_eq!(status, 200, "the registration page");
     let mut cookie = session_cookie(&headers, "");
     let form = url::form_urlencoded::Serializer::new(String::new())
         .append_pair("_csrf_token", &field(&body, "/register", "_csrf_token"))
@@ -739,26 +739,43 @@ async fn raw_request(
     form: Option<&str>,
 ) -> (u16, String, String) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let mut socket = tokio::net::TcpStream::connect((
-        url.host_str().unwrap(),
-        url.port_or_known_default().unwrap(),
-    ))
-    .await
-    .unwrap();
+    let host = url.host_str().unwrap().trim_matches(['[', ']']).to_owned();
+    let port = url.port_or_known_default().unwrap();
+    let tcp = tokio::net::TcpStream::connect((host.as_str(), port))
+        .await
+        .unwrap();
     let body = form.unwrap_or("");
     let target = match url.query() {
         Some(query) => format!("{}?{query}", url.path()),
         None => url.path().to_owned(),
     };
     let request = format!(
-        "{method} {target} HTTP/1.1\r\nHost: {}:{}\r\nCookie: {cookie}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-        url.host_str().unwrap(),
-        url.port_or_known_default().unwrap(),
+        "{method} {target} HTTP/1.1\r\nHost: {host}:{port}\r\nCookie: {cookie}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
-    socket.write_all(request.as_bytes()).await.unwrap();
-    let mut response = String::new();
-    socket.read_to_string(&mut response).await.unwrap();
+    let mut raw = Vec::new();
+    let mut buf = [0u8; 16 * 1024];
+    if url.scheme() == "https" {
+        let name = rustls::pki_types::ServerName::try_from(host).unwrap();
+        let connector = tokio_rustls::TlsConnector::from(refmd_engine::session::http::server_tls());
+        let mut tls = connector.connect(name, tcp).await.unwrap();
+        tls.write_all(request.as_bytes()).await.unwrap();
+        tls.flush().await.unwrap();
+        loop {
+            match tls.read(&mut buf).await {
+                Ok(0) => break,
+                Ok(n) => raw.extend_from_slice(&buf[..n]),
+                Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
+                Err(e) => panic!("tls read: {e}"),
+            }
+        }
+    } else {
+        let mut socket = tcp;
+        socket.write_all(request.as_bytes()).await.unwrap();
+        socket.flush().await.unwrap();
+        socket.read_to_end(&mut raw).await.unwrap();
+    }
+    let response = String::from_utf8_lossy(&raw).into_owned();
     let (head, body) = response.split_once("\r\n\r\n").unwrap_or((&response, ""));
     let status = head
         .split(' ')
@@ -766,4 +783,254 @@ async fn raw_request(
         .and_then(|status| status.parse().ok())
         .unwrap_or(0);
     (status, head.to_owned(), body.to_owned())
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "needs a running server"]
+async fn guest_link_session_and_cli_work_against_live_server() {
+    use refmd_engine::session::guest::GuestLinkSession;
+    use refmd_engine::session::http;
+    use refmd_protocol::authorization::ShareLevel;
+    use refmd_protocol::keys::ShareLinkUrl;
+
+    let Ok(server) = std::env::var("REFMD_LIVE_SERVER") else {
+        return;
+    };
+    let parsed_server = Server::parse(&server).unwrap();
+    let origin = parsed_server.origin();
+    let use_tls = origin.starts_with("https://");
+
+    // 1. Register a fresh user via the dev server's registration + mailbox flow.
+    let token = socket_token(&origin, &new_user(&origin).await).await;
+
+    // 2. Create account, workspace, document, and edit-level share link as a member.
+    let engine = Arc::new(Mutex::new(
+        Engine::open(Store::open_in_memory(&DatabaseKey::generate().unwrap()).unwrap()).unwrap(),
+    ));
+    let account = engine
+        .lock()
+        .unwrap()
+        .create_account(now())
+        .unwrap()
+        .account;
+    let tls = use_tls.then(http::server_tls);
+    let tok_arc = Arc::new(token.clone());
+    let loader: refmd_engine::client::TokenLoader = {
+        let tok = tok_arc.clone();
+        Arc::new(move || {
+            let tok = tok.clone();
+            Box::pin(async move { Ok((*tok).clone()) })
+        })
+    };
+    let client = Client::connect_with(&parsed_server.socket_url(), loader.clone(), tls.clone(), engine.clone())
+        .await
+        .unwrap();
+    let acc_scope = client.join(Scope::Account(account)).await.unwrap();
+    let sent = client.flush(&acc_scope).await.unwrap();
+    assert!(matches!(sent.as_slice(), [Sent::Stored(_)]), "{sent:?}");
+    client.shutdown().await.unwrap();
+
+    // Reconnect so the socket token binds to the new account.
+    let client = Client::connect_with(&parsed_server.socket_url(), loader, tls, engine.clone())
+        .await
+        .unwrap();
+    let mut acc_scope = client.join(Scope::Account(account)).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(10), acc_scope.caught_up())
+        .await
+        .unwrap();
+
+    let workspace = engine
+        .lock()
+        .unwrap()
+        .create_workspace("Live Share Test", now())
+        .unwrap();
+    let acc_sent = client.flush(&acc_scope).await.unwrap();
+    assert!(
+        acc_sent.iter().all(|s| matches!(s, Sent::Stored(_))),
+        "{acc_sent:?}"
+    );
+    let mut ws_scope = client.join(Scope::Workspace(workspace)).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(10), ws_scope.caught_up())
+        .await
+        .unwrap();
+    assert!(!client.flush(&ws_scope).await.unwrap().is_empty());
+
+    let doc = engine
+        .lock()
+        .unwrap()
+        .create_document(workspace, "Agent Doc", KIND_MARKDOWN, None, now())
+        .unwrap();
+    engine
+        .lock()
+        .unwrap()
+        .set_document_text(workspace, doc, "# Hello\n\nOriginal line from member.\n", now())
+        .unwrap();
+    let link_id = engine
+        .lock()
+        .unwrap()
+        .create_share_link_with(
+            workspace,
+            doc,
+            ShareLevel::Edit,
+            refmd_engine::LinkOptions {
+                expires: None,
+                guest_limit: Some(1),
+                invitee_name: None,
+            },
+            now(),
+        )
+        .unwrap();
+    let sent = client.flush(&ws_scope).await.unwrap();
+    assert!(!sent.is_empty(), "expected workspace submissions to be stored");
+
+    let host = origin
+        .strip_prefix("https://")
+        .or_else(|| origin.strip_prefix("http://"))
+        .unwrap();
+    let share_url = engine
+        .lock()
+        .unwrap()
+        .share_link_url(workspace, link_id, host)
+        .unwrap()
+        .expect("share link url");
+    let share_url = if use_tls {
+        (*share_url).clone()
+    } else {
+        share_url.replacen("https://", "http://", 1)
+    };
+
+    // 3. Test GuestLinkSession directly (open_path -> sync -> read -> comment -> edit -> sync).
+    let dir = tempfile::tempdir().unwrap();
+    let parsed_link = ShareLinkUrl::parse(&share_url).unwrap();
+    let db_key = DatabaseKey::generate().unwrap();
+    let db_path = dir.path().join("guest.sqlite");
+    let mut guest = GuestLinkSession::open_path(&db_path, &db_key, &parsed_link)
+        .await
+        .unwrap();
+    guest.sync(Duration::from_secs(15)).await.unwrap();
+    let docs = guest.engine().documents().unwrap();
+    assert_eq!(docs.len(), 1);
+    assert_eq!(docs[0].title, "Agent Doc");
+    assert_eq!(
+        guest.engine().document_text(doc).unwrap(),
+        "# Hello\n\nOriginal line from member.\n"
+    );
+
+    guest
+        .engine_mut()
+        .set_display_name("AI Agent", now())
+        .unwrap();
+    guest
+        .engine_mut()
+        .post_comment(doc, None, None, "Looks good from CLI guest.", now())
+        .unwrap();
+    guest
+        .engine_mut()
+        .set_document_text(doc, "# Hello\n\nEdited by AI guest.\n", now())
+        .unwrap();
+    guest.sync(Duration::from_secs(15)).await.unwrap();
+
+    // 4. Verify member receives the guest's edit and comment over live sync.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        if engine.lock().unwrap().document_text(workspace, doc).unwrap()
+            == "# Hello\n\nEdited by AI guest.\n"
+        {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "member did not receive guest edit in time"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let threads = engine.lock().unwrap().comments(workspace, doc).unwrap();
+    assert_eq!(threads.len(), 1);
+    assert_eq!(threads[0].comments[0].text, "Looks good from CLI guest.");
+
+    // 5. If REFMD_CLI_BIN is set, also test the actual `refmd share` binary on a second link.
+    if let Ok(cli_bin) = std::env::var("REFMD_CLI_BIN") {
+        let cli_link = engine
+            .lock()
+            .unwrap()
+            .create_share_link_with(
+                workspace,
+                doc,
+                ShareLevel::Edit,
+                refmd_engine::LinkOptions {
+                    expires: None,
+                    guest_limit: Some(1),
+                    invitee_name: None,
+                },
+                now(),
+            )
+            .unwrap();
+        let _ = client.flush(&ws_scope).await.unwrap();
+        let cli_url = engine
+            .lock()
+            .unwrap()
+            .share_link_url(workspace, cli_link, host)
+            .unwrap()
+            .unwrap();
+        let cli_url = if use_tls {
+            (*cli_url).clone()
+        } else {
+            cli_url.replacen("https://", "http://", 1)
+        };
+        let cli_dir = tempfile::tempdir().unwrap();
+        let run_cli = |args: &[&str]| {
+            let out = std::process::Command::new(&cli_bin)
+                .arg("--data-dir")
+                .arg(cli_dir.path())
+                .arg("share")
+                .args(args)
+                .env("REFMD_SHARE_LINK", &cli_url)
+                .output()
+                .expect("spawn refmd cli");
+            assert!(
+                out.status.success(),
+                "refmd share {:?} failed:\nstdout: {}\nstderr: {}",
+                args,
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8(out.stdout).unwrap()
+        };
+
+        let info = run_cli(&["info", "--json"]);
+        assert!(info.contains("\"level\":\"edit\""), "{info}");
+        let read = run_cli(&["read"]);
+        assert!(read.contains("Edited by AI guest."), "{read}");
+        let _ = run_cli(&[
+            "edit",
+            "--old",
+            "Edited by AI guest.",
+            "--new",
+            "Edited by refmd CLI binary.",
+            "--name",
+            "CLI Tester",
+        ]);
+        let _ = run_cli(&["comment", "Comment from refmd CLI binary."]);
+        let comments_out = run_cli(&["comments"]);
+        assert!(
+            comments_out.contains("Comment from refmd CLI binary."),
+            "{comments_out}"
+        );
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            if engine.lock().unwrap().document_text(workspace, doc).unwrap()
+                == "# Hello\n\nEdited by refmd CLI binary.\n"
+            {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "member did not receive CLI edit in time"
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
+    client.shutdown().await.unwrap();
 }
