@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "The official Marp-compatible slide deck preview plugin for RefMD."
+description = "The official slide deck preview plugin for RefMD."
 
 [lib]
 crate-type = ["cdylib", "rlib"]

@@ -1178,7 +1178,7 @@ fn plugins_are_told_of_documents_opened_saved_and_changed(cx: &mut TestAppContex
 }
 
 #[gpui_kit::test]
-fn official_plugin_slides_preview_opens_and_renders_marp_deck(cx: &mut TestAppContext) {
+fn official_plugin_slides_preview_opens_and_renders_deck(cx: &mut TestAppContext) {
     init(cx);
     let (backend, engine) = local_backend();
     if backend.plugins().plugin("org.refmd.slides").is_none() {
@@ -1196,7 +1196,7 @@ fn official_plugin_slides_preview_opens_and_renders_marp_deck(cx: &mut TestAppCo
             .set_document_text(
                 workspace,
                 doc,
-                "---\nmarp: true\ntheme: gaia\npaginate: true\n---\n\n# First Slide\n\n---\n\n# Second Slide\n",
+                "---\nslides: true\ntheme: gaia\npaginate: true\n---\n\n# First Slide\n\n---\n\n# Second Slide\n",
                 3,
             )
             .unwrap();
@@ -1222,7 +1222,7 @@ fn official_plugin_slides_preview_opens_and_renders_marp_deck(cx: &mut TestAppCo
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             let mode = workbench.read(cx).mode();
-            let has_preview = window.try_find("plugin-preview-org.refmd.slides-marp").is_some();
+            let has_preview = window.try_find("plugin-preview-org.refmd.slides-slides").is_some();
             let has_next = window.try_find("plugin-next").is_some();
             let has_err = window.try_find("plugin-error").is_some();
             has_preview && has_next && !has_err && mode == Some(crate::shared::layout::Mode::Preview)

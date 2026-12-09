@@ -1,12 +1,12 @@
-//! Marp-compatible Markdown slide deck parser.
+//! Markdown slide deck parser.
 //!
 //! Splits a Markdown document on horizontal rules (`---`) outside fenced code
-//! blocks and HTML comments, extracts Marp front-matter options (`theme`,
+//! blocks and HTML comments, extracts front-matter options (`theme`,
 //! `paginate`, `header`, `footer`, `size`, `class`), handles per-slide
 //! directives (`<!-- _class: lead -->`, `<!-- _paginate: false -->`, etc.),
 //! and collects remaining HTML comments as presenter notes.
 
-/// Parsed Marp-compatible presentation deck.
+/// Parsed presentation deck.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Deck {
     pub theme: String,
@@ -377,7 +377,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_marp_deck_with_directives_and_notes() {
+    fn parses_deck_with_directives_and_notes() {
         let md = "\
 ---
 marp: true

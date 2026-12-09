@@ -1,7 +1,7 @@
-//! The official Marp-compatible Slides plugin (`org.refmd.slides`): renders
-//! Markdown documents with `marp: true` or `slides: true` front matter as
-//! interactive slide decks with keyboard navigation, overview grid, presenter
-//! notes, and cursor-following in split view.
+//! The official Slides plugin (`org.refmd.slides`): renders Markdown documents
+//! with `slides: true` (or `marp: true`) front matter as interactive slide
+//! decks with keyboard navigation, overview grid, presenter notes, and
+//! cursor-following in split view.
 
 pub mod deck;
 
@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use deck::Deck;
 
 refmd_plugin_sdk::manifest!(
-    r#"{"id":"org.refmd.slides","name":{"en":"Slides (Marp)","ja":"スライド (Marp)"},"version":"0.1.0","publisher":"RefMD","description":{"en":"Presents Markdown documents with marp: true or slides: true front matter as Marp-compatible slide decks.","ja":"marp: true または slides: true を持つ Markdown 文書を Marp 互換のスライドとして表示します。"},"format":1,"capabilities":[],"messages":{"en":{"prev":"Previous slide","next":"Next slide","overview":"Overview","slide_view":"Slide view","notes":"Notes","follow":"Follow cursor","theme":"Theme","no_notes":"No presenter notes on this slide.","empty":"Add slides separated by ---"},"ja":{"prev":"前のスライド","next":"次のスライド","overview":"一覧表示","slide_view":"スライド表示","notes":"発表者ノート","follow":"カーソル追従","theme":"テーマ","no_notes":"このスライドには発表者ノートがありません。","empty":"--- で区切ってスライドを追加してください"}},"contributes":{"previews":[{"id":"marp","title":{"en":"Slides","ja":"スライド"},"when":{"front_matter":{"marp":true}},"opens":true},{"id":"slides","title":{"en":"Slides","ja":"スライド"},"when":{"front_matter":{"slides":true}},"opens":true}]}}"#
+    r#"{"id":"org.refmd.slides","name":{"en":"Slides","ja":"スライド"},"version":"0.1.0","publisher":"RefMD","description":{"en":"Presents Markdown documents with slides: true front matter as slide decks.","ja":"slides: true のフロントマターを持つ Markdown 文書をスライドとして表示します。"},"format":1,"capabilities":[],"messages":{"en":{"prev":"Previous slide","next":"Next slide","overview":"Overview","slide_view":"Slide view","notes":"Notes","follow":"Follow cursor","theme":"Theme","no_notes":"No presenter notes on this slide.","empty":"Add slides separated by ---"},"ja":{"prev":"前のスライド","next":"次のスライド","overview":"一覧表示","slide_view":"スライド表示","notes":"発表者ノート","follow":"カーソル追従","theme":"テーマ","no_notes":"このスライドには発表者ノートがありません。","empty":"--- で区切ってスライドを追加してください"}},"contributes":{"previews":[{"id":"slides","title":{"en":"Slides","ja":"スライド"},"when":{"front_matter":{"slides":true}},"opens":true},{"id":"marp","title":{"en":"Slides","ja":"スライド"},"when":{"front_matter":{"marp":true}},"opens":true}]}}"#
 );
 
 refmd_plugin_sdk::templates! {
