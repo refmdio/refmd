@@ -1290,6 +1290,7 @@ impl<B: Hooks> Workbench<B> {
             Command::SaveWorkspaceLayout => self.prompt_save_workspace_preset(window, cx),
             Command::LoadWorkspaceLayout => self.open_workspace_presets_picker(window, cx),
             Command::InsertTemplate => self.open_template_picker(window, cx),
+            Command::OpenDailyNote => self.open_daily_note(window, cx),
             Command::ExtractToNewNote => self.prompt_extract_to_new_note(window, cx),
             Command::MergeWithDocument => self.open_merge_document_picker(window, cx),
             Command::SplitView => self.split_view(window, cx),
@@ -1445,6 +1446,7 @@ impl<B: Hooks> Workbench<B> {
                     self.core_plugins.workspaces
                 }
                 Command::InsertTemplate => self.core_plugins.templates,
+                Command::OpenDailyNote => self.core_plugins.daily_notes,
                 Command::ExtractToNewNote | Command::MergeWithDocument => {
                     self.core_plugins.note_composer
                 }

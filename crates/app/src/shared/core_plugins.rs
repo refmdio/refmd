@@ -135,6 +135,68 @@ pub fn expand_template(template: &str, title: &str, date: &str, time: &str) -> S
         .replace("{{time}}", time)
 }
 
+/// Finds a dedicated daily-notes folder (`Daily`, `Daily Notes`, `デイリー`, `デイリーノート`).
+pub fn find_daily_folder(documents: &[DocumentItem]) -> Option<ItemId> {
+    documents.iter().find_map(|doc| {
+        if !doc.is_folder() {
+            return None;
+        }
+        let lower = doc.title.trim().to_ascii_lowercase();
+        matches!(
+            lower.as_str(),
+            "daily" | "daily notes" | "daily-notes" | "デイリー" | "デイリーノート"
+        )
+        .then_some(doc.resource)
+    })
+}
+
+/// Finds an existing daily note for `date_title` (preferring one inside the daily folder).
+pub fn find_daily_note(documents: &[DocumentItem], date_title: &str) -> Option<ItemId> {
+    let daily_folder = find_daily_folder(documents);
+    if let Some(folder) = daily_folder
+        && let Some(doc) = documents.iter().find(|doc| {
+            !doc.is_folder() && doc.parent == Some(folder) && doc.title.trim() == date_title
+        })
+    {
+        return Some(doc.resource);
+    }
+    documents
+        .iter()
+        .find(|doc| !doc.is_folder() && doc.title.trim() == date_title)
+        .map(|doc| doc.resource)
+}
+
+/// Finds a daily-note template inside a `Templates` / `テンプレート` folder if one exists.
+pub fn find_daily_template(documents: &[DocumentItem]) -> Option<ItemId> {
+    let template_folders: Vec<ItemId> = documents
+        .iter()
+        .filter(|doc| {
+            doc.is_folder()
+                && matches!(
+                    doc.title.trim().to_ascii_lowercase().as_str(),
+                    "templates" | "template" | "テンプレート"
+                )
+        })
+        .map(|doc| doc.resource)
+        .collect();
+    if template_folders.is_empty() {
+        return None;
+    }
+    documents.iter().find_map(|doc| {
+        if doc.is_folder() {
+            return None;
+        }
+        let in_templates = doc
+            .parent
+            .is_some_and(|parent| template_folders.contains(&parent));
+        if !in_templates {
+            return None;
+        }
+        let lower = doc.title.trim().to_ascii_lowercase();
+        (lower.contains("daily") || lower.contains("デイリー")).then_some(doc.resource)
+    })
+}
+
 /// Parses a standalone note embed (`![[Title]]`, `![[Title#Heading]]`, or
 /// `![[Title#Heading|Alias]]`). Returns `(target_title, optional_heading)`.
 pub fn parse_note_embed(source: &str) -> Option<(String, Option<String>)> {
@@ -237,6 +299,7 @@ pub enum CorePluginId {
     PagePreview,
     Properties,
     Bookmarks,
+    DailyNotes,
     NoteComposer,
     SlashCommands,
     Templates,
@@ -245,13 +308,14 @@ pub enum CorePluginId {
 
 impl CorePluginId {
     /// Display order in Settings → Core plugins.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Backlinks,
         Self::OutgoingLinks,
         Self::Outline,
         Self::PagePreview,
         Self::Properties,
         Self::Bookmarks,
+        Self::DailyNotes,
         Self::NoteComposer,
         Self::SlashCommands,
         Self::Templates,
@@ -267,6 +331,7 @@ impl CorePluginId {
             Self::PagePreview => "page_preview",
             Self::Properties => "properties",
             Self::Bookmarks => "bookmarks",
+            Self::DailyNotes => "daily_notes",
             Self::NoteComposer => "note_composer",
             Self::SlashCommands => "slash_commands",
             Self::Templates => "templates",
@@ -283,6 +348,7 @@ impl CorePluginId {
             Self::PagePreview => "core_plugins.page_preview",
             Self::Properties => "core_plugins.properties",
             Self::Bookmarks => "core_plugins.bookmarks",
+            Self::DailyNotes => "core_plugins.daily_notes",
             Self::NoteComposer => "core_plugins.note_composer",
             Self::SlashCommands => "core_plugins.slash_commands",
             Self::Templates => "core_plugins.templates",
@@ -299,6 +365,7 @@ impl CorePluginId {
             Self::PagePreview => "core_plugins.page_preview_hint",
             Self::Properties => "core_plugins.properties_hint",
             Self::Bookmarks => "core_plugins.bookmarks_hint",
+            Self::DailyNotes => "core_plugins.daily_notes_hint",
             Self::NoteComposer => "core_plugins.note_composer_hint",
             Self::SlashCommands => "core_plugins.slash_commands_hint",
             Self::Templates => "core_plugins.templates_hint",
@@ -327,6 +394,8 @@ pub struct CorePlugins {
     #[serde(default = "default_true")]
     pub bookmarks: bool,
     #[serde(default = "default_true")]
+    pub daily_notes: bool,
+    #[serde(default = "default_true")]
     pub note_composer: bool,
     #[serde(default)]
     pub slash_commands: bool,
@@ -345,6 +414,7 @@ impl Default for CorePlugins {
             page_preview: true,
             properties: true,
             bookmarks: true,
+            daily_notes: true,
             note_composer: true,
             slash_commands: false,
             templates: false,
@@ -362,6 +432,7 @@ impl CorePlugins {
             CorePluginId::PagePreview => self.page_preview,
             CorePluginId::Properties => self.properties,
             CorePluginId::Bookmarks => self.bookmarks,
+            CorePluginId::DailyNotes => self.daily_notes,
             CorePluginId::NoteComposer => self.note_composer,
             CorePluginId::SlashCommands => self.slash_commands,
             CorePluginId::Templates => self.templates,
@@ -377,6 +448,7 @@ impl CorePlugins {
             CorePluginId::PagePreview => self.page_preview = enabled,
             CorePluginId::Properties => self.properties = enabled,
             CorePluginId::Bookmarks => self.bookmarks = enabled,
+            CorePluginId::DailyNotes => self.daily_notes = enabled,
             CorePluginId::NoteComposer => self.note_composer = enabled,
             CorePluginId::SlashCommands => self.slash_commands = enabled,
             CorePluginId::Templates => self.templates = enabled,

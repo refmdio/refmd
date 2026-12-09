@@ -39,6 +39,7 @@ pub enum Command {
     SaveWorkspaceLayout,
     LoadWorkspaceLayout,
     InsertTemplate,
+    OpenDailyNote,
     ExtractToNewNote,
     MergeWithDocument,
     SplitView,
@@ -65,7 +66,7 @@ pub enum Command {
 }
 
 impl Command {
-    pub const ALL: [Command; 43] = [
+    pub const ALL: [Command; 44] = [
         Command::ShowCommands,
         Command::KeyboardShortcuts,
         Command::GoToDocument,
@@ -89,6 +90,7 @@ impl Command {
         Command::SaveWorkspaceLayout,
         Command::LoadWorkspaceLayout,
         Command::InsertTemplate,
+        Command::OpenDailyNote,
         Command::ExtractToNewNote,
         Command::MergeWithDocument,
         Command::SplitView,
@@ -137,6 +139,7 @@ impl Command {
             Command::SaveWorkspaceLayout => "save_workspace_layout",
             Command::LoadWorkspaceLayout => "load_workspace_layout",
             Command::InsertTemplate => "insert_template",
+            Command::OpenDailyNote => "open_daily_note",
             Command::ExtractToNewNote => "extract_to_new_note",
             Command::MergeWithDocument => "merge_with_document",
             Command::SplitView => "split_view",

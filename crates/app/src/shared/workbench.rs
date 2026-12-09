@@ -1171,6 +1171,70 @@ impl<B: Hooks> Workbench<B> {
         });
     }
 
+    /// Opens today's daily note (`YYYY-MM-DD`), creating it (with a matching
+    /// daily template if present) when it does not exist yet (`CorePluginId::DailyNotes`).
+    pub fn open_daily_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.core_plugins.daily_notes {
+            return;
+        }
+        let Some(workspace) = self.workspace else {
+            return;
+        };
+        let now_ms = super::text::now_millis() as i64;
+        let today = super::plugins::template::format_local(now_ms, "%Y-%m-%d");
+        let time = super::plugins::template::format_local(now_ms, "%H:%M");
+        if let Some(existing) = super::core_plugins::find_daily_note(&self.documents, &today) {
+            self.open_document(existing, window, cx);
+            return;
+        }
+        if self.is_guest() || !self.can_edit_in(workspace) {
+            return;
+        }
+        let parent = super::core_plugins::find_daily_folder(&self.documents);
+        if let Some(template_id) = super::core_plugins::find_daily_template(&self.documents) {
+            let reply = self.backend.document_text(workspace, template_id);
+            super::backend::settle_in(self, window, cx, reply, move |this, result, window, cx| {
+                let body = match result {
+                    Ok(raw) if !raw.trim().is_empty() => {
+                        super::core_plugins::expand_template(&raw, &today, &today, &time)
+                    }
+                    _ => format!("# {today}\n\n"),
+                };
+                this.create_daily_note(workspace, parent, today, body, window, cx);
+            });
+        } else {
+            let body = format!("# {today}\n\n");
+            self.create_daily_note(workspace, parent, today, body, window, cx);
+        }
+    }
+
+    fn create_daily_note(
+        &mut self,
+        workspace: ItemId,
+        parent: Option<ItemId>,
+        title: String,
+        body: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let create = self.backend.create_document(
+            workspace,
+            title,
+            refmd_web_api::KIND_MARKDOWN.into(),
+            parent,
+        );
+        super::backend::settle_in(self, window, cx, create, move |this, result, window, cx| {
+            let Ok(new_id) = result else {
+                return;
+            };
+            let write = this.backend.set_text(workspace, new_id, body);
+            super::backend::settle_in(this, window, cx, write, move |this, _, window, cx| {
+                this.select_workspace(workspace, cx);
+                this.open_document(new_id, window, cx);
+            });
+        });
+    }
+
     /// Prompts for a title and extracts the current selection (or active block)
     /// into a new document, replacing it with a link (`CorePluginId::NoteComposer`).
     pub fn prompt_extract_to_new_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {

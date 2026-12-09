@@ -297,6 +297,14 @@ impl<B: Hooks> Workbench<B> {
                 cx,
             ),
         ];
+        if self.core_plugins.daily_notes {
+            actions.push(action(
+                "ribbon-daily-note",
+                Lucide::Calendar,
+                Command::OpenDailyNote,
+                cx,
+            ));
+        }
         if self.core_plugins.templates {
             actions.push(action(
                 "ribbon-insert-template",
