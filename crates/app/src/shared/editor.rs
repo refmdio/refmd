@@ -109,6 +109,7 @@ pub struct DocumentEditor<B: Backend> {
     /// Optional Neovim WASI runtime shared from the workbench.
     nvim: Option<Rc<dyn super::nvim::NvimRuntime>>,
     nvim_ready: bool,
+    relative_line_numbers: bool,
     nvim_state: super::nvim::NvimState,
     nvim_marks: Option<TextDecorationCollection>,
     nvim_was_focused: bool,
@@ -1004,6 +1005,7 @@ impl<B: Backend> DocumentEditor<B> {
             menu_commands: None,
             nvim: None,
             nvim_ready: false,
+            relative_line_numbers: false,
             nvim_state: super::nvim::NvimState::default(),
             nvim_marks: None,
             nvim_was_focused: false,
@@ -1046,6 +1048,20 @@ impl<B: Backend> DocumentEditor<B> {
     pub fn set_show_line_numbers(&mut self, show: bool, cx: &mut Context<Self>) {
         if self.show_line_numbers != show {
             self.show_line_numbers = show;
+            cx.notify();
+        }
+    }
+
+    /// Whether relative line numbers are shown in rendered editing when Neovim
+    /// mode is active.
+    pub fn relative_line_numbers(&self) -> bool {
+        self.relative_line_numbers
+    }
+
+    /// Enables or disables relative line numbers in rendered editing.
+    pub fn set_relative_line_numbers(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.relative_line_numbers != enabled {
+            self.relative_line_numbers = enabled;
             cx.notify();
         }
     }

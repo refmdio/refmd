@@ -380,11 +380,13 @@ impl<B: Hooks> Workbench<B> {
                     .unwrap_or_default()
             });
             let nvim_runtime = self.nvim_runtime.clone();
+            let nvim_rel = self.nvim_relative_line_numbers;
             let editor = cx.new(|cx| {
                 let mut editor =
                     DocumentEditor::new(backend, workspace, resource, &title, window, cx);
                 editor.set_editable(editable, cx);
                 editor.set_menu_commands(commands);
+                editor.set_relative_line_numbers(nvim_rel, cx);
                 if let Some(rt) = nvim_runtime {
                     editor.set_nvim(Some(rt), window, cx);
                 }

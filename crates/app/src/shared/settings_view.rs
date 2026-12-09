@@ -519,15 +519,20 @@ fn editor_page<B: Hooks>(workbench: WeakEntity<Workbench<B>>) -> SettingsPage {
         Icon::new(gpui_kit::assets::IconName::FileText),
         tr("settings.editor"),
         move |_, cx| {
-            let (current, nvim_enabled) = workbench
+            let (current, nvim_enabled, nvim_rel) = workbench
                 .upgrade()
                 .map(|wb| {
                     let read = wb.read(cx);
-                    (read.editing.open_mode, read.nvim_enabled)
+                    (
+                        read.editing.open_mode,
+                        read.nvim_enabled,
+                        read.nvim_relative_line_numbers,
+                    )
                 })
                 .unwrap_or_default();
             let wb_mode = workbench.clone();
             let wb_nvim = workbench.clone();
+            let wb_rel = workbench.clone();
             let wb_init = workbench.clone();
             let wb_plugins = workbench.clone();
             v_flex()
@@ -579,6 +584,24 @@ fn editor_page<B: Hooks>(workbench: WeakEntity<Workbench<B>>) -> SettingsPage {
                                     .border_l_2()
                                     .border_color(cx.theme().border)
                                     .gap_3()
+                                    .child(setting_row(
+                                        tr("nvim.relative_line_numbers"),
+                                        Some(tr("nvim.relative_line_numbers_hint")),
+                                        gpui_kit::component::switch::Switch::new(
+                                            "nvim-relative-lines-toggle",
+                                        )
+                                        .checked(nvim_rel)
+                                        .accessibility_label(tr("nvim.relative_line_numbers"))
+                                        .on_click(move |checked, _, cx| {
+                                            let enabled = *checked;
+                                            wb_rel
+                                                .update(cx, |this, cx| {
+                                                    this.set_nvim_relative_line_numbers(enabled, cx)
+                                                })
+                                                .ok();
+                                        }),
+                                        cx,
+                                    ))
                                     .child(setting_row(
                                         tr("nvim.init_lua"),
                                         Some(tr("nvim.init_lua_hint")),

@@ -370,6 +370,9 @@ pub struct Workbench<B: Hooks> {
     pub link_preview: Option<super::link_preview::LinkPreview>,
     /// Whether optional Neovim mode is enabled for this device.
     pub nvim_enabled: bool,
+    /// Whether relative line numbers are shown in rendered editing when Neovim
+    /// mode is enabled.
+    pub nvim_relative_line_numbers: bool,
     /// User's `init.lua` stored on this device.
     pub nvim_init_lua: String,
     /// User's Pure Lua plugins stored on this device.
@@ -463,6 +466,7 @@ impl<B: Hooks> Workbench<B> {
             dismissed_prompt: None,
             link_preview: None,
             nvim_enabled: false,
+            nvim_relative_line_numbers: false,
             nvim_init_lua: String::new(),
             nvim_plugins: Vec::new(),
             nvim_runtime: None,
@@ -772,16 +776,28 @@ impl<B: Hooks> Workbench<B> {
                     {
                         this.nvim_plugins = plugins;
                     }
-                    let mode_reply = this.backend.setting("nvim_mode");
+                    let rel_reply = this.backend.setting("nvim_relative_line_numbers");
                     super::backend::settle_in(
                         this,
                         window,
                         cx,
-                        mode_reply,
+                        rel_reply,
                         |this, result, window, cx| {
                             if matches!(result, Ok(Some(ref val)) if val == "true") {
-                                this.set_nvim_mode(true, window, cx);
+                                this.set_nvim_relative_line_numbers(true, cx);
                             }
+                            let mode_reply = this.backend.setting("nvim_mode");
+                            super::backend::settle_in(
+                                this,
+                                window,
+                                cx,
+                                mode_reply,
+                                |this, result, window, cx| {
+                                    if matches!(result, Ok(Some(ref val)) if val == "true") {
+                                        this.set_nvim_mode(true, window, cx);
+                                    }
+                                },
+                            );
                         },
                     );
                 },
@@ -816,8 +832,10 @@ impl<B: Hooks> Workbench<B> {
         let runtime = self.nvim_runtime.clone();
         for view in self.editing.open.values() {
             let rt = runtime.clone();
+            let rel = self.nvim_relative_line_numbers;
             view.editor.update(cx, |editor, cx| {
                 editor.set_nvim(rt, window, cx);
+                editor.set_relative_line_numbers(rel, cx);
             });
         }
         cx.notify();
@@ -1027,8 +1045,27 @@ impl<B: Hooks> Workbench<B> {
         let runtime = self.nvim_runtime.clone();
         for view in self.editing.open.values() {
             let rt = runtime.clone();
+            let rel = self.nvim_relative_line_numbers;
             view.editor.update(cx, |editor, cx| {
                 editor.set_nvim(rt, window, cx);
+                editor.set_relative_line_numbers(rel, cx);
+            });
+        }
+        cx.notify();
+    }
+
+    /// Enables or disables relative line numbers in rendered editing for Neovim
+    /// mode, persisting the setting on this device.
+    pub fn set_nvim_relative_line_numbers(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.nvim_relative_line_numbers = enabled;
+        let reply = self.backend.set_setting(
+            "nvim_relative_line_numbers",
+            if enabled { "true" } else { "false" }.into(),
+        );
+        super::backend::settle(self, cx, reply, |_, _, _| {});
+        for view in self.editing.open.values() {
+            view.editor.update(cx, |editor, cx| {
+                editor.set_relative_line_numbers(enabled, cx);
             });
         }
         cx.notify();

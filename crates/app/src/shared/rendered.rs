@@ -4536,6 +4536,66 @@ fn is_interactive_attachment_embed(source: &str) -> bool {
     false
 }
 
+/// Returns the 1-based line number of byte `offset` in `text`.
+fn line_number_at(text: &str, offset: usize) -> usize {
+    let clamped = offset.min(text.len());
+    text[..clamped].bytes().filter(|&b| b == b'\n').count() + 1
+}
+
+/// Hybrid relative line number label: shows the absolute 1-based line number on
+/// `active_line` and the relative distance on all other lines.
+fn relative_line_number_label(line: usize, active_line: usize) -> String {
+    if line == active_line {
+        line.to_string()
+    } else {
+        line.abs_diff(active_line).to_string()
+    }
+}
+
+/// Wraps a rendered row with a subtle hybrid relative line number gutter when
+/// Neovim relative line numbers are enabled.
+fn wrap_relative_gutter(
+    row: AnyElement,
+    line: usize,
+    active_line: usize,
+    enabled: bool,
+    cx: &App,
+) -> AnyElement {
+    if !enabled {
+        return row;
+    }
+    let is_active = line == active_line;
+    let color = if is_active {
+        cx.theme().foreground
+    } else {
+        cx.theme().muted_foreground.opacity(0.65)
+    };
+    let weight = if is_active {
+        FontWeight::MEDIUM
+    } else {
+        FontWeight::NORMAL
+    };
+    h_flex()
+        .w_full()
+        .items_start()
+        .gap_1()
+        .child(
+            div()
+                .w(px(32.))
+                .flex_shrink_0()
+                .pt(px(3.))
+                .pr_1()
+                .text_right()
+                .font_family(cx.theme().mono_font_family.clone())
+                .text_xs()
+                .font_weight(weight)
+                .text_color(color)
+                .child(relative_line_number_label(line, active_line)),
+        )
+        .child(div().flex_1().min_w_0().child(row))
+        .into_any_element()
+}
+
 /// Applies the edit that turns `base` into `local` to `remote`, which
 /// differs from `base` by others' edits.
 fn rebase(base: &str, local: &str, remote: &str) -> String {
@@ -4648,6 +4708,17 @@ impl<B: Hooks> Render for RenderedEditor<B> {
         let mut children: Vec<AnyElement> = Vec::new();
         let mut input_shown = false;
         let active = self.active.clone();
+        let (show_rel, active_line) = {
+            let ed = self.editor.read(cx);
+            (
+                ed.nvim_ready() && ed.relative_line_numbers(),
+                ed.nvim_state().line.max(1),
+            )
+        };
+        let active_start_line = active
+            .as_ref()
+            .map(|r| line_number_at(&self.text, r.start))
+            .unwrap_or(active_line);
         let mut hidden_until: Option<usize> = None;
         for (index, unit) in units.iter().enumerate() {
             let overlaps = active
@@ -4655,7 +4726,14 @@ impl<B: Hooks> Render for RenderedEditor<B> {
                 .is_some_and(|active| unit_overlaps_active(unit, active));
             if overlaps {
                 if !input_shown {
-                    children.push(self.render_input(window, cx));
+                    let row = self.render_input(window, cx);
+                    children.push(wrap_relative_gutter(
+                        row,
+                        active_start_line,
+                        active_line,
+                        show_rel,
+                        cx,
+                    ));
                     input_shown = true;
                 }
                 continue;
@@ -4669,15 +4747,30 @@ impl<B: Hooks> Render for RenderedEditor<B> {
                 && !input_shown
                 && unit.range.start >= active.end
             {
-                children.push(self.render_input(window, cx));
+                let row = self.render_input(window, cx);
+                children.push(wrap_relative_gutter(
+                    row,
+                    active_start_line,
+                    active_line,
+                    show_rel,
+                    cx,
+                ));
                 input_shown = true;
             }
-            children.push(self.render_unit(
+            let unit_line = line_number_at(&self.text, unit.range.start);
+            let row = self.render_unit(
                 index,
                 unit,
                 char_ranges[index],
                 &code_highlights,
                 window,
+                cx,
+            );
+            children.push(wrap_relative_gutter(
+                row,
+                unit_line,
+                active_line,
+                show_rel,
                 cx,
             ));
             if self.folded_starts.contains(&unit.range.start)
@@ -4687,7 +4780,14 @@ impl<B: Hooks> Render for RenderedEditor<B> {
             }
         }
         if active.is_some() && !input_shown {
-            children.push(self.render_input(window, cx));
+            let row = self.render_input(window, cx);
+            children.push(wrap_relative_gutter(
+                row,
+                active_start_line,
+                active_line,
+                show_rel,
+                cx,
+            ));
         }
         // Views of blocks that are gone are dropped.
         let mut sources: std::collections::HashSet<String> = units
@@ -5306,7 +5406,7 @@ fn slice_code_highlights(
 
 #[cfg(test)]
 mod tests {
-    use super::rebase;
+    use super::{line_number_at, rebase, relative_line_number_label};
 
     #[test]
     fn local_edits_apply_on_top_of_others() {
@@ -5315,5 +5415,15 @@ mod tests {
             "# A!\n\nbody text"
         );
         assert_eq!(rebase("same", "same", "other"), "other");
+    }
+
+    #[test]
+    fn hybrid_relative_line_numbers() {
+        assert_eq!(line_number_at("a\nb\nc", 0), 1);
+        assert_eq!(line_number_at("a\nb\nc", 2), 2);
+        assert_eq!(line_number_at("a\nb\nc", 4), 3);
+        assert_eq!(relative_line_number_label(5, 5), "5");
+        assert_eq!(relative_line_number_label(2, 5), "3");
+        assert_eq!(relative_line_number_label(9, 5), "4");
     }
 }
