@@ -346,25 +346,39 @@ pub fn mkdir(remote: &dyn Remote, target: &str, parents: bool) -> Result<Report,
 
 /// `write PATH`: replaces a document's text, creating the document if it
 /// does not exist.
+#[cfg(test)]
 pub fn write(
     remote: &dyn Remote,
     target: &str,
     text: &str,
     parents: bool,
 ) -> Result<Report, CliError> {
+    write_typed(remote, target, text, None, parents)
+}
+
+/// Like [`write`], with an optional document type (`doc_type`) used when
+/// creating a new document (defaults to `markdown`).
+pub fn write_typed(
+    remote: &dyn Remote,
+    target: &str,
+    text: &str,
+    doc_type: Option<&str>,
+    parents: bool,
+) -> Result<Report, CliError> {
     let parsed = Path::parse(target)?;
     let mut engine = remote.lock()?;
     let (workspace, parent, last) = parent_of(&mut engine, &parsed, parents)?;
     let documents = engine.documents(workspace)?;
+    let kind = doc_type
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(KIND_MARKDOWN);
     let (resource, created) = match path::find_child(&documents, parent, last)? {
         Some(item) if item.kind == KIND_FOLDER => {
             return Err(CliError::usage(format!("{target} is a folder")));
         }
         Some(item) => (item.resource, false),
-        None => (
-            create_item(&mut engine, workspace, last, KIND_MARKDOWN, parent)?,
-            true,
-        ),
+        None => (create_item(&mut engine, workspace, last, kind, parent)?, true),
     };
     let changed = engine.set_document_text(workspace, resource, text, now())?;
     let verb = if created {

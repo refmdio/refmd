@@ -138,6 +138,10 @@ enum Command {
         /// Reads the text from this file instead of standard input.
         #[arg(short, long)]
         file: Option<PathBuf>,
+        /// Document type when creating a new document (defaults to `markdown`,
+        /// e.g. `org.refmd.bases/base` or `org.refmd.canvas/canvas`).
+        #[arg(short = 't', long = "type")]
+        doc_type: Option<String>,
         /// Creates missing folders.
         #[arg(short, long)]
         parents: bool,
@@ -606,6 +610,7 @@ fn run(cli: Cli) -> Result<Report, CliError> {
         Command::Write {
             path,
             file,
+            doc_type,
             parents,
             change: options,
         } => {
@@ -624,7 +629,7 @@ fn run(cli: Cli) -> Result<Report, CliError> {
                 }
             };
             change(&context, &options, |remote| {
-                commands::write(remote, &path, &text, parents)
+                commands::write_typed(remote, &path, &text, doc_type.as_deref(), parents)
             })
         }
         Command::Mkdir {
