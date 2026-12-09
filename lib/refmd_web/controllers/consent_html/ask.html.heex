@@ -6,6 +6,11 @@
       client: @client
     )}
   </p>
+  <p class="muted">
+    {gettext(
+      "Step 1 of 2: allowing this connects the client to your account. If this is a new device, you will next approve sharing encryption keys from an existing RefMD desktop app or signed-in browser tab."
+    )}
+  </p>
   <p :if={@port} class="muted">
     {gettext("It is waiting on local port %{port}.", port: @port)}
   </p>

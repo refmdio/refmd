@@ -725,7 +725,9 @@ fn run(cli: Cli) -> Result<Report, CliError> {
 
 /// Opens `url` in the system browser, or tells the user to.
 fn open_browser(url: &str, browser: &Browser) {
-    eprintln!("refmd: to sign in, open this address in a browser:\n\n  {url}\n");
+    eprintln!(
+        "refmd: [1/2] allow account connection in your browser:\n\n  {url}\n"
+    );
     if browser.no_browser {
         return;
     }
@@ -793,14 +795,14 @@ fn login(
             None => {
                 if restricted {
                     eprintln!(
-                        "refmd: this device asks to join the account; approve it on another device \
-                         of this account with limited access and its workspaces, or run \
-                         `refmd device add --restricted --workspace NAME` there"
+                        "refmd: [2/2] waiting for encryption-key approval — open your existing RefMD \
+                         desktop app or signed-in browser tab and approve this device with limited \
+                         access and its workspaces (or run `refmd device add --restricted --workspace NAME` there)"
                     );
                 } else {
                     eprintln!(
-                        "refmd: this device asks to join the account; approve it on another device \
-                         of this account"
+                        "refmd: [2/2] waiting for encryption-key approval — open your existing RefMD \
+                         desktop app or signed-in browser tab and approve this device"
                     );
                 }
                 online.wait_for_enrollment(ENROLLMENT_TIMEOUT.max(context.timeout), |step| {

@@ -305,8 +305,8 @@ impl Authorization {
                         let _ = respond(&mut socket, 400, PAGE_FAILED).await;
                         return Err(AuthError::Denied("no authorization code".into()));
                     };
-                    let page = signed_in_page(&self.server.origin());
-                    let _ = respond(&mut socket, 200, &page).await;
+                    let page = signed_in_page();
+                    let _ = respond(&mut socket, 200, page).await;
                     return Ok(Zeroizing::new(code));
                 }
             }
@@ -351,14 +351,12 @@ async fn read_request(
 const PAGE_FAILED: &str = "<!doctype html><meta charset=utf-8><title>RefMD</title>\
 <p>The sign-in was not completed. Return to RefMD and try again.</p>";
 
-fn signed_in_page(origin: &str) -> String {
-    format!(
-        "<!doctype html><meta charset=utf-8><title>RefMD</title>\
-         <style>body{{font-family:system-ui,sans-serif;max-width:34rem;margin:4rem auto;padding:0 1.25rem;line-height:1.6}}</style>\
-         <h1>Signed in</h1>\
-         <p>You can close this tab and approve this device in the RefMD desktop app or your existing RefMD browser tab.</p>\
-         <p><a href=\"{origin}/\">Open RefMD in this browser</a></p>"
-    )
+fn signed_in_page() -> &'static str {
+    "<!doctype html><meta charset=utf-8><title>RefMD</title>\
+     <style>body{font-family:system-ui,sans-serif;max-width:34rem;margin:4rem auto;padding:0 1.25rem;line-height:1.65;color:#1f2328}h1{font-size:1.35rem;margin-bottom:.75rem}.muted{color:#59636e;font-size:.92rem}</style>\
+     <h1>Step 1 of 2 complete — Connection allowed</h1>\
+     <p>If this is a new device, <strong>it is not ready yet</strong>. Return to your existing RefMD desktop app or signed-in browser tab and approve the device prompt (matching the emoji) to share your encryption keys.</p>\
+     <p class=\"muted\">ステップ 1 / 2 完了（接続許可済み）：新しいデバイスの場合、まだ利用できません。すでにログイン済みの RefMD（デスクトップアプリまたは開いているブラウザタブ）に戻り、表示される承認ダイアログで絵文字を確認して承認してください。このタブは閉じて構いません。</p>"
 }
 
 async fn respond(
@@ -595,7 +593,7 @@ mod tests {
         let reply = browser.await.unwrap();
         assert_eq!(reply.status, 200);
         let body = String::from_utf8_lossy(&reply.body);
-        assert!(body.contains(&format!("{}/", server.origin())));
+        assert!(body.contains("Step 1 of 2 complete"));
         assert_eq!(tokens.refresh_token(), Some("refresh-2"));
 
         let refreshed = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
