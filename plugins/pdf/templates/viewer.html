@@ -5,6 +5,9 @@
       <span class="pdf-info">{{ info }}</span>
     </div>
     <div class="pdf-nav">
+      <button id="zoom-out" data-click="zoom_out" {% if not can_zoom_out %}disabled{% endif %}>−</button>
+      <span class="pdf-zoom">{{ zoom_label }}</span>
+      <button id="zoom-in" data-click="zoom_in" {% if not can_zoom_in %}disabled{% endif %}>+</button>
       <button id="prev" data-click="prev" {% if not has_prev %}disabled{% endif %}>{{ t("prev") }}</button>
       <span class="pdf-page-num">{{ page_label }}</span>
       <button id="next" data-click="next" {% if not has_next %}disabled{% endif %}>{{ t("next") }}</button>
@@ -12,13 +15,11 @@
   </header>
   {% if error %}
   <p class="pdf-error">{{ error }}</p>
+  {% elif page_image %}
+  <div class="pdf-canvas">
+    <img class="pdf-page-image" src="{{ page_image }}" alt="{{ name }} ({{ page_label }})" width="{{ page_width }}" height="{{ page_height }}" />
+  </div>
   {% else %}
-  <article class="pdf-page">
-    {% if page_text %}
-    <pre class="pdf-text">{{ page_text }}</pre>
-    {% else %}
-    <p class="pdf-empty">{{ t("no_text") }}</p>
-    {% endif %}
-  </article>
+  <p class="pdf-empty">{{ t("no_text") }}</p>
   {% endif %}
 </section>

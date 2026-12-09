@@ -12,6 +12,8 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 base64ct = { version = "1.8.3", features = ["alloc"] }
+hayro = "0.10"
+png = "0.17"
 refmd-plugin-sdk = { path = "../../crates/plugin-sdk" }
 serde_json = "1.0.154"
 

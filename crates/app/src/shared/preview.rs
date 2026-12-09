@@ -35,6 +35,9 @@ const MIXED_NODE: &str = "refmd-paragraph-with-images";
 /// The name of the custom Markdown node of an attached file that isn't an
 /// image, given as a link alone in its paragraph.
 const FILE_NODE: &str = "refmd-attached-file";
+/// The name of the custom Markdown node of a non-image attachment rendered
+/// inline by an enabled plugin attachment viewer.
+const VIEWER_NODE: &str = "refmd-attachment-viewer";
 
 pub use crate::shared::plugins::view::svg_size;
 
@@ -375,6 +378,15 @@ struct Block {
     source: String,
 }
 
+/// A non-image attachment rendered inline by an enabled plugin attachment viewer.
+#[derive(Clone, Debug)]
+struct EmbeddedViewer {
+    plugin: String,
+    view: String,
+    document: String,
+    attachment: String,
+}
+
 /// The preview of a document's text.
 pub struct Preview {
     text: SharedString,
@@ -384,6 +396,8 @@ pub struct Preview {
     /// Relative attachment paths (`attachments/<name>`) mapped to their
     /// encrypted attachment identifiers for the current document.
     attachments: std::collections::BTreeMap<String, ItemId>,
+    /// The document currently shown, used to open inline attachment viewers.
+    document: Option<ItemId>,
     /// Drawn as one block among others, in rendered editing: without the
     /// page's padding and scrolling, so that it lines up with the blocks
     /// around it.
@@ -427,6 +441,7 @@ impl Preview {
             images: None,
             files: None,
             attachments: std::collections::BTreeMap::new(),
+            document: None,
             inline: false,
             scroll: ScrollHandle::new(),
             state: None,
@@ -475,6 +490,48 @@ impl Preview {
             })
             .clone();
         Some(entity)
+    }
+
+    fn attachment_viewer_view(
+        &mut self,
+        viewer: &EmbeddedViewer,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<super::plugins::view::PluginView>> {
+        let host = self.plugin_host.clone()?;
+        let cache_key = format!(
+            "att\0{}\0{}\0{}\0{}",
+            viewer.plugin, viewer.view, viewer.document, viewer.attachment
+        );
+        let entity = self
+            .block_views
+            .borrow_mut()
+            .entry(cache_key)
+            .or_insert_with(|| {
+                let id = format!("inline-viewer-{}-{}", viewer.view, viewer.attachment);
+                cx.new(|cx| {
+                    super::plugins::view::PluginView::open_attachment(
+                        host,
+                        viewer.plugin.clone(),
+                        viewer.view.clone(),
+                        viewer.document.clone(),
+                        viewer.attachment.clone(),
+                        id,
+                        cx,
+                    )
+                })
+            })
+            .clone();
+        Some(entity)
+    }
+
+    /// Sets the active document identifier so embedded non-image attachments
+    /// can open inline plugin viewers.
+    pub fn set_document(&mut self, document: ItemId, cx: &mut Context<Self>) {
+        if self.document != Some(document) {
+            self.document = Some(document);
+            self.state = None;
+            cx.notify();
+        }
     }
 
     /// Draws the preview as one block among others ([`Preview::inline`]).
@@ -716,6 +773,13 @@ impl Render for Preview {
         // Blocks are drawn with the theme in use, and again when it changes.
         let theme: Arc<str> = crate::shared::plugins::view_theme(cx).to_string().into();
         let attachments_for_parser = self.attachments.clone();
+        let enabled_plugins = self
+            .plugin_host
+            .as_ref()
+            .map(|host| super::plugins::enabled(host.as_ref()))
+            .unwrap_or_default();
+        let workspace_for_parser = self.files.as_ref().map(|files| files.workspace());
+        let document_for_parser = self.document;
         let view = super::theme_parts::text_view(
             crate::shared::links::guard(TextView::new(&state)),
             &content_chain("preview"),
@@ -734,40 +798,109 @@ impl Render for Preview {
         .markdown_block_parser(move |node, context| match node {
             markdown_ast::Node::Paragraph(paragraph) => match paragraph.children.as_slice() {
                 [markdown_ast::Node::Image(image)] => {
-                    let attachment = resolve_attachment(&image.url, &attachments_for_parser)?;
-                    let embedded = EmbeddedImage::from_markdown(attachment, &image.alt);
-                    let label = if embedded.alt.is_empty() {
-                        tr("preview.attached_image").to_string()
+                    let key = attachment_key(&image.url)?;
+                    let attachment = attachments_for_parser.get(key).copied()?;
+                    let key_name = key.strip_prefix("attachments/").unwrap_or(key);
+                    if super::attachments::AttachmentKind::of(key_name, None)
+                        == super::attachments::AttachmentKind::Image
+                    {
+                        let embedded = EmbeddedImage::from_markdown(attachment, &image.alt);
+                        let label = if embedded.alt.is_empty() {
+                            tr("preview.attached_image").to_string()
+                        } else {
+                            embedded.alt.clone()
+                        };
+                        return Some(
+                            MarkdownNode::new(IMAGE_NODE, embedded)
+                                .text(image.alt.clone())
+                                .accessibility_label(label),
+                        );
+                    }
+                    let label = if image.alt.trim().is_empty() {
+                        key_name.to_owned()
                     } else {
-                        embedded.alt.clone()
+                        image.alt.trim().to_owned()
+                    };
+                    let media = super::attachments::media_type(key_name);
+                    if let (Some(viewer), Some(workspace), Some(document)) = (
+                        super::plugins::viewer_for(&enabled_plugins, media),
+                        workspace_for_parser,
+                        document_for_parser,
+                    ) {
+                        let doc_id = super::plugins::document_id(workspace, document);
+                        let att_id = format!(
+                            "{}.{}.{}",
+                            workspace.encode(),
+                            document.encode(),
+                            attachment.encode()
+                        );
+                        return Some(
+                            MarkdownNode::new(
+                                VIEWER_NODE,
+                                EmbeddedViewer {
+                                    plugin: viewer.plugin,
+                                    view: viewer.id,
+                                    document: doc_id,
+                                    attachment: att_id,
+                                },
+                            )
+                            .text(label.clone())
+                            .accessibility_label(label),
+                        );
+                    }
+                    let card_name = if super::attachments::media_type(&label)
+                        == "application/octet-stream"
+                        && media != "application/octet-stream"
+                    {
+                        key_name.to_owned()
+                    } else {
+                        label.clone()
                     };
                     Some(
-                        MarkdownNode::new(IMAGE_NODE, embedded)
-                            .text(image.alt.clone())
-                            .accessibility_label(label),
+                        MarkdownNode::new(
+                            FILE_NODE,
+                            super::attachments::EmbeddedFile {
+                                attachment,
+                                name: card_name,
+                            },
+                        )
+                        .text(label.clone())
+                        .accessibility_label(label),
                     )
                 }
                 // A link alone to a file that isn't an image is drawn as the
                 // file's card.
                 [markdown_ast::Node::Link(link)] => {
-                    let attachment = resolve_attachment(&link.url, &attachments_for_parser)?;
-                    let name: String = link
+                    let key = attachment_key(&link.url)?;
+                    let attachment = attachments_for_parser.get(key).copied()?;
+                    let key_name = key.strip_prefix("attachments/").unwrap_or(key);
+                    let link_text: String = link
                         .children
                         .iter()
                         .map(|child| child.to_string())
                         .collect::<String>()
                         .trim()
                         .to_owned();
+                    let label = if link_text.is_empty() {
+                        key_name.to_owned()
+                    } else {
+                        link_text
+                    };
+                    let name = if super::attachments::media_type(&label)
+                        == "application/octet-stream"
+                        && super::attachments::media_type(key_name) != "application/octet-stream"
+                    {
+                        key_name.to_owned()
+                    } else {
+                        label.clone()
+                    };
                     Some(
                         MarkdownNode::new(
                             FILE_NODE,
-                            super::attachments::EmbeddedFile {
-                                attachment,
-                                name: name.clone(),
-                            },
+                            super::attachments::EmbeddedFile { attachment, name },
                         )
-                        .text(name.clone())
-                        .accessibility_label(name),
+                        .text(label.clone())
+                        .accessibility_label(label),
                     )
                 }
                 // Images among other text are drawn too, each below the text
@@ -860,7 +993,30 @@ impl Render for Preview {
                 .into_any_element()
         });
         let preview_entity = cx.entity().downgrade();
-        let view = view.markdown_block_renderer(NODE, move |node, window, cx| {
+        let preview_entity_viewer = cx.entity().downgrade();
+        let view = view
+            .markdown_block_renderer(VIEWER_NODE, move |node, _, cx| {
+                let Some(embedded) = node.data::<EmbeddedViewer>() else {
+                    return div().into_any_element();
+                };
+                let entity = preview_entity_viewer
+                    .update(cx, |this, cx| this.attachment_viewer_view(embedded, cx))
+                    .ok()
+                    .flatten();
+                match entity {
+                    Some(entity) => div()
+                        .w_full()
+                        .max_w(px(760.))
+                        .rounded(cx.theme().radius)
+                        .border_1()
+                        .border_color(cx.theme().border)
+                        .overflow_hidden()
+                        .child(entity)
+                        .into_any_element(),
+                    None => div().into_any_element(),
+                }
+            })
+            .markdown_block_renderer(NODE, move |node, window, cx| {
             let Some(block) = node.data::<Block>() else {
                 return div().into_any_element();
             };

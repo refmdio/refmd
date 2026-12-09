@@ -234,6 +234,10 @@ pub trait Hooks: Backend + super::manage::Manage + super::comments::Comments + S
     ) {
     }
 
+    /// Sets the active document identifier for a view from [`Hooks::markdown_view`],
+    /// enabling inline attachment viewers for embedded non-image attachments.
+    fn set_markdown_document(_view: &AnyView, _document: ItemId, _cx: &mut App) {}
+
     /// The client's attachments, for saving and opening files that aren't
     /// images; `None` offers neither.
     fn attachment_source(

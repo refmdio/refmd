@@ -259,6 +259,12 @@ impl Hooks for Backend {
         }
     }
 
+    fn set_markdown_document(view: &AnyView, document: ItemId, cx: &mut App) {
+        if let Ok(preview) = view.clone().downcast::<Preview>() {
+            preview.update(cx, |preview, cx| preview.set_document(document, cx));
+        }
+    }
+
     /// Rendered editing draws diagrams, formulas, and attached images as the
     /// preview does.
     fn renders_block(source: &str) -> bool {

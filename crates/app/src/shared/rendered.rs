@@ -292,6 +292,7 @@ impl<B: Hooks> RenderedEditor<B> {
                 if this.attachments != map {
                     this.attachments = map.clone();
                     for view in this.views.values() {
+                        B::set_markdown_document(view, resource, cx);
                         B::set_markdown_attachments(view, map.clone(), cx);
                     }
                     cx.notify();
@@ -3550,6 +3551,8 @@ impl<B: Hooks> RenderedEditor<B> {
                                 cx,
                             );
                             if let Some(view) = &created {
+                                let document = self.editor.read(cx).resource();
+                                B::set_markdown_document(view, document, cx);
                                 B::set_markdown_attachments(view, self.attachments.clone(), cx);
                                 if let Ok(preview) =
                                     view.clone().downcast::<super::preview::Preview>()
@@ -4396,6 +4399,8 @@ impl<B: Hooks> RenderedEditor<B> {
                             cx,
                         );
                         if let Some(view) = &created {
+                            let document = self.editor.read(cx).resource();
+                            B::set_markdown_document(view, document, cx);
                             B::set_markdown_attachments(view, self.attachments.clone(), cx);
                             if let Ok(preview) =
                                 view.clone().downcast::<super::preview::Preview>()

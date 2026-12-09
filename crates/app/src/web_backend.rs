@@ -1346,6 +1346,12 @@ impl<T: Transport> Hooks for WebBackend<T> {
         }
     }
 
+    fn set_markdown_document(view: &gpui_kit::AnyView, document: ItemId, cx: &mut gpui_kit::App) {
+        if let Ok(preview) = view.clone().downcast::<crate::shared::preview::Preview>() {
+            preview.update(cx, |preview, cx| preview.set_document(document, cx));
+        }
+    }
+
     /// Rendered editing draws the blocks the renderer plugins draw, and
     /// attached images, as the preview does.
     fn renders_block(source: &str) -> bool {
