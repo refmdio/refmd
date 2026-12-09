@@ -1,0 +1,18 @@
+<section class="canvas-root">
+  <header class="canvas-toolbar">
+    <div class="canvas-actions">
+      {% if editable %}
+      <input id="draft" class="canvas-input" type="text" value="{{ draft }}" placeholder="{{ t('card_placeholder') }}" data-input="draft" data-submit="draft" />
+      <button id="add-card" class="canvas-btn canvas-primary" data-click="add-card">{{ t('add_card') }}</button>
+      <button id="add-group" class="canvas-btn" data-click="add-group">{{ t('add_group') }}</button>
+      <button id="add-arrow" class="canvas-btn" data-click="add-arrow">{{ t('add_arrow') }}</button>
+      <button id="clear" class="canvas-btn canvas-danger" data-click="clear">{{ t('clear') }}</button>
+      {% endif %}
+    </div>
+    <span class="canvas-count">{{ count }} {{ t('items') }}</span>
+  </header>
+
+  <div class="canvas-stage">
+    <refmd-canvas id="board" class="canvas-surface" shapes="shapes" tools="select pen line arrow rect ellipse text eraser"></refmd-canvas>
+  </div>
+</section>

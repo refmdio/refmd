@@ -36,12 +36,14 @@ pub const TIME_LIMIT: Duration = Duration::from_secs(2);
 pub use crate::shared::plugins::manager::TASK_LIMIT;
 
 /// The official plugins: module name, and whether they start enabled.
-const OFFICIAL: [(&str, bool); 6] = [
+const OFFICIAL: [(&str, bool); 8] = [
     ("refmd_plugin_mermaid", true),
     ("refmd_plugin_math", true),
     ("refmd_plugin_journal", true),
     ("refmd_plugin_pdf", true),
     ("refmd_plugin_slides", true),
+    ("refmd_plugin_bases", true),
+    ("refmd_plugin_canvas", true),
     ("refmd_plugin_git", false),
 ];
 

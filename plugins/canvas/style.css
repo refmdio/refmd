@@ -1,0 +1,83 @@
+.canvas-root {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-height: 100vh;
+  background: var(--muted-background);
+}
+
+.canvas-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  column-gap: 10px;
+  row-gap: 6px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--border);
+  background: var(--background);
+}
+
+.canvas-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  column-gap: 6px;
+  row-gap: 6px;
+}
+
+.canvas-input {
+  width: 220px;
+  padding: 5px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--background);
+  font-size: 13px;
+}
+
+.canvas-btn {
+  padding: 5px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--background);
+  color: var(--foreground);
+  font-size: 12px;
+}
+
+.canvas-btn:hover {
+  background: var(--secondary-background);
+}
+
+.canvas-primary {
+  border-color: transparent;
+  background: var(--primary-background);
+  color: var(--primary-foreground);
+}
+
+.canvas-primary:hover {
+  background: var(--primary-hover-background);
+}
+
+.canvas-danger {
+  color: var(--danger);
+}
+
+.canvas-count {
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+
+.canvas-stage {
+  display: flex;
+  flex-direction: column;
+  flex-grow: 1;
+  padding: 12px;
+}
+
+.canvas-surface {
+  width: 100%;
+  min-height: 560px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--background);
+}

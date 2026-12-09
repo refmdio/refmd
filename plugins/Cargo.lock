@@ -1433,6 +1433,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "refmd-plugin-bases"
+version = "0.1.0"
+dependencies = [
+ "refmd-plugin-sdk",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "refmd-plugin-canvas"
+version = "0.1.0"
+dependencies = [
+ "refmd-plugin-sdk",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "refmd-plugin-git"
 version = "0.1.0"
 dependencies = [

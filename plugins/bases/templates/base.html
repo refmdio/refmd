@@ -1,0 +1,94 @@
+<section class="bases-root">
+  <header class="bases-toolbar">
+    <div class="bases-views">
+      <button id="view-table" class="bases-tab {% if view == 'table' %}active{% endif %}" data-click="view-table">{{ t('table') }}</button>
+      <button id="view-cards" class="bases-tab {% if view == 'cards' %}active{% endif %}" data-click="view-cards">{{ t('cards') }}</button>
+      <button id="view-kanban" class="bases-tab {% if view == 'kanban' %}active{% endif %}" data-click="view-kanban">{{ t('kanban') }}</button>
+    </div>
+    <div class="bases-controls">
+      <input id="search" class="bases-search" type="text" value="{{ search }}" placeholder="{{ t('search') }}" data-input="search" />
+      {% if view == 'kanban' %}
+      <input id="group-by" class="bases-group-input" type="text" value="{{ group_by }}" placeholder="{{ t('group_by') }}" data-change="group-by" />
+      {% endif %}
+      <button id="refresh" class="bases-btn" data-click="refresh">{{ t('refresh') }}</button>
+    </div>
+  </header>
+
+  <div class="bases-meta">
+    <span class="bases-summary">{{ count }} / {{ total_count }} {{ t('count') }}{% if tasks_summary %} · {{ t('tasks') }} {{ tasks_summary }}{% endif %}</span>
+    {% if tags %}
+    <div class="bases-tags">
+      <button id="tag-all" class="bases-chip {% if not tag %}active{% endif %}" data-click="tag-all">{{ t('all_tags') }}</button>
+      {% for item in tags %}
+      <button id="tag:{{ item.name }}" class="bases-chip {% if item.selected %}active{% endif %}" data-click="tag:{{ item.name }}">#{{ item.name }}</button>
+      {% endfor %}
+    </div>
+    {% endif %}
+  </div>
+
+  {% if needs_grant %}
+  <div class="bases-banner">{{ t('grant_hint') }}</div>
+  {% elif not rows %}
+  <div class="bases-empty">{{ t('empty') }}</div>
+  {% elif view == 'table' %}
+  <div class="bases-table">
+    <div class="bases-row bases-header">
+      <button id="sort:title" class="bases-col bases-col-title bases-sort" data-click="sort:title">{{ t('title') }}</button>
+      {% for col in columns %}
+      <button id="sort:{{ col }}" class="bases-col bases-sort" data-click="sort:{{ col }}">{{ col }}</button>
+      {% endfor %}
+      <button id="sort:tasks" class="bases-col bases-col-sm bases-sort" data-click="sort:tasks">{{ t('tasks') }}</button>
+    </div>
+    {% for row in rows %}
+    <div class="bases-row">
+      <button id="open:{{ row.document }}" class="bases-col bases-col-title bases-link" data-click="open:{{ row.document }}">{{ row.title }}</button>
+      {% for cell in row.cells %}
+      <span class="bases-col">{{ cell.value }}</span>
+      {% endfor %}
+      <span class="bases-col bases-col-sm bases-muted">{{ row.tasks }}</span>
+    </div>
+    {% endfor %}
+  </div>
+  {% elif view == 'cards' %}
+  <div class="bases-cards">
+    {% for row in rows %}
+    <article class="bases-card">
+      <button id="open:{{ row.document }}" class="bases-card-title" data-click="open:{{ row.document }}">{{ row.title }}</button>
+      <div class="bases-card-path">{{ row.path }}</div>
+      {% for cell in row.cells %}
+      {% if cell.value %}
+      <div class="bases-card-prop">
+        <span class="bases-card-key">{{ cell.key }}</span>
+        <span class="bases-card-val">{{ cell.value }}</span>
+      </div>
+      {% endif %}
+      {% endfor %}
+      {% if row.tasks %}
+      <div class="bases-card-foot">{{ t('tasks') }}: {{ row.tasks }}</div>
+      {% endif %}
+    </article>
+    {% endfor %}
+  </div>
+  {% else %}
+  <div class="bases-kanban">
+    {% for group in groups %}
+    <div class="bases-lane">
+      <div class="bases-lane-head">
+        <span class="bases-lane-name">{{ group.name }}</span>
+        <span class="bases-lane-count">{{ group.count }}</span>
+      </div>
+      <div class="bases-lane-items">
+        {% for item in group.items %}
+        <button id="open:{{ item.document }}" class="bases-kanban-card" data-click="open:{{ item.document }}">
+          <span class="bases-kanban-title">{{ item.title }}</span>
+          {% if item.tasks %}
+          <span class="bases-kanban-meta">{{ t('tasks') }} {{ item.tasks }}</span>
+          {% endif %}
+        </button>
+        {% endfor %}
+      </div>
+    </div>
+    {% endfor %}
+  </div>
+  {% endif %}
+</section>

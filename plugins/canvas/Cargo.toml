@@ -1,0 +1,19 @@
+[package]
+name = "refmd-plugin-canvas"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The official infinite whiteboard (Canvas) plugin for RefMD: cards, groups, arrows, and freehand vector drawing."
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+refmd-plugin-sdk = { path = "../../crates/plugin-sdk" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1.0.154"
+
+[lints]
+workspace = true
