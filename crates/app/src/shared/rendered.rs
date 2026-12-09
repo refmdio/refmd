@@ -14,13 +14,15 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{
     Enter, IndentInline, OutdentInline, Paste, Position, TextareaState,
 };
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::text::{RangeHighlight, TextView, TextViewState};
-use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -39,6 +41,10 @@ use super::workbench::Hooks;
 use crate::i18n::tr;
 
 type PendingClick = Rc<Cell<Option<(usize, Point<Pixels>)>>>;
+
+/// Hover group name for embedded / plugin-rendered blocks that reveal an
+/// explicit edit-Markdown button on hover instead of collapsing on click.
+const EMBED_GROUP: &str = "rendered-embed";
 
 /// Emitted after the rendered/view page scrolls, so a split view keeps the
 /// paired plain-Markdown editor in step.
@@ -3474,6 +3480,7 @@ impl<B: Hooks> RenderedEditor<B> {
         let row_selected = nvim_selected || doc_selected;
         let visual_bg = cx.theme().primary.opacity(0.2);
         let drag_block_index = self.block_index_at(unit.range.start).unwrap_or(0);
+        let mut suppress_block_click = false;
 
         let content: AnyElement = match &unit.kind {
             LiveUnitKind::Blank => {
@@ -3571,17 +3578,17 @@ impl<B: Hooks> RenderedEditor<B> {
                                 index as u64,
                             ))
                             .test_support()
+                            .relative()
+                            .group(EMBED_GROUP)
                             .w_full()
                             .py_1()
                             .pl_2()
                             .border_l_2()
                             .border_color(transparent_black())
-                            .on_click(cx.listener(
-                                move |this, event: &ClickEvent, window, cx| {
-                                    this.edit_unit_at_point(index, event.position(), window, cx);
-                                },
-                            ))
                             .child(view.into_any_element())
+                            .when(!self.read_only, |this| {
+                                this.child(self.edit_block_button(index, cx))
+                            })
                             .into_any_element();
                     }
                 }
@@ -4419,7 +4426,10 @@ impl<B: Hooks> RenderedEditor<B> {
                     .flatten();
                 let inner = match (properties, view) {
                     (Some(properties), _) => properties,
-                    (None, Some(view)) => view.into_any_element(),
+                    (None, Some(view)) => {
+                        suppress_block_click = true;
+                        view.into_any_element()
+                    }
                     (None, None) => {
                         let tv = super::links::guard(TextView::new(&self.block_text(
                             index,
@@ -4451,6 +4461,7 @@ impl<B: Hooks> RenderedEditor<B> {
             ))
             .test_support()
             .relative()
+            .when(suppress_block_click, |this| this.group(EMBED_GROUP))
             .w_full()
             .items_start()
             .gap_2()
@@ -4459,9 +4470,11 @@ impl<B: Hooks> RenderedEditor<B> {
             .border_l_2()
             .border_color(transparent_black())
             .when(row_selected, |this| this.bg(visual_bg))
-            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                this.edit_unit_at_point(index, event.position(), window, cx);
-            }))
+            .when(!suppress_block_click, |this| {
+                this.on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                    this.edit_unit_at_point(index, event.position(), window, cx);
+                }))
+            })
             .on_drag_move(cx.listener(
                 move |this, event: &DragMoveEvent<super::dragging::DraggedItem>, _, _| {
                     if event.bounds.contains(&event.event.position) {
@@ -4501,6 +4514,39 @@ impl<B: Hooks> RenderedEditor<B> {
                 )
             })
             .child(div().flex_1().min_w_0().child(content))
+            .when(suppress_block_click && !self.read_only, |this| {
+                this.child(self.edit_block_button(index, cx))
+            })
+            .into_any_element()
+    }
+
+    /// Hover-revealed button on embedded / plugin-rendered blocks to enter
+    /// Markdown source editing without hijacking clicks inside the embed.
+    fn edit_block_button(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .absolute()
+            .top_1()
+            .right_1()
+            .invisible()
+            .group_hover(EMBED_GROUP, |style| style.visible())
+            .child(
+                Button::new(ElementId::NamedInteger(
+                    "rendered-edit-block".into(),
+                    index as u64,
+                ))
+                .ghost()
+                .xsmall()
+                .icon(Icon::new(Lucide::Code))
+                .bg(cx.theme().background.opacity(0.85))
+                .border_1()
+                .border_color(cx.theme().border)
+                .tooltip(tr("rendered.edit_block"))
+                .accessibility_label(tr("rendered.edit_block"))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.edit_unit(index, true, window, cx);
+                })),
+            )
             .into_any_element()
     }
 }
