@@ -221,3 +221,133 @@ fn makes_portable_file_names() {
     assert!(is_markdown("Plan.MD") && is_markdown("x.markdown") && !is_markdown("a.png"));
     assert!(is_hidden(".settings") && !is_hidden("notes"));
 }
+
+#[test]
+fn preserves_note_embeds_dotted_titles_aliases_self_headings_and_reports_unresolved() {
+    let (mut engine, workspace) = engine_with_workspace();
+    // Pre-existing note in the workspace for incremental import linking.
+    let existing_id = engine
+        .create_document(
+            workspace,
+            "Existing",
+            crate::document::KIND_MARKDOWN,
+            None,
+            2,
+        )
+        .unwrap();
+
+    let mut tree = MemoryTree {
+        files: vec![
+            file(
+                "v2.0 Spec.md",
+                b"---\naliases:\n  - SpecV2\n  - \"Second Alias\"\n---\n# Overview\nSee [[#Overview]] and ![[#Overview|Embed Self]].\n",
+            ),
+            file(
+                "Index.md",
+                b"Link [[v2.0 Spec]], embed ![[v2.0 Spec#Overview]], alias [[SpecV2]], \
+                  incremental [[Existing]], broken [[Missing Note]].\n",
+            ),
+        ],
+    };
+
+    let summary = engine
+        .import_tree(workspace, None, &mut tree, false, 3)
+        .unwrap();
+    assert_eq!(summary.documents, ["Index", "v2.0 Spec"]);
+    assert_eq!(
+        summary.unresolved_links,
+        [("Index.md".to_owned(), "Missing Note".to_owned())]
+    );
+
+    let spec = find(&engine, workspace, "v2.0 Spec");
+    let index_doc = find(&engine, workspace, "Index");
+    let spec_url = item_link(workspace, spec);
+    let existing_url = item_link(workspace, existing_id);
+
+    let spec_text = engine.document_text(workspace, spec).unwrap();
+    assert!(
+        spec_text.contains(&format!("[Overview]({spec_url}#Overview)")),
+        "{spec_text}"
+    );
+    assert!(
+        spec_text.contains(&format!("![Embed Self]({spec_url}#Overview)")),
+        "{spec_text}"
+    );
+    assert!(
+        spec_text.contains("aliases:"),
+        "front matter kept: {spec_text}"
+    );
+
+    let index_text = engine.document_text(workspace, index_doc).unwrap();
+    assert!(
+        index_text.contains(&format!("[v2.0 Spec]({spec_url})")),
+        "{index_text}"
+    );
+    assert!(
+        index_text.contains(&format!("![v2.0 Spec#Overview]({spec_url}#Overview)")),
+        "{index_text}"
+    );
+    assert!(
+        index_text.contains(&format!("[SpecV2]({spec_url})")),
+        "{index_text}"
+    );
+    assert!(
+        index_text.contains(&format!("[Existing]({existing_url})")),
+        "{index_text}"
+    );
+    assert!(index_text.contains("[[Missing Note]]"), "{index_text}");
+}
+
+#[test]
+fn imports_zip_archive_with_links_and_blocks_zip_slip() {
+    use super::zip::{ZipSource, build_test_zip};
+
+    let archive = build_test_zip(&[
+        (
+            "Vault/Home.md",
+            b"Go to [[Sub/Note]] and ![[pic.png]].\n",
+            true,
+        ),
+        ("Vault/Sub/Note.md", b"Back to [Home](../Home.md).\n", false),
+        ("Vault/pic.png", PNG, true),
+        (".obsidian/app.json", b"{}", false),
+        ("__MACOSX/Vault/._Home.md", b"junk", false),
+        ("../evil.md", b"escape", false),
+    ]);
+
+    let (mut engine, workspace) = engine_with_workspace();
+    let mut source = ZipSource::from_bytes(archive).unwrap();
+    let summary = engine
+        .import_tree(workspace, None, &mut source, false, 3)
+        .unwrap();
+
+    assert_eq!(summary.documents, ["Home", "Note"]);
+    assert_eq!(summary.folders, 2); // Vault, Sub
+    assert_eq!(summary.attachments, 1);
+    assert!(summary.unresolved_links.is_empty());
+    assert!(
+        summary
+            .skipped
+            .iter()
+            .any(|(path, reason)| path == "../evil.md" && reason.contains("unsafe")),
+        "{:?}",
+        summary.skipped
+    );
+
+    let home = find(&engine, workspace, "Home");
+    let note = find(&engine, workspace, "Note");
+    let home_text = engine.document_text(workspace, home).unwrap();
+    assert!(
+        home_text.contains(&format!("[Sub/Note]({})", item_link(workspace, note))),
+        "{home_text}"
+    );
+    assert!(
+        home_text.contains("![pic.png](./attachments/pic.png)"),
+        "{home_text}"
+    );
+    let note_text = engine.document_text(workspace, note).unwrap();
+    assert!(
+        note_text.contains(&format!("[Home]({})", item_link(workspace, home))),
+        "{note_text}"
+    );
+}

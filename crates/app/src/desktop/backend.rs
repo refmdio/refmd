@@ -787,8 +787,29 @@ impl crate::shared::transfer::Transfer for Backend {
                     .and_then(|name| name.to_str())
                     .unwrap_or_default()
                     .to_owned();
-                let other = std::fs::metadata(&path).is_ok_and(|metadata| metadata.is_file())
-                    && !refmd_engine::transfer::is_markdown(&name);
+                let is_file = std::fs::metadata(&path).is_ok_and(|metadata| metadata.is_file());
+                if is_file && refmd_engine::transfer::is_zip(&name) {
+                    let bytes = std::fs::read(&path)
+                        .map_err(|error| format!("{}: {error}", path.display()))?;
+                    let mut source = refmd_engine::transfer::zip::ZipSource::from_bytes(bytes)
+                        .map_err(|error| format!("{}: {error}", path.display()))?;
+                    let summary = self
+                        .engine()
+                        .import_tree(
+                            Id::from(workspace),
+                            parent.map(Id::from),
+                            &mut source,
+                            false,
+                            now(),
+                        )
+                        .map_err(|error| describe(&error))?;
+                    report.documents += summary.documents.len();
+                    report.folders += summary.folders;
+                    report.attachments += summary.attachments;
+                    report.skipped.extend(summary.skipped);
+                    continue;
+                }
+                let other = is_file && !refmd_engine::transfer::is_markdown(&name);
                 if other {
                     let size = std::fs::metadata(&path).map_or(0, |metadata| metadata.len());
                     if size > crate::shared::plugins::processing::MAX_CONTENT as u64 {

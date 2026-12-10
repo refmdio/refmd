@@ -57,6 +57,10 @@ pub fn commands<T: Transport>(workbench: &Bench<T>, cx: &App) -> Vec<ClientComma
                 crate::shared::transfer::start_import,
             ),
             command(
+                tr("transfer.import_zip_menu"),
+                crate::shared::transfer::start_import_zip,
+            ),
+            command(
                 tr("transfer.export_menu"),
                 crate::shared::transfer::confirm_export,
             ),

@@ -29,10 +29,11 @@ use crate::{Engine, Error};
 #[cfg(not(target_arch = "wasm32"))]
 pub mod disk;
 pub mod markdown;
+pub mod zip;
 
 use markdown::{
-    Link, inline_tags, percent_decode, percent_encode_path, rewrite_links, split_front_matter,
-    take_front_matter_tags,
+    Link, front_matter_aliases, inline_tags, percent_decode, percent_encode_path, rewrite_links,
+    split_front_matter, take_front_matter_tags,
 };
 
 /// The directory an export writes attachments to.
@@ -90,6 +91,8 @@ pub struct ImportSummary {
     pub attachments: usize,
     /// Paths left out, with the reason.
     pub skipped: Vec<(String, String)>,
+    /// Links that did not match any note or file (`(source_path, target)`).
+    pub unresolved_links: Vec<(String, String)>,
 }
 
 /// What an export produced.
@@ -165,6 +168,11 @@ pub fn is_markdown(name: &str) -> bool {
     })
 }
 
+/// Whether a file name is a ZIP archive, by its extension.
+pub fn is_zip(name: &str) -> bool {
+    extension(name).is_some_and(|extension| extension.eq_ignore_ascii_case("zip"))
+}
+
 /// Whether a directory entry is hidden, such as an editor's settings.
 pub fn is_hidden(name: &str) -> bool {
     name.starts_with('.')
@@ -217,6 +225,8 @@ struct Index {
     by_path: BTreeMap<String, Id>,
     /// Documents by their name without the extension, lowercase.
     by_name: BTreeMap<String, Vec<(Vec<String>, Id)>>,
+    /// Documents by YAML front matter aliases, lowercase.
+    by_alias: BTreeMap<String, Vec<(Vec<String>, Id)>>,
     /// Other files by their path, lowercase.
     files: BTreeMap<String, Vec<String>>,
     /// Other files by their name, lowercase.
@@ -225,27 +235,50 @@ struct Index {
 
 impl Index {
     fn note(&self, directory: &[String], target: &str) -> Option<Id> {
-        let target = target.trim_end_matches(".md").trim_end_matches(".markdown");
-        if target.contains('/') {
-            let relative = join(directory, target).map(|path| key(&path));
+        let stripped = target
+            .strip_suffix(".markdown")
+            .or_else(|| target.strip_suffix(".md"))
+            .or_else(|| target.strip_suffix(".MD"))
+            .or_else(|| target.strip_suffix(".MARKDOWN"))
+            .unwrap_or(target);
+        let lower = stripped.to_lowercase();
+        if stripped.contains('/') {
+            let relative = join(directory, stripped).map(|path| key(&path));
             return relative
                 .and_then(|path| self.by_path.get(&path).copied())
-                .or_else(|| self.by_path.get(&target.to_lowercase()).copied())
+                .or_else(|| self.by_path.get(&lower).copied())
                 .or_else(|| {
-                    let suffix = format!("/{}", target.to_lowercase());
+                    let suffix = format!("/{lower}");
                     self.by_path
                         .iter()
                         .find(|(path, _)| path.ends_with(&suffix))
                         .map(|(_, id)| *id)
                 });
         }
-        let candidates = self.by_name.get(&target.to_lowercase())?;
-        // The nearest of several with the same name: in the same directory
-        // first.
-        candidates
+        if let Some(candidates) = self.by_name.get(&lower) {
+            // The nearest of several with the same name: in the same directory
+            // first.
+            return candidates
+                .iter()
+                .find(|(path, _)| path.len() > 1 && path[..path.len() - 1] == *directory)
+                .or_else(|| {
+                    candidates
+                        .iter()
+                        .find(|(path, _)| path.len() == 1 && directory.is_empty())
+                })
+                .or_else(|| candidates.first())
+                .map(|(_, id)| *id);
+        }
+        let aliases = self.by_alias.get(&lower)?;
+        aliases
             .iter()
-            .find(|(path, _)| path[..path.len() - 1] == *directory)
-            .or_else(|| candidates.first())
+            .find(|(path, _)| path.len() > 1 && path[..path.len() - 1] == *directory)
+            .or_else(|| {
+                aliases
+                    .iter()
+                    .find(|(path, _)| path.len() == 1 && directory.is_empty())
+            })
+            .or_else(|| aliases.first())
             .map(|(_, id)| *id)
     }
 
@@ -331,12 +364,25 @@ impl Engine {
             .filter(|path| !path.is_empty())
             .partition(|path| is_markdown(path.last().expect("not empty")));
 
+        // Load existing workspace items once (O(N) lookup instead of per-note queries).
+        let existing_docs = self.documents(workspace)?;
+        let mut existing_items: BTreeMap<(Option<Id>, String), (Id, String)> = existing_docs
+            .iter()
+            .map(|item| {
+                (
+                    (item.parent, item.title.clone()),
+                    (item.resource, item.kind.clone()),
+                )
+            })
+            .collect();
+
         // Documents and the folders on the way to them.
         let mut folders: BTreeMap<Vec<String>, Option<Id>> = BTreeMap::new();
         folders.insert(Vec::new(), parent);
         let mut index = Index {
             by_path: BTreeMap::new(),
             by_name: BTreeMap::new(),
+            by_alias: BTreeMap::new(),
             files: BTreeMap::new(),
             file_names: BTreeMap::new(),
         };
@@ -365,8 +411,14 @@ impl Engine {
                 continue;
             };
             let directory = path[..path.len() - 1].to_vec();
-            let Some(folder) =
-                self.import_folders(workspace, &directory, &mut folders, &mut summary, created)?
+            let Some(folder) = self.import_folders(
+                workspace,
+                &directory,
+                &mut folders,
+                &mut existing_items,
+                &mut summary,
+                created,
+            )?
             else {
                 summary.skipped.push((
                     display(&path),
@@ -375,12 +427,9 @@ impl Engine {
                 continue;
             };
             let title = stem(&name).to_owned();
-            let siblings = self.documents(workspace)?;
-            let existing = siblings
-                .iter()
-                .find(|item| item.parent == folder && item.title == title);
+            let existing = existing_items.get(&(folder, title.clone())).cloned();
             let resource = match existing {
-                Some(item) if item.kind == KIND_FOLDER => {
+                Some((_, kind)) if kind == KIND_FOLDER => {
                     summary
                         .skipped
                         .push((display(&path), format!("a folder is titled {title}")));
@@ -392,8 +441,13 @@ impl Engine {
                         .push((display(&path), "a document with this title exists".into()));
                     continue;
                 }
-                Some(item) => item.resource,
-                None => self.create_document(workspace, &title, KIND_MARKDOWN, folder, created)?,
+                Some((id, _)) => id,
+                None => {
+                    let id =
+                        self.create_document(workspace, &title, KIND_MARKDOWN, folder, created)?;
+                    existing_items.insert((folder, title.clone()), (id, KIND_MARKDOWN.into()));
+                    id
+                }
             };
             let without = key(&path);
             let without = without
@@ -407,7 +461,49 @@ impl Engine {
                 .entry(title.to_lowercase())
                 .or_default()
                 .push((path.clone(), resource));
+            if let (Some(front), _) = split_front_matter(&text) {
+                for alias in front_matter_aliases(front) {
+                    index
+                        .by_alias
+                        .entry(alias.to_lowercase())
+                        .or_default()
+                        .push((path.clone(), resource));
+                }
+            }
             imported.push((path, resource, text));
+        }
+
+        // Index pre-existing workspace Markdown documents as fallback targets
+        // so incremental imports can link to already-present notes.
+        let by_id: BTreeMap<Id, &DocumentSummary> = existing_docs
+            .iter()
+            .map(|item| (item.resource, item))
+            .collect();
+        for item in &existing_docs {
+            if item.kind != KIND_MARKDOWN {
+                continue;
+            }
+            let mut segments = vec![item.title.clone()];
+            let mut cursor = item.parent;
+            let mut depth = 0;
+            while let Some(parent_id) = cursor {
+                if depth > 64 {
+                    break;
+                }
+                depth += 1;
+                if let Some(parent_item) = by_id.get(&parent_id) {
+                    segments.push(parent_item.title.clone());
+                    cursor = parent_item.parent;
+                } else {
+                    break;
+                }
+            }
+            segments.reverse();
+            index.by_path.entry(key(&segments)).or_insert(item.resource);
+            let name_entries = index.by_name.entry(item.title.to_lowercase()).or_default();
+            if !name_entries.iter().any(|(_, id)| *id == item.resource) {
+                name_entries.push((segments, item.resource));
+            }
         }
 
         // Their text, with links and embeds pointing at what was imported.
@@ -417,6 +513,7 @@ impl Engine {
             let (text, tags) = self.convert_import(
                 workspace,
                 resource,
+                &path,
                 &directory,
                 &text,
                 &index,
@@ -450,6 +547,7 @@ impl Engine {
         workspace: Id,
         directory: &[String],
         folders: &mut BTreeMap<Vec<String>, Option<Id>>,
+        existing_items: &mut BTreeMap<(Option<Id>, String), (Id, String)>,
         summary: &mut ImportSummary,
         created: Timestamp,
     ) -> Result<Option<Option<Id>>, Error> {
@@ -460,16 +558,16 @@ impl Engine {
             }
             let parent = folders[&directory[..depth - 1].to_vec()];
             let title = &directory[depth - 1];
-            let documents = self.documents(workspace)?;
-            let existing = documents
-                .iter()
-                .find(|item| item.parent == parent && item.title == *title);
+            let existing = existing_items.get(&(parent, title.clone())).cloned();
             let folder = match existing {
-                Some(item) if item.kind == KIND_FOLDER => item.resource,
+                Some((id, kind)) if kind == KIND_FOLDER => id,
                 Some(_) => return Ok(None),
                 None => {
                     summary.folders += 1;
-                    self.create_document(workspace, title, KIND_FOLDER, parent, created)?
+                    let id =
+                        self.create_document(workspace, title, KIND_FOLDER, parent, created)?;
+                    existing_items.insert((parent, title.clone()), (id, KIND_FOLDER.into()));
+                    id
                 }
             };
             folders.insert(path, Some(folder));
@@ -482,6 +580,7 @@ impl Engine {
         &mut self,
         workspace: Id,
         resource: Id,
+        source_path: &[String],
         directory: &[String],
         text: &str,
         index: &Index,
@@ -545,6 +644,7 @@ impl Engine {
             attached
         };
 
+        let mut unresolved = Vec::new();
         let converted = {
             let engine = &mut *self;
             rewrite_links(body, |link| {
@@ -554,22 +654,37 @@ impl Engine {
                         target,
                         label,
                     } => {
+                        let bang = if embed { "!" } else { "" };
                         let (name, heading) = match target.split_once('#') {
-                            Some((name, heading)) => (name, Some(heading)),
-                            None => (target, None),
+                            Some((name, heading)) => (name.trim(), Some(heading.trim())),
+                            None => (target.trim(), None),
                         };
-                        let is_note = extension(name).is_none() || is_markdown(name);
-                        if is_note {
-                            let resource = index.note(directory, name)?;
+                        // Same-document heading link: `[[#Heading]]` or `![[#Heading]]`.
+                        if name.is_empty() {
+                            if let Some(heading) = heading.filter(|h| !h.is_empty()) {
+                                let shown = label.unwrap_or(heading);
+                                let mut url = item_link(workspace, resource);
+                                url.push('#');
+                                url.push_str(&percent_encode_path(heading));
+                                return Some(format!("{bang}[{shown}]({url})"));
+                            }
+                            unresolved.push(target.to_owned());
+                            return None;
+                        }
+                        // Check notes first (handles dotted titles like `v2.0 設計書`
+                        // and YAML aliases) before falling back to attachments.
+                        if let Some(target_resource) = index.note(directory, name) {
                             let shown = label.unwrap_or(target);
-                            let mut url = item_link(workspace, resource);
+                            let mut url = item_link(workspace, target_resource);
                             if let Some(heading) = heading.filter(|h| !h.is_empty()) {
                                 url.push('#');
                                 url.push_str(&percent_encode_path(heading));
                             }
-                            Some(format!("[{shown}]({url})"))
-                        } else {
-                            let path = index.file(directory, name)?;
+                            return Some(format!("{bang}[{shown}]({url})"));
+                        }
+                        if !is_markdown(name)
+                            && let Some(path) = index.file(directory, name)
+                        {
                             let relative_path = attach(engine, &path)?;
                             let shown = match label {
                                 // A label of digits, or digits around an `x`,
@@ -581,9 +696,10 @@ impl Engine {
                                 }
                                 _ => path.last().map(String::as_str).unwrap_or(name),
                             };
-                            let bang = if embed { "!" } else { "" };
-                            Some(format!("{bang}[{shown}]({relative_path})"))
+                            return Some(format!("{bang}[{shown}]({relative_path})"));
                         }
+                        unresolved.push(target.to_owned());
+                        None
                     }
                     Link::Markdown {
                         image,
@@ -600,18 +716,26 @@ impl Engine {
                         };
                         let target = percent_decode(target);
                         let bang = if image { "!" } else { "" };
-                        if is_markdown(&target) {
-                            let resource = index.note(directory, &target)?;
-                            let mut new = item_link(workspace, resource);
+                        if is_markdown(&target)
+                            || (extension(&target).is_none()
+                                && index.note(directory, &target).is_some())
+                        {
+                            let Some(target_resource) = index.note(directory, &target) else {
+                                unresolved.push(url.to_owned());
+                                return None;
+                            };
+                            let mut new = item_link(workspace, target_resource);
                             if let Some(fragment) = fragment.filter(|f| !f.is_empty()) {
                                 new.push('#');
                                 new.push_str(fragment);
                             }
                             Some(format!("{bang}[{text}]({new}{rest})"))
-                        } else {
-                            let path = index.file(directory, &target)?;
+                        } else if let Some(path) = index.file(directory, &target) {
                             let relative_path = attach(engine, &path)?;
                             Some(format!("{bang}[{text}]({relative_path}{rest})"))
+                        } else {
+                            unresolved.push(url.to_owned());
+                            None
                         }
                     }
                 }
@@ -619,6 +743,12 @@ impl Engine {
         };
         if let Some(error) = failure {
             return Err(error);
+        }
+        let source_display = display(source_path);
+        for target in unresolved {
+            summary
+                .unresolved_links
+                .push((source_display.clone(), target));
         }
         let text = match kept_front {
             Some(front) => format!("---\n{front}---\n{converted}"),

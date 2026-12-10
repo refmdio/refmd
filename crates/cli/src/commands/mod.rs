@@ -533,9 +533,22 @@ pub fn import(
             "{target} is a document; import into a workspace or folder"
         ))
     })?;
-    let mut tree = disk::DirectorySource::open(source)
-        .map_err(|error| CliError::failure(format!("{}: {error}", source.display())))?;
-    let summary = engine.import_tree(workspace, parent, &mut tree, overwrite, now())?;
+    let is_zip_file = source.is_file()
+        && source
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(refmd_engine::transfer::is_zip);
+    let summary = if is_zip_file {
+        let bytes = std::fs::read(source)
+            .map_err(|error| CliError::failure(format!("{}: {error}", source.display())))?;
+        let mut tree = refmd_engine::transfer::zip::ZipSource::from_bytes(bytes)
+            .map_err(|error| CliError::failure(format!("{}: {error}", source.display())))?;
+        engine.import_tree(workspace, parent, &mut tree, overwrite, now())?
+    } else {
+        let mut tree = disk::DirectorySource::open(source)
+            .map_err(|error| CliError::failure(format!("{}: {error}", source.display())))?;
+        engine.import_tree(workspace, parent, &mut tree, overwrite, now())?
+    };
     let mut report = Report::new(
         format!(
             "Imported {} document(s), {} folder(s), and {} attachment(s); skipped {}",
@@ -549,6 +562,7 @@ pub fn import(
             "folders": summary.folders,
             "attachments": summary.attachments,
             "skipped": summary.skipped,
+            "unresolved_links": summary.unresolved_links,
         }),
     );
     report.warnings = summary
@@ -556,6 +570,11 @@ pub fn import(
         .iter()
         .map(|(path, reason)| format!("skipped {path}: {reason}"))
         .collect();
+    for (source_path, target) in &summary.unresolved_links {
+        report
+            .warnings
+            .push(format!("unresolved link in {source_path}: {target}"));
+    }
     Ok(report)
 }
 

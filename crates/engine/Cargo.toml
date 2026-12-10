@@ -7,8 +7,10 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+crc32fast = "1.5.6"
 getrandom = "0.4.3"
 loro = "1.19.1"
+miniz_oxide = { version = "0.9.1", default-features = false, features = ["with-alloc"] }
 # Front matter, headings, and tasks for plugins' queries of metadata.
 refmd-markdown = { path = "../markdown", default-features = false }
 refmd-protocol = { path = "../protocol" }

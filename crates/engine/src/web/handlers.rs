@@ -176,20 +176,33 @@ pub(super) async fn answer(call: Call) -> Result<Reply, String> {
         } => {
             let workspace = id(&workspace)?;
             let parent = parent.as_deref().map(id).transpose()?;
-            let mut tree = crate::transfer::MemoryTree {
-                files: files
-                    .into_iter()
-                    .filter_map(|file| {
-                        Some(crate::transfer::TreeFile {
-                            bytes: file.bytes()?,
-                            path: file.path,
+            let is_single_zip = files.len() == 1
+                && files[0]
+                    .path
+                    .last()
+                    .is_some_and(|name| crate::transfer::is_zip(name));
+            let summary = if is_single_zip {
+                let bytes = files[0]
+                    .bytes()
+                    .ok_or_else(|| "invalid ZIP data".to_owned())?;
+                let mut zip = crate::transfer::zip::ZipSource::from_bytes(bytes)?;
+                with_engine(|engine| engine.import_tree(workspace, parent, &mut zip, false, now()))?
+            } else {
+                let mut tree = crate::transfer::MemoryTree {
+                    files: files
+                        .into_iter()
+                        .filter_map(|file| {
+                            Some(crate::transfer::TreeFile {
+                                bytes: file.bytes()?,
+                                path: file.path,
+                            })
                         })
-                    })
-                    .collect(),
+                        .collect(),
+                };
+                with_engine(|engine| {
+                    engine.import_tree(workspace, parent, &mut tree, false, now())
+                })?
             };
-            let summary = with_engine(|engine| {
-                engine.import_tree(workspace, parent, &mut tree, false, now())
-            })?;
             changed();
             Ok(Reply::Imported {
                 documents: summary.documents.len() as u32,

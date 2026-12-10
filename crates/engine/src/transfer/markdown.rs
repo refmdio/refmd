@@ -246,6 +246,51 @@ pub fn take_front_matter_tags(front: &str) -> (Vec<String>, String) {
     (tags, kept)
 }
 
+/// Extracts `aliases:` (or `alias:`) from YAML front matter as a list,
+/// `[a, b]`, or a single value, without removing them from the front matter.
+pub fn front_matter_aliases(front: &str) -> Vec<String> {
+    let mut aliases = Vec::new();
+    let mut in_aliases = false;
+    for line in front.split_inclusive('\n') {
+        let trimmed = line.trim();
+        if in_aliases {
+            if let Some(item) = trimmed.strip_prefix('-') {
+                push_alias(item, &mut aliases);
+                continue;
+            }
+            if line.starts_with([' ', '\t']) && trimmed.is_empty() {
+                continue;
+            }
+            in_aliases = false;
+        }
+        let key = trimmed
+            .strip_prefix("aliases:")
+            .or_else(|| trimmed.strip_prefix("alias:"));
+        if let Some(value) = key
+            && !line.starts_with([' ', '\t'])
+        {
+            let value = value.trim();
+            if value.is_empty() {
+                in_aliases = true;
+            } else if let Some(inner) = value.strip_prefix('[').and_then(|v| v.strip_suffix(']')) {
+                for item in inner.split(',') {
+                    push_alias(item, &mut aliases);
+                }
+            } else {
+                push_alias(value, &mut aliases);
+            }
+        }
+    }
+    aliases
+}
+
+fn push_alias(item: &str, aliases: &mut Vec<String>) {
+    let alias = item.trim().trim_matches(['"', '\'']).trim();
+    if !alias.is_empty() && !aliases.iter().any(|existing| existing == alias) {
+        aliases.push(alias.to_owned());
+    }
+}
+
 fn push_tags(item: &str, tags: &mut Vec<String>) {
     for word in item.split_whitespace() {
         let tag = normalize_tag(word.trim_matches(['"', '\'', ',']));

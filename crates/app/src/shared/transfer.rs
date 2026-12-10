@@ -67,6 +67,20 @@ pub trait Transfer: Backend {
         cx: &mut App,
     ) -> Reply<Option<ImportReport>>;
 
+    /// Asks the user for a ZIP archive of Markdown files and imports it into
+    /// the folder `parent` of a workspace, or its top level; `None` when the
+    /// user cancels. Clients whose file picker accepts ZIP archives directly
+    /// may reuse [`Transfer::import`].
+    fn import_zip(
+        self: std::rc::Rc<Self>,
+        workspace: ItemId,
+        parent: Option<ItemId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Reply<Option<ImportReport>> {
+        self.import(workspace, parent, window, cx)
+    }
+
     /// Imports files or folders dropped from the system, as [`Transfer::import`]
     /// does those the user picks. A client that is given no paths, as in a
     /// browser, imports nothing.
@@ -129,19 +143,33 @@ pub fn transfer_page<B: Hooks + Transfer>(
         gpui_kit::component::Icon::new(gpui_kit::assets::IconName::ArrowUpDown),
         tr("transfer.title"),
         move |_, cx| {
-            let (importing, exporting) = (workbench.clone(), workbench.clone());
+            let (importing, importing_zip, exporting) =
+                (workbench.clone(), workbench.clone(), workbench.clone());
             gpui_kit::component::v_flex()
                 .gap_4()
                 .child(super::settings_view::setting_row(
                     tr("transfer.import"),
                     Some(tr("transfer.import_hint")),
-                    Button::new("transfer-import")
-                        .label(tr("transfer.import_menu"))
-                        .on_click(move |_, window, cx| {
-                            importing
-                                .update(cx, |this, cx| start_import(this, window, cx))
-                                .ok();
-                        }),
+                    gpui_kit::component::h_flex()
+                        .gap_2()
+                        .child(
+                            Button::new("transfer-import")
+                                .label(tr("transfer.import_menu"))
+                                .on_click(move |_, window, cx| {
+                                    importing
+                                        .update(cx, |this, cx| start_import(this, window, cx))
+                                        .ok();
+                                }),
+                        )
+                        .child(
+                            Button::new("transfer-import-zip")
+                                .label(tr("transfer.import_zip_menu"))
+                                .on_click(move |_, window, cx| {
+                                    importing_zip
+                                        .update(cx, |this, cx| start_import_zip(this, window, cx))
+                                        .ok();
+                                }),
+                        ),
                     cx,
                 ))
                 .child(super::settings_view::setting_row(
@@ -178,6 +206,26 @@ pub fn start_import<B: Hooks + Transfer>(
         .backend
         .clone()
         .import(workspace, parent, window, cx);
+    finish_import(workbench, workspace, parent, reply, window, cx);
+}
+
+/// Imports a ZIP archive into the folder shown, or the workspace's top level.
+pub fn start_import_zip<B: Hooks + Transfer>(
+    workbench: &mut Workbench<B>,
+    window: &mut Window,
+    cx: &mut Context<Workbench<B>>,
+) {
+    let Some(workspace) = workbench.workspace else {
+        return;
+    };
+    let parent = match workbench.place {
+        Place::Folder(folder) => Some(folder),
+        _ => None,
+    };
+    let reply = workbench
+        .backend
+        .clone()
+        .import_zip(workspace, parent, window, cx);
     finish_import(workbench, workspace, parent, reply, window, cx);
 }
 
