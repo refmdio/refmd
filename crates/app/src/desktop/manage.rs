@@ -110,48 +110,6 @@ fn invited(
 }
 
 impl Manage for Backend {
-    fn recommended_plugins(
-        &self,
-        workspace: ItemId,
-    ) -> Reply<Vec<crate::shared::plugins::recommend::Recommendation>> {
-        let plugins = self
-            .engine()
-            .recommended_plugins(workspace.into())
-            .into_iter()
-            .map(|plugin| crate::shared::plugins::recommend::Recommendation {
-                id: String::from_utf8_lossy(&plugin.id).into_owned(),
-                url: String::from_utf8_lossy(&plugin.url).into_owned(),
-                hash: super::plugins::hex(&plugin.module.0),
-            })
-            .collect();
-        answer(Ok(plugins))
-    }
-
-    fn set_recommended_plugins(
-        &self,
-        workspace: ItemId,
-        plugins: Vec<crate::shared::plugins::recommend::Recommendation>,
-    ) -> Reply<()> {
-        let plugins: Option<Vec<_>> = plugins
-            .into_iter()
-            .map(|plugin| {
-                let bytes: Vec<u8> = (0..plugin.hash.len())
-                    .step_by(2)
-                    .map(|index| u8::from_str_radix(plugin.hash.get(index..index + 2)?, 16).ok())
-                    .collect::<Option<_>>()?;
-                Some(refmd_protocol::authorization::RecommendedPlugin {
-                    id: plugin.id.into_bytes(),
-                    url: plugin.url.into_bytes(),
-                    module: refmd_protocol::wire::Hash(bytes.try_into().ok()?),
-                })
-            })
-            .collect();
-        let Some(plugins) = plugins else {
-            return answer(Err(crate::i18n::tr("recommend.bad_hash").to_string()));
-        };
-        self.change(|engine| engine.set_recommended_plugins(workspace.into(), plugins, now()))
-    }
-
     fn members(&self, workspace: ItemId) -> Reply<Members> {
         let engine = self.engine();
         let workspace = Id::from(workspace);

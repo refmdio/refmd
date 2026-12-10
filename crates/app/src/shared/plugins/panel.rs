@@ -30,19 +30,12 @@ use super::manager::{Candidate, Installed, Registry, hash_hex, module_url};
 use crate::i18n::{tr, tr_with};
 use crate::shared::backend::{Reply, settle, settle_in};
 
-/// A plugin a workspace recommends: the workspace's name, the plugin's
-/// identifier, the address of its module, and the module's hash in
-/// hexadecimal.
-pub type Offer = (String, String, String, String);
-
 /// What the plugins sheet needs of a client.
 pub trait PluginAdmin {
     /// The device's installed plugins.
     fn registry(&self) -> &Registry;
     /// The account's workspaces: base64url identifier and name.
     fn workspaces(&self) -> Reply<Vec<(String, String)>>;
-    /// The plugins the account's workspaces recommend.
-    fn recommendations(&self) -> Reply<Vec<Offer>>;
     /// Downloads a module from an address [`module_url`] allows.
     fn download(&self, url: url::Url, cx: &mut App) -> Reply<Vec<u8>>;
     /// Lets the user pick a module file and reads it; `None` when the user
@@ -86,9 +79,6 @@ pub struct PluginsPanel {
     /// secrets on this device are kept.
     uninstalling: Option<String>,
     keep_secrets: bool,
-    /// Plugins the account's workspaces recommend that are not installed:
-    /// the workspace's name, the identifier, address, and module hash.
-    recommended: Vec<Offer>,
     /// Plugin IDs assigned to the active workspace's shared scope (excluded
     /// from the personal plugins list to avoid duplication).
     shared_ids: std::collections::BTreeSet<String>,
@@ -147,7 +137,6 @@ impl PluginsPanel {
             address_error: None,
             downloading: false,
             expanded: None,
-            recommended: Vec::new(),
             uninstalling: None,
             keep_secrets: false,
             shared_ids: std::collections::BTreeSet::new(),
@@ -185,7 +174,6 @@ impl PluginsPanel {
 
     pub fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.plugins = self.admin.registry().plugins();
-        self.load_recommendations(cx);
         let workspaces = self.admin.workspaces();
         settle(self, cx, workspaces, |this, result, cx| {
             this.workspaces = result.unwrap_or_default();
@@ -222,30 +210,7 @@ impl PluginsPanel {
 
     fn reload(&mut self, cx: &mut Context<Self>) {
         self.plugins = self.admin.registry().plugins();
-        self.load_recommendations(cx);
         cx.notify();
-    }
-
-    /// The recommended plugins this device has not installed.
-    fn load_recommendations(&mut self, cx: &mut Context<Self>) {
-        let offers = self.admin.recommendations();
-        settle(self, cx, offers, |this, result, cx| {
-            let mut offers: Vec<Offer> = Vec::new();
-            for offer in result.unwrap_or_default() {
-                if this.admin.registry().plugin(&offer.1).is_some()
-                    || offers.iter().any(|(_, known, _, _)| *known == offer.1)
-                {
-                    continue;
-                }
-                offers.push(offer);
-            }
-            this.recommended = offers;
-            cx.notify();
-        });
-    }
-
-    pub fn recommended(&self) -> &[Offer] {
-        &self.recommended
     }
 
     fn set_enabled(&mut self, id: &str, enabled: bool, cx: &mut Context<Self>) {

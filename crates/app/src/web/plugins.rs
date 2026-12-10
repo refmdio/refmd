@@ -1062,19 +1062,6 @@ impl crate::shared::plugins::panel::PluginAdmin for WebAdmin {
         })
     }
 
-    fn recommendations(&self) -> crate::shared::Reply<Vec<crate::shared::plugins::panel::Offer>> {
-        let reply = self.bridge.call(refmd_web_api::Call::RecommendedPlugins);
-        Box::pin(async move {
-            match reply.await? {
-                refmd_web_api::Reply::Recommended { plugins } => Ok(plugins
-                    .into_iter()
-                    .map(|plugin| (plugin.workspace, plugin.id, plugin.url, plugin.hash))
-                    .collect()),
-                _ => Err(crate::i18n::tr("web.unexpected").to_string()),
-            }
-        })
-    }
-
     fn download(&self, url: url::Url, _: &mut App) -> crate::shared::Reply<Vec<u8>> {
         Box::pin(async move { download(url.as_str()).await })
     }

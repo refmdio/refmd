@@ -407,44 +407,6 @@ impl<B: Hooks> Workbench<B> {
         }
     }
 
-    /// Opens a plugin's settings view in a dialog (section 6.16).
-    pub fn open_plugin_settings(
-        &mut self,
-        plugin: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(host) = self.plugin_host() else {
-            return;
-        };
-        let Some(info) = enabled(host.as_ref())
-            .into_iter()
-            .find(|info| info.id == plugin && super::has_settings(info))
-        else {
-            return;
-        };
-        let title = format!("{} — {}", info.name(), tr("plugins.settings"));
-        let shown = cx.new(|cx| {
-            PluginView::open(
-                host.clone(),
-                plugin.to_owned(),
-                "settings",
-                "settings",
-                None,
-                format!("plugin-settings-{plugin}"),
-                cx,
-            )
-        });
-        self.watch_view(&shown, cx);
-        self.plugins.dialog = Some(shown.clone());
-        window.open_dialog(
-            cx,
-            dialog_part(move |dialog, _, _| {
-                dialog.title(title.clone()).w(px(560.)).child(shown.clone())
-            }),
-        );
-    }
-
     /// Handles an event emitted by [`super::panel::PluginsPanel`] consistently
     /// across both desktop and web clients.
     pub fn handle_plugins_event(

@@ -51,6 +51,7 @@ config :phoenix,
 
 # Tests and local development serve the authorization server over HTTP.
 config :refmd, AttestoPhoenix.Config, require_https: false
+config :refmd, :start_sweeper, false
 
 config :refmd, Refmd.Storage,
   adapter: Refmd.Storage.Local,

@@ -9,25 +9,30 @@ defmodule Refmd.Application do
   def start(_type, _args) do
     :ok = Refmd.Cluster.start()
 
-    children = [
-      RefmdWeb.Telemetry,
-      Refmd.Repo,
-      {AttestoPhoenix.Store.Sweeper,
-       [config: AttestoPhoenix.Config.from_otp_app(:refmd), if_configured: true]},
-      {DNSCluster, query: Application.get_env(:refmd, :dns_cluster_query) || :ignore},
-      {Phoenix.PubSub, name: Refmd.PubSub},
-      RefmdWeb.Presence,
-      Refmd.Sync.Enrollments,
-      Refmd.Sync.Scopes,
-      RefmdWeb.ChannelLimits,
-      {Refmd.RateLimit, clean_period: :timer.minutes(10)},
-      {Oban, Application.fetch_env!(:refmd, Oban)},
-      {AshAuthentication.Supervisor, otp_app: :refmd},
-      # Start a worker by calling: Refmd.Worker.start_link(arg)
-      # {Refmd.Worker, arg},
-      # Start to serve requests, typically the last entry
-      RefmdWeb.Endpoint
-    ]
+    children =
+      [
+        RefmdWeb.Telemetry,
+        Refmd.Repo,
+        if(Application.get_env(:refmd, :start_sweeper, true),
+          do:
+            {AttestoPhoenix.Store.Sweeper,
+             [config: AttestoPhoenix.Config.from_otp_app(:refmd), if_configured: true]}
+        ),
+        {DNSCluster, query: Application.get_env(:refmd, :dns_cluster_query) || :ignore},
+        {Phoenix.PubSub, name: Refmd.PubSub},
+        RefmdWeb.Presence,
+        Refmd.Sync.Enrollments,
+        Refmd.Sync.Scopes,
+        RefmdWeb.ChannelLimits,
+        {Refmd.RateLimit, clean_period: :timer.minutes(10)},
+        {Oban, Application.fetch_env!(:refmd, Oban)},
+        {AshAuthentication.Supervisor, otp_app: :refmd},
+        # Start a worker by calling: Refmd.Worker.start_link(arg)
+        # {Refmd.Worker, arg},
+        # Start to serve requests, typically the last entry
+        RefmdWeb.Endpoint
+      ]
+      |> Enum.reject(&is_nil/1)
 
     # See https://elixir.hexdocs.pm/Supervisor.html
     # for other strategies and supported options

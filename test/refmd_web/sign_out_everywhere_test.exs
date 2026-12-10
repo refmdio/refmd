@@ -2,7 +2,7 @@ defmodule RefmdWeb.SignOutEverywhereTest do
   use RefmdWeb.ChannelCase, async: false
 
   import Phoenix.ConnTest,
-    only: [build_conn: 0, post: 2, recycle: 1, json_response: 2, response: 2]
+    only: [build_conn: 0, post: 2, json_response: 2, response: 2]
 
   @endpoint RefmdWeb.Endpoint
 

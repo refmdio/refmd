@@ -76,9 +76,6 @@ pub struct MembersPanel<B: Manage> {
     trash_days: Entity<InputState>,
     history_days: Entity<InputState>,
     retention: Retention,
-    /// What the client adds below the settings, such as the plugins the
-    /// workspace recommends.
-    extra: Option<AnyView>,
     invite_role: usize,
     message: Option<(SharedString, bool)>,
     /// What happened to each address of the last invitation, and whether it
@@ -131,7 +128,6 @@ impl<B: Manage> MembersPanel<B> {
             trash_days,
             history_days,
             retention: Retention::default(),
-            extra: None,
             invite_role: 0,
             message: None,
             results: Vec::new(),
@@ -143,12 +139,6 @@ impl<B: Manage> MembersPanel<B> {
         panel.refresh(cx);
         panel.load_settings(window, cx);
         panel
-    }
-
-    /// Shows `view` below the workspace's settings.
-    pub fn set_extra(&mut self, view: AnyView, cx: &mut Context<Self>) {
-        self.extra = Some(view);
-        cx.notify();
     }
 
     pub fn workspace(&self) -> ItemId {
@@ -641,7 +631,6 @@ impl<B: Manage> MembersPanel<B> {
                         .on_click(cx.listener(|this, _, _, cx| this.save_settings(cx))),
                 ),
             )
-            .children(self.extra.clone())
             .into_any_element()
     }
 

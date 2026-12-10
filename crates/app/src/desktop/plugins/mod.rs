@@ -372,27 +372,6 @@ impl crate::shared::plugins::panel::PluginAdmin for DesktopAdmin {
         Box::pin(futures::future::ready(Ok(workspaces)))
     }
 
-    fn recommendations(&self) -> crate::shared::Reply<Vec<crate::shared::plugins::panel::Offer>> {
-        let engine = self.backend.engine();
-        let mut offers = Vec::new();
-        for workspace in engine.workspaces().unwrap_or_default() {
-            let name = workspace
-                .name
-                .clone()
-                .filter(|name| !name.is_empty())
-                .unwrap_or_else(|| crate::i18n::tr("common.unnamed_workspace").into());
-            for plugin in engine.recommended_plugins(workspace.workspace) {
-                offers.push((
-                    name.clone(),
-                    String::from_utf8_lossy(&plugin.id).into_owned(),
-                    String::from_utf8_lossy(&plugin.url).into_owned(),
-                    hex(&plugin.module.0),
-                ));
-            }
-        }
-        Box::pin(futures::future::ready(Ok(offers)))
-    }
-
     fn download(&self, url: url::Url, cx: &mut gpui_kit::App) -> crate::shared::Reply<Vec<u8>> {
         let task = gpui_kit::AppContext::background_spawn(cx, async move { download(&url) });
         Box::pin(task)

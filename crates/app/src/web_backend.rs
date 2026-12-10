@@ -1004,52 +1004,6 @@ impl<T: Transport> Manage for WebBackend<T> {
         })
     }
 
-    fn recommended_plugins(
-        &self,
-        workspace: ItemId,
-    ) -> Reply<Vec<crate::shared::plugins::recommend::Recommendation>> {
-        self.ask(
-            Call::WorkspaceRecommendedPlugins {
-                workspace: workspace.encode(),
-            },
-            |answer| match answer {
-                Answer::Recommended { plugins } => Some(
-                    plugins
-                        .into_iter()
-                        .map(|plugin| crate::shared::plugins::recommend::Recommendation {
-                            id: plugin.id,
-                            url: plugin.url,
-                            hash: plugin.hash,
-                        })
-                        .collect(),
-                ),
-                _ => None,
-            },
-        )
-    }
-
-    fn set_recommended_plugins(
-        &self,
-        workspace: ItemId,
-        plugins: Vec<crate::shared::plugins::recommend::Recommendation>,
-    ) -> Reply<()> {
-        if let Some(refused) = self.offline() {
-            return refused;
-        }
-        self.done(Call::SetRecommendedPlugins {
-            workspace: workspace.encode(),
-            plugins: plugins
-                .into_iter()
-                .map(|plugin| refmd_web_api::Recommendation {
-                    workspace: String::new(),
-                    id: plugin.id,
-                    url: plugin.url,
-                    hash: plugin.hash,
-                })
-                .collect(),
-        })
-    }
-
     fn can_add_passkey(&self) -> bool {
         self.passkeys.get().is_some()
     }
