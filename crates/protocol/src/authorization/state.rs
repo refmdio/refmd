@@ -693,6 +693,7 @@ fn check_senders(content: &AuthorizationEntryContent) -> Result<(), EntryError> 
                 && metadata(&creation.settings.private_settings)
         }
         Operation::DefineRole(role) | Operation::ChangeRole(role) => metadata(&role.name),
+        Operation::AddMember(add) => add.address.as_ref().is_none_or(metadata),
         Operation::CreateShareLink(link) => link.invitee_name.as_ref().is_none_or(metadata),
         Operation::ReplaceWorkspaceKey(replace) => {
             replace.previous_key.sender_certificate == author

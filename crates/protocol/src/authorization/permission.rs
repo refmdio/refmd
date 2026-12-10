@@ -76,7 +76,7 @@ impl Permissions {
     /// Every permission.
     pub const ALL: Self = Self(Self::DEFINED);
 
-    /// The set encoded as `bits`, which must not set bits 12 to 15.
+    /// The set encoded as `bits`, which must not set bits 13 to 15.
     pub const fn from_bits(bits: u16) -> Result<Self, Error> {
         if bits & !Self::DEFINED == 0 {
             Ok(Self(bits))

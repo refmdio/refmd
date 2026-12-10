@@ -17,12 +17,14 @@ product does and the qualities it must have.
   edits merge without conflicts.
 - **F-EDIT-2** A document can be shown as plain Markdown, as the view (the
   rendered document, read-only), or in rendered editing (WYSIWYG); the mode
-  is chosen per tab. A split view shows plain Markdown with the view in a
-  pane beside it, which shows the text as it is typed and follows the
-  documents the plain pane shows. How documents open, in one of these or as
-  a split view, is a setting of the device; it applies to a document opened
-  anew, and a document the pane has a tab of shows as it was left. A
-  document of a plugin's type shows in its plugin's view, in one pane.
+  is chosen per tab, with an optional WASI-sandboxed Neovim mode. A split view
+  shows plain Markdown with the view in a pane beside it, which shows the text
+  as it is typed and follows the documents the plain pane shows. How documents
+  open, in one of these or as a split view, is a personal preference
+  synchronized end-to-end encrypted across the account's full devices; it
+  applies to a document opened anew, and a document the pane has a tab of shows
+  as it was left. A document of a plugin's type shows in its plugin's view, in
+  one pane.
 - **F-EDIT-3** Documents open in tabs, and the window can be split into
   multiple panes. The layout is restored when the application restarts.
 - **F-EDIT-4** A command palette lists every command. Users can change keyboard
@@ -153,9 +155,10 @@ product does and the qualities it must have.
 
 ### 1.6 Accounts and Administration
 
-- **F-ACCT-1** A deployment supports four login methods: password, passkey,
-  OpenID Connect, and one-time codes sent by email. The operator chooses which
-  methods are enabled. Each user registers at least one enabled method.
+- **F-ACCT-1** A deployment supports five login methods: password, passkey,
+  OpenID Connect, GitHub OAuth2, and one-time codes sent by email. The operator
+  chooses which methods are enabled. Each user registers at least one enabled
+  method.
 - **F-ACCT-2** An operator can issue a one-time login code from the server's
   command line, for users who have lost every registered method.
 - **F-ACCT-3** Registration can be restricted to invited users.

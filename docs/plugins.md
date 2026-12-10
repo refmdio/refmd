@@ -1070,10 +1070,15 @@ offers to save it or open it in another application.
 
 ## 8. Installation
 
-- **Official plugins** are bundled with the clients, installed and enabled by
-  default where the requirements say so, such as the Mermaid and mathematics
-  renderers (F-EDIT-6), the PDF viewer (F-HIST-2), and the journal
-  ([Journal](plugins/journal.md), F-EXT-7), and updated with the client. The desktop client
+- **Official plugins** are bundled with the clients and updated with the client:
+  eight official WebAssembly modules (`org.refmd.mermaid`, `org.refmd.math`,
+  `org.refmd.pdf` as personal-scope defaults; `org.refmd.slides`,
+  `org.refmd.journal`, `org.refmd.bases`, `org.refmd.canvas` enabled by default
+  at workspace scope; and `org.refmd.git` disabled by default at workspace
+  scope). Separately, the client ships eleven toggleable built-in **Core
+  Plugins** (`Backlinks`, `OutgoingLinks`, `Outline`, `PagePreview`,
+  `Properties`, `Bookmarks`, `DailyNotes`, `NoteComposer`, `SlashCommands`,
+  `Templates`, `Workspaces`) in Settings → Core plugins. The desktop client
   embeds the modules built in `plugins/` (`cargo build --release --target
   wasm32-unknown-unknown`) when they exist at build time. Otherwise, and
   when `REFMD_PLUGIN_DIR` names a directory, it reads them at run time. A
@@ -1102,12 +1107,13 @@ offers to save it or open it in another application.
 - **Uninstalling** deletes the plugin's module and its secrets on the device,
   unless the user chooses to keep the secrets for a later installation. Its
   data in workspaces stays.
-- **Recommended plugins.** A member holding `manage_workspace` can list
-  recommended plugins in the workspace settings, each with its identifier,
-  source URL, and module hash, which are encrypted with the workspace's other
-  private settings (wire format, `RecommendedPlugin`). Members are offered to
-  install them, as installations of their own; a module whose hash differs
-  from the recommended one is refused.
+- **Workspace shared and recommended plugins.** A member holding
+  `manage_workspace` can enable or disable workspace-scoped plugins and list
+  their source URL and SHA-384 module hash in the workspace's encrypted plugin
+  data (`org.refmd.workspace.plugins`, synchronized to all members) as well as
+  in `RecommendedPlugin` workspace settings. Members are offered to install
+  missing shared/recommended plugins as installations of their own; a module
+  whose hash differs from the recorded one is refused.
 - **Trust.** Installing a plugin is the user's decision to trust its
   publisher: a plugin's views are drawn in the client's window and can look
   like the client's own interface (threat model, N20), and what it does with
@@ -1161,12 +1167,12 @@ The web client hosts plugins as follows:
   10,000 host calls and run for a minute of wall-clock time in all; past
   either, or out of CPU time, the page terminates the worker and starts a
   new one for the next request.
-- The official renderers and the journal are published by
-  `mix refmd.web_plugins` at `/plugins/web/{hash}.wasm`, named by their
-  SHA-384 hashes, with a manifest of their contributions that the client
+- The eight official plugins are published by `mix refmd.web_plugins` at
+  `/plugins/web/{prefix}.wasm` (named by the first 32 hex characters of their
+  SHA-384 hash), with a manifest of their contributions that the client
   embeds when it is built. The client fetches a module when a block or a
-  document first needs it and checks it against its hash; the browser and
-  the service worker keep it.
+  document first needs it and checks it against its full SHA-384 hash; the
+  browser and the service worker keep it.
 
 What both clients do with contributions, apart from running plugins, is in
 `crates/app/src/shared/plugins`: reading contributions from manifests, views,

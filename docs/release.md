@@ -22,14 +22,27 @@ Builds use the locked dependencies and the Rust release pinned in
 | Server | Linux x86-64 and ARM64 | Container image |
 | Desktop client | macOS 13 and later, ARM64 and x86-64 | Disk image (`.dmg`) with an application bundle |
 | Desktop client | Windows 10 (22H2) and 11, x86-64 | Installer (`.msi`) |
-| Desktop client | Linux x86-64 | AppImage and Debian package |
-| Command-line client | macOS, Windows, Linux | Archive with the `refmd` executable |
+| Desktop client | Linux x86-64 | Debian package (`.deb`) and tarball (`.tar.gz`) |
+| Command-line client | macOS (ARM64, x86-64), Windows (x86-64), Linux (x86-64) | Archive (`.zip` / `.tar.gz`) with the `refmd` executable |
 | Official plugins | All | WebAssembly modules, also bundled with the clients |
 
 The web client is part of the server image. Desktop packages are made with
-cargo-packager from the desktop executable, configured by
-`crates/app/packager.json`; the release workflow adds the release's version
-and the platform's signing identity to that configuration.
+cargo-packager from `crates/app/packager.json` and bundle both the
+`refmd-desktop` executable and the `refmd` command-line client; the release
+workflow adds the release's version and the platform's signing identity to that
+configuration.
+
+In addition to tagged `vX.Y.Z` releases (`.github/workflows/release.yml`), two
+other workflows publish builds:
+
+- **Container Image** (`.github/workflows/container.yml`, on pushes to `main`
+  and `workflow_dispatch`): builds, pushes, and Cosign-signs multi-arch
+  (`linux/amd64`, `linux/arm64`) images to GHCR with tags `latest`,
+  `v0.0.0-<short8>`, and `sha-<short12>` under the Sigstore identity
+  `container.yml@refs/heads/main`.
+- **Pre-release** (`.github/workflows/prerelease.yml`, `workflow_dispatch`):
+  publishes unsigned Desktop, CLI, and WASM plugin artifacts with an unsigned
+  `SHA256SUMS` file as a GitHub Pre-release (default tag `v0.0.0-<short8>`).
 
 ## 3. Signing
 

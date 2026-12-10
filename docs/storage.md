@@ -39,9 +39,9 @@ database is created.
 
 - **Native targets.** The key is stored in the platform credential store: the
   Keychain on macOS, the Credential Manager on Windows, and the Secret Service
-  on Linux. On a system without a credential store, the command-line client
-  stores the key in a file readable only by the user, and states this when it is
-  set up. The key directory must be a directory of the user, not a link, with
+  on Linux. On a system without a credential store, the desktop and command-line
+  clients fall back to storing the key in a file readable only by the user
+  (and the CLI states this when it is set up). The key directory must be a directory of the user, not a link, with
   mode 0700, and key files are neither read nor written through links. When a
   credential store exists but fails, for example because it is locked, the
   client reports the failure instead of using a file.
@@ -58,8 +58,8 @@ The core and the database run in one dedicated worker. The user interface
 communicates with it by messages.
 
 Synchronous access handles are exclusive, so one browser tab at a time opens a
-database. A tab acquires an exclusive Web Lock named after the server and
-account before opening it. Other tabs show that the workspace is open
+database. A tab acquires an exclusive Web Lock (`refmd-store`) per origin
+before opening it. Other tabs show that the workspace is open
 elsewhere and can ask the owning tab, over a broadcast channel, to release the
 lock.
 
@@ -80,17 +80,21 @@ changes. If the request is denied, the client tells the user what may be lost.
 | Search | A full-text index of titles, bodies, and tags, with the trigram tokenizer, and the documents changed since they were indexed |
 | Outbox | Submissions that await the server's reply, in their exact bytes |
 | Attachments | Encrypted chunks, decrypted when displayed |
-| Device settings | Installed plugins and their grants, keyboard shortcuts, the window layout, the text size, the attachment cache's size limit, the addresses of members, and the members the user verified, with the identity keys they were verified for |
+| Device settings | Installed plugins and their grants, window layout, text size/zoom, attachment cache size limit, member addresses, verified members and identity keys, and encrypted copies of synchronized account preferences (`bookmarks`, `open_mode`, `keymap`, `core_plugins`, `nvim_*`, `appearance`, `language`) with per-key LWW timestamps |
 
 Decrypted document text exists only inside the encrypted database and in
 memory.
 
-Choices that apply before sign-in are kept outside the database: the
+Choices that apply before sign-in are also cached outside the database: the
 interface language and the appearance, with the installed themes' records and
 settings, in the application data directory on desktop and in the browser's
 local storage on the web, and the theme packages, by hash, beside them or in
-the browser's cache storage ([Themes](themes.md), section 9). None of them is
-content of a workspace.
+the browser's cache storage ([Themes](themes.md), section 9). Once signed in on
+a full device, `appearance` (`mode`, `theme`, `enforce_contrast`, `show_ribbon`)
+and `language` synchronize end-to-end encrypted across the account's full
+devices via `AccountPreferences` (wire format, section 5.5), while installed
+theme packages and per-theme custom settings remain device-local. None of them
+is content of a workspace.
 
 ## 5. Consistency
 

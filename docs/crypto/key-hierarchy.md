@@ -14,7 +14,9 @@ encrypted structures use the canonical binary encoding specified in
 Account identity key (ML-DSA-87)
  └─ signs ─ Device certification key (ML-DSA-87)
              ├─ signs ─ Device certificates (device signing key, device encryption key)
-             └─ signs ─ Account encryption key record (ML-KEM-1024)
+             ├─ signs ─ Account encryption key record (ML-KEM-1024)
+             ├─ signs ─ Recovery key record (ML-KEM-1024)
+             └─ HKDF  ─ Account preferences key (per authority generation)
 
 Account encryption key ◀─ HPKE ─ Workspace key (per epoch)
 Workspace key ─ wraps ─ every folder and document key
@@ -52,7 +54,9 @@ account, and erases it immediately afterwards.
 ### 2.2 Device certification key
 
 An ML-DSA-87 key pair held by every full device of the account. It signs device
-certificates, device revocations, and account encryption key records. It is
+certificates, device revocations, account encryption key records, and recovery
+key records, and its seed derives the account preferences key used to encrypt
+synchronized personal UI preferences across the account's full devices. It is
 replaced, with a new authority record, whenever a device is revoked.
 
 ### 2.3 Account encryption key
@@ -364,13 +368,14 @@ and no batch is in transit, the client sends a batch immediately. Edits made
 while a batch is in transit are collected into the next batch.
 
 Each batch has a header containing the workspace, the resource, the resource
-key version, the sender's certificate hash, a sequence number per sender and
-resource, the latest verified authorization log entry (sequence number and
-hash), the content encryption suite, and the nonce. The edits are encrypted
-with the content key, using the header as associated data. The sender signs the
-header and the ciphertext with its device or guest signing key. The server
-rejects a repeated sequence number, and a retried batch is resent with exactly
-the same bytes.
+key version, the sender's certificate hash, its referenced account log sequence
+and latest verified authorization log entry (sequence number and hash), and a
+sequence number per sender and resource. The edits are encrypted with the
+content key, using the header as associated data, into an `AeadCiphertext`
+carrying the content encryption suite, sender certificate, key generation, and
+nonce. The sender signs the header and the ciphertext with its device or guest
+signing key. The server rejects a repeated sequence number, and a retried batch
+is resent with exactly the same bytes.
 
 Each document is a collaborative data structure in which every operation
 carries the identifier of the peer that created it. A sender's **peer
@@ -407,8 +412,9 @@ deleting one's own comment; resolving or reopening a thread; and deleting
 another principal's comment. Each event has a
 header like that of an update batch, and its body is encrypted with the comment
 key. A client applies an event only if its signer's principal holds `comment`
-in the referenced authorization state and, for editing or deleting a comment,
-is the comment's author or holds `manage_comments`. The author of a comment is
+in the referenced authorization state; editing a comment additionally requires
+being its author, and deleting a comment requires being its author or holding
+`manage_comments`. The author of a comment is
 a principal: an account, whichever of its devices signed, or a guest
 certificate.
 
@@ -550,8 +556,9 @@ display name: members may choose any name, including another member's.
 ## 7. Share Links and Guests
 
 A **share link secret** is 256 bits from the system random number generator,
-carried in the URL fragment. HKDF-SHA384 derives three independent values from
-it:
+carried in the URL fragment (either directly or wrapped client-side with a
+user-chosen password using PBKDF2-HMAC-SHA256 and AES-256-GCM; wire format,
+section 7.3). HKDF-SHA384 derives three independent values from it:
 
 - the **link wrapping key**, under which the current keys of the shared
   resource and of every resource beneath it are encrypted and stored on the

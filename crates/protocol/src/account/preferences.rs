@@ -169,6 +169,9 @@ pub fn verify_account_preferences(
     log: &AccountLog,
     preferences: &AccountPreferences,
 ) -> Result<(), Error> {
+    if preferences.tbs.ciphertext.sender_certificate != preferences.tbs.signer_certificate {
+        return Err(Error::InvalidValue);
+    }
     verify_existing_device(
         log,
         &preferences.tbs.signer_certificate,

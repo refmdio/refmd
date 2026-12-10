@@ -591,6 +591,9 @@ impl<D: Directory> Context<'_, D> {
         if !signer.is_member_full_device(signer.state) {
             return Err(AcceptError::Forbidden);
         }
+        if content.name.ciphertext.sender_certificate != content.signer.certificate {
+            return Err(AcceptError::Invalid);
+        }
         verify_signed(signer.signing_key, label::MEMBER_PROFILE, profile)
             .map_err(|_| AcceptError::InvalidSignature)?;
         Ok(signer)

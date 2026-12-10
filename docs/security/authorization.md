@@ -37,6 +37,7 @@ of holding a share link. All other operations require the permissions below.
 | `manage_members` | Inviting and removing members; assigning roles within one's own permissions; replacing workspace keys at any time | Clients |
 | `manage_roles` | Creating, changing, and deleting roles within one's own permissions | Clients |
 | `manage_workspace` | Changing workspace settings, such as its name, retention periods, and recommended plugins | Clients |
+| `automation` | Enrolling restricted devices (CLI / MCP agents) for the workspace, delivering scoped keys to them, and accessing the workspace via CLI / MCP | Clients |
 
 **Enforced by clients** means that the change is signed, and every client
 rejects it unless its signer holds the permission (section 7). A malicious
@@ -84,7 +85,7 @@ roles, which can later be changed or deleted like any other:
 
 | Role | Permissions |
 | --- | --- |
-| Admin | All twelve permissions |
+| Admin | All thirteen permissions |
 | Editor | `edit`, `delete`, `comment`, `share` |
 | Viewer | None |
 
@@ -149,7 +150,10 @@ change.
 ## 6. Restricted Devices
 
 A restricted device's certificate lists the workspaces or resources and the
-permissions it is granted. Its effective permissions in a workspace are the
+permissions it is granted. Enrolling a restricted device for a workspace,
+delivering scoped keys to it for that workspace, and accessing the workspace
+through the CLI / MCP server all require the account's role in that workspace
+to hold `automation`. Its effective permissions in a workspace are the
 intersection of that list with the permissions of its account's role. An entry
 for a resource covers that resource only. A full device of the account delivers
 to it only the keys within its scope. A full device changes the scope by
@@ -212,8 +216,8 @@ are accepted only if:
 1. the signer is valid;
 2. the principal holds the required permission in the referenced state: `edit`
    for update batches, snapshots, and attachments, and `comment` for comment
-   events, where editing or deleting a comment also requires being its author
-   or holding `manage_comments`;
+   events, where editing a comment also requires being its author and deleting
+   a comment requires being its author or holding `manage_comments`;
 3. the key version is the current version of the resource in the referenced
    state (key hierarchy, section 5.2); and
 4. unless the change is covered by the resource's base snapshot, the principal
@@ -274,6 +278,7 @@ content only under key versions that the link's key items wrap (section 5).
 | Audit key delivery | With `view_audit` | Never | Never |
 | Restricted device delivery | From its own account only | Never | Never |
 | Member profile | Its own only | Never | Never |
+| Account preferences | From its own account only | Never | Never |
 | Enrollment response or decline | From its own account only, valid in the latest account log | Never | Never |
 | Enrollment reveal | Signed with the key of the request it answers, by the new device | Never | Never |
 | Update batch, snapshot, attachment | With `edit` for the resource | With `edit` for the resource, within scope | At the edit level |

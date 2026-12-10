@@ -43,15 +43,15 @@ pinned in the lock files of the repository.
 | Domain and data layer | Ash with AshPostgres |
 | Database | PostgreSQL 19 or later |
 | Real-time transport | Phoenix Channels |
-| Background jobs | Oban, through AshOban |
+| Background jobs | Oban |
 | Object storage | S3-compatible storage, or the local file system for single-node deployments |
 | Email | Swoosh |
-| Password and OpenID Connect login | AshAuthentication |
+| Password, OpenID Connect, and GitHub login | AshAuthentication |
 | Email and operator one-time login codes | Implemented in the server, stored as HMAC-SHA256 values |
 | Passkey login | WebAuthn through Wax |
 | Native and command-line client login | OAuth 2.0 authorization code flow with PKCE through the system browser (RFC 8252), provided by Attesto Phoenix, with access tokens signed with ML-DSA-87 |
 | Password hashing | Argon2id |
-| Rust core binding | Rustler, distributed as precompiled NIFs |
+| Rust core binding | Rustler (compiled from source as a NIF) |
 
 Accounts, login, OAuth, access control, storage, real-time relay, background
 jobs, and administration are implemented in Elixir. Access control is expressed
@@ -68,7 +68,7 @@ terminates the virtual machine.
 | Language | Rust, stable toolchain |
 | User interface | GPUI with GPUI Kit, for desktop and web |
 | Collaborative data types | Loro |
-| Markdown parsing | Comrak |
+| Markdown parsing | Custom block/inline parsers (`refmd-markdown`, `markdown` crate, GPUI Kit `TextViewState`); `comrak` is used only on the server NIF for HTML publication rendering |
 | Local storage | SQLite with SQLCipher, on native targets and in the browser (origin private file system, in a dedicated worker) |
 | Local full-text search | SQLite FTS5 with the trigram tokenizer |
 | Device key storage | Platform credential store on native targets; non-extractable WebCrypto keys in the browser |
@@ -78,7 +78,6 @@ terminates the virtual machine.
 | Mermaid rendering | Merman, in an official plugin |
 | Mathematics rendering | RaTeX, in an official plugin, with glyphs outlined from the embedded KaTeX fonts |
 | Build and packaging | Rekindle, from the Mix project, building GPUI Kit with the stable toolchain |
-| Development tooling | GPUI DevTools, in development builds only |
 
 The local database is encrypted as a whole, including search indexes, with a
 key held in the device key storage ([Local Storage](storage.md)). Clients and
@@ -109,13 +108,17 @@ to web apps added to the Home Screen.
 
 Documents open in tabs, in panes that split the window side by side or one
 above the other; each tab shows its document as Markdown source, in rendered
-editing, or as a preview. Every command is listed in a command palette, and its
-keyboard shortcut can be changed. The workbench matches shortcuts itself, before
-GPUI's key bindings, so a shortcut that is changed or removed stops working at
-once. The layout of the panes and tabs and the shortcuts are settings of the
-device for the account, stored in its local database. The carets and selections
-of others who have a document open are drawn in their colors, from encrypted
-presence messages ([Synchronization and Server API](sync.md), section 10).
+editing, or as a preview, with an optional WASI-sandboxed Neovim mode. Every
+command is listed in a command palette, and its keyboard shortcut can be
+changed. The workbench matches shortcuts itself, before GPUI's key bindings, so
+a shortcut that is changed or removed stops working at once. The layout of the
+panes and tabs and zoom remain device-local settings, while personal
+preferences (such as keyboard shortcuts, default open mode, bookmarks, core
+plugins, Neovim configuration, appearance, and language) are synchronized
+end-to-end encrypted across the account's full devices. The carets and
+selections of others who have a document open are drawn in their colors, from
+encrypted presence messages ([Synchronization and Server API](sync.md), section
+10).
 
 ### 3.1 Plugins
 
@@ -148,8 +151,10 @@ the same language, falling back from a region to its language and then to
 English. The language is the operating system's on desktop and the browser's
 preferred language on the web, matched to the catalogs by language, script,
 and region (`zh-Hant-HK` takes `zh-TW` when there is no `zh-HK`), unless the
-user chooses one in Preferences; the choice is a setting of the device, kept
-in the data directory on desktop and in local storage on the web. Counts take
+user chooses one in Preferences; the choice is cached locally (in the data
+directory on desktop and in local storage on the web) for pre-sign-in use and
+synchronized end-to-end encrypted across the account's full devices once signed
+in. Counts take
 the language's CLDR plural forms and numbers its digits and grouping, through
 ICU4X; times use the catalog's pattern, `format.datetime`.
 
@@ -405,7 +410,7 @@ completed before RefMD makes public security claims.
 
 | Topic | Finding and options |
 | --- | --- |
-| Web graphics backend | In headless Chromium 155 with SwiftShader, GPUI Fast web applications (gpui-fast-web 0.1.20) lose their WebGPU device right after creating it, with the message "A valid external Instance reference no longer exists", and stop rendering. Without WebGPU they render with WebGL2. It is not yet known whether browsers with hardware WebGPU are affected. Options: keep the automatic choice, prefer WebGL2 until the cause is fixed, or recreate the graphics context when the device is lost. |
+| Web graphics backend | In headless Chromium 155 with SwiftShader, GPUI Fast web applications (gpui-fast-web 0.1.22) lose their WebGPU device right after creating it, with the message "A valid external Instance reference no longer exists", and stop rendering. Without WebGPU they render with WebGL2. It is not yet known whether browsers with hardware WebGPU are affected. Options: keep the automatic choice, prefer WebGL2 until the cause is fixed, or recreate the graphics context when the device is lost. |
 
 ## 8. Rationale
 
@@ -433,8 +438,10 @@ Wasmtime.
 **Mobile through the web client.** GPUI Kit provides no mobile platform for
 GPUI Fast, and the available mobile platforms for GPUI do not yet support input
 method composition or accessibility, which the requirements need on every
-platform. In Chrome on Android, the web client renders, accepts touch and
-Japanese input method composition, and exposes its interface to TalkBack.
+platform. In Chrome on Android, the web client renders and accepts touch and
+Japanese input method composition; screen reader exposure (TalkBack) depends on
+the pending DOM accessibility mirror in `gpui-fast-web`
+([Accessibility](accessibility.md), section 5).
 Native mobile clients will be reconsidered when a GPUI mobile platform supports
 these.
 

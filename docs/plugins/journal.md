@@ -2,8 +2,8 @@
 
 The official journal, `org.refmd.journal`, keeps short entries, each with
 the time it was written, in documents of its type `journal` (requirement
-F-EXT-7). It is bundled with both clients, installed and turned on by
-default, and runs inside the client like any plugin
+F-EXT-7). It is bundled with both clients as a workspace-scoped plugin enabled
+by default, and runs inside the client like any plugin
 ([Plugins](../plugins.md)).
 
 ## 1. Capabilities
@@ -15,20 +15,22 @@ documents, and makes no network requests.
 
 ## 2. Use
 
-**New Journal** creates a journal and opens it: in a folder from the
-folder's menu in the file tree, at the top of the workspace from the
-tree's menu below its rows, and in the folder shown from a new, empty tab
-or the command palette. It opens in the journal's view:
+**Open Journal** (available from the ribbon and command palette) and **New
+Journal** open or create a journal: in a folder from the folder's menu in the
+file tree, at the top of the workspace from the tree's menu below its rows, and
+in the folder shown from a new, empty tab or the command palette. It opens in
+the journal's view:
 
 - A search field, which narrows the entries as the user types.
-- A box to write an entry in, with buttons that insert a tag and a task,
-  and **Save**, which adds it with the date and time on the device's
-  clock, as Ctrl+Enter does. An entry may have several lines and
-  Markdown, and words such as `#idea` are its tags.
-- The entries, newest first, each in a card with the date and time it was
-  written, its text, where its tags are highlighted and narrow the entries
-  to their tag when clicked, and a menu that edits it, keeping its time,
-  or deletes it. The view shows 200 entries at first and more on request.
+- A box to write an entry in, with buttons that insert a tag, insert a task,
+  or attach a file (**Attach file**), and **Save**, which adds it with the
+  date and time on the device's clock, as Ctrl+Enter does. An entry may have
+  several lines and Markdown, and words such as `#idea` are its tags.
+- The entries, newest first, each in a card with the author and date/time it
+  was written, its text (where its tags are highlighted and narrow the entries
+  to their tag when clicked), threaded replies (stored collaboratively in the
+  document's plugin data), and a menu that edits it, keeping its time, or
+  deletes it. The view shows 200 entries at first and more on request.
 - On the left, where the view is wide enough, how many entries and tags
   there are, on how many days, and how many today, over the activity of
   the last 15 weeks, a square a day, the fuller the more entries it has.

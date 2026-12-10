@@ -2,14 +2,14 @@
 
 **End-to-end encrypted, real-time collaborative Markdown workspace** — for the web, desktop, command line, and AI agents.
 
-RefMD encrypts documents, titles, folder hierarchies, comments, attachments, and edit history on your device using **post-quantum cryptography** (X-Wing / ML-KEM + ML-DSA-87 + XChaCha20-Poly1305) before anything leaves your machine. The server only stores and relays ciphertext it cannot read.
+RefMD encrypts documents, titles, folder hierarchies, comments, attachments, and edit history on your device using **post-quantum cryptography** (ML-KEM-1024 + ML-DSA-87 + AES-256-GCM) before anything leaves your machine. The server only stores and relays ciphertext it cannot read.
 
 ## Highlights
 
 - **Zero-Knowledge Post-Quantum E2EE** — All workspace keys live on your devices, protected by an encrypted recovery key and verified device-to-device enrollment.
-- **Obsidian-Style Live Preview & Flexible Editing** — Switch seamlessly between **Live Preview**, **Source**, **Split**, and **View** modes, with built-in support for wiki links (`[[Note]]`), hover page previews, embeds (`![[Note#Heading]]`), inline-editable tables, callouts, footnotes, math, Mermaid diagrams, and optional **Neovim** mode.
-- **Offline-First & Real-Time Collaboration** — Powered by CRDTs (Loro) and encrypted local SQLite/SQLCipher (Desktop) or OPFS SQLite (Web). Keep editing offline; changes merge automatically when reconnected, with live presence cursors and inline comment threads.
-- **Granular Workspace RBAC** — Role-based permissions (`Edit`, `Delete`, `Share`, `Publish`, `ViewAudit`, `ManageMembers`, `ManageRoles`, `ManageWorkspace`, and `Automation` to control whether members may connect CLI/MCP agents).
+- **Rendered Editing & Flexible Modes** — Switch seamlessly between **Rendered editing**, **Plain Markdown**, **Split view**, and **View** modes, with built-in support for wiki links (`[[Note]]`), hover page previews, embeds (`![[Note#Heading]]`), inline-editable tables, callouts, footnotes, math, Mermaid diagrams, and optional **Neovim** mode.
+- **Offline-First & Real-Time Collaboration** — Powered by CRDTs (Loro) and encrypted local SQLite/SQLCipher on both Desktop and Web (OPFS). Keep editing offline; changes merge automatically when reconnected, with live presence cursors and inline comment threads.
+- **Granular Workspace RBAC** — Role-based permissions (`Edit`, `Delete`, `Purge`, `Comment`, `ManageComments`, `Share`, `ManageSharing`, `Publish`, `ViewAudit`, `ManageMembers`, `ManageRoles`, `ManageWorkspace`, and `Automation` to control whether members may connect CLI/MCP agents).
 - **WASM Plugin System & Themes** — Sandboxed WebAssembly plugins (Mermaid, math, Git sync, journal, bases, canvas, and more) plus custom themes.
 - **CLI, MCP Server & AI Agent Skill** — Built-in `refmd` CLI and stdio `refmd mcp` server with least-privilege restricted devices (`refmd login --restricted`) and `refmd skill install` for AI coding agents.
 - **Flexible Authentication** — Password, Passkeys (WebAuthn), email login codes, Google / generic OIDC, and GitHub OAuth2.

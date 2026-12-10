@@ -52,10 +52,13 @@ tools accept a configuration like this:
 | `--offline` | Uses the copy on this device without connecting to the server. Changes are sent by the next `refmd` command that synchronizes. |
 | `--allow-shared` | Allows changes that share links expose (section 5). |
 | `--full-device` | Runs on a device with full access to the account, serving all its workspaces. |
+| `--name NAME` | Display name advertised on live presence cursors while reading or editing documents (`REFMD_MCP_NAME`; defaults to the MCP client's `clientInfo.name` or `"AI Agent"`). |
 | `--server`, `--data-dir`, `--timeout` | As for every `refmd` command. |
 
 The server writes only protocol messages to standard output, and diagnostics
-to standard error. It exits when standard input ends.
+to standard error. It exits when standard input ends. For guest access to an
+end-to-end encrypted share link without an account, `refmd share mcp` runs a
+separate guest MCP server (`refmd-share`, URI scheme `refmd-share://document/{id}`).
 
 ## 2. Tools
 
@@ -76,9 +79,12 @@ to standard error. It exits when standard input ends.
 Each tool declares a JSON Schema for its arguments and annotations that state
 whether it only reads, whether it may overwrite or remove what others see
 (`replace_document`, `trash_item`), and whether repeating it has no further
-effect. Results carry structured content,
-and the same data as JSON text. `read_document` adds the document's text as a
-second text block.
+effect. Results carry structured content and JSON text; for `read_document`,
+the first text block holds the document's metadata JSON, the second text block
+holds the raw document text, and `structuredContent` holds both under
+`{"document": ..., "text": ...}`. When connected, `read_document`,
+`create_document`, `edit_document`, and `replace_document` also advertise live
+presence on the active document.
 
 A tool that cannot do what it was asked, for example because a path does not
 exist or `old_text` is ambiguous, returns a result with `isError` set and a
@@ -146,8 +152,11 @@ options, and by the account's role:
 - `--workspace` limits the visible workspaces further, and `--read-only`
   removes the tools that change workspaces; calling one fails as an unknown
   tool.
-- In each workspace, changes also need the account's permissions: `edit` for
-  creating, changing, moving, and renaming, and `delete` for moving to the
+- In each workspace, the account's role must hold `automation` for **any**
+  MCP operation (including listing workspaces, listing/searching/reading
+  documents, and reading resources); workspaces where the account lacks
+  `automation` are hidden as nonexistent. Changes additionally require `edit`
+  for creating, changing, moving, and renaming, and `delete` for moving to the
   trash ([Authorization](security/authorization.md), section 2).
 
 Workspaces and documents outside these bounds are reported as not existing,

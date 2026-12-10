@@ -11,7 +11,9 @@ messages refer to them. It implements claims C7 and C8 of the
   parameter sets of the Commercial National Security Algorithm Suite 2.0
   (CNSA 2.0): ML-KEM-1024 for key establishment and ML-DSA-87 for signatures.
 - Symmetric cryptography uses AES with 256-bit keys, SHA-384, and constructions
-  built from them.
+  built from them. One exception is optional client-side password wrapping of a
+  share link secret in the URL fragment, which derives a 256-bit AES-256-GCM
+  key with PBKDF2-HMAC-SHA256 (section 2.5).
 - Elliptic-curve and RSA cryptography are not used to protect content, keys, or
   authorization data.
 - Hybrid combinations of post-quantum and classical algorithms are not used.
@@ -80,6 +82,17 @@ re-encrypts the same plaintext under a new nonce.
 Every key derivation uses an `info` value that begins with a label naming its
 purpose, so that keys derived for different purposes are independent. The
 protocol specification defines the labels.
+
+### 2.5 Share link password wrapping
+
+When a user protects a share link with a password, the client wraps the 32-byte
+share link secret before placing it in the URL fragment ([Wire Format](wire-format.md),
+section 7.3):
+
+| Function | Algorithm |
+| --- | --- |
+| Password key derivation | PBKDF2-HMAC-SHA256 (RFC 8018), 600,000 iterations, 16-byte random salt, 32-byte key |
+| Secret encryption | AES-256-GCM with a 96-bit random nonce and 128-bit tag |
 
 ## 3. Key Formats
 

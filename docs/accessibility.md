@@ -247,7 +247,7 @@ fields, headings, and every other part of the interface are absent, so a
 screen reader cannot perceive or operate the client, though it draws and
 responds to the keyboard and pointer like the desktop client.
 
-The cause is in GPUI's web platform (`gpui-fast-web` 0.1.20). GPUI builds the
+The cause is in GPUI's web platform (`gpui-fast-web` 0.1.22). GPUI builds the
 same AccessKit tree as on the desktop and hands it to the platform window
 through `PlatformWindow::a11y_init` and `a11y_tree_update`. The web window
 does not implement either, so the tree is dropped. What is missing:
@@ -278,7 +278,7 @@ platform window, which is private to `gpui-fast-web`. The changes belong in
 patch of that crate in its dependency graph.
 
 The rest of the web client follows the desktop client's results, since the
-interface is shared. Two failures remain in its own code (section 7).
+interface is shared (see section 7 for remaining work).
 
 ## 6. Server Pages
 

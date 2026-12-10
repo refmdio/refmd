@@ -18,13 +18,13 @@ nothing. A theme can:
 3. declare settings that users adjust, such as an accent color (section 6);
 4. bring its own fonts and background images (section 7).
 
-A client applies one theme at a time, chosen per device. Themes take effect
-in both clients alike. Besides the themes the user installs, the clients
-include their default theme, a high-contrast theme, and the themes that
-GPUI Kit publishes, such as Catppuccin, Gruvbox, Solarized, and Tokyo
-Night, as published with the version of GPUI Kit the clients use. A theme
-with several dark variants is offered once for each, with its light
-variant; a theme of one mode is used in light and dark alike.
+A client applies one theme at a time. Themes take effect in both clients alike.
+Besides the themes the user installs, the clients include their default theme,
+a high-contrast theme, and the themes that GPUI Kit publishes, such as
+Catppuccin, Gruvbox, Solarized, and Tokyo Night, as published with the version
+of GPUI Kit the clients use. A theme with several dark variants is offered once
+for each, with its light variant; a theme of one mode is used in light and dark
+alike.
 
 ## 2. Theme Packages
 
@@ -66,7 +66,7 @@ The manifest names the theme:
   most 255 bytes.
 - `names` is the version of the list of names (section 4.3) that the
   stylesheet was written for.
-- `themes` holds one or more design token sets (section 3), typically a
+- `themes` holds one to sixteen design token sets (section 3), typically a
   light and a dark one.
 - `settings` declares user settings (section 6).
 
@@ -416,9 +416,13 @@ Themes are installed like plugins ([Plugins](plugins.md), section 8):
   its settings;
 - uninstalling removes the package and its settings.
 
-Installed themes and the choice of theme are device settings
-([Local storage](storage.md), section 4). Themes are not synchronized
-between devices or shared through workspaces.
+Installed theme packages and their per-theme settings remain device-local
+([Local storage](storage.md), section 4) and are not shared through workspaces.
+When signed in on a full device, the user's appearance preferences (selected
+theme, light/dark/system mode, contrast enforcement, and ribbon visibility)
+synchronize end-to-end encrypted across the account's full devices via
+`AccountPreferences` (built-in and published themes apply automatically; an
+installed theme applies on devices that have it installed).
 
 ## 10. Plugin Views
 

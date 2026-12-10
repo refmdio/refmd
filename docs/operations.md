@@ -25,14 +25,17 @@ The server reads its configuration from environment variables when it starts.
 
 | Variable | Meaning |
 | --- | --- |
+| `PHX_SERVER` | Set to `true` (or `1`) to start the HTTP endpoint (set in the container image; omit or set `false` for one-off migration tasks) |
 | `PHX_HOST` | The public host name |
 | `PORT` | The port the server listens on, 4000 by default |
 | `DATABASE_URL` | The PostgreSQL connection, `ecto://user:password@host/database` |
+| `ECTO_IPV6` | Set to `true` (or `1`) to enable IPv6 socket options for PostgreSQL connections |
 | `SECRET_KEY_BASE`, `TOKEN_SIGNING_SECRET`, `REFMD_OAUTH_REFRESH_SECRET` | Random secrets of at least 48 bytes |
 | `REFMD_OAUTH_SIGNING_JWK` | The ML-DSA-87 key that signs access tokens, from `bin/refmd eval 'Refmd.Release.gen_oauth_key()'` |
-| `REFMD_LOGIN_METHODS` | Enabled login methods, separated by commas: `password`, `email_code`, `oidc`, `passkey`; `password,email_code,passkey` by default |
+| `REFMD_LOGIN_METHODS` | Enabled login methods, separated by commas: `password`, `email_code`, `oidc`, `github`, `passkey`; `password,email_code,passkey` by default |
 | `REFMD_REGISTRATION` | `open`, or `invite_only` to admit only invited addresses |
-| `REFMD_OIDC_BASE_URL`, `REFMD_OIDC_CLIENT_ID`, `REFMD_OIDC_CLIENT_SECRET`, `REFMD_OIDC_REDIRECT_URI` | An OpenID Connect provider, when `oidc` is enabled |
+| `REFMD_OIDC_BASE_URL`, `REFMD_OIDC_CLIENT_ID`, `REFMD_OIDC_CLIENT_SECRET`, `REFMD_OIDC_REDIRECT_URI`, `REFMD_OIDC_NAME` | An OpenID Connect provider, when `oidc` is enabled (`REFMD_OIDC_NAME` is optional custom branding; Google is auto-detected from `accounts.google.com`) |
+| `REFMD_GITHUB_CLIENT_ID`, `REFMD_GITHUB_CLIENT_SECRET`, `REFMD_GITHUB_REDIRECT_URI` | GitHub OAuth2 application credentials, when `github` is enabled |
 | `REFMD_SMTP_RELAY`, `REFMD_SMTP_PORT`, `REFMD_SMTP_USERNAME`, `REFMD_SMTP_PASSWORD` | The SMTP relay; port 587 by default |
 | `REFMD_MAIL_FROM` | The sender address of login codes and invitations |
 | `REFMD_STORAGE_DIR` | The attachment directory, `/var/lib/refmd/storage` by default |
@@ -61,10 +64,10 @@ of the previous release keeps working while they run.
 Retention runs daily at 03:17 UTC as a background job (synchronization,
 section 8.3).
 
-Sign-in, registration, login codes, token requests, invitations, and guest
-registration are rate limited per client address and per email address. The
-counters are kept in memory on each node, so with several nodes each limit
-applies per node.
+Sign-in, registration, login codes, token requests, invitations, account
+lookups, and guest registration are rate limited per client address (and per
+email address for sign-in and email delivery). The counters are kept in memory
+on each node, so with several nodes each limit applies per node.
 
 ## 4. Redundant Configuration
 
@@ -78,11 +81,15 @@ The standard redundant configuration runs:
 - S3-compatible object storage for attachments, shared by every node.
 
 The application nodes form an Erlang cluster, through which they announce
-stored objects to each other's connections. Set `DNS_CLUSTER_QUERY` to a DNS
-name that resolves to the addresses of every node, such as a headless service,
-and `RELEASE_COOKIE` to the same random secret on every node. Each node names
-itself by its address, or by `REFMD_NODE_ADDRESS` when it has several. Without
-`DNS_CLUSTER_QUERY`, Erlang distribution is turned off. Allow
+stored objects to each other's connections. Either set `DNS_CLUSTER_QUERY` to a
+DNS name that resolves to the addresses of every node (such as a headless
+service), or set `REFMD_CLUSTER_STRATEGY=postgres` (or
+`DNS_CLUSTER_QUERY=postgres`) to discover peers through PostgreSQL heartbeats
+(`Refmd.Cluster.Postgres`, 5-second interval, 30-second TTL) when headless DNS
+is unavailable. Set `RELEASE_COOKIE` to the same random secret on every node.
+Each node names itself by its address, or by `REFMD_NODE_ADDRESS` when it has
+several. When neither `DNS_CLUSTER_QUERY` nor `REFMD_CLUSTER_STRATEGY=postgres`
+is set, Erlang distribution is turned off. Allow
 the Erlang distribution ports, 4369 and the dynamic range, only between the
 nodes. `deploy/compose.cluster.yaml` runs a cluster of nodes on one host as an
 example.

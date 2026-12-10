@@ -6,7 +6,8 @@
 # A load balancer in front of the nodes distributes connections; attachments
 # then need S3-compatible storage (REFMD_S3_*), because the storage volume is
 # not shared between hosts in a real deployment. RELEASE_COOKIE must be a
-# shared secret.
+# shared secret. In environments without headless service DNS, set
+# REFMD_CLUSTER_STRATEGY=postgres instead of DNS_CLUSTER_QUERY.
 services:
   refmd:
     environment:

@@ -22,9 +22,10 @@ this document lists as not protected.
 
 ### 1.2 Principals
 
-- **Account.** A registered user. Account authentication, by password or an
-  external identity provider, grants access to the service. It never grants
-  the ability to decrypt protected content.
+- **Account.** A registered user. Account authentication—by password, passkey
+  (WebAuthn), one-time email code, OpenID Connect, or GitHub OAuth2—grants
+  access to the service. It never grants the ability to decrypt protected
+  content.
 - **Account identity key.** A signing key generated on a client and controlled
   by the account. It authorizes the key that certifies the account's devices.
 - **Device.** One client installation with its own signing and decryption keys,
@@ -58,14 +59,18 @@ this document lists as not protected.
   need to read.
 - Attachments and comments.
 - Presence information, such as other editors' cursors and selections.
-- Audit log activity entries, and notification content that describes
-  protected content.
+- Audit log activity entries, notification content that describes protected
+  content, and synchronized account preferences (bookmarks, default open mode,
+  keybindings, core plugins, Neovim settings, appearance, and language).
 - Data derived from the above, including edit history, snapshots, search
   indexes, and previews.
 
 ### 1.4 Data Visible to the Server
 
 - Identifiers of workspaces, folders, documents, accounts, devices, and guests.
+- Device display names/descriptions in enrollment requests and device
+  certificates, workspace retention settings (trash and history retention days),
+  and email addresses in workspace invitations.
 - Which principals can access which resources, with which permissions and
   expiry times.
 - Which principal requests which resource, and when.
@@ -179,10 +184,12 @@ Content and keys obtained before removal remain exposed (N5).
 
 ### C6. Share links — prevented, for holders of the link
 
-The share link secret is placed in the URL fragment and is never sent to the
-server by conforming clients. The server cannot read the linked content. Anyone
-who holds the link is authorized by design (N9) and can become a guest. The
-number of guests is limited by the server (N16). Revoking a link follows C5.
+The share link secret is placed in the URL fragment (optionally wrapped
+client-side with a password via PBKDF2-HMAC-SHA256 and AES-256-GCM) and is
+never sent to the server by conforming clients. The server cannot read the
+linked content. Anyone who holds the link (and its password, if protected) is
+authorized by design (N9) and can become a guest. The number of guests is
+limited by the server (N16). Revoking a link follows C5.
 
 ### C7. Long-term confidentiality and authenticity — prevented
 

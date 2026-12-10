@@ -65,6 +65,10 @@ refresh token issued before it, and closes the user's connections. A client
 offers it when a device is removed from the account, so that the removed
 device stops receiving data (threat model, N18).
 
+`GET /api/account/auth` and `POST /api/account/password`, authenticated with
+the same credential, report the user's configured sign-in methods and let a
+signed-in user add or change a password.
+
 The server authenticates users and guests, not devices. Every key a device
 uses is certified in its account log, and every structure it signs names its
 certificate, so the server needs no device credential to enforce access.
@@ -194,7 +198,7 @@ acceptance.
 
 | Scope | Objects |
 | --- | --- |
-| Account | Account log records, the recovery backup, enrollment messages, account secrets transfers, deliveries to restricted devices |
+| Account | Account log records, the recovery backup, enrollment messages, account secrets transfers, deliveries to restricted devices, account preferences |
 | Workspace | Authorization log entries, key deliveries, resource keys, link keys, guest certificates, profiles, and key deliveries, content changes, audit entries, notifications, member profiles |
 
 Objects are immutable. A recovery backup with a greater `backup_sequence`
@@ -298,7 +302,7 @@ Objects are delivered to every principal entitled to them:
 | Object | Delivered to |
 | --- | --- |
 | Account log records | Devices of the account; principals of workspaces the account belongs to |
-| Account secrets transfers, deliveries to restricted devices | Devices of the account |
+| Account secrets transfers, deliveries to restricted devices, account preferences | Devices of the account |
 | Workspace key deliveries, audit key deliveries, notifications | Devices of the recipient account |
 | Guest key deliveries | The guest named in the delivery |
 | Other workspace scope objects | Devices of members, and guests as in section 9.3 |
@@ -495,6 +499,7 @@ the others' changes in the same way. Its root containers are:
 | `meta` | Map | `title` (string); `type` (string: `markdown`, `folder`, or a plugin's type); `parent` (the 16-byte identifier of the containing folder, absent at the top level); `trashed` (milliseconds since the epoch, while in the trash); `tags` (a mergeable map whose keys are the tags) |
 | `body` | Text | The Markdown text of a document |
 | `plugins` | Map | Data that plugins keep in the resource, as JSON text by plugin |
+| `attachments` | Map | Relative attachment paths (`attachments/<name>`) mapped to their 16-byte attachment identifiers |
 
 The `tags` map is created as a mergeable child container, so that devices
 that tag a document for the first time at once share one map, and a tag added
@@ -508,7 +513,8 @@ Markdown in a body refers to other resources with two kinds of link:
   identifier, so links survive renames and moves. Text after `#` names a
   heading. Clients list, for each document, the documents of the same
   workspace that link to it.
-- `attachment:{id}` embeds or links to an attachment of the document
+- `attachment:{id}` or a relative path (`./attachments/<name>`, resolved via
+  the `attachments` container) embeds or links to an attachment of the document
   (section 12).
 
 Clients show any other link only as the user's own decision to follow it, and
@@ -582,8 +588,9 @@ the identifiers and key versions of the resources those links cover, whose
 keys stay wrapped under the other links' wrapping keys.
 
 On the link channel, guests submit only guest profiles, update batches,
-snapshots, comment events, audit entries, and notifications; the core then
-checks that each is within the guest's link. Guest certificates are stored only
+snapshots, attachment manifests, comment events, audit entries, and
+notifications; the core then checks that each is within the guest's link. Guest
+certificates are stored only
 through registration (section 9.1), on no channel, and resource key excerpts
 only by the server.
 
@@ -729,11 +736,13 @@ because invitations and entries are signed by members' devices.
 ## 12. Attachments
 
 Attachment chunks are uploaded and downloaded over HTTPS with the socket
-credential:
+credential (for members) or the guest credential (for guests):
 
 ```
 PUT /api/workspaces/{workspace}/attachments/{attachment}/chunks/{index}
 GET /api/workspaces/{workspace}/attachments/{attachment}/chunks/{index}
+PUT /api/guests/workspaces/{workspace}/attachments/{attachment}/chunks/{index}
+GET /api/guests/workspaces/{workspace}/attachments/{attachment}/chunks/{index}
 ```
 
 The body of a chunk is the encoding of its `AeadCiphertext`. After uploading

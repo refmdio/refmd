@@ -160,12 +160,14 @@ specified for *T*.
 | Link wrapping key | share link secret | `refmd.v1.link-wrapping-key` | `LinkId` | 32 |
 | Link grant key seed | share link secret | `refmd.v1.link-grant-key` | `LinkId` | 32 |
 | Link access token | share link secret | `refmd.v1.link-access-token` | `LinkId` | 32 |
+| Account preferences key | device certification key seed | `refmd.v1.account-preferences-key` | `PreferencesContext` | 32 |
 
 ```
 struct { Id workspace; uint64 epoch; } WorkspaceEpoch;
 struct { Id workspace; Id resource; uint64 version; } ResourceVersion;
 struct { Id account; } AccountId;
 struct { Id workspace; Id link; } LinkId;
+struct { Id account; uint64 authority_generation; } PreferencesContext;
 ```
 
 | Value | Definition |
@@ -419,6 +421,37 @@ value modulo 100,000. The 30-digit strings of the two accounts are concatenated,
 the one with the smaller *F* first, giving sixty digits shown in twelve groups
 of five.
 
+### 5.5 Account preferences
+
+```
+struct {
+    opaque key<1..255>;               /* UTF-8 setting name */
+    Timestamp updated;                /* Unix milliseconds, for LWW merge */
+    optional<opaque<0..1048576>> value;  /* UTF-8 setting value, or absent */
+} PreferenceEntry;
+
+struct {
+    PreferenceEntry entries<0..1024>; /* total encoded entries <= 1024 bytes */
+} PreferencesPayload;
+
+struct {
+    Id account;
+    Hash signer_certificate;
+    uint64 authority_generation;
+    AeadCiphertext ciphertext;        /* Encrypt(account preferences key,
+                                         refmd.v1.account-preferences,
+                                         PreferencesContext, PreferencesPayload) */
+} AccountPreferencesBody;
+
+Signed AccountPreferencesBody AccountPreferences;
+                                      /* label refmd.v1.account-preferences,
+                                         signed by a full device of the account */
+```
+
+The account preferences key is derived from the device certification key seed
+for `PreferencesContext { account, authority_generation }`. `ciphertext`'s
+`sender_certificate` equals `signer_certificate`.
+
 ## 6. Workspace Authorization Log
 
 ### 6.1 Entries
@@ -561,14 +594,15 @@ significant bit.
 
 | Bit | Permission | Bit | Permission |
 | --- | --- | --- | --- |
-| 0 | `edit` | 6 | `manage_sharing` |
-| 1 | `delete` | 7 | `publish` |
-| 2 | `purge` | 8 | `view_audit` |
-| 3 | `comment` | 9 | `manage_members` |
-| 4 | `manage_comments` | 10 | `manage_roles` |
-| 5 | `share` | 11 | `manage_workspace` |
+| 0 | `edit` | 7 | `publish` |
+| 1 | `delete` | 8 | `view_audit` |
+| 2 | `purge` | 9 | `manage_members` |
+| 3 | `comment` | 10 | `manage_roles` |
+| 4 | `manage_comments` | 11 | `manage_workspace` |
+| 5 | `share` | 12 | `automation` |
+| 6 | `manage_sharing` | | |
 
-Bits 12 to 15 are zero.
+Bits 13 to 15 are zero.
 
 ## 7. Key Distribution
 
@@ -738,7 +772,12 @@ Signed GuestKeyDeliveryContent GuestKeyDelivery;  /* label refmd.v1.guest-key */
 
 A share link is the URL `https://{host}/s/{workspace}/{link}#{secret}`, where
 the identifiers and the 32-byte secret are encoded as base64url without
-padding. A development server on the loopback interface, such as
+padding. When protected with a password, the fragment is
+`#p.{wrapped}`, where `wrapped` is the base64url encoding (without padding) of
+`salt[16] ‖ nonce[12] ‖ ciphertext[48]`: the 32-byte secret encrypted with
+AES-256-GCM under the 32-byte key from PBKDF2-HMAC-SHA256 (600,000 iterations,
+`salt`) using associated data `"refmd:share-link-password:v1" ‖ workspace[16] ‖
+link[16]`. A development server on the loopback interface, such as
 `localhost:4000`, uses `http://`; clients accept plain HTTP for no other host.
 
 ### 7.4 Restricted devices and audit keys

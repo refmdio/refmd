@@ -32,7 +32,7 @@ Then the user approves the device in the RefMD web or desktop app and chooses wh
 
 ## Path syntax
 
-- Workspaces and documents can be addressed by path (`"Personal/Notes/Meeting"`) or by identifier (`@<id>`).
+- Workspaces can be addressed by name or bare `@<id>`. Documents and folders are addressed by path (`"Personal/Notes/Meeting"`) or with `@<id>` in their parent path (`"Personal/@<id>"` at the workspace root, or `"Personal/Notes/@<id>"` inside a folder).
 - Quote paths that contain spaces or non-ASCII characters.
 
 ## Core commands
@@ -51,12 +51,13 @@ refmd search "#todo" -w "Personal"     # Search by tag within one workspace
 # Create or replace a document from stdin (creates missing parent folders with -p)
 printf '# Notes\n\nBody\n' | refmd write "Personal/Projects/Plan" -p
 
-# Write from a local file
+# Write from a local file (use -t/--type for non-markdown plugin document types)
 refmd write "Personal/Projects/Plan" -f ./plan.md
 
-# Create a folder, move, rename, or soft-delete to trash
+# Create a folder, move (use --root to move to workspace top level), rename, or soft-delete to trash
 refmd mkdir "Personal/Projects" -p
 refmd mv "Personal/Draft" "Personal/Projects"
+refmd mv "Personal/Projects/Draft" --root
 refmd rename "Personal/Projects/Draft" "Final Spec"
 refmd rm "Personal/Projects/Old"
 ```
@@ -67,8 +68,8 @@ refmd sync                                             # Push local changes and 
 refmd attach "Personal/Plan" ./diagram.png --json      # Encrypt & attach file; prints relative path
 refmd export "Personal" ./backup --force               # Export workspace to local Markdown files
 refmd import ./docs "Personal/Imported"                # Import Markdown files/folders
-refmd trash list --json                                # List trashed items
-refmd trash restore "Personal/@<id>"                   # Restore from trash
+refmd trash list --json                                # List trashed items (shows exact restore paths)
+refmd trash restore "Personal/@<id>"                   # Restore from trash (include parent folders if nested)
 ```
 
 ### Guest access via E2EE share link
@@ -82,6 +83,8 @@ refmd share --help                                     # Read/edit via a share l
 ```bash
 refmd mcp --read-only                  # Read-only MCP server
 refmd mcp --workspace "Personal"       # Scope MCP server to specific workspace(s)
+refmd mcp --name "Claude"              # Set display name on live presence cursors
+refmd mcp --full-device                # Required when running on a full-access device
 ```
 
 ## Safety rules

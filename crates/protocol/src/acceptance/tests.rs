@@ -2083,6 +2083,7 @@ mod principals {
         let context = p.context();
         let owner = &p.fixture.owner.1;
         let profile = |signer: Signer, device: &TestDevice, workspace: Id| {
+            let sender_certificate = signer.certificate;
             MemberProfileContent {
                 workspace,
                 signer,
@@ -2091,7 +2092,7 @@ mod principals {
                     epoch: 0,
                     ciphertext: AeadCiphertext {
                         suite: crate::suite::ContentSuite::Aes256Gcm,
-                        sender_certificate: Hash([2; 48]),
+                        sender_certificate,
                         generation: 0,
                         nonce: vec![0; 12],
                         ciphertext: vec![1; 24],

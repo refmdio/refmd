@@ -24,8 +24,11 @@ plaintext to that server (threat model, N13).
 
 ## 2. Configuration
 
-The command **Git: Configure synchronization** opens a dialog for the active
-workspace with these fields:
+The command **Git: Configure synchronization** (and the right-sidebar **Git**
+panel) opens the configuration view for the active workspace, showing the
+connection status, `HEAD` commit hash, tracked/excluded counts, synced files
+list, and actions (**Sync now**, **Test connection**, **Save**, **Forget
+secret**, **Re-export excluded notes**), with these fields:
 
 | Field | Meaning |
 | --- | --- |
@@ -66,9 +69,9 @@ Common servers accept these credentials:
 
 ## 3. Synchronization
 
-A synchronization runs when the user runs **Git: Synchronize**, chooses
-**Save and synchronize** in the dialog, and every 15 minutes while the client
-runs, for each workspace that has a repository.
+A synchronization runs when the user runs **Git: Synchronize** (also available
+from the ribbon), clicks **Sync now** in the panel/dialog, and every 15 minutes
+while the client runs, for each workspace that has a repository.
 
 1. The plugin asks the server for the branch's commit and reads the
    workspace's Markdown documents.
@@ -109,12 +112,12 @@ files, and everything outside the folder, are kept as they are.
 | A file is moved in the repository without changes | The document follows it |
 | A file is moved and changed in the repository | It is treated as a deletion and an addition |
 | A document is deleted or moved to the trash in RefMD | Its file is deleted |
-| A file is deleted in the repository | The document is kept, is no longer synchronized, and the user is notified. **Export documents removed from Git again** in the dialog synchronizes such documents again |
+| A file is deleted in the repository | The document is kept, is no longer synchronized, and the user is notified. **Re-export excluded notes** in the panel/dialog synchronizes such documents again |
 | A document deleted in RefMD whose file was changed in the repository | The changed file is kept and becomes a new document |
 | A document and a file added on both sides at the same path | Linked if their contents are equal; otherwise the document is exported under a numbered name |
 
-The plugin cannot move documents to the trash, because no host function does
-so, which is why deleted files leave their documents in place. On a client
+By design, the plugin leaves documents in place when their files are deleted in
+Git rather than moving them to the trash. On a client
 that does not provide folders (`folders.list`), new files become documents at
 the top of the workspace and keep their paths in the repository.
 

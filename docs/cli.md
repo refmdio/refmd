@@ -82,19 +82,22 @@ automation and AI tools ([Model Context Protocol Server](mcp.md)).
 | `refmd ls [PATH] [-l] [-R]` | Lists the workspaces, or the contents of a workspace or folder. `-l` adds kinds and identifiers, and `-R` lists folders' contents too. |
 | `refmd cat PATH` | Prints a document's text. |
 | `refmd edit PATH` | Opens a document in `$VISUAL` or `$EDITOR`, and stores the text if it changed. |
-| `refmd write PATH [--file FILE] [-p]` | Replaces a document's text with standard input or a file, creating the document if it does not exist. `-p` creates missing folders. |
+| `refmd write PATH [-f\|--file FILE] [-p] [-t\|--type DOC_TYPE]` | Replaces a document's text with standard input or a file, creating the document if it does not exist. `-p` creates missing folders; `-t`/`--type` sets the document type when creating a new document (default `markdown`). |
 | `refmd mkdir PATH [-p]` | Creates a folder. `-p` creates missing folders and accepts an existing one. |
-| `refmd mv PATH FOLDER` | Moves a document or folder into a folder of the same workspace. With the workspace's path instead of a folder, or `--root` instead of a destination, moves it to the top of the workspace. |
+| `refmd mv PATH (FOLDER \| --root)` | Moves a document or folder into a folder of the same workspace. With the workspace's path instead of a folder, or `--root` instead of a destination, moves it to the top of the workspace. |
 | `refmd rename PATH TITLE` | Renames a document or folder. The title is taken as it is, without path escapes. |
 | `refmd rm PATH` | Moves a document or folder, with everything in it, to the trash. |
+| `refmd attach DOCUMENT FILE [--name NAME] [--offline]` | Encrypts and attaches a local file to a document and prints its relative Markdown path (`./attachments/...`). |
 | `refmd trash list [WORKSPACE]` | Lists what is in the trash, with the time it was moved there. |
 | `refmd trash restore PATH` | Restores a document or folder from the trash. |
 | `refmd trash purge PATH [--yes]` | Deletes a document or folder in the trash permanently, for every member. Asks for confirmation, which `--yes` gives; without a terminal, `--yes` is required. Needs the `purge` permission. |
 | `refmd search QUERY [-w WORKSPACE]` | Searches titles, text, and tags on this device and prints the paths of matching documents. `#TAG` finds the documents with that tag. |
 | `refmd export PATH DIRECTORY [--force]` | Writes a document, folder, or workspace as Markdown files (section 6). |
-| `refmd import SOURCE PATH [--overwrite]` | Imports a Markdown file or a directory into a workspace or folder (section 6). |
+| `refmd import SOURCE PATH [--overwrite]` | Imports a Markdown file, directory, or `.zip` archive into a workspace or folder (section 6). |
 | `refmd publish PATH [--allow-search-engines] [--withdraw]` | Publishes a document as a public web page, or withdraws it. The page asks search engines not to list it unless `--allow-search-engines` is given. |
-| `refmd mcp [--read-only] [--workspace WORKSPACE]... [--offline] [--allow-shared] [--full-device]` | Serves the account's documents to AI tools over the Model Context Protocol ([Model Context Protocol Server](mcp.md)). Runs only on a device with limited access unless `--full-device` is given. |
+| `refmd share [--link URL] [--password PW] [--name NAME] <info\|read\|edit\|comments\|comment\|mcp>` | Participates as a guest on an end-to-end encrypted share link without an account (reads `REFMD_SHARE_LINK`, `REFMD_SHARE_PASSWORD`, `REFMD_SHARE_NAME`). |
+| `refmd skill <install [--project \| --dir DIR] [--force] \| print>` | Installs or prints the bundled AI coding agent skill (`SKILL.md`). |
+| `refmd mcp [--read-only] [--workspace WORKSPACE]... [--offline] [--allow-shared] [--full-device] [--name NAME]` | Serves the account's documents to AI tools over the Model Context Protocol ([Model Context Protocol Server](mcp.md)). Runs only on a device with limited access unless `--full-device` is given. `--name` (`REFMD_MCP_NAME`) sets the live presence display name. |
 
 `refmd help COMMAND` describes each command's options.
 
@@ -125,8 +128,8 @@ Quote paths that contain spaces or characters the shell interprets.
   use the copy on this device and do not connect. With `--sync`, they
   synchronize first.
 - **Changes** (`workspace create`, `write`, `edit`, `mkdir`, `mv`, `rename`,
-  `rm`, `import`, `trash restore`, `trash purge`) synchronize before the
-  change, so that it applies to the latest state, and after it, to send it.
+  `rm`, `attach`, `import`, `trash restore`, `trash purge`) synchronize before
+  the change, so that it applies to the latest state, and after it, to send it.
   With `--offline`, they change only the copy on this device; the change is
   sent by the next command that synchronizes.
 - `refmd publish` synchronizes first and then uploads the document.
@@ -183,7 +186,8 @@ them. Symbolic links inside the target directory, even ones that point
 nowhere, are never written through: exporting onto one fails. Documents of
 plugin-defined types are skipped and reported.
 
-`refmd import` makes each `.md` or `.markdown` file a document titled with the
+`refmd import` reads a Markdown file, directory, or `.zip` archive, making each
+`.md` or `.markdown` file a document titled with the
 file name without its extension, and each directory on the way to one a
 folder. It reads folders of notes written with wiki links: wiki links (`[[Note]]`, `[[Note|text]]`,
 `[[Note#Heading]]`) and relative Markdown links between the files become

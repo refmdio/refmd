@@ -103,7 +103,7 @@ defmodule RefmdWeb.WorkspaceChannel do
   # Guest certificates are stored only through guest registration, which
   # checks the link's access token, expiry, and guest limit, and excerpts
   # are made by the server.
-  @member_types [16, 17, 18, 19, 21, 23, 24, 25, 26, 27, 28, 29, 30]
+  @member_types [16, 17, 18, 19, 21, 23, 24, 25, 26, 27, 28, 29, 30, 31]
   @guest_certificate 22
 
   @doc """
