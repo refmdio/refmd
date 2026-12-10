@@ -96,13 +96,13 @@ fn documents_work_offline_and_merge_while_membership_waits_for_a_connection(
             .with_events(receiver),
         )
     };
-    let (handle, workbench) = cx.update(|cx| {
+    let (handle, workbench) = {
         let backend = Rc::clone(&backend);
-        gpui_kit::open_window(window_options(), cx, |window, cx| {
+        crate::shared::open_test_window(window_options(), cx, |window, cx| {
             cx.new(|cx| Workbench::new(backend, window, cx))
         })
         .expect("open test window")
-    });
+    };
     cx.run_until_parked();
 
     // The connection goes.

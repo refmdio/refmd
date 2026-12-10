@@ -203,9 +203,9 @@ fn init(cx: &mut TestAppContext) {
 }
 
 fn open(cx: &mut TestAppContext, backend: &Rc<Memory>) -> (Window, Entity<Workbench<Memory>>) {
-    let (handle, workbench) = cx.update(|cx| {
+    let (handle, workbench) = {
         let backend = backend.clone();
-        gpui_kit::open_window(
+        crate::shared::open_test_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::new(
                     Default::default(),
@@ -217,7 +217,7 @@ fn open(cx: &mut TestAppContext, backend: &Rc<Memory>) -> (Window, Entity<Workbe
             |window, cx| cx.new(|cx| Workbench::new(backend, window, cx)),
         )
         .expect("open test window")
-    });
+    };
     cx.run_until_parked();
     (handle, workbench)
 }

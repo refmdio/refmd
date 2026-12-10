@@ -126,8 +126,8 @@ fn template_views_send_events_and_keep_what_the_user_did(cx: &mut TestAppContext
         })),
         ..Default::default()
     };
-    let (handle, view) = cx.update(|cx| {
-        gpui_kit::open_window(options, cx, |window, cx| {
+    let (handle, view) = {
+        crate::shared::open_test_window(options, cx, |window, cx| {
             cx.new(|cx| {
                 PluginView::new(
                     host,
@@ -140,7 +140,7 @@ fn template_views_send_events_and_keep_what_the_user_did(cx: &mut TestAppContext
             })
         })
         .unwrap()
-    });
+    };
     cx.run_until_parked();
     let frame = |cx: &mut TestAppContext| {
         cx.update_window(handle, |_, window, cx| window.render_frame(cx))

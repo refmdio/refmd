@@ -216,11 +216,13 @@ pub fn outline_text(svg: &str, cx: &App) -> String {
         }
         cache.1.clone()
     });
-    let options = usvg::Options {
-        fontdb,
-        ..usvg::Options::default()
+    let options = usvg::Options::default();
+    let resolver = usvg::FontdbResolver::new(move || fontdb);
+    let resolvers = usvg::Resolvers {
+        font: &resolver,
+        ..Default::default()
     };
-    match usvg::Tree::from_str(svg, &options) {
+    match usvg::Tree::from_str(svg, &options, &resolvers) {
         Ok(tree) => tree.to_string(&usvg::WriteOptions::default()),
         Err(_) => svg.to_owned(),
     }

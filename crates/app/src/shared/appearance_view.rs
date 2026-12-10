@@ -1461,12 +1461,12 @@ mod tests {
             gpui_kit::init(cx);
             Appearance::init(Rc::new(NoStorage), false, cx);
         });
-        let (handle, _) = cx.update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
+        let (handle, _) = {
+            crate::shared::open_test_window(WindowOptions::default(), cx, |_, cx| {
                 cx.new(AppearancePanel::new)
             })
             .expect("open test window")
-        });
+        };
         cx.run_until_parked();
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
@@ -1510,8 +1510,8 @@ mod tests {
             Appearance::init(Rc::new(NoStorage), false, cx);
         });
         for (compact, themes) in [(true, false), (false, true)] {
-            let (handle, _) = cx.update(|cx| {
-                gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
+            let (handle, _) = {
+                crate::shared::open_test_window(WindowOptions::default(), cx, |_, cx| {
                     cx.new(|cx| {
                         if compact {
                             AppearancePanel::compact(cx)
@@ -1521,7 +1521,7 @@ mod tests {
                     })
                 })
                 .expect("open test window")
-            });
+            };
             cx.run_until_parked();
             cx.update_window(handle, |_, window, cx| {
                 window.render_frame(cx);
@@ -1548,12 +1548,12 @@ mod tests {
             gpui_kit::init(cx);
             Appearance::init(Rc::new(NoStorage), false, cx);
         });
-        let (handle, _) = cx.update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
+        let (handle, _) = {
+            crate::shared::open_test_window(WindowOptions::default(), cx, |_, cx| {
                 cx.new(AppearancePanel::new)
             })
             .expect("open test window")
-        });
+        };
         cx.run_until_parked();
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);

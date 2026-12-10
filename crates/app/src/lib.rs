@@ -243,7 +243,7 @@ pub fn open(cx: &mut App) {
         desktop::appearance::init(&platform, window, cx);
         cx.new(|cx| desktop::RefmdApp::new(platform, window, cx))
     })
-    .expect("failed to open the application window");
+    .detach_and_log_err(cx);
 
     #[cfg(target_arch = "wasm32")]
     open_window(options, cx, |window, cx| {
@@ -255,7 +255,7 @@ pub fn open(cx: &mut App) {
         });
         cx.new(|cx| web::WebShell::new(window, cx))
     })
-    .expect("failed to open the application window");
+    .detach_and_log_err(cx);
 
     cx.activate(true);
 }

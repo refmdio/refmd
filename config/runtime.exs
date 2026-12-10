@@ -117,7 +117,8 @@ if config_env() == :prod and
   config :refmd, AttestoPhoenix.Config,
     issuer: "https://#{host}",
     audience: "https://#{host}/api",
-    keystore: Attesto.Keystore.StaticAKP
+    keystore: Attesto.Keystore.StaticAKP,
+    post_quantum_signatures: true
 
   config :attesto, Attesto.Keystore.StaticAKP,
     signing_jwk: JSON.decode!(System.fetch_env!("REFMD_OAUTH_SIGNING_JWK"))

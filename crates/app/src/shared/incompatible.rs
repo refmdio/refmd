@@ -138,12 +138,12 @@ mod tests {
             cx.set_reduce_motion(true);
         });
         let removed = Rc::new(Cell::new(false));
-        let (handle, view) = cx.update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
+        let (handle, view) = {
+            crate::shared::open_test_window(WindowOptions::default(), cx, |_, cx| {
                 cx.new(IncompatibleView::new)
             })
             .expect("open test window")
-        });
+        };
         let seen = removed.clone();
         cx.update(|cx| {
             cx.subscribe(&view, move |_, event, _| {

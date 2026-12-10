@@ -157,9 +157,9 @@ fn imports_into_the_workspace_and_exports_it_after_confirming(cx: &mut TestAppCo
         cx.set_reduce_motion(true);
     });
     let backend = Rc::new(Fake::default());
-    let (handle, workbench) = cx.update(|cx| {
+    let (handle, workbench) = {
         let backend = backend.clone();
-        gpui_kit::open_window(
+        crate::shared::open_test_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::new(
                     Default::default(),
@@ -171,7 +171,7 @@ fn imports_into_the_workspace_and_exports_it_after_confirming(cx: &mut TestAppCo
             |window, cx| cx.new(|cx| Workbench::new(backend, window, cx)),
         )
         .expect("open test window")
-    });
+    };
     cx.run_until_parked();
     assert_eq!(
         cx.read(|cx| workbench.read(cx).selected_workspace()),

@@ -94,7 +94,9 @@ defmodule Refmd.Accounts.MethodsTest do
       Application.put_env(
         :refmd,
         AttestoPhoenix.Config,
-        Keyword.put(previous, :keystore, Attesto.Keystore.StaticAKP)
+        previous
+        |> Keyword.put(:keystore, Attesto.Keystore.StaticAKP)
+        |> Keyword.put(:post_quantum_signatures, true)
       )
 
       try do

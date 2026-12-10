@@ -225,8 +225,8 @@ impl NvimEditorHarness {
         let backend_for_view = backend.clone();
         let nvim_for_view: Rc<dyn NvimRuntime> = runtime.clone();
 
-        let (window, editor) = cx.update(|cx| {
-            gpui_kit::open_window(
+        let (window, editor) = {
+            crate::shared::open_test_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(Bounds::new(
                         Default::default(),
@@ -251,7 +251,7 @@ impl NvimEditorHarness {
                 },
             )
             .expect("open test window")
-        });
+        };
 
         let harness = Self {
             _runtime_dir: runtime_dir,

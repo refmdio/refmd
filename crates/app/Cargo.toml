@@ -9,7 +9,7 @@ desktop = []
 web = []
 
 [dependencies]
-gpui-kit = { version = "0.12.0", default-features = false, features = ["gpui-fast", "component", "assets", "x11", "syntect"] }
+gpui-kit = { version = "0.13.0", default-features = false, features = ["gpui-fast", "component", "assets", "x11", "syntect"] }
 # The interface shared by both clients (src/shared).
 futures = "0.3.34"
 # The types of GPUI Kit's completions in its editor (src/shared/suggestions.rs).
@@ -46,8 +46,8 @@ allsorts = { version = "0.17.0", default-features = false, features = ["flate2_r
 # Publishing (src/shared/publish.rs): fenced blocks found as the preview
 # finds them, and drawings rasterized to PNG; GPUI already links both.
 markdown = "1.0.0"
-resvg = { version = "0.49.0", default-features = false, features = ["text"] }
-usvg = { version = "0.49.0", default-features = false, features = ["text"] }
+resvg = { version = "0.51.0", default-features = false, features = ["text"] }
+usvg = { version = "0.51.0", default-features = false, features = ["text", "fontdb"] }
 serde_json = "1.0.154"
 # Plugin views (src/shared/plugins/markup.rs): templates filled as Jinja
 # fills them, with a budget, and read as browsers read HTML.
@@ -58,7 +58,7 @@ regex = "1.13.2"
 # Syntax highlighting for line-native code blocks in RenderedEditor (same
 # crates and features GPUI Kit already links).
 syntect = { version = "5.3.0", default-features = false, features = ["parsing", "default-syntaxes", "regex-fancy"] }
-two-face = { version = "0.4.5", default-features = false, features = ["syntect-fancy"] }
+two-face = { version = "0.5.3", default-features = false, features = ["syntect-fancy"] }
 refmd-protocol = { path = "../protocol" }
 
 # The desktop client: sessions, local storage, synchronization, and the
@@ -79,7 +79,7 @@ flate2 = "1.1.11"
 tar = "0.4"
 
 [dev-dependencies]
-gpui-kit = { version = "0.12.0", default-features = false, features = ["gpui-fast", "test-support"] }
+gpui-kit = { version = "0.13.0", default-features = false, features = ["gpui-fast", "test-support"] }
 
 # Linux: Wayland beside X11 (GPUI Kit's `x11` feature). GPUI Kit has no
 # Wayland feature, so it is enabled on the platform crate it builds on, which
@@ -100,7 +100,7 @@ refmd-web-api = { path = "../web-api" }
 serde_json = "1.0.154"
 # Turns the text of plugins' drawings into outlines with the fonts the page
 # loaded (src/web/fonts.rs); GPUI already links it.
-usvg = { version = "0.49.0", default-features = false, features = ["text", "writer"] }
+usvg = { version = "0.51.0", default-features = false, features = ["text", "fontdb", "writer"] }
 wasm-bindgen = "=0.2.130"
 wasm-bindgen-futures = "0.4.80"
 web-sys = { version = "0.3.107", features = [

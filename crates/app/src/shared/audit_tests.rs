@@ -139,13 +139,13 @@ fn filters_by_document_and_shows_failures(cx: &mut TestAppContext) {
         })),
     });
     let workspace = ItemId([9; 16]);
-    let (handle, panel) = cx.update(|cx| {
+    let (handle, panel) = {
         let backend = backend.clone();
-        gpui_kit::open_window(window_options(), cx, |window, cx| {
+        crate::shared::open_test_window(window_options(), cx, |window, cx| {
             cx.new(|cx| AuditPanel::new(backend, workspace, window, cx))
         })
         .expect("open test window")
-    });
+    };
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);

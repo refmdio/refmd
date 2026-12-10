@@ -19,7 +19,7 @@ allsorts = { version = "0.17.0", default-features = false, features = ["flate2_r
 encoding_rs = { version = "0.8.44", optional = true }
 flate2 = { version = "1.1.11", optional = true }
 serde_json = { version = "1.0.154", optional = true }
-sha2 = { version = "0.10.9", optional = true }
+sha2 = { version = "0.11.3", optional = true }
 
 [features]
 web-fonts = ["dep:allsorts", "dep:encoding_rs", "dep:flate2", "dep:serde_json", "dep:sha2"]

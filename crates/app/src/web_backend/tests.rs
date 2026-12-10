@@ -359,13 +359,13 @@ fn the_shared_workbench_runs_on_the_engine_worker(cx: &mut TestAppContext) {
         "https://refmd.example",
         Status::Connecting,
     ));
-    let (handle, workbench) = cx.update(|cx| {
+    let (handle, workbench) = {
         let backend = backend.clone();
-        gpui_kit::open_window(window_options(), cx, |window, cx| {
+        crate::shared::open_test_window(window_options(), cx, |window, cx| {
             cx.new(|cx| Workbench::new(backend, window, cx))
         })
         .expect("open test window")
-    });
+    };
     cx.run_until_parked();
 
     // A workspace created through the dialog, with Enter, is listed once the
@@ -675,13 +675,13 @@ fn a_preview_shows_text_that_arrives_after_it_opens(cx: &mut TestAppContext) {
         "https://refmd.example",
         Status::Online,
     ));
-    let (handle, workbench) = cx.update(|cx| {
+    let (handle, workbench) = {
         let backend = backend.clone();
-        gpui_kit::open_window(window_options(), cx, |window, cx| {
+        crate::shared::open_test_window(window_options(), cx, |window, cx| {
             cx.new(|cx| Workbench::new(backend, window, cx))
         })
         .expect("open test window")
-    });
+    };
     cx.run_until_parked();
     let resource = ItemId::decode(&document).unwrap();
     cx.update_window(handle, |_, window, cx| {
@@ -743,8 +743,8 @@ fn an_editor_shows_the_document_s_current_title(cx: &mut TestAppContext) {
         ItemId::decode(&workspace).unwrap(),
         ItemId::decode(&document).unwrap(),
     );
-    let (_, editor) = cx.update(|cx| {
-        gpui_kit::open_window(window_options(), cx, |window, cx| {
+    let (_, editor) = {
+        crate::shared::open_test_window(window_options(), cx, |window, cx| {
             cx.new(|cx| {
                 crate::shared::editor::DocumentEditor::new(
                     backend, workspace, document, "", window, cx,
@@ -752,7 +752,7 @@ fn an_editor_shows_the_document_s_current_title(cx: &mut TestAppContext) {
             })
         })
         .expect("open test window")
-    });
+    };
     cx.run_until_parked();
     let title = cx.read(|cx| editor.read(cx).title_input().read(cx).value().to_string());
     assert_eq!(title, "Release plan");
@@ -800,13 +800,13 @@ fn members_and_the_trash_open_from_the_workbench(cx: &mut TestAppContext) {
         chosen: || CHOSEN.with(std::cell::Cell::get),
         choose: |choice, _| CHOSEN.with(|chosen| chosen.set(choice)),
     });
-    let (handle, workbench) = cx.update(|cx| {
+    let (handle, workbench) = {
         let backend = backend.clone();
-        gpui_kit::open_window(window_options(), cx, |window, cx| {
+        crate::shared::open_test_window(window_options(), cx, |window, cx| {
             cx.new(|cx| Workbench::new(backend, window, cx))
         })
         .expect("open test window")
-    });
+    };
     cx.run_until_parked();
 
     // The members sheet invites several addresses at once with the default
@@ -1251,13 +1251,13 @@ fn the_palette_lists_and_runs_the_web_clients_commands(cx: &mut TestAppContext) 
         "https://refmd.example",
         Status::Online,
     ));
-    let (handle, workbench) = cx.update(|cx| {
+    let (handle, workbench) = {
         let backend = backend.clone();
-        gpui_kit::open_window(window_options(), cx, |window, cx| {
+        crate::shared::open_test_window(window_options(), cx, |window, cx| {
             cx.new(|cx| Workbench::new(backend, window, cx))
         })
         .expect("open test window")
-    });
+    };
     cx.run_until_parked();
     let titles = |cx: &mut TestAppContext| -> Vec<String> {
         cx.read(|cx| {
@@ -1482,13 +1482,13 @@ fn dialogs_are_named_and_take_focus(cx: &mut TestAppContext) {
         "https://refmd.example",
         Status::Online,
     ));
-    let (handle, workbench) = cx.update(|cx| {
+    let (handle, workbench) = {
         let backend = backend.clone();
-        gpui_kit::open_window(window_options(), cx, |window, cx| {
+        crate::shared::open_test_window(window_options(), cx, |window, cx| {
             cx.new(|cx| Workbench::new(backend, window, cx))
         })
         .expect("open test window")
-    });
+    };
     cx.run_until_parked();
     let before = cx
         .update_window(handle, |_, window, cx| window.focused(cx))
@@ -1591,13 +1591,13 @@ fn members_are_named_and_the_own_name_is_saved(cx: &mut TestAppContext) {
         "https://refmd.example",
         Status::Online,
     ));
-    let (handle, _workbench) = cx.update(|cx| {
+    let (handle, _workbench) = {
         let backend = backend.clone();
-        gpui_kit::open_window(window_options(), cx, |window, cx| {
+        crate::shared::open_test_window(window_options(), cx, |window, cx| {
             cx.new(|cx| Workbench::new(backend, window, cx))
         })
         .expect("open test window")
-    });
+    };
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
@@ -1687,9 +1687,9 @@ fn guest_workbench_opens_shared_document_and_navigates_with_arrows(cx: &mut Test
         "https://refmd.example",
         Status::Online,
     ));
-    let (handle, workbench) = cx.update(|cx| {
+    let (handle, workbench) = {
         let backend = backend.clone();
-        gpui_kit::open_window(window_options(), cx, |window, cx| {
+        crate::shared::open_test_window(window_options(), cx, |window, cx| {
             cx.new(|cx| {
                 let mut wb = Workbench::new(backend, window, cx);
                 wb.extra.init_guest_name(String::new(), window, cx);
@@ -1697,7 +1697,7 @@ fn guest_workbench_opens_shared_document_and_navigates_with_arrows(cx: &mut Test
             })
         })
         .expect("open guest test window")
-    });
+    };
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
@@ -1777,9 +1777,9 @@ fn live_remote_document_change_updates_rendered_and_preview_workbench(cx: &mut T
         "https://refmd.example",
         Status::Online,
     ));
-    let (handle, workbench) = cx.update(|cx| {
+    let (handle, workbench) = {
         let backend = backend.clone();
-        gpui_kit::open_window(window_options(), cx, |window, cx| {
+        crate::shared::open_test_window(window_options(), cx, |window, cx| {
             cx.new(|cx| {
                 let mut wb = Workbench::new(backend, window, cx);
                 wb.set_open_mode(crate::shared::layout::OpenMode::Rendered, cx);
@@ -1788,7 +1788,7 @@ fn live_remote_document_change_updates_rendered_and_preview_workbench(cx: &mut T
             })
         })
         .expect("open test window")
-    });
+    };
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
@@ -1876,9 +1876,9 @@ fn pasting_clipboard_image_attaches_and_inserts_link_in_rendered_editor(cx: &mut
         "https://refmd.example",
         Status::Online,
     ));
-    let (handle, workbench) = cx.update(|cx| {
+    let (handle, workbench) = {
         let backend = backend.clone();
-        gpui_kit::open_window(window_options(), cx, |window, cx| {
+        crate::shared::open_test_window(window_options(), cx, |window, cx| {
             cx.new(|cx| {
                 let mut wb = Workbench::new(backend, window, cx);
                 wb.set_open_mode(crate::shared::layout::OpenMode::Rendered, cx);
@@ -1887,7 +1887,7 @@ fn pasting_clipboard_image_attaches_and_inserts_link_in_rendered_editor(cx: &mut
             })
         })
         .expect("open test window")
-    });
+    };
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);

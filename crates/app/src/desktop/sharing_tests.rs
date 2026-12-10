@@ -22,13 +22,13 @@ fn links_expire_limit_their_guests_and_invite_a_named_guest(cx: &mut TestAppCont
         .create_document(workspace, "Plan", KIND_MARKDOWN, None, 3)
         .unwrap();
     backend.changed();
-    let (handle, workbench) = cx.update(|cx| {
+    let (handle, workbench) = {
         let backend = Rc::clone(&backend);
-        gpui_kit::open_window(window_options(), cx, |window, cx| {
+        crate::shared::open_test_window(window_options(), cx, |window, cx| {
             cx.new(|cx| Workbench::new(backend, window, cx))
         })
         .expect("open test window")
-    });
+    };
     cx.update_window(handle, |_, window, cx| {
         workbench.update(cx, |workbench, cx| {
             workbench.open_document(plan.into(), window, cx)

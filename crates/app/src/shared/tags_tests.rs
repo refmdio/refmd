@@ -101,9 +101,9 @@ fn adds_and_removes_tags_and_opens_linking_documents(cx: &mut TestAppContext) {
         cx.set_reduce_motion(true);
     });
     let backend = Rc::new(Fake::default());
-    let (handle, details) = cx.update(|cx| {
+    let (handle, details) = {
         let backend = backend.clone();
-        gpui_kit::open_window(
+        crate::shared::open_test_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::new(
                     Default::default(),
@@ -119,7 +119,7 @@ fn adds_and_removes_tags_and_opens_linking_documents(cx: &mut TestAppContext) {
             },
         )
         .expect("open test window")
-    });
+    };
     let opened = Rc::new(RefCell::new(Vec::new()));
     cx.update(|cx| {
         let opened = opened.clone();

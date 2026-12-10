@@ -56,13 +56,13 @@ fn plugin_formats_import_and_export_beside_markdown(cx: &mut TestAppContext) {
         manager.set_grant(SAMPLE, capability, true).unwrap();
     }
     manager.set_workspace(SAMPLE, &encode_id(&workspace), true);
-    let (handle, workbench) = cx.update(|cx| {
+    let (handle, workbench) = {
         let backend = Rc::clone(&backend);
-        gpui_kit::open_window(window_options(), cx, |window, cx| {
+        crate::shared::open_test_window(window_options(), cx, |window, cx| {
             cx.new(|cx| Workbench::new(backend, window, cx))
         })
         .expect("open test window")
-    });
+    };
     cx.run_until_parked();
     let click = |cx: &mut TestAppContext, id: &'static str| {
         cx.update_window(handle, |_, window, cx| {

@@ -72,13 +72,13 @@ fn plugins_contribute_document_types_panes_decorations_and_processing(cx: &mut T
     }
     manager.set_workspace(SAMPLE, &encode_id(&workspace), true);
 
-    let (handle, workbench) = cx.update(|cx| {
+    let (handle, workbench) = {
         let backend = Rc::clone(&backend);
-        gpui_kit::open_window(window_options(), cx, |window, cx| {
+        crate::shared::open_test_window(window_options(), cx, |window, cx| {
             cx.new(|cx| Workbench::new(backend, window, cx))
         })
         .expect("open test window")
-    });
+    };
     cx.run_until_parked();
     let run = |cx: &mut TestAppContext, action: PluginAction| {
         cx.update_window(handle, |_, window, cx| {
@@ -329,13 +329,13 @@ fn the_journal_keeps_timestamped_entries_in_its_document(cx: &mut TestAppContext
     }
     let workspace = engine.lock().unwrap().create_workspace("Notes", 2).unwrap();
     backend.changed();
-    let (handle, workbench) = cx.update(|cx| {
+    let (handle, workbench) = {
         let backend = Rc::clone(&backend);
-        gpui_kit::open_window(window_options(), cx, |window, cx| {
+        crate::shared::open_test_window(window_options(), cx, |window, cx| {
             cx.new(|cx| Workbench::new(backend, window, cx))
         })
         .expect("open test window")
-    });
+    };
     cx.run_until_parked();
     let new_journal = cx.read(|cx| {
         workbench
@@ -501,13 +501,13 @@ fn journals_are_created_from_the_tree_and_an_empty_tab(cx: &mut TestAppContext) 
         .create_document(workspace, "Diary", KIND_FOLDER, None, 3)
         .unwrap();
     backend.changed();
-    let (handle, workbench) = cx.update(|cx| {
+    let (handle, workbench) = {
         let backend = Rc::clone(&backend);
-        gpui_kit::open_window(window_options(), cx, |window, cx| {
+        crate::shared::open_test_window(window_options(), cx, |window, cx| {
             cx.new(|cx| Workbench::new(backend, window, cx))
         })
         .expect("open test window")
-    });
+    };
     cx.run_until_parked();
     let journals = |engine: &std::sync::Arc<std::sync::Mutex<refmd_engine::Engine>>| {
         engine
@@ -641,13 +641,13 @@ fn typed_documents_open_as_markdown(cx: &mut TestAppContext) {
         journal
     };
     backend.changed();
-    let (handle, workbench) = cx.update(|cx| {
+    let (handle, workbench) = {
         let backend = Rc::clone(&backend);
-        gpui_kit::open_window(window_options(), cx, |window, cx| {
+        crate::shared::open_test_window(window_options(), cx, |window, cx| {
             cx.new(|cx| Workbench::new(backend, window, cx))
         })
         .expect("open test window")
-    });
+    };
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
         workbench.update(cx, |workbench, cx| {
@@ -737,13 +737,13 @@ fn typed_documents_open_without_a_split_view(cx: &mut TestAppContext) {
         )
     };
     backend.changed();
-    let (handle, workbench) = cx.update(|cx| {
+    let (handle, workbench) = {
         let backend = Rc::clone(&backend);
-        gpui_kit::open_window(window_options(), cx, |window, cx| {
+        crate::shared::open_test_window(window_options(), cx, |window, cx| {
             cx.new(|cx| Workbench::new(backend, window, cx))
         })
         .expect("open test window")
-    });
+    };
     cx.run_until_parked();
     let panes = |cx: &mut TestAppContext| cx.read(|cx| workbench.read(cx).layout().panes().len());
     cx.update_window(handle, |_, window, cx| {
@@ -793,13 +793,13 @@ fn plugins_open_views_of_their_own_and_their_documents(cx: &mut TestAppContext) 
     backend.changed();
     let manager = backend.plugins();
     manager.install(manager.inspect(module).unwrap()).unwrap();
-    let (handle, workbench) = cx.update(|cx| {
+    let (handle, workbench) = {
         let backend = Rc::clone(&backend);
-        gpui_kit::open_window(window_options(), cx, |window, cx| {
+        crate::shared::open_test_window(window_options(), cx, |window, cx| {
             cx.new(|cx| Workbench::new(backend, window, cx))
         })
         .expect("open test window")
-    });
+    };
     cx.run_until_parked();
     let action = |cx: &mut TestAppContext, title: &str| {
         cx.read(|cx| {
@@ -972,13 +972,13 @@ fn plugins_put_commands_in_the_ribbon_and_menus(cx: &mut TestAppContext) {
     backend.changed();
     let manager = backend.plugins();
     manager.install(manager.inspect(module).unwrap()).unwrap();
-    let (handle, workbench) = cx.update(|cx| {
+    let (handle, workbench) = {
         let backend = Rc::clone(&backend);
-        gpui_kit::open_window(window_options(), cx, |window, cx| {
+        crate::shared::open_test_window(window_options(), cx, |window, cx| {
             cx.new(|cx| Workbench::new(backend, window, cx))
         })
         .expect("open test window")
-    });
+    };
     cx.run_until_parked();
     let data = |resource| {
         engine
@@ -1103,13 +1103,13 @@ fn plugins_are_told_of_documents_opened_saved_and_changed(cx: &mut TestAppContex
     backend.changed();
     let manager = backend.plugins();
     manager.install(manager.inspect(module).unwrap()).unwrap();
-    let (handle, workbench) = cx.update(|cx| {
+    let (handle, workbench) = {
         let backend = Rc::clone(&backend);
-        gpui_kit::open_window(window_options(), cx, |window, cx| {
+        crate::shared::open_test_window(window_options(), cx, |window, cx| {
             cx.new(|cx| Workbench::new(backend, window, cx))
         })
         .expect("open test window")
-    });
+    };
     cx.run_until_parked();
     let data = || {
         engine
@@ -1204,13 +1204,13 @@ fn official_plugin_slides_preview_opens_and_renders_deck(cx: &mut TestAppContext
         doc
     };
     backend.changed();
-    let (handle, workbench) = cx.update(|cx| {
+    let (handle, workbench) = {
         let backend = Rc::clone(&backend);
-        gpui_kit::open_window(window_options(), cx, |window, cx| {
+        crate::shared::open_test_window(window_options(), cx, |window, cx| {
             cx.new(|cx| Workbench::new(backend, window, cx))
         })
         .expect("open test window")
-    });
+    };
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
         workbench.update(cx, |workbench, cx| {
@@ -1296,13 +1296,13 @@ fn official_plugin_bases_queries_documents_and_switches_views(cx: &mut TestAppCo
         base
     };
     backend.changed();
-    let (handle, workbench) = cx.update(|cx| {
+    let (handle, workbench) = {
         let backend = Rc::clone(&backend);
-        gpui_kit::open_window(window_options(), cx, |window, cx| {
+        crate::shared::open_test_window(window_options(), cx, |window, cx| {
             cx.new(|cx| Workbench::new(backend, window, cx))
         })
         .expect("open test window")
-    });
+    };
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
         workbench.update(cx, |workbench, cx| {
@@ -1365,13 +1365,13 @@ fn official_plugin_canvas_renders_board_and_adds_card(cx: &mut TestAppContext) {
         doc
     };
     backend.changed();
-    let (handle, workbench) = cx.update(|cx| {
+    let (handle, workbench) = {
         let backend = Rc::clone(&backend);
-        gpui_kit::open_window(window_options(), cx, |window, cx| {
+        crate::shared::open_test_window(window_options(), cx, |window, cx| {
             cx.new(|cx| Workbench::new(backend, window, cx))
         })
         .expect("open test window")
-    });
+    };
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
         workbench.update(cx, |workbench, cx| {

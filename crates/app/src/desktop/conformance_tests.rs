@@ -28,13 +28,13 @@ fn the_palette_lists_and_runs_the_desktops_commands(cx: &mut TestAppContext) {
         .create_document(workspace, "Plan", KIND_MARKDOWN, None, 3)
         .unwrap();
     backend.changed();
-    let (handle, workbench) = cx.update(|cx| {
+    let (handle, workbench) = {
         let backend = Rc::clone(&backend);
-        gpui_kit::open_window(window_options(), cx, |window, cx| {
+        crate::shared::open_test_window(window_options(), cx, |window, cx| {
             cx.new(|cx| Workbench::new(backend, window, cx))
         })
         .expect("open test window")
-    });
+    };
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
         workbench.update(cx, |workbench, cx| {
@@ -113,13 +113,13 @@ fn the_trash_is_emptied_for_every_member(cx: &mut TestAppContext) {
             .unwrap();
         backend.changed();
     }
-    let (handle, workbench) = cx.update(|cx| {
+    let (handle, workbench) = {
         let backend = Rc::clone(&backend);
-        gpui_kit::open_window(window_options(), cx, |window, cx| {
+        crate::shared::open_test_window(window_options(), cx, |window, cx| {
             cx.new(|cx| Workbench::new(backend, window, cx))
         })
         .expect("open test window")
-    });
+    };
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
         workbench.update(cx, |workbench, cx| workbench.show_trash(window, cx))
@@ -233,13 +233,13 @@ fn tabs_of_a_lost_workspace_close(cx: &mut TestAppContext) {
     shared.sync(&bob);
     shared.sync(&bob);
     let backend = Rc::new(shared.backend(&bob));
-    let (handle, workbench) = cx.update(|cx| {
+    let (handle, workbench) = {
         let backend = Rc::clone(&backend);
-        gpui_kit::open_window(window_options(), cx, |window, cx| {
+        crate::shared::open_test_window(window_options(), cx, |window, cx| {
             cx.new(|cx| Workbench::new(backend, window, cx))
         })
         .expect("open test window")
-    });
+    };
     cx.run_until_parked();
     for (workspace, document) in &documents {
         let (workspace, document) = (*workspace, *document);

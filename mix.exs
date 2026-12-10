@@ -69,7 +69,7 @@ defmodule Refmd.MixProject do
       {:phoenix_live_reload, "~> 1.2", only: :dev},
       {:phoenix_live_view, "~> 1.2.0"},
       {:lazy_html, ">= 0.1.0", only: :test},
-      {:phoenix_live_dashboard, "~> 0.8.3"},
+      {:phoenix_live_dashboard, "~> 0.9"},
       {:daisyui,
        github: "saadeghi/daisyui",
        tag: "v5.5.20",
@@ -84,7 +84,7 @@ defmodule Refmd.MixProject do
       {:telemetry_poller, "~> 1.0"},
       {:gettext, "~> 1.0"},
       {:jason, "~> 1.2"},
-      {:dns_cluster, "~> 0.2.0"},
+      {:dns_cluster, "~> 0.3"},
       {:bandit, "~> 1.5"},
       {:rustler, "~> 0.38.0", runtime: false},
       {:mix_audit, "~> 2.1", only: [:dev, :test], runtime: false}

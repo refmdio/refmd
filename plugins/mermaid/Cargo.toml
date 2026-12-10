@@ -10,7 +10,7 @@ publish.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-merman = { version = "0.11.0", default-features = false, features = ["svg", "all-diagrams"] }
+merman = { version = "0.12.3", default-features = false, features = ["complete-svg-elk", "all-diagrams"] }
 refmd-plugin-sdk = { path = "../../crates/plugin-sdk" }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"

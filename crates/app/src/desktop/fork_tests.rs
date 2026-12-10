@@ -75,12 +75,12 @@ fn shows_a_fork_and_dismisses_it_only_after_confirmation(cx: &mut TestAppContext
                 .unwrap();
         },
     ));
-    let (handle, _workbench) = cx.update(|cx| {
-        gpui_kit::open_window(window_options(), cx, |window, cx| {
+    let (handle, _workbench) = {
+        crate::shared::open_test_window(window_options(), cx, |window, cx| {
             cx.new(|cx| Workbench::new(backend.clone(), window, cx))
         })
         .expect("open test window")
-    });
+    };
     cx.run_until_parked();
 
     // The banner explains, and the details name the workspace.

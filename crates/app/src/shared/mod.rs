@@ -188,3 +188,26 @@ fn choose_page(window: &mut gpui_kit::Window, label: &str, cx: &mut gpui_kit::Ap
     window.pointer_up(center, gpui_kit::MouseButton::Left, cx);
     window.render_frame(cx);
 }
+
+/// Synchronously opens a test window wrapped in `gpui_kit::base::Root`,
+/// matching the pre-0.13 `gpui_kit::open_window` helper behavior in tests.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) fn open_test_window<V: gpui_kit::Render>(
+    options: gpui_kit::WindowOptions,
+    cx: &mut gpui_kit::TestAppContext,
+    build: impl FnOnce(&mut gpui_kit::Window, &mut gpui_kit::App) -> gpui_kit::Entity<V>,
+) -> gpui_kit::Result<(gpui_kit::AnyWindowHandle, gpui_kit::Entity<V>)> {
+    let mut content = None;
+    let size = options.window_bounds.map(|b| b.get_bounds().size);
+    let build = |window: &mut gpui_kit::Window,
+                 cx: &mut gpui_kit::Context<gpui_kit::base::Root>| {
+        let view = build(window, cx);
+        content = Some(view.clone());
+        gpui_kit::base::Root::new(view, window, cx)
+    };
+    let window = match size {
+        Some(size) => cx.open_window(size, build),
+        None => cx.add_window(build),
+    };
+    Ok((window.into(), content.expect("the window ran its builder")))
+}

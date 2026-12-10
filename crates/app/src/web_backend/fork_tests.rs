@@ -88,12 +88,12 @@ fn the_web_client_shows_a_fork_and_dismisses_it_after_confirmation(cx: &mut Test
         "https://refmd.test",
         Status::Online,
     ));
-    let (handle, workbench) = cx.update(|cx| {
-        gpui_kit::open_window(Default::default(), cx, |window, cx| {
+    let (handle, workbench) = {
+        crate::shared::open_test_window(Default::default(), cx, |window, cx| {
             cx.new(|cx| Workbench::new(backend.clone(), window, cx))
         })
         .expect("open test window")
-    });
+    };
     cx.run_until_parked();
     let shown = cx.read(|cx| workbench.read(cx).forks.read(cx).forks().len());
     assert_eq!(shown, 1);

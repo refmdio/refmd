@@ -307,8 +307,8 @@ mod workbench {
             cx.set_reduce_motion(true);
             crate::bind_keys(cx);
         });
-        let (handle, workbench) = cx.update(|cx| {
-            gpui_kit::open_window(
+        let (handle, workbench) = {
+            crate::shared::open_test_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(Bounds::new(
                         Default::default(),
@@ -320,7 +320,7 @@ mod workbench {
                 |window, cx| cx.new(|cx| Workbench::new(Rc::new(Files), window, cx)),
             )
             .expect("open test window")
-        });
+        };
         cx.run_until_parked();
         (handle, workbench)
     }

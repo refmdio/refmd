@@ -1149,14 +1149,11 @@ mod tests {
             }
         }
         let click = |cx: &mut gpui_kit::TestAppContext, text: &'static str| {
-            let (handle, _) = cx
-                .update(|cx| {
-                    gpui_kit::open_window(Default::default(), cx, |_, cx| {
-                        let preview = cx.new(|cx| Preview::new(text, Arc::new(NoRenderer), cx));
-                        cx.new(|_| Probe(preview))
-                    })
-                })
-                .expect("open test window");
+            let (handle, _) = crate::shared::open_test_window(Default::default(), cx, |_, cx| {
+                let preview = cx.new(|cx| Preview::new(text, Arc::new(NoRenderer), cx));
+                cx.new(|_| Probe(preview))
+            })
+            .expect("open test window");
             // The text starts inside the column's padding.
             cx.update_window(handle, |_, window, cx| {
                 window.render_frame(cx);

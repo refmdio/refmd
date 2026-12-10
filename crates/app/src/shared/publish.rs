@@ -148,10 +148,10 @@ fn image_markdown(alt: &str, png: &[u8]) -> String {
 /// The fonts that SVG text is drawn with: on the desktop the installed ones,
 /// and in the browser the bundled font (the web client's renderers already
 /// turn other scripts into outlines).
-fn fonts() -> Arc<usvg::fontdb::Database> {
-    static FONTS: OnceLock<Arc<usvg::fontdb::Database>> = OnceLock::new();
-    FONTS
-        .get_or_init(|| {
+fn font_resolver() -> &'static usvg::FontdbResolver {
+    static FONTS: OnceLock<usvg::FontdbResolver> = OnceLock::new();
+    FONTS.get_or_init(|| {
+        usvg::FontdbResolver::new(|| {
             let mut db = usvg::fontdb::Database::new();
             #[cfg(not(target_arch = "wasm32"))]
             db.load_system_fonts();
@@ -160,9 +160,9 @@ fn fonts() -> Arc<usvg::fontdb::Database> {
                 db.load_font_data(crate::LATIN_FONT.to_vec());
                 db.set_sans_serif_family("IBM Plex Sans");
             }
-            Arc::new(db)
+            db
         })
-        .clone()
+    })
 }
 
 /// Draws an SVG as a PNG on white, at twice its size within the limits.
@@ -172,11 +172,13 @@ pub fn svg_to_png(svg: &[u8]) -> Result<Vec<u8>, String> {
 
 /// Draws an SVG as a PNG on `bg_rgb`, at twice its size within the limits.
 pub fn svg_to_png_on(svg: &[u8], bg_rgb: [u8; 3]) -> Result<Vec<u8>, String> {
-    let options = usvg::Options {
-        fontdb: fonts(),
-        ..usvg::Options::default()
+    let options = usvg::Options::default();
+    let resolvers = usvg::Resolvers {
+        font: font_resolver(),
+        ..Default::default()
     };
-    let tree = usvg::Tree::from_data(svg, &options).map_err(|error| error.to_string())?;
+    let tree =
+        usvg::Tree::from_data(svg, &options, &resolvers).map_err(|error| error.to_string())?;
     let size = tree.size();
     let (width, height) = (size.width(), size.height());
     if !(width > 0.0 && height > 0.0) {

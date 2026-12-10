@@ -503,13 +503,10 @@ mod tests {
             cx.set_reduce_motion(true);
         });
         let text = gpui_kit::SharedString::from(text.to_owned());
-        let (handle, _) = cx
-            .update(|cx| {
-                gpui_kit::open_window(Default::default(), cx, |_, cx| {
-                    cx.new(|_| Probe { text, plugin })
-                })
-            })
-            .expect("open test window");
+        let (handle, _) = crate::shared::open_test_window(Default::default(), cx, |_, cx| {
+            cx.new(|_| Probe { text, plugin })
+        })
+        .expect("open test window");
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             window.click_at(

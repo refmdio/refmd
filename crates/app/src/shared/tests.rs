@@ -234,13 +234,13 @@ fn works_with_a_backend_that_answers_later(cx: &mut TestAppContext) {
         crate::bind_keys(cx);
     });
     let (backend, events) = Fake::new();
-    let (handle, workbench) = cx.update(|cx| {
+    let (handle, workbench) = {
         let backend = backend.clone();
-        gpui_kit::open_window(window_options(), cx, |window, cx| {
+        crate::shared::open_test_window(window_options(), cx, |window, cx| {
             cx.new(|cx| Workbench::new(backend, window, cx))
         })
         .expect("open test window")
-    });
+    };
     cx.run_until_parked();
 
     // A workspace created through the dialog is listed once the backend
@@ -361,15 +361,15 @@ fn a_document_being_fetched_shows_that_it_loads(cx: &mut TestAppContext) {
         .borrow_mut()
         .pending
         .insert((workspace, document));
-    let (handle, editor) = cx.update(|cx| {
+    let (handle, editor) = {
         let backend = backend.clone();
-        gpui_kit::open_window(window_options(), cx, |window, cx| {
+        crate::shared::open_test_window(window_options(), cx, |window, cx| {
             cx.new(|cx| {
                 super::editor::DocumentEditor::new(backend, workspace, document, "Plan", window, cx)
             })
         })
         .expect("open test window")
-    });
+    };
     cx.run_until_parked();
     // Nothing can be typed while the document is fetched.
     cx.update_window(handle, |_, window, cx| {
@@ -432,13 +432,13 @@ fn search_says_while_documents_wait_to_be_indexed(cx: &mut TestAppContext) {
             .insert((workspace, document), "Goals for the quarter".into());
         state.unindexed = 5;
     }
-    let (handle, workbench) = cx.update(|cx| {
+    let (handle, workbench) = {
         let backend = backend.clone();
-        gpui_kit::open_window(window_options(), cx, |window, cx| {
+        crate::shared::open_test_window(window_options(), cx, |window, cx| {
             cx.new(|cx| Workbench::new(backend, window, cx))
         })
         .expect("open test window")
-    });
+    };
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
@@ -553,15 +553,15 @@ fn a_document_is_published_only_after_confirmation(cx: &mut TestAppContext) {
     let (backend, _events) = Fake::new();
     let (workspace, document) = (ItemId([1; 16]), ItemId([2; 16]));
     let open = |cx: &mut TestAppContext, backend: Rc<Fake>| {
-        cx.update(|cx| {
-            gpui_kit::open_window(window_options(), cx, |_, cx| {
+        {
+            crate::shared::open_test_window(window_options(), cx, |_, cx| {
                 cx.new(|cx| {
                     super::panels::sharing::SharingPanel::new(backend, workspace, document, cx)
                         .with_renderer(Some(Arc::new(FakeRenderer)))
                 })
             })
             .expect("open test window")
-        })
+        }
     };
     let (handle, panel) = open(cx, backend.clone());
     cx.run_until_parked();
@@ -696,13 +696,13 @@ fn documents_this_device_may_not_change_are_read_only(cx: &mut TestAppContext) {
         );
         state.texts.insert((workspace, document), "Hello".into());
     }
-    let (handle, workbench) = cx.update(|cx| {
+    let (handle, workbench) = {
         let backend = backend.clone();
-        gpui_kit::open_window(window_options(), cx, |window, cx| {
+        crate::shared::open_test_window(window_options(), cx, |window, cx| {
             cx.new(|cx| Workbench::new(backend, window, cx))
         })
         .expect("open test window")
-    });
+    };
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
         workbench.update(cx, |workbench, cx| {
@@ -801,10 +801,10 @@ fn rendered_editing_shows_text_that_arrives_after_it_opens(cx: &mut TestAppConte
         .borrow_mut()
         .pending
         .insert((workspace, document));
-    let (handle, (editor, rendered)) = cx.update(|cx| {
+    let (handle, (editor, rendered)) = {
         let backend = backend.clone();
         let mut made = None;
-        let (handle, _) = gpui_kit::open_window(window_options(), cx, |window, cx| {
+        let (handle, _) = crate::shared::open_test_window(window_options(), cx, |window, cx| {
             let editor = cx.new(|cx| {
                 super::editor::DocumentEditor::new(
                     backend.clone(),
@@ -823,7 +823,7 @@ fn rendered_editing_shows_text_that_arrives_after_it_opens(cx: &mut TestAppConte
         })
         .expect("open test window");
         (handle, made.unwrap())
-    });
+    };
     cx.run_until_parked();
     cx.read(|cx| assert_eq!(rendered.read(cx).active_range(), Some(0..0)));
     {

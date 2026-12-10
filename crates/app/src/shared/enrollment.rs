@@ -678,12 +678,12 @@ mod row_tests {
     #[gpui_kit::test]
     fn the_emoji_stay_one_row_with_aligned_tops(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
-        let (handle, _) = cx.update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
+        let (handle, _) = {
+            crate::shared::open_test_window(WindowOptions::default(), cx, |_, cx| {
                 cx.new(|cx| Row(cx.focus_handle()))
             })
             .expect("open test window")
-        });
+        };
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             let cells: Vec<Bounds<Pixels>> = (0..7usize)

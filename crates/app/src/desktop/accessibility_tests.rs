@@ -63,13 +63,13 @@ fn every_control_on_the_desktop_screens_has_a_name(cx: &mut TestAppContext) {
         (plan, folder)
     };
     backend.changed();
-    let (handle, workbench) = cx.update(|cx| {
+    let (handle, workbench) = {
         let backend = Rc::clone(&backend);
-        gpui_kit::open_window(window_options(), cx, |window, cx| {
+        crate::shared::open_test_window(window_options(), cx, |window, cx| {
             cx.new(|cx| Workbench::new(backend, window, cx))
         })
         .expect("open test window")
-    });
+    };
     cx.run_until_parked();
 
     let mut problems: Vec<String> = Vec::new();
@@ -169,13 +169,13 @@ fn documents_workspaces_and_dialogs_work_from_the_keyboard(cx: &mut TestAppConte
         .create_document(notes, "Quarterly plan", KIND_MARKDOWN, None, 3)
         .unwrap();
     backend.changed();
-    let (handle, workbench) = cx.update(|cx| {
+    let (handle, workbench) = {
         let backend = Rc::clone(&backend);
-        gpui_kit::open_window(window_options(), cx, |window, cx| {
+        crate::shared::open_test_window(window_options(), cx, |window, cx| {
             cx.new(|cx| Workbench::new(backend, window, cx))
         })
         .expect("open test window")
-    });
+    };
     cx.run_until_parked();
     let keys = |cx: &mut TestAppContext, keys: &[&str]| {
         for key in keys {
@@ -481,13 +481,13 @@ fn targets_are_large_enough_and_the_layout_reflows(cx: &mut TestAppContext) {
             })),
             ..window_options()
         };
-        let (handle, workbench) = cx.update(|cx| {
+        let (handle, workbench) = {
             let backend = Rc::clone(&backend);
-            gpui_kit::open_window(options, cx, |window, cx| {
+            crate::shared::open_test_window(options, cx, |window, cx| {
                 cx.new(|cx| Workbench::new(backend, window, cx))
             })
             .expect("open test window")
-        });
+        };
         cx.run_until_parked();
         cx.update_window(handle, |_, window, cx| {
             workbench.update(cx, |workbench, cx| {
@@ -590,13 +590,13 @@ fn the_comments_take_the_document_s_place_in_a_narrow_window(cx: &mut TestAppCon
         .create_document(workspace, "Plan", KIND_MARKDOWN, None, 3)
         .unwrap();
     backend.changed();
-    let (handle, workbench) = cx.update(|cx| {
+    let (handle, workbench) = {
         let backend = Rc::clone(&backend);
-        gpui_kit::open_window(window_options(), cx, |window, cx| {
+        crate::shared::open_test_window(window_options(), cx, |window, cx| {
             cx.new(|cx| Workbench::new(backend, window, cx))
         })
         .expect("open test window")
-    });
+    };
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
         workbench.update(cx, |workbench, cx| {
@@ -657,12 +657,12 @@ fn the_sign_in_screens_are_announced_and_read(cx: &mut TestAppContext) {
         options: None,
         default_server: "https://refmd.example".into(),
     };
-    let (handle, _) = cx.update(|cx| {
-        gpui_kit::open_window(window_options(), cx, |window, cx| {
+    let (handle, _) = {
+        crate::shared::open_test_window(window_options(), cx, |window, cx| {
             cx.new(|cx| SignInView::new(platform, None, None, window, cx))
         })
         .expect("open test window")
-    });
+    };
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
@@ -693,12 +693,12 @@ fn the_sign_in_screens_are_announced_and_read(cx: &mut TestAppContext) {
             super::sign_in::recovery_key("ABCD-EFGH-JKMN", &self.0, cx)
         }
     }
-    let (handle, _) = cx.update(|cx| {
-        gpui_kit::open_window(window_options(), cx, |_, cx| {
+    let (handle, _) = {
+        crate::shared::open_test_window(window_options(), cx, |_, cx| {
             cx.new(|cx| Key(cx.focus_handle().tab_stop(true)))
         })
         .expect("open test window")
-    });
+    };
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
@@ -727,13 +727,13 @@ fn view_modes_say_which_is_on(cx: &mut TestAppContext) {
         .create_document(workspace, "Plan", KIND_MARKDOWN, None, 3)
         .unwrap();
     backend.changed();
-    let (handle, workbench) = cx.update(|cx| {
+    let (handle, workbench) = {
         let backend = Rc::clone(&backend);
-        gpui_kit::open_window(window_options(), cx, |window, cx| {
+        crate::shared::open_test_window(window_options(), cx, |window, cx| {
             cx.new(|cx| Workbench::new(backend, window, cx))
         })
         .expect("open test window")
-    });
+    };
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
         workbench.update(cx, |workbench, cx| {
@@ -783,13 +783,13 @@ fn the_window_title_follows_a_renamed_document(cx: &mut TestAppContext) {
         .create_document(workspace, "Draft", KIND_MARKDOWN, None, 3)
         .unwrap();
     backend.changed();
-    let (handle, workbench) = cx.update(|cx| {
+    let (handle, workbench) = {
         let backend = Rc::clone(&backend);
-        gpui_kit::open_window(window_options(), cx, |window, cx| {
+        crate::shared::open_test_window(window_options(), cx, |window, cx| {
             cx.new(|cx| Workbench::new(backend, window, cx))
         })
         .expect("open test window")
-    });
+    };
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
         workbench.update(cx, |workbench, cx| {
@@ -852,13 +852,13 @@ fn the_sidebar_trees_work_from_the_keyboard_and_focus_lands(cx: &mut TestAppCont
         (plan, other)
     };
     backend.changed();
-    let (handle, workbench) = cx.update(|cx| {
+    let (handle, workbench) = {
         let backend = Rc::clone(&backend);
-        gpui_kit::open_window(window_options(), cx, |window, cx| {
+        crate::shared::open_test_window(window_options(), cx, |window, cx| {
             cx.new(|cx| Workbench::new(backend, window, cx))
         })
         .expect("open test window")
-    });
+    };
     cx.run_until_parked();
     let keys = |cx: &mut TestAppContext, keys: &[&str]| {
         for key in keys {
@@ -967,13 +967,13 @@ fn dialogs_are_named_and_take_focus(cx: &mut TestAppContext) {
     init(cx);
     cx.update(crate::bind_keys);
     let (backend, _engine) = local_backend();
-    let (handle, workbench) = cx.update(|cx| {
+    let (handle, workbench) = {
         let backend = Rc::clone(&backend);
-        gpui_kit::open_window(window_options(), cx, |window, cx| {
+        crate::shared::open_test_window(window_options(), cx, |window, cx| {
             cx.new(|cx| Workbench::new(backend, window, cx))
         })
         .expect("open test window")
-    });
+    };
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
         workbench.update(cx, |workbench, cx| {
@@ -1018,12 +1018,12 @@ fn each_step_of_signing_in_takes_focus(cx: &mut TestAppContext) {
         }),
         default_server: "http://127.0.0.1:9".into(),
     };
-    let (handle, _) = cx.update(|cx| {
-        gpui_kit::open_window(window_options(), cx, |window, cx| {
+    let (handle, _) = {
+        crate::shared::open_test_window(window_options(), cx, |window, cx| {
             cx.new(|cx| SignInView::new(platform, None, None, window, cx))
         })
         .expect("open test window")
-    });
+    };
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
@@ -1061,12 +1061,12 @@ fn the_new_device_screen_has_a_heading_and_focus_follows_the_request(cx: &mut Te
         "https://refmd.test",
         || {},
     ));
-    let (handle, view) = cx.update(|cx| {
-        gpui_kit::open_window(window_options(), cx, |window, cx| {
+    let (handle, view) = {
+        crate::shared::open_test_window(window_options(), cx, |window, cx| {
             cx.new(|cx| EnrollView::new(backend, window, cx))
         })
         .expect("open test window")
-    });
+    };
     cx.run_until_parked();
     let focused_on = |cx: &mut TestAppContext, progress: Enrolling, id: &'static str| {
         cx.update_window(handle, |_, window, cx| {
