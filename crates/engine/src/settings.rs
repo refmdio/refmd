@@ -70,7 +70,48 @@ fn pending_name(workspace: Id) -> String {
     format!("settings.{hex}")
 }
 
+/// Device setting storing the server's maximum single attachment size in bytes.
+const ATTACHMENT_LIMIT: &str = "server.attachment_bytes";
+
 impl Engine {
+    /// Remembers the maximum single attachment size reported by the server.
+    pub fn set_max_attachment_bytes(&self, bytes: u64) -> Result<(), Error> {
+        let clamped = bytes.max(refmd_protocol::content::CHUNK_SIZE as u64);
+        self.store().connection().execute(
+            "INSERT INTO settings (name, value) VALUES (?1, ?2)
+             ON CONFLICT (name) DO UPDATE SET value = excluded.value",
+            params![ATTACHMENT_LIMIT, clamped.to_be_bytes().as_slice()],
+        )?;
+        Ok(())
+    }
+
+    /// The maximum single attachment size accepted by the server, in bytes.
+    pub fn max_attachment_bytes(&self) -> usize {
+        let bytes: Option<Vec<u8>> = self
+            .store()
+            .connection()
+            .query_row(
+                "SELECT value FROM settings WHERE name = ?1",
+                [ATTACHMENT_LIMIT],
+                |row| row.get(0),
+            )
+            .ok();
+        let Some(bytes) = bytes.filter(|b| b.len() == 8) else {
+            return crate::attachments::MAX_ATTACHMENT;
+        };
+        let value = u64::from_be_bytes(bytes.try_into().expect("eight bytes"));
+        usize::try_from(value)
+            .unwrap_or(crate::attachments::MAX_ATTACHMENT)
+            .max(refmd_protocol::content::CHUNK_SIZE)
+    }
+
+    /// The maximum number of 1 MiB chunks permitted for one attachment.
+    pub fn max_attachment_chunks(&self) -> u32 {
+        self.max_attachment_bytes()
+            .div_ceil(refmd_protocol::content::CHUNK_SIZE)
+            .max(1) as u32
+    }
+
     /// Remembers the retention periods the server accepts.
     pub fn set_retention(&self, retention: &Retention) -> Result<(), Error> {
         let values = [

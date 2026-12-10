@@ -364,6 +364,14 @@ pub type ClientCommand<B> = (
     Rc<dyn Fn(&mut Workbench<B>, &mut Window, &mut Context<Workbench<B>>)>,
 );
 
+/// Progress state while encrypting and uploading dropped/picked attachments.
+#[derive(Clone, Debug)]
+pub(crate) struct UploadingAttachment {
+    pub current: usize,
+    pub total: usize,
+    pub name: String,
+}
+
 pub struct Workbench<B: Hooks> {
     pub backend: Rc<B>,
     pub status: Status,
@@ -469,6 +477,8 @@ pub struct Workbench<B: Hooks> {
     last_emitted_route: Option<AppRoute>,
     /// A pending file-picker attachment requested by a plugin view (e.g. Journal).
     pub(crate) pending_plugin_attach: Option<(Entity<super::plugins::view::PluginView>, String)>,
+    /// Active attachment upload progress shown as a floating indicator.
+    pub(crate) uploading_attachment: Option<UploadingAttachment>,
 }
 
 impl<B: Hooks> EventEmitter<WorkbenchEvent> for Workbench<B> {}
@@ -568,6 +578,7 @@ impl<B: Hooks> Workbench<B> {
             settings_view: None,
             last_emitted_route: None,
             pending_plugin_attach: None,
+            uploading_attachment: None,
         };
         if workbench.is_guest() {
             workbench.editing.open_mode = super::layout::OpenMode::Rendered;
@@ -812,6 +823,20 @@ impl<B: Hooks> Workbench<B> {
         .detach();
     }
 
+    fn active_rendered_caret(&self, cx: &App) -> Option<usize> {
+        let focused = self.editing.layout.focused;
+        let (workspace, resource) = self
+            .editing
+            .layout
+            .active_tab()
+            .and_then(super::layout::Tab::document)?;
+        let open = self.editing.open.get(&(focused, workspace, resource))?;
+        if open.as_text {
+            return None;
+        }
+        open.rendered.as_ref()?.read(cx).caret_offset(cx)
+    }
+
     /// Encrypts and attaches dropped files (from Web DataTransfer or Desktop
     /// drag-and-drop) to the active Markdown editor or plugin view (e.g. Journal).
     pub fn attach_dropped_bytes(
@@ -823,14 +848,27 @@ impl<B: Hooks> Workbench<B> {
         if files.is_empty() {
             return;
         }
+        let total = files.len();
         let backend = self.backend.clone();
         if let Some(editor) = self.editor.clone() {
-            let (workspace, resource) = {
-                let editor = editor.read(cx);
-                (editor.workspace(), editor.resource())
+            let (workspace, resource, initial_caret) = {
+                let ed = editor.read(cx);
+                let caret = self
+                    .active_rendered_caret(cx)
+                    .unwrap_or_else(|| ed.cursor_offset(cx));
+                (ed.workspace(), ed.resource(), caret)
             };
-            cx.spawn_in(window, async move |_, cx| {
-                for (name, bytes) in files {
+            cx.spawn_in(window, async move |this, cx| {
+                let mut next_offset = initial_caret;
+                for (index, (name, bytes)) in files.into_iter().enumerate() {
+                    let _ = this.update(cx, |this, cx| {
+                        this.uploading_attachment = Some(UploadingAttachment {
+                            current: index + 1,
+                            total,
+                            name: name.clone(),
+                        });
+                        cx.notify();
+                    });
                     let result = backend
                         .attach_bytes(workspace, resource, name.clone(), bytes)
                         .await;
@@ -839,7 +877,15 @@ impl<B: Hooks> Workbench<B> {
                             Ok((_, relative_path)) => {
                                 let link = super::preview::attachment_link(&name, &relative_path);
                                 editor.update(cx, |editor, cx| {
-                                    editor.insert_attachment_link(&link, window, cx)
+                                    let before_len = editor.text_len(cx);
+                                    editor.insert_attachment_link_at(
+                                        next_offset,
+                                        &link,
+                                        window,
+                                        cx,
+                                    );
+                                    let added = editor.text_len(cx).saturating_sub(before_len);
+                                    next_offset = next_offset.saturating_add(added);
                                 });
                             }
                             Err(error) => notify(window, error, cx),
@@ -849,13 +895,25 @@ impl<B: Hooks> Workbench<B> {
                         break;
                     }
                 }
+                let _ = this.update(cx, |this, cx| {
+                    this.uploading_attachment = None;
+                    cx.notify();
+                });
             })
             .detach();
             return;
         }
         if let Some((workspace, resource, view)) = self.active_plugin_view() {
-            cx.spawn_in(window, async move |_, cx| {
-                for (name, bytes) in files {
+            cx.spawn_in(window, async move |this, cx| {
+                for (index, (name, bytes)) in files.into_iter().enumerate() {
+                    let _ = this.update(cx, |this, cx| {
+                        this.uploading_attachment = Some(UploadingAttachment {
+                            current: index + 1,
+                            total,
+                            name: name.clone(),
+                        });
+                        cx.notify();
+                    });
                     let result = backend
                         .attach_bytes(workspace, resource, name.clone(), bytes)
                         .await;
@@ -874,6 +932,10 @@ impl<B: Hooks> Workbench<B> {
                         break;
                     }
                 }
+                let _ = this.update(cx, |this, cx| {
+                    this.uploading_attachment = None;
+                    cx.notify();
+                });
             })
             .detach();
         }

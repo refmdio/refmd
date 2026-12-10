@@ -1327,6 +1327,16 @@ impl<B: Backend> DocumentEditor<B> {
         });
     }
 
+    /// The current byte offset of the source editor's caret.
+    pub fn cursor_offset(&self, cx: &App) -> usize {
+        self.body.read(cx).cursor()
+    }
+
+    /// The current byte length of the document text.
+    pub fn text_len(&self, cx: &App) -> usize {
+        self.body.read(cx).value().len()
+    }
+
     /// Inserts the link of an attachment at the caret as a paragraph of its
     /// own, which previews and rendered editing draw as a block: an image as
     /// the image, another file as its card.

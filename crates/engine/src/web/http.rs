@@ -185,8 +185,9 @@ pub async fn socket_token() -> Result<SocketToken, TokenError> {
     })
 }
 
-/// The retention periods the server accepts (sync, section 2.2).
-pub async fn server_retention() -> Result<crate::Retention, TokenError> {
+/// The retention periods and attachment size limit the server accepts
+/// (sync, section 2.2).
+pub async fn server_info() -> Result<(crate::Retention, Option<u64>), TokenError> {
     let reply = request("GET", "/api/server", None).await?;
     let json = reply
         .json()
@@ -206,10 +207,12 @@ pub async fn server_retention() -> Result<crate::Retention, TokenError> {
         }
     };
     let fallback = crate::Retention::default();
-    Ok(crate::Retention {
+    let retention = crate::Retention {
         trash_days: bounds(&json["retention"]["trash_days"], fallback.trash_days),
         history_days: bounds(&json["retention"]["history_days"], fallback.history_days),
-    })
+    };
+    let attachment_bytes = json["limits"]["attachment_bytes"].as_u64();
+    Ok((retention, attachment_bytes))
 }
 
 /// The account of an email address, for adding it to `workspace`, and the

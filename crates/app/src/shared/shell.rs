@@ -276,8 +276,60 @@ impl<B: Hooks> Workbench<B> {
             .when(self.shell.right_open, |this| {
                 this.child(self.render_right_sidebar(window, cx))
             })
+            .when_some(self.render_uploading_indicator(cx), |this, badge| {
+                this.child(badge)
+            })
             .child(self.render_status(cx))
             .into_any_element()
+    }
+
+    /// Floating progress pill shown while encrypting and uploading attachments.
+    fn render_uploading_indicator(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let uploading = self.uploading_attachment.as_ref()?;
+        let label = if uploading.total > 1 {
+            tr_with(
+                "attach.uploading",
+                &[
+                    ("name", uploading.name.as_str()),
+                    ("current", &uploading.current.to_string()),
+                    ("total", &uploading.total.to_string()),
+                ],
+            )
+        } else {
+            tr_with(
+                "attach.uploading_single",
+                &[("name", uploading.name.as_str())],
+            )
+        };
+        let theme = cx.theme();
+        Some(
+            h_flex()
+                .absolute()
+                .bottom_10()
+                .right_4()
+                .gap_2()
+                .px_3()
+                .py_1p5()
+                .rounded_md()
+                .bg(theme.popover)
+                .border_1()
+                .border_color(theme.primary.opacity(0.45))
+                .shadow_md()
+                .items_center()
+                .child(
+                    Icon::new(IconName::LoaderCircle)
+                        .small()
+                        .text_color(theme.primary),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.popover_foreground)
+                        .child(label),
+                )
+                .into_any_element(),
+        )
     }
 
     /// A subtle banner at the top of the main area when the active workspace

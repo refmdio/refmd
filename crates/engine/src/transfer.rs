@@ -21,7 +21,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use base64ct::{Base64UrlUnpadded, Encoding};
 use refmd_protocol::wire::{Id, Timestamp};
 
-use crate::attachments::MAX_ATTACHMENT;
 use crate::document::{KIND_FOLDER, KIND_MARKDOWN};
 use crate::queries::DocumentSummary;
 use crate::{Engine, Error};
@@ -615,11 +614,13 @@ impl Engine {
                 return known.clone();
             }
             let preferred = path.last().map(String::as_str).unwrap_or("attachment");
+            let max_attachment = engine.max_attachment_bytes();
             let attached = match source.read(path) {
-                Ok(bytes) if bytes.len() > MAX_ATTACHMENT => {
-                    summary
-                        .skipped
-                        .push((display(path), "larger than 100 MiB".into()));
+                Ok(bytes) if bytes.len() > max_attachment => {
+                    summary.skipped.push((
+                        display(path),
+                        format!("larger than {} MiB", max_attachment / (1024 * 1024)),
+                    ));
                     None
                 }
                 Ok(bytes) => match engine

@@ -19,7 +19,7 @@ defmodule RefmdWeb.ServerController do
       limits: %{
         object_bytes: Codec.max_object(),
         submission_bytes: Codec.max_submission(),
-        attachment_bytes: 100 * 1024 * 1024
+        attachment_bytes: Refmd.Sync.Attachments.max_bytes()
       }
     })
   end

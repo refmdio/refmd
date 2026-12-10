@@ -97,8 +97,15 @@ type PopstateHandler = (
 type FileDropHandler = (
     wasm_bindgen::closure::Closure<dyn FnMut(web_sys::DragEvent)>,
     wasm_bindgen::closure::Closure<dyn FnMut(web_sys::DragEvent)>,
+    wasm_bindgen::closure::Closure<dyn FnMut(web_sys::DragEvent)>,
+    wasm_bindgen::closure::Closure<dyn FnMut(web_sys::DragEvent)>,
     Task<()>,
 );
+
+enum FileDropEvent {
+    Dragging(bool),
+    Dropped(Vec<(String, Vec<u8>)>),
+}
 
 /// The root view of the web client.
 pub struct WebShell {
@@ -139,6 +146,8 @@ pub struct WebShell {
     _subscriptions: Vec<Subscription>,
     _popstate: Option<PopstateHandler>,
     _file_drop: Option<FileDropHandler>,
+    /// True while the user is dragging files from the OS over the browser tab.
+    file_dragging: bool,
 }
 
 impl WebShell {
@@ -188,6 +197,7 @@ impl WebShell {
             _subscriptions: Vec::new(),
             _popstate: None,
             _file_drop: None,
+            file_dragging: false,
         };
         // At most a few hundred milliseconds; the screen is then drawn with
         // whatever fonts are in, fallbacks included.
@@ -754,36 +764,89 @@ impl WebShell {
         cx: &mut Context<Self>,
     ) {
         use futures::StreamExt as _;
+        use std::cell::Cell;
         use wasm_bindgen::JsCast as _;
-        if let Some((old_over, old_drop, _)) = self._file_drop.take()
+        if let Some((old_enter, old_over, old_leave, old_drop, _)) = self._file_drop.take()
             && let Some(browser) = web_sys::window()
         {
+            let _ = browser.remove_event_listener_with_callback(
+                "dragenter",
+                old_enter.as_ref().unchecked_ref(),
+            );
             let _ = browser
                 .remove_event_listener_with_callback("dragover", old_over.as_ref().unchecked_ref());
+            let _ = browser.remove_event_listener_with_callback(
+                "dragleave",
+                old_leave.as_ref().unchecked_ref(),
+            );
             let _ = browser
                 .remove_event_listener_with_callback("drop", old_drop.as_ref().unchecked_ref());
         }
+        self.file_dragging = false;
         let Some(browser) = web_sys::window() else {
             return;
         };
-        let (tx, mut rx) = futures::channel::mpsc::unbounded::<Vec<(String, Vec<u8>)>>();
-        let on_dragover = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::DragEvent)>::new(
+        let has_files = |event: &web_sys::DragEvent| -> bool {
+            event
+                .data_transfer()
+                .map(|dt| {
+                    dt.types()
+                        .iter()
+                        .any(|t| t.as_string().as_deref() == Some("Files"))
+                })
+                .unwrap_or(false)
+        };
+        let (tx, mut rx) = futures::channel::mpsc::unbounded::<FileDropEvent>();
+        let depth = Rc::new(Cell::new(0i32));
+
+        let tx_enter = tx.clone();
+        let depth_enter = depth.clone();
+        let on_dragenter = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::DragEvent)>::new(
             move |event: web_sys::DragEvent| {
-                let has_files = event
-                    .data_transfer()
-                    .map(|dt| {
-                        dt.types()
-                            .iter()
-                            .any(|t| t.as_string().as_deref() == Some("Files"))
-                    })
-                    .unwrap_or(false);
-                if has_files {
-                    event.prevent_default();
+                if !has_files(&event) {
+                    return;
+                }
+                event.prevent_default();
+                let next = depth_enter.get().saturating_add(1);
+                depth_enter.set(next);
+                if next == 1 {
+                    let _ = tx_enter.unbounded_send(FileDropEvent::Dragging(true));
                 }
             },
         );
+
+        let on_dragover = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::DragEvent)>::new(
+            move |event: web_sys::DragEvent| {
+                if has_files(&event) {
+                    event.prevent_default();
+                    if let Some(dt) = event.data_transfer() {
+                        dt.set_drop_effect("copy");
+                    }
+                }
+            },
+        );
+
+        let tx_leave = tx.clone();
+        let depth_leave = depth.clone();
+        let on_dragleave = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::DragEvent)>::new(
+            move |_event: web_sys::DragEvent| {
+                let current = depth_leave.get();
+                if current <= 1 {
+                    depth_leave.set(0);
+                    if current > 0 {
+                        let _ = tx_leave.unbounded_send(FileDropEvent::Dragging(false));
+                    }
+                } else {
+                    depth_leave.set(current - 1);
+                }
+            },
+        );
+
+        let depth_drop = depth.clone();
         let on_drop = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::DragEvent)>::new(
             move |event: web_sys::DragEvent| {
+                depth_drop.set(0);
+                let _ = tx.unbounded_send(FileDropEvent::Dragging(false));
                 let Some(files) = event.data_transfer().and_then(|dt| dt.files()) else {
                     return;
                 };
@@ -810,35 +873,62 @@ impl WebShell {
                         }
                     }
                     if !loaded.is_empty() {
-                        let _ = tx.unbounded_send(loaded);
+                        let _ = tx.unbounded_send(FileDropEvent::Dropped(loaded));
                     }
                 });
             },
         );
+
         if browser
-            .add_event_listener_with_callback("dragover", on_dragover.as_ref().unchecked_ref())
+            .add_event_listener_with_callback("dragenter", on_dragenter.as_ref().unchecked_ref())
             .is_err()
+            || browser
+                .add_event_listener_with_callback("dragover", on_dragover.as_ref().unchecked_ref())
+                .is_err()
+            || browser
+                .add_event_listener_with_callback(
+                    "dragleave",
+                    on_dragleave.as_ref().unchecked_ref(),
+                )
+                .is_err()
             || browser
                 .add_event_listener_with_callback("drop", on_drop.as_ref().unchecked_ref())
                 .is_err()
         {
             return;
         }
-        let task = cx.spawn_in(window, async move |_, cx| {
-            while let Some(files) = rx.next().await {
-                if cx
-                    .update(|window, cx| {
-                        workbench.update(cx, |workbench, cx| {
-                            workbench.attach_dropped_bytes(files, window, cx);
-                        });
-                    })
-                    .is_err()
-                {
-                    break;
+        let task = cx.spawn_in(window, async move |this, cx| {
+            while let Some(event) = rx.next().await {
+                match event {
+                    FileDropEvent::Dragging(active) => {
+                        if this
+                            .update(cx, |this, cx| {
+                                if this.file_dragging != active {
+                                    this.file_dragging = active;
+                                    cx.notify();
+                                }
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    FileDropEvent::Dropped(files) => {
+                        if cx
+                            .update(|window, cx| {
+                                workbench.update(cx, |workbench, cx| {
+                                    workbench.attach_dropped_bytes(files, window, cx);
+                                });
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
                 }
             }
         });
-        self._file_drop = Some((on_dragover, on_drop, task));
+        self._file_drop = Some((on_dragenter, on_dragover, on_dragleave, on_drop, task));
     }
 
     /// Opens a share link directly inside the shared `Workbench`, using
@@ -1446,6 +1536,55 @@ impl Render for WebShell {
             }
         };
         if !choose {
+            if self.file_dragging && matches!(self.screen, Screen::Workbench(..)) {
+                let theme = cx.theme();
+                return div()
+                    .relative()
+                    .size_full()
+                    .child(screen)
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .p_6()
+                            .bg(theme.background.opacity(0.75))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                v_flex()
+                                    .w_full()
+                                    .h_full()
+                                    .items_center()
+                                    .justify_center()
+                                    .gap_3()
+                                    .rounded_xl()
+                                    .border_2()
+                                    .border_dashed()
+                                    .border_color(theme.primary)
+                                    .bg(theme.popover.opacity(0.92))
+                                    .child(
+                                        gpui_kit::component::Icon::new(
+                                            gpui_kit::assets::IconName::Plus,
+                                        )
+                                        .size(px(32.))
+                                        .text_color(theme.primary),
+                                    )
+                                    .child(
+                                        Label::new(tr("attach.drop_title"))
+                                            .text_base()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(theme.popover_foreground),
+                                    )
+                                    .child(
+                                        Label::new(tr("attach.drop_hint"))
+                                            .text_xs()
+                                            .text_color(theme.muted_foreground),
+                                    ),
+                            ),
+                    )
+                    .into_any_element();
+            }
             return screen;
         }
         protected_surface(false, cx)

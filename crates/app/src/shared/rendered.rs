@@ -202,6 +202,13 @@ pub fn comment_mark(warning: Hsla, active: bool) -> gpui_kit::HighlightStyle {
 }
 
 impl<B: Hooks> RenderedEditor<B> {
+    /// The byte offset of the active block's caret in the document's Markdown text.
+    pub fn caret_offset(&self, cx: &App) -> Option<usize> {
+        self.active
+            .as_ref()
+            .map(|active| active.start + self.input.read(cx).cursor().min(active.len()))
+    }
+
     pub fn new(
         backend: Rc<B>,
         editor: Entity<DocumentEditor<B>>,

@@ -137,8 +137,12 @@ pub(super) async fn run(context: Context) {
 async fn connection(context: &Context) -> Result<Exit, SessionError> {
     // The server's retention bounds, for new workspaces and settings; the
     // last known ones serve while the server cannot be reached.
-    if let Ok(retention) = super::api::server_retention(&context.server).await {
-        context.engine()?.set_retention(&retention)?;
+    if let Ok((retention, attachment_bytes)) = super::api::server_info(&context.server).await {
+        let engine = context.engine()?;
+        engine.set_retention(&retention)?;
+        if let Some(bytes) = attachment_bytes {
+            engine.set_max_attachment_bytes(bytes)?;
+        }
     }
     let first = context.credentials.socket_token().await?;
     let bound = first.account;

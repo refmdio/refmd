@@ -14,9 +14,26 @@ defmodule Refmd.Sync.Attachments do
 
   def max_chunk, do: @max_chunk
 
-  # One attachment is at most 100 MiB (docs/sync.md, section 13), so at most
-  # 100 chunks of 1 MiB of plaintext.
-  @max_chunks 100
+  # One attachment defaults to at most 100 MiB (docs/sync.md, section 13),
+  # configurable via `config :refmd, Refmd.Sync.Attachments, max_bytes: n`
+  # (env: `REFMD_MAX_ATTACHMENT_MB`).
+  @default_max_bytes 100 * 1024 * 1024
+  @chunk_plaintext_bytes 1024 * 1024
+
+  @doc "Maximum single attachment size in bytes (at least 1 MiB)."
+  @spec max_bytes() :: pos_integer()
+  def max_bytes do
+    case Application.get_env(:refmd, __MODULE__, [])[:max_bytes] do
+      value when is_integer(value) and value >= @chunk_plaintext_bytes -> value
+      _ -> @default_max_bytes
+    end
+  end
+
+  @doc "Maximum number of 1 MiB chunks permitted for one attachment."
+  @spec max_chunks() :: pos_integer()
+  def max_chunks do
+    div(max_bytes() + @chunk_plaintext_bytes - 1, @chunk_plaintext_bytes)
+  end
 
   @doc """
   Stores an uploaded chunk. A chunk is written once: only the account that
@@ -24,12 +41,16 @@ defmodule Refmd.Sync.Attachments do
   refers to it; nobody may change it afterwards.
   """
   def put_chunk(workspace, attachment, index, data, uploader)
-      when byte_size(data) <= @max_chunk and index < @max_chunks do
-    digest = :crypto.hash(:sha384, data)
+      when byte_size(data) <= @max_chunk and is_integer(index) and index >= 0 do
+    if index >= max_chunks() do
+      {:error, :too_large}
+    else
+      digest = :crypto.hash(:sha384, data)
 
-    with :ok <- Refmd.Sync.Quotas.check(:workspace, workspace, byte_size(data)),
-         :ok <- claim(workspace, attachment, index, digest, uploader, byte_size(data)) do
-      Storage.put(Storage.chunk_key(workspace, attachment, index), data)
+      with :ok <- Refmd.Sync.Quotas.check(:workspace, workspace, byte_size(data)),
+           :ok <- claim(workspace, attachment, index, digest, uploader, byte_size(data)) do
+        Storage.put(Storage.chunk_key(workspace, attachment, index), data)
+      end
     end
   end
 
@@ -99,7 +120,7 @@ defmodule Refmd.Sync.Attachments do
   def check_manifest(workspace, manifest) do
     with {:ok, attachment, _resource, count, _} <-
            Protocol.attachment_manifest_check(manifest, []),
-         :ok <- if(count <= @max_chunks, do: :ok, else: :too_large),
+         :ok <- if(count <= max_chunks(), do: :ok, else: :too_large),
          {:ok, chunks} <- read_chunks(workspace, attachment, count),
          {:ok, _, _, _, true} <- Protocol.attachment_manifest_check(manifest, chunks) do
       :ok

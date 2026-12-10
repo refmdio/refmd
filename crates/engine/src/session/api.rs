@@ -13,9 +13,9 @@ use super::auth::{AuthError, Credentials, Server, decode_id, encode_id};
 use super::http;
 use crate::{Engine, Error};
 
-/// The retention periods a server accepts, from `GET /api/server`
-/// (sync, section 2.2), which needs no authentication.
-pub async fn server_retention(server: &Server) -> Result<crate::Retention, SessionError> {
+/// The retention periods and attachment size limit a server accepts, from
+/// `GET /api/server` (sync, section 2.2), which needs no authentication.
+pub async fn server_info(server: &Server) -> Result<(crate::Retention, Option<u64>), SessionError> {
     let url = server
         .url()
         .join("/api/server")
@@ -41,10 +41,18 @@ pub async fn server_retention(server: &Server) -> Result<crate::Retention, Sessi
         }
     };
     let fallback = crate::Retention::default();
-    Ok(crate::Retention {
+    let retention = crate::Retention {
         trash_days: bounds(&json["retention"]["trash_days"], fallback.trash_days),
         history_days: bounds(&json["retention"]["history_days"], fallback.history_days),
-    })
+    };
+    let attachment_bytes = json["limits"]["attachment_bytes"].as_u64();
+    Ok((retention, attachment_bytes))
+}
+
+/// The retention periods a server accepts, from `GET /api/server`
+/// (sync, section 2.2), which needs no authentication.
+pub async fn server_retention(server: &Server) -> Result<crate::Retention, SessionError> {
+    Ok(server_info(server).await?.0)
 }
 
 fn timestamp() -> u64 {

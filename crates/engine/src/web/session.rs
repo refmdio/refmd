@@ -351,8 +351,14 @@ async fn connection(context: &Context, signals: &mut Signals) -> Result<Exit, Sy
     }
     // The server's retention bounds, for new workspaces and settings; the
     // last known ones serve while the server cannot be reached.
-    if let Ok(retention) = http::server_retention().await {
-        context.with(|engine| engine.set_retention(&retention))?;
+    if let Ok((retention, attachment_bytes)) = http::server_info().await {
+        context.with(|engine| {
+            engine.set_retention(&retention)?;
+            if let Some(bytes) = attachment_bytes {
+                engine.set_max_attachment_bytes(bytes)?;
+            }
+            Ok(())
+        })?;
     }
     let first = http::socket_token().await?;
     let bound = first.account;

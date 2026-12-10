@@ -152,8 +152,10 @@ pub(crate) mod picker {
 
     use super::TransferFile;
 
-    /// The largest file sent to the worker, the limit of an attachment.
-    const MAX_FILE: f64 = 100.0 * 1024.0 * 1024.0;
+    /// Upper safety bound for a single file read in the browser; the actual
+    /// server-configured attachment limit (`REFMD_MAX_ATTACHMENT_MB`) is
+    /// enforced by the engine worker.
+    const MAX_FILE: f64 = 1024.0 * 1024.0 * 1024.0;
 
     fn get(target: &JsValue, name: &str) -> Result<JsValue, String> {
         Reflect::get(target, &JsValue::from_str(name)).map_err(error)

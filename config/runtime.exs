@@ -217,6 +217,11 @@ if config_env() == :prod and
     workspace_bytes: megabytes.("REFMD_WORKSPACE_QUOTA_MB"),
     account_bytes: megabytes.("REFMD_ACCOUNT_QUOTA_MB")
 
+  # Maximum single attachment size in mebibytes (default: 100 MiB).
+  if max_attachment_bytes = megabytes.("REFMD_MAX_ATTACHMENT_MB") do
+    config :refmd, Refmd.Sync.Attachments, max_bytes: max_attachment_bytes
+  end
+
   # Published pages are served from this origin when it is set, for example
   # https://pages.example.com, pointing at the same server.
   if publication_url = System.get_env("REFMD_PUBLICATION_URL") do

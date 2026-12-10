@@ -66,7 +66,7 @@ impl Engine {
         data: &[u8],
         created: Timestamp,
     ) -> Result<Id, Error> {
-        if data.len() > MAX_ATTACHMENT {
+        if data.len() > self.max_attachment_bytes() {
             return Err(Error::Refused("too_large"));
         }
         let (keys, signer) = self.content_signer_pub(workspace)?;
@@ -428,7 +428,7 @@ impl Engine {
     ) -> Result<Option<(AttachmentManifest, SignaturePublicKey)>, Error> {
         let found = self.find_manifest(workspace, attachment)?;
         if let Some((manifest, _)) = &found
-            && manifest.tbs.chunk_count > MAX_CHUNKS
+            && manifest.tbs.chunk_count > self.max_attachment_chunks()
         {
             return Err(Error::Refused("attachment larger than 100 MiB"));
         }
