@@ -27,7 +27,8 @@ defmodule Mix.Tasks.Refmd.WebPlugins do
     "refmd-plugin-pdf",
     "refmd-plugin-slides",
     "refmd-plugin-bases",
-    "refmd-plugin-canvas"
+    "refmd-plugin-canvas",
+    "refmd-plugin-git"
   ]
   @built "plugins/target/wasm32-unknown-unknown/release"
   @out "priv/static/plugins/web"
