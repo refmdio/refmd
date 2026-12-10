@@ -1071,14 +1071,20 @@ offers to save it or open it in another application.
 ## 8. Installation
 
 - **Official plugins** are bundled with the clients and updated with the client:
-  eight official WebAssembly modules (`org.refmd.mermaid`, `org.refmd.math`,
-  `org.refmd.pdf` as personal-scope defaults; `org.refmd.slides`,
-  `org.refmd.journal`, `org.refmd.bases`, `org.refmd.canvas` enabled by default
-  at workspace scope; and `org.refmd.git` disabled by default at workspace
-  scope). Separately, the client ships eleven toggleable built-in **Core
-  Plugins** (`Backlinks`, `OutgoingLinks`, `Outline`, `PagePreview`,
-  `Properties`, `Bookmarks`, `DailyNotes`, `NoteComposer`, `SlashCommands`,
-  `Templates`, `Workspaces`) in Settings → Core plugins. The desktop client
+  - Personal-scope defaults: `org.refmd.mermaid` (Mermaid diagram renderer),
+    `org.refmd.math` (LaTeX math renderer), `org.refmd.pdf` (in-app PDF
+    attachment viewer).
+  - Workspace-scope defaults (enabled): `org.refmd.slides` (Markdown slide deck
+    preview), `org.refmd.journal` (timestamped micro-journal timeline;
+    [Journal](plugins/journal.md)), `org.refmd.bases` (Table/Cards/Kanban
+    database views over front matter and tags), `org.refmd.canvas` (infinite
+    whiteboard with cards, groups, arrows, and freehand vector shapes).
+  - Workspace-scope default (disabled): `org.refmd.git` (bidirectional HTTPS
+    Git repository sync; [Git](plugins/git.md)).
+  Separately, the client ships eleven toggleable built-in features (Core
+  Plugins: backlinks, outgoing links, outline, hover page preview, front-matter
+  properties, bookmarks, daily notes, note composer, slash commands, templates,
+  and workspace presets) in Settings → Core plugins. The desktop client
   embeds the modules built in `plugins/` (`cargo build --release --target
   wasm32-unknown-unknown`) when they exist at build time. Otherwise, and
   when `REFMD_PLUGIN_DIR` names a directory, it reads them at run time. A
