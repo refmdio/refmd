@@ -40,7 +40,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-24.04, name: linux-x86_64, formats: "appimage,deb", exe: "" }
+          - { os: ubuntu-24.04, name: linux-x86_64, formats: "deb", exe: "" }
           - { os: macos-15, name: macos-arm64, formats: "app,dmg", exe: "" }
           - { os: macos-15-intel, name: macos-x86_64, formats: "app,dmg", exe: "" }
           - { os: windows-2025, name: windows-x86_64, formats: "wix", exe: ".exe" }
@@ -77,6 +77,10 @@ jobs:
       - name: Build Desktop client (with official plugins) and CLI
         shell: bash
         run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            export PATH="/c/Strawberry/perl/bin:$PATH"
+            export PERL="C:/Strawberry/perl/bin/perl.exe"
+          fi
           (cd plugins && cargo build --release --locked --target wasm32-unknown-unknown)
           cargo build --release --locked -p app --features desktop --bin desktop
           cargo build --release --locked -p refmd-cli --bin refmd
@@ -88,7 +92,6 @@ jobs:
         shell: bash
         env:
           NO_STRIP: "1"
-          APPIMAGE_EXTRACT_AND_RUN: "1"
         run: |
           # WiX requires a numeric SemVer without pre-release suffix.
           pkg_version="${{ needs.meta.outputs.version }}"
@@ -103,6 +106,12 @@ jobs:
             base=$(basename "$f")
             cp "$f" "dist/desktop/${{ matrix.name }}-${base}"
           done
+          if [ "$RUNNER_OS" = Linux ]; then
+            bundle="refmd-desktop-${pkg_version}-${{ matrix.name }}"
+            mkdir -p "dist/$bundle"
+            cp target/package-stage/refmd-desktop target/package-stage/refmd LICENSE-MIT LICENSE-APACHE "dist/$bundle/"
+            tar -C dist -czf "dist/desktop/${bundle}.tar.gz" "$bundle"
+          fi
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -137,6 +146,10 @@ jobs:
       - name: Build standalone CLI
         shell: bash
         run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            export PATH="/c/Strawberry/perl/bin:$PATH"
+            export PERL="C:/Strawberry/perl/bin/perl.exe"
+          fi
           rustup toolchain install
           cargo build --release --locked -p refmd-cli --bin refmd
 
