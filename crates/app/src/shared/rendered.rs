@@ -475,8 +475,12 @@ impl<B: Hooks> RenderedEditor<B> {
                                 cx,
                             );
                         }))
-                        .text_xs()
-                        .child("⋮"),
+                        .child(
+                            gpui_kit::component::Icon::new(
+                                gpui_kit::assets::IconName::EllipsisVertical,
+                            )
+                            .size(px(12.)),
+                        ),
                 );
             }
             for c in 0..cols_count {
@@ -619,7 +623,10 @@ impl<B: Hooks> RenderedEditor<B> {
                                 cx,
                             );
                         }))
-                        .child("⋯"),
+                        .child(
+                            gpui_kit::component::Icon::new(gpui_kit::assets::IconName::Ellipsis)
+                                .size(px(12.)),
+                        ),
                 );
             }
             bar
@@ -3707,7 +3714,14 @@ impl<B: Hooks> RenderedEditor<B> {
                                 .justify_center()
                                 .text_xs()
                                 .text_color(check_fg)
-                                .when(*is_checked, |this| this.child("✓")),
+                                .when(*is_checked, |this| {
+                                    this.child(
+                                        gpui_kit::component::Icon::new(
+                                            gpui_kit::assets::IconName::Check,
+                                        )
+                                        .size(px(11.)),
+                                    )
+                                }),
                         )
                         .into_any_element()
                 } else if let Some(num) = ordered {
@@ -4197,18 +4211,21 @@ impl<B: Hooks> RenderedEditor<B> {
                 foldable,
             } => {
                 let (accent, icon, radius, fg) = {
+                    use gpui_kit::assets::IconName as Lucide;
                     let theme = cx.theme();
                     let (accent, icon) = match kind.as_str() {
-                        "tip" | "hint" | "important" => (theme.success, "✦"),
-                        "warning" | "caution" | "attention" => (theme.warning, "⚠"),
-                        "danger" | "error" | "bug" | "failure" | "fail" | "missing" => {
-                            (theme.danger, "✕")
+                        "tip" | "hint" | "important" => (theme.success, Lucide::Lightbulb),
+                        "warning" | "caution" | "attention" => {
+                            (theme.warning, Lucide::TriangleAlert)
                         }
-                        "example" => (theme.accent_foreground, "≡"),
-                        "quote" | "cite" => (theme.muted_foreground, "❝"),
-                        "success" | "check" | "done" => (theme.success, "✓"),
-                        "question" | "help" | "faq" => (theme.warning, "?"),
-                        _ => (theme.primary, "ℹ"),
+                        "danger" | "error" | "bug" | "failure" | "fail" | "missing" => {
+                            (theme.danger, Lucide::CircleX)
+                        }
+                        "example" => (theme.accent_foreground, Lucide::List),
+                        "quote" | "cite" => (theme.muted_foreground, Lucide::Quote),
+                        "success" | "check" | "done" => (theme.success, Lucide::Check),
+                        "question" | "help" | "faq" => (theme.warning, Lucide::CircleQuestionMark),
+                        _ => (theme.primary, Lucide::Info),
                     };
                     (accent, icon, theme.radius, theme.foreground)
                 };
@@ -4228,7 +4245,7 @@ impl<B: Hooks> RenderedEditor<B> {
                     .line_height(lh)
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(accent)
-                    .child(icon)
+                    .child(gpui_kit::component::Icon::new(icon).size(px(15.)))
                     .child(div().flex_1().min_w_0().child(title.clone()))
                     .when(foldable.is_some(), |this| {
                         this.child(
@@ -4247,7 +4264,14 @@ impl<B: Hooks> RenderedEditor<B> {
                                     cx.stop_propagation();
                                     this.toggle_callout_fold(start_offset, default_collapsed, cx);
                                 }))
-                                .child(if collapsed { "▸" } else { "▾" }),
+                                .child(
+                                    gpui_kit::component::Icon::new(if collapsed {
+                                        gpui_kit::assets::IconName::ChevronRight
+                                    } else {
+                                        gpui_kit::assets::IconName::ChevronDown
+                                    })
+                                    .size(px(13.)),
+                                ),
                         )
                     });
                 let body_lines = callout_body_lines(&source);
@@ -4500,7 +4524,14 @@ impl<B: Hooks> RenderedEditor<B> {
                             cx.stop_propagation();
                             this.toggle_fold(fold_start, cx);
                         }))
-                        .child(if is_folded { "▸" } else { "▾" }),
+                        .child(
+                            gpui_kit::component::Icon::new(if is_folded {
+                                gpui_kit::assets::IconName::ChevronRight
+                            } else {
+                                gpui_kit::assets::IconName::ChevronDown
+                            })
+                            .size(px(13.)),
+                        ),
                 )
             })
             .child(div().flex_1().min_w_0().child(content))

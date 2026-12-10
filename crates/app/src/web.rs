@@ -107,6 +107,13 @@ pub struct WebShell {
     /// The welcome tutorial document to open once the newly created account's
     /// workbench starts.
     pending_welcome: Option<crate::shared::ItemId>,
+    /// Last enrollment progress emitted by the worker, kept across screen
+    /// transitions so first-attempt enrollment never misses early updates.
+    last_enrollment: Option<Enrolling>,
+    /// Last count of online full devices reported by the worker.
+    devices_online: Option<u32>,
+    /// Enrollment prompts received before the workbench finished mounting.
+    pending_enrollment_prompts: Option<Vec<refmd_web_api::EnrollmentPrompt>>,
     _name_subscription: Subscription,
     _tasks: Vec<Task<()>>,
     /// The plugins' background tasks, which run while a workbench is open.
@@ -149,6 +156,9 @@ impl WebShell {
             plugins: None,
             display_name,
             pending_welcome: None,
+            last_enrollment: None,
+            devices_online: None,
+            pending_enrollment_prompts: None,
             _name_subscription: name_subscription,
             _tasks: Vec::new(),
             _plugin_tasks: None,
@@ -628,7 +638,10 @@ impl WebShell {
                 }
             });
         self._subscriptions = vec![subscription];
-        self.screen = Screen::Workbench(view, backend);
+        self.screen = Screen::Workbench(view, backend.clone());
+        if let Some(prompts) = self.pending_enrollment_prompts.take() {
+            backend.report(WorkerMessage::EnrollmentPrompts { prompts });
+        }
         cx.notify();
         self.keep_storage(window, cx);
     }
@@ -673,7 +686,10 @@ impl WebShell {
             workbench
         });
         self._subscriptions.clear();
-        self.screen = Screen::Workbench(view, backend);
+        self.screen = Screen::Workbench(view, backend.clone());
+        if let Some(prompts) = self.pending_enrollment_prompts.take() {
+            backend.report(WorkerMessage::EnrollmentPrompts { prompts });
+        }
         cx.notify();
         self.keep_storage(window, cx);
     }
@@ -701,13 +717,26 @@ impl WebShell {
     }
 
     fn show_enrollment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.last_enrollment == Some(Enrolling::Enrolled) {
+            self.last_enrollment = None;
+            self.show_workbench(window, cx);
+            return;
+        }
         let Some(bridge) = self.bridge() else {
             return;
         };
         let status = self.status.clone();
+        let initial_progress = self.last_enrollment.clone();
+        let initial_online = self.devices_online;
         let view = cx.new(|cx| {
             let mut view = EnrollView::new(bridge, window, cx);
             view.set_status(status, cx);
+            if let Some(progress) = initial_progress {
+                view.set_progress(progress, cx);
+            }
+            if let Some(full) = initial_online {
+                view.set_online(full, cx);
+            }
             view
         });
         let subscription =
@@ -761,6 +790,20 @@ impl WebShell {
             {
                 return;
             }
+        }
+        match &message {
+            WorkerMessage::Enrollment { progress } => {
+                self.last_enrollment = Some(progress.clone());
+            }
+            WorkerMessage::DevicesOnline { full } => {
+                self.devices_online = Some(*full);
+            }
+            WorkerMessage::EnrollmentPrompts { prompts }
+                if !matches!(self.screen, Screen::Workbench(..)) =>
+            {
+                self.pending_enrollment_prompts = Some(prompts.clone());
+            }
+            _ => {}
         }
         if let Screen::Enrolling(view) = &self.screen {
             let view = view.clone();
