@@ -287,10 +287,42 @@ pub async fn request_persistence() -> Option<bool> {
         .as_bool()
 }
 
-/// Goes to the server's sign-in page, which returns to the application.
+/// Returns the browser's current URL pathname (defaulting to `"/"`).
+pub fn current_pathname() -> String {
+    web_sys::window()
+        .and_then(|window| window.location().pathname().ok())
+        .filter(|path| !path.is_empty())
+        .unwrap_or_else(|| "/".to_owned())
+}
+
+/// Updates the browser's URL bar to `path` using the History API.
+pub fn set_url_path(path: &str, replace: bool) {
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    if window.location().pathname().ok().as_deref() == Some(path) {
+        return;
+    }
+    let Ok(history) = window.history() else {
+        return;
+    };
+    if replace {
+        let _ = history.replace_state_with_url(&JsValue::NULL, "", Some(path));
+    } else {
+        let _ = history.push_state_with_url(&JsValue::NULL, "", Some(path));
+    }
+}
+
+/// Goes to the server's sign-in page, returning to the current path after login.
 pub fn sign_in() {
     if let Some(window) = web_sys::window() {
-        let _ = window.location().set_href("/login?return_to=/");
+        let path = current_pathname();
+        let encoded = js_sys::encode_uri_component(&path)
+            .as_string()
+            .unwrap_or_else(|| "%2F".to_owned());
+        let _ = window
+            .location()
+            .set_href(&format!("/login?return_to={encoded}"));
     }
 }
 

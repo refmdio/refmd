@@ -913,14 +913,23 @@ impl<B: Hooks> Workbench<B> {
                 }
             }
         }
-        open_paged_dialog(
+        let view = open_paged_dialog(
             tr("shell.settings"),
             Some(tr("settings.options")),
             pages,
             page,
             window,
             cx,
-        )
+        );
+        self.settings_view = Some(view.downgrade());
+        cx.observe(&view, |_, _, cx| cx.notify()).detach();
+        cx.observe_release(&view, |this, _, cx| {
+            this.settings_view = None;
+            cx.notify();
+        })
+        .detach();
+        cx.notify();
+        view
     }
 
     /// Builds a [`SettingsPage`] backed by a plugin's `"settings"` view

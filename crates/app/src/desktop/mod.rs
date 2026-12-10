@@ -355,6 +355,7 @@ impl RefmdApp {
                         cx,
                     );
                 }
+                WorkbenchEvent::RouteChanged { .. } => {}
             }
         });
         self._subscriptions = vec![subscription];

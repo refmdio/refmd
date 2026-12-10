@@ -38,6 +38,8 @@ defmodule RefmdWeb.Router do
     # Share links open the web client, which reads the link secret from the
     # URL fragment that browsers never send (wire format, section 7.3).
     get "/s/:workspace/:link", PageController, :home
+    get "/settings", PageController, :settings
+    get "/settings/:page", PageController, :settings
   end
 
   scope "/", RefmdWeb do
@@ -143,5 +145,15 @@ defmodule RefmdWeb.Router do
 
   scope "/" do
     attesto_routes(pipeline: :attesto_phoenix_config)
+  end
+
+  # Deep links to workspaces and documents (`/:workspace`, `/:workspace/:document`).
+  # Matched last so all server routes take precedence, and validated in
+  # `PageController` to reject unknown paths (like `/.env`) with 404.
+  scope "/", RefmdWeb do
+    pipe_through [:browser, :client]
+
+    get "/:workspace", PageController, :workspace
+    get "/:workspace/:document", PageController, :document
   end
 end

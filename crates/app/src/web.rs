@@ -89,6 +89,11 @@ enum Screen {
     },
 }
 
+type PopstateHandler = (
+    wasm_bindgen::closure::Closure<dyn FnMut(web_sys::Event)>,
+    Task<()>,
+);
+
 /// The root view of the web client.
 pub struct WebShell {
     bridge: Option<Rc<Bridge>>,
@@ -126,6 +131,7 @@ pub struct WebShell {
     /// The plugins' background tasks, which run while a workbench is open.
     _plugin_tasks: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
+    _popstate: Option<PopstateHandler>,
 }
 
 impl WebShell {
@@ -173,6 +179,7 @@ impl WebShell {
             _tasks: Vec::new(),
             _plugin_tasks: None,
             _subscriptions: Vec::new(),
+            _popstate: None,
         };
         // At most a few hundred milliseconds; the screen is then drawn with
         // whatever fonts are in, fallbacks included.
@@ -637,6 +644,8 @@ impl WebShell {
         backend.set_plugins(plugins, renderers, languages);
         let initial_document = self.pending_welcome.take();
         let initial_open_mode = self.pending_open_mode.take();
+        let initial_route =
+            crate::shared::workbench::AppRoute::from_path(&bridge::current_pathname());
         let view = cx.new(|cx| {
             let mut workbench = Workbench::new(backend.clone(), window, cx);
             if let Some(mode) = initial_open_mode {
@@ -644,6 +653,8 @@ impl WebShell {
             }
             if let Some(doc) = initial_document {
                 workbench.open_initial_document(doc, window, cx);
+            } else if let Some(route) = initial_route {
+                workbench.set_initial_route(route, window, cx);
             }
             workbench
         });
@@ -657,8 +668,12 @@ impl WebShell {
                     bridge::sign_in();
                     cx.notify();
                 }
+                WorkbenchEvent::RouteChanged { route, replace } => {
+                    bridge::set_url_path(&route.to_path(), *replace);
+                }
             });
         self._subscriptions = vec![subscription];
+        self.install_popstate(view.clone(), window, cx);
         self.screen = Screen::Workbench(view, backend.clone());
         if let Some(prompts) = self.pending_enrollment_prompts.take() {
             backend.report(WorkerMessage::EnrollmentPrompts { prompts });
@@ -668,6 +683,59 @@ impl WebShell {
         }
         cx.notify();
         self.keep_storage(window, cx);
+    }
+
+    fn install_popstate(
+        &mut self,
+        workbench: Entity<Workbench<WebBackend<Bridge>>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use wasm_bindgen::JsCast as _;
+        if let Some((old_closure, _)) = self._popstate.take()
+            && let Some(browser) = web_sys::window()
+        {
+            let _ = browser.remove_event_listener_with_callback(
+                "popstate",
+                old_closure.as_ref().unchecked_ref(),
+            );
+        }
+        let Some(browser) = web_sys::window() else {
+            return;
+        };
+        use futures::StreamExt as _;
+        let (tx, mut rx) = futures::channel::mpsc::unbounded::<()>();
+        let closure = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::Event)>::new(
+            move |_: web_sys::Event| {
+                let _ = tx.unbounded_send(());
+            },
+        );
+        if browser
+            .add_event_listener_with_callback("popstate", closure.as_ref().unchecked_ref())
+            .is_err()
+        {
+            return;
+        }
+        let task = cx.spawn_in(window, async move |_, cx| {
+            while rx.next().await.is_some() {
+                let Some(route) =
+                    crate::shared::workbench::AppRoute::from_path(&bridge::current_pathname())
+                else {
+                    continue;
+                };
+                if cx
+                    .update(|window, cx| {
+                        workbench.update(cx, |workbench, cx| {
+                            workbench.navigate_route(route, window, cx);
+                        });
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        self._popstate = Some((closure, task));
     }
 
     /// Opens a share link directly inside the shared `Workbench`, using
@@ -1281,7 +1349,13 @@ impl Render for WebShell {
             .flex_col()
             .size_full()
             .child(div().flex_1().min_h_0().child(screen))
-            .child(div().p_3().child(language_choice()))
+            .child(
+                h_flex()
+                    .w_full()
+                    .justify_end()
+                    .p_3()
+                    .child(language_choice()),
+            )
             .into_any_element()
     }
 }

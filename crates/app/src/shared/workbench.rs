@@ -30,11 +30,59 @@ use super::theme_style::States;
 use crate::i18n::{tr, tr_with};
 use crate::{FocusSearch, NewDocument, NewFolder, NewWorkspace};
 
+/// A client-side navigation route reflected in the web client's URL bar.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AppRoute {
+    Home,
+    Workspace(ItemId),
+    Document { workspace: ItemId, resource: ItemId },
+    Settings(Option<String>),
+}
+
+impl AppRoute {
+    /// Serializes this route to an absolute URL path.
+    pub fn to_path(&self) -> String {
+        match self {
+            AppRoute::Home => "/".to_owned(),
+            AppRoute::Workspace(workspace) => format!("/{}", workspace.encode()),
+            AppRoute::Document {
+                workspace,
+                resource,
+            } => format!("/{}/{}", workspace.encode(), resource.encode()),
+            AppRoute::Settings(None) => "/settings".to_owned(),
+            AppRoute::Settings(Some(page)) => format!("/settings/{page}"),
+        }
+    }
+
+    /// Parses a URL pathname into an [`AppRoute`].
+    pub fn from_path(path: &str) -> Option<Self> {
+        let trimmed = path.trim_matches('/');
+        if trimmed.is_empty() {
+            return Some(AppRoute::Home);
+        }
+        let segments: Vec<&str> = trimmed.split('/').collect();
+        match segments.as_slice() {
+            ["settings"] => Some(AppRoute::Settings(None)),
+            ["settings", page] if !page.is_empty() => {
+                Some(AppRoute::Settings(Some((*page).to_owned())))
+            }
+            [workspace] => ItemId::decode(workspace).map(AppRoute::Workspace),
+            [workspace, resource] => Some(AppRoute::Document {
+                workspace: ItemId::decode(workspace)?,
+                resource: ItemId::decode(resource)?,
+            }),
+            _ => None,
+        }
+    }
+}
+
 pub enum WorkbenchEvent {
     /// The user signed out; the window returns to the sign-in screen.
     SignedOut,
     /// The sign-in expired; the user must sign in again.
     SignInAgain,
+    /// The active route changed; `replace` is true for initial normalization.
+    RouteChanged { route: AppRoute, replace: bool },
 }
 
 /// What the name dialog creates.
@@ -413,6 +461,12 @@ pub struct Workbench<B: Hooks> {
     /// A document to open automatically once the initial document list arrives
     /// (used to present the welcome tutorial right after account creation).
     pending_open: Option<ItemId>,
+    /// A deep-linked route from the initial URL to apply once workspaces load.
+    pending_route: Option<AppRoute>,
+    /// The currently open settings dialog view, if any (used for URL sync).
+    pub(crate) settings_view: Option<WeakEntity<super::settings_view::PagedView>>,
+    /// The last route emitted via [`WorkbenchEvent::RouteChanged`].
+    last_emitted_route: Option<AppRoute>,
 }
 
 impl<B: Hooks> EventEmitter<WorkbenchEvent> for Workbench<B> {}
@@ -508,6 +562,9 @@ impl<B: Hooks> Workbench<B> {
             nvim_config_editor: None,
             list_refresh: None,
             pending_open: None,
+            pending_route: None,
+            settings_view: None,
+            last_emitted_route: None,
         };
         if workbench.is_guest() {
             workbench.editing.open_mode = super::layout::OpenMode::Rendered;
@@ -555,6 +612,145 @@ impl<B: Hooks> Workbench<B> {
         } else {
             self.pending_open = Some(resource);
         }
+    }
+
+    /// Sets a deep-linked initial route (from the browser URL) to open once
+    /// the workspace list has loaded.
+    pub fn set_initial_route(
+        &mut self,
+        route: AppRoute,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(route, AppRoute::Home) {
+            return;
+        }
+        self.last_emitted_route = Some(route.clone());
+        match route {
+            AppRoute::Settings(page) => {
+                self.open_settings(page.as_deref(), window, cx);
+            }
+            other => {
+                self.pending_route = Some(other);
+            }
+        }
+    }
+
+    /// Applies a route from browser Back / Forward (`popstate`) without
+    /// pushing a duplicate history entry.
+    pub fn navigate_route(&mut self, route: AppRoute, window: &mut Window, cx: &mut Context<Self>) {
+        self.last_emitted_route = Some(route.clone());
+        match route {
+            AppRoute::Settings(page) => {
+                if let Some(view) = self.settings_view.as_ref().and_then(WeakEntity::upgrade) {
+                    if let Some(id) = page.as_deref() {
+                        view.update(cx, |view, cx| view.select(id, cx));
+                    }
+                } else {
+                    self.open_settings(page.as_deref(), window, cx);
+                }
+            }
+            AppRoute::Document {
+                workspace,
+                resource,
+            } => {
+                if self
+                    .settings_view
+                    .take()
+                    .and_then(|v| v.upgrade())
+                    .is_some()
+                {
+                    window.close_all_dialogs(cx);
+                }
+                self.open_item(workspace, resource, window, cx);
+            }
+            AppRoute::Workspace(workspace) => {
+                if self
+                    .settings_view
+                    .take()
+                    .and_then(|v| v.upgrade())
+                    .is_some()
+                {
+                    window.close_all_dialogs(cx);
+                }
+                if self.workspaces.iter().any(|w| w.workspace == workspace) {
+                    self.select_workspace(workspace, cx);
+                }
+            }
+            AppRoute::Home => {
+                if self
+                    .settings_view
+                    .take()
+                    .and_then(|v| v.upgrade())
+                    .is_some()
+                {
+                    window.close_all_dialogs(cx);
+                }
+            }
+        }
+    }
+
+    fn current_route(&self, cx: &App) -> AppRoute {
+        if let Some(view) = self.settings_view.as_ref().and_then(WeakEntity::upgrade) {
+            let page = view.read(cx).selected().map(str::to_owned);
+            return AppRoute::Settings(page);
+        }
+        if let Some((workspace, resource)) = self
+            .editing
+            .layout
+            .active_tab()
+            .and_then(super::layout::Tab::document)
+        {
+            return AppRoute::Document {
+                workspace,
+                resource,
+            };
+        }
+        if let Some(workspace) = self.workspace {
+            return AppRoute::Workspace(workspace);
+        }
+        AppRoute::Home
+    }
+
+    fn apply_pending_route(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.workspaces.is_empty() {
+            return;
+        }
+        let Some(route) = self.pending_route.take() else {
+            return;
+        };
+        match route {
+            AppRoute::Document {
+                workspace,
+                resource,
+            } => {
+                if self.workspaces.iter().any(|w| w.workspace == workspace) {
+                    self.open_item(workspace, resource, window, cx);
+                }
+            }
+            AppRoute::Workspace(workspace) => {
+                if self.workspaces.iter().any(|w| w.workspace == workspace) {
+                    self.select_workspace(workspace, cx);
+                }
+            }
+            AppRoute::Settings(page) => {
+                self.open_settings(page.as_deref(), window, cx);
+            }
+            AppRoute::Home => {}
+        }
+    }
+
+    fn sync_route(&mut self, cx: &mut Context<Self>) {
+        if self.is_guest() || self.pending_route.is_some() {
+            return;
+        }
+        let route = self.current_route(cx);
+        if self.last_emitted_route.as_ref() == Some(&route) {
+            return;
+        }
+        let replace = self.last_emitted_route.is_none();
+        self.last_emitted_route = Some(route.clone());
+        cx.emit(WorkbenchEvent::RouteChanged { route, replace });
     }
 
     /// Whether this device may change the documents of `workspace`; a
@@ -2604,7 +2800,9 @@ impl<B: Hooks> Render for Workbench<B> {
             }
             self.open_document(first, window, cx);
         }
+        self.apply_pending_route(window, cx);
         self.apply_pending_position(window, cx);
+        self.sync_route(cx);
         if self.lists_loaded {
             self.notice_documents_changed(cx);
         }
