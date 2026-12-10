@@ -461,6 +461,15 @@ pub enum Call {
     },
     /// Signs out every device of the account.
     SignOutEverywhere,
+    /// Returns the signed-in user's configured and available sign-in methods,
+    /// answered with [`Reply::AuthMethods`].
+    AuthMethods,
+    /// Sets or changes the signed-in user's password, answered with [`Reply::Done`].
+    SetPassword {
+        current_password: Option<String>,
+        password: String,
+        password_confirmation: String,
+    },
     /// The name this account publishes to its workspaces, answered with
     /// [`Reply::MemberDisplayName`].
     MemberDisplayName,
@@ -841,6 +850,16 @@ pub struct EnrollmentPrompt {
     pub emoji: Vec<u8>,
 }
 
+/// The signed-in user's configured and server-enabled sign-in methods.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuthMethods {
+    pub email: String,
+    pub has_password: bool,
+    pub passkey_count: u32,
+    pub methods: Vec<String>,
+    pub oidc_provider: Option<String>,
+}
+
 /// An active share link.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Link {
@@ -1118,6 +1137,9 @@ pub enum Reply {
     },
     Devices {
         devices: Vec<Device>,
+    },
+    AuthMethods {
+        methods: AuthMethods,
     },
     Links {
         links: Vec<Link>,

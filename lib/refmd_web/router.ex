@@ -102,6 +102,8 @@ defmodule RefmdWeb.Router do
 
     post "/socket-token", ApiController, :socket_token
     post "/sign-out-everywhere", ApiController, :sign_out_everywhere
+    get "/account/auth", ApiController, :auth_methods
+    post "/account/password", ApiController, :set_password
 
     post "/publications", PublicationController, :publish
     post "/publications/withdraw", PublicationController, :withdraw

@@ -1100,6 +1100,32 @@ impl<T: Transport> Manage for WebBackend<T> {
         self.done(Call::SignOutEverywhere)
     }
 
+    fn auth_methods(&self) -> Reply<Option<crate::shared::manage::AuthMethods>> {
+        if !self.connected() {
+            return Box::pin(futures::future::ready(Ok(None)));
+        }
+        self.ask(Call::AuthMethods, |answer| match answer {
+            Answer::AuthMethods { methods } => Some(Some(methods)),
+            _ => None,
+        })
+    }
+
+    fn set_password(
+        &self,
+        current_password: Option<String>,
+        password: String,
+        password_confirmation: String,
+    ) -> Reply<()> {
+        if let Some(refused) = self.offline() {
+            return refused;
+        }
+        self.done(Call::SetPassword {
+            current_password,
+            password,
+            password_confirmation,
+        })
+    }
+
     fn share_links(&self, workspace: ItemId) -> Reply<Links> {
         let call = Call::ShareLinks {
             workspace: workspace.encode(),

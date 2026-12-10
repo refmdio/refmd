@@ -32,6 +32,82 @@ defmodule RefmdWeb.ApiController do
     send_resp(conn, 204, "")
   end
 
+  @doc "Returns the signed-in user's configured and available sign-in methods."
+  def auth_methods(conn, _params) do
+    user = conn.assigns.current_user
+
+    passkey_count =
+      from(p in "passkeys",
+        where: p.user_id == type(^user.id, Ecto.UUID),
+        select: count(p.id)
+      )
+      |> Repo.one()
+
+    oidc_provider =
+      case Accounts.Methods.oidc_provider() do
+        %{name: name} when is_binary(name) -> name
+        _ -> nil
+      end
+
+    json(conn, %{
+      email: to_string(user.email),
+      has_password: is_binary(user.hashed_password) and user.hashed_password != "",
+      passkey_count: passkey_count,
+      methods: Enum.map(Accounts.Methods.enabled(), &Atom.to_string/1),
+      oidc_provider: oidc_provider
+    })
+  end
+
+  @doc """
+  Sets a password for a user who registered via an external provider or email
+  code, or changes an existing password after verifying the current one.
+  """
+  def set_password(conn, params) do
+    user = conn.assigns.current_user
+    password = params["password"]
+    confirmation = params["password_confirmation"]
+    current = params["current_password"]
+
+    cond do
+      not Accounts.Methods.enabled?(:password) ->
+        forbidden(conn)
+
+      not is_binary(password) or not is_binary(confirmation) ->
+        conn |> put_status(422) |> json(%{error: "invalid_password"})
+
+      String.length(password) < 12 ->
+        conn |> put_status(422) |> json(%{error: "password_too_short"})
+
+      password != confirmation ->
+        conn |> put_status(422) |> json(%{error: "password_mismatch"})
+
+      is_binary(user.hashed_password) and user.hashed_password != "" and
+          not valid_current_password?(current, user.hashed_password) ->
+        conn |> put_status(422) |> json(%{error: "current_password_invalid"})
+
+      true ->
+        case Accounts.set_password(user, password, confirmation, authorize?: false) do
+          {:ok, updated} ->
+            conn =
+              if get_session(conn, "user_token"),
+                do: RefmdWeb.Session.sign_in(conn, updated),
+                else: conn
+
+            json(conn, %{has_password: true})
+
+          {:error, _} ->
+            conn |> put_status(422) |> json(%{error: "invalid_password"})
+        end
+    end
+  end
+
+  defp valid_current_password?(current, hashed) when is_binary(current) do
+    strategy = AshAuthentication.Info.strategy!(Refmd.Accounts.User, :password)
+    strategy.hash_provider.valid?(current, hashed)
+  end
+
+  defp valid_current_password?(_, _), do: false
+
   def lookup_account(conn, %{"email" => email, "workspace" => workspace}) do
     with {:ok, _workspace} <- manager(conn, workspace),
          {:ok, %{account_id: <<_::128>> = account, confirmed_at: %DateTime{}}} <-

@@ -688,6 +688,52 @@ impl Manage for Backend {
         })
     }
 
+    fn auth_methods(&self) -> Reply<Option<crate::shared::manage::AuthMethods>> {
+        let Some(api) = self.api() else {
+            return answer(Ok(None));
+        };
+        if self.require_connection().is_err() {
+            return answer(Ok(None));
+        }
+        in_background(move || {
+            refmd_engine::session::run_blocking(api.auth_methods())
+                .and_then(|result| result)
+                .map(|info| {
+                    Some(crate::shared::manage::AuthMethods {
+                        email: info.email,
+                        has_password: info.has_password,
+                        passkey_count: info.passkey_count,
+                        methods: info.methods,
+                        oidc_provider: info.oidc_provider,
+                    })
+                })
+                .map_err(|error| error.to_string())
+        })
+    }
+
+    fn set_password(
+        &self,
+        current_password: Option<String>,
+        password: String,
+        password_confirmation: String,
+    ) -> Reply<()> {
+        if let Err(error) = self.require_connection() {
+            return answer(Err(error));
+        }
+        let Some(api) = self.api() else {
+            return answer(Err("Sign in first.".to_owned()));
+        };
+        in_background(move || {
+            refmd_engine::session::run_blocking(api.set_password(
+                current_password.as_deref(),
+                &password,
+                &password_confirmation,
+            ))
+            .map_err(|error| error.to_string())
+            .and_then(|result| result)
+        })
+    }
+
     fn trashed(&self, workspace: ItemId) -> Reply<Vec<DocumentItem>> {
         let items = self
             .engine()

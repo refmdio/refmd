@@ -221,6 +221,43 @@ defmodule Refmd.Accounts.User do
       require_atomic? false
       change set_attribute(:account_id, arg(:account_id))
     end
+
+    update :set_password do
+      description "Sets or changes the user's password for email/password sign-in."
+
+      argument :password, :string,
+        allow_nil?: false,
+        sensitive?: true,
+        constraints: [min_length: 12]
+
+      argument :password_confirmation, :string,
+        allow_nil?: false,
+        sensitive?: true
+
+      require_atomic? false
+
+      change fn changeset, _context ->
+        password = Ash.Changeset.get_argument(changeset, :password)
+        confirmation = Ash.Changeset.get_argument(changeset, :password_confirmation)
+
+        if is_binary(password) and password == confirmation do
+          strategy = AshAuthentication.Info.strategy!(Refmd.Accounts.User, :password)
+
+          case strategy.hash_provider.hash(password) do
+            {:ok, hashed} ->
+              Ash.Changeset.force_change_attribute(changeset, :hashed_password, hashed)
+
+            {:error, reason} ->
+              Ash.Changeset.add_error(changeset, field: :password, message: inspect(reason))
+          end
+        else
+          Ash.Changeset.add_error(changeset,
+            field: :password_confirmation,
+            message: "does not match password"
+          )
+        end
+      end
+    end
   end
 
   attributes do

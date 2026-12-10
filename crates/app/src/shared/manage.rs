@@ -5,7 +5,7 @@
 use super::backend::{Backend, Reply};
 use super::model::{DocumentItem, ItemId};
 
-pub use refmd_web_api::ShareLevel;
+pub use refmd_web_api::{AuthMethods, ShareLevel};
 
 /// A member of a workspace.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -414,6 +414,21 @@ pub trait Manage: Backend {
         false
     }
     fn sign_out_everywhere(&self) -> Reply<()> {
+        unsupported()
+    }
+
+    /// The signed-in user's configured and server-enabled sign-in methods.
+    fn auth_methods(&self) -> Reply<Option<AuthMethods>> {
+        Box::pin(futures::future::ready(Ok(None)))
+    }
+
+    /// Sets a password for a passwordless user, or changes an existing password.
+    fn set_password(
+        &self,
+        _current_password: Option<String>,
+        _password: String,
+        _password_confirmation: String,
+    ) -> Reply<()> {
         unsupported()
     }
 

@@ -265,6 +265,76 @@ pub async fn invite(invitation: &refmd_protocol::sync::Invitation) -> Result<(),
     }
 }
 
+/// The signed-in user's configured and server-enabled sign-in methods.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AuthMethods {
+    pub email: String,
+    pub has_password: bool,
+    pub passkey_count: u32,
+    pub methods: Vec<String>,
+    pub oidc_provider: Option<String>,
+}
+
+/// Fetches the signed-in user's configured and available sign-in methods.
+pub async fn auth_methods() -> Result<AuthMethods, TokenError> {
+    let reply = request("GET", "/api/account/auth", None).await?;
+    let status = reply.status;
+    let json = reply
+        .json()
+        .filter(|_| status == 200)
+        .ok_or(TokenError::Server(status))?;
+    Ok(AuthMethods {
+        email: json["email"].as_str().unwrap_or_default().to_owned(),
+        has_password: json["has_password"].as_bool().unwrap_or(false),
+        passkey_count: json["passkey_count"].as_u64().unwrap_or(0) as u32,
+        methods: json["methods"]
+            .as_array()
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|v| v.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default(),
+        oidc_provider: json["oidc_provider"].as_str().map(str::to_owned),
+    })
+}
+
+/// Sets or changes the signed-in user's password. Returns a structured error
+/// code (e.g. `"current_password_invalid"`, `"password_too_short"`,
+/// `"password_mismatch"`) on validation failure.
+pub async fn set_password(
+    current_password: Option<&str>,
+    password: &str,
+    password_confirmation: &str,
+) -> Result<(), String> {
+    let mut body = serde_json::json!({
+        "password": password,
+        "password_confirmation": password_confirmation,
+    });
+    if let Some(current) = current_password {
+        body["current_password"] = serde_json::Value::String(current.to_owned());
+    }
+    let bytes = serde_json::to_vec(&body).map_err(|error| error.to_string())?;
+    let reply = request(
+        "POST",
+        "/api/account/password",
+        Some(("application/json", &bytes)),
+    )
+    .await
+    .map_err(|error| error.to_string())?;
+    if (200..300).contains(&reply.status) {
+        return Ok(());
+    }
+    if let Some(code) = reply
+        .json()
+        .and_then(|json| json["error"].as_str().map(str::to_owned))
+    {
+        return Err(code);
+    }
+    Err(TokenError::Server(reply.status).to_string())
+}
+
 /// The body of an invitation request (sync, section 11.3): the workspace,
 /// whose managers the server checks the caller against, and the signed
 /// invitation, both in base64url without padding.

@@ -21,7 +21,7 @@ use gpui_kit::*;
 
 use crate::i18n::{tr, tr_with};
 use crate::shared::backend::settle;
-use crate::shared::manage::{DeviceItem, Manage, WRONG_RECOVERY_KEY};
+use crate::shared::manage::{AuthMethods, DeviceItem, Manage, WRONG_RECOVERY_KEY};
 use crate::shared::model::{ItemId, WorkspaceItem};
 
 pub enum AccountEvent {
@@ -54,6 +54,15 @@ pub struct AccountPanel<B: Manage> {
     /// The outcome of adding a passkey, and whether it failed.
     passkey: Option<(SharedString, bool)>,
     adding_passkey: bool,
+    /// Server-reported sign-in methods for the signed-in user.
+    auth_methods: Option<AuthMethods>,
+    /// Whether the password add/change form is open.
+    editing_password: bool,
+    saving_password: bool,
+    current_password: Entity<InputState>,
+    new_password: Entity<InputState>,
+    confirm_password: Entity<InputState>,
+    password_status: Option<(SharedString, bool)>,
     /// How many objects from the server this device could not read.
     skipped: u64,
 }
@@ -65,6 +74,21 @@ impl<B: Manage> AccountPanel<B> {
         let recovery =
             cx.new(|cx| InputState::new(window, cx).placeholder(tr("common.recovery_key")));
         let name = cx.new(|cx| InputState::new(window, cx).placeholder(tr("account.your_name")));
+        let current_password = cx.new(|cx| {
+            InputState::new(window, cx)
+                .masked(true)
+                .placeholder(tr("account.current_password"))
+        });
+        let new_password = cx.new(|cx| {
+            InputState::new(window, cx)
+                .masked(true)
+                .placeholder(tr("account.new_password"))
+        });
+        let confirm_password = cx.new(|cx| {
+            InputState::new(window, cx)
+                .masked(true)
+                .placeholder(tr("account.confirm_password"))
+        });
         let mut panel = Self {
             backend,
             devices: Vec::new(),
@@ -82,6 +106,13 @@ impl<B: Manage> AccountPanel<B> {
             signing_out: false,
             passkey: None,
             adding_passkey: false,
+            auth_methods: None,
+            editing_password: false,
+            saving_password: false,
+            current_password,
+            new_password,
+            confirm_password,
+            password_status: None,
             skipped: 0,
         };
         panel.refresh(cx);
@@ -212,6 +243,264 @@ impl<B: Manage> AccountPanel<B> {
             this.workspaces = result.unwrap_or_default();
             cx.notify();
         });
+        let reply = self.backend.auth_methods();
+        settle(self, cx, reply, |this, result, cx| {
+            if let Ok(methods) = result {
+                this.auth_methods = methods;
+            }
+            cx.notify();
+        });
+    }
+
+    fn save_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.saving_password {
+            return;
+        }
+        let has_password = self
+            .auth_methods
+            .as_ref()
+            .is_some_and(|info| info.has_password);
+        let current = if has_password {
+            Some(self.current_password.read(cx).value().to_string())
+        } else {
+            None
+        };
+        let password = self.new_password.read(cx).value().to_string();
+        let confirm = self.confirm_password.read(cx).value().to_string();
+
+        if password.chars().count() < 12 {
+            self.password_status = Some((tr("account.password_too_short"), true));
+            cx.notify();
+            return;
+        }
+        if password != confirm {
+            self.password_status = Some((tr("account.password_mismatch"), true));
+            cx.notify();
+            return;
+        }
+        if has_password && current.as_deref().unwrap_or_default().is_empty() {
+            self.password_status = Some((tr("account.current_password_invalid"), true));
+            cx.notify();
+            return;
+        }
+
+        self.saving_password = true;
+        self.password_status = None;
+        cx.notify();
+        let reply = self.backend.set_password(current, password, confirm);
+        let current_input = self.current_password.clone();
+        let new_input = self.new_password.clone();
+        let confirm_input = self.confirm_password.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = reply.await;
+            this.update_in(cx, |this, window, cx| {
+                this.saving_password = false;
+                match result {
+                    Ok(()) => {
+                        this.editing_password = false;
+                        this.password_status = Some((tr("account.password_saved"), false));
+                        current_input.update(cx, |i, cx| i.set_value("", window, cx));
+                        new_input.update(cx, |i, cx| i.set_value("", window, cx));
+                        confirm_input.update(cx, |i, cx| i.set_value("", window, cx));
+                        if let Some(info) = this.auth_methods.as_mut() {
+                            info.has_password = true;
+                        }
+                        this.refresh(cx);
+                    }
+                    Err(code) => {
+                        let message = match code.as_str() {
+                            "password_too_short" => tr("account.password_too_short"),
+                            "password_mismatch" => tr("account.password_mismatch"),
+                            "current_password_invalid" => tr("account.current_password_invalid"),
+                            _ => SharedString::from(code),
+                        };
+                        this.password_status = Some((message, true));
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn render_sign_in_methods(&self, info: &AuthMethods, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let muted = theme.muted_foreground;
+        let password_enabled = info.methods.iter().any(|m| m == "password");
+        let passkey_enabled = info.methods.iter().any(|m| m == "passkey");
+
+        let pill = |label: SharedString, active: bool| {
+            div()
+                .px_2()
+                .py(px(2.))
+                .rounded_md()
+                .text_xs()
+                .bg(if active { theme.secondary } else { theme.muted })
+                .text_color(if active { theme.foreground } else { muted })
+                .child(label)
+        };
+
+        let mut badges: Vec<AnyElement> = Vec::new();
+        for method in &info.methods {
+            let label = match method.as_str() {
+                "password" => {
+                    let status = if info.has_password {
+                        tr("account.password_set_badge")
+                    } else {
+                        tr("account.password_unset_badge")
+                    };
+                    SharedString::from(format!("{} ({})", tr("account.method_password"), status))
+                }
+                "passkey" => {
+                    if info.passkey_count > 0 {
+                        SharedString::from(format!(
+                            "{} ({})",
+                            tr("account.method_passkey"),
+                            tr_with(
+                                "account.passkeys_count",
+                                &[("count", &info.passkey_count.to_string())]
+                            )
+                        ))
+                    } else {
+                        tr("account.method_passkey")
+                    }
+                }
+                "email_code" => tr("account.method_email_code"),
+                "github" => tr("account.method_github"),
+                "oidc" => info
+                    .oidc_provider
+                    .clone()
+                    .map(SharedString::from)
+                    .unwrap_or_else(|| tr("account.method_oidc")),
+                other => SharedString::from(other.to_owned()),
+            };
+            let active = method != "password" || info.has_password;
+            badges.push(pill(label, active).into_any_element());
+        }
+
+        let mut card = v_flex()
+            .id("sign-in-methods-section")
+            .w_full()
+            .gap_3()
+            .p_4()
+            .rounded_lg()
+            .border_1()
+            .border_color(theme.border)
+            .child(crate::shared::workbench::section_heading(
+                "heading-sign-in-methods",
+                tr("account.sign_in_methods"),
+            ))
+            .child(
+                Label::new(tr_with(
+                    "account.sign_in_methods_hint",
+                    &[("email", &info.email)],
+                ))
+                .text_sm()
+                .text_color(muted),
+            )
+            .child(h_flex().flex_wrap().gap_2().children(badges));
+
+        if password_enabled {
+            if !self.editing_password {
+                card = card.child(
+                    h_flex().gap_2().child(
+                        Button::new("toggle-password-form")
+                            .label(if info.has_password {
+                                tr("account.change_password")
+                            } else {
+                                tr("account.set_password")
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.editing_password = true;
+                                this.password_status = None;
+                                cx.notify();
+                            })),
+                    ),
+                );
+            } else {
+                card = card.child(
+                    v_flex()
+                        .w_full()
+                        .gap_2()
+                        .p_3()
+                        .rounded(theme.radius)
+                        .border_1()
+                        .border_color(theme.border)
+                        .child(
+                            Label::new(if info.has_password {
+                                tr("account.password_change_hint")
+                            } else {
+                                tr("account.password_set_hint")
+                            })
+                            .text_sm()
+                            .text_color(muted),
+                        )
+                        .when(info.has_password, |this| {
+                            this.child(
+                                Input::new(&self.current_password)
+                                    .id("account-current-password")
+                                    .aria_label(tr("account.current_password")),
+                            )
+                        })
+                        .child(
+                            Input::new(&self.new_password)
+                                .id("account-new-password")
+                                .aria_label(tr("account.new_password")),
+                        )
+                        .child(
+                            Input::new(&self.confirm_password)
+                                .id("account-confirm-password")
+                                .aria_label(tr("account.confirm_password")),
+                        )
+                        .child(
+                            h_flex()
+                                .justify_end()
+                                .gap_2()
+                                .child(
+                                    Button::new("cancel-password-form")
+                                        .ghost()
+                                        .label(tr("common.cancel"))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.editing_password = false;
+                                            this.password_status = None;
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(
+                                    Button::new("save-account-password")
+                                        .primary()
+                                        .label(tr("account.save_password"))
+                                        .loading(self.saving_password)
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.save_password(window, cx)
+                                        })),
+                                ),
+                        ),
+                );
+            }
+        }
+
+        if let Some((message, failed)) = self.password_status.clone() {
+            card = card.child(
+                div()
+                    .id("password-status")
+                    .role(Role::Status)
+                    .aria_label(message.clone())
+                    .test_support()
+                    .child(Label::new(message).text_sm().text_color(if failed {
+                        theme.danger
+                    } else {
+                        muted
+                    })),
+            );
+        }
+
+        if passkey_enabled && self.backend.can_add_passkey() {
+            card = card.child(self.render_passkeys(cx));
+        }
+
+        card.into_any_element()
     }
 
     fn remove(&mut self, cx: &mut Context<Self>) {
@@ -726,9 +1015,13 @@ impl<B: Manage> Render for AccountPanel<B> {
                         |this, name| this.child(self.render_removed(&name, cx)),
                     ),
             )
-            .when(self.backend.can_add_passkey(), |this| {
-                this.child(self.render_passkeys(cx))
+            .when_some(self.auth_methods.clone(), |this, info| {
+                this.child(self.render_sign_in_methods(&info, cx))
             })
+            .when(
+                self.auth_methods.is_none() && self.backend.can_add_passkey(),
+                |this| this.child(self.render_passkeys(cx)),
+            )
             .when_some(self.error.clone(), |this, error| {
                 this.child(Label::new(error).text_color(cx.theme().danger))
             })

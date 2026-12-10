@@ -504,6 +504,18 @@ pub(super) async fn answer(call: Call) -> Result<Reply, String> {
             Ok(Reply::Done)
         }
         Call::SignOutEverywhere => sign_out_everywhere().await,
+        Call::AuthMethods => auth_methods().await,
+        Call::SetPassword {
+            current_password,
+            password,
+            password_confirmation,
+        } => http::set_password(
+            current_password.as_deref(),
+            &password,
+            &password_confirmation,
+        )
+        .await
+        .map(|()| Reply::Done),
         Call::SkippedObjects => with_engine(|engine| {
             Ok(Reply::SkippedObjects {
                 count: engine.skipped_objects()?,
@@ -1114,6 +1126,21 @@ async fn sign_out_everywhere() -> Result<Reply, String> {
     } else {
         Err(format!("The server answered with status {}.", reply.status))
     }
+}
+
+async fn auth_methods() -> Result<Reply, String> {
+    let info = http::auth_methods()
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok(Reply::AuthMethods {
+        methods: refmd_web_api::AuthMethods {
+            email: info.email,
+            has_password: info.has_password,
+            passkey_count: info.passkey_count,
+            methods: info.methods,
+            oidc_provider: info.oidc_provider,
+        },
+    })
 }
 
 /// Adds or invites `email` with `role`: an existing account is added at once,

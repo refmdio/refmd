@@ -75,6 +75,16 @@ pub struct PublishOptions {
     pub theme: Option<serde_json::Value>,
 }
 
+/// The signed-in user's configured and server-enabled sign-in methods.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AuthMethods {
+    pub email: String,
+    pub has_password: bool,
+    pub passkey_count: u32,
+    pub methods: Vec<String>,
+    pub oidc_provider: Option<String>,
+}
+
 /// A document's publication as the server reports it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PublicationState {
@@ -196,6 +206,60 @@ impl Api {
         } else {
             Err(SessionError::Auth(AuthError::Server(response.status)))
         }
+    }
+
+    /// Fetches the signed-in user's configured and available sign-in methods.
+    pub async fn auth_methods(&self) -> Result<AuthMethods, SessionError> {
+        let response = self.request("GET", "/api/account/auth", None).await?;
+        if response.status != 200 {
+            return Err(SessionError::Auth(AuthError::Server(response.status)));
+        }
+        let json: serde_json::Value = serde_json::from_slice(&response.body)
+            .map_err(|_| SessionError::Auth(AuthError::Server(response.status)))?;
+        Ok(AuthMethods {
+            email: json["email"].as_str().unwrap_or_default().to_owned(),
+            has_password: json["has_password"].as_bool().unwrap_or(false),
+            passkey_count: json["passkey_count"].as_u64().unwrap_or(0) as u32,
+            methods: json["methods"]
+                .as_array()
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|v| v.as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            oidc_provider: json["oidc_provider"].as_str().map(str::to_owned),
+        })
+    }
+
+    /// Sets or changes the signed-in user's password.
+    pub async fn set_password(
+        &self,
+        current_password: Option<&str>,
+        password: &str,
+        password_confirmation: &str,
+    ) -> Result<(), String> {
+        let mut body = serde_json::json!({
+            "password": password,
+            "password_confirmation": password_confirmation,
+        });
+        if let Some(current) = current_password {
+            body["current_password"] = serde_json::Value::String(current.to_owned());
+        }
+        let response = self
+            .request("POST", "/api/account/password", Some(&body))
+            .await
+            .map_err(|error| error.to_string())?;
+        if (200..300).contains(&response.status) {
+            return Ok(());
+        }
+        if let Ok(json) = serde_json::from_slice::<serde_json::Value>(&response.body)
+            && let Some(code) = json["error"].as_str()
+        {
+            return Err(code.to_owned());
+        }
+        Err(SessionError::Auth(AuthError::Server(response.status)).to_string())
     }
 
     /// The draft of a document's publication, for the client to finish.
