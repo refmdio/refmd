@@ -3,25 +3,37 @@ defmodule Refmd.Cluster do
   Erlang distribution for a redundant deployment (`docs/operations.md`,
   section 4). Releases start without distribution, so that no cookie,
   including one built into an image, grants access to a node. When
-  `DNS_CLUSTER_QUERY` names the nodes, each node starts distribution here,
-  named by its address, with the `RELEASE_COOKIE` that every node shares.
+  `DNS_CLUSTER_QUERY` or `REFMD_CLUSTER_STRATEGY=postgres` is configured,
+  each node starts distribution here, named by its address, with the
+  `RELEASE_COOKIE` that every node shares.
   """
 
   require Logger
 
-  @doc "Starts distribution if the deployment is clustered and it is not running."
-  @spec start() :: :ok
-  def start do
+  @doc "Returns `:postgres`, `{:dns, query}`, or `:disabled`."
+  @spec mode() :: :postgres | {:dns, String.t()} | :disabled
+  def mode do
+    strategy = Application.get_env(:refmd, :cluster_strategy)
     query = Application.get_env(:refmd, :dns_cluster_query)
 
     cond do
-      query in [nil, ""] or Node.alive?() ->
+      strategy == :postgres or query == "postgres" -> :postgres
+      is_binary(query) and query != "" -> {:dns, query}
+      true -> :disabled
+    end
+  end
+
+  @doc "Starts distribution if the deployment is clustered and it is not running."
+  @spec start() :: :ok
+  def start do
+    cond do
+      mode() == :disabled or Node.alive?() ->
         :ok
 
       true ->
         cookie =
           System.get_env("RELEASE_COOKIE") ||
-            raise "RELEASE_COOKIE must be set when DNS_CLUSTER_QUERY is set"
+            raise "RELEASE_COOKIE must be set when clustering is enabled"
 
         address = System.get_env("REFMD_NODE_ADDRESS") || own_address()
         # The release starts the VM with RELEASE_COOKIE as its cookie, so

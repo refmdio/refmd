@@ -145,6 +145,10 @@ if config_env() == :prod and
 
   config :refmd, :dns_cluster_query, System.get_env("DNS_CLUSTER_QUERY")
 
+  if System.get_env("REFMD_CLUSTER_STRATEGY") == "postgres" do
+    config :refmd, :cluster_strategy, :postgres
+  end
+
   config :refmd, RefmdWeb.Endpoint,
     url: [host: host, port: 443, scheme: "https"],
     http: [

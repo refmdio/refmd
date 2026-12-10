@@ -127,6 +127,7 @@ defmodule RefmdWeb.AccountChannel do
         case bind(socket.assigns.user_id, account) do
           :ok ->
             watch_account(account)
+            send(self(), {:track, true})
             socket = socket |> assign(:claiming, false) |> assign(:account, account)
             ScopeStream.reply_submission(socket, result)
 

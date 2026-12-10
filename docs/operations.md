@@ -42,7 +42,7 @@ The server reads its configuration from environment variables when it starts.
 | `REFMD_WORKSPACE_QUOTA_MB`, `REFMD_ACCOUNT_QUOTA_MB` | Storage quotas per workspace and per account, in mebibytes; unlimited when unset (synchronization, section 13). Everything stored in a workspace, by any member or guest, counts toward the quota of the account that created it |
 | `REFMD_MAX_ATTACHMENT_MB` | Maximum size of a single attachment in mebibytes; `100` (100 MiB) by default. Advertised to clients via `GET /api/server` (`limits.attachment_bytes`) |
 | `REFMD_BEHIND_PROXY` | `true` when a reverse proxy appends the client address to `x-forwarded-for`, which rate limits then use |
-| `DNS_CLUSTER_QUERY`, `RELEASE_COOKIE`, `REFMD_NODE_ADDRESS` | Clustering of application nodes (section 4) |
+| `DNS_CLUSTER_QUERY`, `REFMD_CLUSTER_STRATEGY`, `RELEASE_COOKIE`, `REFMD_NODE_ADDRESS` | Clustering of application nodes (section 4); set `REFMD_CLUSTER_STRATEGY=postgres` (or `DNS_CLUSTER_QUERY=postgres`) when headless DNS is unavailable |
 | `POOL_SIZE` | Database connections, 10 by default |
 
 Serving published pages from a separate origin keeps their content away from

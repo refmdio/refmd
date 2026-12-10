@@ -18,9 +18,15 @@ defmodule Refmd.Application do
             {AttestoPhoenix.Store.Sweeper,
              [config: AttestoPhoenix.Config.from_otp_app(:refmd), if_configured: true]}
         ),
-        {DNSCluster, query: Application.get_env(:refmd, :dns_cluster_query) || :ignore},
+        {DNSCluster,
+         query:
+           case Refmd.Cluster.mode() do
+             {:dns, query} -> query
+             _ -> :ignore
+           end},
         {Phoenix.PubSub, name: Refmd.PubSub},
         RefmdWeb.Presence,
+        if(Refmd.Cluster.mode() == :postgres, do: Refmd.Cluster.Postgres),
         Refmd.Sync.Enrollments,
         Refmd.Sync.Scopes,
         RefmdWeb.ChannelLimits,
