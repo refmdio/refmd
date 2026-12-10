@@ -18,7 +18,10 @@
   ],
   "binaries-dir": "target/package-stage",
   "out-dir": "target/packages",
-  "binaries": [{ "path": "refmd-desktop", "main": true }],
+  "binaries": [
+    { "path": "refmd-desktop", "main": true },
+    { "path": "refmd", "main": false }
+  ],
   "deb": {
     "package-name": "refmd",
     "section": "editors",

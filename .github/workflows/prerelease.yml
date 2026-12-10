@@ -1,0 +1,200 @@
+name: Pre-release
+
+# Builds unsigned Desktop (with bundled CLI and official plugins), standalone
+# CLI archives, and official WASM plugins, then publishes a GitHub Pre-release
+# (e.g. v0.0.0-<commit>) for staging / continuous testing.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Pre-release tag (defaults to v0.0.0-<short-sha>)"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  meta:
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      version: ${{ steps.tag.outputs.version }}
+    steps:
+      - id: tag
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          short8="${GITHUB_SHA:0:8}"
+          tag="${INPUT_TAG:-v0.0.0-${short8}}"
+          version="${tag#v}"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+
+  desktop:
+    needs: [meta]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, name: linux-x86_64, formats: "appimage,deb", exe: "" }
+          - { os: macos-15, name: macos-arm64, formats: "app,dmg", exe: "" }
+          - { os: macos-15-intel, name: macos-x86_64, formats: "app,dmg", exe: "" }
+          - { os: windows-2025, name: windows-x86_64, formats: "wix", exe: ".exe" }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Rust and the packager
+        shell: bash
+        run: |
+          rustup toolchain install
+          rustup target add wasm32-unknown-unknown
+          cargo install cargo-packager --version 0.11.8 --locked
+
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends --yes \
+            build-essential clang cmake libasound2-dev libfontconfig-dev libfreetype-dev \
+            libssl-dev libvulkan-dev libwayland-dev libx11-xcb-dev libxcb1-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev pkg-config libfuse2t64
+
+      - name: Build Desktop client (with official plugins) and CLI
+        shell: bash
+        run: |
+          (cd plugins && cargo build --release --locked --target wasm32-unknown-unknown)
+          cargo build --release --locked -p app --features desktop --bin desktop
+          cargo build --release --locked -p refmd-cli --bin refmd
+          mkdir -p target/package-stage
+          cp "target/release/desktop${{ matrix.exe }}" "target/package-stage/refmd-desktop${{ matrix.exe }}"
+          cp "target/release/refmd${{ matrix.exe }}" "target/package-stage/refmd${{ matrix.exe }}"
+
+      - name: Package (unsigned pre-release)
+        shell: bash
+        env:
+          NO_STRIP: "1"
+        run: |
+          # WiX requires a numeric SemVer without pre-release suffix.
+          pkg_version="${{ needs.meta.outputs.version }}"
+          if [ "$RUNNER_OS" = Windows ]; then
+            pkg_version="0.0.0"
+          fi
+          config=$(jq -c --arg version "$pkg_version" '.version = $version' crates/app/packager.json)
+          cargo packager --release --config "$config" --formats "${{ matrix.formats }}"
+          mkdir -p dist/desktop
+          for f in target/packages/*.deb target/packages/*.AppImage target/packages/*.dmg target/packages/*.msi; do
+            [ -e "$f" ] || continue
+            base=$(basename "$f")
+            cp "$f" "dist/desktop/${{ matrix.name }}-${base}"
+          done
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-${{ matrix.name }}
+          path: dist/desktop/*
+          if-no-files-found: error
+
+  cli:
+    needs: [meta]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, name: linux-x86_64 }
+          - { os: macos-15, name: macos-arm64 }
+          - { os: macos-15-intel, name: macos-x86_64 }
+          - { os: windows-2025, name: windows-x86_64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Build standalone CLI
+        shell: bash
+        run: |
+          rustup toolchain install
+          cargo build --release --locked -p refmd-cli --bin refmd
+
+      - name: Archive CLI
+        shell: bash
+        run: |
+          version="${{ needs.meta.outputs.version }}"
+          archive="refmd-cli-${version}-${{ matrix.name }}"
+          mkdir -p "dist/$archive"
+          cp LICENSE-MIT LICENSE-APACHE "dist/$archive/"
+          case "$RUNNER_OS" in
+            macOS)
+              cp target/release/refmd "dist/$archive/"
+              (cd dist && ditto -c -k --keepParent "$archive" "$archive.zip")
+              ;;
+            Windows)
+              cp target/release/refmd.exe "dist/$archive/"
+              (cd dist && 7z a "$archive.zip" "$archive")
+              ;;
+            Linux)
+              cp target/release/refmd "dist/$archive/"
+              strip "dist/$archive/refmd"
+              tar -C dist -czf "dist/$archive.tar.gz" "$archive"
+              ;;
+          esac
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cli-${{ matrix.name }}
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+          if-no-files-found: error
+
+  plugins:
+    needs: [meta]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Build official WASM plugins
+        working-directory: plugins
+        run: |
+          rustup toolchain install
+          rustup target add wasm32-unknown-unknown
+          cargo build --release --locked --target wasm32-unknown-unknown
+          mkdir -p ../dist/plugins
+          cp target/wasm32-unknown-unknown/release/refmd_plugin_*.wasm ../dist/plugins/
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: plugins
+          path: dist/plugins/*.wasm
+          if-no-files-found: error
+
+  publish:
+    needs: [meta, desktop, cli, plugins]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: release
+          merge-multiple: true
+
+      - name: Publish GitHub Pre-release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.meta.outputs.tag }}
+        run: |
+          cd release
+          sha256sum -- * > SHA256SUMS
+          gh release create "$TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --prerelease \
+            --title "RefMD ${TAG} (Pre-release)" \
+            --notes "Unsigned pre-release build for staging and continuous testing (Desktop with bundled CLI, standalone CLI, and official WASM plugins)." \
+            -- *

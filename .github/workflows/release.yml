@@ -77,13 +77,15 @@ jobs:
           Remove-Item $path
           "WINDOWS_CERTIFICATE_THUMBPRINT=$($certificate.Thumbprint)" >> $env:GITHUB_ENV
 
-      - name: Build the client with the official plugins
+      - name: Build the client with the official plugins and CLI
         shell: bash
         run: |
           (cd plugins && cargo build --release --locked --target wasm32-unknown-unknown)
           cargo build --release --locked -p app --features desktop --bin desktop
+          cargo build --release --locked -p refmd-cli --bin refmd
           mkdir -p target/package-stage
           cp "target/release/desktop${{ matrix.exe }}" "target/package-stage/refmd-desktop${{ matrix.exe }}"
+          cp "target/release/refmd${{ matrix.exe }}" "target/package-stage/refmd${{ matrix.exe }}"
 
       - name: Package and sign
         shell: bash
