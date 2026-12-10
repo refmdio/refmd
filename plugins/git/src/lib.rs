@@ -29,10 +29,10 @@ use serde_json::{Value, json};
 
 use crate::config::{Data, Settings};
 use crate::host::{ClientHost, Host};
-use crate::view::{Form, VIEW};
+use crate::view::{Form, PANEL_VIEW, VIEW};
 
 refmd_plugin_sdk::manifest!(
-    r#"{"id":"org.refmd.git","name":{"en":"Git","ja":"Git"},"version":"0.1.0","publisher":"RefMD","description":{"en":"Synchronizes the documents of a workspace with a Git repository over HTTPS.","ja":"ワークスペースの文書を HTTPS で Git リポジトリと同期します。"},"format":1,"capabilities":["documents:read","documents:write","credentials","notifications","network:user"],"contributes":{"commands":[{"id":"git.sync","title":{"en":"Git: Synchronize","ja":"Git: 同期"},"icon":"rotate-ccw","ribbon":true},{"id":"git.configure","title":{"en":"Git: Configure synchronization","ja":"Git: 同期を設定"}}],"tasks":[{"id":"sync","interval_minutes":15}]},"messages":{"en":{"title":"Git synchronization","intro":"Documents of this workspace are synchronized with a branch of a repository over HTTPS.","url":"Repository URL","branch":"Branch","folder":"Folder in the repository (optional)","username":"User name (empty to send the token as a bearer token)","secret":"Token or password","secret-kept":"Token or password (stored; leave empty to keep it)","save":"Save","sync":"Save and synchronize","forget":"Forget the secret","include":"Export documents removed from Git again","grant":"Grant the plugin network access on this device to"},"ja":{"title":"Git 同期","intro":"このワークスペースの文書を、HTTPS でリポジトリのブランチと同期します。","url":"リポジトリの URL","branch":"ブランチ","folder":"リポジトリ内のフォルダ（任意）","username":"ユーザー名（空欄ならトークンを Bearer で送ります）","secret":"トークンまたはパスワード","secret-kept":"トークンまたはパスワード（保存済み。空欄のままなら変更しません）","save":"保存","sync":"保存して同期","forget":"保存した秘密を削除","include":"Git から削除された文書を再び書き出す","grant":"この端末でプラグインにネットワークアクセスを許可してください:"}}}"#
+    r#"{"id":"org.refmd.git","name":{"en":"Git","ja":"Git"},"version":"0.1.0","publisher":"RefMD","description":{"en":"Synchronizes the documents of a workspace with a Git repository over HTTPS.","ja":"ワークスペースの文書を HTTPS で Git リポジトリと同期します。"},"format":1,"capabilities":["documents:read","documents:write","credentials","notifications","network:user"],"contributes":{"commands":[{"id":"git.sync","title":{"en":"Git: Synchronize","ja":"Git: 同期"},"icon":"rotate-ccw","ribbon":true},{"id":"git.configure","title":{"en":"Git: Configure synchronization","ja":"Git: 同期を設定"}}],"views":[{"id":"git.panel","title":{"en":"Git","ja":"Git 同期"},"icon":"git-branch","place":"sidebar"}],"tasks":[{"id":"sync","interval_minutes":15}]},"messages":{"en":{"title":"Git Sync","intro":"Synchronize this workspace's Markdown notes with a Git branch over HTTPS.","state-connected":"Connected","state-configured":"Configured","state-unconfigured":"Not configured","tracked":"Tracked notes","excluded":"Excluded","sync-now":"Sync now","test-connection":"Test connection","section-repo":"Repository settings","section-files":"Synced files","url":"Repository URL","branch":"Branch","folder":"Folder in repository (optional)","username":"User name (empty for Bearer token)","secret":"Token or password","secret-kept":"Token or password (stored; leave empty to keep)","save":"Save","forget":"Forget secret","include":"Re-export excluded notes","grant":"Grant network access on this device to"},"ja":{"title":"Git 同期","intro":"このワークスペースの Markdown ノートを HTTPS 経由で Git ブランチと双方向同期します。","state-connected":"接続済み","state-configured":"設定済み","state-unconfigured":"未設定","tracked":"同期対象","excluded":"除外","sync-now":"今すぐ同期","test-connection":"接続テスト","section-repo":"リポジトリ設定","section-files":"同期中のファイル","url":"リポジトリ URL","branch":"ブランチ","folder":"リポジトリ内のフォルダ（任意）","username":"ユーザー名（空欄なら Bearer トークン送信）","secret":"トークンまたはパスワード","secret-kept":"トークンまたはパスワード（保存済み・空欄で維持）","save":"設定を保存","forget":"トークンを削除","include":"除外文書を再同期","grant":"この端末で接続許可が必要なオリジン:"}}}"#
 );
 
 refmd_plugin_sdk::templates! {
@@ -44,7 +44,7 @@ refmd_plugin_sdk::style!(include_str!("../style.css"));
 
 refmd_plugin_sdk::plugin!(crate::GitPlugin);
 
-/// The plugin's instance state.
+/// The plugin's in-memory state.
 #[derive(Default)]
 pub struct GitPlugin {
     settings: Settings,
@@ -68,12 +68,21 @@ struct CommandRun {
 }
 
 #[derive(Deserialize)]
+struct ViewOpen {
+    view: String,
+    #[serde(default)]
+    workspace: Option<String>,
+}
+
+#[derive(Deserialize)]
 struct ViewEvent {
     view: String,
+    #[serde(default)]
+    workspace: Option<String>,
     event: Event,
 }
 
-/// What the user did in the dialog (docs/plugins.md, section 5.4).
+/// What the user did in the panel or dialog (docs/plugins.md, section 5.4).
 #[derive(Deserialize)]
 struct Event {
     target: String,
@@ -90,6 +99,24 @@ impl Plugin for GitPlugin {
 }
 
 impl GitPlugin {
+    fn is_japanese(&self) -> bool {
+        self.language.starts_with("ja")
+    }
+
+    fn active_workspace(&self, host: &mut dyn Host, explicit: Option<&str>) -> Option<String> {
+        if let Some(ws) = explicit.filter(|s| !s.is_empty()) {
+            return Some(ws.to_owned());
+        }
+        if let Some(form) = &self.form
+            && !form.workspace.is_empty()
+        {
+            return Some(form.workspace.clone());
+        }
+        host.documents(None)
+            .ok()
+            .and_then(|docs| docs.into_iter().next().map(|d| d.workspace))
+    }
+
     /// Handles a request with the given host functions.
     pub fn handle_with(
         &mut self,
@@ -127,41 +154,90 @@ impl GitPlugin {
                     other => Err(Error::new("not_found", other)),
                 }
             }
+            "view.open" | "view.theme" => {
+                let open: ViewOpen = params(request)?;
+                if open.view != PANEL_VIEW && open.view != VIEW {
+                    return Err(Error::new("not_found", open.view));
+                }
+                let Some(workspace) = self.active_workspace(host, open.workspace.as_deref()) else {
+                    let msg = if self.is_japanese() {
+                        "ワークスペースを開くと Git 同期を設定できます。"
+                    } else {
+                        "Open a workspace to configure Git synchronization."
+                    };
+                    return Ok(self.message_view(msg));
+                };
+                let form = Form::load(host, &self.settings, &workspace).map_err(failed)?;
+                let view = form.view();
+                self.form = Some(form);
+                Ok(view)
+            }
             "view.event" => {
                 let event: ViewEvent = params(request)?;
-                if event.view != VIEW {
+                if event.view != VIEW && event.view != PANEL_VIEW {
                     return Err(Error::new("not_found", event.view));
                 }
-                let mut form = self
-                    .form
-                    .take()
-                    .ok_or_else(|| Error::invalid("the dialog is closed"))?;
+                let mut form = match self.form.take() {
+                    Some(form) => form,
+                    None => {
+                        let workspace = self
+                            .active_workspace(host, event.workspace.as_deref())
+                            .ok_or_else(|| Error::invalid("open a workspace first"))?;
+                        Form::load(host, &self.settings, &workspace).map_err(failed)?
+                    }
+                };
+                let ja = self.is_japanese();
                 // The fields as the user left them, then what was pressed.
                 for (field, value) in &event.event.fields {
                     form.set(field, value);
                 }
                 let event = event.event;
+                form.status_error = false;
                 match event.target.as_str() {
                     // The form submitted, by Save or Enter in a field.
-                    "save" | "git-form" => {
-                        form.status = Some(match form.save(host) {
-                            Ok(_) => "Saved.".into(),
-                            Err(message) => message,
-                        });
-                    }
-                    "sync" => {
-                        form.status = Some(match form.save(host) {
-                            Ok(_) => match sync::synchronize(host, &self.settings, &form.workspace)
-                            {
-                                Ok(outcome) => outcome.summary(),
-                                Err(error) => error.to_string(),
-                            },
-                            Err(message) => message,
-                        });
-                    }
+                    "save" | "git-form" => match form.save(host) {
+                        Ok(_) => {
+                            form.status = Some(if ja {
+                                "設定を保存しました。".into()
+                            } else {
+                                "Saved.".into()
+                            });
+                        }
+                        Err(message) => {
+                            form.status = Some(message);
+                            form.status_error = true;
+                        }
+                    },
+                    "test" => match form.test_connection(host, ja) {
+                        Ok(message) => form.status = Some(message),
+                        Err(message) => {
+                            form.status = Some(message);
+                            form.status_error = true;
+                        }
+                    },
+                    "sync" => match form.save(host) {
+                        Ok(_) => match sync::synchronize(host, &self.settings, &form.workspace) {
+                            Ok(outcome) => {
+                                form.refresh_state(host);
+                                form.status = Some(outcome.summary());
+                            }
+                            Err(error) => {
+                                form.status = Some(error.to_string());
+                                form.status_error = true;
+                            }
+                        },
+                        Err(message) => {
+                            form.status = Some(message);
+                            form.status_error = true;
+                        }
+                    },
                     "forget" => {
                         form.forget_secret(host).map_err(failed)?;
-                        form.status = Some("The secret was deleted from this device.".into());
+                        form.status = Some(if ja {
+                            "この端末からトークンを削除しました。".into()
+                        } else {
+                            "The secret was deleted from this device.".into()
+                        });
                     }
                     "include" => {
                         let mut data: Data =
@@ -171,9 +247,14 @@ impl GitPlugin {
                         data.state.excluded.clear();
                         host.data_set(&form.workspace, &serde_json::to_value(&data).expect("JSON"))
                             .map_err(failed)?;
-                        form.status = Some(format!(
-                            "{count} documents will be exported again at the next synchronization."
-                        ));
+                        form.refresh_state(host);
+                        form.status = Some(if ja {
+                            format!("{count} 件の文書を次回の同期対象に戻しました。")
+                        } else {
+                            format!(
+                                "{count} documents will be exported again at the next synchronization."
+                            )
+                        });
                     }
                     // A field left, as `change`.
                     control => form.set(control, &event.value),

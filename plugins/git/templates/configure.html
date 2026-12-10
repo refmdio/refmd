@@ -1,22 +1,59 @@
 <form id="git-form" class="git">
-  <h2>{{ t("title") }}</h2>
-  <p class="muted">{{ t("intro") }}</p>
-  <label for="url">{{ t("url") }}</label>
-  <input id="url" value="{{ url }}" placeholder="https://example.com/team/notes.git">
-  <label for="branch">{{ t("branch") }}</label>
-  <input id="branch" value="{{ branch }}">
-  <label for="folder">{{ t("folder") }}</label>
-  <input id="folder" value="{{ folder }}">
-  <label for="username">{{ t("username") }}</label>
-  <input id="username" value="{{ username }}">
-  <label for="secret">{% if has_secret %}{{ t("secret-kept") }}{% else %}{{ t("secret") }}{% endif %}</label>
-  <input id="secret" type="password" value="">
-  <div class="actions">
-    <button id="save" type="submit">{{ t("save") }}</button>
-    <button id="sync">{{ t("sync") }}</button>
-    <button id="forget">{{ t("forget") }}</button>
-    <button id="include">{{ t("include") }}</button>
+  <div class="git-head">
+    <h2>{{ t("title") }}</h2>
+    {% if connected %}
+    <span class="badge ok">{{ t("state-connected") }}</span>
+    {% elif configured %}
+    <span class="badge">{{ t("state-configured") }}</span>
+    {% else %}
+    <span class="badge">{{ t("state-unconfigured") }}</span>
+    {% endif %}
   </div>
-  {% if origin %}<p class="muted">{{ t("grant") }} {{ origin }}</p>{% endif %}
-  {% if status %}<p id="status" class="status" role="status">{{ status }}</p>{% endif %}
+  <p class="muted">{{ t("intro") }}</p>
+
+  <div class="summary-card">
+    <div class="stats">
+      {% if commit_short %}<span>HEAD <span class="mono">{{ commit_short }}</span></span>{% endif %}
+      <span>{{ t("tracked") }}: {{ tracked_count }}</span>
+      {% if excluded_count %}<span>{{ t("excluded") }}: {{ excluded_count }}</span>{% endif %}
+    </div>
+    <div class="actions">
+      <button id="sync" class="primary">{{ t("sync-now") }}</button>
+      <button id="test">{{ t("test-connection") }}</button>
+    </div>
+  </div>
+
+  {% if status %}<p id="status" class="status{% if status_error %} failed{% endif %}" role="status">{{ status }}</p>{% endif %}
+
+  <div class="section">
+    <p class="section-title">{{ t("section-repo") }}</p>
+    <label for="url">{{ t("url") }}</label>
+    <input id="url" value="{{ url }}" placeholder="https://github.com/team/notes.git">
+    <label for="branch">{{ t("branch") }}</label>
+    <input id="branch" value="{{ branch }}" placeholder="main">
+    <label for="folder">{{ t("folder") }}</label>
+    <input id="folder" value="{{ folder }}" placeholder="docs/notes">
+    <label for="username">{{ t("username") }}</label>
+    <input id="username" value="{{ username }}">
+    <label for="secret">{% if has_secret %}{{ t("secret-kept") }}{% else %}{{ t("secret") }}{% endif %}</label>
+    <input id="secret" type="password" value="">
+    <div class="actions">
+      <button id="save" type="submit">{{ t("save") }}</button>
+      {% if has_secret %}<button id="forget" class="danger">{{ t("forget") }}</button>{% endif %}
+      {% if excluded_count %}<button id="include">{{ t("include") }}</button>{% endif %}
+    </div>
+  </div>
+
+  {% if origin %}<p class="muted">{{ t("grant") }} <span class="mono">{{ origin }}</span></p>{% endif %}
+
+  {% if tracked_files %}
+  <div class="section">
+    <p class="section-title">{{ t("section-files") }}</p>
+    <div class="file-list">
+      {% for path in tracked_files %}
+      <span class="mono">{{ path }}</span>
+      {% endfor %}
+    </div>
+  </div>
+  {% endif %}
 </form>
