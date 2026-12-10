@@ -66,7 +66,7 @@
               inputs.hax.packages.${system}.default
             ];
           env =
-            baseEnv
+            builtins.removeAttrs baseEnv [ "LD_LIBRARY_PATH" ]
             // {
               REFMD_PROVERIF = "${pkgs.proverif}/bin/proverif";
             }

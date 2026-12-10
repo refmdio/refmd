@@ -84,6 +84,7 @@ jobs:
           path: |
             deps
             _build
+            priv/native
             .nix-mix
             .nix-hex
             ~/.cache/rekindle/tools
@@ -148,6 +149,7 @@ jobs:
           path: |
             deps
             _build
+            priv/native
             .nix-mix
             .nix-hex
           key: mix-dev-${{ runner.os }}-otp-29-elixir-1.20-${{ hashFiles('mix.lock') }}
@@ -170,6 +172,7 @@ jobs:
             mix local.hex --force
             mix local.rebar --force
             mix deps.get
+            test -f priv/native/refmd_nif.so || mix compile --force
             mix compile
             mix ecto.create
             mix ecto.migrate
@@ -219,7 +222,7 @@ jobs:
           POSTGRES_PASSWORD: ci-only-password
           REFMD_IMAGE: refmd:ci
         run: |
-          jwk=$(docker run --rm refmd:ci /app/bin/refmd eval 'Refmd.Release.gen_oauth_key()')
+          jwk=$(docker run --rm refmd:ci /app/bin/refmd eval 'Refmd.Release.gen_oauth_key()' | grep '^{' | tail -n 1)
           {
             echo "PHX_HOST=localhost"
             echo "SECRET_KEY_BASE=$(openssl rand -hex 48)"
