@@ -11,7 +11,7 @@
 //! settings, in the shared registry.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -42,12 +42,19 @@ const REQUEST_LIMIT: f64 = 2_000.;
 /// The largest SVG a renderer may return (section 6).
 const MAX_SVG: usize = 4 << 20;
 
+/// Maximum number of rendered plugin drawings kept in memory in the web client.
+const MAX_RENDER_CACHE: usize = 64;
+
+/// Idle duration (ms) after which a stateless renderer plugin worker is
+/// terminated so the browser can reclaim its V8 isolate and WASM linear memory.
+const RENDERER_IDLE_MS: i32 = 30_000;
+
 /// What the page keeps of a plugin while it runs.
 #[derive(Default)]
 struct Running {
-    /// The module, fetched, checked, and limited.
-    module: RefCell<Option<Rc<Vec<u8>>>>,
     instance: RefCell<Option<Rc<Instance>>>,
+    /// Monotonic counter incremented on every request; used by idle cleanup.
+    activity: Cell<u64>,
     /// Requests run one at a time.
     busy: futures::lock::Mutex<()>,
 }
@@ -303,10 +310,14 @@ impl WebPlugins {
             }
             let running = this.running(&plugin);
             let _turn = running.busy.lock().await;
+            let ticket = running.activity.get().wrapping_add(1);
+            running.activity.set(ticket);
             let instance = this.instance(&entry, &running).await?;
             let result = instance.request(&method, &params, &documents, limit).await;
             if instance.dead.get() {
                 running.instance.borrow_mut().take();
+            } else if method == "render" && entry.manifest.contributes.document_types.is_empty() {
+                schedule_idle_terminate(Rc::downgrade(&running), ticket);
             }
             result
         })
@@ -323,25 +334,23 @@ impl WebPlugins {
         {
             return Ok(instance);
         }
-        let cached = running.module.borrow().clone();
-        let module = match cached {
-            Some(module) => module,
-            None => {
-                let bytes = match (&plugin.module, self.files.get(&plugin.manifest.id)) {
-                    (Some(module), _) => module.to_vec(),
-                    (None, Some(file)) => {
-                        crate::web::fonts::fetch_verified(&format!("{PATH}{file}"), &plugin.hash)
-                            .await
-                            .map_err(PluginError::failed)?
-                    }
-                    (None, None) => return Err(PluginError::failed("the module is missing")),
-                };
-                Rc::new(refmd_plugins::browser::limit_memory(&bytes)?)
+        // Fetch and limit the module on demand without retaining the raw bytes
+        // in main-thread WASM linear memory (official plugins are served from
+        // the browser HTTP / Service Worker cache).
+        let bytes = match (&plugin.module, self.files.get(&plugin.manifest.id)) {
+            (Some(module), _) => module.to_vec(),
+            (None, Some(file)) => {
+                crate::web::fonts::fetch_verified(&format!("{PATH}{file}"), &plugin.hash)
+                    .await
+                    .map_err(PluginError::failed)?
             }
+            (None, None) => return Err(PluginError::failed("the module is missing")),
         };
-        *running.module.borrow_mut() = Some(module.clone());
+        let module = refmd_plugins::browser::limit_memory(&bytes)?;
+        drop(bytes);
         let info = plugin.info();
         let instance = Instance::start(self, &info, &module).await?;
+        drop(module);
         let activate = json!({
             "capabilities": plugin
                 .record
@@ -614,10 +623,12 @@ impl Instance {
                 .map(|grant| JsValue::from(String::from(grant.clone())))
                 .collect::<Array>(),
         );
-        set("module", &Uint8Array::from(module).buffer());
+        let module_buf = Uint8Array::from(module).buffer();
+        set("module", &module_buf);
         set("channel", &channel);
+        let transfer = Array::of1(&module_buf);
         worker
-            .post_message(&message)
+            .post_message_with_transfer(&message, &transfer)
             .map_err(|error| PluginError::failed(format!("{error:?}")))?;
         let started = started
             .await
@@ -882,12 +893,71 @@ struct Key {
 }
 
 /// The renderings of the web client's renderer plugins, for previews. The
+/// Terminates a stateless renderer plugin's worker after [`RENDERER_IDLE_MS`]
+/// of inactivity so the browser reclaims its V8 isolate and WASM linear memory.
+fn schedule_idle_terminate(running: std::rc::Weak<Running>, ticket: u64) {
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    let callback = Closure::once_into_js(move || {
+        let Some(running) = running.upgrade() else {
+            return;
+        };
+        if running.activity.get() != ticket {
+            return;
+        }
+        if running.busy.try_lock().is_some() {
+            // Dropping the `Rc<Instance>` calls `worker.terminate()`.
+            running.instance.borrow_mut().take();
+        }
+    });
+    let _ = window.set_timeout_with_callback_and_timeout_and_arguments_0(
+        callback.unchecked_ref(),
+        RENDERER_IDLE_MS,
+    );
+}
+
+#[derive(Default)]
+struct RenderCache {
+    entries: HashMap<Key, Rendered>,
+    order: VecDeque<Key>,
+}
+
+impl RenderCache {
+    fn get(&self, key: &Key) -> Option<&Rendered> {
+        self.entries.get(key)
+    }
+
+    fn insert(&mut self, key: Key, value: Rendered) {
+        if !self.entries.contains_key(&key) {
+            self.order.push_back(key.clone());
+        }
+        self.entries.insert(key, value);
+        while self.entries.len() > MAX_RENDER_CACHE {
+            if let Some(oldest) = self.order.pop_front() {
+                self.entries.remove(&oldest);
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.order.clear();
+    }
+
+    fn values(&self) -> std::collections::hash_map::Values<'_, Key, Rendered> {
+        self.entries.values()
+    }
+}
+
 /// preview's Markdown view reads them on any thread; the page renders.
 pub struct WebRenderers {
     /// The languages rendered, and the plugin of each, which follow the
     /// plugins turned on and off.
     languages: Arc<Mutex<BTreeMap<String, String>>>,
-    cache: Arc<Mutex<HashMap<Key, Rendered>>>,
+    cache: Arc<Mutex<RenderCache>>,
     generation: Arc<AtomicU64>,
     jobs: mpsc::UnboundedSender<Key>,
 }
