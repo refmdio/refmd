@@ -576,7 +576,9 @@ fn plugins_entity<T: Transport>(
                     this.run_plugin_command(plugin, command, window, cx);
                 }
                 PluginsEvent::OpenSettings { plugin } => {
-                    this.open_plugin_settings(plugin, window, cx);
+                    window.close_dialog(cx);
+                    let page = format!("plugin:{plugin}");
+                    this.open_settings(Some(&page), window, cx);
                 }
                 PluginsEvent::OpenSharedPlugins => {
                     window.close_dialog(cx);

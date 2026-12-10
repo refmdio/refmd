@@ -27,9 +27,12 @@ type Content = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
 /// A page of a dialog of pages, such as the settings.
 #[derive(Clone)]
 pub struct SettingsPage {
-    pub id: &'static str,
+    pub id: SharedString,
     pub icon: Icon,
     pub label: SharedString,
+    /// Optional sidebar section heading rendered above a group of pages
+    /// (for example, plugin settings panels below the built-in pages).
+    section: Option<SharedString>,
     /// Whether the page is drawn as a protected surface (themes section 8),
     /// as the account's and the plugins' permissions are.
     protected: bool,
@@ -38,18 +41,25 @@ pub struct SettingsPage {
 
 impl SettingsPage {
     pub fn new(
-        id: &'static str,
+        id: impl Into<SharedString>,
         icon: impl Into<Icon>,
         label: impl Into<SharedString>,
         content: impl Fn(&mut Window, &mut App) -> AnyElement + 'static,
     ) -> Self {
         Self {
-            id,
+            id: id.into(),
             icon: icon.into(),
             label: label.into(),
+            section: None,
             protected: false,
             content: Rc::new(content),
         }
+    }
+
+    /// Places this page under a sidebar section heading in [`PagedView`].
+    pub fn in_section(mut self, section: impl Into<SharedString>) -> Self {
+        self.section = Some(section.into());
+        self
     }
 
     /// Draws the page as a protected surface, in the theme's colors raised
@@ -61,7 +71,7 @@ impl SettingsPage {
 
     /// A page that shows one view.
     pub fn view(
-        id: &'static str,
+        id: impl Into<SharedString>,
         icon: impl Into<Icon>,
         label: impl Into<SharedString>,
         view: impl Into<AnyView>,
@@ -159,13 +169,13 @@ impl PagedView {
     }
 
     /// The page shown, by its id.
-    pub fn selected(&self) -> Option<&'static str> {
-        self.pages.get(self.selected).map(|page| page.id)
+    pub fn selected(&self) -> Option<&str> {
+        self.pages.get(self.selected).map(|page| page.id.as_ref())
     }
 
     /// Shows a page, by its id.
     pub fn select(&mut self, id: &str, cx: &mut Context<Self>) {
-        if let Some(index) = self.pages.iter().position(|page| page.id == id) {
+        if let Some(index) = self.pages.iter().position(|page| page.id.as_ref() == id) {
             self.show(index, cx);
         }
     }
@@ -203,6 +213,7 @@ impl Render for PagedView {
             .w(rems(NAV))
             .flex_none()
             .h_full()
+            .overflow_y_scroll()
             .px_2()
             .py_3()
             .gap_0p5()
@@ -219,31 +230,61 @@ impl Render for PagedView {
                         .child(group),
                 )
             })
-            .children(self.pages.iter().enumerate().map(|(index, page)| {
-                let on = index == selected;
-                div()
-                    .id(("settings-page", index))
-                    .role(Role::Tab)
-                    .aria_label(page.label.clone())
-                    .aria_selected(on)
-                    .test_support()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .h(rems(1.6875))
-                    .px_2()
-                    .rounded(rems(0.5))
-                    .text_size(rems(0.875))
-                    // The shown page and the one under the pointer are
-                    // tinted with the text's color.
-                    .when(on, |this| this.bg(theme.foreground.opacity(0.067)))
-                    .when(!on, |this| {
-                        this.hover(|this| this.bg(theme.foreground.opacity(0.067)))
-                    })
-                    .child(page.icon.clone().small().text_color(theme.muted_foreground))
-                    .child(page.label.clone())
-                    .on_click(cx.listener(move |this, _, _, cx| this.show(index, cx)))
-            }));
+            .children({
+                let mut items: Vec<AnyElement> = Vec::with_capacity(self.pages.len());
+                let mut current_section: Option<&SharedString> = None;
+                for (index, page) in self.pages.iter().enumerate() {
+                    if let Some(section) = page.section.as_ref()
+                        && current_section != Some(section)
+                    {
+                        current_section = Some(section);
+                        items.push(
+                            div()
+                                .pt_3()
+                                .px_2()
+                                .pb_1()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.muted_foreground)
+                                .child(section.clone())
+                                .into_any_element(),
+                        );
+                    }
+                    let on = index == selected;
+                    items.push(
+                        div()
+                            .id(("settings-page", index))
+                            .role(Role::Tab)
+                            .aria_label(page.label.clone())
+                            .aria_selected(on)
+                            .test_support()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .h(rems(1.6875))
+                            .px_2()
+                            .rounded(rems(0.5))
+                            .text_size(rems(0.875))
+                            // The shown page and the one under the pointer are
+                            // tinted with the text's color.
+                            .when(on, |this| this.bg(theme.foreground.opacity(0.067)))
+                            .when(!on, |this| {
+                                this.hover(|this| this.bg(theme.foreground.opacity(0.067)))
+                            })
+                            .child(page.icon.clone().small().text_color(theme.muted_foreground))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .child(page.label.clone()),
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| this.show(index, cx)))
+                            .into_any_element(),
+                    );
+                }
+                items
+            });
         let content = page.map(|page| {
             let column = v_flex()
                 .id("settings-content")
@@ -847,6 +888,25 @@ impl<B: Hooks> Workbench<B> {
             tr("command.keyboard_shortcuts"),
             shortcuts,
         ));
+        // Mount settings panels contributed by enabled personal plugins (section 6.16).
+        if let Some(host) = self.plugin_host() {
+            let shared_ids: std::collections::BTreeSet<String> = self
+                .workspace
+                .map(|ws| {
+                    self.shared_plugins_for(ws)
+                        .plugins
+                        .keys()
+                        .cloned()
+                        .collect()
+                })
+                .unwrap_or_default();
+            let section = tr("plugins.title");
+            for info in super::plugins::enabled(host.as_ref()) {
+                if super::plugins::has_settings(&info) && !shared_ids.contains(&info.id) {
+                    pages.push(self.plugin_settings_page(&host, &info, section.clone(), cx));
+                }
+            }
+        }
         open_paged_dialog(
             tr("shell.settings"),
             Some(tr("settings.options")),
@@ -855,6 +915,36 @@ impl<B: Hooks> Workbench<B> {
             window,
             cx,
         )
+    }
+
+    /// Builds a [`SettingsPage`] backed by a plugin's `"settings"` view
+    /// (docs/plugins.md, section 6.16).
+    fn plugin_settings_page(
+        &mut self,
+        host: &Rc<dyn super::plugins::PluginHost>,
+        info: &super::plugins::PluginInfo,
+        section: SharedString,
+        cx: &mut Context<Self>,
+    ) -> SettingsPage {
+        let view = cx.new(|cx| {
+            super::plugins::view::PluginView::open(
+                host.clone(),
+                info.id.clone(),
+                "settings",
+                "settings",
+                None,
+                format!("plugin-settings-{}", info.id),
+                cx,
+            )
+        });
+        self.watch_view(&view, cx);
+        SettingsPage::view(
+            format!("plugin:{}", info.id),
+            Icon::new(gpui_kit::assets::IconName::Puzzle),
+            info.name(),
+            view,
+        )
+        .in_section(section)
     }
 
     /// Opens the selected workspace's dialog, at a page when it is given:
@@ -873,13 +963,21 @@ impl<B: Hooks> Workbench<B> {
             .map(super::workbench::workspace_name)
             .unwrap_or_default();
         let mut pages = B::workspace_pages(self, workspace, window, cx);
-        if self.plugin_host().is_some() {
+        if let Some(host) = self.plugin_host() {
             let shared = shared_plugins_page(cx.entity().downgrade(), workspace);
             let insert_at = pages
                 .iter()
                 .position(|p| p.id == "trash")
                 .unwrap_or(pages.len());
             pages.insert(insert_at, shared);
+            // Mount settings panels contributed by enabled shared plugins (section 6.16).
+            let shared_cfg = self.shared_plugins_for(workspace);
+            let section = tr("plugins.shared_title");
+            for info in super::plugins::enabled(host.as_ref()) {
+                if super::plugins::has_settings(&info) && shared_cfg.is_enabled(&info.id) {
+                    pages.push(self.plugin_settings_page(&host, &info, section.clone(), cx));
+                }
+            }
         }
         if pages.is_empty() {
             return None;
@@ -932,6 +1030,8 @@ fn shared_plugins_page<B: Hooks>(
                     });
                 let version = info.map(|p| p.manifest.version.clone()).unwrap_or_default();
                 let is_installed = info.is_some();
+                let has_settings_view =
+                    enabled && info.is_some_and(super::plugins::has_settings);
                 let installable = (!is_installed
                     || info.is_some_and(|p| {
                         !p.official
@@ -946,8 +1046,10 @@ fn shared_plugins_page<B: Hooks>(
                 let wb_toggle = workbench.clone();
                 let wb_move = workbench.clone();
                 let wb_install = workbench.clone();
+                let wb_settings = workbench.clone();
                 let toggle_id = plugin_id.clone();
                 let move_id = plugin_id.clone();
+                let settings_page_id = format!("plugin:{plugin_id}");
                 rows.push(
                     h_flex()
                         .id(("shared-plugin-row", index))
@@ -1011,6 +1113,30 @@ fn shared_plugins_page<B: Hooks>(
                                                     wb.install_shared_plugin(
                                                         url.clone(),
                                                         hash.clone(),
+                                                        window,
+                                                        cx,
+                                                    );
+                                                })
+                                                .ok();
+                                        }),
+                                    )
+                                })
+                                .when(has_settings_view, |this| {
+                                    this.child(
+                                        Button::new(SharedString::from(format!(
+                                            "shared-plugin-settings-{index}"
+                                        )))
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(gpui_kit::assets::IconName::Settings)
+                                        .tooltip(tr("plugins.settings"))
+                                        .accessibility_label(tr("plugins.settings"))
+                                        .on_click(move |_, window, cx| {
+                                            window.close_dialog(cx);
+                                            wb_settings
+                                                .update(cx, |wb, cx| {
+                                                    wb.open_workspace_dialog(
+                                                        Some(&settings_page_id),
                                                         window,
                                                         cx,
                                                     );

@@ -1,0 +1,43 @@
+<div class="slides-settings">
+  <p class="slides-settings-hint">{{t "settings_hint"}}</p>
+
+  <div class="slides-setting-row">
+    <div class="slides-setting-label">
+      <div class="slides-setting-title">{{t "default_theme"}}</div>
+    </div>
+    <div class="slides-setting-choices">
+      <button class="slides-chip{{#if theme_default}} active{{/if}}" data-on-click="set-theme:default">default</button>
+      <button class="slides-chip{{#if theme_gaia}} active{{/if}}" data-on-click="set-theme:gaia">gaia</button>
+      <button class="slides-chip{{#if theme_uncover}} active{{/if}}" data-on-click="set-theme:uncover">uncover</button>
+      <button class="slides-chip{{#if theme_dark}} active{{/if}}" data-on-click="set-theme:dark">dark</button>
+    </div>
+  </div>
+
+  <div class="slides-setting-row">
+    <div class="slides-setting-label">
+      <div class="slides-setting-title">{{t "default_size"}}</div>
+    </div>
+    <div class="slides-setting-choices">
+      <button class="slides-chip{{#if size_16_9}} active{{/if}}" data-on-click="set-size:16:9">16:9</button>
+      <button class="slides-chip{{#if size_4_3}} active{{/if}}" data-on-click="set-size:4:3">4:3</button>
+    </div>
+  </div>
+
+  <div class="slides-setting-row">
+    <div class="slides-setting-label">
+      <div class="slides-setting-title">{{t "default_paginate"}}</div>
+    </div>
+    <div class="slides-setting-choices">
+      <button class="slides-chip{{#if default_paginate}} active{{/if}}" data-on-click="toggle-paginate">{{#if default_paginate}}{{t "on"}}{{else}}{{t "off"}}{{/if}}</button>
+    </div>
+  </div>
+
+  <div class="slides-setting-row">
+    <div class="slides-setting-label">
+      <div class="slides-setting-title">{{t "default_follow"}}</div>
+    </div>
+    <div class="slides-setting-choices">
+      <button class="slides-chip{{#if default_follow}} active{{/if}}" data-on-click="toggle-default-follow">{{#if default_follow}}{{t "on"}}{{else}}{{t "off"}}{{/if}}</button>
+    </div>
+  </div>
+</div>
