@@ -140,6 +140,10 @@ pub struct RenderedEditor<B: Hooks> {
     /// across repaints so re-entering the same character after closing a preview
     /// card with Escape still triggers `notify_document_hover`.
     hovered_link_url: HoveredLink,
+    /// Link URL pressed on `MouseDown` inside a rendered inline span so that
+    /// same-frame fast clicks activate the link before the parent block's
+    /// `on_click` can steal focus into edit mode.
+    pending_link_click: Rc<std::cell::RefCell<Option<String>>>,
     /// Document-level undo/redo stacks `(text, caret_byte)` so undo survives
     /// Enter, line switches, and table edits across the shared `TextareaState`.
     undo_stack: Vec<(String, usize)>,
@@ -263,6 +267,7 @@ impl<B: Hooks> RenderedEditor<B> {
             doc_selection: None,
             pending_click: Rc::new(Cell::new(None)),
             hovered_link_url: Rc::new(std::cell::RefCell::new(None)),
+            pending_link_click: Rc::new(std::cell::RefCell::new(None)),
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
             scroll_to_caret: Rc::new(Cell::new(false)),
@@ -3623,9 +3628,80 @@ impl<B: Hooks> RenderedEditor<B> {
             let tooltip_links = hover_links.clone();
             let hovered_for_hover = self.hovered_link_url.clone();
             let hovered_for_move = self.hovered_link_url.clone();
-            let urls: Vec<String> = rendered.links.into_iter().map(|(_, u)| u).collect();
+            let down_links: Vec<(Range<usize>, String)> = rendered.links.clone();
+            let up_links: Vec<(Range<usize>, String)> = rendered.links;
+            let text_layout_down = styled.layout().clone();
+            let text_layout_up = styled.layout().clone();
+            let pending_down = self.pending_link_click.clone();
+            let pending_up = self.pending_link_click.clone();
             let entity = cx.entity().downgrade();
             div()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    move |event: &MouseDownEvent, _window, cx| {
+                        let hit = text_layout_down
+                            .index_for_position(event.position)
+                            .ok()
+                            .and_then(|offset| {
+                                down_links
+                                    .iter()
+                                    .find(|(range, _)| range.contains(&offset))
+                                    .map(|(_, url)| url.clone())
+                            });
+                        if let Some(url) = hit {
+                            *pending_down.borrow_mut() = Some(url);
+                            cx.stop_propagation();
+                        } else {
+                            *pending_down.borrow_mut() = None;
+                        }
+                    },
+                )
+                .on_mouse_up(
+                    MouseButton::Left,
+                    move |event: &MouseUpEvent, window, cx| {
+                        let Some(pressed_url) = pending_up.borrow_mut().take() else {
+                            return;
+                        };
+                        let released_url = text_layout_up
+                            .index_for_position(event.position)
+                            .ok()
+                            .and_then(|offset| {
+                                up_links
+                                    .iter()
+                                    .find(|(range, _)| range.contains(&offset))
+                                    .map(|(_, url)| url.clone())
+                            });
+                        if released_url.as_deref() == Some(pressed_url.as_str()) {
+                            cx.stop_propagation();
+                            if let Some(fn_id) = pressed_url.strip_prefix("#fn:") {
+                                let fn_id = fn_id.to_owned();
+                                let _ = entity.update(cx, |this, cx| {
+                                    this.jump_to_footnote(&fn_id, window, cx);
+                                });
+                            } else if let Some(block_id) = pressed_url.strip_prefix("#^") {
+                                let block_id = block_id.to_owned();
+                                let _ = entity.update(cx, |this, cx| {
+                                    this.jump_to_block_id(&block_id, window, cx);
+                                });
+                            } else if let Some(heading) = pressed_url.strip_prefix('#') {
+                                let heading = heading.to_owned();
+                                let _ = entity.update(cx, |this, cx| {
+                                    this.jump_to_heading(&heading, window, cx);
+                                });
+                            } else if super::links::classify(&pressed_url)
+                                == super::links::LinkTarget::Refused
+                                && !pressed_url.contains(':')
+                            {
+                                let target = pressed_url.clone();
+                                let _ = entity.update(cx, |this, cx| {
+                                    this.open_wikilink(&target, window, cx);
+                                });
+                            } else {
+                                super::links::activate(&pressed_url, window, cx);
+                            }
+                        }
+                    },
+                )
                 .on_mouse_move(move |event: &MouseMoveEvent, window, cx| {
                     let entry = hovered_for_move.borrow().clone();
                     if let Some((url, anchor)) = entry {
@@ -3669,29 +3745,10 @@ impl<B: Hooks> RenderedEditor<B> {
                                     _ => None,
                                 })
                         })
-                        .on_click(ranges, move |idx, window, cx| {
-                            if let Some(url) = urls.get(idx) {
-                                cx.stop_propagation();
-                                if let Some(fn_id) = url.strip_prefix("#fn:") {
-                                    let fn_id = fn_id.to_owned();
-                                    let _ = entity.update(cx, |this, cx| {
-                                        this.jump_to_footnote(&fn_id, window, cx);
-                                    });
-                                } else if let Some(block_id) = url.strip_prefix("#^") {
-                                    let block_id = block_id.to_owned();
-                                    let _ = entity.update(cx, |this, cx| {
-                                        this.jump_to_block_id(&block_id, window, cx);
-                                    });
-                                } else if let Some(heading) = url.strip_prefix('#') {
-                                    let heading = heading.to_owned();
-                                    let _ = entity.update(cx, |this, cx| {
-                                        this.jump_to_heading(&heading, window, cx);
-                                    });
-                                } else {
-                                    super::links::activate(url, window, cx);
-                                }
-                            }
-                        }),
+                        // Keep clickable ranges registered so GPUI sets the
+                        // pointer cursor over links; actual click activation
+                        // runs on the wrapper div's mouse_down/mouse_up above.
+                        .on_click(ranges, |_, _, _| {}),
                 )
                 .into_any_element()
         }
@@ -5357,6 +5414,36 @@ impl<B: Hooks> Render for RenderedEditor<B> {
 }
 
 impl<B: Hooks> RenderedEditor<B> {
+    /// Resolves a `[[Title]]` or `[[Title#Heading]]` wikilink against the
+    /// current workspace's documents and opens the matching document.
+    fn open_wikilink(&mut self, target: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let (doc_title, _heading) = match target.split_once('#') {
+            Some((title, heading)) => (title.trim(), Some(heading.trim())),
+            None => (target.trim(), None),
+        };
+        if doc_title.is_empty() {
+            return;
+        }
+        let workspace = self.editor.read(cx).workspace();
+        let reply = self.backend.documents(workspace);
+        let title_owned = doc_title.to_owned();
+        let fallback_url = target.to_owned();
+        super::backend::settle_in(self, window, cx, reply, move |_, result, window, cx| {
+            if let Ok(docs) = result
+                && let Some(doc) = docs.iter().find(|doc| {
+                    !doc.is_folder()
+                        && doc.trashed.is_none()
+                        && doc.title.trim().eq_ignore_ascii_case(&title_owned)
+                })
+            {
+                let link = super::links::document_link(workspace, doc.resource);
+                super::links::activate(&link, window, cx);
+            } else {
+                super::links::activate(&fallback_url, window, cx);
+            }
+        });
+    }
+
     fn render_empty_line_nvim_cursor(&self, cx: &App) -> Option<AnyElement> {
         let ed = self.editor.read(cx);
         if !ed.nvim_ready() || matches!(ed.nvim_state().mode, super::nvim::NvimMode::Insert) {

@@ -1012,6 +1012,69 @@ fn render_inline_span(
                     i += 1;
                 }
             }
+            b'<' => {
+                if let Some(rel_close) = source[i + 1..to].find('>') {
+                    let close = i + 1 + rel_close;
+                    let candidate = &source[i + 1..close];
+                    let is_autolink = (candidate.starts_with("https://")
+                        || candidate.starts_with("http://")
+                        || candidate.starts_with("mailto:"))
+                        && !candidate.chars().any(char::is_whitespace);
+                    if is_autolink {
+                        let s = out.len();
+                        out.push_str(candidate);
+                        let e = out.len();
+                        push_highlight(highlights, s..e, merge_highlight(base, palette.link));
+                        links.push((s..e, candidate.to_owned()));
+                        i = close + 1;
+                        continue;
+                    }
+                }
+                let s = out.len();
+                out.push('<');
+                push_highlight(highlights, s..out.len(), base);
+                i += 1;
+            }
+            b'h' if (i == 0 || !bytes[i - 1].is_ascii_alphanumeric())
+                && (source[i..to].starts_with("https://")
+                    || source[i..to].starts_with("http://")) =>
+            {
+                let scheme_len = if source[i..to].starts_with("https://") {
+                    8
+                } else {
+                    7
+                };
+                let mut end = i + scheme_len;
+                while end < to {
+                    let ch = source[end..to].chars().next().unwrap();
+                    if ch.is_whitespace() || matches!(ch, '<' | '>' | '"' | '\'') {
+                        break;
+                    }
+                    end += ch.len_utf8();
+                }
+                while end > i + scheme_len {
+                    let last = source[i..end].chars().next_back().unwrap();
+                    if matches!(last, '.' | ',' | ';' | ':' | '!' | '?' | ')' | ']') {
+                        end -= last.len_utf8();
+                    } else {
+                        break;
+                    }
+                }
+                if end > i + scheme_len {
+                    let url = &source[i..end];
+                    let s = out.len();
+                    out.push_str(url);
+                    let e = out.len();
+                    push_highlight(highlights, s..e, merge_highlight(base, palette.link));
+                    links.push((s..e, url.to_owned()));
+                    i = end;
+                    continue;
+                }
+                let s = out.len();
+                out.push('h');
+                push_highlight(highlights, s..out.len(), base);
+                i += 1;
+            }
             b'#' => {
                 let at_word_start =
                     i == 0 || bytes[i - 1].is_ascii_whitespace() || bytes[i - 1] == b'(';
