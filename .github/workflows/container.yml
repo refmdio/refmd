@@ -1,7 +1,8 @@
 name: Container Image
 
 # Builds, pushes, and signs the unified self-hosted RefMD container image
-# (Server + Web client WASM + official plugins) to GHCR on pushes to main.
+# (Server + Web client WASM + official plugins) to GHCR using native amd64 and
+# arm64 runners (no QEMU emulation), then merges them into a multi-arch index.
 on:
   push:
     branches: ["main"]
@@ -22,12 +23,56 @@ permissions:
   id-token: write
 
 jobs:
-  image:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 120
+  build:
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { platform: linux/amd64, runner: ubuntu-24.04, arch: amd64 }
+          - { platform: linux/arm64, runner: ubuntu-24.04-arm, arch: arm64 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push ${{ matrix.platform }} image by digest
+        run: |
+          repo=$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')
+          docker buildx build \
+            --platform "${{ matrix.platform }}" \
+            --cache-from "type=gha,scope=container-${{ matrix.arch }}" \
+            --cache-to "type=gha,scope=container-${{ matrix.arch }},mode=max" \
+            --output "type=image,name=ghcr.io/${repo},push-by-digest=true,name-canonical=true,push=true" \
+            --metadata-file "$RUNNER_TEMP/metadata.json" \
+            .
+          digest=$(jq -r '."containerimage.digest"' "$RUNNER_TEMP/metadata.json")
+          mkdir -p "$RUNNER_TEMP/digests"
+          printf '%s' "$digest" > "$RUNNER_TEMP/digests/${{ matrix.arch }}.digest"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: container-digest-${{ matrix.arch }}
+          path: ${{ runner.temp }}/digests/*.digest
+          retention-days: 1
+
+  merge:
+    needs: [build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: digests
+          pattern: container-digest-*
+          merge-multiple: true
+
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
@@ -37,13 +82,16 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build, push, and sign the self-hosted image
+      - name: Create multi-arch manifest list and sign
         env:
           EXTRA_TAG: ${{ inputs.tag }}
         run: |
           repo=$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')
           short8="${GITHUB_SHA:0:8}"
           short12="${GITHUB_SHA:0:12}"
+          amd64_digest=$(cat digests/amd64.digest)
+          arm64_digest=$(cat digests/arm64.digest)
+
           tags=(
             --tag "ghcr.io/${repo}:latest"
             --tag "ghcr.io/${repo}:v0.0.0-${short8}"
@@ -52,13 +100,11 @@ jobs:
           if [ -n "$EXTRA_TAG" ]; then
             tags+=(--tag "ghcr.io/${repo}:${EXTRA_TAG}")
           fi
-          docker buildx build \
-            --platform linux/amd64,linux/arm64 \
-            --push \
-            --cache-from type=gha \
-            --cache-to type=gha,mode=max \
-            --metadata-file "$RUNNER_TEMP/metadata.json" \
+
+          docker buildx imagetools create \
             "${tags[@]}" \
-            .
-          digest=$(jq -r '."containerimage.digest"' "$RUNNER_TEMP/metadata.json")
-          cosign sign --yes "ghcr.io/${repo}@${digest}"
+            "ghcr.io/${repo}@${amd64_digest}" \
+            "ghcr.io/${repo}@${arm64_digest}"
+
+          index_digest=$(docker buildx imagetools inspect "ghcr.io/${repo}:v0.0.0-${short8}" --format '{{json .Manifest.Digest}}' | tr -d '"')
+          cosign sign --yes "ghcr.io/${repo}@${index_digest}"
