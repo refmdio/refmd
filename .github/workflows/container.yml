@@ -6,6 +6,11 @@ on:
   push:
     branches: ["main"]
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Optional extra image tag (e.g. v0.0.0-test)"
+        required: false
+        type: string
 
 concurrency:
   group: container-${{ github.ref }}
@@ -33,17 +38,27 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Build, push, and sign the self-hosted image
+        env:
+          EXTRA_TAG: ${{ inputs.tag }}
         run: |
           repo=$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')
-          short_sha="${GITHUB_SHA:0:12}"
+          short8="${GITHUB_SHA:0:8}"
+          short12="${GITHUB_SHA:0:12}"
+          tags=(
+            --tag "ghcr.io/${repo}:latest"
+            --tag "ghcr.io/${repo}:v0.0.0-${short8}"
+            --tag "ghcr.io/${repo}:sha-${short12}"
+          )
+          if [ -n "$EXTRA_TAG" ]; then
+            tags+=(--tag "ghcr.io/${repo}:${EXTRA_TAG}")
+          fi
           docker buildx build \
             --platform linux/amd64,linux/arm64 \
             --push \
             --cache-from type=gha \
             --cache-to type=gha,mode=max \
             --metadata-file "$RUNNER_TEMP/metadata.json" \
-            --tag "ghcr.io/${repo}:latest" \
-            --tag "ghcr.io/${repo}:sha-${short_sha}" \
+            "${tags[@]}" \
             .
           digest=$(jq -r '."containerimage.digest"' "$RUNNER_TEMP/metadata.json")
           cosign sign --yes "ghcr.io/${repo}@${digest}"
