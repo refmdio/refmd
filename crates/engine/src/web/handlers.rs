@@ -704,6 +704,29 @@ pub(super) async fn answer(call: Call) -> Result<Reply, String> {
             engine.delete_plugin_secrets(&plugin)?;
             Ok(Reply::Done)
         }),
+        Call::WorkspacePlugins { workspace } => {
+            let workspace = id(&workspace)?;
+            with_engine(|engine| {
+                let value = engine.plugin_data(
+                    workspace,
+                    crate::plugins::DataPlace::Workspace,
+                    "org.refmd.workspace.plugins",
+                )?;
+                Ok(Reply::Setting { value })
+            })
+        }
+        Call::SetWorkspacePlugins { workspace, value } => {
+            let workspace = id(&workspace)?;
+            change(|engine| {
+                engine.set_plugin_data(
+                    workspace,
+                    crate::plugins::DataPlace::Workspace,
+                    "org.refmd.workspace.plugins",
+                    Some(&value),
+                    now(),
+                )
+            })
+        }
         Call::WorkspaceRecommendedPlugins { workspace } => {
             let workspace = id(&workspace)?;
             with_engine(|engine| {

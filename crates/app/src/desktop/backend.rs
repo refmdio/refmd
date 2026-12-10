@@ -539,6 +539,43 @@ pub(crate) mod shared_backend {
             Box::pin(ready(result))
         }
 
+        fn workspace_plugins(&self, workspace: ItemId) -> Reply<Option<String>> {
+            let value = self
+                .engine
+                .lock()
+                .ok()
+                .and_then(|engine| {
+                    engine
+                        .plugin_data(
+                            workspace.into(),
+                            refmd_engine::plugins::DataPlace::Workspace,
+                            crate::shared::plugins::WORKSPACE_PLUGINS_KEY,
+                        )
+                        .ok()
+                        .flatten()
+                });
+            Box::pin(ready(Ok(value)))
+        }
+
+        fn set_workspace_plugins(&self, workspace: ItemId, value: String) -> Reply<()> {
+            let result = match self.engine.lock() {
+                Ok(mut engine) => engine
+                    .set_plugin_data(
+                        workspace.into(),
+                        refmd_engine::plugins::DataPlace::Workspace,
+                        crate::shared::plugins::WORKSPACE_PLUGINS_KEY,
+                        Some(&value),
+                        now(),
+                    )
+                    .map_err(|error| error.to_string()),
+                Err(_) => Err("The local database is unavailable.".to_owned()),
+            };
+            if result.is_ok() {
+                self.changed();
+            }
+            Box::pin(ready(result))
+        }
+
         fn open_presence(&self, workspace: ItemId, resource: ItemId) {
             if let Some(session) = self.session.borrow().as_ref() {
                 session.presence().open(workspace.into(), resource.into());

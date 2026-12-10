@@ -116,11 +116,12 @@ fn official() -> (Vec<Official>, HashMap<String, String>) {
                 )
                 .ok()?;
             files.insert(manifest.id.clone(), entry["file"].as_str()?.to_owned());
+            let enabled = crate::shared::plugins::is_personal_default_official(&manifest.id);
             Some(Official {
                 manifest,
                 hash: entry["sha384"].as_str()?.to_ascii_lowercase(),
                 module: None,
-                enabled: true,
+                enabled,
             })
         })
         .collect();
@@ -258,7 +259,7 @@ impl WebPlugins {
         self.registry
             .plugins()
             .into_iter()
-            .filter(|plugin| plugin.record.enabled)
+            .filter(|plugin| self.registry.is_enabled(&plugin.manifest.id))
             .flat_map(|plugin| {
                 let id = plugin.manifest.id.clone();
                 plugin
@@ -297,7 +298,7 @@ impl WebPlugins {
                 .registry
                 .plugin(&plugin)
                 .ok_or_else(|| PluginError::new("not_found", "no such plugin"))?;
-            if !entry.record.enabled {
+            if !this.registry.is_enabled(&plugin) {
                 return Err(PluginError::denied("the plugin is turned off"));
             }
             let running = this.running(&plugin);
@@ -496,6 +497,14 @@ impl PluginHost for WebPlugins {
 
     fn save_settings(&self, plugin: &str, value: Value) {
         self.registry.keep_settings(plugin, value);
+    }
+
+    fn set_workspace_enabled(&self, ids: std::collections::BTreeSet<String>) {
+        self.registry.set_workspace_enabled(ids);
+    }
+
+    fn set_personal_enabled(&self, plugin: &str, enabled: bool) {
+        self.registry.set_enabled(plugin, enabled);
     }
 }
 

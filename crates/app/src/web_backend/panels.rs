@@ -542,7 +542,7 @@ pub fn settings_pages<T: Transport>(
             SettingsPage::view(
                 "plugins",
                 Icon::new(Lucide::Puzzle),
-                tr("plugins.title"),
+                tr("plugins.personal_title"),
                 plugins,
             )
             .protected(),
@@ -578,12 +578,34 @@ fn plugins_entity<T: Transport>(
                 PluginsEvent::OpenSettings { plugin } => {
                     this.open_plugin_settings(plugin, window, cx);
                 }
+                PluginsEvent::OpenSharedPlugins => {
+                    window.close_dialog(cx);
+                    this.open_workspace_dialog(Some("shared-plugins"), window, cx);
+                }
+                PluginsEvent::ShareToWorkspace { plugin } => {
+                    if let Some(workspace) = this.selected_workspace() {
+                        this.move_plugin_to_shared(workspace, plugin, cx);
+                    }
+                }
             });
         this.subscriptions.push(subscription);
         this.extra.plugins = Some(panel);
     }
     let panel = this.extra.plugins.clone()?;
-    panel.update(cx, |panel, cx| panel.refresh(window, cx));
+    let shared_ids: std::collections::BTreeSet<String> = this
+        .active_shared_plugins()
+        .plugins
+        .keys()
+        .cloned()
+        .collect();
+    let has_workspace = this.selected_workspace().is_some() && !this.is_guest();
+    let can_share = this
+        .selected_workspace()
+        .is_some_and(|ws| !this.is_guest() && this.can_edit_in(ws));
+    panel.update(cx, |panel, cx| {
+        panel.set_workspace_scope(shared_ids, can_share, has_workspace, cx);
+        panel.refresh(window, cx);
+    });
     Some(panel)
 }
 

@@ -7,7 +7,12 @@
 use std::rc::Rc;
 
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::label::Label;
+use gpui_kit::component::switch::Switch;
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -16,7 +21,6 @@ use super::theme_parts::{
 };
 use super::workbench::{Hooks, Workbench};
 use crate::i18n::{tr, tr_with};
-use gpui_kit::component::button::Button;
 
 type Content = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
 
@@ -868,10 +872,188 @@ impl<B: Hooks> Workbench<B> {
             .find(|summary| summary.workspace == workspace)
             .map(super::workbench::workspace_name)
             .unwrap_or_default();
-        let pages = B::workspace_pages(self, workspace, window, cx);
+        let mut pages = B::workspace_pages(self, workspace, window, cx);
+        if self.plugin_host().is_some() {
+            let shared = shared_plugins_page(cx.entity().downgrade(), workspace);
+            let insert_at = pages
+                .iter()
+                .position(|p| p.id == "trash")
+                .unwrap_or(pages.len());
+            pages.insert(insert_at, shared);
+        }
         if pages.is_empty() {
             return None;
         }
         Some(open_paged_dialog(name, None, pages, page, window, cx))
     }
+}
+
+/// Workspace-scoped shared plugins page, synchronized E2EE across all members.
+fn shared_plugins_page<B: Hooks>(
+    workbench: WeakEntity<Workbench<B>>,
+    workspace: super::model::ItemId,
+) -> SettingsPage {
+    SettingsPage::new(
+        "shared-plugins",
+        Icon::new(gpui_kit::assets::IconName::Puzzle),
+        tr("plugins.shared_title"),
+        move |_, cx| {
+            let Some(wb) = workbench.upgrade() else {
+                return div().into_any_element();
+            };
+            let (config, installed, can_edit) = {
+                let read = wb.read(cx);
+                let config = read.shared_plugins_for(workspace);
+                let installed = read
+                    .plugin_host()
+                    .map(|h| h.installed())
+                    .unwrap_or_default();
+                let can_edit = !read.is_guest() && read.can_edit_in(workspace);
+                (config, installed, can_edit)
+            };
+            let wb_link = workbench.clone();
+            let mut rows = Vec::new();
+            for (index, (plugin_id, enabled)) in config.plugins.into_iter().enumerate() {
+                let info = installed.iter().find(|p| p.id == plugin_id);
+                let title = info
+                    .map(|p| super::plugins::localized(&p.manifest.name))
+                    .unwrap_or_else(|| plugin_id.clone());
+                let desc = info
+                    .map(|p| super::plugins::localized(&p.manifest.description))
+                    .unwrap_or_default();
+                let version = info.map(|p| p.manifest.version.clone()).unwrap_or_default();
+                let wb_toggle = workbench.clone();
+                let wb_move = workbench.clone();
+                let toggle_id = plugin_id.clone();
+                let move_id = plugin_id.clone();
+                rows.push(
+                    h_flex()
+                        .id(("shared-plugin-row", index))
+                        .w_full()
+                        .py_3()
+                        .gap_3()
+                        .items_center()
+                        .border_b_1()
+                        .border_color(cx.theme().border)
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap_0p5()
+                                .child(
+                                    h_flex()
+                                        .gap_2()
+                                        .items_baseline()
+                                        .child(
+                                            Label::new(title)
+                                                .text_sm()
+                                                .font_weight(FontWeight::SEMIBOLD),
+                                        )
+                                        .when(!version.is_empty(), |this| {
+                                            this.child(
+                                                Label::new(version)
+                                                    .text_xs()
+                                                    .text_color(cx.theme().muted_foreground),
+                                            )
+                                        }),
+                                )
+                                .when(!desc.is_empty(), |this| {
+                                    this.child(
+                                        Label::new(desc)
+                                            .text_xs()
+                                            .text_color(cx.theme().muted_foreground),
+                                    )
+                                }),
+                        )
+                        .child(
+                            h_flex()
+                                .flex_none()
+                                .gap_2()
+                                .items_center()
+                                .child(
+                                    Button::new(SharedString::from(format!(
+                                        "shared-plugin-personal-{index}"
+                                    )))
+                                    .ghost()
+                                    .xsmall()
+                                    .label(tr("plugins.move_to_personal"))
+                                    .on_click(move |_, _, cx| {
+                                        wb_move
+                                            .update(cx, |wb, cx| {
+                                                wb.move_plugin_to_personal(workspace, &move_id, cx);
+                                            })
+                                            .ok();
+                                    }),
+                                )
+                                .child(
+                                    Switch::new(SharedString::from(format!(
+                                        "shared-plugin-toggle-{index}"
+                                    )))
+                                    .checked(enabled)
+                                    .disabled(!can_edit)
+                                    .on_click(move |checked, _, cx| {
+                                        wb_toggle
+                                            .update(cx, |wb, cx| {
+                                                wb.set_shared_plugin_enabled(
+                                                    workspace,
+                                                    &toggle_id,
+                                                    *checked,
+                                                    cx,
+                                                );
+                                            })
+                                            .ok();
+                                    }),
+                                ),
+                        )
+                        .into_any_element(),
+                );
+            }
+            v_flex()
+                .id("shared-plugins-page")
+                .w_full()
+                .gap_3()
+                .child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
+                        .px_3()
+                        .py_2()
+                        .rounded(cx.theme().radius)
+                        .bg(cx.theme().muted)
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(tr("plugins.shared_scope_hint")),
+                        )
+                        .child(
+                            Button::new("open-personal-plugins")
+                                .ghost()
+                                .xsmall()
+                                .label(tr("plugins.open_personal_link"))
+                                .on_click(move |_, window, cx| {
+                                    window.close_dialog(cx);
+                                    wb_link
+                                        .update(cx, |wb, cx| {
+                                            wb.open_settings(Some("plugins"), window, cx);
+                                        })
+                                        .ok();
+                                }),
+                        ),
+                )
+                .when(rows.is_empty(), |this| {
+                    this.child(
+                        div()
+                            .py_4()
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(tr("plugins.shared_empty")),
+                    )
+                })
+                .children(rows)
+                .into_any_element()
+        },
+    )
 }

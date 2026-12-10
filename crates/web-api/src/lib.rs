@@ -568,6 +568,17 @@ pub enum Call {
         workspace: String,
         plugins: Vec<Recommendation>,
     },
+    /// The shared plugin enablement JSON stored in a workspace's encrypted
+    /// plugin data; answered with [`Reply::Setting`].
+    WorkspacePlugins {
+        workspace: String,
+    },
+    /// Updates the shared plugin enablement JSON stored in a workspace's
+    /// encrypted plugin data; answered with [`Reply::Done`].
+    SetWorkspacePlugins {
+        workspace: String,
+        value: String,
+    },
     /// A plugin's host function that uses the engine (docs/plugins.md,
     /// section 2.4), after the plugin's grants were checked; answered with
     /// [`Reply::PluginHost`].

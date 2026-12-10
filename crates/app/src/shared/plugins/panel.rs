@@ -57,6 +57,10 @@ pub enum PluginsEvent {
     RunCommand { plugin: String, command: String },
     /// Open a plugin's settings view (section 6.16).
     OpenSettings { plugin: String },
+    /// Open the active workspace's Shared plugins page.
+    OpenSharedPlugins,
+    /// Move a plugin from personal scope to the active workspace's shared scope.
+    ShareToWorkspace { plugin: String },
 }
 
 pub struct PluginsPanel {
@@ -83,6 +87,13 @@ pub struct PluginsPanel {
     /// Plugins the account's workspaces recommend that are not installed:
     /// the workspace's name, the identifier, address, and module hash.
     recommended: Vec<Offer>,
+    /// Plugin IDs assigned to the active workspace's shared scope (excluded
+    /// from the personal plugins list to avoid duplication).
+    shared_ids: std::collections::BTreeSet<String>,
+    /// Whether the active workspace can be edited (enables "Share to workspace").
+    can_share: bool,
+    /// Whether an active workspace is open (shows the link to Shared plugins).
+    has_workspace: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -137,6 +148,9 @@ impl PluginsPanel {
             recommended: Vec::new(),
             uninstalling: None,
             keep_secrets: false,
+            shared_ids: std::collections::BTreeSet::new(),
+            can_share: false,
+            has_workspace: false,
             _subscriptions: subscriptions,
         };
         panel.refresh(window, cx);
@@ -149,6 +163,22 @@ impl PluginsPanel {
 
     pub fn message(&self) -> Option<&str> {
         self.message.as_ref().map(|(message, _)| message.as_ref())
+    }
+
+    /// Updates which plugins currently belong to the active workspace's shared
+    /// scope so this panel displays only personal plugins and enables moving
+    /// them into the workspace.
+    pub fn set_workspace_scope(
+        &mut self,
+        shared_ids: std::collections::BTreeSet<String>,
+        can_share: bool,
+        has_workspace: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.shared_ids = shared_ids;
+        self.can_share = can_share;
+        self.has_workspace = has_workspace;
+        cx.notify();
     }
 
     pub fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -780,6 +810,8 @@ impl PluginsPanel {
         let open = enabled && expanded;
         let details_id = id.clone();
         let settings_id = id.clone();
+        let share_id = id.clone();
+        let can_share = self.can_share;
         let has_settings_view = enabled && plugin.manifest.contributes.settings;
         v_flex()
             .id(("plugin", index))
@@ -834,6 +866,23 @@ impl PluginsPanel {
                             .flex_none()
                             .gap_1()
                             .items_center()
+                            .when(can_share, |this| {
+                                this.child(
+                                    Button::new(SharedString::from(format!(
+                                        "plugin-share-{index}"
+                                    )))
+                                    .ghost()
+                                    .xsmall()
+                                    .label(tr("plugins.move_to_shared"))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.shared_ids.insert(share_id.clone());
+                                        cx.emit(PluginsEvent::ShareToWorkspace {
+                                            plugin: share_id.clone(),
+                                        });
+                                        cx.notify();
+                                    })),
+                                )
+                            })
                             .when(has_settings_view, |this| {
                                 this.child(
                                     Button::new(SharedString::from(format!(
@@ -1101,17 +1150,24 @@ impl Render for PluginsPanel {
                     .to_lowercase()
                     .contains(&query)
         };
-        let official_total = plugins.iter().filter(|p| p.official).count();
-        let third_party_total = plugins.len().saturating_sub(official_total);
+        let is_personal = |plugin: &Installed| !self.shared_ids.contains(&plugin.manifest.id);
+        let official_total = plugins
+            .iter()
+            .filter(|p| p.official && is_personal(p))
+            .count();
+        let third_party_total = plugins
+            .iter()
+            .filter(|p| !p.official && is_personal(p))
+            .count();
         let official: Vec<(usize, &Installed)> = plugins
             .iter()
             .enumerate()
-            .filter(|(_, p)| p.official && matches(p))
+            .filter(|(_, p)| p.official && is_personal(p) && matches(p))
             .collect();
         let third_party: Vec<(usize, &Installed)> = plugins
             .iter()
             .enumerate()
-            .filter(|(_, p)| !p.official && matches(p))
+            .filter(|(_, p)| !p.official && is_personal(p) && matches(p))
             .collect();
 
         v_flex()
@@ -1123,6 +1179,34 @@ impl Render for PluginsPanel {
             .w_full()
             .min_w_0()
             .gap_4()
+            .when(self.has_workspace, |this| {
+                this.child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
+                        .px_3()
+                        .py_2()
+                        .rounded(cx.theme().radius)
+                        .bg(cx.theme().muted)
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(tr("plugins.personal_scope_hint")),
+                        )
+                        .child(
+                            Button::new("open-shared-plugins")
+                                .ghost()
+                                .xsmall()
+                                .label(tr("plugins.open_shared_link"))
+                                .on_click(cx.listener(|_, _, _, cx| {
+                                    cx.emit(PluginsEvent::OpenSharedPlugins);
+                                })),
+                        ),
+                )
+            })
             .when(!plugins.is_empty(), |this| {
                 this.child(
                     Input::new(&self.search)

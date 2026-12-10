@@ -111,6 +111,26 @@ pub trait Backend: 'static {
         Box::pin(futures::future::ready(Ok(())))
     }
 
+    /// The workspace's E2EE-synced shared plugin configuration JSON, if stored.
+    fn workspace_plugins(&self, workspace: ItemId) -> Reply<Option<String>> {
+        let key = (
+            self.label().to_string(),
+            format!("workspace_plugins.{}", workspace.encode()),
+        );
+        let value = MEMORY.with(|memory| memory.borrow().get(&key).cloned());
+        Box::pin(futures::future::ready(Ok(value)))
+    }
+
+    /// Saves the workspace's E2EE-synced shared plugin configuration JSON.
+    fn set_workspace_plugins(&self, workspace: ItemId, value: String) -> Reply<()> {
+        let key = (
+            self.label().to_string(),
+            format!("workspace_plugins.{}", workspace.encode()),
+        );
+        MEMORY.with(|memory| memory.borrow_mut().insert(key, value));
+        Box::pin(futures::future::ready(Ok(())))
+    }
+
     /// This device opened a document; others' carets in it are reported.
     fn open_presence(&self, _workspace: ItemId, _resource: ItemId) {}
 

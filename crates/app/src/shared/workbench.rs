@@ -374,6 +374,10 @@ pub struct Workbench<B: Hooks> {
     pub bookmarks: Vec<super::core_plugins::Bookmark>,
     /// Saved workspace tab layout presets stored on this device.
     pub workspace_presets: Vec<super::core_plugins::WorkspaceLayoutPreset>,
+    /// E2EE-synced shared plugins configuration per workspace.
+    pub workspace_plugins: BTreeMap<ItemId, super::plugins::WorkspacePlugins>,
+    /// Shared plugins being selected inside the "New workspace" dialog.
+    pending_workspace_plugins: Option<super::plugins::WorkspacePlugins>,
     /// Whether optional Neovim mode is enabled for this device.
     pub nvim_enabled: bool,
     /// Whether relative line numbers are shown in rendered editing when Neovim
@@ -474,6 +478,8 @@ impl<B: Hooks> Workbench<B> {
             core_plugins: super::core_plugins::CorePlugins::default(),
             bookmarks: Vec::new(),
             workspace_presets: Vec::new(),
+            workspace_plugins: BTreeMap::new(),
+            pending_workspace_plugins: None,
             nvim_enabled: false,
             nvim_relative_line_numbers: false,
             nvim_init_lua: String::new(),
@@ -1887,6 +1893,12 @@ impl<B: Hooks> Workbench<B> {
             {
                 this.workspace = this.workspaces.first().map(|workspace| workspace.workspace);
             }
+            // Load E2EE-synced shared plugins for all known workspaces so active
+            // workspace switching and new-workspace recommendations stay fresh.
+            let ws_ids: Vec<ItemId> = this.workspaces.iter().map(|w| w.workspace).collect();
+            for ws_id in ws_ids {
+                this.load_workspace_plugins(ws_id, cx);
+            }
             match this.workspace {
                 Some(workspace) => {
                     let reply = this.backend.documents(workspace);
@@ -1941,6 +1953,141 @@ impl<B: Hooks> Workbench<B> {
                 .collect();
             cx.notify();
         });
+    }
+
+    /// Returns the shared plugins configuration for `workspace` (falling back
+    /// to defaults when not yet stored).
+    pub fn shared_plugins_for(&self, workspace: ItemId) -> super::plugins::WorkspacePlugins {
+        self.workspace_plugins
+            .get(&workspace)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Returns the shared plugins configuration for the active workspace, if any.
+    pub fn active_shared_plugins(&self) -> super::plugins::WorkspacePlugins {
+        self.workspace
+            .map(|ws| self.shared_plugins_for(ws))
+            .unwrap_or_default()
+    }
+
+    /// Loads `workspace`'s E2EE-synced shared plugins and updates the plugin host
+    /// if `workspace` is currently active.
+    pub fn load_workspace_plugins(&mut self, workspace: ItemId, cx: &mut Context<Self>) {
+        let reply = self.backend.workspace_plugins(workspace);
+        settle(self, cx, reply, move |this, result, cx| {
+            let parsed = super::plugins::WorkspacePlugins::from_json(
+                result.ok().flatten().as_deref(),
+            );
+            this.workspace_plugins.insert(workspace, parsed.clone());
+            if this.workspace == Some(workspace) {
+                this.apply_active_workspace_plugins(cx);
+            }
+            cx.notify();
+        });
+    }
+
+    /// Applies the active workspace's shared plugins to the plugin host so the
+    /// ribbon, new-document menu, renderers, and previews follow workspace changes.
+    pub fn apply_active_workspace_plugins(&mut self, cx: &mut Context<Self>) {
+        let enabled = self.active_shared_plugins().enabled_ids();
+        if let Some(host) = self.plugin_host() {
+            host.set_workspace_enabled(enabled);
+        }
+        self.sync_plugin_previews(cx);
+        cx.notify();
+    }
+
+    /// Saves a workspace's shared plugins configuration to E2EE-synced storage.
+    pub fn save_workspace_plugins(
+        &mut self,
+        workspace: ItemId,
+        config: super::plugins::WorkspacePlugins,
+        cx: &mut Context<Self>,
+    ) {
+        self.workspace_plugins.insert(workspace, config.clone());
+        if self.workspace == Some(workspace) {
+            self.apply_active_workspace_plugins(cx);
+        }
+        let reply = self.backend.set_workspace_plugins(workspace, config.to_json());
+        settle(self, cx, reply, |_, _, _| {});
+        cx.notify();
+    }
+
+    /// Toggles a plugin in `workspace`'s shared plugins scope.
+    pub fn set_shared_plugin_enabled(
+        &mut self,
+        workspace: ItemId,
+        plugin_id: &str,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_guest() || !self.can_edit_in(workspace) {
+            return;
+        }
+        let mut config = self.shared_plugins_for(workspace);
+        config.set_enabled(plugin_id.to_owned(), enabled);
+        self.save_workspace_plugins(workspace, config, cx);
+    }
+
+    /// Moves a plugin from personal scope into `workspace`'s shared plugins scope.
+    pub fn move_plugin_to_shared(
+        &mut self,
+        workspace: ItemId,
+        plugin_id: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_guest() || !self.can_edit_in(workspace) {
+            return;
+        }
+        if let Some(host) = self.plugin_host() {
+            host.set_personal_enabled(plugin_id, false);
+        }
+        let mut config = self.shared_plugins_for(workspace);
+        config.set_enabled(plugin_id.to_owned(), true);
+        self.save_workspace_plugins(workspace, config, cx);
+    }
+
+    /// Moves a plugin from `workspace`'s shared plugins scope into personal scope.
+    pub fn move_plugin_to_personal(
+        &mut self,
+        workspace: ItemId,
+        plugin_id: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(host) = self.plugin_host() {
+            host.set_personal_enabled(plugin_id, true);
+        }
+        if !self.is_guest() && self.can_edit_in(workspace) {
+            let mut config = self.shared_plugins_for(workspace);
+            config.remove(plugin_id);
+            self.save_workspace_plugins(workspace, config, cx);
+        } else {
+            self.apply_active_workspace_plugins(cx);
+        }
+    }
+
+    /// Builds recommended shared plugins for a newly created workspace based on
+    /// plugins currently enabled in existing workspaces (falling back to defaults).
+    pub fn recommended_new_workspace_plugins(&self) -> super::plugins::WorkspacePlugins {
+        let mut config = super::plugins::WorkspacePlugins::default();
+        if self.workspaces.is_empty() {
+            return config;
+        }
+        let mut used_anywhere = std::collections::BTreeSet::new();
+        for ws in &self.workspaces {
+            let cfg = self.shared_plugins_for(ws.workspace);
+            for (id, enabled) in cfg.plugins {
+                if enabled {
+                    used_anywhere.insert(id.clone());
+                }
+                config.plugins.entry(id).or_insert(false);
+            }
+        }
+        for (id, enabled) in &mut config.plugins {
+            *enabled = used_anywhere.contains(id);
+        }
+        config
     }
 
     pub fn select_workspace(&mut self, workspace: ItemId, cx: &mut Context<Self>) {
@@ -2096,6 +2243,11 @@ impl<B: Hooks> Workbench<B> {
 
     fn ask_name(&mut self, creating: Creating, window: &mut Window, cx: &mut Context<Self>) {
         self.creating = Some(creating);
+        if creating == Creating::Workspace {
+            self.pending_workspace_plugins = Some(self.recommended_new_workspace_plugins());
+        } else {
+            self.pending_workspace_plugins = None;
+        }
         self.name.update(cx, |name, cx| {
             name.set_value("", window, cx);
             name.focus(window, cx);
@@ -2116,8 +2268,49 @@ impl<B: Hooks> Workbench<B> {
         let this = cx.entity().downgrade();
         window.open_dialog(
             cx,
-            dialog_part(move |dialog, _, _| {
-                let this = this.clone();
+            dialog_part(move |dialog, _, cx| {
+                let this_ok = this.clone();
+                let mut plugin_rows = Vec::new();
+                if creating == Creating::Workspace
+                    && let Some(wb) = this.upgrade()
+                {
+                    let (pending, installed) = {
+                        let read = wb.read(cx);
+                        let pending = read.pending_workspace_plugins.clone().unwrap_or_default();
+                        let installed = read
+                            .plugin_host()
+                            .map(|h| h.installed())
+                            .unwrap_or_default();
+                        (pending, installed)
+                    };
+                    for (idx, (id, checked)) in pending.plugins.into_iter().enumerate() {
+                        let title = installed
+                            .iter()
+                            .find(|p| p.id == id)
+                            .map(|p| super::plugins::localized(&p.manifest.name))
+                            .unwrap_or_else(|| id.clone());
+                        let wb_toggle = this.clone();
+                        let toggle_id = id.clone();
+                        plugin_rows.push(
+                            gpui_kit::component::checkbox::Checkbox::new(SharedString::from(
+                                format!("new-workspace-plugin-{idx}"),
+                            ))
+                            .label(title)
+                            .checked(checked)
+                            .on_click(move |checked, _, cx| {
+                                wb_toggle
+                                    .update(cx, |wb, cx| {
+                                        if let Some(cfg) = wb.pending_workspace_plugins.as_mut() {
+                                            cfg.set_enabled(toggle_id.clone(), *checked);
+                                            cx.notify();
+                                        }
+                                    })
+                                    .ok();
+                            })
+                            .into_any_element(),
+                        );
+                    }
+                }
                 // The dialog's own confirmation runs the creation, which closes
                 // the dialog once it succeeds and keeps it open with the name
                 // otherwise.
@@ -2125,15 +2318,37 @@ impl<B: Hooks> Workbench<B> {
                     .title(title.clone())
                     .w(px(420.))
                     .on_ok(move |_, window, cx| {
-                        this.update(cx, |this, cx| this.commit_name(window, cx))
+                        this_ok
+                            .update(cx, |this, cx| this.commit_name(window, cx))
                             .ok();
                         false
                     })
                     .child(
                         v_flex()
-                            .gap_2()
-                            .child(Label::new(label.clone()).text_sm())
-                            .child(Input::new(&name).id("name-input").aria_label(label.clone())),
+                            .gap_3()
+                            .child(
+                                v_flex()
+                                    .gap_2()
+                                    .child(Label::new(label.clone()).text_sm())
+                                    .child(
+                                        Input::new(&name)
+                                            .id("name-input")
+                                            .aria_label(label.clone()),
+                                    ),
+                            )
+                            .when(!plugin_rows.is_empty(), |box_| {
+                                box_.child(
+                                    v_flex()
+                                        .gap_2()
+                                        .pt_1()
+                                        .child(
+                                            Label::new(tr("workspace.new_plugins_heading"))
+                                                .text_xs()
+                                                .text_color(cx.theme().muted_foreground),
+                                        )
+                                        .children(plugin_rows),
+                                )
+                            }),
                     )
                     .footer(
                         DialogFooter::new()
@@ -2184,6 +2399,9 @@ impl<B: Hooks> Workbench<B> {
                             this.editor = None;
                             this.folder = None;
                             this.place = Place::Nothing;
+                            if let Some(config) = this.pending_workspace_plugins.take() {
+                                this.save_workspace_plugins(created, config, cx);
+                            }
                         }
                         Creating::Folder => this.folder = Some(created),
                     }

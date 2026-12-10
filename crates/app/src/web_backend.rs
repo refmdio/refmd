@@ -656,6 +656,23 @@ impl<T: Transport> Backend for WebBackend<T> {
         })
     }
 
+    fn workspace_plugins(&self, workspace: ItemId) -> Reply<Option<String>> {
+        let call = Call::WorkspacePlugins {
+            workspace: workspace.encode(),
+        };
+        self.ask(call, |answer| match answer {
+            Answer::Setting { value } => Some(value),
+            _ => None,
+        })
+    }
+
+    fn set_workspace_plugins(&self, workspace: ItemId, value: String) -> Reply<()> {
+        self.done(Call::SetWorkspacePlugins {
+            workspace: workspace.encode(),
+            value,
+        })
+    }
+
     fn open_presence(&self, workspace: ItemId, resource: ItemId) {
         self.notify(Call::OpenPresence {
             workspace: workspace.encode(),

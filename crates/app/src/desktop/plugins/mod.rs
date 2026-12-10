@@ -35,15 +35,17 @@ use host::{HostServices, Notice};
 pub const TIME_LIMIT: Duration = Duration::from_secs(2);
 pub use crate::shared::plugins::manager::TASK_LIMIT;
 
-/// The official plugins: module name, and whether they start enabled.
+/// The official plugins: module name, and whether they start enabled in the
+/// personal (device) scope. Workspace-scoped plugins (`journal`, `slides`,
+/// `bases`, `canvas`, `git`) are managed by each workspace's shared plugins.
 const OFFICIAL: [(&str, bool); 8] = [
     ("refmd_plugin_mermaid", true),
     ("refmd_plugin_math", true),
-    ("refmd_plugin_journal", true),
     ("refmd_plugin_pdf", true),
-    ("refmd_plugin_slides", true),
-    ("refmd_plugin_bases", true),
-    ("refmd_plugin_canvas", true),
+    ("refmd_plugin_journal", false),
+    ("refmd_plugin_slides", false),
+    ("refmd_plugin_bases", false),
+    ("refmd_plugin_canvas", false),
     ("refmd_plugin_git", false),
 ];
 
@@ -235,7 +237,7 @@ impl PluginManager {
             limit,
             reply,
         };
-        let Some(plugin) = self.plugin(id).filter(|plugin| plugin.record.enabled) else {
+        let Some(plugin) = self.plugin(id).filter(|_| self.registry.is_enabled(id)) else {
             let _ = job.reply.send(Err(PluginError::new(
                 "not_found",
                 "the plugin is turned off",
@@ -479,6 +481,14 @@ impl crate::shared::plugins::PluginHost for PluginManager {
 
     fn save_settings(&self, plugin: &str, value: Value) {
         self.registry.keep_settings(plugin, value);
+    }
+
+    fn set_workspace_enabled(&self, ids: std::collections::BTreeSet<String>) {
+        self.registry.set_workspace_enabled(ids);
+    }
+
+    fn set_personal_enabled(&self, plugin: &str, enabled: bool) {
+        self.registry.set_enabled(plugin, enabled);
     }
 }
 

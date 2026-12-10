@@ -217,6 +217,83 @@ pub trait PluginHost {
     /// Keeps settings a running plugin set itself (`settings.set`),
     /// without restarting it.
     fn save_settings(&self, _plugin: &str, _value: Value) {}
+
+    /// Updates the set of plugin IDs enabled by the active workspace's
+    /// shared-plugins configuration.
+    fn set_workspace_enabled(&self, _ids: std::collections::BTreeSet<String>) {}
+
+    /// Enables or disables a plugin in the user's personal (device) scope.
+    fn set_personal_enabled(&self, _plugin: &str, _enabled: bool) {}
+}
+
+/// Reserved workspace plugin-data key storing [`WorkspacePlugins`] as JSON.
+pub const WORKSPACE_PLUGINS_KEY: &str = "org.refmd.workspace.plugins";
+
+/// Official plugins that belong to the personal (device) scope by default
+/// because they provide pure rendering/viewing without workspace-specific UI.
+pub fn is_personal_default_official(id: &str) -> bool {
+    matches!(
+        id,
+        "org.refmd.mermaid" | "org.refmd.math" | "org.refmd.pdf"
+    )
+}
+
+/// Workspace-scoped shared plugin configuration, synchronized end-to-end
+/// encrypted across all workspace members.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct WorkspacePlugins {
+    /// Plugins assigned to this workspace's shared scope (`plugin_id -> enabled`).
+    #[serde(default)]
+    pub plugins: std::collections::BTreeMap<String, bool>,
+}
+
+impl Default for WorkspacePlugins {
+    fn default() -> Self {
+        let mut plugins = std::collections::BTreeMap::new();
+        plugins.insert("org.refmd.slides".to_owned(), true);
+        plugins.insert("org.refmd.journal".to_owned(), true);
+        plugins.insert("org.refmd.bases".to_owned(), true);
+        plugins.insert("org.refmd.canvas".to_owned(), true);
+        plugins.insert("org.refmd.git".to_owned(), false);
+        Self { plugins }
+    }
+}
+
+impl WorkspacePlugins {
+    /// Parses stored JSON, falling back to [`WorkspacePlugins::default`] when
+    /// absent or invalid.
+    pub fn from_json(text: Option<&str>) -> Self {
+        text.and_then(|raw| serde_json::from_str::<Self>(raw).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn to_json(&self) -> String {
+        serde_json::to_string(self).unwrap_or_else(|_| "{}".to_owned())
+    }
+
+    pub fn enabled_ids(&self) -> std::collections::BTreeSet<String> {
+        self.plugins
+            .iter()
+            .filter(|(_, enabled)| **enabled)
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
+    pub fn is_enabled(&self, id: &str) -> bool {
+        self.plugins.get(id).copied().unwrap_or(false)
+    }
+
+    pub fn contains(&self, id: &str) -> bool {
+        self.plugins.contains_key(id)
+    }
+
+    pub fn set_enabled(&mut self, id: impl Into<String>, enabled: bool) {
+        self.plugins.insert(id.into(), enabled);
+    }
+
+    pub fn remove(&mut self, id: &str) {
+        self.plugins.remove(id);
+    }
 }
 
 /// The plugins that are turned on.

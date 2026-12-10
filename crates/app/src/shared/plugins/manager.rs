@@ -193,6 +193,8 @@ impl TaskSchedule {
 pub struct Registry {
     store: Box<dyn PluginStore>,
     plugins: RefCell<Vec<Installed>>,
+    /// Plugin IDs enabled by the active workspace's shared-plugins config.
+    workspace_enabled: RefCell<BTreeSet<String>>,
 }
 
 impl Registry {
@@ -220,6 +222,7 @@ impl Registry {
         let registry = Self {
             store,
             plugins: RefCell::new(plugins),
+            workspace_enabled: RefCell::new(super::WorkspacePlugins::default().enabled_ids()),
         };
         registry.restore(records, module);
         registry
@@ -510,12 +513,44 @@ impl Registry {
         self.save();
     }
 
+    /// Sets the plugin IDs currently enabled by the active workspace's shared
+    /// plugin configuration.
+    pub fn set_workspace_enabled(&self, ids: BTreeSet<String>) {
+        let changed: Vec<String> = {
+            let mut current = self.workspace_enabled.borrow_mut();
+            if *current == ids {
+                return;
+            }
+            let diff = current
+                .symmetric_difference(&ids)
+                .cloned()
+                .collect();
+            *current = ids;
+            diff
+        };
+        for id in changed {
+            self.store.stop(&id);
+        }
+    }
+
+    /// Whether `id` is enabled in either personal scope or the active workspace.
+    pub fn is_enabled(&self, id: &str) -> bool {
+        let personal = self
+            .plugins
+            .borrow()
+            .iter()
+            .find(|plugin| plugin.manifest.id == id)
+            .is_some_and(|plugin| plugin.record.enabled);
+        personal || self.workspace_enabled.borrow().contains(id)
+    }
+
     /// The commands of the enabled plugins: plugin, command, and title.
     pub fn commands(&self) -> Vec<(String, String, String)> {
+        let ws = self.workspace_enabled.borrow();
         self.plugins
             .borrow()
             .iter()
-            .filter(|plugin| plugin.record.enabled)
+            .filter(|plugin| plugin.record.enabled || ws.contains(&plugin.manifest.id))
             .flat_map(|plugin| {
                 plugin
                     .commands()
@@ -528,10 +563,11 @@ impl Registry {
     /// The background tasks of the enabled plugins: plugin, task, and
     /// interval.
     pub fn tasks(&self) -> Vec<(String, String, Duration)> {
+        let ws = self.workspace_enabled.borrow();
         self.plugins
             .borrow()
             .iter()
-            .filter(|plugin| plugin.record.enabled)
+            .filter(|plugin| plugin.record.enabled || ws.contains(&plugin.manifest.id))
             .flat_map(|plugin| {
                 plugin.manifest.contributes.tasks.iter().map(|task| {
                     (
@@ -546,7 +582,16 @@ impl Registry {
 
     /// What the shared interface knows of the installed plugins.
     pub fn infos(&self) -> Vec<super::PluginInfo> {
-        self.plugins.borrow().iter().map(Installed::info).collect()
+        let ws = self.workspace_enabled.borrow();
+        self.plugins
+            .borrow()
+            .iter()
+            .map(|plugin| {
+                let mut info = plugin.info();
+                info.enabled = plugin.record.enabled || ws.contains(&plugin.manifest.id);
+                info
+            })
+            .collect()
     }
 }
 

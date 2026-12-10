@@ -520,7 +520,7 @@ impl Hooks for Backend {
             SettingsPage::view(
                 "plugins",
                 gpui_kit::component::Icon::new(Lucide::Puzzle),
-                tr("plugins.title"),
+                tr("plugins.personal_title"),
                 plugins,
             )
             .protected(),
@@ -641,13 +641,35 @@ impl Workbench {
                     PluginsEvent::OpenSettings { plugin } => {
                         this.open_plugin_settings(plugin, window, cx);
                     }
+                    PluginsEvent::OpenSharedPlugins => {
+                        window.close_dialog(cx);
+                        this.open_workspace_dialog(Some("shared-plugins"), window, cx);
+                    }
+                    PluginsEvent::ShareToWorkspace { plugin } => {
+                        if let Some(workspace) = this.selected_workspace() {
+                            this.move_plugin_to_shared(workspace, plugin, cx);
+                        }
+                    }
                 }
             });
             self.subscriptions.push(subscription);
             self.extra.plugins = Some(panel);
         }
         let panel = self.extra.plugins.clone().expect("made above");
-        panel.update(cx, |panel, cx| panel.refresh(window, cx));
+        let shared_ids: std::collections::BTreeSet<String> = self
+            .active_shared_plugins()
+            .plugins
+            .keys()
+            .cloned()
+            .collect();
+        let has_workspace = self.selected_workspace().is_some() && !self.is_guest();
+        let can_share = self
+            .selected_workspace()
+            .is_some_and(|ws| !self.is_guest() && self.can_edit_in(ws));
+        panel.update(cx, |panel, cx| {
+            panel.set_workspace_scope(shared_ids, can_share, has_workspace, cx);
+            panel.refresh(window, cx);
+        });
         panel
     }
 
