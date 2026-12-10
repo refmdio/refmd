@@ -6,6 +6,12 @@ defmodule Refmd.MixProject do
       app: :refmd,
       version: "0.1.0",
       elixir: "~> 1.17",
+      description:
+        "End-to-end encrypted, real-time collaborative Markdown workspace with post-quantum cryptography.",
+      source_url: "https://github.com/refmdio/refmd",
+      homepage_url: "https://refmd.io",
+      package: package(),
+      docs: docs(),
       elixirc_paths: elixirc_paths(Mix.env()),
       start_permanent: Mix.env() == :prod,
       aliases: aliases(),
@@ -87,7 +93,83 @@ defmodule Refmd.MixProject do
       {:dns_cluster, "~> 0.3"},
       {:bandit, "~> 1.5"},
       {:rustler, "~> 0.38.0", runtime: false},
-      {:mix_audit, "~> 2.1", only: [:dev, :test], runtime: false}
+      {:mix_audit, "~> 2.1", only: [:dev, :test], runtime: false},
+      {:ex_doc, "~> 0.37", only: :dev, runtime: false}
+    ]
+  end
+
+  defp package do
+    [
+      licenses: ["Apache-2.0", "MIT"],
+      links: %{
+        "GitHub" => "https://github.com/refmdio/refmd",
+        "Homepage" => "https://refmd.io"
+      },
+      files: ~w(lib priv config mix.exs README.md LICENSE-APACHE LICENSE-MIT docs)
+    ]
+  end
+
+  defp docs do
+    [
+      name: "RefMD",
+      main: "readme",
+      logo: "priv/static/images/icon-192.png",
+      source_url: "https://github.com/refmdio/refmd",
+      homepage_url: "https://refmd.io",
+      extras: [
+        "README.md": [title: "Overview"],
+        "docs/requirements.md": [title: "Requirements"],
+        "docs/technology.md": [title: "Technology"],
+        "docs/accessibility.md": [title: "Accessibility"],
+        "docs/security/threat-model.md": [title: "Threat Model"],
+        "docs/security/authorization.md": [title: "Authorization"],
+        "docs/crypto/algorithms.md": [title: "Cryptographic Algorithms"],
+        "docs/crypto/key-hierarchy.md": [title: "Key Hierarchy"],
+        "docs/crypto/wire-format.md": [title: "Wire Format"],
+        "docs/sync.md": [title: "Synchronization"],
+        "docs/storage.md": [title: "Local Storage"],
+        "docs/cli.md": [title: "Command-Line Client"],
+        "docs/mcp.md": [title: "Model Context Protocol Server"],
+        "docs/plugins.md": [title: "Plugins"],
+        "docs/themes.md": [title: "Themes"],
+        "docs/plugins/git.md": [title: "Git Synchronization Plugin"],
+        "docs/plugins/journal.md": [title: "Journal Plugin"],
+        "docs/operations.md": [title: "Operating a Server"],
+        "docs/release.md": [title: "Releases"]
+      ],
+      groups_for_extras: [
+        Overview: [
+          "README.md",
+          "docs/requirements.md",
+          "docs/technology.md",
+          "docs/accessibility.md"
+        ],
+        "Security & Cryptography": [
+          "docs/security/threat-model.md",
+          "docs/security/authorization.md",
+          "docs/crypto/algorithms.md",
+          "docs/crypto/key-hierarchy.md",
+          "docs/crypto/wire-format.md"
+        ],
+        Architecture: [
+          "docs/sync.md",
+          "docs/storage.md"
+        ],
+        "Clients & Automation": [
+          "docs/cli.md",
+          "docs/mcp.md"
+        ],
+        Extensibility: [
+          "docs/plugins.md",
+          "docs/themes.md",
+          "docs/plugins/git.md",
+          "docs/plugins/journal.md"
+        ],
+        Operations: [
+          "docs/operations.md",
+          "docs/release.md"
+        ]
+      ]
     ]
   end
 
