@@ -312,13 +312,17 @@ impl Engine {
                         .collect()
                 })
                 .unwrap_or_default();
-            // Nothing of a forked workspace is delivered (forks.rs).
+            // Nothing of a forked workspace is delivered (forks.rs), nor of a
+            // workspace where this account's role does not permit automation.
             let scope: Vec<ScopeEntry> = scope
                 .iter()
                 .filter(|entry| {
                     !self
                         .is_forked(Scope::Workspace(entry.workspace))
                         .unwrap_or(true)
+                        && self.permissions(entry.workspace).is_some_and(|perms| {
+                            perms.contains(refmd_protocol::authorization::Permission::Automation)
+                        })
                 })
                 .cloned()
                 .collect();

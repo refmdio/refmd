@@ -193,6 +193,19 @@ impl Access {
         {
             return Err(hidden());
         }
+        let member = engine
+            .account()?
+            .and_then(|account| {
+                engine
+                    .workspace(&workspace)?
+                    .log()
+                    .current()
+                    .member_permissions(&account)
+            })
+            .unwrap_or(Permissions::NONE);
+        if !member.contains(Permission::Automation) {
+            return Err(hidden());
+        }
         let Some(permission) = action.permission() else {
             return Ok(());
         };
@@ -210,16 +223,6 @@ impl Access {
                     .union(in_resource.copied().unwrap_or(Permissions::NONE))
             }
         };
-        let member = engine
-            .account()?
-            .and_then(|account| {
-                engine
-                    .workspace(&workspace)?
-                    .log()
-                    .current()
-                    .member_permissions(&account)
-            })
-            .unwrap_or(Permissions::NONE);
         if !granted.contains(permission) {
             return Err(CliError::failure(format!(
                 "this device's access does not include the `{}` permission here",
@@ -235,12 +238,25 @@ impl Access {
         Ok(())
     }
 
-    /// The account's workspaces within the scope.
+    /// The account's workspaces within the scope whose role permits automation.
     pub fn workspaces(&self, engine: &Engine) -> Result<Vec<WorkspaceSummary>, CliError> {
+        let account = engine.account()?;
         Ok(engine
             .workspaces()?
             .into_iter()
-            .filter(|summary| !summary.pending && self.sees(summary.workspace))
+            .filter(|summary| {
+                !summary.pending
+                    && self.sees(summary.workspace)
+                    && account
+                        .and_then(|acct| {
+                            engine
+                                .workspace(&summary.workspace)?
+                                .log()
+                                .current()
+                                .member_permissions(&acct)
+                        })
+                        .is_some_and(|perms| perms.contains(Permission::Automation))
+            })
             .collect())
     }
 }

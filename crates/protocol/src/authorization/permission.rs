@@ -18,11 +18,12 @@ pub enum Permission {
     ManageMembers = 9,
     ManageRoles = 10,
     ManageWorkspace = 11,
+    Automation = 12,
 }
 
 impl Permission {
     /// Every permission, in bit order.
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::Edit,
         Self::Delete,
         Self::Purge,
@@ -35,6 +36,7 @@ impl Permission {
         Self::ManageMembers,
         Self::ManageRoles,
         Self::ManageWorkspace,
+        Self::Automation,
     ];
 
     /// The name used in the specifications.
@@ -52,6 +54,7 @@ impl Permission {
             Self::ManageMembers => "manage_members",
             Self::ManageRoles => "manage_roles",
             Self::ManageWorkspace => "manage_workspace",
+            Self::Automation => "automation",
         }
     }
 
@@ -65,8 +68,8 @@ impl Permission {
 pub struct Permissions(u16);
 
 impl Permissions {
-    /// The bits that name permissions; bits 12 to 15 are zero.
-    const DEFINED: u16 = 0x0fff;
+    /// The bits that name permissions; bits 13 to 15 are zero.
+    const DEFINED: u16 = 0x1fff;
 
     /// No permissions.
     pub const NONE: Self = Self(0);

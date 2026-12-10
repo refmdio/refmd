@@ -500,8 +500,20 @@ impl Engine {
         if log.device(&request.device).is_some() {
             return Err(Error::Refused("the device was already added"));
         }
-        if matches!(&access, DeviceAccess::Limited(scope) if scope.is_empty()) {
-            return Err(Error::Refused("empty scope"));
+        if let DeviceAccess::Limited(scope) = &access {
+            if scope.is_empty() {
+                return Err(Error::Refused("empty scope"));
+            }
+            for entry in scope {
+                let allowed = self.permissions(entry.workspace).is_some_and(|perms| {
+                    perms.contains(refmd_protocol::authorization::Permission::Automation)
+                });
+                if !allowed {
+                    return Err(Error::Refused(
+                        "automation is not permitted in this workspace",
+                    ));
+                }
+            }
         }
         let secrets = self.account_secrets()?;
         let certification = secrets.certification_key()?;
