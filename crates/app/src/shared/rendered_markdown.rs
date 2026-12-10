@@ -158,7 +158,14 @@ fn fence_info(line: &str) -> Option<(u8, usize, &str)> {
         return None;
     }
     let count = trimmed.bytes().take_while(|&b| b == ch).count();
-    (count >= 3).then(|| (ch, count, trimmed[count..].trim()))
+    let info = trimmed[count..].trim();
+    // CommonMark §4.5: the info string for a backtick code fence cannot contain
+    // backtick characters (otherwise a paragraph starting with ```` ```lang ````
+    // would be misparsed as an unclosed 4-backtick code block).
+    if count < 3 || (ch == b'`' && info.contains('`')) {
+        return None;
+    }
+    Some((ch, count, info))
 }
 
 fn is_rule_line(line: &str) -> bool {
