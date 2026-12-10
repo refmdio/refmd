@@ -56,6 +56,7 @@ pub struct SignInView {
     platform: Platform,
     server: Entity<InputState>,
     display_name: Entity<InputState>,
+    open_mode: crate::shared::layout::OpenMode,
     step: Step,
     error: Option<SharedString>,
     notice: Option<SharedString>,
@@ -110,6 +111,7 @@ impl SignInView {
             platform,
             server,
             display_name,
+            open_mode: crate::shared::layout::OpenMode::Rendered,
             step: Step::Server,
             error: None,
             notice: notice.map(Into::into),
@@ -364,6 +366,12 @@ impl SignInView {
             now(),
         ) {
             Ok((session, _)) => {
+                if let Ok(engine) = session.engine().lock() {
+                    let _ = engine.set_device_setting(
+                        crate::shared::layout::OPEN_MODE_SETTING,
+                        Some(self.open_mode.tag().as_bytes()),
+                    );
+                }
                 self.busy = false;
                 self.error = None;
                 cx.emit(SignInEvent::Ready(Rc::new(RefCell::new(Some(session)))));
@@ -470,6 +478,24 @@ impl SignInView {
                                     .id("setup-display-name")
                                     .aria_label(tr("sign_in.setup_name_label")),
                             ),
+                    )
+                    .child(
+                        Field::new()
+                            .label(tr("sign_in.setup_mode_label"))
+                            .description(tr("sign_in.setup_mode_hint"))
+                            .child(crate::shared::open_mode_picker::open_mode_picker(
+                                self.open_mode,
+                                {
+                                    let entity = cx.entity().downgrade();
+                                    move |mode, _, cx| {
+                                        let _ = entity.update(cx, |this, cx| {
+                                            this.open_mode = mode;
+                                            cx.notify();
+                                        });
+                                    }
+                                },
+                                cx,
+                            )),
                     )
                     .child(
                         Field::new()

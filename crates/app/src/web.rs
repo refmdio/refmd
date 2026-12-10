@@ -104,6 +104,10 @@ pub struct WebShell {
     plugins: Option<Rc<plugins::WebPlugins>>,
     /// The display name entered when creating a new account.
     display_name: Entity<InputState>,
+    /// The default editing mode chosen when creating a new account.
+    open_mode: crate::shared::layout::OpenMode,
+    /// Open mode to apply once the newly created account's workbench starts.
+    pending_open_mode: Option<crate::shared::layout::OpenMode>,
     /// The welcome tutorial document to open once the newly created account's
     /// workbench starts.
     pending_welcome: Option<crate::shared::ItemId>,
@@ -158,6 +162,8 @@ impl WebShell {
             fonts_ready: false,
             plugins: None,
             display_name,
+            open_mode: crate::shared::layout::OpenMode::Rendered,
+            pending_open_mode: None,
             pending_welcome: None,
             last_enrollment: None,
             devices_online: None,
@@ -552,6 +558,7 @@ impl WebShell {
                     Ok(Reply::AccountCreated {
                         welcome_document, ..
                     }) => {
+                        this.pending_open_mode = Some(this.open_mode);
                         this.pending_welcome = welcome_document
                             .as_deref()
                             .and_then(crate::shared::ItemId::decode);
@@ -629,8 +636,12 @@ impl WebShell {
         let languages = renderers.languages();
         backend.set_plugins(plugins, renderers, languages);
         let initial_document = self.pending_welcome.take();
+        let initial_open_mode = self.pending_open_mode.take();
         let view = cx.new(|cx| {
             let mut workbench = Workbench::new(backend.clone(), window, cx);
+            if let Some(mode) = initial_open_mode {
+                workbench.set_open_mode(mode, cx);
+            }
             if let Some(doc) = initial_document {
                 workbench.open_initial_document(doc, window, cx);
             }
@@ -1006,7 +1017,7 @@ impl Render for WebShell {
                 let creating = *creating;
                 panel(&tr("sign_in.setup_title"), &tr("sign_in.setup_hint"), cx)
                     .child(
-                        div().w(px(440.)).max_w_full().child(
+                        div().w(px(500.)).max_w_full().child(
                             Form::new()
                                 .child(
                                     Field::new()
@@ -1017,6 +1028,24 @@ impl Render for WebShell {
                                                 .id("setup-display-name")
                                                 .aria_label(tr("sign_in.setup_name_label")),
                                         ),
+                                )
+                                .child(
+                                    Field::new()
+                                        .label(tr("sign_in.setup_mode_label"))
+                                        .description(tr("sign_in.setup_mode_hint"))
+                                        .child(crate::shared::open_mode_picker::open_mode_picker(
+                                            self.open_mode,
+                                            {
+                                                let entity = cx.entity().downgrade();
+                                                move |mode, _, cx| {
+                                                    let _ = entity.update(cx, |this, cx| {
+                                                        this.open_mode = mode;
+                                                        cx.notify();
+                                                    });
+                                                }
+                                            },
+                                            cx,
+                                        )),
                                 )
                                 .child(
                                     Field::new()
