@@ -15,9 +15,16 @@ ARG DEBIAN_VERSION=trixie-20261123-slim
 ARG BUILDER_IMAGE="docker.io/hexpm/elixir:${ELIXIR_VERSION}-erlang-${OTP_VERSION}-debian-${DEBIAN_VERSION}"
 ARG RUNNER_IMAGE="docker.io/debian:${DEBIAN_VERSION}"
 
+# Default empty prebuilt assets stage for standalone `docker build`.
+# CI overrides this via `--build-context prebuilt=...` with pre-compiled WASM
+# and official plugins built once across architectures.
+FROM ${RUNNER_IMAGE} AS prebuilt
+RUN mkdir -p /prebuilt
+
 FROM ${BUILDER_IMAGE} AS builder
 
 ARG TARGETARCH
+ARG PREBUILT_ASSETS=false
 
 # install build dependencies: a C toolchain for the NIF and SQLCipher, and
 # Clang for the WebAssembly build of the web client
@@ -57,7 +64,7 @@ RUN mix deps.compile
 # sources so code edits never invalidate toolchain or wasm-bindgen setup
 COPY rust-toolchain.toml ./
 RUN rustup show active-toolchain || rustup toolchain install
-RUN mix assets.setup
+RUN if [ "$PREBUILT_ASSETS" != "true" ]; then mix assets.setup; fi
 
 # the Rust workspace: the protocol core, the NIF, and the clients
 COPY Cargo.toml Cargo.lock ./
@@ -76,11 +83,14 @@ RUN --mount=type=cache,id=cargo-registry,target=/usr/local/cargo/registry,sharin
     --mount=type=cache,id=nif-target-${TARGETARCH},target=/app/native/refmd_nif/target,sharing=locked \
     mix compile
 
-# Compile web client WASM and official plugins using the same persistent Cargo cache
+# Overlay prebuilt web assets when provided by CI, otherwise compile WASM and
+# official plugins inside the container using persistent Cargo caches.
+COPY --from=prebuilt /prebuilt/ /app/priv/static/
 RUN --mount=type=cache,id=cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=cargo-git,target=/usr/local/cargo/git,sharing=locked \
     --mount=type=cache,id=cargo-target-${TARGETARCH},target=/app/target,sharing=locked \
-    mix assets.deploy
+    --mount=type=cache,id=plugins-target-${TARGETARCH},target=/app/plugins/target,sharing=locked \
+    if [ "$PREBUILT_ASSETS" != "true" ]; then mix assets.deploy; fi
 
 # Changes to config/runtime.exs don't require recompiling the code
 COPY config/runtime.exs config/

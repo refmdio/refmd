@@ -49,12 +49,31 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Install Rust and the packager
+      - name: Install Rust toolchain
         shell: bash
         run: |
           rustup toolchain install
           rustup target add wasm32-unknown-unknown
-          cargo install cargo-packager --version 0.11.8 --locked
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: prerelease-desktop-${{ matrix.name }}
+          workspaces: |
+            . -> target
+            plugins -> plugins/target
+
+      - name: Cache cargo-packager binary
+        id: packager-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-packager*
+          key: cargo-packager-0.11.8-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Install cargo-packager
+        if: steps.packager-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: cargo install cargo-packager --version 0.11.8 --locked
 
       - name: Install Linux build dependencies
         if: runner.os == 'Linux'
@@ -143,6 +162,15 @@ jobs:
           }
           "C:\Strawberry\perl\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
+      - name: Install Rust toolchain
+        shell: bash
+        run: rustup toolchain install
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: prerelease-cli-${{ matrix.name }}
+
       - name: Build standalone CLI
         shell: bash
         run: |
@@ -150,7 +178,6 @@ jobs:
             export PATH="/c/Strawberry/perl/bin:$PATH"
             export PERL="C:/Strawberry/perl/bin/perl.exe"
           fi
-          rustup toolchain install
           cargo build --release --locked -p refmd-cli --bin refmd
 
       - name: Archive CLI
@@ -190,11 +217,20 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Build official WASM plugins
-        working-directory: plugins
+      - name: Install Rust toolchain
         run: |
           rustup toolchain install
           rustup target add wasm32-unknown-unknown
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: prerelease-plugins
+          workspaces: plugins -> plugins/target
+
+      - name: Build official WASM plugins
+        working-directory: plugins
+        run: |
           cargo build --release --locked --target wasm32-unknown-unknown
           mkdir -p ../dist/plugins
           cp target/wasm32-unknown-unknown/release/refmd_plugin_*.wasm ../dist/plugins/
