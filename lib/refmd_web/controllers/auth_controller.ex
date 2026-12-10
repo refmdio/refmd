@@ -6,6 +6,8 @@ defmodule RefmdWeb.AuthController do
   use RefmdWeb, :controller
   use AshAuthentication.Phoenix.Controller
 
+  require Logger
+
   alias RefmdWeb.Session
 
   @impl true
@@ -22,7 +24,9 @@ defmodule RefmdWeb.AuthController do
   end
 
   @impl true
-  def failure(conn, _activity, _reason) do
+  def failure(conn, activity, reason) do
+    Logger.warning("External sign-in failed (#{inspect(activity)}): #{inspect(reason)}")
+
     conn
     |> put_flash(:error, gettext("Sign-in with your organization failed."))
     |> redirect(to: ~p"/login")

@@ -41,6 +41,7 @@ defmodule Refmd.Accounts.User do
         client_secret(Refmd.Accounts.Secrets)
         base_url(Refmd.Accounts.Secrets)
         redirect_uri(Refmd.Accounts.Secrets)
+        authorization_params(scope: "openid email profile")
         nonce(true)
         identity_resource(Refmd.Accounts.UserIdentity)
         # Operators configure providers that verify email addresses; the
