@@ -223,9 +223,7 @@ jobs:
             echo "REFMD_OAUTH_REFRESH_SECRET=$(openssl rand -hex 48)"
             echo "REFMD_OAUTH_SIGNING_JWK=$jwk"
           } > deploy/refmd.env
-          docker compose -f deploy/compose.yaml up -d --no-build --wait postgres
-          docker compose -f deploy/compose.yaml run --rm --no-deps refmd /app/bin/refmd eval 'Refmd.Release.migrate()'
-          docker compose -f deploy/compose.yaml up -d --no-build
+          docker compose -f deploy/compose.yaml up -d --no-build --wait refmd
           for attempt in $(seq 30); do
             curl -fsS -o /dev/null http://127.0.0.1:4000/login && break
             sleep 2

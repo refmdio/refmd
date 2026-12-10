@@ -241,11 +241,15 @@ jobs:
 
       - name: Build, push, and sign the server image
         run: |
-          image="ghcr.io/${GITHUB_REPOSITORY}:${GITHUB_REF_NAME}"
+          repo=$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')
           docker buildx build --platform linux/amd64,linux/arm64 --push \
-            --metadata-file "$RUNNER_TEMP/metadata.json" --tag "$image" .
+            --cache-from type=gha \
+            --cache-to type=gha,mode=max \
+            --metadata-file "$RUNNER_TEMP/metadata.json" \
+            --tag "ghcr.io/${repo}:${GITHUB_REF_NAME}" \
+            --tag "ghcr.io/${repo}:latest" .
           digest=$(jq -r '."containerimage.digest"' "$RUNNER_TEMP/metadata.json")
-          cosign sign --yes "ghcr.io/${GITHUB_REPOSITORY}@${digest}"
+          cosign sign --yes "ghcr.io/${repo}@${digest}"
 
   publish:
     needs: [desktop, cli, plugins, image]

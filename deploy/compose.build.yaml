@@ -1,0 +1,11 @@
+# Override for building the RefMD container image from local source:
+#
+#   docker compose -f deploy/compose.yaml -f deploy/compose.build.yaml up -d --build
+services:
+  migrate:
+    build:
+      context: ..
+
+  refmd:
+    build:
+      context: ..
