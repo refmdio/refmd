@@ -39,6 +39,7 @@ use super::workbench::Hooks;
 use crate::i18n::tr;
 
 type PendingClick = Rc<Cell<Option<(usize, Point<Pixels>)>>>;
+type HoveredLink = Rc<std::cell::RefCell<Option<(SharedString, Point<Pixels>)>>>;
 
 /// Emitted after the rendered/view page scrolls, so a split view keeps the
 /// paired plain-Markdown editor in step.
@@ -90,8 +91,11 @@ pub struct RenderedEditor<B: Hooks> {
     backend: Rc<B>,
     editor: Entity<DocumentEditor<B>>,
     /// The document's text as last read from or written to the source
-    /// editor.
+    /// editor (or updated via live `preview_text`).
     text: String,
+    /// Last value observed from `self.editor`'s body, so an unchanged initial
+    /// empty read doesn't overwrite a live `preview_text` update in split view.
+    last_source_text: String,
     blocks: Vec<Block>,
     /// Line-native Live Preview units (1:1 lines including blanks, plus
     /// multi-line FrontMatter / Code / Table blocks).
@@ -131,6 +135,10 @@ pub struct RenderedEditor<B: Hooks> {
     /// Window click coordinates waiting for the newly mounted active line's
     /// `Textarea` layout so the caret lands on the exact clicked character.
     pending_click: PendingClick,
+    /// Last link `(url, pointer)` hovered inside an `InteractiveText`, persisted
+    /// across repaints so re-entering the same character after closing a preview
+    /// card with Escape still triggers `notify_document_hover`.
+    hovered_link_url: HoveredLink,
     /// When true, the next paint of the active line scrolls the viewport so
     /// the caret stays visible.
     scroll_to_caret: Rc<Cell<bool>>,
@@ -225,6 +233,7 @@ impl<B: Hooks> RenderedEditor<B> {
         let mut editor_view = Self {
             backend,
             editor,
+            last_source_text: text.clone(),
             text,
             blocks,
             units,
@@ -244,6 +253,7 @@ impl<B: Hooks> RenderedEditor<B> {
             preferred_col: None,
             doc_selection: None,
             pending_click: Rc::new(Cell::new(None)),
+            hovered_link_url: Rc::new(std::cell::RefCell::new(None)),
             scroll_to_caret: Rc::new(Cell::new(false)),
             drag_block: None,
             marks: Vec::new(),
@@ -416,6 +426,7 @@ impl<B: Hooks> RenderedEditor<B> {
                     row: r,
                 });
             let mut row_el = h_flex()
+                .group("rendered-table-row")
                 .relative()
                 .w_full()
                 .items_stretch()
@@ -445,6 +456,11 @@ impl<B: Hooks> RenderedEditor<B> {
                             cx.theme().primary
                         } else {
                             transparent_black()
+                        })
+                        .when(!row_menu_open, |s| {
+                            s.group_hover("rendered-table-row", |s| {
+                                s.text_color(cx.theme().muted_foreground)
+                            })
                         })
                         .when(row_menu_open, |s| s.bg(cx.theme().muted.opacity(0.6)))
                         .rounded(px(4.))
@@ -594,6 +610,11 @@ impl<B: Hooks> RenderedEditor<B> {
                             cx.theme().primary
                         } else {
                             transparent_black()
+                        })
+                        .when(!col_menu_open, |s| {
+                            s.group_hover("rendered-table", |s| {
+                                s.text_color(cx.theme().muted_foreground)
+                            })
                         })
                         .when(col_menu_open, |s| s.bg(cx.theme().muted.opacity(0.6)))
                         .hover(|s| {
@@ -923,6 +944,9 @@ impl<B: Hooks> RenderedEditor<B> {
                 .justify_center()
                 .text_xs()
                 .text_color(transparent_black())
+                .group_hover("rendered-table", |s| {
+                    s.text_color(cx.theme().muted_foreground)
+                })
                 .cursor_pointer()
                 .hover(|s| {
                     s.bg(cx.theme().muted.opacity(0.5))
@@ -951,6 +975,9 @@ impl<B: Hooks> RenderedEditor<B> {
                 .justify_center()
                 .text_xs()
                 .text_color(transparent_black())
+                .group_hover("rendered-table", |s| {
+                    s.text_color(cx.theme().muted_foreground)
+                })
                 .cursor_pointer()
                 .hover(|s| {
                     s.bg(cx.theme().muted.opacity(0.5))
@@ -963,6 +990,7 @@ impl<B: Hooks> RenderedEditor<B> {
         });
 
         let body = div()
+            .group("rendered-table")
             .relative()
             .flex_1()
             .min_w_0()
@@ -977,6 +1005,7 @@ impl<B: Hooks> RenderedEditor<B> {
                 "rendered-block".into(),
                 index as u64,
             ))
+            .group("rendered-unit")
             .test_support()
             .w_full()
             .items_start()
@@ -985,6 +1014,13 @@ impl<B: Hooks> RenderedEditor<B> {
             .border_l_2()
             .border_color(transparent_black())
             .when(row_selected, |this| this.bg(visual_bg))
+            .on_drag_move(cx.listener(
+                move |this, event: &DragMoveEvent<super::dragging::DraggedItem>, _, _| {
+                    if event.bounds.contains(&event.event.position) {
+                        this.drag_block = Some(index);
+                    }
+                },
+            ))
             .child(body)
             .into_any_element()
     }
@@ -1046,13 +1082,31 @@ impl<B: Hooks> RenderedEditor<B> {
         }
         self.read_only = read_only;
         if read_only {
-            self.active = None;
-            self.active_table = None;
-            self.table_menu = None;
-            self.doc_selection = None;
-            self.pending_click.set(None);
+            self.clear_editing(cx);
+        } else {
+            cx.notify();
         }
+    }
+
+    /// Closes any active inline block/table editor and clears transient
+    /// selection/menu state (used when switching to read-only or losing edit
+    /// permission).
+    pub fn clear_editing(&mut self, cx: &mut Context<Self>) {
+        self.active = None;
+        self.active_table = None;
+        self.table_menu = None;
+        self.doc_selection = None;
+        self.pending_click.set(None);
         cx.notify();
+    }
+
+    /// Drops cached transcluded note bodies so edits to embedded documents
+    /// show up without reopening the tab.
+    pub fn invalidate_embeds(&mut self, cx: &mut Context<Self>) {
+        if !self.embed_cache.is_empty() {
+            self.embed_cache.clear();
+            cx.notify();
+        }
     }
 
     pub fn active_table_cell(&self) -> Option<(usize, usize)> {
@@ -1307,7 +1361,34 @@ impl<B: Hooks> RenderedEditor<B> {
         // Pull any text change emitted by Neovim into our local mirror first.
         let current = self.editor.read(cx).body().read(cx).value().to_string();
         if current != self.text && !self.input.read(cx).is_composing() {
-            self.set_text_local(current);
+            let prev_table_start = self
+            .active_table
+            .as_ref()
+            .map(|cell| boundary(&current, map_offset(&self.text, &current, cell.table_range.start)));
+        self.doc_selection = None;
+        self.set_text_local(current);
+        if let Some(mapped_table_start) = prev_table_start {
+            let remapped = self.units.iter().find_map(|u| {
+                if u.kind == LiveUnitKind::Table
+                    && mapped_table_start >= u.range.start
+                    && mapped_table_start <= u.range.end
+                    && let Some(table) = parse_gfm_table(&self.text[u.range.clone()])
+                {
+                    Some((u.range.clone(), table.row_count(), table.col_count()))
+                } else {
+                    None
+                }
+            });
+            match (self.active_table.as_mut(), remapped) {
+                (Some(cell), Some((range, rows, cols))) if cell.row < rows && cell.col < cols => {
+                    cell.table_range = range;
+                }
+                _ => {
+                    self.active_table = None;
+                    self.table_menu = None;
+                }
+            }
+        }
         if super::preview::embeds_attachment(&self.text) {
             self.refresh_attachments(window, cx);
         }
@@ -1801,7 +1882,7 @@ impl<B: Hooks> RenderedEditor<B> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.read_only {
+        if self.read_only || !self.editor.read(cx).editable() {
             return;
         }
         let Some(unit) = self.units.get(index) else {
@@ -1886,7 +1967,10 @@ impl<B: Hooks> RenderedEditor<B> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.active.is_none() || !self.editor.read(cx).editable() {
+        if (self.active.is_none() && self.active_table.is_none())
+            || self.read_only
+            || !self.editor.read(cx).editable()
+        {
             return false;
         }
         let (value, sel, composing) = {
@@ -1918,12 +2002,13 @@ impl<B: Hooks> RenderedEditor<B> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let edited = self
-            .active
-            .as_ref()
-            .and_then(|range| self.block_index_at(range.start));
+        let edited = self.active.as_ref().and_then(|range| {
+            self.units
+                .iter()
+                .position(|unit| range.start >= unit.range.start && range.start <= unit.range.end)
+        });
         match self.drag_block.take() {
-            // In the edited block, where in its text.
+            // In the edited unit, where in its text.
             Some(index) if Some(index) == edited => {
                 if let Some(gpui_kit::component::input::InputHit {
                     area: gpui_kit::component::input::InputHitArea::Text { offset, .. },
@@ -1934,7 +2019,7 @@ impl<B: Hooks> RenderedEditor<B> {
                         .update(cx, |input, cx| input.set_selected_range(offset..offset, cx));
                 }
             }
-            Some(index) => self.edit_block(index, true, window, cx),
+            Some(index) => self.edit_unit(index, true, window, cx),
             None => {}
         }
     }
@@ -2241,6 +2326,7 @@ impl<B: Hooks> RenderedEditor<B> {
         if !table.delete_row(row) {
             return;
         }
+        self.table_menu = None;
         let next_row = row.min(table.row_count().saturating_sub(1));
         let col = self.active_table.as_ref().map_or(0, |c| c.col);
         self.apply_table_edit(range, table, Some((next_row, col)), true, window, cx);
@@ -2265,6 +2351,7 @@ impl<B: Hooks> RenderedEditor<B> {
         if !table.delete_col(col) {
             return;
         }
+        self.table_menu = None;
         let row = self.active_table.as_ref().map_or(0, |c| c.row);
         let next_col = col.min(table.col_count().saturating_sub(1));
         self.apply_table_edit(range, table, Some((row, next_col)), true, window, cx);
@@ -2717,7 +2804,7 @@ impl<B: Hooks> RenderedEditor<B> {
             return false;
         };
         let prev = self.units[prev_idx].clone();
-        if prev.kind == LiveUnitKind::FrontMatter {
+        if matches!(prev.kind, LiveUnitKind::FrontMatter | LiveUnitKind::Table) {
             return false;
         }
         let join_caret = prev.range.len();
@@ -2763,6 +2850,12 @@ impl<B: Hooks> RenderedEditor<B> {
             return false;
         };
         let next_unit = self.units[next_idx].clone();
+        if matches!(
+            next_unit.kind,
+            LiveUnitKind::FrontMatter | LiveUnitKind::Table
+        ) {
+            return false;
+        }
         let join_caret = value.len();
         let mut next = String::with_capacity(self.text.len());
         next.push_str(&self.text[..active.start]);
@@ -2957,6 +3050,10 @@ impl<B: Hooks> RenderedEditor<B> {
     /// Takes in the source editor's text after changes from others.
     fn sync_from_source(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let current = self.editor.read(cx).body().read(cx).value().to_string();
+        if current == self.last_source_text {
+            return;
+        }
+        self.last_source_text = current.clone();
         if current == self.text {
             return;
         }
@@ -2985,7 +3082,34 @@ impl<B: Hooks> RenderedEditor<B> {
             );
             (start, caret)
         });
+        let prev_table_start = self
+            .active_table
+            .as_ref()
+            .map(|cell| boundary(&current, map_offset(&self.text, &current, cell.table_range.start)));
+        self.doc_selection = None;
         self.set_text_local(current);
+        if let Some(mapped_table_start) = prev_table_start {
+            let remapped = self.units.iter().find_map(|u| {
+                if u.kind == LiveUnitKind::Table
+                    && mapped_table_start >= u.range.start
+                    && mapped_table_start <= u.range.end
+                    && let Some(table) = parse_gfm_table(&self.text[u.range.clone()])
+                {
+                    Some((u.range.clone(), table.row_count(), table.col_count()))
+                } else {
+                    None
+                }
+            });
+            match (self.active_table.as_mut(), remapped) {
+                (Some(cell), Some((range, rows, cols))) if cell.row < rows && cell.col < cols => {
+                    cell.table_range = range;
+                }
+                _ => {
+                    self.active_table = None;
+                    self.table_menu = None;
+                }
+            }
+        }
         if super::preview::embeds_attachment(&self.text) {
             self.refresh_attachments(window, cx);
         }
@@ -3170,6 +3294,13 @@ impl<B: Hooks> RenderedEditor<B> {
     /// The characters of the document selected in the block being edited,
     /// if any.
     pub fn selected_chars(&self, cx: &App) -> Option<Range<usize>> {
+        if let Some((anchor, head)) = self.doc_selection {
+            let from = anchor.min(head).min(self.text.len());
+            let to = anchor.max(head).min(self.text.len());
+            if from < to {
+                return Some(super::comments::char_range(&self.text, &(from..to)));
+            }
+        }
         let active = self.active.as_ref()?;
         let input = self.input.read(cx);
         let selected = input.selected_range();
@@ -3289,32 +3420,84 @@ impl<B: Hooks> RenderedEditor<B> {
         } else {
             let ranges: Vec<Range<usize>> =
                 rendered.links.iter().map(|(r, _)| r.clone()).collect();
+            let hover_links: Vec<(Range<usize>, SharedString)> = rendered
+                .links
+                .iter()
+                .map(|(r, u)| (r.clone(), SharedString::from(u.clone())))
+                .collect();
+            let tooltip_links = hover_links.clone();
+            let hovered_for_hover = self.hovered_link_url.clone();
+            let hovered_for_move = self.hovered_link_url.clone();
             let urls: Vec<String> = rendered.links.into_iter().map(|(_, u)| u).collect();
             let entity = cx.entity().downgrade();
-            InteractiveText::new(id, styled)
-                .on_click(ranges, move |idx, window, cx| {
-                    if let Some(url) = urls.get(idx) {
-                        cx.stop_propagation();
-                        if let Some(fn_id) = url.strip_prefix("#fn:") {
-                            let fn_id = fn_id.to_owned();
-                            let _ = entity.update(cx, |this, cx| {
-                                this.jump_to_footnote(&fn_id, window, cx);
-                            });
-                        } else if let Some(block_id) = url.strip_prefix("#^") {
-                            let block_id = block_id.to_owned();
-                            let _ = entity.update(cx, |this, cx| {
-                                this.jump_to_block_id(&block_id, window, cx);
-                            });
-                        } else if let Some(heading) = url.strip_prefix('#') {
-                            let heading = heading.to_owned();
-                            let _ = entity.update(cx, |this, cx| {
-                                this.jump_to_heading(&heading, window, cx);
-                            });
+            div()
+                .on_mouse_move(move |event: &MouseMoveEvent, window, cx| {
+                    let entry = hovered_for_move.borrow().clone();
+                    if let Some((url, anchor)) = entry {
+                        let dx = f32::from(event.position.x - anchor.x).abs();
+                        let dy = f32::from(event.position.y - anchor.y).abs();
+                        if dx <= 24. && dy <= 24. {
+                            super::links::notify_document_hover(&url, event.position, window, cx);
                         } else {
-                            super::links::activate(url, window, cx);
+                            *hovered_for_move.borrow_mut() = None;
                         }
                     }
                 })
+                .child(
+                    InteractiveText::new(id, styled)
+                        .on_hover(move |offset, event, window, cx| {
+                            let found = offset.and_then(|offset| {
+                                hover_links
+                                    .iter()
+                                    .find(|(range, _)| range.contains(&offset))
+                                    .map(|(_, url)| url.clone())
+                            });
+                            *hovered_for_hover.borrow_mut() =
+                                found.clone().map(|url| (url, event.position));
+                            if let Some(url) = found {
+                                super::links::notify_document_hover(
+                                    &url,
+                                    event.position,
+                                    window,
+                                    cx,
+                                );
+                            }
+                        })
+                        .tooltip(move |offset, window, cx| {
+                            tooltip_links
+                                .iter()
+                                .find(|(range, _)| range.contains(&offset))
+                                .and_then(|(_, url)| match super::links::classify(url) {
+                                    super::links::LinkTarget::External(_) => {
+                                        Some(super::links::hover_tooltip(url, window, cx))
+                                    }
+                                    _ => None,
+                                })
+                        })
+                        .on_click(ranges, move |idx, window, cx| {
+                            if let Some(url) = urls.get(idx) {
+                                cx.stop_propagation();
+                                if let Some(fn_id) = url.strip_prefix("#fn:") {
+                                    let fn_id = fn_id.to_owned();
+                                    let _ = entity.update(cx, |this, cx| {
+                                        this.jump_to_footnote(&fn_id, window, cx);
+                                    });
+                                } else if let Some(block_id) = url.strip_prefix("#^") {
+                                    let block_id = block_id.to_owned();
+                                    let _ = entity.update(cx, |this, cx| {
+                                        this.jump_to_block_id(&block_id, window, cx);
+                                    });
+                                } else if let Some(heading) = url.strip_prefix('#') {
+                                    let heading = heading.to_owned();
+                                    let _ = entity.update(cx, |this, cx| {
+                                        this.jump_to_heading(&heading, window, cx);
+                                    });
+                                } else {
+                                    super::links::activate(url, window, cx);
+                                }
+                            }
+                        }),
+                )
                 .into_any_element()
         }
     }
@@ -3440,7 +3623,7 @@ impl<B: Hooks> RenderedEditor<B> {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let workspace = self.editor.read(cx).workspace();
-        let editable = self.editor.read(cx).editable();
+        let editable = !self.read_only && self.editor.read(cx).editable();
         let source = self.text[unit.range.clone()].to_owned();
         let (start, end) = char_range;
         let here: Vec<Caret> = self
@@ -3480,7 +3663,7 @@ impl<B: Hooks> RenderedEditor<B> {
         });
         let row_selected = nvim_selected || doc_selected;
         let visual_bg = cx.theme().primary.opacity(0.2);
-        let drag_block_index = self.block_index_at(unit.range.start).unwrap_or(0);
+        let drag_block_index = index;
 
         let content: AnyElement = match &unit.kind {
             LiveUnitKind::Blank => {
@@ -3670,18 +3853,18 @@ impl<B: Hooks> RenderedEditor<B> {
                 let display_text = render_inline_styled(body, cx).text;
                 let indent_rem = rems((*indent as f32) * 0.6);
                 let muted = cx.theme().muted_foreground;
-                let link_color = cx.theme().link;
+                let primary = cx.theme().primary;
                 let checked = task.as_ref().is_some_and(|(c, _)| *c);
                 let prefix: AnyElement = if let Some((is_checked, marker_rel)) = task {
                     let doc_range =
                         (unit.range.start + marker_rel.start)..(unit.range.start + marker_rel.end);
                     let next_checked = !*is_checked;
                     let checkbox_bg = if *is_checked {
-                        link_color
+                        primary
                     } else {
                         transparent_black()
                     };
-                    let checkbox_border = if *is_checked { link_color } else { muted };
+                    let checkbox_border = if *is_checked { primary } else { muted };
                     let check_fg = cx.theme().primary_foreground;
                     div()
                         .id(ElementId::NamedInteger("rendered-task".into(), index as u64))
@@ -4476,6 +4659,7 @@ impl<B: Hooks> RenderedEditor<B> {
                 "rendered-block".into(),
                 index as u64,
             ))
+            .group("rendered-unit")
             .test_support()
             .relative()
             .w_full()
@@ -4519,7 +4703,10 @@ impl<B: Hooks> RenderedEditor<B> {
                         } else {
                             transparent_black()
                         })
-                        .hover(|s| s.text_color(muted))
+                        .when(!is_folded, |s| {
+                            s.group_hover("rendered-unit", |s| s.text_color(muted))
+                        })
+                        .hover(|s| s.text_color(cx.theme().foreground))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
                             this.toggle_fold(fold_start, cx);
@@ -4850,7 +5037,7 @@ impl<B: Hooks> Render for RenderedEditor<B> {
             .key_context("RenderedEditor")
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                if !this.read_only {
+                if !this.read_only && this.editor.read(cx).editable() {
                     this.handle_nvim_key(event, window, cx);
                 }
             }))

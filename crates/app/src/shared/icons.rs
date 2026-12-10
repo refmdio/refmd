@@ -83,6 +83,7 @@ app_icons!(
     TriangleAlert,
     User,
     Users,
+    X,
 );
 
 /// The desktop client's icons: the application's, then GPUI Kit's own set.

@@ -203,7 +203,7 @@ share.revoked: "リンクを無効にしました。鍵が置き換えられる�
 comments.placeholder: "コメントを書く"
 comments.reply: "返信"
 comments.title: "コメント"
-comments.send_hint_mac: "⌘Return で送信、Esc で取り消し"
+comments.send_hint_mac: "Cmd+Return で送信、Esc で取り消し"
 comments.send_hint: "Ctrl+Enter で送信、Esc で取り消し"
 comments.yesterday: "昨日"
 comments.hours_ago: "%{count}時間前"

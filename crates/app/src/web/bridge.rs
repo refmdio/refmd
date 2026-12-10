@@ -31,6 +31,7 @@ pub struct Bridge {
     next_id: Cell<u32>,
     events: RefCell<Option<mpsc::UnboundedReceiver<WorkerMessage>>>,
     _on_message: Closure<dyn FnMut(MessageEvent)>,
+    _on_error: Closure<dyn FnMut(web_sys::ErrorEvent)>,
     _network: Vec<Closure<dyn FnMut()>>,
 }
 
@@ -90,6 +91,20 @@ impl Bridge {
             }
         });
         worker.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
+        let error_state = shared.clone();
+        let on_error = Closure::<dyn FnMut(web_sys::ErrorEvent)>::new(move |event: web_sys::ErrorEvent| {
+            let message = event.message();
+            let reason = if message.is_empty() {
+                "the engine worker failed".to_owned()
+            } else {
+                format!("the engine worker failed: {message}")
+            };
+            error_state.queued.borrow_mut().clear();
+            for (_, sender) in error_state.pending.borrow_mut().drain() {
+                let _ = sender.send(Err(reason.clone()));
+            }
+        });
+        worker.set_onerror(Some(on_error.as_ref().unchecked_ref()));
         let bridge = Rc::new_cyclic(|this: &std::rc::Weak<Self>| {
             // The worker hears of the network from the page too, which every
             // browser tells: it then drops or renews its connection at once.
@@ -105,8 +120,14 @@ impl Bridge {
                 .into_iter()
                 .collect::<Vec<_>>();
             if let Some(window) = web_sys::window() {
-                window.set_ononline(Some(network[0].as_ref().unchecked_ref()));
-                window.set_onoffline(Some(network[1].as_ref().unchecked_ref()));
+                let _ = window.add_event_listener_with_callback(
+                    "online",
+                    network[0].as_ref().unchecked_ref(),
+                );
+                let _ = window.add_event_listener_with_callback(
+                    "offline",
+                    network[1].as_ref().unchecked_ref(),
+                );
             }
             Self {
                 worker,
@@ -114,6 +135,7 @@ impl Bridge {
                 next_id: Cell::new(1),
                 events: RefCell::new(Some(receiver)),
                 _on_message: on_message,
+                _on_error: on_error,
                 _network: network,
             }
         });
@@ -159,8 +181,18 @@ impl Bridge {
 impl Drop for Bridge {
     fn drop(&mut self) {
         if let Some(window) = web_sys::window() {
-            window.set_ononline(None);
-            window.set_onoffline(None);
+            let _ = window.remove_event_listener_with_callback(
+                "online",
+                self._network[0].as_ref().unchecked_ref(),
+            );
+            let _ = window.remove_event_listener_with_callback(
+                "offline",
+                self._network[1].as_ref().unchecked_ref(),
+            );
+        }
+        self.shared.queued.borrow_mut().clear();
+        for (_, sender) in self.shared.pending.borrow_mut().drain() {
+            let _ = sender.send(Err("the engine stopped".to_owned()));
         }
         self.worker.terminate();
     }

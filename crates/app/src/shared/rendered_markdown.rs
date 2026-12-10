@@ -848,9 +848,12 @@ fn render_inline_span(
             b'[' => {
                 if let Some(label_end_rel) = source[i + 1..to].find("](") {
                     let label_end = i + 1 + label_end_rel;
-                    if let Some(url_end_rel) = source[label_end + 2..to].find(')') {
+                    let label = &source[i + 1..label_end];
+                    if !label.contains(']')
+                        && !label.contains('[')
+                        && let Some(url_end_rel) = source[label_end + 2..to].find(')')
+                    {
                         let url_end = label_end + 2 + url_end_rel;
-                        let label = &source[i + 1..label_end];
                         let url = &source[label_end + 2..url_end];
                         let s = out.len();
                         render_inline_span(
@@ -1446,7 +1449,11 @@ fn scan_inline(
                 // Markdown link `[label](url)`.
                 if let Some(label_end_rel) = source[i + 1..to].find("](") {
                     let label_end = i + 1 + label_end_rel;
-                    if let Some(url_end_rel) = source[label_end + 2..to].find(')') {
+                    let label = &source[i + 1..label_end];
+                    if !label.contains(']')
+                        && !label.contains('[')
+                        && let Some(url_end_rel) = source[label_end + 2..to].find(')')
+                    {
                         let url_end = label_end + 2 + url_end_rel;
                         out.push(TextDecoration::new(i..i + 1, styles.syntax));
                         if i + 1 < label_end {
@@ -1592,8 +1599,14 @@ pub fn toggle_inline_format(
     selection: Range<usize>,
     marker: &str,
 ) -> (String, Range<usize>) {
-    let start = selection.start.min(source.len());
-    let end = selection.end.min(source.len()).max(start);
+    let mut start = selection.start.min(source.len());
+    while start > 0 && !source.is_char_boundary(start) {
+        start -= 1;
+    }
+    let mut end = selection.end.min(source.len()).max(start);
+    while end < source.len() && !source.is_char_boundary(end) {
+        end += 1;
+    }
     let m = marker.len();
 
     // Case 1: marker sits immediately outside the selection.
@@ -1613,6 +1626,8 @@ pub fn toggle_inline_format(
 
     // Case 2: selection itself starts and ends with marker.
     if end - start >= 2 * m
+        && source.is_char_boundary(start + m)
+        && source.is_char_boundary(end - m)
         && &source[start..start + m] == marker
         && &source[end - m..end] == marker
     {

@@ -226,7 +226,7 @@ impl RefmdApp {
     fn show_session(&mut self, session: Session, window: &mut Window, cx: &mut Context<Self>) {
         let welcome = session.welcome_document().map(crate::shared::ItemId::from);
         let backend = Rc::new(Backend::from_session(session));
-        if backend.is_full_device() {
+        if backend.is_full_device() || backend.is_restricted_device() {
             self.show_workbench_with_initial(backend, welcome, window, cx);
         } else {
             self.show_enroll(backend, window, cx);

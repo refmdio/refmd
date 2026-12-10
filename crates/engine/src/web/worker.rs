@@ -92,18 +92,22 @@ pub fn start() -> Result<(), JsValue> {
         }
         changed.forget();
     }
-    // Another tab asks for the store: stop and close this worker, which
-    // releases the file handles and the lock.
+    // Another tab asks for the store: stop the session first and yield briefly
+    // so `WebSession::run` drops its OPFS/SQLite handle before releasing the
+    // Web Lock and closing the worker.
     let _ = tabs::listen(|| {
         if let Some(session) = SESSION.with(|session| session.borrow_mut().take()) {
             session.stop();
         }
         guest_worker::stop();
-        tabs::release();
         post(&WorkerMessage::Released);
-        if let Ok(scope) = scope() {
-            scope.close();
-        }
+        spawn_local(async {
+            gloo_timers::future::sleep(std::time::Duration::from_millis(25)).await;
+            tabs::release();
+            if let Ok(scope) = scope() {
+                scope.close();
+            }
+        });
     });
     post(&WorkerMessage::Ready);
     Ok(())

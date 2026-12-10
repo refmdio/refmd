@@ -194,7 +194,12 @@ impl WebShell {
 
     /// Starts a new engine worker, after the previous one stopped.
     fn restart_engine(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // The previous worker's report stream ends when its bridge is dropped.
+        // Drop the previous bridge first so its cleanup finishes before the
+        // new bridge installs its listeners.
+        self.bridge = None;
+        self.last_enrollment = None;
+        self.devices_online = None;
+        self.pending_enrollment_prompts = None;
         match Bridge::start() {
             Ok(bridge) => {
                 self.listen(&bridge, window, cx);
@@ -779,6 +784,8 @@ impl WebShell {
         if let WorkerMessage::Released = message {
             // Another tab took the notes over; this tab's engine has stopped.
             self._subscriptions.clear();
+            self._plugin_tasks = None;
+            self.plugins = None;
             self.screen = Screen::OpenElsewhere;
             self.restart_engine(window, cx);
             cx.notify();
@@ -786,7 +793,8 @@ impl WebShell {
         }
         if let WorkerMessage::Status { status } = &message {
             self.status = status.clone();
-            if matches!(status, Status::SignedOut) && !matches!(self.screen, Screen::Workbench(..))
+            if matches!(status, Status::SignedOut)
+                && !matches!(self.screen, Screen::Workbench(..) | Screen::Enrolling(..))
             {
                 return;
             }
@@ -810,7 +818,10 @@ impl WebShell {
             match message {
                 WorkerMessage::Enrollment {
                     progress: Enrolling::Enrolled,
-                } => self.show_workbench(window, cx),
+                } => {
+                    self.last_enrollment = None;
+                    self.show_workbench(window, cx);
+                }
                 WorkerMessage::Enrollment { progress } => {
                     view.update(cx, |view, cx| view.set_progress(progress, cx));
                 }

@@ -196,6 +196,11 @@ impl Backend {
         self.engine().is_full_device().unwrap_or(false)
     }
 
+    /// Whether this device is enrolled with restricted (limited) access.
+    pub fn is_restricted_device(&self) -> bool {
+        self.engine().is_restricted_device().unwrap_or(false)
+    }
+
     /// Adds this device to its account with the recovery key.
     /// Asks again to add this device to the account, after a request was
     /// denied or expired.

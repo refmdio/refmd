@@ -356,17 +356,17 @@ impl Engine {
             }
             .emoji()
         };
-        if let Some(existing) = revealed {
-            return Ok(Enrolling::Compare {
-                emoji: emoji(existing),
-            });
-        }
         let stored_at = objects.iter().find_map(|stored| match &stored.object {
             AnyObject::EnrollmentRequest(candidate) if *candidate == request => Some(stored.stored),
             _ => None,
         });
         if stored_at.unwrap_or(request.created) + ENROLLMENT_REQUEST_LIFETIME < now {
             return Ok(Enrolling::Expired);
+        }
+        if let Some(existing) = revealed {
+            return Ok(Enrolling::Compare {
+                emoji: emoji(existing),
+            });
         }
         // Reveal this device's nonce for the first answer of a full device.
         let Some(existing) = objects.iter().find_map(|stored| match &stored.object {

@@ -205,7 +205,7 @@ share.revoked: "Link revoked. Its keys are replaced, so it can't open new change
 comments.placeholder: "Write a comment"
 comments.reply: "Reply"
 comments.title: "Comments"
-comments.send_hint_mac: "⌘Return to send, Esc to cancel"
+comments.send_hint_mac: "Cmd+Return to send, Esc to cancel"
 comments.send_hint: "Ctrl+Enter to send, Esc to cancel"
 comments.yesterday: "yesterday"
 comments.hours_ago: "%{count} h ago"

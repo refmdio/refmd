@@ -318,6 +318,7 @@ async fn enroll(
 ) -> Result<Exit, SessionError> {
     let account = Scope::Account(context.account);
     let mut shown = None;
+    let mut status = client.status_changes();
     loop {
         let progress = {
             let mut engine = context.engine()?;
@@ -341,10 +342,21 @@ async fn enroll(
         tokio::select! {
             _ = context.stop.notified() => return Ok(Exit::Stopped),
             _ = context.wake.notified() => {}
-            Some((_, event)) = events.recv() => match event {
-                ScopeEvent::Ingested(changes) => context.changed(changes),
-                ScopeEvent::DevicesOnline(full) => context.emit(SessionEvent::DevicesOnline(full)),
-                _ => {}
+            changed = status.changed() => {
+                let Ok(current) = changed else {
+                    return Err(SessionError::Connection("the connection closed".into()));
+                };
+                if socket_gave_up(&current) {
+                    return Err(SessionError::Connection("the connection closed".into()));
+                }
+            }
+            event = events.recv() => match event {
+                Some((_, ScopeEvent::Ingested(changes))) => context.changed(changes),
+                Some((_, ScopeEvent::DevicesOnline(full))) => context.emit(SessionEvent::DevicesOnline(full)),
+                Some((_, ScopeEvent::Closed)) | None => {
+                    return Err(SessionError::Connection("the connection closed".into()));
+                }
+                Some(_) => {}
             },
             // Requests expire; look again from time to time.
             _ = tokio::time::sleep(Duration::from_secs(30)) => {}

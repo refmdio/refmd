@@ -1122,7 +1122,13 @@ impl Render for PluginsPanel {
                     .to_lowercase()
                     .contains(&query)
         };
-        let is_personal = |plugin: &Installed| !self.shared_ids.contains(&plugin.manifest.id);
+        // Hide workspace-shared plugins that don't require per-device capability
+        // grants; plugins with capabilities (e.g. Git, Bases) must stay visible
+        // here so users can grant permissions, workspaces, and network origins.
+        let is_personal = |plugin: &Installed| {
+            !self.shared_ids.contains(&plugin.manifest.id)
+                || !plugin.manifest.capabilities.is_empty()
+        };
         let official_total = plugins
             .iter()
             .filter(|p| p.official && is_personal(p))

@@ -1145,7 +1145,7 @@ fn a_document_dropped_in_the_text_is_linked_there(cx: &mut TestAppContext) {
         let block = window
             .find(gpui_kit::ElementId::NamedInteger(
                 "rendered-block".into(),
-                1,
+                2,
             ))
             .bounds()
             .center();
@@ -1489,15 +1489,12 @@ fn resting_on_a_document_link_previews_the_document(cx: &mut TestAppContext) {
             .unwrap();
     };
 
-    // Where the link is: the pointer sweeps the pane until it rests on it.
-    let pane = cx.read(|cx| workbench.read(cx).layout().focused);
+    // Where the link is: the pointer sweeps the preview content until it rests on it.
     let area = cx
         .update_window(handle, |_, window, cx| {
             use gpui_kit::test::TestWindowExt as _;
             window.render_frame(cx);
-            window
-                .find(ElementId::NamedInteger("pane".into(), u64::from(pane.0)))
-                .bounds()
+            window.find("preview-content").bounds()
         })
         .unwrap();
     let pending = |cx: &mut TestAppContext| cx.read(|cx| workbench.read(cx).link_preview.is_some());

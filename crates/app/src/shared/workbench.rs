@@ -960,16 +960,18 @@ impl<B: Hooks> Workbench<B> {
             return;
         };
         for (workspace, resource) in &preset.documents {
-            if self.workspace != Some(*workspace) {
-                self.select_workspace(*workspace, cx);
+            if self.workspace == Some(*workspace) {
+                self.open_document(*resource, window, cx);
+            } else {
+                self.open_item(*workspace, *resource, window, cx);
             }
-            self.open_document(*resource, window, cx);
         }
         if let Some((workspace, resource)) = preset.active {
-            if self.workspace != Some(workspace) {
-                self.select_workspace(workspace, cx);
+            if self.workspace == Some(workspace) {
+                self.open_document(resource, window, cx);
+            } else {
+                self.open_item(workspace, resource, window, cx);
             }
-            self.open_document(resource, window, cx);
         }
         notify(
             window,
@@ -1177,8 +1179,12 @@ impl<B: Hooks> Workbench<B> {
                     .map(|d| d.title.clone())
             })
             .unwrap_or_default();
+        let target_doc = self.focused_document();
         let reply = self.backend.document_text(workspace, template_id);
         super::backend::settle_in(self, window, cx, reply, move |this, result, window, cx| {
+            if this.focused_document() != target_doc {
+                return;
+            }
             let Ok(raw) = result else {
                 return;
             };
@@ -1249,8 +1255,7 @@ impl<B: Hooks> Workbench<B> {
             };
             let write = this.backend.set_text(workspace, new_id, body);
             super::backend::settle_in(this, window, cx, write, move |this, _, window, cx| {
-                this.select_workspace(workspace, cx);
-                this.open_document(new_id, window, cx);
+                this.open_item(workspace, new_id, window, cx);
             });
         });
     }
@@ -1901,6 +1906,12 @@ impl<B: Hooks> Workbench<B> {
             }
             // A role or a device's scope may have changed what may be edited.
             this.sync_editability(cx);
+            if let Some((_, weak)) = &this.enrollment_prompt
+                && let Some(view) = weak.upgrade()
+            {
+                let workspaces = this.workspaces.clone();
+                view.update(cx, |view, cx| view.set_workspaces(workspaces, cx));
+            }
             if this
                 .workspace
                 .is_none_or(|selected| !this.workspaces.iter().any(|w| w.workspace == selected))
@@ -2028,6 +2039,9 @@ impl<B: Hooks> Workbench<B> {
         self.select_workspace(workspace, cx);
         let reply = self.backend.documents(workspace);
         settle_in(self, window, cx, reply, move |this, result, window, cx| {
+            if this.workspace != Some(workspace) {
+                return;
+            }
             if let Ok(documents) = result {
                 this.documents = documents;
             }
@@ -2045,13 +2059,17 @@ impl<B: Hooks> Workbench<B> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.select_workspace(hit.workspace, cx);
+        let workspace = hit.workspace;
+        self.select_workspace(workspace, cx);
         self.search
             .update(cx, |search, cx| search.set_value("", window, cx));
         self.results.clear();
         let resource = hit.resource;
-        let reply = self.backend.documents(hit.workspace);
+        let reply = self.backend.documents(workspace);
         settle_in(self, window, cx, reply, move |this, result, window, cx| {
+            if this.workspace != Some(workspace) {
+                return;
+            }
             if let Ok(documents) = result {
                 this.documents = documents;
             }
@@ -2088,6 +2106,9 @@ impl<B: Hooks> Workbench<B> {
                 Ok(resource) => {
                     let reply = this.backend.documents(workspace);
                     settle_in(this, window, cx, reply, move |this, result, window, cx| {
+                        if this.workspace != Some(workspace) {
+                            return;
+                        }
                         if let Ok(documents) = result {
                             this.documents = documents;
                         }

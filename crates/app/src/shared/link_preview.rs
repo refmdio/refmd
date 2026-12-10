@@ -164,6 +164,7 @@ impl<B: Hooks> Workbench<B> {
     ) {
         let content = B::markdown_view(&self.backend, text.clone().into(), workspace, window, cx)
             .inspect(|view| {
+                B::set_markdown_document(view, item, cx);
                 // Without the page's padding, which the card has.
                 if let Ok(preview) = view.clone().downcast::<super::preview::Preview>() {
                     preview.update(cx, |preview, cx| preview.set_inline(true, cx));

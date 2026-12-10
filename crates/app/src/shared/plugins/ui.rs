@@ -491,8 +491,10 @@ impl<B: Hooks> Workbench<B> {
     pub fn load_workspace_plugins(&mut self, workspace: ItemId, cx: &mut Context<Self>) {
         let reply = self.backend.workspace_plugins(workspace);
         crate::shared::backend::settle(self, cx, reply, move |this, result, cx| {
-            let parsed =
-                super::WorkspacePlugins::from_json(result.ok().flatten().as_deref());
+            let Ok(raw) = result else {
+                return;
+            };
+            let parsed = super::WorkspacePlugins::from_json(raw.as_deref());
             this.workspace_plugins.insert(workspace, parsed);
             if this.workspace == Some(workspace) {
                 this.apply_active_workspace_plugins(cx);
@@ -773,6 +775,9 @@ impl<B: Hooks> Workbench<B> {
                         cx,
                         reply,
                         move |this, result, window, cx| {
+                            if this.workspace != Some(workspace) {
+                                return;
+                            }
                             if let Ok(documents) = result {
                                 this.documents = documents;
                             }

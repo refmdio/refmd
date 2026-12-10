@@ -85,7 +85,7 @@ impl<B: Hooks> Workbench<B> {
     }
 
     /// The document of the focused pane.
-    fn focused_document(&self) -> Option<(ItemId, ItemId)> {
+    pub(crate) fn focused_document(&self) -> Option<(ItemId, ItemId)> {
         self.editing
             .layout
             .active_tab()

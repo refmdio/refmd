@@ -114,6 +114,10 @@ impl EnrollView {
                 }
                 self.progress = progress;
             }
+            SessionEvent::Status(SyncStatus::SignedOut) => {
+                self.status = SyncStatus::SignedOut;
+                cx.emit(EnrollEvent::Cancel);
+            }
             SessionEvent::Status(status) => self.status = status,
             SessionEvent::DevicesOnline(full) => self.online = Some(full),
             _ => {}

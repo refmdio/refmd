@@ -177,7 +177,27 @@ pub fn on_document_hover(
 /// card stays while the pointer is on the link or the card, unlike a
 /// tooltip (WCAG 1.4.13); for an address, the address, so that the user
 /// sees where it leads.
-fn hover_tooltip(url: &SharedString, window: &mut Window, cx: &mut App) -> AnyView {
+/// Reports a pointer hovering over a document link directly (without waiting
+/// for GPUI's tooltip delay), so page preview cards follow the configured
+/// hover delay once.
+pub(crate) fn notify_document_hover(
+    url: &str,
+    pointer: Point<Pixels>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if let LinkTarget::Document { workspace, item } = classify(url) {
+        let id = window.window_handle().window_id();
+        if let Some(hover) = cx
+            .try_global::<DocumentHovers>()
+            .and_then(|hovers| hovers.0.get(&id).cloned())
+        {
+            hover(workspace, item, pointer, window, cx);
+        }
+    }
+}
+
+pub(crate) fn hover_tooltip(url: &SharedString, window: &mut Window, cx: &mut App) -> AnyView {
     match classify(url) {
         LinkTarget::Document { workspace, item } => {
             cx.new(|_| HoverReporter(Some((workspace, item)))).into()

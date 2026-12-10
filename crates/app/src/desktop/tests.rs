@@ -2091,7 +2091,7 @@ fn turns_on_the_git_plugin_grants_it_access_and_configures_it(cx: &mut TestAppCo
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        crate::shared::open_settings_page(window, &crate::i18n::tr("plugins.title"), cx);
+        crate::shared::open_settings_page(window, &crate::i18n::tr("plugins.personal_title"), cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -2141,6 +2141,16 @@ fn turns_on_the_git_plugin_grants_it_access_and_configures_it(cx: &mut TestAppCo
     );
 
     // Configuring opens the plugin's own dialog, drawn by the client.
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.scroll(
+            "plugins-panel",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(600.))),
+            cx,
+        );
+    })
+    .unwrap();
+    cx.run_until_parked();
     let commands = manager.plugin("org.refmd.git").unwrap().commands();
     let configure = commands
         .iter()
@@ -2505,7 +2515,7 @@ fn installs_a_plugin_from_an_address_and_updates_it(cx: &mut TestAppContext) {
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        crate::shared::open_settings_page(window, &crate::i18n::tr("plugins.title"), cx);
+        crate::shared::open_settings_page(window, &crate::i18n::tr("plugins.personal_title"), cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -2525,6 +2535,7 @@ fn installs_a_plugin_from_an_address_and_updates_it(cx: &mut TestAppContext) {
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         window.input("not an address", cx);
+        crate::shared::reveal(window, "plugin-address-install", cx);
         window.click("plugin-address-install", cx);
         window.render_frame(cx);
         assert!(window.try_find("plugin-address-error").is_some());

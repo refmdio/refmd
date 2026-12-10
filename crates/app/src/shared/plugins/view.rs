@@ -2419,7 +2419,14 @@ impl PluginView {
                     .role(Role::Button)
                     .aria_expanded(open)
                     .aria_label(SharedString::from(summary_label))
-                    .child(if open { "▾" } else { "▸" })
+                    .child(
+                        gpui_kit::component::Icon::new(if open {
+                            gpui_kit::assets::IconName::ChevronDown
+                        } else {
+                            gpui_kit::assets::IconName::ChevronRight
+                        })
+                        .size(px(14.)),
+                    )
                     .children(
                         summary
                             .map(|summary| self.flow(&summary.children, inner, cx))

@@ -330,7 +330,13 @@ impl<B: Hooks> Workbench<B> {
             let (editor, rendered) = (open.editor.clone(), open.rendered.clone());
             editor.update(cx, |editor, cx| editor.set_editable(editable, cx));
             if let Some(rendered) = rendered {
-                rendered.update(cx, |_, cx| cx.notify());
+                rendered.update(cx, |rendered, cx| {
+                    if !editable {
+                        rendered.clear_editing(cx);
+                    } else {
+                        cx.notify();
+                    }
+                });
             }
         }
     }
@@ -438,6 +444,7 @@ impl<B: Hooks> Workbench<B> {
                 cx.observe(&body, move |this, _, cx| {
                     this.selection_moved(cx);
                     this.share_text(key, cx);
+                    this.follow_preview(key, cx);
                     this.plain_scrolled(key, cx);
                 }),
                 // The text arrives after the tab opens, and changes from
@@ -553,6 +560,19 @@ impl<B: Hooks> Workbench<B> {
             && !open.use_builtin_preview
         {
             plugin_preview.update(cx, |view, cx| view.send_text(&text, selection, cx));
+        }
+        // Keep read-only preview panes of the same document (e.g. split view)
+        // in sync as the user types in the source pane.
+        let peers: Vec<_> = self
+            .editing
+            .open
+            .iter()
+            .filter(|(other, _)| *other != &key && other.1 == key.1 && other.2 == key.2)
+            .filter_map(|(_, open)| open.rendered.clone())
+            .collect();
+        for rendered in peers {
+            let text_str = text.to_string();
+            rendered.update(cx, |view, cx| view.preview_text(text_str, cx));
         }
     }
 
@@ -1849,6 +1869,18 @@ impl<B: Hooks> Workbench<B> {
             .collect();
         for view in views {
             view.update(cx, |view, cx| view.reopen(cx));
+        }
+        // Any open rendered editor in a workspace whose documents changed
+        // refreshes its cached transcluded note embeds.
+        let rendered_views: Vec<Entity<RenderedEditor<B>>> = self
+            .editing
+            .open
+            .iter()
+            .filter(|(key, _)| documents.iter().any(|(ws, _)| *ws == key.1))
+            .filter_map(|(_, open)| open.rendered.clone())
+            .collect();
+        for rendered in rendered_views {
+            rendered.update(cx, |rendered, cx| rendered.invalidate_embeds(cx));
         }
         for (key, editor) in editors {
             editor.update(cx, |editor, cx| {

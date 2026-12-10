@@ -83,6 +83,9 @@ pub struct DocumentEditor<B: Backend> {
     synced_text: String,
     last_body_len: usize,
     synced_title: String,
+    /// Monotonic counter incremented on local title edits/renames so stale
+    /// `sync_title` replies cannot overwrite a newer title.
+    title_gen: u64,
     save: Option<Task<()>>,
     /// A `set_text` call is currently executing in the backend; further edits
     /// coalesce into `save_dirty` until it returns and cooldown expires.
@@ -992,6 +995,7 @@ impl<B: Backend> DocumentEditor<B> {
             last_body_len: text.len(),
             synced_text: text,
             synced_title: title_value,
+            title_gen: 0,
             save: None,
             save_in_flight: false,
             save_dirty: false,
@@ -1534,29 +1538,34 @@ impl<B: Backend> DocumentEditor<B> {
         let text = self.body.read(cx).value().to_string();
         let title = self.title.read(cx).value().trim().to_owned();
         if text != self.synced_text {
-            self.save_in_flight = true;
-            let reply = self
-                .backend
-                .set_text(self.workspace, self.resource, text.clone());
-            settle(self, cx, reply, move |this, result, cx| {
-                this.save_in_flight = false;
-                match result {
-                    Ok(()) => {
-                        this.synced_text = text;
-                        cx.emit(EditorEvent::Saved {
-                            title_changed: false,
-                        });
+            if self.save_in_flight {
+                self.save_dirty = true;
+            } else {
+                self.save_in_flight = true;
+                let reply = self
+                    .backend
+                    .set_text(self.workspace, self.resource, text.clone());
+                settle(self, cx, reply, move |this, result, cx| {
+                    this.save_in_flight = false;
+                    match result {
+                        Ok(()) => {
+                            this.synced_text = text;
+                            cx.emit(EditorEvent::Saved {
+                                title_changed: false,
+                            });
+                        }
+                        Err(error) => cx.emit(EditorEvent::Failed(error.into())),
                     }
-                    Err(error) => cx.emit(EditorEvent::Failed(error.into())),
-                }
-                if this.save_dirty && this.save.is_none() {
-                    this.save_dirty = false;
-                    this.save_now(cx);
-                    this.start_save_cooldown(cx);
-                }
-            });
+                    if this.save_dirty && this.save.is_none() {
+                        this.save_dirty = false;
+                        this.save_now(cx);
+                        this.start_save_cooldown(cx);
+                    }
+                });
+            }
         }
         if title != self.synced_title {
+            self.title_gen = self.title_gen.wrapping_add(1);
             let reply = self
                 .backend
                 .rename(self.workspace, self.resource, title.clone());
@@ -1594,6 +1603,17 @@ impl<B: Backend> DocumentEditor<B> {
         let reply = self.backend.document_text(self.workspace, self.resource);
         settle_in(self, window, cx, reply, |this, result, window, cx| {
             if let Ok(text) = result {
+                // If the user typed locally while `document_text` was in flight,
+                // do not overwrite those unsaved keystrokes with older backend text.
+                let has_unsaved_local = this.caret_after_merge.is_none()
+                    && (this.save.is_some()
+                        || this.save_dirty
+                        || this.save_in_flight
+                        || this.body.read(cx).value().as_ref() != this.synced_text.as_str());
+                if has_unsaved_local {
+                    this.remote_waiting = true;
+                    return;
+                }
                 this.merge_text(text, window, cx);
             }
         });
@@ -1610,8 +1630,12 @@ impl<B: Backend> DocumentEditor<B> {
 
     /// Shows the document's current title, unless the user is editing it.
     fn sync_title(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let title_version = self.title_gen;
         let reply = self.backend.documents(self.workspace);
-        settle_in(self, window, cx, reply, |this, result, window, cx| {
+        settle_in(self, window, cx, reply, move |this, result, window, cx| {
+            if this.title_gen != title_version {
+                return;
+            }
             let title = result.ok().and_then(|documents| {
                 documents
                     .into_iter()

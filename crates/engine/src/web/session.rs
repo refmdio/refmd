@@ -559,6 +559,7 @@ async fn enroll(
 ) -> Result<Exit, SyncError> {
     let account = Scope::Account(context.account);
     let mut shown = None;
+    let mut status = client.status_changes();
     loop {
         let progress = context.with(|engine| match engine.enrollment_progress(now())? {
             // The browser asks to be added as soon as it is connected.
@@ -584,14 +585,25 @@ async fn enroll(
                     return Err(SyncError::Connection(OFFLINE.into()));
                 }
             }
+            changed = status.changed().fuse() => {
+                if super::offline::socket_gave_up(changed.as_ref()) {
+                    return Err(SyncError::Connection("the connection closed".into()));
+                }
+                match changed {
+                    Some(SocketStatus::Connected) => context.status(Status::Online),
+                    _ => context.status(Status::Offline { reason: "Reconnecting".into() }),
+                }
+            }
             event = events.next() => {
                 match event {
                     Some((_, ScopeEvent::Ingested(changes))) => context.changed(changes),
                     Some((_, ScopeEvent::DevicesOnline(full))) => {
                         context.emit(SessionEvent::DevicesOnline(full));
                     }
+                    Some((_, ScopeEvent::Closed)) | None => {
+                        return Err(SyncError::Connection("the connection closed".into()));
+                    }
                     Some(_) => {}
-                    None => return Err(SyncError::Connection("the connection closed".into())),
                 }
             }
             // Requests expire; look again from time to time.

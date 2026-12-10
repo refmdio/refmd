@@ -339,6 +339,13 @@ impl<B: Manage> EnrollmentPromptView<B> {
         cx.notify();
     }
 
+    /// Updates the workspace choices shown for limited-access approval once
+    /// the workbench finishes loading its workspace list.
+    pub fn set_workspaces(&mut self, workspaces: Vec<WorkspaceItem>, cx: &mut Context<Self>) {
+        self.workspaces = workspaces;
+        cx.notify();
+    }
+
     pub fn denied(&self) -> bool {
         self.denied
     }
@@ -365,10 +372,14 @@ impl<B: Manage> EnrollmentPromptView<B> {
         };
         self.busy = true;
         cx.notify();
+        let request = self.prompt.request.clone();
         let reply =
             self.backend
-                .approve_enrollment(self.prompt.request.clone(), self.prompt.emoji, access);
-        settle(self, cx, reply, |this, result, cx| {
+                .approve_enrollment(request.clone(), self.prompt.emoji, access);
+        settle(self, cx, reply, move |this, result, cx| {
+            if this.prompt.request != request {
+                return;
+            }
             this.busy = false;
             match result {
                 Ok(()) => cx.emit(PromptEvent::Done),
@@ -383,8 +394,12 @@ impl<B: Manage> EnrollmentPromptView<B> {
     pub fn deny(&mut self, cx: &mut Context<Self>) {
         self.busy = true;
         cx.notify();
-        let reply = self.backend.deny_enrollment(self.prompt.request.clone());
-        settle(self, cx, reply, |this, result, cx| {
+        let request = self.prompt.request.clone();
+        let reply = self.backend.deny_enrollment(request.clone());
+        settle(self, cx, reply, move |this, result, cx| {
+            if this.prompt.request != request {
+                return;
+            }
             this.busy = false;
             match result {
                 Ok(()) => this.denied = true,
