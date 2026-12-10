@@ -179,7 +179,22 @@ impl<B: Hooks> Workbench<B> {
             .as_mut()
             .filter(|preview| preview.target == (workspace, item))
         {
+            let content_for_attachments = content.clone();
             preview.content = Some(content);
+            if super::preview::embeds_attachment(&text) {
+                let reply = self.backend.document_attachments(workspace, item);
+                cx.spawn_in(window, async move |this, cx| {
+                    let Ok(map) = reply.await else {
+                        return;
+                    };
+                    this.update(cx, |_, cx| {
+                        B::set_markdown_attachments(&content_for_attachments, map, cx);
+                        cx.notify();
+                    })
+                    .ok();
+                })
+                .detach();
+            }
             cx.notify();
         }
     }

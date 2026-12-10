@@ -845,6 +845,28 @@ fn render_inline_span(
                 push_highlight(highlights, s..out.len(), base);
                 i += 2;
             }
+            b'!' if i + 1 < to && bytes[i + 1] == b'[' => {
+                if let Some(alt_end_rel) = source[i + 2..to].find("](") {
+                    let alt_end = i + 2 + alt_end_rel;
+                    let alt = &source[i + 2..alt_end];
+                    if !alt.contains(']')
+                        && !alt.contains('[')
+                        && let Some(url_end_rel) = source[alt_end + 2..to].find(')')
+                    {
+                        let url_end = alt_end + 2 + url_end_rel;
+                        let label = if alt.is_empty() { "image" } else { alt };
+                        let s = out.len();
+                        out.push_str(label);
+                        push_highlight(highlights, s..out.len(), merge_highlight(base, palette.code));
+                        i = url_end + 1;
+                        continue;
+                    }
+                }
+                let s = out.len();
+                out.push('!');
+                push_highlight(highlights, s..out.len(), base);
+                i += 1;
+            }
             b'[' => {
                 if let Some(label_end_rel) = source[i + 1..to].find("](") {
                     let label_end = i + 1 + label_end_rel;
@@ -1445,6 +1467,27 @@ fn scan_inline(
                 }
                 i += 2;
             }
+            b'!' if i + 1 < to && bytes[i + 1] == b'[' => {
+                // Inline image `![alt](url)`.
+                if let Some(alt_end_rel) = source[i + 2..to].find("](") {
+                    let alt_end = i + 2 + alt_end_rel;
+                    let alt = &source[i + 2..alt_end];
+                    if !alt.contains(']')
+                        && !alt.contains('[')
+                        && let Some(url_end_rel) = source[alt_end + 2..to].find(')')
+                    {
+                        let url_end = alt_end + 2 + url_end_rel;
+                        out.push(TextDecoration::new(i..i + 2, styles.syntax));
+                        if i + 2 < alt_end {
+                            out.push(TextDecoration::new(i + 2..alt_end, styles.link));
+                        }
+                        out.push(TextDecoration::new(alt_end..url_end + 1, styles.syntax));
+                        i = url_end + 1;
+                        continue;
+                    }
+                }
+                i += 1;
+            }
             b'[' => {
                 // Markdown link `[label](url)`.
                 if let Some(label_end_rel) = source[i + 1..to].find("](") {
@@ -1646,6 +1689,32 @@ pub fn toggle_inline_format(
     out.push_str(marker);
     out.push_str(&source[end..]);
     (out, (start + m)..(end + m))
+}
+
+/// Maps a character offset in raw inline Markdown `raw` to the corresponding
+/// byte offset in its syntax-stripped `display` text.
+pub fn map_source_char_to_display_byte(raw: &str, display: &str, source_char: usize) -> usize {
+    if raw == display {
+        return display
+            .char_indices()
+            .nth(source_char)
+            .map_or(display.len(), |(b, _)| b);
+    }
+    let mut raw_chars = raw.chars();
+    let mut disp_indices = display.char_indices().peekable();
+    let mut consumed = 0usize;
+    while consumed < source_char {
+        let Some(rc) = raw_chars.next() else {
+            return display.len();
+        };
+        consumed += 1;
+        if let Some(&(_, dc)) = disp_indices.peek()
+            && rc == dc
+        {
+            disp_indices.next();
+        }
+    }
+    disp_indices.peek().map_or(display.len(), |&(b, _)| b)
 }
 
 /// Column text alignment in a GFM pipe table.

@@ -377,6 +377,9 @@ pub struct Workbench<B: Hooks> {
     /// The request whose prompt the user closed without deciding, which is
     /// not shown again; a newer request is.
     dismissed_prompt: Option<String>,
+    /// A newer enrollment prompt that arrived while a denial dialog stayed open,
+    /// shown as soon as the user closes the denial dialog.
+    deferred_enrollment_prompt: Option<super::model::EnrollmentPromptItem>,
     /// The preview of a linked document the pointer rests on.
     pub link_preview: Option<super::link_preview::LinkPreview>,
     /// Per-device enablement of built-in core plugins.
@@ -387,6 +390,7 @@ pub struct Workbench<B: Hooks> {
     pub workspace_presets: Vec<super::core_plugins::WorkspaceLayoutPreset>,
     /// E2EE-synced shared plugins configuration per workspace.
     pub workspace_plugins: BTreeMap<ItemId, super::plugins::WorkspacePlugins>,
+    pub(crate) workspace_plugins_gen: BTreeMap<ItemId, u64>,
     /// Shared plugins being selected inside the "New workspace" dialog.
     pending_workspace_plugins: Option<super::plugins::WorkspacePlugins>,
     /// Workspaces for which the user dismissed the "missing shared plugins" banner.
@@ -487,11 +491,13 @@ impl<B: Hooks> Workbench<B> {
             subscriptions,
             enrollment_prompt: None,
             dismissed_prompt: None,
+            deferred_enrollment_prompt: None,
             link_preview: None,
             core_plugins: super::core_plugins::CorePlugins::default(),
             bookmarks: Vec::new(),
             workspace_presets: Vec::new(),
             workspace_plugins: BTreeMap::new(),
+            workspace_plugins_gen: BTreeMap::new(),
             pending_workspace_plugins: None,
             dismissed_missing_plugins: std::collections::BTreeSet::new(),
             nvim_enabled: false,
@@ -723,7 +729,13 @@ impl<B: Hooks> Workbench<B> {
         if let Some((request, view)) = shown {
             match &newest {
                 // A denial stays, with its offer to sign out everywhere.
-                _ if view.read(cx).denied() => {}
+                // Remember any newer retry request so it opens once closed.
+                _ if view.read(cx).denied() => {
+                    self.deferred_enrollment_prompt = newest
+                        .as_ref()
+                        .filter(|candidate| candidate.request != request)
+                        .cloned();
+                }
                 Some(newest) if newest.request == request => {}
                 // A newer request takes the place of the one shown.
                 Some(newest) => {
@@ -764,6 +776,8 @@ impl<B: Hooks> Workbench<B> {
             window.close_dialog(cx);
             if let PromptEvent::SignedOutEverywhere = event {
                 cx.emit(WorkbenchEvent::SignInAgain);
+            } else if let Some(next) = this.deferred_enrollment_prompt.take() {
+                this.enrollment_prompts(vec![next], window, cx);
             }
         });
         self.subscriptions.push(subscription);

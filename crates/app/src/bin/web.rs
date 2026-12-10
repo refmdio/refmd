@@ -131,17 +131,15 @@ gpui_kit::assets::icon_assets!(
     ]
 );
 
-/// The embedded icons, the full on-demand icon catalog for plugins, and the
-/// bundled font where GPUI's SVG renderer looks for it to draw diagram text.
-struct WebAssets {
-    catalog: gpui_kit::assets::AllAssets,
-}
+/// The embedded icons and the bundled font where GPUI's SVG renderer looks for
+/// it to draw diagram text. Missing icons return `Ok(None)` rather than
+/// falling back to HTTP `/assets/icons/*` (which the server does not serve and
+/// would otherwise retry 404 on every repaint).
+struct WebAssets;
 
 impl WebAssets {
     fn new() -> Self {
-        Self {
-            catalog: gpui_kit::assets::AllAssets::new(""),
-        }
+        Self
     }
 }
 
@@ -159,15 +157,12 @@ impl gpui_kit::AssetSource for WebAssets {
         if let Some(icon) = WebIcons.load(path)? {
             return Ok(Some(icon));
         }
-        self.catalog.load(path)
+        Ok(None)
     }
 
     fn list(&self, path: &str) -> gpui_kit::Result<Vec<gpui_kit::SharedString>> {
         let mut names = app::shared::icons::AppIcons.list(path)?;
         names.extend(WebIcons.list(path)?);
-        if let Ok(more) = self.catalog.list(path) {
-            names.extend(more);
-        }
         Ok(names)
     }
 }

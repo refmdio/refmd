@@ -22,6 +22,8 @@ defmodule RefmdWeb.Plugs.PageSecurity do
   authorization endpoint to a native client's loopback address.
   """
   def apply_policy(conn, form_targets \\ []) do
+    development? = RefmdWeb.Endpoint.config(:code_reloader) == true
+
     policy =
       Enum.join(
         [
@@ -30,6 +32,8 @@ defmodule RefmdWeb.Plugs.PageSecurity do
           "style-src 'self'",
           "font-src 'self'",
           "img-src 'self' data:",
+          # Phoenix's live reload frame in development.
+          if(development?, do: "frame-src 'self'", else: "frame-src 'none'"),
           Enum.join(["form-action 'self'" | form_targets], " "),
           "base-uri 'none'",
           "frame-ancestors 'none'"

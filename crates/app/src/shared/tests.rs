@@ -754,21 +754,23 @@ fn documents_this_device_may_not_change_are_read_only(cx: &mut TestAppContext) {
     );
 
     // Rendered editing shows the document without opening its blocks.
-    let (rendered_window, rendered) = cx.update(|cx| {
-        let (backend, editor) = (backend.clone(), editor.clone());
-        gpui_kit::open_window(window_options(), cx, |window, cx| {
-            cx.new(|cx| super::rendered::RenderedEditor::new(backend, editor, window, cx))
-        })
-        .expect("open test window")
-    });
-    cx.run_until_parked();
-    cx.update_window(rendered_window, |_, window, cx| {
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |workbench, cx| {
+            workbench.set_mode(super::layout::Mode::Rendered, window, cx);
+        });
+        window.render_frame(cx);
+        let rendered = workbench
+            .read(cx)
+            .active_tab()
+            .and_then(|open| open.rendered.clone())
+            .expect("rendered editor");
         rendered.update(cx, |rendered, cx| rendered.edit_block(0, true, window, cx));
         window.render_frame(cx);
         assert!(window.find("read-only-notice").visible());
         assert!(window.try_find("rendered-source").is_none());
     })
     .unwrap();
+    cx.run_until_parked();
 
     // Given the right to edit, the document can be changed again.
     backend.state.borrow_mut().workspaces[0].can_edit = true;

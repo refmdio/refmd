@@ -114,6 +114,9 @@ pub struct WebShell {
     devices_online: Option<u32>,
     /// Enrollment prompts received before the workbench finished mounting.
     pending_enrollment_prompts: Option<Vec<refmd_web_api::EnrollmentPrompt>>,
+    /// Important worker messages (warnings, rejections, invitations) received
+    /// before the workbench finished mounting.
+    pending_workbench_messages: Vec<WorkerMessage>,
     _name_subscription: Subscription,
     _tasks: Vec<Task<()>>,
     /// The plugins' background tasks, which run while a workbench is open.
@@ -159,6 +162,7 @@ impl WebShell {
             last_enrollment: None,
             devices_online: None,
             pending_enrollment_prompts: None,
+            pending_workbench_messages: Vec::new(),
             _name_subscription: name_subscription,
             _tasks: Vec::new(),
             _plugin_tasks: None,
@@ -200,6 +204,7 @@ impl WebShell {
         self.last_enrollment = None;
         self.devices_online = None;
         self.pending_enrollment_prompts = None;
+        self.pending_workbench_messages.clear();
         match Bridge::start() {
             Ok(bridge) => {
                 self.listen(&bridge, window, cx);
@@ -647,6 +652,9 @@ impl WebShell {
         if let Some(prompts) = self.pending_enrollment_prompts.take() {
             backend.report(WorkerMessage::EnrollmentPrompts { prompts });
         }
+        for msg in self.pending_workbench_messages.drain(..) {
+            backend.report(msg);
+        }
         cx.notify();
         self.keep_storage(window, cx);
     }
@@ -694,6 +702,9 @@ impl WebShell {
         self.screen = Screen::Workbench(view, backend.clone());
         if let Some(prompts) = self.pending_enrollment_prompts.take() {
             backend.report(WorkerMessage::EnrollmentPrompts { prompts });
+        }
+        for msg in self.pending_workbench_messages.drain(..) {
+            backend.report(msg);
         }
         cx.notify();
         self.keep_storage(window, cx);
@@ -810,6 +821,14 @@ impl WebShell {
                 if !matches!(self.screen, Screen::Workbench(..)) =>
             {
                 self.pending_enrollment_prompts = Some(prompts.clone());
+            }
+            WorkerMessage::Warning { .. }
+            | WorkerMessage::Rejected { .. }
+            | WorkerMessage::InvitationAccepted { .. }
+                if !matches!(self.screen, Screen::Workbench(..))
+                    && self.pending_workbench_messages.len() < 32 =>
+            {
+                self.pending_workbench_messages.push(message.clone());
             }
             _ => {}
         }

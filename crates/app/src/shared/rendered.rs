@@ -15,7 +15,7 @@ use std::rc::Rc;
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::input::{
-    Enter, IndentInline, OutdentInline, Paste, Position, TextareaState,
+    Enter, IndentInline, OutdentInline, Paste, Position, Redo, TextareaState, Undo,
 };
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::spinner::Spinner;
@@ -30,8 +30,9 @@ use super::lists::Key as ListKey;
 use super::presence::{self, Caret};
 use super::rendered_markdown::{
     ActiveBlockStyle, LiveUnit, LiveUnitKind, ParsedTable, TableAlign, active_block_style,
-    callout_body_lines, inline_decorations, math_block_body, parse_gfm_table, render_inline_styled,
-    split_live_units_with, toggle_inline_format, unit_typography,
+    callout_body_lines, inline_decorations, map_source_char_to_display_byte, math_block_body,
+    parse_gfm_table, render_inline_styled, split_live_units_with, toggle_inline_format,
+    unit_typography,
 };
 use super::text::{line_and_column, map_offset};
 use super::theme_parts::{self, Themed as _, block_part, content_chain, editor_chain, within};
@@ -139,6 +140,10 @@ pub struct RenderedEditor<B: Hooks> {
     /// across repaints so re-entering the same character after closing a preview
     /// card with Escape still triggers `notify_document_hover`.
     hovered_link_url: HoveredLink,
+    /// Document-level undo/redo stacks `(text, caret_byte)` so undo survives
+    /// Enter, line switches, and table edits across the shared `TextareaState`.
+    undo_stack: Vec<(String, usize)>,
+    redo_stack: Vec<(String, usize)>,
     /// When true, the next paint of the active line scrolls the viewport so
     /// the caret stays visible.
     scroll_to_caret: Rc<Cell<bool>>,
@@ -254,6 +259,8 @@ impl<B: Hooks> RenderedEditor<B> {
             doc_selection: None,
             pending_click: Rc::new(Cell::new(None)),
             hovered_link_url: Rc::new(std::cell::RefCell::new(None)),
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
             scroll_to_caret: Rc::new(Cell::new(false)),
             drag_block: None,
             marks: Vec::new(),
@@ -538,13 +545,46 @@ impl<B: Hooks> RenderedEditor<B> {
                     self.input.update(cx, |input, _| {
                         input.set_editor_paddings(Edges::default());
                     });
+                    let scroll_to_caret = self.scroll_to_caret.clone();
+                    let scroll_for_caret = self.scroll.clone();
+                    let table_scroller = canvas(
+                        |_, _, _| {},
+                        move |bounds, _, window, _| {
+                            if scroll_to_caret.get() {
+                                let viewport = scroll_for_caret.bounds();
+                                if viewport.size.height <= px(1.) {
+                                    window.refresh();
+                                } else {
+                                    scroll_to_caret.set(false);
+                                    let margin = px(48.).min(viewport.size.height / 3.);
+                                    let offset = scroll_for_caret.offset();
+                                    let max_y = scroll_for_caret.max_offset().y;
+                                    let mut next_y = offset.y;
+                                    if bounds.bottom() + margin > viewport.bottom() {
+                                        next_y -= (bounds.bottom() + margin) - viewport.bottom();
+                                    } else if bounds.top() - margin < viewport.top() {
+                                        next_y += viewport.top() - (bounds.top() - margin);
+                                    }
+                                    let clamped_y = next_y.clamp(-max_y, px(0.));
+                                    if (f32::from(clamped_y) - f32::from(offset.y)).abs() > 0.5 {
+                                        scroll_for_caret.set_offset(point(offset.x, clamped_y));
+                                        window.refresh();
+                                    }
+                                }
+                            }
+                        },
+                    )
+                    .absolute()
+                    .inset_0();
                     cell_box = cell_box.child(
                         div()
                             .id("rendered-table-input")
                             .test_support()
+                            .relative()
                             .w_full()
                             .min_h(lh)
-                            .child(gpui_kit::base::input::Textarea::new(&self.input)),
+                            .child(gpui_kit::base::input::Textarea::new(&self.input))
+                            .child(table_scroller),
                     );
                 } else {
                     let raw = table.cell(r, c);
@@ -1098,6 +1138,93 @@ impl<B: Hooks> RenderedEditor<B> {
         self.doc_selection = None;
         self.pending_click.set(None);
         cx.notify();
+    }
+
+    /// Records the current document text and caret position before a local
+    /// mutation so Ctrl/Cmd+Z can undo across line boundaries.
+    fn record_undo(&mut self, caret_doc: usize) {
+        const MAX_UNDO: usize = 100;
+        let caret = caret_doc.min(self.text.len());
+        if self
+            .undo_stack
+            .last()
+            .is_some_and(|(prev, _)| prev == &self.text)
+        {
+            return;
+        }
+        if self.undo_stack.len() >= MAX_UNDO {
+            self.undo_stack.remove(0);
+        }
+        self.undo_stack.push((self.text.clone(), caret));
+        self.redo_stack.clear();
+    }
+
+    /// Undoes the last local document edit across lines in Rendered mode.
+    pub fn undo(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.read_only || !self.editor.read(cx).editable() {
+            return false;
+        }
+        let Some((prev_text, prev_caret)) = self.undo_stack.pop() else {
+            return false;
+        };
+        let cur_caret = self
+            .active
+            .as_ref()
+            .map(|r| r.start + self.input.read(cx).cursor().min(r.len()))
+            .unwrap_or(0);
+        self.redo_stack.push((self.text.clone(), cur_caret));
+        self.apply_history_snapshot(prev_text, prev_caret, window, cx);
+        true
+    }
+
+    /// Redoes the last undone document edit in Rendered mode.
+    pub fn redo(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.read_only || !self.editor.read(cx).editable() {
+            return false;
+        }
+        let Some((next_text, next_caret)) = self.redo_stack.pop() else {
+            return false;
+        };
+        let cur_caret = self
+            .active
+            .as_ref()
+            .map(|r| r.start + self.input.read(cx).cursor().min(r.len()))
+            .unwrap_or(0);
+        self.undo_stack.push((self.text.clone(), cur_caret));
+        self.apply_history_snapshot(next_text, next_caret, window, cx);
+        true
+    }
+
+    fn apply_history_snapshot(
+        &mut self,
+        text: String,
+        caret: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.active_table = None;
+        self.table_menu = None;
+        self.doc_selection = None;
+        self.set_text_local(text.clone());
+        self.editor
+            .update(cx, |editor, cx| editor.replace_text(text, window, cx));
+        let caret = boundary(&self.text, caret);
+        if let Some(unit) = self
+            .units
+            .iter()
+            .find(|u| caret >= u.range.start && caret <= u.range.end)
+            .cloned()
+        {
+            if unit.kind == LiveUnitKind::Table {
+                self.edit_table_cell_in_range_at(unit.range, 0, 0, false, window, cx);
+            } else {
+                let local = caret.saturating_sub(unit.range.start);
+                self.edit_range_at(unit.range, local, window, cx);
+            }
+        } else {
+            self.active = None;
+            cx.notify();
+        }
     }
 
     /// Drops cached transcluded note bodies so edits to embedded documents
@@ -1919,6 +2046,7 @@ impl<B: Hooks> RenderedEditor<B> {
             return;
         }
         let replacement = if checked { "[x]" } else { "[ ]" };
+        self.record_undo(range.start);
         let mut next = String::with_capacity(self.text.len());
         next.push_str(&self.text[..range.start]);
         next.push_str(replacement);
@@ -2029,10 +2157,60 @@ impl<B: Hooks> RenderedEditor<B> {
         if let Some(unit) = self
             .units
             .get(self.last_block.min(self.units.len().saturating_sub(1)))
+            .cloned()
         {
-            let range = unit.range.clone();
-            self.edit_range(range, true, window, cx);
+            if unit.kind == LiveUnitKind::Table {
+                self.edit_table_cell_in_range_at(unit.range, 0, 0, false, window, cx);
+            } else {
+                self.edit_range(unit.range, true, window, cx);
+            }
         }
+    }
+
+    /// Reveals and selects a character range (e.g. when clicking a comment
+    /// thread's "Show in document" button in Rendered or Preview mode).
+    pub fn reveal_chars(
+        &mut self,
+        range: Range<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let bytes = super::comments::byte_range(&self.text, &range);
+        let editable = !self.read_only && self.editor.read(cx).editable();
+        if editable
+            && let Some(unit) = self
+                .units
+                .iter()
+                .find(|u| bytes.start >= u.range.start && bytes.end <= u.range.end)
+                .cloned()
+            && unit.kind != LiveUnitKind::Table
+        {
+            let local_start = bytes.start.saturating_sub(unit.range.start);
+            let local_end = bytes.end.saturating_sub(unit.range.start);
+            self.edit_range_at(unit.range, local_start, window, cx);
+            self.input.update(cx, |input, cx| {
+                input.set_selected_range(local_start..local_end, cx);
+            });
+            self.scroll_to_caret.set(true);
+            cx.notify();
+            return;
+        }
+        self.active = None;
+        self.active_table = None;
+        self.doc_selection = if bytes.start < bytes.end {
+            Some((bytes.start, bytes.end))
+        } else {
+            None
+        };
+        if let Some(unit_idx) = self
+            .units
+            .iter()
+            .position(|u| bytes.start >= u.range.start && bytes.start <= u.range.end)
+        {
+            let total = self.units.len().max(1) as f32;
+            self.set_scroll_fraction(unit_idx as f32 / total, cx);
+        }
+        cx.notify();
     }
 
     fn edit_range(
@@ -2808,6 +2986,7 @@ impl<B: Hooks> RenderedEditor<B> {
             return false;
         }
         let join_caret = prev.range.len();
+        self.record_undo(active.start);
         let mut next = String::with_capacity(self.text.len());
         next.push_str(&self.text[..prev.range.end]);
         next.push_str(&value);
@@ -2857,6 +3036,7 @@ impl<B: Hooks> RenderedEditor<B> {
             return false;
         }
         let join_caret = value.len();
+        self.record_undo(active.end);
         let mut next = String::with_capacity(self.text.len());
         next.push_str(&self.text[..active.start]);
         next.push_str(&value);
@@ -2928,6 +3108,7 @@ impl<B: Hooks> RenderedEditor<B> {
         if self.text[range.clone()] == value {
             return;
         }
+        self.record_undo(range.start + self.input.read(cx).cursor().min(range.len()));
         // Auto-close `` ``` `` / `~~~` immediately on the 3rd delimiter char.
         if !self.input.read(cx).is_composing() {
             let mut candidate = String::with_capacity(self.text.len() + value.len());
@@ -3506,6 +3687,7 @@ impl<B: Hooks> RenderedEditor<B> {
     /// collaborators positioned on a non-active rendered line.
     fn render_remote_carets_overlay(
         &self,
+        raw_text: &str,
         display_text: String,
         line_start_char: usize,
         content_char_offset: usize,
@@ -3521,10 +3703,7 @@ impl<B: Hooks> RenderedEditor<B> {
                 let rel_char = caret
                     .head
                     .saturating_sub(line_start_char + content_char_offset);
-                let byte_at = display_text
-                    .char_indices()
-                    .nth(rel_char)
-                    .map_or(display_text.len(), |(b, _)| b);
+                let byte_at = map_source_char_to_display_byte(raw_text, &display_text, rel_char);
                 (
                     byte_at,
                     presence::color(caret.color, cx),
@@ -3673,6 +3852,7 @@ impl<B: Hooks> RenderedEditor<B> {
                     .h(lh)
                     .w_full()
                     .children(self.render_remote_carets_overlay(
+                        "",
                         String::new(),
                         start,
                         0,
@@ -3691,6 +3871,7 @@ impl<B: Hooks> RenderedEditor<B> {
                     .items_center()
                     .child(div().h(px(1.)).w_full().bg(cx.theme().border))
                     .children(self.render_remote_carets_overlay(
+                        "",
                         String::new(),
                         start,
                         0,
@@ -3720,6 +3901,7 @@ impl<B: Hooks> RenderedEditor<B> {
                         cx,
                     ))
                     .children(self.render_remote_carets_overlay(
+                        body,
                         display_text,
                         start,
                         prefix_chars,
@@ -3774,6 +3956,16 @@ impl<B: Hooks> RenderedEditor<B> {
                                     },
                                 ))
                             })
+                            .on_drag_move(cx.listener(
+                                move |this,
+                                      event: &DragMoveEvent<super::dragging::DraggedItem>,
+                                      _,
+                                      _| {
+                                    if event.bounds.contains(&event.event.position) {
+                                        this.drag_block = Some(index);
+                                    }
+                                },
+                            ))
                             .child(view.into_any_element())
                             .into_any_element();
                     }
@@ -3794,6 +3986,7 @@ impl<B: Hooks> RenderedEditor<B> {
                         cx,
                     ))
                     .children(self.render_remote_carets_overlay(
+                        &source,
                         display_text,
                         start,
                         0,
@@ -3825,6 +4018,7 @@ impl<B: Hooks> RenderedEditor<B> {
                         cx,
                     ))
                     .children(self.render_remote_carets_overlay(
+                        body,
                         display_text,
                         start,
                         prefix_chars,
@@ -3948,6 +4142,7 @@ impl<B: Hooks> RenderedEditor<B> {
                                 cx,
                             ))
                             .children(self.render_remote_carets_overlay(
+                                body,
                                 display_text,
                                 start,
                                 prefix_chars,
@@ -4131,7 +4326,8 @@ impl<B: Hooks> RenderedEditor<B> {
                                 )
                             })
                             .children(self.render_remote_carets_overlay(
-                                source,
+                                &source,
+                                source.clone(),
                                 start,
                                 0,
                                 &here,
@@ -5041,6 +5237,16 @@ impl<B: Hooks> Render for RenderedEditor<B> {
                     this.handle_nvim_key(event, window, cx);
                 }
             }))
+            .capture_action(cx.listener(|this, _: &Undo, window, cx| {
+                if !this.editor.read(cx).nvim_ready() && this.undo(window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &Redo, window, cx| {
+                if !this.editor.read(cx).nvim_ready() && this.redo(window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
             .relative()
             .size_full()
             .overflow_y_scroll()
@@ -5082,8 +5288,22 @@ impl<B: Hooks> Render for RenderedEditor<B> {
                                 }
                                 cx.stop_propagation();
                                 editor.update(cx, |editor, cx| editor.save_now(cx));
-                                let end = this.units.first().map_or(0, |u| u.range.end);
-                                this.edit_range(0..end, false, window, cx);
+                                if let Some(first) = this.units.first().cloned() {
+                                    if first.kind == LiveUnitKind::Table {
+                                        this.edit_table_cell_in_range_at(
+                                            first.range,
+                                            0,
+                                            0,
+                                            false,
+                                            window,
+                                            cx,
+                                        );
+                                    } else {
+                                        this.edit_range(first.range, false, window, cx);
+                                    }
+                                } else {
+                                    this.edit_range(0..0, false, window, cx);
+                                }
                             }))
                             .child(super::editor::title_field(
                                 self.editor.read(cx).title_input(),
@@ -5182,7 +5402,10 @@ impl<B: Hooks> RenderedEditor<B> {
         };
         let (fs, lh, fw) = unit_typography(style);
         let mono = cx.theme().mono_font_family.clone();
-        let editable = self.editor.read(cx).editable();
+        let editable = !self.read_only && self.editor.read(cx).editable();
+        if !editable {
+            return div().into_any_element();
+        }
         self.input.update(cx, |input, _| {
             input.set_editor_paddings(Edges::default());
         });
@@ -5442,8 +5665,21 @@ impl<B: Hooks> RenderedEditor<B> {
                 )
             }
         };
-        let _ = editable;
+        let active_unit_idx = self.active.as_ref().and_then(|range| {
+            self.units
+                .iter()
+                .position(|u| range.start >= u.range.start && range.start <= u.range.end)
+        });
         container
+            .on_drag_move(cx.listener(
+                move |this, event: &DragMoveEvent<super::dragging::DraggedItem>, _, _| {
+                    if let Some(idx) = active_unit_idx
+                        && event.bounds.contains(&event.event.position)
+                    {
+                        this.drag_block = Some(idx);
+                    }
+                },
+            ))
             .child(child)
             // Before the text field takes them: Enter, Tab, and Shift+Tab in
             // Markdown lists and quotes, as in the source.

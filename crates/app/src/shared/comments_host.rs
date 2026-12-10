@@ -217,8 +217,21 @@ impl<B: Hooks> Workbench<B> {
             return;
         };
         let editor = open.editor.clone();
-        let _ = tab;
-        editor.update(cx, |editor, cx| editor.reveal(range, window, cx));
+        let rendered = open.rendered.clone();
+        match tab.mode {
+            Mode::Rendered | Mode::Preview => {
+                if let Some(rendered) = rendered {
+                    rendered.update(cx, |rendered, cx| {
+                        rendered.reveal_chars(range, window, cx)
+                    });
+                } else {
+                    editor.update(cx, |editor, cx| editor.reveal(range, window, cx));
+                }
+            }
+            Mode::Source => {
+                editor.update(cx, |editor, cx| editor.reveal(range, window, cx));
+            }
+        }
     }
 
     /// Marks a document's commented ranges in every pane that shows it.

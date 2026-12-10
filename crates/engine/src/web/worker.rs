@@ -25,6 +25,27 @@ use crate::{Engine, Error, Id};
 
 thread_local! {
     static SESSION: RefCell<Option<WebSession>> = const { RefCell::new(None) };
+    static STARTING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+struct StartGuard;
+
+impl StartGuard {
+    fn acquire() -> Result<Self, String> {
+        STARTING.with(|starting| {
+            if starting.replace(true) {
+                Err("session startup already in progress".to_owned())
+            } else {
+                Ok(Self)
+            }
+        })
+    }
+}
+
+impl Drop for StartGuard {
+    fn drop(&mut self) {
+        STARTING.with(|starting| starting.set(false));
+    }
 }
 
 /// The current time in milliseconds since the Unix epoch.
@@ -379,6 +400,7 @@ async fn start_session(wait: bool) -> Result<Start, String> {
             enrolled: full_device(),
         });
     }
+    let _guard = StartGuard::acquire()?;
     if !tabs::acquire(wait).await? {
         return Ok(Start::OpenElsewhere);
     }
@@ -458,6 +480,7 @@ fn full_device() -> bool {
 /// device: creates its device keys and opens its session, which waits for
 /// another device or the recovery key to certify it.
 async fn add_this_device() -> Result<Start, String> {
+    let _guard = StartGuard::acquire()?;
     if SESSION.with(|session| session.borrow().is_some()) {
         return start_session(false).await;
     }

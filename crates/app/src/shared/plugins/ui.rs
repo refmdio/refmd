@@ -489,8 +489,16 @@ impl<B: Hooks> Workbench<B> {
     /// Loads `workspace`'s E2EE-synced shared plugins and updates the plugin host
     /// if `workspace` is currently active.
     pub fn load_workspace_plugins(&mut self, workspace: ItemId, cx: &mut Context<Self>) {
+        let version = {
+            let entry = self.workspace_plugins_gen.entry(workspace).or_insert(0);
+            *entry = entry.wrapping_add(1);
+            *entry
+        };
         let reply = self.backend.workspace_plugins(workspace);
         crate::shared::backend::settle(self, cx, reply, move |this, result, cx| {
+            if this.workspace_plugins_gen.get(&workspace).copied() != Some(version) {
+                return;
+            }
             let Ok(raw) = result else {
                 return;
             };
@@ -521,6 +529,8 @@ impl<B: Hooks> Workbench<B> {
         config: super::WorkspacePlugins,
         cx: &mut Context<Self>,
     ) {
+        let entry = self.workspace_plugins_gen.entry(workspace).or_insert(0);
+        *entry = entry.wrapping_add(1);
         self.workspace_plugins.insert(workspace, config.clone());
         if self.workspace == Some(workspace) {
             self.apply_active_workspace_plugins(cx);
