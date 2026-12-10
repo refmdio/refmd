@@ -11,7 +11,6 @@
   "license-file": "LICENSE-MIT",
   "icons": [
     "crates/app/assets/icons/32x32.png",
-    "crates/app/assets/icons/64x64.png",
     "crates/app/assets/icons/128x128.png",
     "crates/app/assets/icons/256x256.png",
     "crates/app/assets/icons/512x512.png",
