@@ -35,9 +35,6 @@ pub struct Panels {
     pub members: Option<Entity<MembersPanel<Backend>>>,
     /// The trash of the selected workspace, while it is shown.
     pub trash: Option<Entity<TrashView<Backend>>>,
-    /// The plugins the workspace of the members sheet recommends.
-    pub recommendations:
-        Option<Entity<crate::shared::plugins::recommend::RecommendationsPanel<Backend>>>,
     pub plugins: Option<Entity<crate::shared::plugins::panel::PluginsPanel>>,
     /// The preferences of the settings last opened.
     pub preferences: Option<Entity<super::preferences::PreferencesPanel>>,
@@ -148,7 +145,6 @@ impl Hooks for Backend {
             account: None,
             members: None,
             trash: None,
-            recommendations: None,
             plugins: None,
             preferences: None,
             unread: Default::default(),
@@ -647,54 +643,13 @@ impl Workbench {
             let panel =
                 cx.new(|cx| crate::shared::plugins::panel::PluginsPanel::new(admin, window, cx));
             let subscription = cx.subscribe_in(&panel, window, |this, _, event, window, cx| {
-                use crate::shared::plugins::panel::PluginsEvent;
-                match event {
-                    PluginsEvent::RunCommand { plugin, command } => {
-                        this.run_plugin_command(plugin, command, window, cx);
-                    }
-                    PluginsEvent::OpenSettings { plugin } => {
-                        window.close_dialog(cx);
-                        let page = format!("plugin:{plugin}");
-                        this.open_settings(Some(&page), window, cx);
-                    }
-                    PluginsEvent::OpenSharedPlugins => {
-                        window.close_dialog(cx);
-                        this.open_workspace_dialog(Some("shared-plugins"), window, cx);
-                    }
-                    PluginsEvent::ShareToWorkspace { plugin } => {
-                        if let Some(workspace) = this.selected_workspace() {
-                            this.move_plugin_to_shared(workspace, plugin, cx);
-                        }
-                    }
-                    PluginsEvent::Installed { plugin } => {
-                        if this.active_shared_plugins().contains(plugin)
-                            && let Some(host) = this.plugin_host()
-                        {
-                            host.set_personal_enabled(plugin, false);
-                        }
-                        this.apply_active_workspace_plugins(cx);
-                        cx.notify();
-                    }
-                }
+                this.handle_plugins_event(event, window, cx);
             });
             self.subscriptions.push(subscription);
             self.extra.plugins = Some(panel);
         }
         let panel = self.extra.plugins.clone().expect("made above");
-        let shared_ids: std::collections::BTreeSet<String> = self
-            .active_shared_plugins()
-            .plugins
-            .keys()
-            .cloned()
-            .collect();
-        let has_workspace = self.selected_workspace().is_some() && !self.is_guest();
-        let can_share = self
-            .selected_workspace()
-            .is_some_and(|ws| !self.is_guest() && self.can_edit_in(ws));
-        panel.update(cx, |panel, cx| {
-            panel.set_workspace_scope(shared_ids, can_share, has_workspace, cx);
-            panel.refresh(window, cx);
-        });
+        self.sync_plugins_panel(&panel, window, cx);
         panel
     }
 
@@ -730,24 +685,7 @@ impl Workbench {
             Some(panel) => panel,
             None => {
                 let backend = self.backend.clone();
-                let panel = cx.new(|cx| MembersPanel::new(backend.clone(), workspace, window, cx));
-                // The plugins the workspace recommends follow its settings.
-                let admin: std::rc::Rc<dyn crate::shared::plugins::panel::PluginAdmin> =
-                    std::rc::Rc::new(super::plugins::DesktopAdmin {
-                        backend: backend.clone(),
-                        manager: backend.plugins(),
-                    });
-                let recommendations = cx.new(|cx| {
-                    crate::shared::plugins::recommend::RecommendationsPanel::new(
-                        backend,
-                        Some(admin),
-                        workspace,
-                        window,
-                        cx,
-                    )
-                });
-                self.extra.recommendations = Some(recommendations.clone());
-                panel.update(cx, |panel, cx| panel.set_extra(recommendations.into(), cx));
+                let panel = cx.new(|cx| MembersPanel::new(backend, workspace, window, cx));
                 let subscription = cx.subscribe_in(&panel, window, |this, _, event, window, cx| {
                     let MembersEvent::Left = event;
                     window.close_dialog(cx);

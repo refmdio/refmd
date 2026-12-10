@@ -1324,50 +1324,6 @@ impl Render for PluginsPanel {
                             cx,
                         ))
                     })
-                    .when(!self.recommended.is_empty(), |this| {
-                        this.child(crate::shared::workbench::section_heading(
-                            "heading-plugins-recommended",
-                            tr("plugins.recommended"),
-                        ))
-                        .children(self.recommended.clone().into_iter().enumerate().map(
-                            |(index, (workspace, id, url, hash))| {
-                                h_flex()
-                                    .gap_2()
-                                    .child(
-                                        v_flex()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .child(Label::new(id).text_sm())
-                                            .child(
-                                                Label::new(tr_with(
-                                                    "plugins.recommended_by",
-                                                    &[("workspace", &workspace)],
-                                                ))
-                                                .text_xs()
-                                                .text_color(cx.theme().muted_foreground),
-                                            ),
-                                    )
-                                    .child(
-                                        Button::new(SharedString::from(format!(
-                                            "install-recommended-{index}"
-                                        )))
-                                        .small()
-                                        .label(tr("plugins.install_ellipsis"))
-                                        .disabled(self.downloading)
-                                        .on_click(cx.listener(
-                                            move |this, _, window, cx| {
-                                                this.download_checked(
-                                                    &url,
-                                                    Some(hash.clone()),
-                                                    window,
-                                                    cx,
-                                                )
-                                            },
-                                        )),
-                                    )
-                            },
-                        ))
-                    })
                     .when(third_party_total == 0, |this| {
                         this.child(
                             Label::new(tr("plugins.third_party_none"))

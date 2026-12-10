@@ -108,7 +108,7 @@ use crate::shared::settings_view::SettingsPage;
 
 type Bench<T> = Workbench<WebBackend<T>>;
 
-/// The members panel of a workspace, with the plugins it recommends.
+/// The members panel of a workspace.
 fn members_entity<T: Transport>(
     this: &mut Bench<T>,
     workspace: crate::shared::ItemId,
@@ -116,15 +116,7 @@ fn members_entity<T: Transport>(
     cx: &mut Context<Bench<T>>,
 ) -> Entity<MembersPanel<WebBackend<T>>> {
     let backend = this.backend.clone();
-    let panel = cx.new(|cx| MembersPanel::new(backend.clone(), workspace, window, cx));
-    // The plugins the workspace recommends follow its settings.
-    let admin = backend.plugin_admin();
-    let recommendations = cx.new(|cx| {
-        crate::shared::plugins::recommend::RecommendationsPanel::new(
-            backend, admin, workspace, window, cx,
-        )
-    });
-    panel.update(cx, |panel, cx| panel.set_extra(recommendations.into(), cx));
+    let panel = cx.new(|cx| MembersPanel::new(backend, workspace, window, cx));
     let subscription = cx.subscribe_in(&panel, window, |this, _, event, window, cx| {
         let MembersEvent::Left = event;
         window.close_dialog(cx);
@@ -566,57 +558,18 @@ fn plugins_entity<T: Transport>(
     window: &mut Window,
     cx: &mut Context<Bench<T>>,
 ) -> Option<Entity<crate::shared::plugins::panel::PluginsPanel>> {
-    use crate::shared::plugins::panel::{PluginsEvent, PluginsPanel};
+    use crate::shared::plugins::panel::PluginsPanel;
     if this.extra.plugins.is_none() {
         let admin = this.backend.plugin_admin()?;
         let panel = cx.new(|cx| PluginsPanel::new(admin, window, cx));
-        let subscription =
-            cx.subscribe_in(&panel, window, |this, _, event, window, cx| match event {
-                PluginsEvent::RunCommand { plugin, command } => {
-                    this.run_plugin_command(plugin, command, window, cx);
-                }
-                PluginsEvent::OpenSettings { plugin } => {
-                    window.close_dialog(cx);
-                    let page = format!("plugin:{plugin}");
-                    this.open_settings(Some(&page), window, cx);
-                }
-                PluginsEvent::OpenSharedPlugins => {
-                    window.close_dialog(cx);
-                    this.open_workspace_dialog(Some("shared-plugins"), window, cx);
-                }
-                PluginsEvent::ShareToWorkspace { plugin } => {
-                    if let Some(workspace) = this.selected_workspace() {
-                        this.move_plugin_to_shared(workspace, plugin, cx);
-                    }
-                }
-                PluginsEvent::Installed { plugin } => {
-                    if this.active_shared_plugins().contains(plugin)
-                        && let Some(host) = this.plugin_host()
-                    {
-                        host.set_personal_enabled(plugin, false);
-                    }
-                    this.apply_active_workspace_plugins(cx);
-                    cx.notify();
-                }
-            });
+        let subscription = cx.subscribe_in(&panel, window, |this, _, event, window, cx| {
+            this.handle_plugins_event(event, window, cx);
+        });
         this.subscriptions.push(subscription);
         this.extra.plugins = Some(panel);
     }
     let panel = this.extra.plugins.clone()?;
-    let shared_ids: std::collections::BTreeSet<String> = this
-        .active_shared_plugins()
-        .plugins
-        .keys()
-        .cloned()
-        .collect();
-    let has_workspace = this.selected_workspace().is_some() && !this.is_guest();
-    let can_share = this
-        .selected_workspace()
-        .is_some_and(|ws| !this.is_guest() && this.can_edit_in(ws));
-    panel.update(cx, |panel, cx| {
-        panel.set_workspace_scope(shared_ids, can_share, has_workspace, cx);
-        panel.refresh(window, cx);
-    });
+    this.sync_plugins_panel(&panel, window, cx);
     Some(panel)
 }
 

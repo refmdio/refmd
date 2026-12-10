@@ -302,8 +302,11 @@ defmodule RefmdWeb.PublicationController do
 
     font_sans =
       case theme["font_sans"] do
-        nil -> ~s(system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif)
-        font -> ~s("#{font}", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif)
+        nil ->
+          ~s(system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif)
+
+        font ->
+          ~s("#{font}", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif)
       end
 
     font_mono =

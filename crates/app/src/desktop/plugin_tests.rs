@@ -695,6 +695,7 @@ fn typed_documents_open_as_markdown(cx: &mut TestAppContext) {
     backend.plugins().set_enabled("org.refmd.journal", false);
     cx.update_window(handle, |_, window, cx| {
         workbench.update(cx, |workbench, cx| {
+            workbench.set_shared_plugin_enabled(workspace.into(), "org.refmd.journal", false, cx);
             workbench.close_active_tab_for_test(window, cx);
             workbench.open_document(journal.into(), window, cx);
         })

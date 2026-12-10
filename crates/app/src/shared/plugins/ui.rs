@@ -445,6 +445,278 @@ impl<B: Hooks> Workbench<B> {
         );
     }
 
+    /// Handles an event emitted by [`super::panel::PluginsPanel`] consistently
+    /// across both desktop and web clients.
+    pub fn handle_plugins_event(
+        &mut self,
+        event: &super::panel::PluginsEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use super::panel::PluginsEvent;
+        match event {
+            PluginsEvent::RunCommand { plugin, command } => {
+                self.run_plugin_command(plugin, command, window, cx);
+            }
+            PluginsEvent::OpenSettings { plugin } => {
+                window.close_dialog(cx);
+                let page = format!("plugin:{plugin}");
+                self.open_settings(Some(&page), window, cx);
+            }
+            PluginsEvent::OpenSharedPlugins => {
+                window.close_dialog(cx);
+                self.open_workspace_dialog(Some("shared-plugins"), window, cx);
+            }
+            PluginsEvent::ShareToWorkspace { plugin } => {
+                if let Some(workspace) = self.selected_workspace() {
+                    self.move_plugin_to_shared(workspace, plugin, cx);
+                }
+            }
+            PluginsEvent::Installed { plugin } => {
+                if self.active_shared_plugins().contains(plugin)
+                    && let Some(host) = self.plugin_host()
+                {
+                    host.set_personal_enabled(plugin, false);
+                }
+                self.apply_active_workspace_plugins(cx);
+                cx.notify();
+            }
+        }
+    }
+
+    /// Synchronizes [`super::panel::PluginsPanel`] with the active workspace's
+    /// shared-plugin scope and refreshes its contents.
+    pub fn sync_plugins_panel(
+        &self,
+        panel: &Entity<super::panel::PluginsPanel>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let shared_ids: std::collections::BTreeSet<String> = self
+            .active_shared_plugins()
+            .plugins
+            .keys()
+            .cloned()
+            .collect();
+        let has_workspace = self.selected_workspace().is_some() && !self.is_guest();
+        let can_share = self
+            .selected_workspace()
+            .is_some_and(|ws| !self.is_guest() && self.can_edit_in(ws));
+        panel.update(cx, |panel, cx| {
+            panel.set_workspace_scope(shared_ids, can_share, has_workspace, cx);
+            panel.refresh(window, cx);
+        });
+    }
+
+    /// Returns the shared plugins configuration for `workspace` (falling back
+    /// to defaults when not yet stored).
+    pub fn shared_plugins_for(&self, workspace: ItemId) -> super::WorkspacePlugins {
+        self.workspace_plugins
+            .get(&workspace)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Returns the shared plugins configuration for the active workspace, if any.
+    pub fn active_shared_plugins(&self) -> super::WorkspacePlugins {
+        self.workspace
+            .map(|ws| self.shared_plugins_for(ws))
+            .unwrap_or_default()
+    }
+
+    /// Loads `workspace`'s E2EE-synced shared plugins and updates the plugin host
+    /// if `workspace` is currently active.
+    pub fn load_workspace_plugins(&mut self, workspace: ItemId, cx: &mut Context<Self>) {
+        let reply = self.backend.workspace_plugins(workspace);
+        crate::shared::backend::settle(self, cx, reply, move |this, result, cx| {
+            let parsed =
+                super::WorkspacePlugins::from_json(result.ok().flatten().as_deref());
+            this.workspace_plugins.insert(workspace, parsed);
+            if this.workspace == Some(workspace) {
+                this.apply_active_workspace_plugins(cx);
+            }
+            cx.notify();
+        });
+    }
+
+    /// Applies the active workspace's shared plugins to the plugin host so the
+    /// ribbon, new-document menu, renderers, and previews follow workspace changes.
+    pub fn apply_active_workspace_plugins(&mut self, cx: &mut Context<Self>) {
+        let enabled = self.active_shared_plugins().enabled_ids();
+        if let Some(host) = self.plugin_host() {
+            host.set_workspace_enabled(enabled);
+        }
+        self.sync_plugin_previews(cx);
+        cx.notify();
+    }
+
+    /// Saves a workspace's shared plugins configuration to E2EE-synced storage.
+    pub fn save_workspace_plugins(
+        &mut self,
+        workspace: ItemId,
+        config: super::WorkspacePlugins,
+        cx: &mut Context<Self>,
+    ) {
+        self.workspace_plugins.insert(workspace, config.clone());
+        if self.workspace == Some(workspace) {
+            self.apply_active_workspace_plugins(cx);
+        }
+        let reply = self
+            .backend
+            .set_workspace_plugins(workspace, config.to_json());
+        crate::shared::backend::settle(self, cx, reply, |_, _, _| {});
+        cx.notify();
+    }
+
+    /// Toggles a plugin in `workspace`'s shared plugins scope.
+    pub fn set_shared_plugin_enabled(
+        &mut self,
+        workspace: ItemId,
+        plugin_id: &str,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_guest() || !self.can_edit_in(workspace) {
+            return;
+        }
+        let mut config = self.shared_plugins_for(workspace);
+        config.set_enabled(plugin_id.to_owned(), enabled);
+        self.save_workspace_plugins(workspace, config, cx);
+    }
+
+    /// Moves a plugin from personal scope into `workspace`'s shared plugins scope.
+    pub fn move_plugin_to_shared(
+        &mut self,
+        workspace: ItemId,
+        plugin_id: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_guest() || !self.can_edit_in(workspace) {
+            return;
+        }
+        let third_party_source = self.plugin_host().and_then(|host| {
+            host.installed()
+                .into_iter()
+                .find(|info| info.id == plugin_id && !info.official)
+                .map(|info| super::SharedPluginSource {
+                    name: info.name(),
+                    url: info.source.unwrap_or_default(),
+                    hash: info.hash,
+                })
+        });
+        if let Some(host) = self.plugin_host() {
+            host.set_personal_enabled(plugin_id, false);
+        }
+        let mut config = self.shared_plugins_for(workspace);
+        config.set_enabled(plugin_id.to_owned(), true);
+        if let Some(source) = third_party_source {
+            config.set_source(plugin_id.to_owned(), source);
+        }
+        self.save_workspace_plugins(workspace, config, cx);
+    }
+
+    /// Downloads and offers to install a shared third-party plugin verified
+    /// against its expected SHA-384 `hash`.
+    pub fn install_shared_plugin(
+        &mut self,
+        url: String,
+        hash: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        B::install_shared_plugin(self, url, hash, window, cx);
+    }
+
+    /// Returns enabled shared plugins in the active workspace that are not yet
+    /// installed on this device (excluding workspaces where the banner was
+    /// dismissed).
+    pub fn missing_shared_plugins(&self) -> Vec<(String, super::SharedPluginSource)> {
+        if self.is_guest() {
+            return Vec::new();
+        }
+        let Some(workspace) = self.workspace else {
+            return Vec::new();
+        };
+        if self.dismissed_missing_plugins.contains(&workspace) {
+            return Vec::new();
+        }
+        let Some(host) = self.plugin_host() else {
+            return Vec::new();
+        };
+        let installed: std::collections::BTreeSet<String> = host
+            .installed()
+            .into_iter()
+            .map(|info| info.id)
+            .collect();
+        let config = self.shared_plugins_for(workspace);
+        config
+            .plugins
+            .iter()
+            .filter(|(id, enabled)| **enabled && !installed.contains(*id))
+            .map(|(id, _)| {
+                let source = config.source(id).cloned().unwrap_or_else(|| {
+                    super::SharedPluginSource {
+                        name: id.clone(),
+                        url: String::new(),
+                        hash: String::new(),
+                    }
+                });
+                (id.clone(), source)
+            })
+            .collect()
+    }
+
+    /// Dismisses the missing shared plugins banner for `workspace` in this session.
+    pub fn dismiss_missing_shared_plugins(&mut self, workspace: ItemId, cx: &mut Context<Self>) {
+        self.dismissed_missing_plugins.insert(workspace);
+        cx.notify();
+    }
+
+    /// Moves a plugin from `workspace`'s shared plugins scope into personal scope.
+    pub fn move_plugin_to_personal(
+        &mut self,
+        workspace: ItemId,
+        plugin_id: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(host) = self.plugin_host() {
+            host.set_personal_enabled(plugin_id, true);
+        }
+        if !self.is_guest() && self.can_edit_in(workspace) {
+            let mut config = self.shared_plugins_for(workspace);
+            config.remove(plugin_id);
+            self.save_workspace_plugins(workspace, config, cx);
+        } else {
+            self.apply_active_workspace_plugins(cx);
+        }
+    }
+
+    /// Builds recommended shared plugins for a newly created workspace based on
+    /// plugins currently enabled in existing workspaces (falling back to defaults).
+    pub fn recommended_new_workspace_plugins(&self) -> super::WorkspacePlugins {
+        let mut config = super::WorkspacePlugins::default();
+        if self.workspaces.is_empty() {
+            return config;
+        }
+        let mut used_anywhere = std::collections::BTreeSet::new();
+        for ws in &self.workspaces {
+            let cfg = self.shared_plugins_for(ws.workspace);
+            for (id, enabled) in cfg.plugins {
+                if enabled {
+                    used_anywhere.insert(id.clone());
+                }
+                config.plugins.entry(id).or_insert(false);
+            }
+            for (id, source) in cfg.sources {
+                config.sources.entry(id).or_insert(source);
+            }
+        }
+        for (id, enabled) in &mut config.plugins {
+            *enabled = used_anywhere.contains(id);
+        }
+        config
+    }
+
     /// Follows a plugin view's changes to documents and data.
     pub(crate) fn watch_view(&mut self, view: &Entity<PluginView>, cx: &mut Context<Self>) {
         let subscription = cx.subscribe(view, |this, view, event, cx| match event {

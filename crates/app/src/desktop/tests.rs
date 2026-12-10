@@ -2570,8 +2570,6 @@ fn installs_a_plugin_from_an_address_and_updates_it(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn recommends_a_plugin_and_installs_it_only_with_its_hash(cx: &mut TestAppContext) {
-    use refmd_protocol::authorization::RecommendedPlugin;
-
     init(cx);
     let (backend, engine) = local_backend();
     let workspace = engine.lock().unwrap().create_workspace("Notes", 2).unwrap();
@@ -2582,6 +2580,7 @@ fn recommends_a_plugin_and_installs_it_only_with_its_hash(cx: &mut TestAppContex
     let other = manifest_module(
         r#"{"id":"org.example.other","name":"Other","version":"1.0.0","publisher":"Example","format":1}"#,
     );
+    let board_hash = crate::shared::plugins::manager::hash_hex(&board);
     let address = serve_modules(vec![board.clone(), board, other]);
     let (handle, workbench) = cx.update(|cx| {
         gpui_kit::open_window(window_options(), cx, |window, cx| {
@@ -2591,52 +2590,35 @@ fn recommends_a_plugin_and_installs_it_only_with_its_hash(cx: &mut TestAppContex
     });
     cx.run_until_parked();
 
-    // A member holding manage_workspace recommends the module at an address.
-    cx.update_window(handle, |_, window, cx| {
-        window.render_frame(cx);
-        crate::shared::open_workspace_page(window, &crate::i18n::tr("members.page"), cx);
-    })
-    .unwrap();
-    cx.run_until_parked();
-    let members = cx.read(|cx| workbench.read(cx).members_panel().unwrap().clone());
-    let _ = members;
-    let recommendations = cx.read(|cx| {
-        workbench
-            .read(cx)
-            .extra
-            .recommendations
-            .clone()
-            .expect("the members sheet shows the recommendations")
-    });
-    cx.update_window(handle, |_, window, cx| {
-        window.render_frame(cx);
-        crate::shared::reveal(window, "recommend-address", cx);
-        window.click("recommend-address", cx);
-        window.input(&address, cx);
-        window.press("enter", cx);
+    // A member shares a third-party plugin in the workspace with its URL and SHA-384 hash.
+    cx.update_window(handle, |_, _, cx| {
+        workbench.update(cx, |wb, cx| {
+            let mut cfg = wb.shared_plugins_for(workspace.into());
+            cfg.set_enabled("org.example.board", true);
+            cfg.set_source(
+                "org.example.board",
+                crate::shared::plugins::SharedPluginSource {
+                    name: "Board".into(),
+                    url: address.clone(),
+                    hash: board_hash.clone(),
+                },
+            );
+            wb.save_workspace_plugins(workspace.into(), cfg, cx);
+        });
     })
     .unwrap();
     cx.run_until_parked();
     assert_eq!(
-        cx.read(|cx| recommendations.read(cx).message().map(str::to_owned)),
-        Some("Recommendations saved.".to_owned())
+        cx.read(|cx| workbench.read(cx).missing_shared_plugins().len()),
+        1
     );
-    let recommended = engine.lock().unwrap().recommended_plugins(workspace);
-    assert_eq!(recommended[0].id, b"org.example.board");
 
-    // Members are offered it in the plugins sheet, checked against its hash.
+    // Members can install it from the shared-plugins flow, verified against its SHA-384 hash.
     let workbench_backend = backend.clone();
     cx.update_window(handle, |_, window, cx| {
-        gpui_kit::component::WindowExt::close_dialog(window, cx);
-        workbench.update(cx, |workbench, cx| workbench.open_plugins(window, cx));
-    })
-    .unwrap();
-    cx.run_until_parked();
-    let panel = cx.read(|cx| workbench.read(cx).plugins_panel().unwrap().clone());
-    assert_eq!(cx.read(|cx| panel.read(cx).recommended().len()), 1);
-    cx.update_window(handle, |_, window, cx| {
-        window.render_frame(cx);
-        window.click("install-recommended-0", cx);
+        workbench.update(cx, |wb, cx| {
+            wb.install_shared_plugin(address.clone(), board_hash.clone(), window, cx);
+        });
     })
     .unwrap();
     cx.run_until_parked();
@@ -2652,27 +2634,14 @@ fn recommends_a_plugin_and_installs_it_only_with_its_hash(cx: &mut TestAppContex
             .plugin("org.example.board")
             .is_some()
     );
-    assert!(cx.read(|cx| panel.read(cx).recommended().is_empty()));
+    assert!(cx.read(|cx| workbench.read(cx).missing_shared_plugins().is_empty()));
 
-    // A module that differs from the recommended hash is refused.
-    engine
-        .lock()
-        .unwrap()
-        .set_recommended_plugins(
-            workspace,
-            vec![RecommendedPlugin {
-                id: b"org.example.other".to_vec(),
-                url: address.clone().into_bytes(),
-                module: refmd_protocol::wire::Hash([1; 48]),
-            }],
-            9,
-        )
-        .unwrap();
-    backend.changed();
+    // A module that differs from the expected hash is refused.
+    let panel = cx.read(|cx| workbench.read(cx).plugins_panel().unwrap().clone());
     cx.update_window(handle, |_, window, cx| {
-        panel.update(cx, |panel, cx| panel.refresh(window, cx));
-        window.render_frame(cx);
-        window.click("install-recommended-0", cx);
+        workbench.update(cx, |wb, cx| {
+            wb.install_shared_plugin(address.clone(), "01".repeat(48), window, cx);
+        });
     })
     .unwrap();
     cx.run_until_parked();

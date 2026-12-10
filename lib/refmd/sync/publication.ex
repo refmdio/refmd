@@ -21,7 +21,20 @@ defmodule Refmd.Sync.Publication do
 
     create :publish do
       primary? true
-      accept [:slug, :workspace, :resource, :title, :html, :listed, :language, :theme, :description, :toc]
+
+      accept [
+        :slug,
+        :workspace,
+        :resource,
+        :title,
+        :html,
+        :listed,
+        :language,
+        :theme,
+        :description,
+        :toc
+      ]
+
       upsert? true
       upsert_identity :unique_resource
       upsert_fields [:title, :html, :listed, :language, :theme, :description, :toc, :updated_at]
