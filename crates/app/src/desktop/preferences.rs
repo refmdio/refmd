@@ -170,6 +170,7 @@ impl PreferencesPanel {
             }
         }
         self.missing_font = missing_font_for_language(cx);
+        crate::shared::appearance::LanguageSync::notify(choice, cx);
         cx.refresh_windows();
         cx.notify();
     }

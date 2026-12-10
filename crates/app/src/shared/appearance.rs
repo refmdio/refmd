@@ -224,6 +224,27 @@ pub struct Appearance {
     /// The hash of a package being read.
     loading: Option<String>,
     host: Rc<dyn AppearanceHost>,
+    /// Optional callback invoked when user-chosen appearance settings change,
+    /// so the workbench can persist them to synced account preferences.
+    sync_callback: Option<Rc<dyn Fn(String)>>,
+}
+
+/// Optional callback invoked when the interface language changes, so the
+/// workbench can persist it to synced account preferences.
+pub struct LanguageSync(Option<Rc<dyn Fn(Option<crate::i18n::Language>)>>);
+
+impl Global for LanguageSync {}
+
+impl LanguageSync {
+    pub fn set(callback: Rc<dyn Fn(Option<crate::i18n::Language>)>, cx: &mut App) {
+        cx.set_global(Self(Some(callback)));
+    }
+
+    pub fn notify(choice: Option<crate::i18n::Language>, cx: &App) {
+        if let Some(cb) = cx.try_global::<Self>().and_then(|g| g.0.as_ref()) {
+            cb(choice);
+        }
+    }
 }
 
 impl Global for Appearance {}
@@ -245,6 +266,7 @@ impl Default for Appearance {
             font_failures: Vec::new(),
             loading: None,
             host: Rc::new(NoStorage),
+            sync_callback: None,
         }
     }
 }
@@ -267,6 +289,7 @@ impl Appearance {
             font_failures: Vec::new(),
             loading: None,
             host,
+            sync_callback: None,
         });
         // Computed styles of parts depend on the theme, including its font
         // size, which the user's zoom changes.
@@ -534,7 +557,58 @@ impl Appearance {
         Self::apply(window, cx);
     }
 
-    fn save(cx: &App) {
+    /// Registers a callback that receives a JSON snapshot of the user's
+    /// synced appearance preferences whenever they change locally.
+    pub fn set_sync_callback(callback: Rc<dyn Fn(String)>, cx: &mut App) {
+        cx.default_global::<Self>().sync_callback = Some(callback);
+    }
+
+    /// Applies appearance preferences synchronized from another device without
+    /// re-triggering the outbound sync callback.
+    pub fn apply_synced_json(json: &str, window: Option<&mut Window>, cx: &mut App) {
+        let Ok(value) = serde_json::from_str::<Value>(json) else {
+            return;
+        };
+        let appearance = cx.default_global::<Self>();
+        let mut changed = false;
+        if let Some(mode) = value["mode"].as_str().and_then(Mode::from_tag)
+            && appearance.mode != mode
+        {
+            appearance.mode = mode;
+            changed = true;
+        }
+        if let Some(theme) = value["theme"].as_str().map(ThemeChoice::from_tag) {
+            let can_use = match &theme {
+                ThemeChoice::Installed(id) => appearance.installed.iter().any(|t| &t.id == id),
+                ThemeChoice::Default | ThemeChoice::HighContrast | ThemeChoice::Published(_) => {
+                    true
+                }
+            };
+            if can_use && appearance.theme != theme {
+                appearance.theme = theme;
+                appearance.safe = false;
+                changed = true;
+            }
+        }
+        if let Some(contrast) = value["enforce_contrast"].as_bool()
+            && appearance.enforce_contrast != contrast
+        {
+            appearance.enforce_contrast = contrast;
+            changed = true;
+        }
+        if let Some(ribbon) = value["show_ribbon"].as_bool()
+            && appearance.show_ribbon != ribbon
+        {
+            appearance.show_ribbon = ribbon;
+            changed = true;
+        }
+        if changed {
+            Self::save_local(cx);
+            Self::apply(window, cx);
+        }
+    }
+
+    fn save_local(cx: &App) {
         let Some(appearance) = cx.try_global::<Self>() else {
             return;
         };
@@ -550,6 +624,22 @@ impl Appearance {
                 .collect::<Vec<_>>(),
         });
         let _ = appearance.host.write(RECORD, record.to_string().as_bytes());
+    }
+
+    fn save(cx: &App) {
+        Self::save_local(cx);
+        let Some(appearance) = cx.try_global::<Self>() else {
+            return;
+        };
+        if let Some(callback) = appearance.sync_callback.as_ref() {
+            let synced = json!({
+                "mode": appearance.mode.tag(),
+                "theme": appearance.theme.tag(),
+                "enforce_contrast": appearance.enforce_contrast,
+                "show_ribbon": appearance.show_ribbon,
+            });
+            callback(synced.to_string());
+        }
     }
 
     /// Applies the choices: the theme's light and dark configurations, then

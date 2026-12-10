@@ -584,6 +584,25 @@ impl<B: Hooks> Workbench<B> {
             workbench.editing.open_mode = super::layout::OpenMode::Rendered;
         }
         workbench.refresh_lists(cx);
+        if !workbench.is_guest() {
+            let sync_backend = workbench.backend.clone();
+            super::appearance::Appearance::set_sync_callback(
+                Rc::new(move |json| {
+                    drop(sync_backend.set_setting("appearance", json));
+                }),
+                cx,
+            );
+            let lang_backend = workbench.backend.clone();
+            super::appearance::LanguageSync::set(
+                Rc::new(move |choice| {
+                    let value = choice
+                        .map(|lang| lang.tag().to_owned())
+                        .unwrap_or_else(|| "auto".to_owned());
+                    drop(lang_backend.set_setting("language", value));
+                }),
+                cx,
+            );
+        }
         workbench.load_nvim_setting(window, cx);
         workbench.load_core_plugins_setting(window, cx);
         window.focus(&workbench.focus, cx);
@@ -1233,6 +1252,42 @@ impl<B: Hooks> Workbench<B> {
                 }
             },
         );
+        if !self.is_guest() {
+            let appearance_reply = self.backend.setting("appearance");
+            super::backend::settle_in(
+                self,
+                window,
+                cx,
+                appearance_reply,
+                |_this, result, window, cx| {
+                    if let Ok(Some(json)) = result {
+                        super::appearance::Appearance::apply_synced_json(&json, Some(window), cx);
+                    }
+                },
+            );
+            let language_reply = self.backend.setting("language");
+            super::backend::settle_in(
+                self,
+                window,
+                cx,
+                language_reply,
+                |_this, result, _window, cx| {
+                    if let Ok(Some(tag)) = result {
+                        let choice = if tag == "auto" {
+                            None
+                        } else {
+                            crate::i18n::Language::from_tag(&tag)
+                        };
+                        if let Some(lang) = choice
+                            && crate::i18n::current() != lang
+                        {
+                            crate::i18n::apply(Some(lang), None);
+                            cx.refresh_windows();
+                        }
+                    }
+                },
+            );
+        }
     }
 
     /// Whether `(workspace, resource)` is bookmarked.

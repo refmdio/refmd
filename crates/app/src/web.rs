@@ -1195,6 +1195,7 @@ fn choose_language(choice: Option<Language>, cx: &mut App) {
     }
     apply_language();
     fonts::interface_language_changed(crate::i18n::current(), cx);
+    crate::shared::appearance::LanguageSync::notify(choice, cx);
 }
 
 /// How this browser keeps the user's choice of language.
