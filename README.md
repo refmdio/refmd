@@ -1,10 +1,16 @@
 # RefMD
 
-**End-to-end encrypted, real-time collaborative Markdown workspace** — for the web, desktop, command line, and AI agents.
+**End-to-end encrypted, local-first, real-time collaborative Markdown workspace** — for the web, desktop, command line, and AI agents.
 
-RefMD encrypts documents, titles, folder hierarchies, comments, attachments, and edit history on the client using NIST post-quantum cryptography (**ML-KEM-1024**, **ML-DSA-87**, and **AES-256-GCM**) before anything leaves the device. The server only stores and relays ciphertext it cannot read.
+RefMD encrypts both content and metadata on the client using NIST post-quantum cryptography (**ML-KEM-1024**, **ML-DSA-87**, and **AES-256-GCM**) before anything leaves the device. The server only stores and relays ciphertext it cannot read.
 
-Clients keep an encrypted local copy (Loro CRDTs on SQLCipher) for offline editing and automatic conflict-free merge on reconnect, with role-based access control, sandboxed WebAssembly plugins, and custom themes.
+## Features
+
+- **Zero-Knowledge Post-Quantum Encryption** — Workspace keys never leave your devices. New devices join via verified device-to-device enrollment, and an encrypted recovery key restores access if all devices are lost.
+- **Offline-First & Real-Time Collaboration** — Powered by Loro CRDTs and encrypted SQLite (SQLCipher) locally on both Desktop and Web (OPFS). Edits work offline and merge automatically on reconnect, with encrypted live presence, inline comments, encrypted share links, and optional public page publishing.
+- **Markdown Workspace & Extensibility** — Switch between WYSIWYG, plain Markdown, split view, and read-only view, with an optional WASI-sandboxed Neovim mode. Supports wiki links (`[[Note]]`), embeds, tables, math, and diagrams, and extends through capability-gated WebAssembly plugins and custom themes.
+- **Team Permissions & CLI / MCP** — Role-based access control per workspace, a full-featured `refmd` CLI, and a built-in stdio [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server (`refmd mcp`) that lets you grant AI agents encryption keys only for approved workspaces.
+- **Self-Hostable** — Distributed as a single Cosign-signed container image (`linux/amd64`, `linux/arm64`) with Passkey (WebAuthn), OIDC, GitHub OAuth2, email code, and password authentication, plus optional multi-node Erlang clustering and S3-compatible attachment storage.
 
 ## Clients
 
@@ -12,13 +18,13 @@ Clients keep an encrypted local copy (Loro CRDTs on SQLCipher) for offline editi
 | --- | --- | --- |
 | **Web App** | Modern browsers (WASM + OPFS) | Served directly by the RefMD server; installable as a PWA |
 | **Desktop App** | Linux, macOS, Windows | Native GPUI client with bundled `refmd` CLI |
-| **CLI & MCP** | Linux, macOS, Windows | `refmd` CLI and stdio [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server (`refmd mcp`) |
+| **CLI & MCP** | Linux, macOS, Windows | `refmd` CLI, `refmd mcp` stdio server, and `refmd skill install` |
 
 Pre-built Desktop and CLI binaries are published on [GitHub Releases](https://github.com/refmdio/refmd/releases).
 
 ## Self-Hosting
 
-RefMD ships as a single container image (server, web client, and official plugins) on GHCR (`ghcr.io/refmdio/refmd`) for `linux/amd64` and `linux/arm64`, signed with Cosign.
+RefMD ships as a single container image on GHCR (`ghcr.io/refmdio/refmd`):
 
 ```sh
 cp deploy/refmd.env.example deploy/refmd.env
