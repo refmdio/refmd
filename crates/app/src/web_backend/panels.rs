@@ -587,6 +587,15 @@ fn plugins_entity<T: Transport>(
                         this.move_plugin_to_shared(workspace, plugin, cx);
                     }
                 }
+                PluginsEvent::Installed { plugin } => {
+                    if this.active_shared_plugins().contains(plugin)
+                        && let Some(host) = this.plugin_host()
+                    {
+                        host.set_personal_enabled(plugin, false);
+                    }
+                    this.apply_active_workspace_plugins(cx);
+                    cx.notify();
+                }
             });
         this.subscriptions.push(subscription);
         this.extra.plugins = Some(panel);
@@ -617,6 +626,23 @@ pub fn open_plugins<T: Transport>(
     cx: &mut Context<Bench<T>>,
 ) {
     this.open_settings(Some("plugins"), window, cx);
+}
+
+/// Downloads and offers to install a shared third-party plugin verified against
+/// its expected SHA-384 `hash`.
+pub fn install_shared_plugin<T: Transport>(
+    this: &mut Bench<T>,
+    url: String,
+    hash: String,
+    window: &mut Window,
+    cx: &mut Context<Bench<T>>,
+) {
+    if let Some(panel) = plugins_entity(this, window, cx) {
+        let expected = (!hash.is_empty()).then_some(hash);
+        panel.update(cx, |panel, cx| {
+            panel.download_checked(&url, expected, window, cx);
+        });
+    }
 }
 
 /// Refreshes the open panels after a change.

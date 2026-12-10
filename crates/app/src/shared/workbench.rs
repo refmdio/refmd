@@ -296,6 +296,17 @@ pub trait Hooks: Backend + super::manage::Manage + super::comments::Comments + S
     ) -> super::plugins::ui::FileReply {
         Box::pin(futures::future::ready(None))
     }
+
+    /// Downloads and offers to install a shared third-party plugin verified
+    /// against its expected SHA-384 `hash`.
+    fn install_shared_plugin(
+        _: &mut Workbench<Self>,
+        _url: String,
+        _hash: String,
+        _: &mut Window,
+        _: &mut Context<Workbench<Self>>,
+    ) {
+    }
 }
 
 /// A command of a client, for the command palette: its title, and what it
@@ -378,6 +389,8 @@ pub struct Workbench<B: Hooks> {
     pub workspace_plugins: BTreeMap<ItemId, super::plugins::WorkspacePlugins>,
     /// Shared plugins being selected inside the "New workspace" dialog.
     pending_workspace_plugins: Option<super::plugins::WorkspacePlugins>,
+    /// Workspaces for which the user dismissed the "missing shared plugins" banner.
+    dismissed_missing_plugins: std::collections::BTreeSet<ItemId>,
     /// Whether optional Neovim mode is enabled for this device.
     pub nvim_enabled: bool,
     /// Whether relative line numbers are shown in rendered editing when Neovim
@@ -480,6 +493,7 @@ impl<B: Hooks> Workbench<B> {
             workspace_presets: Vec::new(),
             workspace_plugins: BTreeMap::new(),
             pending_workspace_plugins: None,
+            dismissed_missing_plugins: std::collections::BTreeSet::new(),
             nvim_enabled: false,
             nvim_relative_line_numbers: false,
             nvim_init_lua: String::new(),
@@ -2040,12 +2054,82 @@ impl<B: Hooks> Workbench<B> {
         if self.is_guest() || !self.can_edit_in(workspace) {
             return;
         }
+        let third_party_source = self.plugin_host().and_then(|host| {
+            host.installed()
+                .into_iter()
+                .find(|info| info.id == plugin_id && !info.official)
+                .map(|info| super::plugins::SharedPluginSource {
+                    name: info.name(),
+                    url: info.source.unwrap_or_default(),
+                    hash: info.hash,
+                })
+        });
         if let Some(host) = self.plugin_host() {
             host.set_personal_enabled(plugin_id, false);
         }
         let mut config = self.shared_plugins_for(workspace);
         config.set_enabled(plugin_id.to_owned(), true);
+        if let Some(source) = third_party_source {
+            config.set_source(plugin_id.to_owned(), source);
+        }
         self.save_workspace_plugins(workspace, config, cx);
+    }
+
+    /// Downloads and offers to install a shared third-party plugin verified
+    /// against its expected SHA-384 `hash`.
+    pub fn install_shared_plugin(
+        &mut self,
+        url: String,
+        hash: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        B::install_shared_plugin(self, url, hash, window, cx);
+    }
+
+    /// Returns enabled shared plugins in the active workspace that are not yet
+    /// installed on this device (excluding workspaces where the banner was
+    /// dismissed).
+    pub fn missing_shared_plugins(&self) -> Vec<(String, super::plugins::SharedPluginSource)> {
+        if self.is_guest() {
+            return Vec::new();
+        }
+        let Some(workspace) = self.workspace else {
+            return Vec::new();
+        };
+        if self.dismissed_missing_plugins.contains(&workspace) {
+            return Vec::new();
+        }
+        let Some(host) = self.plugin_host() else {
+            return Vec::new();
+        };
+        let installed: std::collections::BTreeSet<String> = host
+            .installed()
+            .into_iter()
+            .map(|info| info.id)
+            .collect();
+        let config = self.shared_plugins_for(workspace);
+        config
+            .plugins
+            .iter()
+            .filter(|(id, enabled)| **enabled && !installed.contains(*id))
+            .map(|(id, _)| {
+                let source = config.source(id).cloned().unwrap_or_else(|| {
+                    super::plugins::SharedPluginSource {
+                        name: id.clone(),
+                        url: String::new(),
+                        hash: String::new(),
+                    }
+                });
+                (id.clone(), source)
+            })
+            .collect()
+    }
+
+    /// Dismisses the missing shared plugins banner for `workspace` in this session.
+    pub fn dismiss_missing_shared_plugins(&mut self, workspace: ItemId, cx: &mut Context<Self>) {
+        self.dismissed_missing_plugins.insert(workspace);
+        cx.notify();
     }
 
     /// Moves a plugin from `workspace`'s shared plugins scope into personal scope.
@@ -2082,6 +2166,9 @@ impl<B: Hooks> Workbench<B> {
                     used_anywhere.insert(id.clone());
                 }
                 config.plugins.entry(id).or_insert(false);
+            }
+            for (id, source) in cfg.sources {
+                config.sources.entry(id).or_insert(source);
             }
         }
         for (id, enabled) in &mut config.plugins {

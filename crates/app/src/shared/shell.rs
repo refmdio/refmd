@@ -262,12 +262,132 @@ impl<B: Hooks> Workbench<B> {
             .when(self.shell.left_open, |this| {
                 this.child(self.render_left_sidebar(window, cx))
             })
-            .child(div().flex_1().min_w_0().h_full().child(main))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .when_some(self.render_missing_shared_plugins_banner(cx), |this, banner| {
+                        this.child(banner)
+                    })
+                    .child(div().flex_1().min_h_0().w_full().child(main)),
+            )
             .when(self.shell.right_open, |this| {
                 this.child(self.render_right_sidebar(window, cx))
             })
             .child(self.render_status(cx))
             .into_any_element()
+    }
+
+    /// A subtle banner at the top of the main area when the active workspace
+    /// has enabled third-party shared plugins that are not yet installed on
+    /// this device.
+    fn render_missing_shared_plugins_banner(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let workspace = self.workspace?;
+        let missing = self.missing_shared_plugins();
+        if missing.is_empty() {
+            return None;
+        }
+        let names = missing
+            .iter()
+            .map(|(id, src)| {
+                if src.name.is_empty() {
+                    id.as_str()
+                } else {
+                    src.name.as_str()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let single_install = if missing.len() == 1 && !missing[0].1.url.is_empty() {
+            Some((missing[0].1.url.clone(), missing[0].1.hash.clone()))
+        } else {
+            None
+        };
+        let theme = cx.theme().clone();
+        Some(
+            h_flex()
+                .id("missing-shared-plugins-banner")
+                .w_full()
+                .px_3()
+                .py_1p5()
+                .gap_2()
+                .items_center()
+                .justify_between()
+                .bg(theme.muted)
+                .border_b_1()
+                .border_color(theme.border)
+                .child(
+                    h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_2()
+                        .items_center()
+                        .child(
+                            Icon::new(Lucide::Puzzle)
+                                .size_4()
+                                .text_color(theme.muted_foreground),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_xs()
+                                .text_color(theme.foreground)
+                                .child(tr_with(
+                                    "plugins.shared_missing_banner",
+                                    &[("names", &names)],
+                                )),
+                        ),
+                )
+                .child(
+                    h_flex()
+                        .flex_none()
+                        .gap_1()
+                        .items_center()
+                        .when_some(single_install, |this, (url, hash)| {
+                            this.child(
+                                Button::new("banner-install-shared-plugin")
+                                    .primary()
+                                    .xsmall()
+                                    .label(tr("plugins.install_ellipsis"))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.install_shared_plugin(
+                                            url.clone(),
+                                            hash.clone(),
+                                            window,
+                                            cx,
+                                        );
+                                    })),
+                            )
+                        })
+                        .child(
+                            Button::new("banner-open-shared-plugins")
+                                .ghost()
+                                .xsmall()
+                                .label(tr("plugins.shared_title"))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_workspace_dialog(Some("shared-plugins"), window, cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("banner-dismiss-shared-plugins")
+                                .ghost()
+                                .xsmall()
+                                .icon(IconName::Close)
+                                .tooltip(tr("common.close"))
+                                .accessibility_label(tr("common.close"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.dismiss_missing_shared_plugins(workspace, cx);
+                                })),
+                        ),
+                )
+                .into_any_element(),
+        )
     }
 
     /// The ribbon: a narrow bar at the window's left edge with the left

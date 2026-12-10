@@ -32,6 +32,9 @@ impl PluginHost for Recorder {
             manifest: self.manifest.clone(),
             enabled: true,
             grants: Default::default(),
+            official: false,
+            hash: String::new(),
+            source: None,
         }]
     }
 

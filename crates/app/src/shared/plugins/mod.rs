@@ -42,6 +42,12 @@ pub struct PluginInfo {
     pub enabled: bool,
     /// The capabilities the user granted it on this device.
     pub grants: refmd_plugins::capability::Grants,
+    /// Whether this plugin is bundled with the client.
+    pub official: bool,
+    /// The installed `.wasm` module's SHA-384 hash in hexadecimal.
+    pub hash: String,
+    /// The HTTPS URL the module was installed from, if any.
+    pub source: Option<String>,
 }
 
 impl PluginInfo {
@@ -238,6 +244,23 @@ pub fn is_personal_default_official(id: &str) -> bool {
     )
 }
 
+/// Distribution metadata for a third-party plugin shared in a workspace so
+/// members who do not have it installed can install and verify it by SHA-384
+/// hash.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SharedPluginSource {
+    /// Display name (fallback shown before the member installs the module).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    /// HTTPS URL where the `.wasm` module can be downloaded (empty if
+    /// installed from a local file without an address).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub url: String,
+    /// SHA-384 hash of the `.wasm` module in hexadecimal.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub hash: String,
+}
+
 /// Workspace-scoped shared plugin configuration, synchronized end-to-end
 /// encrypted across all workspace members.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -245,6 +268,10 @@ pub struct WorkspacePlugins {
     /// Plugins assigned to this workspace's shared scope (`plugin_id -> enabled`).
     #[serde(default)]
     pub plugins: std::collections::BTreeMap<String, bool>,
+    /// Distribution metadata (`url` + SHA-384 `hash`) for third-party shared
+    /// plugins so other workspace members can install them with verification.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub sources: std::collections::BTreeMap<String, SharedPluginSource>,
 }
 
 impl Default for WorkspacePlugins {
@@ -255,7 +282,10 @@ impl Default for WorkspacePlugins {
         plugins.insert("org.refmd.bases".to_owned(), true);
         plugins.insert("org.refmd.canvas".to_owned(), true);
         plugins.insert("org.refmd.git".to_owned(), false);
-        Self { plugins }
+        Self {
+            plugins,
+            sources: std::collections::BTreeMap::new(),
+        }
     }
 }
 
@@ -291,8 +321,17 @@ impl WorkspacePlugins {
         self.plugins.insert(id.into(), enabled);
     }
 
+    pub fn set_source(&mut self, id: impl Into<String>, source: SharedPluginSource) {
+        self.sources.insert(id.into(), source);
+    }
+
+    pub fn source(&self, id: &str) -> Option<&SharedPluginSource> {
+        self.sources.get(id)
+    }
+
     pub fn remove(&mut self, id: &str) {
         self.plugins.remove(id);
+        self.sources.remove(id);
     }
 }
 

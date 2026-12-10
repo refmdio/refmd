@@ -1430,6 +1430,16 @@ impl<T: Transport> Hooks for WebBackend<T> {
         panels::document_commands(workbench, cx)
     }
 
+    fn install_shared_plugin(
+        workbench: &mut Workbench<Self>,
+        url: String,
+        hash: String,
+        window: &mut gpui_kit::Window,
+        cx: &mut gpui_kit::Context<Workbench<Self>>,
+    ) {
+        panels::install_shared_plugin(workbench, url, hash, window, cx);
+    }
+
     fn document_menu(
         this: &gpui_kit::WeakEntity<Workbench<Self>>,
         menu: gpui_kit::component::menu::PopupMenu,

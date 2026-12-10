@@ -912,18 +912,40 @@ fn shared_plugins_page<B: Hooks>(
                 (config, installed, can_edit)
             };
             let wb_link = workbench.clone();
+            let sources = config.sources;
             let mut rows = Vec::new();
             for (index, (plugin_id, enabled)) in config.plugins.into_iter().enumerate() {
                 let info = installed.iter().find(|p| p.id == plugin_id);
+                let source = sources.get(&plugin_id);
                 let title = info
                     .map(|p| super::plugins::localized(&p.manifest.name))
+                    .or_else(|| source.filter(|s| !s.name.is_empty()).map(|s| s.name.clone()))
                     .unwrap_or_else(|| plugin_id.clone());
                 let desc = info
                     .map(|p| super::plugins::localized(&p.manifest.description))
-                    .unwrap_or_default();
+                    .unwrap_or_else(|| {
+                        if source.is_some_and(|s| !s.url.is_empty()) {
+                            tr("plugins.shared_not_installed").to_string()
+                        } else {
+                            tr("plugins.shared_local_file_hint").to_string()
+                        }
+                    });
                 let version = info.map(|p| p.manifest.version.clone()).unwrap_or_default();
+                let is_installed = info.is_some();
+                let installable = (!is_installed
+                    || info.is_some_and(|p| {
+                        !p.official
+                            && source.is_some_and(|s| !s.hash.is_empty() && s.hash != p.hash)
+                    }))
+                .then(|| {
+                    source
+                        .filter(|s| !s.url.is_empty())
+                        .map(|s| (s.url.clone(), s.hash.clone()))
+                })
+                .flatten();
                 let wb_toggle = workbench.clone();
                 let wb_move = workbench.clone();
+                let wb_install = workbench.clone();
                 let toggle_id = plugin_id.clone();
                 let move_id = plugin_id.clone();
                 rows.push(
@@ -970,21 +992,52 @@ fn shared_plugins_page<B: Hooks>(
                                 .flex_none()
                                 .gap_2()
                                 .items_center()
-                                .child(
-                                    Button::new(SharedString::from(format!(
-                                        "shared-plugin-personal-{index}"
-                                    )))
-                                    .ghost()
-                                    .xsmall()
-                                    .label(tr("plugins.move_to_personal"))
-                                    .on_click(move |_, _, cx| {
-                                        wb_move
-                                            .update(cx, |wb, cx| {
-                                                wb.move_plugin_to_personal(workspace, &move_id, cx);
-                                            })
-                                            .ok();
-                                    }),
-                                )
+                                .when_some(installable, |this, (url, hash)| {
+                                    let label = if is_installed {
+                                        tr("plugins.update")
+                                    } else {
+                                        tr("plugins.install_ellipsis")
+                                    };
+                                    this.child(
+                                        Button::new(SharedString::from(format!(
+                                            "shared-plugin-install-{index}"
+                                        )))
+                                        .primary()
+                                        .xsmall()
+                                        .label(label)
+                                        .on_click(move |_, window, cx| {
+                                            wb_install
+                                                .update(cx, |wb, cx| {
+                                                    wb.install_shared_plugin(
+                                                        url.clone(),
+                                                        hash.clone(),
+                                                        window,
+                                                        cx,
+                                                    );
+                                                })
+                                                .ok();
+                                        }),
+                                    )
+                                })
+                                .when(is_installed, |this| {
+                                    this.child(
+                                        Button::new(SharedString::from(format!(
+                                            "shared-plugin-personal-{index}"
+                                        )))
+                                        .ghost()
+                                        .xsmall()
+                                        .label(tr("plugins.move_to_personal"))
+                                        .on_click(move |_, _, cx| {
+                                            wb_move
+                                                .update(cx, |wb, cx| {
+                                                    wb.move_plugin_to_personal(
+                                                        workspace, &move_id, cx,
+                                                    );
+                                                })
+                                                .ok();
+                                        }),
+                                    )
+                                })
                                 .child(
                                     Switch::new(SharedString::from(format!(
                                         "shared-plugin-toggle-{index}"

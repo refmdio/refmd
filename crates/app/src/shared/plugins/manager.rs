@@ -103,6 +103,9 @@ impl Installed {
             manifest: self.manifest.clone(),
             enabled: self.record.enabled,
             grants: self.record.grants.clone(),
+            official: self.official,
+            hash: self.hash.clone(),
+            source: self.record.source.clone(),
         }
     }
 

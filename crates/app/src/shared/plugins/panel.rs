@@ -61,6 +61,8 @@ pub enum PluginsEvent {
     OpenSharedPlugins,
     /// Move a plugin from personal scope to the active workspace's shared scope.
     ShareToWorkspace { plugin: String },
+    /// A plugin was installed or updated on this device.
+    Installed { plugin: String },
 }
 
 pub struct PluginsPanel {
@@ -662,6 +664,7 @@ impl PluginsPanel {
                 };
                 alert.on_ok(move |_, window, cx| {
                     let candidate: Candidate = candidate.clone();
+                    let plugin_id = candidate.manifest.id.clone();
                     let name = crate::shared::plugins::localized(&candidate.manifest.name);
                     this.update(cx, |this, cx| {
                         let result = if replacing {
@@ -670,6 +673,7 @@ impl PluginsPanel {
                         } else {
                             this.admin.registry().install(candidate)
                         };
+                        let installed = result.is_ok();
                         this.message = Some(match result {
                             Ok(()) => {
                                 // The address is done with.
@@ -680,6 +684,9 @@ impl PluginsPanel {
                             Err(error) => (error.into(), true),
                         });
                         this.refresh(window, cx);
+                        if installed {
+                            cx.emit(PluginsEvent::Installed { plugin: plugin_id });
+                        }
                     })
                     .ok();
                     true

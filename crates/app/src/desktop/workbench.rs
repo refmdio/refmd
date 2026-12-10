@@ -542,6 +542,20 @@ impl Hooks for Backend {
         workbench.show_folder(folder, window, cx);
     }
 
+    fn install_shared_plugin(
+        workbench: &mut Workbench,
+        url: String,
+        hash: String,
+        window: &mut Window,
+        cx: &mut Context<Workbench>,
+    ) {
+        let panel = workbench.plugins_entity(window, cx);
+        let expected = (!hash.is_empty()).then_some(hash);
+        panel.update(cx, |panel, cx| {
+            panel.download_checked(&url, expected, window, cx);
+        });
+    }
+
     fn changed(
         workbench: &mut Workbench,
         event: &BackendEvent,
@@ -649,6 +663,15 @@ impl Workbench {
                         if let Some(workspace) = this.selected_workspace() {
                             this.move_plugin_to_shared(workspace, plugin, cx);
                         }
+                    }
+                    PluginsEvent::Installed { plugin } => {
+                        if this.active_shared_plugins().contains(plugin)
+                            && let Some(host) = this.plugin_host()
+                        {
+                            host.set_personal_enabled(plugin, false);
+                        }
+                        this.apply_active_workspace_plugins(cx);
+                        cx.notify();
                     }
                 }
             });

@@ -22,6 +22,9 @@ fn plugin(contributes: Value, enabled: bool) -> PluginInfo {
         manifest,
         enabled,
         grants: Default::default(),
+        official: false,
+        hash: String::new(),
+        source: None,
     }
 }
 
@@ -397,4 +400,37 @@ fn editor_extensions_inline_parts_completions_and_import_attachments() {
             super::canvas::Tool::Eraser,
         ]
     );
+}
+
+#[test]
+fn workspace_plugins_round_trips_third_party_sources() {
+    // Phase A JSON without `sources` still parses cleanly.
+    let legacy = r#"{"plugins":{"org.refmd.journal":true,"org.refmd.git":false}}"#;
+    let parsed = WorkspacePlugins::from_json(Some(legacy));
+    assert!(parsed.is_enabled("org.refmd.journal"));
+    assert!(!parsed.is_enabled("org.refmd.git"));
+    assert!(parsed.sources.is_empty());
+
+    // Third-party plugin source metadata round-trips and cleans up on remove.
+    let mut cfg = WorkspacePlugins::default();
+    cfg.set_enabled("org.example.kanban", true);
+    cfg.set_source(
+        "org.example.kanban",
+        SharedPluginSource {
+            name: "Kanban".into(),
+            url: "https://plugins.example.com/kanban.wasm".into(),
+            hash: "deadbeef".into(),
+        },
+    );
+    let round = WorkspacePlugins::from_json(Some(&cfg.to_json()));
+    assert_eq!(round, cfg);
+    assert_eq!(
+        round.source("org.example.kanban").unwrap().url,
+        "https://plugins.example.com/kanban.wasm"
+    );
+
+    let mut removed = round;
+    removed.remove("org.example.kanban");
+    assert!(!removed.contains("org.example.kanban"));
+    assert!(removed.source("org.example.kanban").is_none());
 }
