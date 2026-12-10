@@ -363,7 +363,7 @@ msgstr "%{email} に送りました。15 分間有効です。"
 #: lib/refmd_web/plugs/locale.ex:85
 #, elixir-autogen, elixir-format
 msgid "System"
-msgstr "システムと同じ"
+msgstr "システム設定に従う"
 
 #: lib/refmd_web/components/layouts/root.html.heex:29
 #, elixir-autogen, elixir-format
