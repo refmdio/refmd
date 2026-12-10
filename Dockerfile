@@ -1,3 +1,4 @@
+# syntax=docker/dockerfile:1.7
 # The RefMD server image: an Elixir release with the protocol core as a NIF and
 # the web client built to WebAssembly.
 #
@@ -16,12 +17,15 @@ ARG RUNNER_IMAGE="docker.io/debian:${DEBIAN_VERSION}"
 
 FROM ${BUILDER_IMAGE} AS builder
 
+ARG TARGETARCH
+
 # install build dependencies: a C toolchain for the NIF and SQLCipher, and
 # Clang for the WebAssembly build of the web client
-RUN apt-get update \
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt,sharing=locked \
+    apt-get update \
   && apt-get install -y --no-install-recommends build-essential git curl ca-certificates clang \
-     cmake pkg-config perl \
-  && rm -rf /var/lib/apt/lists/*
+     cmake pkg-config perl
 
 # install Rust; the toolchain itself is pinned by rust-toolchain.toml
 ENV RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo PATH=/usr/local/cargo/bin:$PATH
@@ -49,31 +53,44 @@ RUN mkdir config
 COPY config/config.exs config/${MIX_ENV}.exs config/
 RUN mix deps.compile
 
+# install the pinned Rust toolchain and asset tooling before copying workspace
+# sources so code edits never invalidate toolchain or wasm-bindgen setup
+COPY rust-toolchain.toml ./
+RUN rustup show active-toolchain || rustup toolchain install
+RUN mix assets.setup
+
 # the Rust workspace: the protocol core, the NIF, and the clients
-COPY rust-toolchain.toml Cargo.toml Cargo.lock ./
+COPY Cargo.toml Cargo.lock ./
 COPY crates crates
 # the official plugins, which the web client fetches when it needs them
 COPY plugins plugins
 COPY native native
-RUN rustup show active-toolchain || rustup toolchain install
-
-RUN mix assets.setup
 
 COPY priv priv
-
 COPY lib lib
 
-# Compile the release
-RUN mix compile
+# Compile the release (with persistent Cargo caches so unchanged crates skip rebuilds)
+RUN --mount=type=cache,id=cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,id=cargo-git,target=/usr/local/cargo/git,sharing=locked \
+    --mount=type=cache,id=cargo-target-${TARGETARCH},target=/app/target,sharing=locked \
+    --mount=type=cache,id=nif-target-${TARGETARCH},target=/app/native/refmd_nif/target,sharing=locked \
+    mix compile
 
-
-# compile assets
-RUN mix assets.deploy
+# Compile web client WASM and official plugins using the same persistent Cargo cache
+RUN --mount=type=cache,id=cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,id=cargo-git,target=/usr/local/cargo/git,sharing=locked \
+    --mount=type=cache,id=cargo-target-${TARGETARCH},target=/app/target,sharing=locked \
+    mix assets.deploy
 
 # Changes to config/runtime.exs don't require recompiling the code
 COPY config/runtime.exs config/
 
-RUN mix release
+RUN mix release \
+  && strip --strip-unneeded /app/_build/${MIX_ENV}/rel/refmd/lib/refmd-*/priv/native/*.so 2>/dev/null || true \
+  && rm -rf /app/_build/${MIX_ENV}/rel/refmd/erts-*/include \
+            /app/_build/${MIX_ENV}/rel/refmd/erts-*/src \
+            /app/_build/${MIX_ENV}/rel/refmd/erts-*/doc \
+            /app/_build/${MIX_ENV}/rel/refmd/erts-*/man
 
 # start a new build stage so that the final image will only contain
 # the compiled release and other runtime necessities
@@ -83,17 +100,14 @@ LABEL org.opencontainers.image.source="https://github.com/refmdio/refmd" \
       org.opencontainers.image.description="RefMD — end-to-end encrypted collaborative Markdown server and web client" \
       org.opencontainers.image.licenses="MIT OR Apache-2.0"
 
+# Use Debian's built-in C.UTF-8 locale instead of installing the ~30MB locales package,
+# and install only shared runtime libraries (libssl3t64 instead of full openssl CLI).
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends libstdc++6 openssl libncurses6 locales ca-certificates tini \
-  && rm -rf /var/lib/apt/lists/*
+  && apt-get install -y --no-install-recommends libstdc++6 libssl3t64 libncurses6 ca-certificates tini \
+  && rm -rf /var/lib/apt/lists/* /var/cache/apt/* /usr/share/doc/* /usr/share/man/*
 
-# Set the locale
-RUN sed -i '/en_US.UTF-8/s/^# //g' /etc/locale.gen \
-  && locale-gen
-
-ENV LANG=en_US.UTF-8
-ENV LANGUAGE=en_US:en
-ENV LC_ALL=en_US.UTF-8
+ENV LANG=C.UTF-8
+ENV LC_ALL=C.UTF-8
 
 WORKDIR "/app"
 RUN chown nobody /app \
