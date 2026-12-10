@@ -8193,6 +8193,7 @@ version = "0.0.0"
 dependencies = [
  "apple-native-keyring-store",
  "base64ct",
+ "crc32fast",
  "dirs 7.0.0",
  "futures",
  "getrandom 0.4.4",
@@ -8200,6 +8201,7 @@ dependencies = [
  "js-sys",
  "keyring-core",
  "loro",
+ "miniz_oxide 0.9.1",
  "phoenix-channel-client",
  "phoenix-channel-runtime",
  "phoenix-channel-runtime-native",
