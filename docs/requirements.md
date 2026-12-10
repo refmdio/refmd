@@ -6,7 +6,7 @@ personal knowledge base, real-time collaboration, and sharing, while the server
 stores only ciphertext. It can be self-hosted or used as a hosted service.
 
 Security properties are specified in the [threat model](security/threat-model.md)
-and the [cryptographic specifications](crypto/). This document states what the
+and the [cryptographic specifications](crypto/algorithms.md). This document states what the
 product does and the qualities it must have.
 
 ## 1. Functional Requirements

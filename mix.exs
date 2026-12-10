@@ -103,6 +103,7 @@ defmodule Refmd.MixProject do
     [
       licenses: ["Apache-2.0", "MIT"],
       links: %{
+        "Documentation" => "https://refmd.hexdocs.pm",
         "GitHub" => "https://github.com/refmdio/refmd",
         "Homepage" => "https://refmd.io"
       },

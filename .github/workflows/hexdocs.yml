@@ -1,8 +1,10 @@
 name: HexDocs
 
-# Publishes the RefMD package and ExDoc documentation to https://hexdocs.pm/refmd.
-# Requires a repository secret `HEX_API_KEY` with write access on hex.pm.
+# Publishes the RefMD package and ExDoc documentation to https://refmd.hexdocs.pm
+# using the same setup as refmdio/rekindle (requires HEX_API_KEY secret).
 on:
+  release:
+    types: [published]
   workflow_dispatch:
     inputs:
       docs_only:
@@ -15,32 +17,46 @@ permissions:
 
 jobs:
   publish:
+    if: github.event_name == 'workflow_dispatch' || github.event.release.prerelease == false
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: erlef/setup-beam@8325f899297600c20726b01a7180c243225852e7 # v1
+      - name: Set up Erlang and Elixir
+        uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1
         with:
-          elixir-version: "1.20.5"
-          otp-version: "29.1.2"
+          otp-version: "29"
+          elixir-version: "1.20"
 
-      - name: Install Rust toolchain (for refmd_nif compilation)
-        run: |
-          rustup toolchain install
+      - name: Install Rust toolchain (for refmd_nif)
+        run: rustup toolchain install
 
-      - name: Fetch dependencies and build docs
+      - name: Restore dependencies and build cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            deps
+            _build
+          key: hexdocs-${{ runner.os }}-otp-29-elixir-1.20-${{ hashFiles('mix.lock') }}
+
+      - name: Install dependencies and verify ExDoc
         run: |
-          mix local.hex --force
-          mix local.rebar --force
           mix deps.get
-          mix docs
+          mix docs --warnings-as-errors
 
-      - name: Publish to Hex.pm / HexDocs
+      - name: Inspect the Hex publication
+        if: inputs.docs_only != true
+        env:
+          HEX_API_KEY: ${{ secrets.HEX_API_KEY }}
+        run: mix hex.publish --dry-run
+
+      - name: Publish to Hex.pm and HexDocs
         env:
           HEX_API_KEY: ${{ secrets.HEX_API_KEY }}
         run: |
           if [ -z "$HEX_API_KEY" ]; then
-            echo "::error::HEX_API_KEY secret is not configured in repository settings."
+            echo "::error::HEX_API_KEY secret is not available on this repository."
             exit 1
           fi
           if [ "${{ inputs.docs_only }}" = "true" ]; then

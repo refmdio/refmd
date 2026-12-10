@@ -41,7 +41,7 @@ For multi-node high availability (Erlang clustering + S3-compatible attachment s
 
 ## Documentation
 
-Full architecture, cryptography, and operations documentation is published on **[HexDocs](https://hexdocs.pm/refmd)** and stored in [`docs/`](https://github.com/refmdio/refmd/tree/main/docs):
+Full architecture, cryptography, and operations documentation is published on **[HexDocs](https://refmd.hexdocs.pm)** and stored in [`docs/`](https://github.com/refmdio/refmd/tree/main/docs):
 
 - **Overview**: [Requirements](docs/requirements.md) · [Technology](docs/technology.md) · [Accessibility](docs/accessibility.md)
 - **Security & Cryptography**: [Threat model](docs/security/threat-model.md) · [Authorization](docs/security/authorization.md) · [Cryptographic algorithms](docs/crypto/algorithms.md) · [Key hierarchy](docs/crypto/key-hierarchy.md) · [Wire format](docs/crypto/wire-format.md)
