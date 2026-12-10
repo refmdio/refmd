@@ -87,6 +87,9 @@ gpui-kit = { version = "0.13.0", default-features = false, features = ["gpui-fas
 [target.'cfg(target_os = "linux")'.dependencies]
 gpui-fast-platform = { version = "0.1.20", default-features = false, features = ["wayland"] }
 
+[target.'cfg(target_os = "windows")'.build-dependencies]
+embed-resource = "3.0.12"
+
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 refmd-engine = { path = "../engine", features = ["platform-keys", "test-support"] }
 refmd-protocol = { path = "../protocol" }

@@ -54,6 +54,15 @@ fn main() {
         "web_plugins.json",
         b"{\"plugins\":[]}",
     );
+    #[cfg(target_os = "windows")]
+    {
+        println!("cargo::rerun-if-changed=assets/windows/refmd.rc");
+        println!("cargo::rerun-if-changed=assets/windows/refmd.manifest");
+        println!("cargo::rerun-if-changed=assets/icons/icon.ico");
+        embed_resource::compile("assets/windows/refmd.rc", embed_resource::NONE)
+            .manifest_required()
+            .expect("embed Windows icon and Common Controls v6 manifest");
+    }
 }
 
 /// Copies a manifest of files published for the web client to `name`, or

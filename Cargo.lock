@@ -432,6 +432,7 @@ dependencies = [
  "bytes",
  "crc32fast",
  "cssparser",
+ "embed-resource",
  "flate2",
  "futures",
  "gpui-fast-platform",

@@ -14,7 +14,9 @@
     "crates/app/assets/icons/64x64.png",
     "crates/app/assets/icons/128x128.png",
     "crates/app/assets/icons/256x256.png",
-    "crates/app/assets/icons/512x512.png"
+    "crates/app/assets/icons/512x512.png",
+    "crates/app/assets/icons/1024x1024.png",
+    "crates/app/assets/icons/icon.ico"
   ],
   "binaries-dir": "target/package-stage",
   "out-dir": "target/packages",
