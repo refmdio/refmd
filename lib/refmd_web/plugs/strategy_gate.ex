@@ -1,7 +1,8 @@
 defmodule RefmdWeb.Plugs.StrategyGate do
   @moduledoc """
-  Routes requests to the OpenID Connect strategy only while it is enabled.
-  Other strategies are served by `RefmdWeb.LoginController`.
+  Routes requests to external OAuth/OIDC strategies (`:oidc`, `:github`) only
+  while each strategy is enabled. Other strategies are served by
+  `RefmdWeb.LoginController`.
   """
 
   @behaviour Plug
@@ -13,12 +14,26 @@ defmodule RefmdWeb.Plugs.StrategyGate do
 
   @impl true
   def call(conn, opts) do
-    if oidc_request?(conn) and Refmd.Accounts.Methods.enabled?(:oidc) do
-      AshAuthentication.Phoenix.StrategyRouter.call(conn, opts)
-    else
-      conn |> send_resp(404, "Not found") |> halt()
+    case requested_strategy(conn) do
+      strategy when strategy in [:oidc, :github] ->
+        if Refmd.Accounts.Methods.enabled?(strategy) do
+          AshAuthentication.Phoenix.StrategyRouter.call(conn, opts)
+        else
+          conn |> send_resp(404, "Not found") |> halt()
+        end
+
+      nil ->
+        conn |> send_resp(404, "Not found") |> halt()
     end
   end
 
-  defp oidc_request?(conn), do: Enum.take(conn.path_info, -2) |> Enum.member?("oidc")
+  defp requested_strategy(conn) do
+    tail = Enum.take(conn.path_info, -2)
+
+    cond do
+      "oidc" in tail -> :oidc
+      "github" in tail -> :github
+      true -> nil
+    end
+  end
 end
