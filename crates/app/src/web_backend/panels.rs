@@ -144,6 +144,9 @@ pub fn workspace_pages<T: Transport>(
     use gpui_kit::assets::IconName as Lucide;
     use gpui_kit::component::Icon;
     let members = members_entity(this, workspace, window, cx);
+    let roles = cx.new(|cx| {
+        crate::shared::panels::roles::RolesPanel::new(this.backend.clone(), workspace, window, cx)
+    });
     let trash = trash_entity(this, workspace, cx);
     let weak = cx.entity().downgrade();
     vec![
@@ -156,6 +159,7 @@ pub fn workspace_pages<T: Transport>(
             members,
         )
         .protected(),
+        SettingsPage::view("roles", Icon::new(Lucide::Shield), tr("roles.page"), roles).protected(),
         crate::shared::audit::audit_page(this.backend.clone(), workspace, window, cx),
         SettingsPage::view("trash", Icon::new(Lucide::Trash), tr("tree.trash"), trash),
         crate::shared::transfer::transfer_page(&weak),

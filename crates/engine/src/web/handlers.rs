@@ -311,9 +311,10 @@ pub(super) async fn answer(call: Call) -> Result<Reply, String> {
                 let roles = engine
                     .roles(workspace)?
                     .into_iter()
-                    .map(|(role, name, _)| Role {
+                    .map(|(role, name, permissions)| Role {
                         id: encode_id(&role),
                         name,
+                        permissions: permissions.bits(),
                     })
                     .collect();
                 let permissions = engine.permissions(workspace);
@@ -324,6 +325,7 @@ pub(super) async fn answer(call: Call) -> Result<Reply, String> {
                     members,
                     roles,
                     can_manage: has(Permission::ManageMembers),
+                    can_manage_roles: has(Permission::ManageRoles),
                     can_configure: has(Permission::ManageWorkspace),
                 })
             })
@@ -351,6 +353,35 @@ pub(super) async fn answer(call: Call) -> Result<Reply, String> {
             change(|engine| {
                 engine.change_members(workspace, Intent::RemoveMember { account }, now())
             })
+        }
+        Call::DefineRole {
+            workspace,
+            name,
+            permissions,
+        } => {
+            let workspace = id(&workspace)?;
+            let perms = refmd_protocol::authorization::Permissions::from_bits(permissions)
+                .map_err(|_| "invalid permissions".to_owned())?;
+            let role = with_engine(|engine| engine.define_role(workspace, &name, perms, now()))?;
+            changed();
+            Ok(Reply::RoleCreated {
+                role: encode_id(&role),
+            })
+        }
+        Call::ChangeRole {
+            workspace,
+            role,
+            name,
+            permissions,
+        } => {
+            let (workspace, role) = (id(&workspace)?, id(&role)?);
+            let perms = refmd_protocol::authorization::Permissions::from_bits(permissions)
+                .map_err(|_| "invalid permissions".to_owned())?;
+            change(|engine| engine.change_role(workspace, role, &name, perms, now()))
+        }
+        Call::DeleteRole { workspace, role } => {
+            let (workspace, role) = (id(&workspace)?, id(&role)?);
+            change(|engine| engine.delete_role(workspace, role, now()))
         }
         Call::WaitingInvitations => with_engine(|engine| {
             Ok(Reply::WaitingInvitations {

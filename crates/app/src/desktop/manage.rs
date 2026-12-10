@@ -141,9 +141,10 @@ impl Manage for Backend {
             .roles(workspace)
             .unwrap_or_default()
             .into_iter()
-            .map(|(role, name, _)| RoleItem {
+            .map(|(role, name, perms)| RoleItem {
                 role: role.into(),
                 name,
+                permissions: perms.bits(),
             })
             .collect();
         let permissions = engine.permissions(workspace);
@@ -152,6 +153,7 @@ impl Manage for Backend {
             members,
             roles,
             can_manage: has(Permission::ManageMembers),
+            can_manage_roles: has(Permission::ManageRoles),
             can_configure: has(Permission::ManageWorkspace),
         }))
     }
@@ -277,6 +279,49 @@ impl Manage for Backend {
             account: account.into(),
         };
         self.change(|engine| engine.change_members(workspace.into(), intent, now()))
+    }
+
+    fn define_role(&self, workspace: ItemId, name: String, permissions: u16) -> Reply<ItemId> {
+        if let Err(error) = self.require_connection() {
+            return answer(Err(error));
+        }
+        let perms = match Permissions::from_bits(permissions) {
+            Ok(p) => p,
+            Err(_) => return answer(Err("Invalid permissions".into())),
+        };
+        let result = self
+            .engine()
+            .define_role(workspace.into(), &name, perms, now())
+            .map(ItemId::from)
+            .map_err(|error| describe(&error));
+        if result.is_ok() {
+            self.changed();
+        }
+        answer(result)
+    }
+
+    fn change_role(
+        &self,
+        workspace: ItemId,
+        role: ItemId,
+        name: String,
+        permissions: u16,
+    ) -> Reply<()> {
+        if let Err(error) = self.require_connection() {
+            return answer(Err(error));
+        }
+        let perms = match Permissions::from_bits(permissions) {
+            Ok(p) => p,
+            Err(_) => return answer(Err("Invalid permissions".into())),
+        };
+        self.change(|engine| engine.change_role(workspace.into(), role.into(), &name, perms, now()))
+    }
+
+    fn delete_role(&self, workspace: ItemId, role: ItemId) -> Reply<()> {
+        if let Err(error) = self.require_connection() {
+            return answer(Err(error));
+        }
+        self.change(|engine| engine.delete_role(workspace.into(), role.into(), now()))
     }
 
     fn workspace_settings(&self, workspace: ItemId) -> Reply<Option<WorkspaceSettings>> {

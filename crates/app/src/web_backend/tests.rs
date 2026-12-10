@@ -181,13 +181,16 @@ impl Worker {
                     refmd_web_api::Role {
                         id: encode_id(&[7; 16]),
                         name: "Viewer".into(),
+                        permissions: 0,
                     },
                     refmd_web_api::Role {
                         id: encode_id(&[8; 16]),
                         name: "Editor".into(),
+                        permissions: 0x3b,
                     },
                 ],
                 can_manage: true,
+                can_manage_roles: true,
                 can_configure: true,
             },
             Call::WorkspaceSettings { .. } => Answer::WorkspaceSettings {

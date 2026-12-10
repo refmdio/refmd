@@ -565,20 +565,34 @@ impl<B: Manage> MembersPanel<B> {
 
     fn render_settings(&self, cx: &mut Context<Self>) -> AnyElement {
         let retention = self.retention;
+        let theme = cx.theme();
         let field =
             |label: SharedString, hint: String, input: &Entity<InputState>, id: &'static str| {
                 v_flex()
+                    .flex_1()
+                    .min_w_0()
                     .gap_1()
-                    .child(Label::new(label.clone()).text_sm())
+                    .child(
+                        Label::new(label.clone())
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.muted_foreground),
+                    )
                     .child(Input::new(input).id(id).aria_label(label))
                     .child(
                         Label::new(hint)
                             .text_xs()
-                            .text_color(cx.theme().muted_foreground),
+                            .text_color(theme.muted_foreground),
                     )
             };
         v_flex()
-            .gap_2()
+            .w_full()
+            .p_4()
+            .gap_3()
+            .rounded_lg()
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.secondary.opacity(0.2))
             .child(crate::shared::workbench::section_heading(
                 "heading-members-settings",
                 tr("members.settings"),
@@ -586,7 +600,12 @@ impl<B: Manage> MembersPanel<B> {
             .child(
                 v_flex()
                     .gap_1()
-                    .child(Label::new(tr("members.name")).text_sm())
+                    .child(
+                        Label::new(tr("members.name"))
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.muted_foreground),
+                    )
                     .child(
                         Input::new(&self.settings_name)
                             .id("workspace-name")
@@ -595,6 +614,7 @@ impl<B: Manage> MembersPanel<B> {
             )
             .child(
                 h_flex()
+                    .w_full()
                     .gap_3()
                     .items_start()
                     .child(field(
@@ -625,8 +645,9 @@ impl<B: Manage> MembersPanel<B> {
                     )),
             )
             .child(
-                h_flex().justify_end().child(
+                h_flex().pt_1().justify_end().child(
                     Button::new("save-settings")
+                        .primary()
                         .label(tr("members.save_settings"))
                         .on_click(cx.listener(|this, _, _, cx| this.save_settings(cx))),
                 ),
@@ -843,9 +864,16 @@ impl<B: Manage> Render for MembersPanel<B> {
             .min_w_0()
             .gap_6()
             .when(self.can_manage, |this| {
+                let theme = cx.theme();
                 this.child(
                     v_flex()
-                        .gap_2()
+                        .w_full()
+                        .p_4()
+                        .gap_3()
+                        .rounded_lg()
+                        .border_1()
+                        .border_color(theme.border)
+                        .bg(theme.secondary.opacity(0.2))
                         .child(crate::shared::workbench::section_heading(
                             "heading-members-invite-by-email",
                             tr("members.invite_by_email"),
@@ -861,8 +889,14 @@ impl<B: Manage> Render for MembersPanel<B> {
                         .child(
                             h_flex()
                                 .gap_3()
+                                .items_center()
                                 .flex_wrap()
-                                .child(Label::new(tr("members.role")).text_sm())
+                                .child(
+                                    Label::new(tr("members.role"))
+                                        .text_xs()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(muted),
+                                )
                                 .child(
                                     RadioGroup::horizontal("invite-role")
                                         .selected_index(Some(self.invite_role))
@@ -877,7 +911,7 @@ impl<B: Manage> Render for MembersPanel<B> {
                                 ),
                         )
                         .child(
-                            h_flex().justify_end().child(
+                            h_flex().pt_1().justify_end().child(
                                 Button::new("invite-member")
                                     .primary()
                                     .label(tr("members.invite"))
@@ -920,7 +954,13 @@ impl<B: Manage> Render for MembersPanel<B> {
             })
             .child(
                 v_flex()
-                    .gap_1()
+                    .w_full()
+                    .p_4()
+                    .gap_2()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .bg(cx.theme().secondary.opacity(0.15))
                     .child(crate::shared::workbench::section_heading(
                         "heading-members-members",
                         tr("members.members"),
@@ -936,7 +976,13 @@ impl<B: Manage> Render for MembersPanel<B> {
                     .collect();
                 this.child(
                     v_flex()
-                        .gap_1()
+                        .w_full()
+                        .p_4()
+                        .gap_2()
+                        .rounded_lg()
+                        .border_1()
+                        .border_color(cx.theme().border)
+                        .bg(cx.theme().secondary.opacity(0.15))
                         .child(crate::shared::workbench::section_heading(
                             "heading-members-invitations",
                             tr("members.invitations"),

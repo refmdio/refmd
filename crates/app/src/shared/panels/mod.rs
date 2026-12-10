@@ -4,6 +4,7 @@
 
 pub mod devices;
 pub mod members;
+pub mod roles;
 pub mod sharing;
 pub mod trash;
 

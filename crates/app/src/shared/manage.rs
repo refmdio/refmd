@@ -36,6 +36,8 @@ pub struct MemberItem {
 pub struct RoleItem {
     pub role: ItemId,
     pub name: String,
+    /// Bitmask of `refmd_protocol::authorization::Permission` flags.
+    pub permissions: u16,
 }
 
 /// The members and roles of a workspace.
@@ -45,6 +47,8 @@ pub struct Members {
     pub roles: Vec<RoleItem>,
     /// Whether this account may add, change, and remove members.
     pub can_manage: bool,
+    /// Whether this account may define, edit, and delete roles.
+    pub can_manage_roles: bool,
     /// Whether this account may change the workspace's settings.
     pub can_configure: bool,
 }
@@ -247,6 +251,24 @@ pub trait Manage: Backend {
     }
     /// Removes a member, or this account itself to leave the workspace.
     fn remove_member(&self, _workspace: ItemId, _account: ItemId) -> Reply<()> {
+        unsupported()
+    }
+    /// Defines a new custom role in the workspace.
+    fn define_role(&self, _workspace: ItemId, _name: String, _permissions: u16) -> Reply<ItemId> {
+        unsupported()
+    }
+    /// Updates an existing role's name and permission bitmask.
+    fn change_role(
+        &self,
+        _workspace: ItemId,
+        _role: ItemId,
+        _name: String,
+        _permissions: u16,
+    ) -> Reply<()> {
+        unsupported()
+    }
+    /// Deletes an unused custom role from the workspace.
+    fn delete_role(&self, _workspace: ItemId, _role: ItemId) -> Reply<()> {
         unsupported()
     }
     /// The workspace's settings, if this device can read them.

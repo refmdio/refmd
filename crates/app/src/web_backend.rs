@@ -735,6 +735,7 @@ impl<T: Transport> Manage for WebBackend<T> {
                 members,
                 roles,
                 can_manage,
+                can_manage_roles,
                 can_configure,
             } => Some(Members {
                 members: members
@@ -760,10 +761,12 @@ impl<T: Transport> Manage for WebBackend<T> {
                         Some(RoleItem {
                             role: item(&role.id)?,
                             name: role.name,
+                            permissions: role.permissions,
                         })
                     })
                     .collect(),
                 can_manage,
+                can_manage_roles,
                 can_configure,
             }),
             _ => None,
@@ -852,6 +855,49 @@ impl<T: Transport> Manage for WebBackend<T> {
         self.done(Call::RemoveMember {
             workspace: workspace.encode(),
             account: account.encode(),
+        })
+    }
+
+    fn define_role(&self, workspace: ItemId, name: String, permissions: u16) -> Reply<ItemId> {
+        if let Some(refused) = self.offline() {
+            return refused;
+        }
+        let call = Call::DefineRole {
+            workspace: workspace.encode(),
+            name,
+            permissions,
+        };
+        self.ask(call, |answer| match answer {
+            Answer::RoleCreated { role } => item(&role),
+            _ => None,
+        })
+    }
+
+    fn change_role(
+        &self,
+        workspace: ItemId,
+        role: ItemId,
+        name: String,
+        permissions: u16,
+    ) -> Reply<()> {
+        if let Some(refused) = self.offline() {
+            return refused;
+        }
+        self.done(Call::ChangeRole {
+            workspace: workspace.encode(),
+            role: role.encode(),
+            name,
+            permissions,
+        })
+    }
+
+    fn delete_role(&self, workspace: ItemId, role: ItemId) -> Reply<()> {
+        if let Some(refused) = self.offline() {
+            return refused;
+        }
+        self.done(Call::DeleteRole {
+            workspace: workspace.encode(),
+            role: role.encode(),
         })
     }
 

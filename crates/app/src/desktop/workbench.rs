@@ -389,6 +389,14 @@ impl Hooks for Backend {
         use crate::shared::settings_view::SettingsPage;
         use gpui_kit::assets::IconName as Lucide;
         let members = workbench.members_entity(workspace, window, cx);
+        let roles = cx.new(|cx| {
+            crate::shared::panels::roles::RolesPanel::new(
+                workbench.backend.clone(),
+                workspace,
+                window,
+                cx,
+            )
+        });
         let trash = workbench.trash_entity(workspace, cx);
         let this = cx.entity().downgrade();
         vec![
@@ -399,6 +407,13 @@ impl Hooks for Backend {
                 gpui_kit::component::Icon::new(Lucide::Users),
                 tr("members.page"),
                 members,
+            )
+            .protected(),
+            SettingsPage::view(
+                "roles",
+                gpui_kit::component::Icon::new(Lucide::Shield),
+                tr("roles.page"),
+                roles,
             )
             .protected(),
             crate::shared::audit::audit_page(workbench.backend.clone(), workspace, window, cx),

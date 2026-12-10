@@ -230,6 +230,21 @@ pub enum Call {
         workspace: String,
         account: String,
     },
+    DefineRole {
+        workspace: String,
+        name: String,
+        permissions: u16,
+    },
+    ChangeRole {
+        workspace: String,
+        role: String,
+        name: String,
+        permissions: u16,
+    },
+    DeleteRole {
+        workspace: String,
+        role: String,
+    },
     /// How many invitations wait for this account to be added.
     WaitingInvitations,
     /// The invitations the server holds for a workspace.
@@ -727,6 +742,9 @@ pub struct Member {
 pub struct Role {
     pub id: String,
     pub name: String,
+    /// Bitmask of `refmd_protocol::authorization::Permission` flags.
+    #[serde(default)]
+    pub permissions: u16,
 }
 
 /// An invited address that created an account.
@@ -1060,8 +1078,14 @@ pub enum Reply {
         roles: Vec<Role>,
         /// Whether this account may add, change, and remove members.
         can_manage: bool,
+        /// Whether this account may define, edit, and delete roles.
+        #[serde(default)]
+        can_manage_roles: bool,
         /// Whether this account may change the workspace's settings.
         can_configure: bool,
+    },
+    RoleCreated {
+        role: String,
     },
     AuditLog {
         log: AuditLog,
