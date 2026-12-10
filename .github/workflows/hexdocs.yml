@@ -1,0 +1,50 @@
+name: HexDocs
+
+# Publishes the RefMD package and ExDoc documentation to https://hexdocs.pm/refmd.
+# Requires a repository secret `HEX_API_KEY` with write access on hex.pm.
+on:
+  workflow_dispatch:
+    inputs:
+      docs_only:
+        description: "Publish docs only (package version already published on hex.pm)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: erlef/setup-beam@8325f899297600c20726b01a7180c243225852e7 # v1
+        with:
+          elixir-version: "1.20.5"
+          otp-version: "29.1.2"
+
+      - name: Install Rust toolchain (for refmd_nif compilation)
+        run: |
+          rustup toolchain install
+
+      - name: Fetch dependencies and build docs
+        run: |
+          mix local.hex --force
+          mix local.rebar --force
+          mix deps.get
+          mix docs
+
+      - name: Publish to Hex.pm / HexDocs
+        env:
+          HEX_API_KEY: ${{ secrets.HEX_API_KEY }}
+        run: |
+          if [ -z "$HEX_API_KEY" ]; then
+            echo "::error::HEX_API_KEY secret is not configured in repository settings."
+            exit 1
+          fi
+          if [ "${{ inputs.docs_only }}" = "true" ]; then
+            mix hex.publish docs --yes
+          else
+            mix hex.publish --yes
+          fi

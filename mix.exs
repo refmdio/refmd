@@ -80,6 +80,7 @@ defmodule Refmd.MixProject do
        github: "saadeghi/daisyui",
        tag: "v5.5.20",
        sparse: "packages/bundle",
+       only: :dev,
        app: false,
        compile: false,
        depth: 1},
@@ -105,7 +106,7 @@ defmodule Refmd.MixProject do
         "GitHub" => "https://github.com/refmdio/refmd",
         "Homepage" => "https://refmd.io"
       },
-      files: ~w(lib priv config mix.exs README.md LICENSE-APACHE LICENSE-MIT docs)
+      files: ~w(lib priv/gettext priv/repo mix.exs README.md LICENSE-APACHE LICENSE-MIT docs)
     ]
   end
 
