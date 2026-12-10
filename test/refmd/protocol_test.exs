@@ -7,7 +7,7 @@ defmodule Refmd.ProtocolTest do
     types = Protocol.object_types()
     assert {1, true} in types
     assert {16, false} in types
-    assert length(types) == 24
+    assert length(types) == 25
   end
 
   test "rejects submissions that fail to decode" do

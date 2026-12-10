@@ -45,6 +45,12 @@ allow = ["MPL-2.0"]
 crate = "dtoa-short"
 allow = ["MPL-2.0"]
 
+# Reviewed: ELK layered graph layout used by Merman, unmodified. EPL-2.0 is
+# weak copyleft, and its source remains available from crates.io.
+[[licenses.exceptions]]
+crate = "merman-elk-layered"
+allow = ["EPL-2.0"]
+
 [licenses.private]
 ignore = true
 

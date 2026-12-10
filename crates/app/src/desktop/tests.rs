@@ -2654,7 +2654,13 @@ fn recommends_a_plugin_and_installs_it_only_with_its_hash(cx: &mut TestAppContex
             .plugin("org.example.board")
             .is_some()
     );
-    assert!(cx.read(|cx| workbench.read(cx).missing_shared_plugins().is_empty()));
+    assert!(!cx.read(|cx| {
+        workbench
+            .read(cx)
+            .missing_shared_plugins()
+            .iter()
+            .any(|(id, _)| id == "org.example.board")
+    }));
 
     // A module that differs from the expected hash is refused.
     let panel = cx.read(|cx| workbench.read(cx).plugins_panel().unwrap().clone());

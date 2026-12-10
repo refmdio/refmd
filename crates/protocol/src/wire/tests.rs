@@ -335,15 +335,18 @@ fn replaying_verified_structures_skips_only_signature_checks() {
     assert!(replay_verified(|| verify_signed(&wrong, label::UPDATE_BATCH, &structure)).is_ok());
     // The scope ends with its body, even when the body panics.
     assert!(verify_signed(&wrong, label::UPDATE_BATCH, &structure).is_err());
-    let panicked = std::panic::catch_unwind(|| replay_verified(|| panic!("in the body")));
-    assert!(panicked.is_err());
-    assert!(verify_signed(&wrong, label::UPDATE_BATCH, &structure).is_err());
-    // Other threads are not affected.
-    replay_verified(|| {
-        std::thread::scope(|scope| {
-            scope.spawn(|| {
-                assert!(verify_signed(&wrong, label::UPDATE_BATCH, &structure).is_err());
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let panicked = std::panic::catch_unwind(|| replay_verified(|| panic!("in the body")));
+        assert!(panicked.is_err());
+        assert!(verify_signed(&wrong, label::UPDATE_BATCH, &structure).is_err());
+        // Other threads are not affected.
+        replay_verified(|| {
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    assert!(verify_signed(&wrong, label::UPDATE_BATCH, &structure).is_err());
+                });
             });
         });
-    });
+    }
 }
