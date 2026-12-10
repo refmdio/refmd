@@ -369,3 +369,9 @@ msgstr "システム設定に従う"
 #, elixir-autogen, elixir-format
 msgid "Loading RefMD…"
 msgstr "RefMD を読み込んでいます…"
+
+msgid "Sign in with %{provider}"
+msgstr "%{provider} でサインイン"
+
+msgid "Sign in with GitHub"
+msgstr "GitHub でサインイン"

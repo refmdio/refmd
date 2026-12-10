@@ -47,6 +47,17 @@ defmodule Refmd.Accounts.User do
         # register action also requires `email_verified`.
         trust_email_verified?(true)
       end
+
+      github :github do
+        client_id(Refmd.Accounts.Secrets)
+        client_secret(Refmd.Accounts.Secrets)
+        redirect_uri(Refmd.Accounts.Secrets)
+        identity_resource(Refmd.Accounts.UserIdentity)
+        trust_email_verified?(true)
+        # Unproven passwords on unconfirmed accounts are discarded on first
+        # verified sign-in in `RefmdWeb.AuthController.success/4`.
+        prevent_hijacking?(false)
+      end
     end
 
     add_ons do
@@ -131,6 +142,21 @@ defmodule Refmd.Accounts.User do
 
     create :register_with_oidc do
       description "Registers or signs in a user through the OpenID Connect provider."
+      argument :user_info, :map, allow_nil?: false
+      argument :oauth_tokens, :map, allow_nil?: false, sensitive?: true
+      upsert? true
+      upsert_identity :unique_email
+      upsert_fields []
+
+      change AshAuthentication.GenerateTokenChange
+      change AshAuthentication.Strategy.OAuth2.IdentityChange
+      change Refmd.Accounts.Changes.EmailFromUserInfo
+      change set_attribute(:confirmed_at, &DateTime.utc_now/0)
+      validate Refmd.Accounts.Validations.RegistrationAllowed
+    end
+
+    create :register_with_github do
+      description "Registers or signs in a user through GitHub OAuth2."
       argument :user_info, :map, allow_nil?: false
       argument :oauth_tokens, :map, allow_nil?: false, sensitive?: true
       upsert? true

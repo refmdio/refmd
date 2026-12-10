@@ -18,5 +18,12 @@ defmodule Refmd.Accounts.Secrets do
     end
   end
 
+  def secret_for([:authentication, :strategies, :github, key], _resource, _opts, _context) do
+    case Refmd.Accounts.Methods.github_config() do
+      %{^key => value} when is_binary(value) -> {:ok, value}
+      _ -> :error
+    end
+  end
+
   def secret_for(_path, _resource, _opts, _context), do: :error
 end

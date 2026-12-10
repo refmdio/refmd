@@ -130,4 +130,39 @@ defmodule Refmd.Accounts.MethodsTest do
       end
     end
   end
+
+  test "detects Google OIDC branding and enables GitHub only when configured" do
+    with_env(
+      Refmd.Accounts,
+      [login_methods: [:password, :oidc, :github], registration: :open],
+      fn ->
+        with_env(
+          :oidc,
+          [
+            base_url: "https://accounts.google.com",
+            client_id: "gid",
+            client_secret: "gsec",
+            redirect_uri: "https://app.refmd.io/auth/user/oidc/callback"
+          ],
+          fn ->
+            assert %{icon: :google, name: "Google"} = Methods.oidc_provider()
+            assert :oidc in Methods.enabled()
+            refute :github in Methods.enabled()
+          end
+        )
+
+        with_env(
+          :github,
+          [
+            client_id: "ghid",
+            client_secret: "ghsec",
+            redirect_uri: "https://app.refmd.io/auth/user/github/callback"
+          ],
+          fn ->
+            assert :github in Methods.enabled()
+          end
+        )
+      end
+    )
+  end
 end

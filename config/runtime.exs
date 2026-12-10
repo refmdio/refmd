@@ -107,7 +107,15 @@ if config_env() == :prod and
       base_url: issuer,
       client_id: System.fetch_env!("REFMD_OIDC_CLIENT_ID"),
       client_secret: System.fetch_env!("REFMD_OIDC_CLIENT_SECRET"),
-      redirect_uri: System.fetch_env!("REFMD_OIDC_REDIRECT_URI")
+      redirect_uri: System.fetch_env!("REFMD_OIDC_REDIRECT_URI"),
+      name: System.get_env("REFMD_OIDC_NAME")
+  end
+
+  if github_client_id = System.get_env("REFMD_GITHUB_CLIENT_ID") do
+    config :refmd, :github,
+      client_id: github_client_id,
+      client_secret: System.fetch_env!("REFMD_GITHUB_CLIENT_SECRET"),
+      redirect_uri: System.fetch_env!("REFMD_GITHUB_REDIRECT_URI")
   end
 
   # The OAuth authorization server signs access tokens with an ML-DSA-87 key,
