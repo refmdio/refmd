@@ -144,6 +144,9 @@ pub struct RenderedEditor<B: Hooks> {
     /// same-frame fast clicks activate the link before the parent block's
     /// `on_click` can steal focus into edit mode.
     pending_link_click: Rc<std::cell::RefCell<Option<String>>>,
+    /// Lowercased document title -> `ItemId` map for the current workspace so
+    /// hovering `[[Title]]` wikilinks resolves synchronously for page previews.
+    workspace_docs: Rc<std::cell::RefCell<HashMap<String, super::model::ItemId>>>,
     /// Document-level undo/redo stacks `(text, caret_byte)` so undo survives
     /// Enter, line switches, and table edits across the shared `TextareaState`.
     undo_stack: Vec<(String, usize)>,
@@ -268,6 +271,7 @@ impl<B: Hooks> RenderedEditor<B> {
             pending_click: Rc::new(Cell::new(None)),
             hovered_link_url: Rc::new(std::cell::RefCell::new(None)),
             pending_link_click: Rc::new(std::cell::RefCell::new(None)),
+            workspace_docs: Rc::new(std::cell::RefCell::new(HashMap::new())),
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
             scroll_to_caret: Rc::new(Cell::new(false)),
@@ -282,6 +286,7 @@ impl<B: Hooks> RenderedEditor<B> {
             _subscriptions: subscriptions,
         };
         editor_view.refresh_attachments(window, cx);
+        editor_view.refresh_workspace_docs(window, cx);
         if editor_view.text.trim().is_empty() {
             editor_view.edit_range(0..editor_view.text.len(), false, window, cx);
         } else if editor_view.editor.read(cx).nvim_ready() {
@@ -300,6 +305,30 @@ impl<B: Hooks> RenderedEditor<B> {
 
     pub fn units(&self) -> &[LiveUnit] {
         &self.units
+    }
+
+    /// Loads the current workspace's non-trashed document titles so hovering
+    /// `[[Title]]` / `[[Title#Heading]]` wikilinks triggers page previews.
+    fn refresh_workspace_docs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let workspace = self.editor.read(cx).workspace();
+        let reply = self.backend.documents(workspace);
+        let cache = self.workspace_docs.clone();
+        cx.spawn_in(window, async move |_, _| {
+            let Ok(docs) = reply.await else {
+                return;
+            };
+            let mut map = cache.borrow_mut();
+            map.clear();
+            for doc in docs {
+                if !doc.is_folder() && doc.trashed.is_none() {
+                    let key = doc.title.trim().to_lowercase();
+                    if !key.is_empty() {
+                        map.entry(key).or_insert(doc.resource);
+                    }
+                }
+            }
+        })
+        .detach();
     }
 
     /// Loads this document's relative attachment map (`attachments/<name>` -> id)
@@ -3634,6 +3663,9 @@ impl<B: Hooks> RenderedEditor<B> {
             let text_layout_up = styled.layout().clone();
             let pending_down = self.pending_link_click.clone();
             let pending_up = self.pending_link_click.clone();
+            let workspace = self.editor.read(cx).workspace();
+            let docs_for_move = self.workspace_docs.clone();
+            let docs_for_hover = self.workspace_docs.clone();
             let entity = cx.entity().downgrade();
             div()
                 .on_mouse_down(
@@ -3708,7 +3740,16 @@ impl<B: Hooks> RenderedEditor<B> {
                         let dx = f32::from(event.position.x - anchor.x).abs();
                         let dy = f32::from(event.position.y - anchor.y).abs();
                         if dx <= 24. && dy <= 24. {
-                            super::links::notify_document_hover(&url, event.position, window, cx);
+                            if let Some(resolved) =
+                                resolve_hover_document_url(&url, workspace, &docs_for_move.borrow())
+                            {
+                                super::links::notify_document_hover(
+                                    &resolved,
+                                    event.position,
+                                    window,
+                                    cx,
+                                );
+                            }
                         } else {
                             *hovered_for_move.borrow_mut() = None;
                         }
@@ -3725,9 +3766,15 @@ impl<B: Hooks> RenderedEditor<B> {
                             });
                             *hovered_for_hover.borrow_mut() =
                                 found.clone().map(|url| (url, event.position));
-                            if let Some(url) = found {
-                                super::links::notify_document_hover(
+                            if let Some(url) = found
+                                && let Some(resolved) = resolve_hover_document_url(
                                     &url,
+                                    workspace,
+                                    &docs_for_hover.borrow(),
+                                )
+                            {
+                                super::links::notify_document_hover(
+                                    &resolved,
                                     event.position,
                                     window,
                                     cx,
@@ -5957,9 +6004,36 @@ fn slice_code_highlights(
         .collect()
 }
 
+/// Resolves a hovered inline link target (`refmd://items/...` or `[[Title]]` /
+/// `[[Title#Heading]]`) to a canonical `refmd://items/{workspace}/{item}` URL
+/// so `links::notify_document_hover` can open a page preview card.
+fn resolve_hover_document_url(
+    url: &str,
+    workspace: super::model::ItemId,
+    docs: &HashMap<String, super::model::ItemId>,
+) -> Option<String> {
+    if matches!(
+        super::links::classify(url),
+        super::links::LinkTarget::Document { .. }
+    ) {
+        return Some(url.to_owned());
+    }
+    if url.starts_with('#') || url.contains(':') {
+        return None;
+    }
+    let title = url.split_once('#').map_or(url, |(t, _)| t).trim();
+    if title.is_empty() {
+        return None;
+    }
+    docs.get(&title.to_lowercase())
+        .map(|id| super::links::document_link(workspace, *id))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{line_number_at, rebase, relative_line_number_label};
+    use super::{line_number_at, rebase, relative_line_number_label, resolve_hover_document_url};
+    use crate::shared::model::ItemId;
+    use std::collections::HashMap;
 
     #[test]
     fn local_edits_apply_on_top_of_others() {
@@ -5978,5 +6052,31 @@ mod tests {
         assert_eq!(relative_line_number_label(5, 5), "5");
         assert_eq!(relative_line_number_label(2, 5), "3");
         assert_eq!(relative_line_number_label(9, 5), "4");
+    }
+
+    #[test]
+    fn resolves_wikilink_titles_for_hover_preview() {
+        let ws = ItemId([1; 16]);
+        let doc = ItemId([2; 16]);
+        let mut docs = HashMap::new();
+        docs.insert("markdown 記法ガイド".to_owned(), doc);
+        let expected = crate::shared::links::document_link(ws, doc);
+        assert_eq!(
+            resolve_hover_document_url("Markdown 記法ガイド", ws, &docs),
+            Some(expected.clone())
+        );
+        assert_eq!(
+            resolve_hover_document_url("Markdown 記法ガイド#テーブル", ws, &docs),
+            Some(expected.clone())
+        );
+        assert_eq!(
+            resolve_hover_document_url(&expected, ws, &docs),
+            Some(expected)
+        );
+        assert_eq!(
+            resolve_hover_document_url("https://example.com", ws, &docs),
+            None
+        );
+        assert_eq!(resolve_hover_document_url("#テーブル", ws, &docs), None);
     }
 }
