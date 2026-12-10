@@ -19,7 +19,7 @@ jobs:
       fail-fast: true
       matrix:
         include:
-          - { os: ubuntu-24.04, name: linux-x86_64, formats: "appimage,deb", exe: "" }
+          - { os: ubuntu-24.04, name: linux-x86_64, formats: "deb", exe: "" }
           - { os: macos-15, name: macos-arm64, formats: "app,dmg", exe: "" }
           - { os: macos-15-intel, name: macos-x86_64, formats: "app,dmg", exe: "" }
           - { os: windows-2025, name: windows-x86_64, formats: "wix", exe: ".exe" }
@@ -28,12 +28,40 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Install Rust and the packager
+      - name: Install Rust toolchain
         shell: bash
         run: |
           rustup toolchain install
           rustup target add wasm32-unknown-unknown
-          cargo install cargo-packager --version 0.11.8 --locked
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: release-desktop-${{ matrix.name }}
+          workspaces: |
+            . -> target
+            plugins -> plugins/target
+
+      - name: Cache cargo-packager binary
+        id: packager-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-packager*
+          key: cargo-packager-0.11.8-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Install cargo-packager
+        if: steps.packager-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: cargo install cargo-packager --version 0.11.8 --locked
+
+      - name: Configure Strawberry Perl on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "C:\Strawberry\perl\bin\perl.exe")) {
+            choco install -y --no-progress strawberryperl
+          }
+          "C:\Strawberry\perl\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
       - name: Install build dependencies
         if: runner.os == 'Linux'
@@ -80,6 +108,10 @@ jobs:
       - name: Build the client with the official plugins and CLI
         shell: bash
         run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            export PATH="/c/Strawberry/perl/bin:$PATH"
+            export PERL="C:/Strawberry/perl/bin/perl.exe"
+          fi
           (cd plugins && cargo build --release --locked --target wasm32-unknown-unknown)
           cargo build --release --locked -p app --features desktop --bin desktop
           cargo build --release --locked -p refmd-cli --bin refmd
@@ -116,15 +148,22 @@ jobs:
              | if $thumbprint != "" then .windows["certificate-thumbprint"] = $thumbprint else . end' \
             crates/app/packager.json)
           cargo packager --release --config "$config" --formats "${{ matrix.formats }}"
+          mkdir -p dist/desktop
+          for f in target/packages/*.deb target/packages/*.dmg target/packages/*.msi; do
+            [ -e "$f" ] || continue
+            cp "$f" "dist/desktop/${{ matrix.name }}-$(basename "$f")"
+          done
+          if [ "$RUNNER_OS" = Linux ]; then
+            bundle="refmd-desktop-${GITHUB_REF_NAME#v}-${{ matrix.name }}"
+            mkdir -p "dist/$bundle"
+            cp target/package-stage/refmd-desktop target/package-stage/refmd LICENSE-MIT LICENSE-APACHE "dist/$bundle/"
+            tar -C dist -czf "dist/desktop/${bundle}.tar.gz" "$bundle"
+          fi
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: desktop-${{ matrix.name }}
-          path: |
-            target/packages/*.deb
-            target/packages/*.AppImage
-            target/packages/*.dmg
-            target/packages/*.msi
+          path: dist/desktop/*
           if-no-files-found: error
 
   cli:
@@ -141,11 +180,32 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Configure Strawberry Perl on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "C:\Strawberry\perl\bin\perl.exe")) {
+            choco install -y --no-progress strawberryperl
+          }
+          "C:\Strawberry\perl\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Install Rust toolchain
+        shell: bash
+        run: rustup toolchain install
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: release-cli-${{ matrix.name }}
+
       - name: Build the command-line client
         shell: bash
         run: |
-          rustup toolchain install
-          cargo build --release --locked -p refmd-cli
+          if [ "$RUNNER_OS" = Windows ]; then
+            export PATH="/c/Strawberry/perl/bin:$PATH"
+            export PERL="C:/Strawberry/perl/bin/perl.exe"
+          fi
+          cargo build --release --locked -p refmd-cli --bin refmd
 
       - name: Sign and archive
         shell: bash
@@ -207,11 +267,20 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Build the official plugins
-        working-directory: plugins
+      - name: Install Rust toolchain
         run: |
           rustup toolchain install
           rustup target add wasm32-unknown-unknown
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: release-plugins
+          workspaces: plugins -> plugins/target
+
+      - name: Build the official plugins
+        working-directory: plugins
+        run: |
           cargo build --release --locked --target wasm32-unknown-unknown
           mkdir -p ../dist/plugins
           cp target/wasm32-unknown-unknown/release/refmd_plugin_*.wasm ../dist/plugins/
@@ -222,16 +291,123 @@ jobs:
           path: dist/plugins/*.wasm
           if-no-files-found: error
 
-  image:
+  web-assets:
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 45
+    env:
+      MIX_ENV: prod
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Erlang and Elixir
+        uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1
+        with:
+          otp-version: "29"
+          elixir-version: "1.20"
+
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install
+
+      - name: Cache Rust build artifacts (web client + official plugins)
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: web-assets-wasm
+          workspaces: |
+            . -> target
+            plugins -> plugins/target
+
+      - name: Cache Elixir deps and downloaded static assets
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            deps
+            _build
+            priv/static/fonts/web
+            priv/static/nvim
+          key: container-assets-${{ runner.os }}-otp-29-elixir-1.20-${{ hashFiles('mix.lock', 'lib/mix/tasks/refmd.web_fonts.ex', 'lib/mix/tasks/refmd.nvim_assets.ex') }}
+          restore-keys: |
+            container-assets-${{ runner.os }}-otp-29-elixir-1.20-
+
+      - name: Build Web WASM, official plugins, and digested static assets
+        run: |
+          mix deps.get --only prod
+          mix assets.setup
+          mix compile
+          mix assets.deploy
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-web-assets
+          path: priv/static
+          retention-days: 1
+
+  image-build:
+    needs: [web-assets]
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { platform: linux/amd64, runner: ubuntu-24.04, arch: amd64 }
+          - { platform: linux/arm64, runner: ubuntu-24.04-arm, arch: arm64 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
     permissions:
       contents: read
       packages: write
       id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-web-assets
+          path: prebuilt-ctx/prebuilt
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push ${{ matrix.platform }} image by digest
+        run: |
+          repo=$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')
+          docker buildx build \
+            --platform "${{ matrix.platform }}" \
+            --build-arg PREBUILT_ASSETS=true \
+            --build-context prebuilt=./prebuilt-ctx \
+            --cache-from "type=gha,scope=container-${{ matrix.arch }}" \
+            --cache-to "type=gha,scope=container-${{ matrix.arch }},mode=max" \
+            --output "type=image,name=ghcr.io/${repo},push-by-digest=true,name-canonical=true,push=true" \
+            --metadata-file "$RUNNER_TEMP/metadata.json" \
+            .
+          digest=$(jq -r '."containerimage.digest"' "$RUNNER_TEMP/metadata.json")
+          mkdir -p "$RUNNER_TEMP/digests"
+          printf '%s' "$digest" > "$RUNNER_TEMP/digests/${{ matrix.arch }}.digest"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-image-digest-${{ matrix.arch }}
+          path: ${{ runner.temp }}/digests/*.digest
+          retention-days: 1
+
+  image:
+    needs: [image-build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: digests
+          pattern: release-image-digest-*
+          merge-multiple: true
+
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
@@ -241,17 +417,18 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build, push, and sign the server image
+      - name: Create multi-arch manifest list and sign
         run: |
           repo=$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')
-          docker buildx build --platform linux/amd64,linux/arm64 --push \
-            --cache-from type=gha \
-            --cache-to type=gha,mode=max \
-            --metadata-file "$RUNNER_TEMP/metadata.json" \
+          amd64_digest=$(cat digests/amd64.digest)
+          arm64_digest=$(cat digests/arm64.digest)
+          docker buildx imagetools create \
             --tag "ghcr.io/${repo}:${GITHUB_REF_NAME}" \
-            --tag "ghcr.io/${repo}:latest" .
-          digest=$(jq -r '."containerimage.digest"' "$RUNNER_TEMP/metadata.json")
-          cosign sign --yes "ghcr.io/${repo}@${digest}"
+            --tag "ghcr.io/${repo}:latest" \
+            "ghcr.io/${repo}@${amd64_digest}" \
+            "ghcr.io/${repo}@${arm64_digest}"
+          index_digest=$(docker buildx imagetools inspect "ghcr.io/${repo}:${GITHUB_REF_NAME}" --format '{{json .Manifest.Digest}}' | tr -d '"')
+          cosign sign --yes "ghcr.io/${repo}@${index_digest}"
 
   publish:
     needs: [desktop, cli, plugins, image]
@@ -265,7 +442,19 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: release
+          pattern: desktop-*
           merge-multiple: true
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: release
+          pattern: cli-*
+          merge-multiple: true
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: release
+          name: plugins
 
       - name: Sign checksums and publish the release
         env:
