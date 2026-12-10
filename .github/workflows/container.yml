@@ -10,6 +10,13 @@ name: Container Image
 on:
   push:
     branches: ["main"]
+    paths-ignore:
+      - "README.md"
+      - "docs/**"
+      - ".github/workflows/ci.yml"
+      - ".github/workflows/prerelease.yml"
+      - ".github/workflows/release.yml"
+      - ".github/workflows/hexdocs.yml"
   workflow_dispatch:
     inputs:
       tag:
