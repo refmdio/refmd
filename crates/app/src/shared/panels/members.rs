@@ -867,9 +867,10 @@ impl<B: Manage> Render for MembersPanel<B> {
                 let theme = cx.theme();
                 this.child(
                     v_flex()
+                        .flex_none()
                         .w_full()
-                        .p_4()
-                        .gap_3()
+                        .p_3()
+                        .gap_2()
                         .rounded_lg()
                         .border_1()
                         .border_color(theme.border)
@@ -878,7 +879,7 @@ impl<B: Manage> Render for MembersPanel<B> {
                             "heading-members-invite-by-email",
                             tr("members.invite_by_email"),
                         ))
-                        .child(div().id("invite-email").test_support().child(
+                        .child(div().id("invite-email").w_full().test_support().child(
                             Textarea::new(&self.email).aria_label(tr("members.email_addresses")),
                         ))
                         .child(

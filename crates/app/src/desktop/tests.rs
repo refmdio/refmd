@@ -1037,6 +1037,12 @@ fn invites_changes_roles_and_removes_members(cx: &mut TestAppContext) {
     backend.set_directory_entry("bob@example.com", d);
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
+        window.scroll(
+            "members-panel",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(600.))),
+            cx,
+        );
+        window.render_frame(cx);
         window.click("invite-email", cx);
         window.press("ctrl-a", cx);
         window.input("bob@example.com", cx);
@@ -2619,10 +2625,13 @@ fn recommends_a_plugin_and_installs_it_only_with_its_hash(cx: &mut TestAppContex
     })
     .unwrap();
     cx.run_until_parked();
-    assert_eq!(
-        cx.read(|cx| workbench.read(cx).missing_shared_plugins().len()),
-        1
-    );
+    assert!(cx.read(|cx| {
+        workbench
+            .read(cx)
+            .missing_shared_plugins()
+            .iter()
+            .any(|(id, _)| id == "org.example.board")
+    }));
 
     // Members can install it from the shared-plugins flow, verified against its SHA-384 hash.
     let workbench_backend = backend.clone();

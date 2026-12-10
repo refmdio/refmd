@@ -403,7 +403,7 @@ impl<B: Hooks> Workbench<B> {
                             this.child(
                                 Button::new("banner-install-shared-plugin")
                                     .primary()
-                                    .xsmall()
+                                    .small()
                                     .label(tr("plugins.install_ellipsis"))
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.install_shared_plugin(
@@ -418,7 +418,7 @@ impl<B: Hooks> Workbench<B> {
                         .child(
                             Button::new("banner-open-shared-plugins")
                                 .ghost()
-                                .xsmall()
+                                .small()
                                 .label(tr("plugins.shared_title"))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.open_workspace_dialog(Some("shared-plugins"), window, cx);
@@ -427,7 +427,7 @@ impl<B: Hooks> Workbench<B> {
                         .child(
                             Button::new("banner-dismiss-shared-plugins")
                                 .ghost()
-                                .xsmall()
+                                .small()
                                 .icon(IconName::Close)
                                 .tooltip(tr("common.close"))
                                 .accessibility_label(tr("common.close"))
