@@ -20,8 +20,8 @@ use serde_json::{Map, Value, json};
 use crate::attachments::MAX_ATTACHMENT;
 use crate::document::{KIND_FOLDER, KIND_MARKDOWN};
 use crate::plugins::DataPlace;
-use crate::transfer::markdown::{Link, rewrite_links};
 use crate::transfer::item_reference;
+use crate::transfer::markdown::{Link, rewrite_links};
 use crate::{DocumentSummary, Engine, Error};
 
 /// The prefix that marks a document given in a request as one the plugin
@@ -621,7 +621,14 @@ impl Engine {
         let needs_text = fields.iter().any(|field| {
             matches!(
                 *field,
-                "tags" | "links" | "embeds" | "block_ids" | "headings" | "front_matter" | "tasks" | "length"
+                "tags"
+                    | "links"
+                    | "embeds"
+                    | "block_ids"
+                    | "headings"
+                    | "front_matter"
+                    | "tasks"
+                    | "length"
             )
         }) || filter_front.is_some()
             || filter_tag.is_some();

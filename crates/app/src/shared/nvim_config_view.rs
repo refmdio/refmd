@@ -191,20 +191,14 @@ impl<B: Hooks> Render for NvimConfigEditor<B> {
                     ),
             )
             .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .px_4()
-                    .py_3()
-                    .child(
-                        Editor::new(&self.body)
-                            .h_full()
-                            .appearance(false)
-                            .font_family(mono)
-                            .text_sm()
-                            .aria_label(tr("nvim.init_lua")),
-                    ),
+                div().flex_1().min_h_0().w_full().px_4().py_3().child(
+                    Editor::new(&self.body)
+                        .h_full()
+                        .appearance(false)
+                        .font_family(mono)
+                        .text_sm()
+                        .aria_label(tr("nvim.init_lua")),
+                ),
             )
     }
 }

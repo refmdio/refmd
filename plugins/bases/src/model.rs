@@ -156,21 +156,12 @@ impl DocRow {
         match key {
             "title" => &self.title,
             "path" => &self.path,
-            other => self
-                .properties
-                .get(other)
-                .map(String::as_str)
-                .unwrap_or(""),
+            other => self.properties.get(other).map(String::as_str).unwrap_or(""),
         }
     }
 
     pub fn matches(&self, cfg: &BaseConfig) -> bool {
-        if !cfg.tag.is_empty()
-            && !self
-                .tags
-                .iter()
-                .any(|t| t.eq_ignore_ascii_case(&cfg.tag))
-        {
+        if !cfg.tag.is_empty() && !self.tags.iter().any(|t| t.eq_ignore_ascii_case(&cfg.tag)) {
             return false;
         }
         if !cfg.folder.is_empty()

@@ -287,11 +287,7 @@ pub fn block_ids(text: &str) -> Vec<BlockId> {
             && matches!(trimmed_end.as_bytes()[caret_pos - 1], b' ' | b'\t')
         {
             let id = &trimmed_end[caret_pos + 1..];
-            if !id.is_empty()
-                && id
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-            {
+            if !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
                 out.push(BlockId {
                     id: id.to_owned(),
                     line: line_idx + 1,

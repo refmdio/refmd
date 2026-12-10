@@ -1668,8 +1668,10 @@ fn guest_workbench_opens_shared_document_and_navigates_with_arrows(cx: &mut Test
                 trashed: None,
             }],
         );
-        w.texts
-            .insert((workspace.clone(), resource.clone()), "First line\nSecond line".into());
+        w.texts.insert(
+            (workspace.clone(), resource.clone()),
+            "First line\nSecond line".into(),
+        );
     }
     let guest = refmd_web_api::Guest {
         workspace: workspace.clone(),
@@ -1708,7 +1710,10 @@ fn guest_workbench_opens_shared_document_and_navigates_with_arrows(cx: &mut Test
         window.render_frame(cx);
         let wb = workbench.read(cx);
         assert!(wb.is_guest());
-        assert!(wb.editor().is_some(), "shared document should open automatically");
+        assert!(
+            wb.editor().is_some(),
+            "shared document should open automatically"
+        );
         let rendered = wb
             .active_tab()
             .and_then(|open| open.rendered.clone())
@@ -1769,8 +1774,10 @@ fn live_remote_document_change_updates_rendered_and_preview_workbench(cx: &mut T
                 trashed: None,
             }],
         );
-        w.texts
-            .insert((workspace.clone(), resource.clone()), "First\nSecond".into());
+        w.texts.insert(
+            (workspace.clone(), resource.clone()),
+            "First\nSecond".into(),
+        );
     }
     let backend = Rc::new(WebBackend::new(
         worker.clone(),

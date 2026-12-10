@@ -617,24 +617,23 @@ impl<B: Hooks> Workbench<B> {
         let Some(host) = self.plugin_host() else {
             return Vec::new();
         };
-        let installed: std::collections::BTreeSet<String> = host
-            .installed()
-            .into_iter()
-            .map(|info| info.id)
-            .collect();
+        let installed: std::collections::BTreeSet<String> =
+            host.installed().into_iter().map(|info| info.id).collect();
         let config = self.shared_plugins_for(workspace);
         config
             .plugins
             .iter()
             .filter(|(id, enabled)| **enabled && !installed.contains(*id))
             .map(|(id, _)| {
-                let source = config.source(id).cloned().unwrap_or_else(|| {
-                    super::SharedPluginSource {
-                        name: id.clone(),
-                        url: String::new(),
-                        hash: String::new(),
-                    }
-                });
+                let source =
+                    config
+                        .source(id)
+                        .cloned()
+                        .unwrap_or_else(|| super::SharedPluginSource {
+                            name: id.clone(),
+                            url: String::new(),
+                            hash: String::new(),
+                        });
                 (id.clone(), source)
             })
             .collect()

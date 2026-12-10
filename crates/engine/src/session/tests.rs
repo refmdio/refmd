@@ -373,7 +373,10 @@ fn create_account_with_profile_requires_name_and_creates_personal_workspace() {
     assert_eq!(workspaces[0].name.as_deref(), Some("Personal"));
     let docs = engine.documents(workspaces[0].workspace).unwrap();
     assert_eq!(docs.len(), 2);
-    assert!(docs.iter().any(|d| d.resource == welcome && d.title == "ようこそ RefMD へ"));
+    assert!(
+        docs.iter()
+            .any(|d| d.resource == welcome && d.title == "ようこそ RefMD へ")
+    );
     assert!(docs.iter().any(|d| d.title == "Markdown 記法ガイド"));
     drop(engine);
     std::mem::forget(session);

@@ -267,9 +267,10 @@ impl<B: Hooks> Workbench<B> {
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .when_some(self.render_missing_shared_plugins_banner(cx), |this, banner| {
-                        this.child(banner)
-                    })
+                    .when_some(
+                        self.render_missing_shared_plugins_banner(cx),
+                        |this, banner| this.child(banner),
+                    )
                     .child(div().flex_1().min_h_0().w_full().child(main)),
             )
             .when(self.shell.right_open, |this| {
@@ -282,10 +283,7 @@ impl<B: Hooks> Workbench<B> {
     /// A subtle banner at the top of the main area when the active workspace
     /// has enabled third-party shared plugins that are not yet installed on
     /// this device.
-    fn render_missing_shared_plugins_banner(
-        &self,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
+    fn render_missing_shared_plugins_banner(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let workspace = self.workspace?;
         let missing = self.missing_shared_plugins();
         if missing.is_empty() {
@@ -1841,32 +1839,25 @@ impl<B: Hooks> Workbench<B> {
         let muted = cx.theme().muted_foreground;
         let Some((workspace, resource, text)) = self.editor.as_ref().map(|ed| {
             let ed = ed.read(cx);
-            (ed.workspace(), ed.resource(), ed.body().read(cx).value().to_string())
+            (
+                ed.workspace(),
+                ed.resource(),
+                ed.body().read(cx).value().to_string(),
+            )
         }) else {
             return div().into_any_element();
         };
-        let outgoing = super::core_plugins::outgoing_links(
-            &text,
-            workspace,
-            resource,
-            &self.documents,
-        );
-        let unlinked = super::core_plugins::unlinked_mentions(
-            &text,
-            workspace,
-            resource,
-            &self.documents,
-        );
-        let mut out_section = v_flex().gap_1p5().child(
-            super::workbench::section_heading("heading-outgoing", tr("outgoing.title")),
-        );
+        let outgoing =
+            super::core_plugins::outgoing_links(&text, workspace, resource, &self.documents);
+        let unlinked =
+            super::core_plugins::unlinked_mentions(&text, workspace, resource, &self.documents);
+        let mut out_section = v_flex().gap_1p5().child(super::workbench::section_heading(
+            "heading-outgoing",
+            tr("outgoing.title"),
+        ));
         if outgoing.is_empty() {
-            out_section = out_section.child(
-                div()
-                    .text_xs()
-                    .text_color(muted)
-                    .child(tr("outgoing.none")),
-            );
+            out_section =
+                out_section.child(div().text_xs().text_color(muted).child(tr("outgoing.none")));
         } else {
             for (index, doc) in outgoing.into_iter().enumerate() {
                 let target = doc.resource;
@@ -1891,9 +1882,10 @@ impl<B: Hooks> Workbench<B> {
                 );
             }
         }
-        let mut unlinked_section = v_flex().gap_1p5().child(
-            super::workbench::section_heading("heading-unlinked", tr("outgoing.unlinked_title")),
-        );
+        let mut unlinked_section = v_flex().gap_1p5().child(super::workbench::section_heading(
+            "heading-unlinked",
+            tr("outgoing.unlinked_title"),
+        ));
         if unlinked.is_empty() {
             unlinked_section = unlinked_section.child(
                 div()

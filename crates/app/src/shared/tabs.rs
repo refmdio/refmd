@@ -1402,9 +1402,7 @@ impl<B: Hooks> Workbench<B> {
                     .is_some_and(|r| r.read(cx).is_focused(window, cx)),
                 _ => false,
             });
-        if !nvim_claims_ctrl
-            && let Some(command) = self.editing.keymap.command_for(&shortcut)
-        {
+        if !nvim_claims_ctrl && let Some(command) = self.editing.keymap.command_for(&shortcut) {
             self.run_command(command, window, cx);
             return true;
         }
@@ -2095,7 +2093,9 @@ impl<B: Hooks> Workbench<B> {
         cx.notify();
         if let Some(label_id) = joined {
             cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(presence::BADGE_DURATION).await;
+                cx.background_executor()
+                    .timer(presence::BADGE_DURATION)
+                    .await;
                 this.update(cx, |this, cx| {
                     if this.editing.peers.hide_label(document, &device, label_id) {
                         this.show_carets(document, cx);

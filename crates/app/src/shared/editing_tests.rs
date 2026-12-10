@@ -1400,7 +1400,10 @@ fn plain_markdown_has_line_numbers(cx: &mut TestAppContext) {
         window.render_frame(cx);
         let body = workbench.read(cx).editor().unwrap().read(cx).body().clone();
         let gutter = body.read(cx).text_origin_offset().unwrap();
-        assert!(gutter <= gpui_kit::px(12.), "expected no gutter in single Source view, got {gutter:?}");
+        assert!(
+            gutter <= gpui_kit::px(12.),
+            "expected no gutter in single Source view, got {gutter:?}"
+        );
     })
     .unwrap();
     // Split view: line-number gutter is shown.
@@ -1412,7 +1415,10 @@ fn plain_markdown_has_line_numbers(cx: &mut TestAppContext) {
         window.render_frame(cx);
         let body = workbench.read(cx).editor().unwrap().read(cx).body().clone();
         let gutter = body.read(cx).text_origin_offset().unwrap();
-        assert!(gutter > gpui_kit::px(12.), "expected gutter in Split view, got {gutter:?}");
+        assert!(
+            gutter > gpui_kit::px(12.),
+            "expected gutter in Split view, got {gutter:?}"
+        );
     })
     .unwrap();
 }
@@ -1673,7 +1679,10 @@ fn rendered_live_preview_splits_merges_navigates_and_formats(cx: &mut TestAppCon
     .unwrap();
     press(cx, handle, "backspace");
     cx.read(|cx| {
-        assert_eq!(rendered.read(cx).input().read(cx).value().as_ref(), "Second");
+        assert_eq!(
+            rendered.read(cx).input().read(cx).value().as_ref(),
+            "Second"
+        );
     });
     press(cx, handle, "backspace");
     cx.read(|cx| {
@@ -2098,12 +2107,18 @@ fn rendered_code_block_click_has_zero_text_shift(cx: &mut TestAppContext) {
             // Inactive: fences are hidden as compact caps.
             assert!(
                 window
-                    .try_find(ElementId::NamedInteger("rendered-code-fence-open".into(), 0))
+                    .try_find(ElementId::NamedInteger(
+                        "rendered-code-fence-open".into(),
+                        0
+                    ))
                     .is_none()
             );
             assert!(
                 window
-                    .try_find(ElementId::NamedInteger("rendered-code-fence-close".into(), 3))
+                    .try_find(ElementId::NamedInteger(
+                        "rendered-code-fence-close".into(),
+                        3
+                    ))
                     .is_none()
             );
             let open_before = window
@@ -2126,10 +2141,16 @@ fn rendered_code_block_click_has_zero_text_shift(cx: &mut TestAppContext) {
             window.render_frame(cx);
             window.render_frame(cx);
             let open_revealed = window
-                .try_find(ElementId::NamedInteger("rendered-code-fence-open".into(), 0))
+                .try_find(ElementId::NamedInteger(
+                    "rendered-code-fence-open".into(),
+                    0,
+                ))
                 .is_some();
             let close_revealed = window
-                .try_find(ElementId::NamedInteger("rendered-code-fence-close".into(), 3))
+                .try_find(ElementId::NamedInteger(
+                    "rendered-code-fence-close".into(),
+                    3,
+                ))
                 .is_some();
             let line1_len = "fn main() {}".len();
             let code1_after = rendered
@@ -2402,7 +2423,13 @@ fn rendered_table_inline_cell_editing_and_navigation(cx: &mut TestAppContext) {
     cx.read(|cx| assert_eq!(rendered.read(cx).active_table_cell(), Some((0, 0))));
     cx.update_window(handle, |_, window, cx| {
         rendered.update(cx, |r, cx| {
-            r.table_set_align(0, 0, super::rendered_markdown::TableAlign::Right, window, cx)
+            r.table_set_align(
+                0,
+                0,
+                super::rendered_markdown::TableAlign::Right,
+                window,
+                cx,
+            )
         });
         window.render_frame(cx);
     })
@@ -2554,7 +2581,10 @@ fn rendered_folds_headings_and_nested_lists(cx: &mut TestAppContext) {
                 .try_find(ElementId::NamedInteger("rendered-block".into(), 1))
                 .is_some()
         );
-        window.click(ElementId::NamedInteger("rendered-fold-toggle".into(), 0), cx);
+        window.click(
+            ElementId::NamedInteger("rendered-fold-toggle".into(), 0),
+            cx,
+        );
         window.render_frame(cx);
         assert!(
             window
@@ -2574,7 +2604,10 @@ fn rendered_folds_headings_and_nested_lists(cx: &mut TestAppContext) {
                 .try_find(ElementId::NamedInteger("rendered-block".into(), 4))
                 .is_some()
         );
-        window.click(ElementId::NamedInteger("rendered-fold-toggle".into(), 3), cx);
+        window.click(
+            ElementId::NamedInteger("rendered-fold-toggle".into(), 3),
+            cx,
+        );
         window.render_frame(cx);
         assert!(
             window

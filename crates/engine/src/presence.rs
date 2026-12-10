@@ -367,9 +367,7 @@ mod hub {
         /// session without altering the account's profile.
         pub fn set_display_name(&self, name: Option<String>) {
             if let Ok(mut slot) = self.display_name.lock() {
-                *slot = name
-                    .map(|n| n.trim().to_owned())
-                    .filter(|n| !n.is_empty());
+                *slot = name.map(|n| n.trim().to_owned()).filter(|n| !n.is_empty());
             }
         }
         /// Joins the presence of a document that this device opened.

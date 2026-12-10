@@ -202,10 +202,7 @@ pub fn encode_load_user_config(
     let plugin_vals = plugins
         .iter()
         .map(|(name, code)| {
-            Value::Array(vec![
-                Value::from(name.as_str()),
-                Value::from(code.as_str()),
-            ])
+            Value::Array(vec![Value::from(name.as_str()), Value::from(code.as_str())])
         })
         .collect();
     encode_exec_lua(

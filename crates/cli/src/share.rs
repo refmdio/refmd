@@ -6,13 +6,13 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use clap::{Args, Subcommand};
+use refmd_engine::DocumentSummary;
 use refmd_engine::document::KIND_FOLDER;
 use refmd_engine::guest::GuestEngine;
 use refmd_engine::keystore::{KeyStorage, load_or_create};
 use refmd_engine::session::auth::encode_id;
 use refmd_engine::session::guest::GuestLinkSession;
 use refmd_engine::session::run_blocking;
-use refmd_engine::DocumentSummary;
 use refmd_protocol::authorization::ShareLevel;
 use refmd_protocol::keys::ShareLinkUrl;
 use refmd_protocol::wire::Id;
@@ -101,7 +101,12 @@ pub fn run(
         })?;
     let parsed = parse_link(raw_link, args.password.as_deref())?;
     let mut session = open_and_sync(&guest_root, keys, &parsed, timeout)?;
-    if let Some(name) = args.name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
+    if let Some(name) = args
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+    {
         maybe_set_display_name(&mut session, name, timeout)?;
     }
 
@@ -201,13 +206,11 @@ pub fn run(
 
 fn parse_link(raw: &str, password: Option<&str>) -> Result<ShareLinkUrl, CliError> {
     if ShareLinkUrl::is_password_protected(raw) {
-        let password = password
-            .filter(|pw| !pw.is_empty())
-            .ok_or_else(|| {
-                CliError::usage(
-                    "this share link is password-protected; pass --password or REFMD_SHARE_PASSWORD",
-                )
-            })?;
+        let password = password.filter(|pw| !pw.is_empty()).ok_or_else(|| {
+            CliError::usage(
+                "this share link is password-protected; pass --password or REFMD_SHARE_PASSWORD",
+            )
+        })?;
         ShareLinkUrl::parse_with_password(raw, password)
             .map_err(|_| CliError::failure("wrong password or invalid share link"))
     } else {
@@ -330,16 +333,14 @@ fn comments_report(engine: &GuestEngine, doc: Option<&str>) -> Result<Report, Cl
     let mut json_threads = Vec::new();
     for thread in &threads {
         let status = if thread.resolved { "resolved" } else { "open" };
-        lines.push(format!(
-            "Thread @{} ({status}):",
-            encode_id(&thread.thread)
-        ));
+        lines.push(format!("Thread @{} ({status}):", encode_id(&thread.thread)));
         let mut json_comments = Vec::new();
         for comment in &thread.comments {
-            let author = comment
-                .guest_name
-                .as_deref()
-                .unwrap_or(if comment.mine { "you" } else { "member" });
+            let author = comment.guest_name.as_deref().unwrap_or(if comment.mine {
+                "you"
+            } else {
+                "member"
+            });
             lines.push(format!("  [{author}] {}", comment.text));
             json_comments.push(json!({
                 "id": encode_id(&comment.comment),
@@ -370,7 +371,10 @@ fn comments_report(engine: &GuestEngine, doc: Option<&str>) -> Result<Report, Cl
     })
 }
 
-fn resolve_document(engine: &GuestEngine, query: Option<&str>) -> Result<DocumentSummary, CliError> {
+fn resolve_document(
+    engine: &GuestEngine,
+    query: Option<&str>,
+) -> Result<DocumentSummary, CliError> {
     let docs: Vec<DocumentSummary> = engine
         .documents()
         .map_err(|error| CliError::failure(error.to_string()))?

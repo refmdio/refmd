@@ -117,7 +117,9 @@ impl PdfViewer {
             let display_h = (pt_h * display_scale).round().max(1.0) as u32;
 
             let max_side = pt_w.max(pt_h);
-            let raster_scale = (display_scale * 1.4).min(MAX_RASTER_DIM / max_side).max(0.25);
+            let raster_scale = (display_scale * 1.4)
+                .min(MAX_RASTER_DIM / max_side)
+                .max(0.25);
             let pixmap = hayro::render(
                 page,
                 &cache,
@@ -136,7 +138,10 @@ impl PdfViewer {
             ) else {
                 continue;
             };
-            let data_url = format!("data:image/png;base64,{}", Base64::encode_string(&png_bytes));
+            let data_url = format!(
+                "data:image/png;base64,{}",
+                Base64::encode_string(&png_bytes)
+            );
             rendered.push(json!({
                 "number": page_num,
                 "image": data_url,
@@ -154,7 +159,11 @@ impl PdfViewer {
             Vec::new()
         };
         let counter = if self.page_count > 0 {
-            format!("{} of {}", self.start_page.clamp(1, self.page_count), self.page_count)
+            format!(
+                "{} of {}",
+                self.start_page.clamp(1, self.page_count),
+                self.page_count
+            )
         } else {
             "0 of 0".to_owned()
         };
@@ -245,13 +254,18 @@ mod tests {
             out.extend_from_slice(obj);
         }
         let xref = out.len();
-        out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", offsets.len()).as_bytes());
+        out.extend_from_slice(
+            format!("xref\n0 {}\n0000000000 65535 f \n", offsets.len()).as_bytes(),
+        );
         for off in &offsets[1..] {
             out.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
         }
         out.extend_from_slice(
-            format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", offsets.len())
-                .as_bytes(),
+            format!(
+                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+                offsets.len()
+            )
+            .as_bytes(),
         );
         out
     }
@@ -277,7 +291,12 @@ mod tests {
         let mut viewer = PdfViewer::default();
         viewer.load_bytes("bad.pdf".into(), b"not a pdf".to_vec());
         assert!(viewer.error.is_some());
-        assert!(viewer.view()["data"]["pages"].as_array().unwrap().is_empty());
+        assert!(
+            viewer.view()["data"]["pages"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]

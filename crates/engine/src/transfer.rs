@@ -523,9 +523,9 @@ impl Engine {
                         .push((display(path), "larger than 100 MiB".into()));
                     None
                 }
-                Ok(bytes) => match engine.add_named_attachment(
-                    workspace, resource, preferred, &bytes, created,
-                ) {
+                Ok(bytes) => match engine
+                    .add_named_attachment(workspace, resource, preferred, &bytes, created)
+                {
                     Ok((_, relative_path)) => {
                         summary.attachments += 1;
                         embedded.insert(file_key.clone());
@@ -708,8 +708,7 @@ impl Engine {
                     return None;
                 };
                 let bang = if image { "!" } else { "" };
-                let (_, target) =
-                    item_reference(url).filter(|(linked, _)| *linked == workspace)?;
+                let (_, target) = item_reference(url).filter(|(linked, _)| *linked == workspace)?;
                 let fragment = url.split_once('#').map(|(_, fragment)| fragment);
                 Some(match paths.get(&target) {
                     Some(target_path) => {

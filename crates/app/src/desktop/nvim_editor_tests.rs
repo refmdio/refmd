@@ -28,9 +28,7 @@ use gpui_kit::{
 use super::{DesktopNvim, extract_runtime};
 use crate::shared::backend::{Backend, Features, Reply};
 use crate::shared::editor::{DocumentEditor, SAVE_DELAY};
-use crate::shared::model::{
-    BackendEvent, DocumentItem, ItemId, SearchItem, WorkspaceItem,
-};
+use crate::shared::model::{BackendEvent, DocumentItem, ItemId, SearchItem, WorkspaceItem};
 use crate::shared::nvim::{NvimMode, NvimRuntime, byte_offset_to_nvim_pos};
 
 const WORKSPACE: ItemId = ItemId([10; 16]);
@@ -111,13 +109,7 @@ impl Backend for EditorTestBackend {
         now(WORKSPACE)
     }
 
-    fn create_document(
-        &self,
-        _: ItemId,
-        _: String,
-        _: String,
-        _: Option<ItemId>,
-    ) -> Reply<ItemId> {
+    fn create_document(&self, _: ItemId, _: String, _: String, _: Option<ItemId>) -> Reply<ItemId> {
         now(DOC_A)
     }
 
@@ -271,9 +263,8 @@ impl NvimEditorHarness {
         .unwrap();
 
         harness.wait_until(cx, Duration::from_secs(15), |ed, cx| {
-            ed.nvim_status(cx).is_some_and(|(ready, mode, _, _, _)| {
-                ready && mode == NvimMode::Normal
-            })
+            ed.nvim_status(cx)
+                .is_some_and(|(ready, mode, _, _, _)| ready && mode == NvimMode::Normal)
         });
         // Settle initial Normal-mode focus transition.
         harness.pump(cx, Duration::from_millis(80));
@@ -362,8 +353,7 @@ impl NvimEditorHarness {
             .advance_clock(SAVE_DELAY + Duration::from_millis(50));
         cx.run_until_parked();
         cx.update_window(self.window, |_, window, cx| {
-            self.editor
-                .update(cx, |ed, cx| ed.refresh(window, cx));
+            self.editor.update(cx, |ed, cx| ed.refresh(window, cx));
             window.render_frame(cx);
         })
         .unwrap();
@@ -406,7 +396,11 @@ impl NvimEditorHarness {
 
     fn is_body_input_focused(&self, cx: &mut TestAppContext) -> bool {
         cx.update_window(self.window, |_, window, cx| {
-            self.editor.read(cx).body().focus_handle(cx).is_focused(window)
+            self.editor
+                .read(cx)
+                .body()
+                .focus_handle(cx)
+                .is_focused(window)
         })
         .unwrap()
     }
@@ -642,7 +636,12 @@ fn editor_nvim_insert_ctrl_keys_and_ime(cx: &mut TestAppContext) {
 
     h.type_insert(cx, "\n二行目");
     h.press(cx, "escape");
-    h.assert_state(cx, "alpha beta 日本語\n二行目", NvimMode::Normal, Some((1, 6)));
+    h.assert_state(
+        cx,
+        "alpha beta 日本語\n二行目",
+        NvimMode::Normal,
+        Some((1, 6)),
+    );
 }
 
 #[gpui_kit::test]
@@ -700,19 +699,9 @@ fn editor_nvim_visual_mode_and_external_change_during_insert(cx: &mut TestAppCon
     .unwrap();
     h.pump(cx, Duration::from_millis(120));
     h.press(cx, "escape");
-    h.assert_state(
-        cx,
-        " two three four\nremote line",
-        NvimMode::Normal,
-        None,
-    );
+    h.assert_state(cx, " two three four\nremote line", NvimMode::Normal, None);
     h.pump(cx, Duration::from_millis(150));
-    h.assert_state(
-        cx,
-        " two three four\nremote line",
-        NvimMode::Normal,
-        None,
-    );
+    h.assert_state(cx, " two three four\nremote line", NvimMode::Normal, None);
 }
 
 #[gpui_kit::test]
@@ -729,7 +718,8 @@ fn editor_nvim_unfocused_split_pane_refresh_preserves_active_insert_cursor(
             let backend = h.backend.clone();
             let runtime: Rc<dyn NvimRuntime> = h.runtime.clone();
             cx.new(|cx| {
-                let mut ed = DocumentEditor::new(backend, WORKSPACE, DOC_A, "Test Note", window, cx);
+                let mut ed =
+                    DocumentEditor::new(backend, WORKSPACE, DOC_A, "Test Note", window, cx);
                 ed.set_nvim(Some(runtime), window, cx);
                 ed
             })
@@ -821,7 +811,12 @@ fn editor_nvim_large_insert_escape_has_zero_flash_and_zero_crdt_churn(cx: &mut T
         saves_before_esc,
         "<Esc> flush must not cause spurious CRDT delete/re-insert saves"
     );
-    h.assert_state(cx, &expected, NvimMode::Normal, Some((0, expected.len() - 1)));
+    h.assert_state(
+        cx,
+        &expected,
+        NvimMode::Normal,
+        Some((0, expected.len() - 1)),
+    );
 
     // Counted insert (`5i-` + `<Esc>`) must still expand cleanly via the single final sync.
     h.press(cx, "0");

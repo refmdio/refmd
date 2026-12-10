@@ -362,9 +362,13 @@ pub async fn upload_guest_chunk(
         encode_id(&workspace),
         encode_id(&attachment)
     );
-    let reply =
-        send_with_bearer("PUT", &path, Some(token), Some(("application/octet-stream", bytes)))
-            .await?;
+    let reply = send_with_bearer(
+        "PUT",
+        &path,
+        Some(token),
+        Some(("application/octet-stream", bytes)),
+    )
+    .await?;
     if (200..300).contains(&reply.status) {
         Ok(())
     } else {

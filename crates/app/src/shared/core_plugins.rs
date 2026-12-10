@@ -118,12 +118,12 @@ fn inside_markdown_link(text: &str, start: usize, end: usize) -> bool {
     let before = &text[line_start..start];
     let after = &text[end..line_end];
     // Inside `[...](...)` label or URL.
-    let in_brackets = before.rfind('[').is_some_and(|open| {
-        before[open..].find(']').is_none() && after.contains("](")
-    });
-    let in_url = before.rfind("](").is_some_and(|open| {
-        before[open..].find(')').is_none() && after.contains(')')
-    });
+    let in_brackets = before
+        .rfind('[')
+        .is_some_and(|open| before[open..].find(']').is_none() && after.contains("]("));
+    let in_url = before
+        .rfind("](")
+        .is_some_and(|open| before[open..].find(')').is_none() && after.contains(')'));
     in_brackets || in_url
 }
 
@@ -212,10 +212,7 @@ pub fn parse_note_embed(source: &str) -> Option<(String, Option<String>)> {
     let (doc, heading) = match target.split_once('#') {
         Some((doc, heading)) => {
             let h = heading.trim();
-            (
-                doc.trim().to_owned(),
-                (!h.is_empty()).then(|| h.to_owned()),
-            )
+            (doc.trim().to_owned(), (!h.is_empty()).then(|| h.to_owned()))
         }
         None => (target.to_owned(), None),
     };
@@ -625,7 +622,12 @@ mod tests {
         };
 
         assert_eq!(
-            expand_template("# {{title}}\n{{date}} {{time}}", "Daily", "2026-12-10", "09:30"),
+            expand_template(
+                "# {{title}}\n{{date}} {{time}}",
+                "Daily",
+                "2026-12-10",
+                "09:30"
+            ),
             "# Daily\n2026-12-10 09:30"
         );
         assert_eq!(

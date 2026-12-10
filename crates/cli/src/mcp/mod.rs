@@ -177,11 +177,7 @@ impl<'a> Server<'a> {
         Self::new_with_name(remote, access, None)
     }
 
-    pub fn new_with_name(
-        remote: &'a mut dyn Remote,
-        access: Access,
-        name: Option<String>,
-    ) -> Self {
+    pub fn new_with_name(remote: &'a mut dyn Remote, access: Access, name: Option<String>) -> Self {
         let custom_name = name
             .as_deref()
             .map(str::trim)

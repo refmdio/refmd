@@ -508,10 +508,8 @@ pub fn register<B: Hooks>(window: &Window, cx: &mut Context<Workbench<B>>) {
     );
     let this = cx.entity().downgrade();
     on_attachment_key(window, cx, move |key, request, window, cx| {
-        this.update(cx, |this, cx| {
-            handle_key(this, key, request, window, cx)
-        })
-        .ok();
+        this.update(cx, |this, cx| handle_key(this, key, request, window, cx))
+            .ok();
     });
 }
 

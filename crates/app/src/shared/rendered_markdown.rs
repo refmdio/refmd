@@ -178,39 +178,34 @@ fn is_rule_line(line: &str) -> bool {
 fn parse_list_item(line: &str) -> Option<LiveUnitKind> {
     let trimmed = line.trim_start();
     let indent = line.len() - trimmed.len();
-    let (ordered, marker_len) = if trimmed.starts_with("- ")
-        || trimmed.starts_with("* ")
-        || trimmed.starts_with("+ ")
-    {
-        (None, 2)
-    } else if matches!(trimmed, "-" | "*" | "+") {
-        (None, 1)
-    } else {
-        let digits = trimmed.bytes().take_while(u8::is_ascii_digit).count();
-        if (1..=9).contains(&digits)
-            && matches!(trimmed.as_bytes().get(digits), Some(b'.' | b')'))
-            && trimmed
-                .as_bytes()
-                .get(digits + 1)
-                .is_none_or(|&b| b == b' ')
-        {
-            let sep = trimmed.as_bytes()[digits] as char;
-            let len = (digits + 2).min(trimmed.len());
-            (Some(format!("{}{sep}", &trimmed[..digits])), len)
+    let (ordered, marker_len) =
+        if trimmed.starts_with("- ") || trimmed.starts_with("* ") || trimmed.starts_with("+ ") {
+            (None, 2)
+        } else if matches!(trimmed, "-" | "*" | "+") {
+            (None, 1)
         } else {
-            return None;
-        }
-    };
+            let digits = trimmed.bytes().take_while(u8::is_ascii_digit).count();
+            if (1..=9).contains(&digits)
+                && matches!(trimmed.as_bytes().get(digits), Some(b'.' | b')'))
+                && trimmed
+                    .as_bytes()
+                    .get(digits + 1)
+                    .is_none_or(|&b| b == b' ')
+            {
+                let sep = trimmed.as_bytes()[digits] as char;
+                let len = (digits + 2).min(trimmed.len());
+                (Some(format!("{}{sep}", &trimmed[..digits])), len)
+            } else {
+                return None;
+            }
+        };
 
     let after_marker = indent + marker_len;
     let rest = &line[after_marker..];
     let (task, content_start) = if rest.starts_with("[ ] ") || rest == "[ ]" {
         let end = (after_marker + 4).min(line.len());
         (Some((false, after_marker..after_marker + 3)), end)
-    } else if rest.starts_with("[x] ")
-        || rest.starts_with("[X] ")
-        || rest == "[x]"
-        || rest == "[X]"
+    } else if rest.starts_with("[x] ") || rest.starts_with("[X] ") || rest == "[x]" || rest == "[X]"
     {
         let end = (after_marker + 4).min(line.len());
         (Some((true, after_marker..after_marker + 3)), end)
@@ -473,15 +468,10 @@ pub fn split_live_units_with(
         }
 
         // GFM pipe table (multi-line).
-        if i + 1 < lines.len()
-            && line.text.contains('|')
-            && is_table_delimiter(lines[i + 1].text)
-        {
+        if i + 1 < lines.len() && line.text.contains('|') && is_table_delimiter(lines[i + 1].text) {
             let first = i;
             i += 2;
-            while i < lines.len()
-                && !lines[i].text.trim().is_empty()
-                && lines[i].text.contains('|')
+            while i < lines.len() && !lines[i].text.trim().is_empty() && lines[i].text.contains('|')
             {
                 i += 1;
             }
@@ -681,11 +671,7 @@ pub fn split_trailing_block_id(source: &str) -> (&str, Option<&str>) {
         return (source, None);
     }
     let id = &trimmed_end[caret_pos + 1..];
-    if id.is_empty()
-        || !id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-    {
+    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
         return (source, None);
     }
     let body = trimmed_end[..caret_pos].trim_end_matches([' ', '\t']);
@@ -788,7 +774,11 @@ fn render_inline_span(
                         out.push('(');
                         out.push_str(note);
                         out.push(')');
-                        push_highlight(highlights, s..out.len(), merge_highlight(base, palette.block_id));
+                        push_highlight(
+                            highlights,
+                            s..out.len(),
+                            merge_highlight(base, palette.block_id),
+                        );
                         i = close + 1;
                         continue;
                     }
@@ -857,7 +847,11 @@ fn render_inline_span(
                         let label = if alt.is_empty() { "image" } else { alt };
                         let s = out.len();
                         out.push_str(label);
-                        push_highlight(highlights, s..out.len(), merge_highlight(base, palette.code));
+                        push_highlight(
+                            highlights,
+                            s..out.len(),
+                            merge_highlight(base, palette.code),
+                        );
                         i = url_end + 1;
                         continue;
                     }
@@ -946,8 +940,7 @@ fn render_inline_span(
             }
             b'*' | b'_' => {
                 let ch = bytes[i];
-                let is_triple =
-                    i + 2 < to && bytes[i + 1] == ch && bytes[i + 2] == ch;
+                let is_triple = i + 2 < to && bytes[i + 1] == ch && bytes[i + 2] == ch;
                 let is_double = i + 1 < to && bytes[i + 1] == ch;
                 if is_triple {
                     let delim = if ch == b'*' { "***" } else { "___" };
@@ -1039,7 +1032,11 @@ fn render_inline_span(
                     if end > i + 1 {
                         let s = out.len();
                         out.push_str(&source[i..end]);
-                        push_highlight(highlights, s..out.len(), merge_highlight(base, palette.tag));
+                        push_highlight(
+                            highlights,
+                            s..out.len(),
+                            merge_highlight(base, palette.tag),
+                        );
                         i = end;
                         continue;
                     }
@@ -1302,22 +1299,20 @@ pub fn inline_decorations(source: &str, cx: &App) -> Vec<TextDecoration> {
 /// Returns `(prefix_byte_len, Option<task_checked>)` if `trimmed` begins with a
 /// list item or task list marker.
 fn list_or_task_prefix(trimmed: &str) -> Option<(usize, Option<bool>)> {
-    let base = if trimmed.starts_with("- ")
-        || trimmed.starts_with("* ")
-        || trimmed.starts_with("+ ")
-    {
-        2
-    } else {
-        let digits = trimmed.bytes().take_while(u8::is_ascii_digit).count();
-        if (1..=9).contains(&digits)
-            && matches!(trimmed.as_bytes().get(digits), Some(b'.' | b')'))
-            && trimmed.as_bytes().get(digits + 1) == Some(&b' ')
-        {
-            digits + 2
+    let base =
+        if trimmed.starts_with("- ") || trimmed.starts_with("* ") || trimmed.starts_with("+ ") {
+            2
         } else {
-            return None;
-        }
-    };
+            let digits = trimmed.bytes().take_while(u8::is_ascii_digit).count();
+            if (1..=9).contains(&digits)
+                && matches!(trimmed.as_bytes().get(digits), Some(b'.' | b')'))
+                && trimmed.as_bytes().get(digits + 1) == Some(&b' ')
+            {
+                digits + 2
+            } else {
+                return None;
+            }
+        };
     let rest = &trimmed[base..];
     if rest.starts_with("[ ] ") {
         Some((base + 4, Some(false)))
@@ -1356,10 +1351,7 @@ fn scan_inline(
             b'\\' if i + 1 < to => {
                 // Escaped character: dim backslash and skip next char.
                 out.push(TextDecoration::new(i..i + 1, styles.syntax));
-                let next_len = source[i + 1..to]
-                    .chars()
-                    .next()
-                    .map_or(1, char::len_utf8);
+                let next_len = source[i + 1..to].chars().next().map_or(1, char::len_utf8);
                 i += 1 + next_len;
             }
             b'$' => {
@@ -1554,8 +1546,7 @@ fn scan_inline(
                     i += 2;
                 } else {
                     // Avoid matching underscores inside identifiers (`foo_bar_baz`).
-                    let prev_word =
-                        ch == b'_' && i > from && bytes[i - 1].is_ascii_alphanumeric();
+                    let prev_word = ch == b'_' && i > from && bytes[i - 1].is_ascii_alphanumeric();
                     if !prev_word
                         && let Some(close) = find_single_delim(bytes, i + 1, to, ch)
                         && close > i + 1
@@ -1573,7 +1564,11 @@ fn scan_inline(
             b'#' => {
                 let at_word_start =
                     i == from || bytes[i - 1].is_ascii_whitespace() || bytes[i - 1] == b'(';
-                if at_word_start && i + 1 < to && !bytes[i + 1].is_ascii_whitespace() && bytes[i + 1] != b'#' {
+                if at_word_start
+                    && i + 1 < to
+                    && !bytes[i + 1].is_ascii_whitespace()
+                    && bytes[i + 1] != b'#'
+                {
                     let mut end = i + 1;
                     while end < to {
                         let ch = source[end..to].chars().next().unwrap();
@@ -1787,7 +1782,8 @@ impl ParsedTable {
     /// Returns the new 1-based table row index.
     pub fn insert_row(&mut self, body_index: usize) -> usize {
         let idx = body_index.min(self.rows.len());
-        self.rows.insert(idx, vec![String::new(); self.headers.len()]);
+        self.rows
+            .insert(idx, vec![String::new(); self.headers.len()]);
         idx + 1
     }
 
@@ -2027,7 +2023,10 @@ mod tests {
             active_block_style("| a | b |\n|---|---|\n| 1 | 2 |"),
             ActiveBlockStyle::Table
         );
-        assert_eq!(active_block_style("plain paragraph"), ActiveBlockStyle::Body);
+        assert_eq!(
+            active_block_style("plain paragraph"),
+            ActiveBlockStyle::Body
+        );
     }
 
     #[test]
@@ -2150,13 +2149,17 @@ mod tests {
         cx.update(|cx| {
             gpui_kit::init(cx);
             // Nested bold + italic + inline code + link.
-            let nested = render_inline_styled("***bi*** and **bold `code` [lnk](https://a.b)**", cx);
+            let nested =
+                render_inline_styled("***bi*** and **bold `code` [lnk](https://a.b)**", cx);
             assert_eq!(nested.text, "bi and bold code lnk");
             assert_eq!(nested.links.len(), 1);
             assert_eq!(nested.links[0].1, "https://a.b");
             // Highlights must be strictly non-overlapping and sorted.
             for pair in nested.highlights.windows(2) {
-                assert!(pair[0].0.end <= pair[1].0.start, "overlapping highlights: {pair:?}");
+                assert!(
+                    pair[0].0.end <= pair[1].0.start,
+                    "overlapping highlights: {pair:?}"
+                );
             }
             let bi_style = nested
                 .highlights
@@ -2197,9 +2200,15 @@ mod tests {
                 foldable: Some(false),
             }
         );
-        assert_eq!(callout_body_lines(&doc[units[0].range.clone()]), vec!["Line 1", "Line 2"]);
+        assert_eq!(
+            callout_body_lines(&doc[units[0].range.clone()]),
+            vec!["Line 1", "Line 2"]
+        );
         assert_eq!(units[2].kind, LiveUnitKind::MathBlock);
-        assert_eq!(math_block_body(&doc[units[2].range.clone()]), "a^2 + b^2 = c^2");
+        assert_eq!(
+            math_block_body(&doc[units[2].range.clone()]),
+            "a^2 + b^2 = c^2"
+        );
         assert_eq!(
             units[4].kind,
             LiveUnitKind::FootnoteDef {

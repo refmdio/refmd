@@ -176,7 +176,9 @@ pub trait Backend: 'static {
         _workspace: ItemId,
         _resource: ItemId,
     ) -> Reply<std::collections::BTreeMap<String, ItemId>> {
-        Box::pin(futures::future::ready(Ok(std::collections::BTreeMap::new())))
+        Box::pin(futures::future::ready(
+            Ok(std::collections::BTreeMap::new()),
+        ))
     }
 
     /// The display name the signed-in user set for themselves, if any.

@@ -324,8 +324,7 @@ fn paragraph_parts(
             parts.push(ParagraphPart::Text(text.to_owned()));
         }
         parts.push(ParagraphPart::Image(EmbeddedImage::from_markdown(
-            attachment,
-            &image.alt,
+            attachment, &image.alt,
         )));
         images += 1;
         from = end;
@@ -906,8 +905,7 @@ impl Render for Preview {
                 children => {
                     let source = context.node_source(node)?;
                     let start = node.position()?.start.offset;
-                    let parts =
-                        paragraph_parts(children, source, start, &attachments_for_parser)?;
+                    let parts = paragraph_parts(children, source, start, &attachments_for_parser)?;
                     Some(
                         MarkdownNode::new(MIXED_NODE, parts)
                             .text(source.to_owned())
@@ -1013,61 +1011,61 @@ impl Render for Preview {
                 }
             })
             .markdown_block_renderer(NODE, move |node, window, cx| {
-            let Some(block) = node.data::<Block>() else {
-                return div().into_any_element();
-            };
-            let formula = matches!(block.language.as_str(), "math" | "latex" | "tex" | "katex");
-            let part = within(
-                &content_chain("preview"),
-                PartName::new(if formula { "formula" } else { "diagram" }),
-            );
-            let drawn = match renderer.get(&block.language, &block.source, &theme) {
-                Rendered::Image(image, width, height) => {
-                    img(image).w(px(width)).h(px(height)).into_any_element()
-                }
-                Rendered::View {
-                    plugin,
-                    view,
-                    answer,
-                } => {
-                    let entity = preview_entity
-                        .update(cx, |this, cx| {
-                            this.block_view(&plugin, &view, &block.source, &answer, window, cx)
-                        })
-                        .ok()
-                        .flatten();
-                    match entity {
-                        Some(entity) => div().w_full().child(entity).into_any_element(),
-                        None => div().into_any_element(),
+                let Some(block) = node.data::<Block>() else {
+                    return div().into_any_element();
+                };
+                let formula = matches!(block.language.as_str(), "math" | "latex" | "tex" | "katex");
+                let part = within(
+                    &content_chain("preview"),
+                    PartName::new(if formula { "formula" } else { "diagram" }),
+                );
+                let drawn = match renderer.get(&block.language, &block.source, &theme) {
+                    Rendered::Image(image, width, height) => {
+                        img(image).w(px(width)).h(px(height)).into_any_element()
                     }
-                }
-                Rendered::Pending => Label::new(tr("preview.rendering"))
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .into_any_element(),
-                Rendered::Failed(error) => v_flex()
-                    .p_2()
-                    .rounded(cx.theme().radius)
-                    .border_1()
-                    .border_color(cx.theme().border)
-                    .gap_1()
-                    .child(
-                        Label::new(tr_with(
-                            "preview.render_failed",
-                            &[("language", &block.language)],
-                        ))
+                    Rendered::View {
+                        plugin,
+                        view,
+                        answer,
+                    } => {
+                        let entity = preview_entity
+                            .update(cx, |this, cx| {
+                                this.block_view(&plugin, &view, &block.source, &answer, window, cx)
+                            })
+                            .ok()
+                            .flatten();
+                        match entity {
+                            Some(entity) => div().w_full().child(entity).into_any_element(),
+                            None => div().into_any_element(),
+                        }
+                    }
+                    Rendered::Pending => Label::new(tr("preview.rendering"))
                         .text_sm()
-                        .text_color(cx.theme().danger),
-                    )
-                    .child(
-                        Label::new(error)
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground),
-                    )
-                    .into_any_element(),
-            };
-            div().themed(&part, cx).child(drawn).into_any_element()
-        });
+                        .text_color(cx.theme().muted_foreground)
+                        .into_any_element(),
+                    Rendered::Failed(error) => v_flex()
+                        .p_2()
+                        .rounded(cx.theme().radius)
+                        .border_1()
+                        .border_color(cx.theme().border)
+                        .gap_1()
+                        .child(
+                            Label::new(tr_with(
+                                "preview.render_failed",
+                                &[("language", &block.language)],
+                            ))
+                            .text_sm()
+                            .text_color(cx.theme().danger),
+                        )
+                        .child(
+                            Label::new(error)
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground),
+                        )
+                        .into_any_element(),
+                };
+                div().themed(&part, cx).child(drawn).into_any_element()
+            });
         // One view for the whole document, so that a selection can cross
         // blocks; rules reach the parts the Markdown view offers places for
         // (themes section 5).

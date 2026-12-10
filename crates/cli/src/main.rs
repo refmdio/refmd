@@ -725,11 +725,7 @@ fn run(cli: Cli) -> Result<Report, CliError> {
                 .map_err(|error| CliError::failure(format!("{}: {error}", file.display())))?;
             let filename = name
                 .filter(|value| !value.trim().is_empty())
-                .or_else(|| {
-                    file.file_name()
-                        .and_then(|s| s.to_str())
-                        .map(str::to_owned)
-                })
+                .or_else(|| file.file_name().and_then(|s| s.to_str()).map(str::to_owned))
                 .ok_or_else(|| CliError::usage("give an attachment filename with --name"))?;
             change(&context, &options, |remote| {
                 commands::attach(remote, &document, &filename, &bytes)
@@ -769,9 +765,7 @@ fn run(cli: Cli) -> Result<Report, CliError> {
 
 /// Opens `url` in the system browser, or tells the user to.
 fn open_browser(url: &str, browser: &Browser) {
-    eprintln!(
-        "refmd: [1/2] allow account connection in your browser:\n\n  {url}\n"
-    );
+    eprintln!("refmd: [1/2] allow account connection in your browser:\n\n  {url}\n");
     if browser.no_browser {
         return;
     }

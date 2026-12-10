@@ -326,8 +326,7 @@ pub fn caret_layer<M: gpui_kit::base::input::InputModeKind>(
                     let badge_x = (bar_left + width + badge_gap_x)
                         .min(bounds.right() - badge_w - px(2.))
                         .max(bounds.left() + px(2.));
-                    let badge_y =
-                        (at.top() - badge_h - badge_gap_y).max(bounds.top() + px(1.));
+                    let badge_y = (at.top() - badge_h - badge_gap_y).max(bounds.top() + px(1.));
                     window.paint_quad(
                         fill(
                             Bounds::new(point(badge_x, badge_y), size(badge_w, badge_h)),

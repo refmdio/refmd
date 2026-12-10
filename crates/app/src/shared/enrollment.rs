@@ -373,9 +373,9 @@ impl<B: Manage> EnrollmentPromptView<B> {
         self.busy = true;
         cx.notify();
         let request = self.prompt.request.clone();
-        let reply =
-            self.backend
-                .approve_enrollment(request.clone(), self.prompt.emoji, access);
+        let reply = self
+            .backend
+            .approve_enrollment(request.clone(), self.prompt.emoji, access);
         settle(self, cx, reply, move |this, result, cx| {
             if this.prompt.request != request {
                 return;

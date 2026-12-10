@@ -1540,8 +1540,7 @@ impl GuestEngine {
             .max(1) as u32;
         let signing = &self.signing;
         self.store.transaction(|transaction| -> Result<(), Error> {
-            let sequence =
-                counters::next_header_sequence(transaction, &workspace.0, &resource.0)?;
+            let sequence = counters::next_header_sequence(transaction, &workspace.0, &resource.0)?;
             let mut base = b"attachment".to_vec();
             base.extend_from_slice(&workspace.0);
             base.extend_from_slice(&resource.0);
@@ -1809,8 +1808,13 @@ impl GuestEngine {
     fn manifest(
         &self,
         attachment: Id,
-    ) -> Result<Option<(refmd_protocol::content::AttachmentManifest, SignaturePublicKey)>, Error>
-    {
+    ) -> Result<
+        Option<(
+            refmd_protocol::content::AttachmentManifest,
+            SignaturePublicKey,
+        )>,
+        Error,
+    > {
         let found = self.find_manifest(attachment)?;
         if let Some((manifest, _)) = &found
             && manifest.tbs.chunk_count > crate::attachments::MAX_CHUNKS
@@ -1823,8 +1827,13 @@ impl GuestEngine {
     fn find_manifest(
         &self,
         attachment: Id,
-    ) -> Result<Option<(refmd_protocol::content::AttachmentManifest, SignaturePublicKey)>, Error>
-    {
+    ) -> Result<
+        Option<(
+            refmd_protocol::content::AttachmentManifest,
+            SignaturePublicKey,
+        )>,
+        Error,
+    > {
         use refmd_protocol::content::AttachmentManifest;
 
         let own = |manifest: AttachmentManifest| {

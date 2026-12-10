@@ -237,10 +237,7 @@ pub const WORKSPACE_PLUGINS_KEY: &str = "org.refmd.workspace.plugins";
 /// Official plugins that belong to the personal (device) scope by default
 /// because they provide pure rendering/viewing without workspace-specific UI.
 pub fn is_personal_default_official(id: &str) -> bool {
-    matches!(
-        id,
-        "org.refmd.mermaid" | "org.refmd.math" | "org.refmd.pdf"
-    )
+    matches!(id, "org.refmd.mermaid" | "org.refmd.math" | "org.refmd.pdf")
 }
 
 /// Distribution metadata for a third-party plugin shared in a workspace so

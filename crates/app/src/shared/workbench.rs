@@ -890,12 +890,7 @@ impl<B: Hooks> Workbench<B> {
     }
 
     /// Removes a specific bookmark.
-    pub fn remove_bookmark(
-        &mut self,
-        workspace: ItemId,
-        resource: ItemId,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn remove_bookmark(&mut self, workspace: ItemId, resource: ItemId, cx: &mut Context<Self>) {
         let before = self.bookmarks.len();
         self.bookmarks
             .retain(|b| !(b.workspace == workspace && b.resource == resource));
@@ -1000,8 +995,8 @@ impl<B: Hooks> Workbench<B> {
             return;
         }
         let input = cx.new(|cx| {
-            let state = InputState::new(window, cx)
-                .placeholder(tr("workspaces_preset.name_placeholder"));
+            let state =
+                InputState::new(window, cx).placeholder(tr("workspaces_preset.name_placeholder"));
             state.focus(window, cx);
             state
         });
@@ -1205,8 +1200,7 @@ impl<B: Hooks> Workbench<B> {
             let now_ms = super::text::now_millis() as i64;
             let date = super::plugins::template::format_local(now_ms, "%Y-%m-%d");
             let time = super::plugins::template::format_local(now_ms, "%H:%M");
-            let expanded =
-                super::core_plugins::expand_template(&raw, &current_title, &date, &time);
+            let expanded = super::core_plugins::expand_template(&raw, &current_title, &date, &time);
             this.insert_text_at_caret(&expanded, 0, window, cx);
         });
     }
@@ -1287,8 +1281,8 @@ impl<B: Hooks> Workbench<B> {
         };
         let default_title = super::core_plugins::default_extract_title(&selected_text);
         let input = cx.new(|cx| {
-            let mut state = InputState::new(window, cx)
-                .placeholder(tr("composer.new_title_placeholder"));
+            let mut state =
+                InputState::new(window, cx).placeholder(tr("composer.new_title_placeholder"));
             state.set_value(default_title, window, cx);
             state.focus(window, cx);
             state
@@ -1720,12 +1714,7 @@ impl<B: Hooks> Workbench<B> {
 
     /// Removes a Pure Lua plugin module by name on this device and restarts
     /// Neovim when enabled.
-    pub fn remove_nvim_plugin(
-        &mut self,
-        name: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn remove_nvim_plugin(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         let before = self.nvim_plugins.len();
         self.nvim_plugins.retain(|p| p.name != name);
         if self.nvim_plugins.len() == before {
@@ -2597,7 +2586,12 @@ impl<B: Hooks> Render for Workbench<B> {
         } else if self.is_guest()
             && self.workspace.is_some()
             && self.editor.is_none()
-            && self.editing.layout.tabs().iter().all(|(_, _, tab)| tab.is_blank())
+            && self
+                .editing
+                .layout
+                .tabs()
+                .iter()
+                .all(|(_, _, tab)| tab.is_blank())
             && let Some(first) = self
                 .documents
                 .iter()

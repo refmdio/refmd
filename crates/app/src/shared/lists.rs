@@ -454,10 +454,7 @@ mod tests {
 
     #[test]
     fn auto_closes_unclosed_code_fences_on_enter() {
-        assert_eq!(
-            press_enter("```rust|").as_deref(),
-            Some("```rust\n|\n```")
-        );
+        assert_eq!(press_enter("```rust|").as_deref(), Some("```rust\n|\n```"));
         assert_eq!(press_enter("```|").as_deref(), Some("```\n|\n```"));
         assert_eq!(
             press_enter("  ~~~mermaid|").as_deref(),
@@ -480,10 +477,7 @@ mod tests {
         assert_eq!(caret, 5);
 
         // Typing the closing fence must not auto-close again.
-        assert_eq!(
-            auto_close_fence_on_type(15, "```rust\ncode\n```", 16),
-            None
-        );
+        assert_eq!(auto_close_fence_on_type(15, "```rust\ncode\n```", 16), None);
         // Deleting a 4th backtick back down to 3 must not trigger.
         assert_eq!(auto_close_fence_on_type(4, "```", 3), None);
     }

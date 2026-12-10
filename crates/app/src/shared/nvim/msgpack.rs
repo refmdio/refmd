@@ -317,9 +317,9 @@ fn read_array_len(buf: &[u8], pos: &mut usize) -> Result<Option<usize>, String> 
     match first[0] {
         0x90..=0x9f => Ok(Some(usize::from(first[0] & 0x0f))),
         0xdc => Ok(need(buf, pos, 2).map(|b| usize::from(u16::from_be_bytes([b[0], b[1]])))),
-        0xdd => Ok(
-            need(buf, pos, 4).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as usize),
-        ),
+        0xdd => {
+            Ok(need(buf, pos, 4).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as usize))
+        }
         _ => Ok(None),
     }
 }

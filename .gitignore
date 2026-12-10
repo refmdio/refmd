@@ -53,3 +53,10 @@ npm-debug.log
 /plugins/target/
 /deploy/refmd.env
 /dist/
+
+# Nix development artifacts.
+/.direnv/
+/.nix-mix/
+/.nix-hex/
+/result
+/result-*

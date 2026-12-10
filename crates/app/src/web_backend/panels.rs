@@ -7,7 +7,9 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::popover::Popover;
-use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, WindowExt as _, v_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, Selectable as _, Sizable as _, WindowExt as _, v_flex,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -47,10 +49,7 @@ impl<T: Transport> Default for WebPanels<T> {
     }
 }
 
-pub fn extra<T: Transport>(
-    _window: &mut Window,
-    _cx: &mut Context<Bench<T>>,
-) -> WebPanels<T> {
+pub fn extra<T: Transport>(_window: &mut Window, _cx: &mut Context<Bench<T>>) -> WebPanels<T> {
     WebPanels::default()
 }
 
@@ -86,10 +85,8 @@ impl<T: Transport> WebPanels<T> {
                 this.update_in(cx, |_, window, cx| match result {
                     Ok(()) => {
                         if !name.is_empty() {
-                            window.push_notification(
-                                tr_with("guest.named", &[("name", &name)]),
-                                cx,
-                            );
+                            window
+                                .push_notification(tr_with("guest.named", &[("name", &name)]), cx);
                         }
                         cx.notify();
                     }

@@ -346,8 +346,8 @@ impl<B: Hooks> NvimPluginsDialog<B> {
         cx: &mut Context<Self>,
     ) -> Self {
         use gpui_kit::component::input::InputState;
-        let plugin_name =
-            cx.new(|cx| InputState::new(window, cx).placeholder(tr("nvim.plugin_name_placeholder")));
+        let plugin_name = cx
+            .new(|cx| InputState::new(window, cx).placeholder(tr("nvim.plugin_name_placeholder")));
         Self {
             workbench,
             plugin_name,
@@ -489,20 +489,22 @@ impl<B: Hooks> Render for NvimPluginsDialog<B> {
                                     .ghost()
                                     .xsmall()
                                     .label(tr("nvim.plugin_edit"))
-                                    .on_click(move |_, window, cx| {
-                                        let opened = wb_edit
-                                            .update(cx, |wb, cx| {
-                                                wb.open_nvim_plugin_editor(
-                                                    name_for_edit.clone(),
-                                                    window,
-                                                    cx,
-                                                )
-                                            })
-                                            .unwrap_or(false);
-                                        if opened {
-                                            window.close_all_dialogs(cx);
-                                        }
-                                    }),
+                                    .on_click(
+                                        move |_, window, cx| {
+                                            let opened = wb_edit
+                                                .update(cx, |wb, cx| {
+                                                    wb.open_nvim_plugin_editor(
+                                                        name_for_edit.clone(),
+                                                        window,
+                                                        cx,
+                                                    )
+                                                })
+                                                .unwrap_or(false);
+                                            if opened {
+                                                window.close_all_dialogs(cx);
+                                            }
+                                        },
+                                    ),
                                 )
                             })
                             .child(
@@ -677,14 +679,18 @@ fn editor_page<B: Hooks>(workbench: WeakEntity<Workbench<B>>) -> SettingsPage {
                                         )
                                         .checked(nvim_rel)
                                         .accessibility_label(tr("nvim.relative_line_numbers"))
-                                        .on_click(move |checked, _, cx| {
-                                            let enabled = *checked;
-                                            wb_rel
-                                                .update(cx, |this, cx| {
-                                                    this.set_nvim_relative_line_numbers(enabled, cx)
-                                                })
-                                                .ok();
-                                        }),
+                                        .on_click(
+                                            move |checked, _, cx| {
+                                                let enabled = *checked;
+                                                wb_rel
+                                                    .update(cx, |this, cx| {
+                                                        this.set_nvim_relative_line_numbers(
+                                                            enabled, cx,
+                                                        )
+                                                    })
+                                                    .ok();
+                                            },
+                                        ),
                                         cx,
                                     ))
                                     .child(setting_row(
@@ -1017,7 +1023,11 @@ fn shared_plugins_page<B: Hooks>(
                 let source = sources.get(&plugin_id);
                 let title = info
                     .map(|p| super::plugins::localized(&p.manifest.name))
-                    .or_else(|| source.filter(|s| !s.name.is_empty()).map(|s| s.name.clone()))
+                    .or_else(|| {
+                        source
+                            .filter(|s| !s.name.is_empty())
+                            .map(|s| s.name.clone())
+                    })
                     .unwrap_or_else(|| plugin_id.clone());
                 let desc = info
                     .map(|p| super::plugins::localized(&p.manifest.description))
@@ -1030,8 +1040,7 @@ fn shared_plugins_page<B: Hooks>(
                     });
                 let version = info.map(|p| p.manifest.version.clone()).unwrap_or_default();
                 let is_installed = info.is_some();
-                let has_settings_view =
-                    enabled && info.is_some_and(super::plugins::has_settings);
+                let has_settings_view = enabled && info.is_some_and(super::plugins::has_settings);
                 let installable = (!is_installed
                     || info.is_some_and(|p| {
                         !p.official
@@ -1107,18 +1116,20 @@ fn shared_plugins_page<B: Hooks>(
                                         .primary()
                                         .xsmall()
                                         .label(label)
-                                        .on_click(move |_, window, cx| {
-                                            wb_install
-                                                .update(cx, |wb, cx| {
-                                                    wb.install_shared_plugin(
-                                                        url.clone(),
-                                                        hash.clone(),
-                                                        window,
-                                                        cx,
-                                                    );
-                                                })
-                                                .ok();
-                                        }),
+                                        .on_click(
+                                            move |_, window, cx| {
+                                                wb_install
+                                                    .update(cx, |wb, cx| {
+                                                        wb.install_shared_plugin(
+                                                            url.clone(),
+                                                            hash.clone(),
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    })
+                                                    .ok();
+                                            },
+                                        ),
                                     )
                                 })
                                 .when(has_settings_view, |this| {
@@ -1131,18 +1142,20 @@ fn shared_plugins_page<B: Hooks>(
                                         .icon(gpui_kit::assets::IconName::Settings)
                                         .tooltip(tr("plugins.settings"))
                                         .accessibility_label(tr("plugins.settings"))
-                                        .on_click(move |_, window, cx| {
-                                            window.close_dialog(cx);
-                                            wb_settings
-                                                .update(cx, |wb, cx| {
-                                                    wb.open_workspace_dialog(
-                                                        Some(&settings_page_id),
-                                                        window,
-                                                        cx,
-                                                    );
-                                                })
-                                                .ok();
-                                        }),
+                                        .on_click(
+                                            move |_, window, cx| {
+                                                window.close_dialog(cx);
+                                                wb_settings
+                                                    .update(cx, |wb, cx| {
+                                                        wb.open_workspace_dialog(
+                                                            Some(&settings_page_id),
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    })
+                                                    .ok();
+                                            },
+                                        ),
                                     )
                                 })
                                 .when(is_installed, |this| {
@@ -1153,15 +1166,17 @@ fn shared_plugins_page<B: Hooks>(
                                         .ghost()
                                         .xsmall()
                                         .label(tr("plugins.move_to_personal"))
-                                        .on_click(move |_, _, cx| {
-                                            wb_move
-                                                .update(cx, |wb, cx| {
-                                                    wb.move_plugin_to_personal(
-                                                        workspace, &move_id, cx,
-                                                    );
-                                                })
-                                                .ok();
-                                        }),
+                                        .on_click(
+                                            move |_, _, cx| {
+                                                wb_move
+                                                    .update(cx, |wb, cx| {
+                                                        wb.move_plugin_to_personal(
+                                                            workspace, &move_id, cx,
+                                                        );
+                                                    })
+                                                    .ok();
+                                            },
+                                        ),
                                     )
                                 })
                                 .child(
@@ -1170,18 +1185,17 @@ fn shared_plugins_page<B: Hooks>(
                                     )))
                                     .checked(enabled)
                                     .disabled(!can_edit)
-                                    .on_click(move |checked, _, cx| {
-                                        wb_toggle
-                                            .update(cx, |wb, cx| {
-                                                wb.set_shared_plugin_enabled(
-                                                    workspace,
-                                                    &toggle_id,
-                                                    *checked,
-                                                    cx,
-                                                );
-                                            })
-                                            .ok();
-                                    }),
+                                    .on_click(
+                                        move |checked, _, cx| {
+                                            wb_toggle
+                                                .update(cx, |wb, cx| {
+                                                    wb.set_shared_plugin_enabled(
+                                                        workspace, &toggle_id, *checked, cx,
+                                                    );
+                                                })
+                                                .ok();
+                                        },
+                                    ),
                                 ),
                         )
                         .into_any_element(),

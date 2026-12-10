@@ -686,12 +686,8 @@ impl Session {
             workspace_name
         };
         let workspace = engine.create_workspace(workspace_name, created)?;
-        let welcome = crate::starter::seed_starter_documents(
-            &mut engine,
-            workspace,
-            language,
-            created,
-        )?;
+        let welcome =
+            crate::starter::seed_starter_documents(&mut engine, workspace, language, created)?;
         engine.set_display_name(display_name, created)?;
         engine.set_account_reset(true)?;
         let path = self.options.paths.database(&self.server, &account.account);

@@ -225,11 +225,15 @@ impl<B: Hooks> RenderedEditor<B> {
             cx.observe_in(&body, window, |this, _, window, cx| {
                 this.sync_from_source(window, cx)
             }),
-            cx.subscribe_in(&editor, window, |this, _, event: &EditorEvent, window, cx| {
-                if matches!(event, EditorEvent::NvimStateChanged) {
-                    this.sync_nvim_state(window, cx);
-                }
-            }),
+            cx.subscribe_in(
+                &editor,
+                window,
+                |this, _, event: &EditorEvent, window, cx| {
+                    if matches!(event, EditorEvent::NvimStateChanged) {
+                        this.sync_nvim_state(window, cx);
+                    }
+                },
+            ),
             // The caret moves without changing the text.
             cx.observe(&input, |_, _, cx| cx.notify()),
         ];
@@ -365,7 +369,9 @@ impl<B: Hooks> RenderedEditor<B> {
                 } if *bs == block_start => {
                     language = lang.as_str();
                 }
-                LiveUnitKind::CodeLine { block_start: bs, .. } if *bs == block_start => {
+                LiveUnitKind::CodeLine {
+                    block_start: bs, ..
+                } if *bs == block_start => {
                     if body_start.is_none() {
                         body_start = Some(unit.range.start);
                     }
@@ -482,13 +488,13 @@ impl<B: Hooks> RenderedEditor<B> {
                             },
                             |_, _, _, cx| cx.new(|_| DragGhost),
                         )
-                        .on_drop(cx.listener(
-                            move |this, drag: &DraggedTableRow, window, cx| {
+                        .on_drop(
+                            cx.listener(move |this, drag: &DraggedTableRow, window, cx| {
                                 if drag.unit_index == index {
                                     this.table_move_row(index, drag.row, r, window, cx);
                                 }
-                            },
-                        ))
+                            }),
+                        )
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.toggle_table_menu(
                                 TableGrabMenu::Row {
@@ -591,11 +597,10 @@ impl<B: Hooks> RenderedEditor<B> {
                     let display = raw.replace("<br>", "\n").replace("<br/>", "\n");
                     cell_box = cell_box
                         .when(editable, |this| {
-                            this.cursor_text().on_click(cx.listener(
-                                move |this, _, window, cx| {
+                            this.cursor_text()
+                                .on_click(cx.listener(move |this, _, window, cx| {
                                     this.edit_table_cell(index, r, c, window, cx);
-                                },
-                            ))
+                                }))
                         })
                         .when(!display.is_empty(), |this| {
                             this.child(self.render_inline_for_unit(
@@ -668,13 +673,13 @@ impl<B: Hooks> RenderedEditor<B> {
                             },
                             |_, _, _, cx| cx.new(|_| DragGhost),
                         )
-                        .on_drop(cx.listener(
-                            move |this, drag: &DraggedTableCol, window, cx| {
+                        .on_drop(
+                            cx.listener(move |this, drag: &DraggedTableCol, window, cx| {
                                 if drag.unit_index == index {
                                     this.table_move_col(index, drag.col, c, window, cx);
                                 }
-                            },
-                        ))
+                            }),
+                        )
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.toggle_table_menu(
                                 TableGrabMenu::Col {
@@ -716,15 +721,11 @@ impl<B: Hooks> RenderedEditor<B> {
                         .child(label)
                 };
                 match menu {
-                    TableGrabMenu::Col {
-                        unit_index,
-                        col: c,
-                    } if unit_index == index && c < cols_count => {
-                        let current_align = table
-                            .alignments
-                            .get(c)
-                            .copied()
-                            .unwrap_or(TableAlign::None);
+                    TableGrabMenu::Col { unit_index, col: c }
+                        if unit_index == index && c < cols_count =>
+                    {
+                        let current_align =
+                            table.alignments.get(c).copied().unwrap_or(TableAlign::None);
                         Some(
                             v_flex()
                                 .id(ElementId::NamedInteger(
@@ -802,26 +803,22 @@ impl<B: Hooks> RenderedEditor<B> {
                                         .border_t_1()
                                         .border_color(border_color)
                                         .child(
-                                            item(
-                                                "table-align-left",
-                                                tr("table.align.left"),
-                                                false,
-                                            )
-                                            .when(
-                                                matches!(current_align, TableAlign::Left),
-                                                |s| s.text_color(cx.theme().primary),
-                                            )
-                                            .on_click(
-                                                cx.listener(move |this, _, window, cx| {
-                                                    this.table_set_align(
-                                                        index,
-                                                        c,
-                                                        TableAlign::Left,
-                                                        window,
-                                                        cx,
-                                                    );
-                                                }),
-                                            ),
+                                            item("table-align-left", tr("table.align.left"), false)
+                                                .when(
+                                                    matches!(current_align, TableAlign::Left),
+                                                    |s| s.text_color(cx.theme().primary),
+                                                )
+                                                .on_click(cx.listener(
+                                                    move |this, _, window, cx| {
+                                                        this.table_set_align(
+                                                            index,
+                                                            c,
+                                                            TableAlign::Left,
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    },
+                                                )),
                                         )
                                         .child(
                                             item(
@@ -851,10 +848,9 @@ impl<B: Hooks> RenderedEditor<B> {
                                                 tr("table.align.right"),
                                                 false,
                                             )
-                                            .when(
-                                                matches!(current_align, TableAlign::Right),
-                                                |s| s.text_color(cx.theme().primary),
-                                            )
+                                            .when(matches!(current_align, TableAlign::Right), |s| {
+                                                s.text_color(cx.theme().primary)
+                                            })
                                             .on_click(
                                                 cx.listener(move |this, _, window, cx| {
                                                     this.table_set_align(
@@ -871,96 +867,95 @@ impl<B: Hooks> RenderedEditor<B> {
                                 .when(cols_count > 1, |this| {
                                     this.child(
                                         item("table-del-col", tr("table.delete_col"), true)
-                                            .on_click(cx.listener(
-                                                move |this, _, window, cx| {
-                                                    this.table_delete_col(index, c, window, cx);
-                                                },
-                                            )),
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.table_delete_col(index, c, window, cx);
+                                            })),
                                     )
                                 }),
                         )
                     }
-                    TableGrabMenu::Row {
-                        unit_index,
-                        row: r,
-                    } if unit_index == index && r > 0 && r < rows_count => Some(
-                        v_flex()
-                            .id(ElementId::NamedInteger(
-                                "table-row-menu".into(),
-                                index as u64,
-                            ))
-                            .test_support()
-                            .absolute()
-                            .top(px(2.))
-                            .left_0()
-                            .min_w(px(150.))
-                            .p_1()
-                            .gap(px(2.))
-                            .rounded(radius)
-                            .bg(cx.theme().popover)
-                            .border_1()
-                            .border_color(border_color)
-                            .shadow_md()
-                            .child(
-                                item(
-                                    "table-menu-insert-row-above",
-                                    tr("table.insert_row_above"),
-                                    false,
-                                )
-                                .on_click(cx.listener(
-                                    move |this, _, window, cx| {
-                                        this.table_insert_row_at(index, r - 1, window, cx);
-                                    },
-                                )),
-                            )
-                            .child(
-                                item(
-                                    "table-menu-insert-row-below",
-                                    tr("table.insert_row_below"),
-                                    false,
-                                )
-                                .on_click(cx.listener(
-                                    move |this, _, window, cx| {
-                                        this.table_insert_row_at(index, r, window, cx);
-                                    },
-                                )),
-                            )
-                            .when(r > 1, |this| {
-                                this.child(
+                    TableGrabMenu::Row { unit_index, row: r }
+                        if unit_index == index && r > 0 && r < rows_count =>
+                    {
+                        Some(
+                            v_flex()
+                                .id(ElementId::NamedInteger(
+                                    "table-row-menu".into(),
+                                    index as u64,
+                                ))
+                                .test_support()
+                                .absolute()
+                                .top(px(2.))
+                                .left_0()
+                                .min_w(px(150.))
+                                .p_1()
+                                .gap(px(2.))
+                                .rounded(radius)
+                                .bg(cx.theme().popover)
+                                .border_1()
+                                .border_color(border_color)
+                                .shadow_md()
+                                .child(
                                     item(
-                                        "table-menu-move-row-up",
-                                        tr("table.move_row_up"),
+                                        "table-menu-insert-row-above",
+                                        tr("table.insert_row_above"),
                                         false,
                                     )
                                     .on_click(cx.listener(
                                         move |this, _, window, cx| {
-                                            this.table_move_row(index, r, r - 1, window, cx);
+                                            this.table_insert_row_at(index, r - 1, window, cx);
                                         },
                                     )),
                                 )
-                            })
-                            .when(r + 1 < rows_count, |this| {
-                                this.child(
+                                .child(
                                     item(
-                                        "table-menu-move-row-down",
-                                        tr("table.move_row_down"),
+                                        "table-menu-insert-row-below",
+                                        tr("table.insert_row_below"),
                                         false,
                                     )
                                     .on_click(cx.listener(
                                         move |this, _, window, cx| {
-                                            this.table_move_row(index, r, r + 1, window, cx);
+                                            this.table_insert_row_at(index, r, window, cx);
                                         },
                                     )),
                                 )
-                            })
-                            .child(
-                                item("table-del-row", tr("table.delete_row"), true).on_click(
-                                    cx.listener(move |this, _, window, cx| {
-                                        this.table_delete_row(index, r, window, cx);
-                                    }),
+                                .when(r > 1, |this| {
+                                    this.child(
+                                        item(
+                                            "table-menu-move-row-up",
+                                            tr("table.move_row_up"),
+                                            false,
+                                        )
+                                        .on_click(
+                                            cx.listener(move |this, _, window, cx| {
+                                                this.table_move_row(index, r, r - 1, window, cx);
+                                            }),
+                                        ),
+                                    )
+                                })
+                                .when(r + 1 < rows_count, |this| {
+                                    this.child(
+                                        item(
+                                            "table-menu-move-row-down",
+                                            tr("table.move_row_down"),
+                                            false,
+                                        )
+                                        .on_click(
+                                            cx.listener(move |this, _, window, cx| {
+                                                this.table_move_row(index, r, r + 1, window, cx);
+                                            }),
+                                        ),
+                                    )
+                                })
+                                .child(
+                                    item("table-del-row", tr("table.delete_row"), true).on_click(
+                                        cx.listener(move |this, _, window, cx| {
+                                            this.table_delete_row(index, r, window, cx);
+                                        }),
+                                    ),
                                 ),
-                            ),
-                    ),
+                        )
+                    }
                     _ => None,
                 }
             });
@@ -1377,11 +1372,7 @@ impl<B: Hooks> RenderedEditor<B> {
             }
         }
         // Enter starts editing a document drawn rendered (when Neovim is off).
-        if !nvim_enabled
-            && plain
-            && keystroke.key == "enter"
-            && self.focus.is_focused(window)
-        {
+        if !nvim_enabled && plain && keystroke.key == "enter" && self.focus.is_focused(window) {
             self.resume(window, cx);
             return true;
         }
@@ -1488,37 +1479,41 @@ impl<B: Hooks> RenderedEditor<B> {
         // Pull any text change emitted by Neovim into our local mirror first.
         let current = self.editor.read(cx).body().read(cx).value().to_string();
         if current != self.text && !self.input.read(cx).is_composing() {
-            let prev_table_start = self
-            .active_table
-            .as_ref()
-            .map(|cell| boundary(&current, map_offset(&self.text, &current, cell.table_range.start)));
-        self.doc_selection = None;
-        self.set_text_local(current);
-        if let Some(mapped_table_start) = prev_table_start {
-            let remapped = self.units.iter().find_map(|u| {
-                if u.kind == LiveUnitKind::Table
-                    && mapped_table_start >= u.range.start
-                    && mapped_table_start <= u.range.end
-                    && let Some(table) = parse_gfm_table(&self.text[u.range.clone()])
-                {
-                    Some((u.range.clone(), table.row_count(), table.col_count()))
-                } else {
-                    None
-                }
+            let prev_table_start = self.active_table.as_ref().map(|cell| {
+                boundary(
+                    &current,
+                    map_offset(&self.text, &current, cell.table_range.start),
+                )
             });
-            match (self.active_table.as_mut(), remapped) {
-                (Some(cell), Some((range, rows, cols))) if cell.row < rows && cell.col < cols => {
-                    cell.table_range = range;
-                }
-                _ => {
-                    self.active_table = None;
-                    self.table_menu = None;
+            self.doc_selection = None;
+            self.set_text_local(current);
+            if let Some(mapped_table_start) = prev_table_start {
+                let remapped = self.units.iter().find_map(|u| {
+                    if u.kind == LiveUnitKind::Table
+                        && mapped_table_start >= u.range.start
+                        && mapped_table_start <= u.range.end
+                        && let Some(table) = parse_gfm_table(&self.text[u.range.clone()])
+                    {
+                        Some((u.range.clone(), table.row_count(), table.col_count()))
+                    } else {
+                        None
+                    }
+                });
+                match (self.active_table.as_mut(), remapped) {
+                    (Some(cell), Some((range, rows, cols)))
+                        if cell.row < rows && cell.col < cols =>
+                    {
+                        cell.table_range = range;
+                    }
+                    _ => {
+                        self.active_table = None;
+                        self.table_menu = None;
+                    }
                 }
             }
-        }
-        if super::preview::embeds_attachment(&self.text) {
-            self.refresh_attachments(window, cx);
-        }
+            if super::preview::embeds_attachment(&self.text) {
+                self.refresh_attachments(window, cx);
+            }
         }
         let doc_offset = super::nvim::nvim_pos_to_byte_offset(&self.text, line, col);
         let target_range = self
@@ -1538,7 +1533,12 @@ impl<B: Hooks> RenderedEditor<B> {
             super::nvim::NvimMode::Insert | super::nvim::NvimMode::Replace
         );
         let was_focused = self.is_focused(window, cx)
-            || self.editor.read(cx).body().focus_handle(cx).is_focused(window);
+            || self
+                .editor
+                .read(cx)
+                .body()
+                .focus_handle(cx)
+                .is_focused(window);
 
         let range_changed = self.active.as_ref() != Some(&target_range);
         self.active = Some(target_range);
@@ -1547,7 +1547,8 @@ impl<B: Hooks> RenderedEditor<B> {
         }
         if !self.input.read(cx).is_composing() {
             let needs_value = self.input.read(cx).value().as_ref() != source.as_str();
-            let needs_cursor = needs_value || !is_insert || self.input.read(cx).cursor() != local_caret;
+            let needs_cursor =
+                needs_value || !is_insert || self.input.read(cx).cursor() != local_caret;
             if needs_value || needs_cursor {
                 self.input.update(cx, |input, cx| {
                     if needs_value {
@@ -1657,9 +1658,9 @@ impl<B: Hooks> RenderedEditor<B> {
 
     /// Jumps to a footnote definition (`[^id]: ...`) within the current document.
     fn jump_to_footnote(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(index) = self.units.iter().position(|u| {
-            matches!(&u.kind, LiveUnitKind::FootnoteDef { id: def_id, .. } if def_id == id)
-        }) {
+        if let Some(index) = self.units.iter().position(
+            |u| matches!(&u.kind, LiveUnitKind::FootnoteDef { id: def_id, .. } if def_id == id),
+        ) {
             if self.read_only {
                 let frac = index as f32 / self.units.len().max(1) as f32;
                 self.set_scroll_fraction(frac, cx);
@@ -1676,7 +1677,12 @@ impl<B: Hooks> RenderedEditor<B> {
         cx.notify();
     }
 
-    fn toggle_callout_fold(&mut self, start: usize, default_collapsed: bool, cx: &mut Context<Self>) {
+    fn toggle_callout_fold(
+        &mut self,
+        start: usize,
+        default_collapsed: bool,
+        cx: &mut Context<Self>,
+    ) {
         let current = self
             .callout_collapsed
             .get(&start)
@@ -2457,7 +2463,12 @@ impl<B: Hooks> RenderedEditor<B> {
         true
     }
 
-    pub fn table_add_row(&mut self, unit_index: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn table_add_row(
+        &mut self,
+        unit_index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.read_only || !self.editor.read(cx).editable() {
             return;
         }
@@ -2471,7 +2482,12 @@ impl<B: Hooks> RenderedEditor<B> {
         self.apply_table_edit(range, table, Some((new_row, 0)), true, window, cx);
     }
 
-    pub fn table_add_col(&mut self, unit_index: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn table_add_col(
+        &mut self,
+        unit_index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.read_only || !self.editor.read(cx).editable() {
             return;
         }
@@ -3210,10 +3226,9 @@ impl<B: Hooks> RenderedEditor<B> {
         // caret is still inside that block; once the caret moves onto a line
         // outside the block (e.g. pressing Enter after a closing ``` fence),
         // release the completed block and focus the new line.
-        if overlapping
-            .iter()
-            .any(|u| u.kind.is_multiline_block() && doc_cursor >= u.range.start && doc_cursor <= u.range.end)
-        {
+        if overlapping.iter().any(|u| {
+            u.kind.is_multiline_block() && doc_cursor >= u.range.start && doc_cursor <= u.range.end
+        }) {
             return;
         }
 
@@ -3263,10 +3278,12 @@ impl<B: Hooks> RenderedEditor<B> {
             );
             (start, caret)
         });
-        let prev_table_start = self
-            .active_table
-            .as_ref()
-            .map(|cell| boundary(&current, map_offset(&self.text, &current, cell.table_range.start)));
+        let prev_table_start = self.active_table.as_ref().map(|cell| {
+            boundary(
+                &current,
+                map_offset(&self.text, &current, cell.table_range.start),
+            )
+        });
         self.doc_selection = None;
         self.set_text_local(current);
         if let Some(mapped_table_start) = prev_table_start {
@@ -3385,9 +3402,7 @@ impl<B: Hooks> RenderedEditor<B> {
                     };
                     let primary = cx.theme().primary;
                     if let Some(sel) = selection {
-                        for doc_range in
-                            super::nvim::visual_byte_ranges(&self.text, mode, sel)
-                        {
+                        for doc_range in super::nvim::visual_byte_ranges(&self.text, mode, sel) {
                             let s = doc_range.start.max(active.start);
                             let e = doc_range.end.min(active.end);
                             if s < e {
@@ -3599,8 +3614,7 @@ impl<B: Hooks> RenderedEditor<B> {
         if rendered.links.is_empty() {
             styled.into_any_element()
         } else {
-            let ranges: Vec<Range<usize>> =
-                rendered.links.iter().map(|(r, _)| r.clone()).collect();
+            let ranges: Vec<Range<usize>> = rendered.links.iter().map(|(r, _)| r.clone()).collect();
             let hover_links: Vec<(Range<usize>, SharedString)> = rendered
                 .links
                 .iter()
@@ -3771,8 +3785,7 @@ impl<B: Hooks> RenderedEditor<B> {
                                 - badge_h
                                 - px(1.)
                                 - (badge_h + px(2.)) * (idx as f32);
-                            let pill =
-                                Bounds::new(point(caret_x, pill_y), size(pill_w, badge_h));
+                            let pill = Bounds::new(point(caret_x, pill_y), size(pill_w, badge_h));
                             window.paint_quad(fill(pill, *color).corner_radii(px(3.)));
                             let _ = label.paint(
                                 point(caret_x + pad_x, pill_y + px(1.)),
@@ -3952,7 +3965,12 @@ impl<B: Hooks> RenderedEditor<B> {
                             .when(!interactive, |this| {
                                 this.on_click(cx.listener(
                                     move |this, event: &ClickEvent, window, cx| {
-                                        this.edit_unit_at_point(index, event.position(), window, cx);
+                                        this.edit_unit_at_point(
+                                            index,
+                                            event.position(),
+                                            window,
+                                            cx,
+                                        );
                                     },
                                 ))
                             })
@@ -4061,7 +4079,10 @@ impl<B: Hooks> RenderedEditor<B> {
                     let checkbox_border = if *is_checked { primary } else { muted };
                     let check_fg = cx.theme().primary_foreground;
                     div()
-                        .id(ElementId::NamedInteger("rendered-task".into(), index as u64))
+                        .id(ElementId::NamedInteger(
+                            "rendered-task".into(),
+                            index as u64,
+                        ))
                         .h(lh)
                         .mr_2()
                         .flex()
@@ -4071,12 +4092,7 @@ impl<B: Hooks> RenderedEditor<B> {
                         .when(editable, |this| {
                             this.on_click(cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
-                                this.toggle_task_range(
-                                    doc_range.clone(),
-                                    next_checked,
-                                    window,
-                                    cx,
-                                );
+                                this.toggle_task_range(doc_range.clone(), next_checked, window, cx);
                             }))
                         })
                         .child(
@@ -4571,17 +4587,12 @@ impl<B: Hooks> RenderedEditor<B> {
                             .text_color(cx.theme().link)
                             .child(format!("[{id}]")),
                     )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(self.render_inline_for_unit(
-                                ElementId::NamedInteger("rendered-inline".into(), index as u64),
-                                body,
-                                false,
-                                cx,
-                            )),
-                    )
+                    .child(div().flex_1().min_w_0().child(self.render_inline_for_unit(
+                        ElementId::NamedInteger("rendered-inline".into(), index as u64),
+                        body,
+                        false,
+                        cx,
+                    )))
                     .into_any_element()
             }
             LiveUnitKind::Callout {
@@ -4629,10 +4640,7 @@ impl<B: Hooks> RenderedEditor<B> {
                     .when(foldable.is_some(), |this| {
                         this.child(
                             div()
-                                .id(ElementId::NamedInteger(
-                                    "callout-fold".into(),
-                                    index as u64,
-                                ))
+                                .id(ElementId::NamedInteger("callout-fold".into(), index as u64))
                                 .test_support()
                                 .px_1()
                                 .rounded(px(4.))
@@ -4709,8 +4717,7 @@ impl<B: Hooks> RenderedEditor<B> {
                             cx,
                         );
                         if let Some(view) = &created {
-                            if let Ok(preview) =
-                                view.clone().downcast::<super::preview::Preview>()
+                            if let Ok(preview) = view.clone().downcast::<super::preview::Preview>()
                             {
                                 preview.update(cx, |preview, cx| preview.set_inline(true, cx));
                             }
@@ -4760,7 +4767,14 @@ impl<B: Hooks> RenderedEditor<B> {
             }
             LiveUnitKind::Table => {
                 if let Some(table) = parse_gfm_table(&source) {
-                    return self.render_table_unit(index, unit, &table, row_selected, visual_bg, cx);
+                    return self.render_table_unit(
+                        index,
+                        unit,
+                        &table,
+                        row_selected,
+                        visual_bg,
+                        cx,
+                    );
                 }
                 let block = Block {
                     range: unit.range.clone(),
@@ -4808,8 +4822,7 @@ impl<B: Hooks> RenderedEditor<B> {
                             let document = self.editor.read(cx).resource();
                             B::set_markdown_document(view, document, cx);
                             B::set_markdown_attachments(view, self.attachments.clone(), cx);
-                            if let Ok(preview) =
-                                view.clone().downcast::<super::preview::Preview>()
+                            if let Ok(preview) = view.clone().downcast::<super::preview::Preview>()
                             {
                                 preview.update(cx, |preview, cx| preview.set_inline(true, cx));
                             }
@@ -5089,30 +5102,27 @@ impl<B: Hooks> EventEmitter<Scrolled> for RenderedEditor<B> {}
 impl<B: Hooks> Render for RenderedEditor<B> {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.editor.read(cx).is_pending() {
-            return div()
-                .relative()
-                .size_full()
-                .child(
-                    div()
-                        .id("rendered-editor")
-                        .test_support()
-                        .key_context("RenderedEditor")
-                        .track_focus(&self.focus)
-                        .size_full()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .themed(&editor_chain("rendered"), cx)
-                        .child(
-                            h_flex()
-                                .gap_2()
-                                .items_center()
-                                .text_sm()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(Spinner::new().color(cx.theme().muted_foreground))
-                                .child(tr("editor.loading")),
-                        ),
-                );
+            return div().relative().size_full().child(
+                div()
+                    .id("rendered-editor")
+                    .test_support()
+                    .key_context("RenderedEditor")
+                    .track_focus(&self.focus)
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .themed(&editor_chain("rendered"), cx)
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(Spinner::new().color(cx.theme().muted_foreground))
+                            .child(tr("editor.loading")),
+                    ),
+            );
         }
         let doc_editable = self.editor.read(cx).editable();
         let editable = !self.read_only && doc_editable;
@@ -5209,7 +5219,10 @@ impl<B: Hooks> Render for RenderedEditor<B> {
             .filter(|u| u.kind.is_multiline_block() || matches!(u.kind, LiveUnitKind::Paragraph))
             .map(|u| match u.kind {
                 LiveUnitKind::MathBlock => {
-                    format!("```math\n{}\n```", math_block_body(&self.text[u.range.clone()]))
+                    format!(
+                        "```math\n{}\n```",
+                        math_block_body(&self.text[u.range.clone()])
+                    )
                 }
                 _ => self.text[u.range.clone()].to_owned(),
             })
@@ -5366,7 +5379,9 @@ impl<B: Hooks> RenderedEditor<B> {
             canvas(
                 |_, _, _| {},
                 move |bounds, _, window, cx| {
-                    let Some(at) = input.read(cx).range_to_bounds(&(local_offset..local_offset))
+                    let Some(at) = input
+                        .read(cx)
+                        .range_to_bounds(&(local_offset..local_offset))
                     else {
                         return;
                     };
@@ -5714,9 +5729,10 @@ impl<B: Hooks> RenderedEditor<B> {
                 if nvim_non_insert || this.read_only {
                     return;
                 }
-                let at_offset = this.active.as_ref().map(|active| {
-                    active.start + this.input.read(cx).cursor().min(active.len())
-                });
+                let at_offset = this
+                    .active
+                    .as_ref()
+                    .map(|active| active.start + this.input.read(cx).cursor().min(active.len()));
                 let handled = this.editor.update(cx, |editor, cx| {
                     editor.paste_clipboard_attachments(at_offset, window, cx)
                 });
@@ -5784,11 +5800,7 @@ fn fold_end_index(units: &[LiveUnit], index: usize) -> Option<usize> {
 
 /// Extracts an excerpt of `body` for `![[Note]]`, `![[Note#Heading]]`, or
 /// `![[Note#^block-id]]`.
-fn extract_embed_excerpt(
-    body: &str,
-    heading: Option<&str>,
-    block_id: Option<&str>,
-) -> Vec<String> {
+fn extract_embed_excerpt(body: &str, heading: Option<&str>, block_id: Option<&str>) -> Vec<String> {
     let body = refmd_markdown::front_matter::split(body).1;
     if let Some(wanted_id) = block_id {
         for line in body.lines() {

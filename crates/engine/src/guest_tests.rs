@@ -487,12 +487,7 @@ fn link_is_not_treated_as_revoked_mid_catch_up() {
     server.sync(&mut alice).unwrap();
 
     let mut guest = join(&mut server, &alice, workspace, link);
-    let full = server.guest_batch(
-        guest.workspace(),
-        guest.link(),
-        guest.certificate_hash(),
-        0,
-    );
+    let full = server.guest_batch(guest.workspace(), guest.link(), guest.certificate_hash(), 0);
     // Simulate a multi-page catch-up where page 1 ends before the
     // CreateShareLink authorization entry and LinkKeys arrive.
     let split = full

@@ -1223,10 +1223,15 @@ fn official_plugin_slides_preview_opens_and_renders_deck(cx: &mut TestAppContext
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             let mode = workbench.read(cx).mode();
-            let has_preview = window.try_find("plugin-preview-org.refmd.slides-slides").is_some();
+            let has_preview = window
+                .try_find("plugin-preview-org.refmd.slides-slides")
+                .is_some();
             let has_next = window.try_find("plugin-next").is_some();
             let has_err = window.try_find("plugin-error").is_some();
-            has_preview && has_next && !has_err && mode == Some(crate::shared::layout::Mode::Preview)
+            has_preview
+                && has_next
+                && !has_err
+                && mode == Some(crate::shared::layout::Mode::Preview)
         })
         .unwrap()
     });

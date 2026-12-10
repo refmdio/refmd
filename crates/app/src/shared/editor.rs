@@ -433,9 +433,10 @@ impl<B: Backend> DocumentEditor<B> {
         let Some(rt) = self.nvim.clone() else {
             return;
         };
-        let external_focused = self.nvim_external_focus.as_ref().is_some_and(|(outer, input)| {
-            outer.is_focused(window) || input.is_focused(window)
-        });
+        let external_focused = self
+            .nvim_external_focus
+            .as_ref()
+            .is_some_and(|(outer, input)| outer.is_focused(window) || input.is_focused(window));
         let source_focused =
             self.body.focus_handle(cx).is_focused(window) || self.focus.is_focused(window);
         let focused = source_focused || external_focused;
@@ -662,16 +663,18 @@ impl<B: Backend> DocumentEditor<B> {
             && matches!(ks.key.as_str(), "p" | "P");
         let is_register_prefix = !in_command && ks.key_char.as_deref() == Some("\"");
         if is_register_prefix || is_plain_paste {
-            let paste_keys = is_plain_paste.then(|| {
-                super::nvim::protocol::keystroke_to_nvim(
-                    &ks.key,
-                    ks.key_char.as_deref(),
-                    ks.modifiers.control,
-                    ks.modifiers.alt,
-                    ks.modifiers.platform,
-                    ks.modifiers.shift,
-                )
-            }).flatten();
+            let paste_keys = is_plain_paste
+                .then(|| {
+                    super::nvim::protocol::keystroke_to_nvim(
+                        &ks.key,
+                        ks.key_char.as_deref(),
+                        ks.modifiers.control,
+                        ks.modifiers.alt,
+                        ks.modifiers.platform,
+                        ks.modifiers.shift,
+                    )
+                })
+                .flatten();
             let (synced_sync, keys_sent) =
                 self.sync_host_clipboard_to_nvim(paste_keys.as_deref(), cx);
             if keys_sent {
@@ -695,11 +698,7 @@ impl<B: Backend> DocumentEditor<B> {
                     window.prevent_default();
                     cx.stop_propagation();
                     cx.spawn_in(window, async move |this, cx| {
-                        let clip_text = read
-                            .await
-                            .ok()
-                            .flatten()
-                            .and_then(|item| item.text());
+                        let clip_text = read.await.ok().flatten().and_then(|item| item.text());
                         let _ = this.update_in(cx, |this, window, cx| {
                             if let Some(text) = clip_text
                                 && this.nvim_last_clipboard.as_deref() != Some(text.as_str())
@@ -1106,8 +1105,7 @@ impl<B: Backend> DocumentEditor<B> {
             self.body
                 .update(cx, |body, cx| body.set_value(text.clone(), window, cx));
             if title_focused {
-                self.title
-                    .update(cx, |title, cx| title.focus(window, cx));
+                self.title.update(cx, |title, cx| title.focus(window, cx));
             }
             self.synced_text = text;
             if self.nvim_was_focused {

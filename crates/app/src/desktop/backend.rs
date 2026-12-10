@@ -545,20 +545,16 @@ pub(crate) mod shared_backend {
         }
 
         fn workspace_plugins(&self, workspace: ItemId) -> Reply<Option<String>> {
-            let value = self
-                .engine
-                .lock()
-                .ok()
-                .and_then(|engine| {
-                    engine
-                        .plugin_data(
-                            workspace.into(),
-                            refmd_engine::plugins::DataPlace::Workspace,
-                            crate::shared::plugins::WORKSPACE_PLUGINS_KEY,
-                        )
-                        .ok()
-                        .flatten()
-                });
+            let value = self.engine.lock().ok().and_then(|engine| {
+                engine
+                    .plugin_data(
+                        workspace.into(),
+                        refmd_engine::plugins::DataPlace::Workspace,
+                        crate::shared::plugins::WORKSPACE_PLUGINS_KEY,
+                    )
+                    .ok()
+                    .flatten()
+            });
             Box::pin(ready(Ok(value)))
         }
 

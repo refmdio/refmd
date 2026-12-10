@@ -87,7 +87,9 @@ impl ViewState {
                     .into_iter()
                     .flatten()
                     .filter_map(DocRow::from_query_item)
-                    .filter(|row| row.document != self.document && row.doc_type != "org.refmd.bases/base")
+                    .filter(|row| {
+                        row.document != self.document && row.doc_type != "org.refmd.bases/base"
+                    })
                     .collect();
             }
             Err(_) => {
@@ -230,10 +232,7 @@ impl Plugin for BasesPlugin {
                     }
                     (t, "click") if t.starts_with("open:") => {
                         let doc_id = &t["open:".len()..];
-                        let _ = call::<_, Value>(
-                            "workspace.open",
-                            &json!({ "document": doc_id }),
-                        );
+                        let _ = call::<_, Value>("workspace.open", &json!({ "document": doc_id }));
                     }
                     _ => {}
                 }

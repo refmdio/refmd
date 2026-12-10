@@ -357,7 +357,8 @@ fn schedule_choice_query(
         }
         s.in_flight = true;
         s.last_sent.and_then(|last| {
-            let elapsed = Duration::from_millis(crate::shared::text::now_millis().saturating_sub(last));
+            let elapsed =
+                Duration::from_millis(crate::shared::text::now_millis().saturating_sub(last));
             QUERY_INTERVAL.checked_sub(elapsed)
         })
     };

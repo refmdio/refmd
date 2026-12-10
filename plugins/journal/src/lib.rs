@@ -341,21 +341,19 @@ impl Plugin for Journal {
             }
             "command.run" if params["command"] == "open-journal" => {
                 if let Some(workspace) = params["workspace"].as_str() {
-                    let existing = call::<_, Value>(
-                        "documents.list",
-                        &json!({ "workspace": workspace }),
-                    )
-                    .ok()
-                    .and_then(|list| {
-                        list.as_array().and_then(|items| {
-                            items.iter().find_map(|item| {
-                                let kind = item["type"].as_str()?;
-                                (kind == "org.refmd.journal/journal" || kind == "journal")
-                                    .then(|| item["document"].as_str().map(str::to_owned))
-                                    .flatten()
-                            })
-                        })
-                    });
+                    let existing =
+                        call::<_, Value>("documents.list", &json!({ "workspace": workspace }))
+                            .ok()
+                            .and_then(|list| {
+                                list.as_array().and_then(|items| {
+                                    items.iter().find_map(|item| {
+                                        let kind = item["type"].as_str()?;
+                                        (kind == "org.refmd.journal/journal" || kind == "journal")
+                                            .then(|| item["document"].as_str().map(str::to_owned))
+                                            .flatten()
+                                    })
+                                })
+                            });
                     let doc = match existing {
                         Some(doc) => Some(doc),
                         None => call::<_, Value>(

@@ -130,7 +130,9 @@ impl<T: Transport> WebBackend<T> {
 
     /// Updates the guest's display name for presence and comments.
     pub fn set_guest_display_name(&self, name: String) -> Reply<()> {
-        let answer = self.transport.call(Call::SetDisplayName { name: name.clone() });
+        let answer = self
+            .transport
+            .call(Call::SetDisplayName { name: name.clone() });
         let guest = self.guest.clone();
         Box::pin(async move {
             match answer.await? {
@@ -590,8 +592,8 @@ impl<T: Transport> Backend for WebBackend<T> {
                 .await?
             {
                 refmd_web_api::Reply::Attached { id, path } => {
-                    let id = ItemId::decode(&id)
-                        .ok_or_else(|| "invalid attachment id".to_owned())?;
+                    let id =
+                        ItemId::decode(&id).ok_or_else(|| "invalid attachment id".to_owned())?;
                     Ok((id, path))
                 }
                 _ => Err("unexpected reply".to_owned()),

@@ -786,9 +786,11 @@ impl<B: Manage> SharingPanel<B> {
                         Button::new("create-agent-link")
                             .outline()
                             .label(tr("share.create_for_agent"))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.create_for_agent(window, cx)
-                            })),
+                            .on_click(
+                                cx.listener(|this, _, window, cx| {
+                                    this.create_for_agent(window, cx)
+                                }),
+                            ),
                     )
                     .child(
                         Button::new("create-link")
@@ -1019,11 +1021,7 @@ fn describe_link(link: &LinkItem, level: SharedString, now: u64) -> (SharedStrin
 
 /// Formats a ready-to-paste prompt carrying an E2EE share link and local
 /// `refmd share` CLI instructions for an AI agent.
-pub(crate) fn agent_share_prompt(
-    url: &str,
-    level: ShareLevel,
-    password_protected: bool,
-) -> String {
+pub(crate) fn agent_share_prompt(url: &str, level: ShareLevel, password_protected: bool) -> String {
     let permission = match level {
         ShareLevel::View => "view (read-only)",
         ShareLevel::Comment => "comment (read + comment)",
@@ -1067,11 +1065,7 @@ mod prompt_tests {
 
     #[test]
     fn agent_prompt_matches_link_permission_level() {
-        let view = agent_share_prompt(
-            "https://refmd.example/s/ws/ln#sec",
-            ShareLevel::View,
-            false,
-        );
+        let view = agent_share_prompt("https://refmd.example/s/ws/ln#sec", ShareLevel::View, false);
         assert!(view.contains("https://github.com/refmdio/refmd/releases"));
         assert!(view.contains("refmd share read"));
         assert!(view.contains("refmd share comments"));

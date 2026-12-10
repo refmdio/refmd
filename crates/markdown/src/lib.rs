@@ -209,7 +209,9 @@ fn extract_toc(html: &str) -> Vec<TocEntry> {
             continue;
         };
         let after_level = &rest[1..];
-        if !(1..=4).contains(&level) || !(after_level.starts_with('>') || after_level.starts_with(' ')) {
+        if !(1..=4).contains(&level)
+            || !(after_level.starts_with('>') || after_level.starts_with(' '))
+        {
             continue;
         }
         let Some(open_end) = after_level.find('>') else {

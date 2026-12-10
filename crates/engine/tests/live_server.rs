@@ -495,8 +495,9 @@ fn a_user_who_lost_every_device_starts_over_with_a_new_account() {
     let (_, signed_in) = device(&second_directory, &cookie);
     assert_eq!(signed_in.account(), Some(previous));
     let waiting = signed_in.add_this_device().unwrap();
-    let (mut session, recovery_key) =
-        waiting.reset_account("Alice", "Personal", None, now()).unwrap();
+    let (mut session, recovery_key) = waiting
+        .reset_account("Alice", "Personal", None, now())
+        .unwrap();
     assert_eq!(recovery_key.split('-').count(), 14);
     let account = session.account();
     assert_ne!(account, previous);
@@ -822,9 +823,14 @@ async fn guest_link_session_and_cli_work_against_live_server() {
             Box::pin(async move { Ok((*tok).clone()) })
         })
     };
-    let client = Client::connect_with(&parsed_server.socket_url(), loader.clone(), tls.clone(), engine.clone())
-        .await
-        .unwrap();
+    let client = Client::connect_with(
+        &parsed_server.socket_url(),
+        loader.clone(),
+        tls.clone(),
+        engine.clone(),
+    )
+    .await
+    .unwrap();
     let acc_scope = client.join(Scope::Account(account)).await.unwrap();
     let sent = client.flush(&acc_scope).await.unwrap();
     assert!(matches!(sent.as_slice(), [Sent::Stored(_)]), "{sent:?}");
@@ -863,7 +869,12 @@ async fn guest_link_session_and_cli_work_against_live_server() {
     engine
         .lock()
         .unwrap()
-        .set_document_text(workspace, doc, "# Hello\n\nOriginal line from member.\n", now())
+        .set_document_text(
+            workspace,
+            doc,
+            "# Hello\n\nOriginal line from member.\n",
+            now(),
+        )
         .unwrap();
     let link_id = engine
         .lock()
@@ -881,7 +892,10 @@ async fn guest_link_session_and_cli_work_against_live_server() {
         )
         .unwrap();
     let sent = client.flush(&ws_scope).await.unwrap();
-    assert!(!sent.is_empty(), "expected workspace submissions to be stored");
+    assert!(
+        !sent.is_empty(),
+        "expected workspace submissions to be stored"
+    );
 
     let host = origin
         .strip_prefix("https://")
@@ -933,7 +947,11 @@ async fn guest_link_session_and_cli_work_against_live_server() {
     // 4. Verify member receives the guest's edit and comment over live sync.
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     loop {
-        if engine.lock().unwrap().document_text(workspace, doc).unwrap()
+        if engine
+            .lock()
+            .unwrap()
+            .document_text(workspace, doc)
+            .unwrap()
             == "# Hello\n\nEdited by AI guest.\n"
         {
             break;
@@ -1019,7 +1037,11 @@ async fn guest_link_session_and_cli_work_against_live_server() {
 
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
         loop {
-            if engine.lock().unwrap().document_text(workspace, doc).unwrap()
+            if engine
+                .lock()
+                .unwrap()
+                .document_text(workspace, doc)
+                .unwrap()
                 == "# Hello\n\nEdited by refmd CLI binary.\n"
             {
                 break;

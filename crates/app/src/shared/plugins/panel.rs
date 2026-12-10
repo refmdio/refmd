@@ -903,19 +903,15 @@ impl PluginsPanel {
                                 )
                             })
                             .child(
-                                Switch::new(SharedString::from(format!(
-                                    "plugin-enabled-{index}"
-                                )))
-                                .accessibility_label(tr_with(
-                                    "plugins.turn_on",
-                                    &[("name", &plugin.name())],
-                                ))
-                                .checked(enabled)
-                                .on_click(cx.listener(
-                                    move |this, checked: &bool, _, cx| {
+                                Switch::new(SharedString::from(format!("plugin-enabled-{index}")))
+                                    .accessibility_label(tr_with(
+                                        "plugins.turn_on",
+                                        &[("name", &plugin.name())],
+                                    ))
+                                    .checked(enabled)
+                                    .on_click(cx.listener(move |this, checked: &bool, _, cx| {
                                         this.set_enabled(&toggle_id, *checked, cx)
-                                    },
-                                )),
+                                    })),
                             ),
                     ),
             )
@@ -1224,9 +1220,7 @@ impl Render for PluginsPanel {
             .child(
                 v_flex()
                     .when(official_total > 0, |this| {
-                        this.pt_4()
-                            .border_t_1()
-                            .border_color(cx.theme().border)
+                        this.pt_4().border_t_1().border_color(cx.theme().border)
                     })
                     .gap_3()
                     .child(

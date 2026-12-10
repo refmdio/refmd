@@ -393,10 +393,7 @@ fn integ_02_insert_mode_and_additions() {
     assert_eq!(wait_for_text(&nvim, "\nblah\nblah2"), "\nblah\nblah2");
     assert_cursor(&nvim, 1, 0);
     nvim.send_input("lli<CR><Esc>");
-    assert_eq!(
-        wait_for_text(&nvim, "\nbl\nah\nblah2"),
-        "\nbl\nah\nblah2"
-    );
+    assert_eq!(wait_for_text(&nvim, "\nbl\nah\nblah2"), "\nbl\nah\nblah2");
     assert_cursor(&nvim, 2, 0);
     nvim.send_input("lla<CR><Esc>");
     assert_eq!(
@@ -503,10 +500,7 @@ fn integ_02_insert_mode_and_additions() {
     nvim.send_input("ee");
     assert_cursor(&nvim, 0, 10);
     nvim.send_input("ciwtest");
-    assert_eq!(
-        wait_for_text(&nvim, "blah1 test blah3"),
-        "blah1 test blah3"
-    );
+    assert_eq!(wait_for_text(&nvim, "blah1 test blah3"), "blah1 test blah3");
     assert_mode_and_cursor(&nvim, NvimMode::Insert, 0, 10);
     nvim.send_input("<Esc>");
 
@@ -1140,11 +1134,7 @@ fn integ_06_multi_byte_chars() {
     };
 
     // 1. "Works - 2col width chars"
-    sync_and_assert_no_echo(
-        &nvim,
-        "测试微服务\n\n没办法跳转到最后一个",
-        Some((0, 0)),
-    );
+    sync_and_assert_no_echo(&nvim, "测试微服务\n\n没办法跳转到最后一个", Some((0, 0)));
     nvim.send_input("ll");
     assert_cursor(&nvim, 0, 6);
     nvim.send_input("x");
@@ -1223,7 +1213,10 @@ fn integ_06_multi_byte_chars() {
     assert_cursor(&nvim, 0, paren_byte + 1);
     nvim.send_input("ci(<Esc>");
     assert_eq!(
-        wait_for_text(&nvim, "y\u{0302}ay\u{0302}by\u{0302}cy\u{0302}d = functiony\u{0302}()"),
+        wait_for_text(
+            &nvim,
+            "y\u{0302}ay\u{0302}by\u{0302}cy\u{0302}d = functiony\u{0302}()"
+        ),
         "y\u{0302}ay\u{0302}by\u{0302}cy\u{0302}d = functiony\u{0302}()"
     );
 
@@ -1365,7 +1358,11 @@ fn integ_07_command_line_messages_write_and_incsearch() {
     assert_eq!(wait_for_text(&nvim, "geh-def-abc"), "geh-def-abc");
 
     // "Supports C-l" (search completion)
-    sync_and_assert_no_echo(&nvim, "1abc\n\n2abc blah\n3abc blah blah\n4abc", Some((0, 0)));
+    sync_and_assert_no_echo(
+        &nvim,
+        "1abc\n\n2abc blah\n3abc blah blah\n4abc",
+        Some((0, 0)),
+    );
     nvim.send_input("/2<C-l><C-l><CR>");
     assert_cursor(&nvim, 2, 0);
     nvim.send_input("/a<C-l><C-l><CR>");
@@ -1380,7 +1377,9 @@ fn integ_07_command_line_messages_write_and_incsearch() {
     sync_and_assert_no_echo(&nvim, "some text", Some((0, 0)));
     nvim.send_input(":call feedkeys(\":echo 'hello, world'\\<LT>CR>\")<CR>");
     let st = wait_for_state(&nvim, |s| {
-        s.message.as_deref().is_some_and(|m| m.contains("hello, world"))
+        s.message
+            .as_deref()
+            .is_some_and(|m| m.contains("hello, world"))
     });
     assert!(
         st.as_ref()
@@ -1435,20 +1434,27 @@ fn integ_07_command_line_messages_write_and_incsearch() {
     let m1 = wait_for_state(&nvim, |s| {
         s.message.as_deref().is_some_and(|m| m.contains("msg_two"))
     });
-    assert!(m1
-        .and_then(|s| s.message)
-        .is_some_and(|m| m.contains("msg_two")));
+    assert!(
+        m1.and_then(|s| s.message)
+            .is_some_and(|m| m.contains("msg_two"))
+    );
     nvim.send_input(":messages clear<CR>");
     nvim.send_input(":RefmdInvalidCmd<CR>");
     let m2 = wait_for_state(&nvim, |s| {
         s.message.as_deref().is_some_and(|m| m.contains("E492"))
     });
-    assert!(m2.and_then(|s| s.message).is_some_and(|m| m.contains("E492")));
+    assert!(
+        m2.and_then(|s| s.message)
+            .is_some_and(|m| m.contains("E492"))
+    );
     nvim.send_input("/nonexistent_pattern_xyz<CR>");
     let m3 = wait_for_state(&nvim, |s| {
         s.message.as_deref().is_some_and(|m| m.contains("E486"))
     });
-    assert!(m3.and_then(|s| s.message).is_some_and(|m| m.contains("E486")));
+    assert!(
+        m3.and_then(|s| s.message)
+            .is_some_and(|m| m.contains("E486"))
+    );
 }
 
 /// Suite 7b: Incremental search live cursor preview BEFORE <CR> (mode == Command) +
@@ -1628,9 +1634,7 @@ fn integ_09_system_clipboard_provider() {
     let mut yanked = None;
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     while std::time::Instant::now() < deadline {
-        if let Some(NvimEvent::ClipboardWrite(text)) =
-            nvim.recv_event(Duration::from_millis(100))
-        {
+        if let Some(NvimEvent::ClipboardWrite(text)) = nvim.recv_event(Duration::from_millis(100)) {
             yanked = Some(text);
             break;
         }
@@ -1696,9 +1700,7 @@ fn yank_emits_clipboard_write_and_set_clipboard_pastes() {
     let mut yanked = None;
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     while std::time::Instant::now() < deadline {
-        if let Some(NvimEvent::ClipboardWrite(text)) =
-            nvim.recv_event(Duration::from_millis(80))
-        {
+        if let Some(NvimEvent::ClipboardWrite(text)) = nvim.recv_event(Duration::from_millis(80)) {
             yanked = Some(text);
             break;
         }

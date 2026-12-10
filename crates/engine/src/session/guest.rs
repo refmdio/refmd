@@ -419,7 +419,8 @@ pub async fn link_info(
     link: Id,
     access_token: &[u8; 32],
 ) -> Result<LinkInfo, String> {
-    let url = Url::parse(&format!("{origin}/api/guests/link")).map_err(|error| error.to_string())?;
+    let url =
+        Url::parse(&format!("{origin}/api/guests/link")).map_err(|error| error.to_string())?;
     let body = guest_body(workspace, link, access_token).to_string();
     let response = http::request(
         "POST",

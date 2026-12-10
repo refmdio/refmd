@@ -12,10 +12,10 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::{Arc, LazyLock};
 
-use gpui_kit::component::{ActiveTheme as _, Theme};
 use gpui_kit::component::highlighter::{
     FontStyle, FontWeightContent, HighlightThemeStyle, SyntaxColors, ThemeStyle,
 };
+use gpui_kit::component::{ActiveTheme as _, Theme};
 use gpui_kit::{App, HighlightStyle, Hsla, transparent_black};
 use serde_json::{Value, json};
 use syntect::parsing::{ParseState, Scope, ScopeStack, SyntaxReference, SyntaxSet};
@@ -463,10 +463,7 @@ fn semantic_name(scope: Scope) -> Option<&'static str> {
         } else {
             Some("type")
         }
-    } else if is("entity.name.function")
-        || is("support.function")
-        || is("variable.function")
-    {
+    } else if is("entity.name.function") || is("support.function") || is("variable.function") {
         Some("function")
     } else if is("entity.name.type")
         || is("entity.name.class")

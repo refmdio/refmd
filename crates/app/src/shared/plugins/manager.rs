@@ -524,10 +524,7 @@ impl Registry {
             if *current == ids {
                 return;
             }
-            let diff = current
-                .symmetric_difference(&ids)
-                .cloned()
-                .collect();
+            let diff = current.symmetric_difference(&ids).cloned().collect();
             *current = ids;
             diff
         };

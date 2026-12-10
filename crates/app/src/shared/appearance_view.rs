@@ -960,7 +960,9 @@ impl Render for AppearancePanel {
                                     .small()
                                     .primary()
                                     .label(tr("theme.manage"))
-                                    .on_click(|_, window, cx| open_theme_browser_dialog(window, cx)),
+                                    .on_click(|_, window, cx| {
+                                        open_theme_browser_dialog(window, cx)
+                                    }),
                             )
                             .child({
                                 let (file, address) =
@@ -1148,7 +1150,11 @@ fn build_theme_cards(dark: bool, cx: &App) -> Vec<ThemeCardEntry> {
         });
     }
     for published in super::theme_builtin::published() {
-        let cfg = if dark { &published.dark } else { &published.light };
+        let cfg = if dark {
+            &published.dark
+        } else {
+            &published.light
+        };
         cards.push(ThemeCardEntry {
             choice: ThemeChoice::Published(published.slug.clone()),
             name: published.name.clone().into(),
@@ -1188,7 +1194,13 @@ fn render_mini_preview(p: PreviewPalette) -> impl IntoElement {
                         .gap_1()
                         .items_center()
                         .child(div().size(px(5.)).rounded_full().bg(p.muted.opacity(0.5)))
-                        .child(div().w(px(22.)).h(px(4.)).rounded_xs().bg(p.muted.opacity(0.4))),
+                        .child(
+                            div()
+                                .w(px(22.))
+                                .h(px(4.))
+                                .rounded_xs()
+                                .bg(p.muted.opacity(0.4)),
+                        ),
                 )
                 .child(
                     h_flex()
@@ -1199,9 +1211,27 @@ fn render_mini_preview(p: PreviewPalette) -> impl IntoElement {
                         .bg(p.primary.opacity(0.22))
                         .child(div().w(px(26.)).h(px(4.)).rounded_xs().bg(p.primary)),
                 )
-                .child(div().w(px(30.)).h(px(3.5)).rounded_xs().bg(p.muted.opacity(0.35)))
-                .child(div().w(px(24.)).h(px(3.5)).rounded_xs().bg(p.muted.opacity(0.35)))
-                .child(div().w(px(28.)).h(px(3.5)).rounded_xs().bg(p.muted.opacity(0.35))),
+                .child(
+                    div()
+                        .w(px(30.))
+                        .h(px(3.5))
+                        .rounded_xs()
+                        .bg(p.muted.opacity(0.35)),
+                )
+                .child(
+                    div()
+                        .w(px(24.))
+                        .h(px(3.5))
+                        .rounded_xs()
+                        .bg(p.muted.opacity(0.35)),
+                )
+                .child(
+                    div()
+                        .w(px(28.))
+                        .h(px(3.5))
+                        .rounded_xs()
+                        .bg(p.muted.opacity(0.35)),
+                ),
         )
         .child(
             v_flex()
@@ -1219,24 +1249,55 @@ fn render_mini_preview(p: PreviewPalette) -> impl IntoElement {
                         .border_b_1()
                         .border_color(p.border)
                         .child(
-                            div()
-                                .px_1p5()
-                                .py_0p5()
-                                .rounded_xs()
-                                .bg(p.bg)
-                                .child(div().w(px(22.)).h(px(3.5)).rounded_xs().bg(p.fg.opacity(0.75))),
+                            div().px_1p5().py_0p5().rounded_xs().bg(p.bg).child(
+                                div()
+                                    .w(px(22.))
+                                    .h(px(3.5))
+                                    .rounded_xs()
+                                    .bg(p.fg.opacity(0.75)),
+                            ),
                         )
-                        .child(div().w(px(18.)).h(px(3.5)).rounded_xs().bg(p.muted.opacity(0.4))),
+                        .child(
+                            div()
+                                .w(px(18.))
+                                .h(px(3.5))
+                                .rounded_xs()
+                                .bg(p.muted.opacity(0.4)),
+                        ),
                 )
                 .child(
                     v_flex()
                         .flex_1()
                         .p_2p5()
                         .gap_1p5()
-                        .child(div().w(px(58.)).h(px(6.)).rounded_xs().bg(p.fg.opacity(0.85)))
-                        .child(div().w_full().h(px(3.5)).rounded_xs().bg(p.muted.opacity(0.45)))
-                        .child(div().w(px(82.)).h(px(3.5)).rounded_xs().bg(p.muted.opacity(0.45)))
-                        .child(div().w(px(66.)).h(px(3.5)).rounded_xs().bg(p.muted.opacity(0.35)))
+                        .child(
+                            div()
+                                .w(px(58.))
+                                .h(px(6.))
+                                .rounded_xs()
+                                .bg(p.fg.opacity(0.85)),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .h(px(3.5))
+                                .rounded_xs()
+                                .bg(p.muted.opacity(0.45)),
+                        )
+                        .child(
+                            div()
+                                .w(px(82.))
+                                .h(px(3.5))
+                                .rounded_xs()
+                                .bg(p.muted.opacity(0.45)),
+                        )
+                        .child(
+                            div()
+                                .w(px(66.))
+                                .h(px(3.5))
+                                .rounded_xs()
+                                .bg(p.muted.opacity(0.35)),
+                        )
                         .child(
                             h_flex()
                                 .mt_1()
@@ -1258,7 +1319,8 @@ struct ThemeBrowserDialog {
 
 impl ThemeBrowserDialog {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder(tr("theme.search_placeholder")));
+        let search =
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr("theme.search_placeholder")));
         let _sub = cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 cx.notify();

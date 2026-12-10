@@ -378,7 +378,10 @@ pub fn write_typed(
             return Err(CliError::usage(format!("{target} is a folder")));
         }
         Some(item) => (item.resource, false),
-        None => (create_item(&mut engine, workspace, last, kind, parent)?, true),
+        None => (
+            create_item(&mut engine, workspace, last, kind, parent)?,
+            true,
+        ),
     };
     let changed = engine.set_document_text(workspace, resource, text, now())?;
     let verb = if created {

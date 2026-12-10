@@ -221,9 +221,7 @@ impl<B: Hooks> Workbench<B> {
         match tab.mode {
             Mode::Rendered | Mode::Preview => {
                 if let Some(rendered) = rendered {
-                    rendered.update(cx, |rendered, cx| {
-                        rendered.reveal_chars(range, window, cx)
-                    });
+                    rendered.update(cx, |rendered, cx| rendered.reveal_chars(range, window, cx));
                 } else {
                     editor.update(cx, |editor, cx| editor.reveal(range, window, cx));
                 }

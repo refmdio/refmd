@@ -48,7 +48,6 @@ impl Default for ViewState {
 }
 
 impl ViewState {
-
     fn set_text(&mut self, text: String) {
         if self.deck.is_none() || self.text != text {
             self.text = text;
@@ -365,8 +364,8 @@ impl SlidesPlugin {
 
 impl Plugin for SlidesPlugin {
     fn handle(&mut self, method: &str, params: Value) -> Result<Value, Error> {
-        let is_settings =
-            params["view"].as_str() == Some("settings") || params["place"].as_str() == Some("settings");
+        let is_settings = params["view"].as_str() == Some("settings")
+            || params["place"].as_str() == Some("settings");
         let key = Self::view_key(&params);
         match method {
             "plugin.activate" => {
@@ -480,7 +479,10 @@ mod tests {
             )
             .unwrap();
         let view = plugin
-            .handle("view.open", json!({ "view": "settings", "place": "settings" }))
+            .handle(
+                "view.open",
+                json!({ "view": "settings", "place": "settings" }),
+            )
             .unwrap();
         assert_eq!(view["template"], "settings");
         assert_eq!(view["data"]["theme_gaia"], true);

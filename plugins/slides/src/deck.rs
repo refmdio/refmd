@@ -76,13 +76,7 @@ pub fn parse(source: &str) -> Deck {
         let mut body_lines = Vec::new();
         let mut notes = Vec::new();
 
-        extract_comments_and_directives(
-            raw,
-            &mut global,
-            &mut local,
-            &mut body_lines,
-            &mut notes,
-        );
+        extract_comments_and_directives(raw, &mut global, &mut local, &mut body_lines, &mut notes);
 
         let body = body_lines.join("\n").trim().to_owned();
         let summary = summarize_slide(&body, idx + 1);
@@ -308,7 +302,14 @@ fn try_parse_directives(comment: &str, global: &mut Directives, local: &mut Dire
         };
         if !matches!(
             base_key,
-            "theme" | "size" | "paginate" | "header" | "footer" | "class" | "backgroundColor" | "color"
+            "theme"
+                | "size"
+                | "paginate"
+                | "header"
+                | "footer"
+                | "class"
+                | "backgroundColor"
+                | "color"
         ) {
             all_directives = false;
             break;
