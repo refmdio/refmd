@@ -765,6 +765,12 @@ impl Engine {
                     _ => Evaluation::ACCEPTED,
                 })
             }
+            Ok(AnyObject::AccountPreferences(prefs)) => {
+                if self.apply_account_preferences(account, &prefs)? {
+                    changes.account_messages = true;
+                }
+                Ok(Evaluation::ACCEPTED)
+            }
             Ok(_) => {
                 changes.account_messages = true;
                 Ok(Evaluation::ACCEPTED)

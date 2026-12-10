@@ -447,7 +447,8 @@ impl WorkspaceView {
             | AnyObject::EnrollmentReveal(_)
             | AnyObject::EnrollmentDecline(_)
             | AnyObject::AccountSecrets(_)
-            | AnyObject::ScopedKeysDelivery(_) => return Err(Rejection::Invalid),
+            | AnyObject::ScopedKeysDelivery(_)
+            | AnyObject::AccountPreferences(_) => return Err(Rejection::Invalid),
         }
         Ok(Admitted {
             object_type: object.object_type,

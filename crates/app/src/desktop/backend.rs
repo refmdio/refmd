@@ -536,9 +536,20 @@ pub(crate) mod shared_backend {
 
         fn set_setting(&self, name: &str, value: String) -> Reply<()> {
             let result = match self.engine.lock() {
-                Ok(engine) => engine
-                    .set_device_setting(&format!("ui.{name}"), Some(value.as_bytes()))
-                    .map_err(|error| error.to_string()),
+                Ok(mut engine) => {
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|elapsed| elapsed.as_millis() as u64)
+                        .unwrap_or(0);
+                    engine
+                        .set_ui_setting(name, &value, now)
+                        .map(|queued| {
+                            if queued && let Some(wake) = self.waker() {
+                                wake();
+                            }
+                        })
+                        .map_err(|error| error.to_string())
+                }
                 Err(_) => Err("The local database is unavailable.".to_owned()),
             };
             Box::pin(ready(result))

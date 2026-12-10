@@ -1,8 +1,8 @@
 //! Stored objects and channel messages (sync, sections 3 and 4).
 
 use crate::account::{
-    AccountRecord, AccountSecretsContext, EnrollmentDecline, EnrollmentRequest, EnrollmentResponse,
-    EnrollmentReveal, RecoveryBackup,
+    AccountPreferences, AccountRecord, AccountSecretsContext, EnrollmentDecline, EnrollmentRequest,
+    EnrollmentResponse, EnrollmentReveal, RecoveryBackup,
 };
 use crate::authorization::AuthorizationEntry;
 use crate::content::{
@@ -131,6 +131,7 @@ object_types! {
     AccountSecrets(AccountSecretsTransfer) = 6, Account;
     ScopedKeysDelivery(ScopedKeysDelivery) = 7, Account;
     EnrollmentDecline(EnrollmentDecline) = 8, Account;
+    AccountPreferences(AccountPreferences) = 9, Account;
     AuthorizationEntry(AuthorizationEntry) = 16, Workspace;
     WorkspaceKeyDelivery(WorkspaceKeyDelivery) = 17, Workspace;
     AuditKeyDelivery(AuditKeyDelivery) = 18, Workspace;

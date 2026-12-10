@@ -352,10 +352,13 @@ async fn answer(call: Call) -> Result<Reply, String> {
                     .and_then(|bytes| String::from_utf8(bytes).ok()),
             })
         }),
-        Call::SetSetting { name, value } => with_engine(|engine| {
-            engine.set_device_setting(&format!("ui.{name}"), Some(value.as_bytes()))?;
+        Call::SetSetting { name, value } => {
+            let queued = with_engine(|engine| engine.set_ui_setting(&name, &value, now()))?;
+            if queued {
+                changed();
+            }
             Ok(Reply::Done)
-        }),
+        }
         Call::OpenPresence {
             workspace,
             resource,

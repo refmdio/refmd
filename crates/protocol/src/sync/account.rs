@@ -105,6 +105,13 @@ impl AccountView {
                     .map_err(|_| Rejection::Invalid)?;
                 summary.signer_certificate = Some(decline.tbs.existing_certificate);
             }
+            AnyObject::AccountPreferences(prefs) => {
+                self.check_account(prefs.tbs.account)?;
+                let log = self.log.as_ref().ok_or(Rejection::Pending)?;
+                crate::account::verify_account_preferences(log, prefs)
+                    .map_err(|_| Rejection::Invalid)?;
+                summary.signer_certificate = Some(prefs.tbs.signer_certificate);
+            }
             AnyObject::AccountSecrets(transfer) => {
                 let log = self.log.as_ref().ok_or(Rejection::Pending)?;
                 let context = &transfer.context;

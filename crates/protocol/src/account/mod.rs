@@ -3,6 +3,7 @@
 
 mod enrollment;
 mod log;
+mod preferences;
 mod recovery;
 mod safety;
 mod secrets;
@@ -10,6 +11,7 @@ mod structures;
 
 pub use enrollment::*;
 pub use log::*;
+pub use preferences::*;
 pub use recovery::*;
 pub use safety::*;
 pub use secrets::*;

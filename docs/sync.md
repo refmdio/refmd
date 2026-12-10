@@ -147,7 +147,7 @@ enum {
     /* account scope */
     account_record(1), recovery_backup(2), enrollment_request(3),
     enrollment_response(4), enrollment_reveal(5), account_secrets(6),
-    scoped_keys_delivery(7), enrollment_decline(8),
+    scoped_keys_delivery(7), enrollment_decline(8), account_preferences(9),
     /* workspace scope */
     authorization_entry(16), workspace_key_delivery(17),
     audit_key_delivery(18), resource_keys(19), resource_key_excerpt(20),

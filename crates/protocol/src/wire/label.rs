@@ -118,6 +118,7 @@ labels!(signature: SignatureLabel {
     ENROLLMENT_DECLINE = "refmd.v1.enrollment-decline",
     MEMBER_PROFILE = "refmd.v1.member-profile",
     INVITATION = "refmd.v1.invitation",
+    ACCOUNT_PREFERENCES = "refmd.v1.account-preferences",
 });
 
 labels!(aead: AeadLabel {
@@ -133,6 +134,7 @@ labels!(aead: AeadLabel {
     ATTACHMENT_CHUNK = "refmd.v1.attachment-chunk",
     PRESENCE = "refmd.v1.presence",
     GUEST_DISPLAY_NAME = "refmd.v1.guest-display-name",
+    ACCOUNT_PREFERENCES = "refmd.v1.account-preferences",
 });
 
 labels!(hpke: HpkeLabel {
@@ -159,6 +161,7 @@ labels!(derivation: DerivationLabel {
     LINK_GRANT_KEY = "refmd.v1.link-grant-key",
     LINK_ACCESS_TOKEN = "refmd.v1.link-access-token",
     ENROLLMENT_NONCE = "refmd.v1.enrollment-nonce",
+    ACCOUNT_PREFERENCES_KEY = "refmd.v1.account-preferences-key",
 });
 
 labels!(hash: HashLabel {

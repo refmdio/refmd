@@ -1133,6 +1133,8 @@ only where this table says so.
 | `refmd.v1.enrollment-response` | Signature |
 | `refmd.v1.enrollment-reveal` | Signature |
 | `refmd.v1.enrollment-decline` | Signature |
+| `refmd.v1.account-preferences` | Signature and AEAD |
+| `refmd.v1.account-preferences-key` | Derivation |
 | `refmd.v1.member-profile` | Signature |
 | `refmd.v1.member-address` | AEAD |
 | `refmd.v1.member-name` | AEAD |

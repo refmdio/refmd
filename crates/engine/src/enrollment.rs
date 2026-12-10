@@ -775,6 +775,7 @@ impl Engine {
         for workspace in self.workspace_ids() {
             self.reread_deliveries(workspace, &mut changes)?;
         }
+        self.replay_stored_preferences()?;
         Ok(())
     }
 

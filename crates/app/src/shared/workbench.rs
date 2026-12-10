@@ -1028,6 +1028,7 @@ impl<B: Hooks> Workbench<B> {
             BackendEvent::Changed {
                 ref documents,
                 ref workspaces,
+                account,
                 ..
             } => {
                 if doc_only_live {
@@ -1041,6 +1042,10 @@ impl<B: Hooks> Workbench<B> {
                     self.refresh_lists(cx);
                     self.documents_changed(documents, true, window, cx);
                     self.close_tabs_of_lost_workspaces(workspaces, window, cx);
+                    if account {
+                        self.load_core_plugins_setting(window, cx);
+                        self.load_nvim_setting(window, cx);
+                    }
                 }
                 B::changed(self, &event, window, cx);
                 cx.notify();

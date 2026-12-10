@@ -215,8 +215,8 @@ fn records_round_trip_through_their_encoding() {
 
 #[test]
 fn permission_bits_beyond_the_defined_ones_are_rejected() {
-    assert_eq!(Permissions::from_bits(0x1000), Err(Error::InvalidValue));
-    assert!(Permissions::from_bits(0x0fff).is_ok());
+    assert_eq!(Permissions::from_bits(0x2000), Err(Error::InvalidValue));
+    assert!(Permissions::from_bits(0x1fff).is_ok());
     let names: Vec<&str> = Permissions::of(&[Permission::Share, Permission::Edit])
         .iter()
         .map(Permission::name)

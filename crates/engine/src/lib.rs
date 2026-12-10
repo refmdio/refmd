@@ -28,6 +28,7 @@ pub mod outbox;
 pub mod platform_keys;
 pub mod plugin_host;
 pub mod plugins;
+pub mod preferences;
 pub mod presence;
 pub mod publication;
 pub mod queries;
