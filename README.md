@@ -52,11 +52,14 @@ Full architecture, cryptography, and operations documentation is published on **
 
 ## Development
 
-Requirements:
+The development environment (Elixir 1.20 / OTP 29, pinned Rust toolchain, PostgreSQL 19, Wasmtime, and native GUI libraries) is managed with **Nix Flakes**:
 
-- Elixir 1.20 on Erlang/OTP 29
-- Rust via `rustup` (toolchain pinned in `rust-toolchain.toml`)
-- Docker, or PostgreSQL 19
+```sh
+nix develop              # Default development shell
+nix develop .#verify     # Includes ProVerif & hax for protocol verification
+```
+
+Inside `nix develop`, start PostgreSQL and run the server:
 
 ```sh
 docker compose up -d --wait
@@ -76,12 +79,14 @@ Build the official WASM plugins (bundled by the desktop client):
 (cd plugins && cargo build --release --target wasm32-unknown-unknown)
 ```
 
-Run tests, checks, and local ExDoc generation:
+Run tests, formatting, docs, and Nix checks:
 
 ```sh
 mix test
 mix precommit
 mix docs
+nix fmt
+nix flake check
 ```
 
 ## License
