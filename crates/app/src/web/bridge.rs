@@ -31,7 +31,7 @@ pub struct Bridge {
     next_id: Cell<u32>,
     events: RefCell<Option<mpsc::UnboundedReceiver<WorkerMessage>>>,
     _on_message: Closure<dyn FnMut(MessageEvent)>,
-    _on_error: Closure<dyn FnMut(web_sys::ErrorEvent)>,
+    _on_error: Closure<dyn FnMut(JsValue)>,
     _network: Vec<Closure<dyn FnMut()>>,
 }
 
@@ -92,8 +92,11 @@ impl Bridge {
         });
         worker.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
         let error_state = shared.clone();
-        let on_error = Closure::<dyn FnMut(web_sys::ErrorEvent)>::new(move |event: web_sys::ErrorEvent| {
-            let message = event.message();
+        let on_error = Closure::<dyn FnMut(JsValue)>::new(move |event: JsValue| {
+            let message = js_sys::Reflect::get(&event, &JsValue::from_str("message"))
+                .ok()
+                .and_then(|v| v.as_string())
+                .unwrap_or_default();
             let reason = if message.is_empty() {
                 "the engine worker failed".to_owned()
             } else {
