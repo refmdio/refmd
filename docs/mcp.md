@@ -9,36 +9,27 @@ and synchronized like any other change.
 
 ## 1. Setup
 
-RefMD separates **full-access devices** (your personal desktop or browser, which
-can decrypt every workspace in your account) from **restricted devices**
-(automation clients that only receive encryption keys for the specific
-workspaces and permissions you approve). Give the AI tool its own restricted
-device so it can only access the workspaces it needs:
+Give the AI tool a device of its own with limited access, so that it can use
+only the workspaces it needs:
 
-> **Prerequisites:** Your role in each workspace you want the AI tool to access
-> must include the `automation` permission (included by default for Owners and
-> Admins; workspace administrators can configure this in Workspace Settings →
-> Roles).
-
-1. Sign in with the command-line client as a restricted device, using a
-   separate data directory so its local database and keys stay isolated from
-   your personal CLI:
+1. Sign in with the command-line client as a device with limited access, in a
+   data directory of its own:
 
    ```sh
    refmd --data-dir ~/.local/share/refmd-mcp login --restricted --server https://refmd.example
    ```
 
-2. On an existing full-access device of your account (such as the RefMD desktop
-   or web app), approve the request with limited access: choose which
-   workspaces the AI tool may see and whether it may edit documents (or run
-   `refmd device add --restricted --workspace Notes [--edit]` on another CLI
-   device). Approve only if both devices display the exact same seven emoji.
+2. On a device of the account, approve the new device with limited access:
+   the prompt that RefMD shows for the request offers limited access, the
+   workspaces, and whether the device may change documents; or run
+   `refmd device add --restricted --workspace Notes [--edit]`. Approve only if
+   both devices show the same emoji.
 
-The new device's certificate records its allowed workspaces and permissions,
-and it receives encryption keys only for those workspaces (section 5). Without
-`--restricted`, `refmd login` requests full access, which would expose every
-workspace in your account to the AI tool; `refmd mcp` therefore refuses to run
-on a full-access device unless you explicitly pass `--full-device`.
+The device's certificate then names its workspaces and permissions, and it
+receives the keys of those workspaces only (section 5). Without `--restricted`,
+`refmd login` asks for full access, which suits a person's own command line but
+would give an AI tool every workspace of the account; `refmd mcp` therefore
+refuses to run on a device with full access unless `--full-device` is given.
 
 Then configure the AI tool to start `refmd mcp` with that data directory. Most
 tools accept a configuration like this:

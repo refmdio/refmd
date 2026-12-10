@@ -80,7 +80,7 @@ changes. If the request is denied, the client tells the user what may be lost.
 | Search | A full-text index of titles, bodies, and tags, with the trigram tokenizer, and the documents changed since they were indexed |
 | Outbox | Submissions that await the server's reply, in their exact bytes |
 | Attachments | Encrypted chunks, decrypted when displayed |
-| Device settings | Installed plugins and their grants, window layout, text size/zoom, attachment cache size limit, member addresses, verified members and identity keys, and local copies of synchronized personal preferences (bookmarks, default open mode, keyboard shortcuts, built-in core plugins, Neovim settings, appearance, and language) with per-setting timestamps so the newest change wins across devices |
+| Device settings | Installed plugins and their grants, window layout, text size/zoom, attachment cache size limit, member addresses, verified members and identity keys, and encrypted copies of synchronized account preferences (`bookmarks`, `open_mode`, `keymap`, `core_plugins`, `nvim_*`, `appearance`, `language`) with per-key LWW timestamps |
 
 Decrypted document text exists only inside the encrypted database and in
 memory.
@@ -90,12 +90,11 @@ interface language and the appearance, with the installed themes' records and
 settings, in the application data directory on desktop and in the browser's
 local storage on the web, and the theme packages, by hash, beside them or in
 the browser's cache storage ([Themes](themes.md), section 9). Once signed in on
-a full-access device, your appearance settings (light/dark mode, chosen theme,
-contrast enforcement, and ribbon visibility) and language choice are
-synchronized end-to-end encrypted across your own devices
-([Wire Format](crypto/wire-format.md), section 5.5), while installed theme
-packages and per-theme custom settings remain local to each device. None of
-these is part of any workspace.
+a full device, `appearance` (`mode`, `theme`, `enforce_contrast`, `show_ribbon`)
+and `language` synchronize end-to-end encrypted across the account's full
+devices via `AccountPreferences` (wire format, section 5.5), while installed
+theme packages and per-theme custom settings remain device-local. None of them
+is content of a workspace.
 
 ## 5. Consistency
 

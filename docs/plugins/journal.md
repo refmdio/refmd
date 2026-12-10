@@ -2,9 +2,9 @@
 
 The official journal, `org.refmd.journal`, keeps short entries, each with
 the time it was written, in documents of its type `journal` (requirement
-F-EXT-7). It is bundled with both clients, enabled by default for workspaces
-(workspace administrators can toggle it in Workspace Settings → Plugins), and
-runs inside the client like any plugin ([Plugins](../plugins.md)).
+F-EXT-7). It is bundled with both clients as a workspace-scoped plugin enabled
+by default, and runs inside the client like any plugin
+([Plugins](../plugins.md)).
 
 ## 1. Capabilities
 
@@ -15,8 +15,8 @@ documents, and makes no network requests.
 
 ## 2. Use
 
-**Open Journal** (available from the left-edge icon ribbon and the command
-palette) and **New Journal** open or create a journal: in a folder from the folder's menu in the
+**Open Journal** (available from the ribbon and command palette) and **New
+Journal** open or create a journal: in a folder from the folder's menu in the
 file tree, at the top of the workspace from the tree's menu below its rows, and
 in the folder shown from a new, empty tab or the command palette. It opens in
 the journal's view:

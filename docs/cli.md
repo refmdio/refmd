@@ -38,29 +38,24 @@ refmd login --server https://refmd.example             # an existing account
 `refmd account create` creates the account with the command-line client as
 its first device and prints the recovery key once.
 
-`refmd login` signs in to an existing account. Because encryption keys never
-live on the server, a new device cannot read your workspaces until an existing
-device (or your recovery key) transfers those keys to it
-([Key Hierarchy](crypto/key-hierarchy.md), section 2.5):
+`refmd login` signs in to an existing account. If the command-line client is
+not yet one of the account's devices, it is added in one of two ways
+(key hierarchy, section 2.5):
 
 - **From another device.** `refmd login` asks to join the account, and every
-  existing full-access device of the account that is online shows the request
-  with seven emoji, which `refmd login` prints by name. Confirm that both
-  devices show the same emoji and approve the request on the existing device
-  (or run `refmd device add` there). `refmd login` waits up to ten minutes for
-  approval.
+  full device of the account that is online shows the request with seven
+  emoji, which `refmd login` prints by name; the device is added once the user
+  approves on one of them after checking that the emoji match, or after
+  running `refmd device add` there. `refmd login` waits up to ten minutes for
+  this.
 - **With the recovery key.** `refmd login --recovery-key` reads the account's
-  recovery key from standard input and restores access without another device.
+  recovery key from standard input and adds the device with it.
 
-When approving a new device, you choose whether to grant it **full access**
-(every workspace in the account, suitable for your own terminal) or **limited
-access** (a *restricted device* that receives encryption keys only for the
-specific workspaces and permissions you pick—recommended for scripts and AI
-tools; see [Model Context Protocol Server](mcp.md)). Passing `--restricted` to
-`refmd login` prompts the approving device to choose limited access. Note that
-connecting a restricted device to a workspace requires your role in that
-workspace to include the `automation` permission (enabled by default for Owners
-and Admins).
+The other device chooses whether to give the new device full access or limited
+access to some workspaces. A device with limited access holds the keys of
+those workspaces only, and every command works only within them; it suits
+automation and AI tools ([Model Context Protocol Server](mcp.md)).
+`refmd login --restricted` tells the user to choose limited access.
 
 ### Global options
 
