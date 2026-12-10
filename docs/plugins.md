@@ -995,10 +995,12 @@ and its requests give the plugin the document.
 "settings": true
 ```
 
-The plugin's card in Plugins has a Settings button, which opens the view the
-plugin returns for `view.open` with `place` `settings`. The plugin keeps its
-settings on the device with `settings.set`; `plugin.activate` gives them to
-each new instance.
+When the plugin is enabled, its settings view is mounted directly as a page in
+**Settings** (for personal plugins) or **Workspace settings** (for workspace
+shared plugins), and its row in Plugins also links straight to that page. The
+client calls `view.open` with `place` `settings` and `view` `settings`. The
+plugin keeps its settings on the device with `settings.set`; `plugin.activate`
+gives them to each new instance.
 
 ### 6.17 Events
 

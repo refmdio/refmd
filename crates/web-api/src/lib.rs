@@ -554,20 +554,6 @@ pub enum Call {
     DeletePluginSecrets {
         plugin: String,
     },
-    /// The plugins the account's workspaces recommend, answered with
-    /// [`Reply::Recommended`].
-    RecommendedPlugins,
-    /// The plugins one workspace recommends, answered with
-    /// [`Reply::Recommended`].
-    WorkspaceRecommendedPlugins {
-        workspace: String,
-    },
-    /// Changes the plugins a workspace recommends, which needs
-    /// manage_workspace.
-    SetRecommendedPlugins {
-        workspace: String,
-        plugins: Vec<Recommendation>,
-    },
     /// The shared plugin enablement JSON stored in a workspace's encrypted
     /// plugin data; answered with [`Reply::Setting`].
     WorkspacePlugins {
@@ -610,17 +596,6 @@ pub struct AttachmentStatus {
     pub held: u32,
     /// The size of the contents, once every chunk is here.
     pub size: Option<u64>,
-}
-
-/// A plugin a workspace recommends.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Recommendation {
-    /// The workspace's name.
-    pub workspace: String,
-    pub id: String,
-    pub url: String,
-    /// The module's SHA-384 hash in hexadecimal.
-    pub hash: String,
 }
 
 /// A comment as a member sees it.
@@ -1194,9 +1169,6 @@ pub enum Reply {
         records: Option<String>,
         /// The modules the record names: hash and module in base64.
         modules: Vec<(String, String)>,
-    },
-    Recommended {
-        plugins: Vec<Recommendation>,
     },
     PluginHost {
         /// The plugin's response, as JSON: `{"result"}` or `{"error":

@@ -727,59 +727,6 @@ pub(super) async fn answer(call: Call) -> Result<Reply, String> {
                 )
             })
         }
-        Call::WorkspaceRecommendedPlugins { workspace } => {
-            let workspace = id(&workspace)?;
-            with_engine(|engine| {
-                let name = engine
-                    .workspaces()?
-                    .into_iter()
-                    .find(|summary| summary.workspace == workspace)
-                    .and_then(|summary| summary.name)
-                    .unwrap_or_default();
-                Ok(Reply::Recommended {
-                    plugins: engine
-                        .recommended_plugins(workspace)
-                        .into_iter()
-                        .map(|plugin| recommendation(&name, plugin))
-                        .collect(),
-                })
-            })
-        }
-        Call::SetRecommendedPlugins { workspace, plugins } => {
-            let workspace = id(&workspace)?;
-            let plugins = plugins
-                .into_iter()
-                .map(|plugin| {
-                    let bytes: Vec<u8> = (0..plugin.hash.len())
-                        .step_by(2)
-                        .map(|index| {
-                            u8::from_str_radix(plugin.hash.get(index..index + 2)?, 16).ok()
-                        })
-                        .collect::<Option<_>>()
-                        .ok_or_else(|| "not a module hash".to_owned())?;
-                    Ok(refmd_protocol::authorization::RecommendedPlugin {
-                        id: plugin.id.into_bytes(),
-                        url: plugin.url.into_bytes(),
-                        module: refmd_protocol::wire::Hash(
-                            bytes
-                                .try_into()
-                                .map_err(|_| "not a module hash".to_owned())?,
-                        ),
-                    })
-                })
-                .collect::<Result<Vec<_>, String>>()?;
-            change(|engine| engine.set_recommended_plugins(workspace, plugins, now()))
-        }
-        Call::RecommendedPlugins => with_engine(|engine| {
-            let mut plugins = Vec::new();
-            for workspace in engine.workspaces()? {
-                let name = workspace.name.clone().unwrap_or_default();
-                for plugin in engine.recommended_plugins(workspace.workspace) {
-                    plugins.push(recommendation(&name, plugin));
-                }
-            }
-            Ok(Reply::Recommended { plugins })
-        }),
         Call::PluginHost {
             plugin,
             types,
@@ -1264,22 +1211,4 @@ async fn storage_quota() -> Option<u64> {
     let estimate = wasm_bindgen_futures::JsFuture::from(promise).await.ok()?;
     let quota = Reflect::get(&estimate, &"quota".into()).ok()?.as_f64()?;
     (quota > 0.).then_some(quota as u64)
-}
-
-/// A plugin a workspace recommends, as the page lists it.
-fn recommendation(
-    workspace: &str,
-    plugin: refmd_protocol::authorization::RecommendedPlugin,
-) -> super::messages::Recommendation {
-    super::messages::Recommendation {
-        workspace: workspace.to_owned(),
-        id: String::from_utf8_lossy(&plugin.id).into_owned(),
-        url: String::from_utf8_lossy(&plugin.url).into_owned(),
-        hash: plugin
-            .module
-            .0
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect(),
-    }
 }
