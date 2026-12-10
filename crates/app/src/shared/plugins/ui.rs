@@ -695,6 +695,10 @@ impl<B: Hooks> Workbench<B> {
         let subscription = cx.subscribe(view, |this, view, event, cx| match event {
             // What the plugin opened shows in the next frame.
             PluginViewEvent::Answered => cx.notify(),
+            PluginViewEvent::AttachRequest { target } => {
+                this.pending_plugin_attach = Some((view.clone(), target.clone()));
+                cx.notify();
+            }
             PluginViewEvent::Wrote => {
                 this.plugins_wrote(cx);
                 // Other views of the same document, as in another pane,

@@ -94,6 +94,12 @@ type PopstateHandler = (
     Task<()>,
 );
 
+type FileDropHandler = (
+    wasm_bindgen::closure::Closure<dyn FnMut(web_sys::DragEvent)>,
+    wasm_bindgen::closure::Closure<dyn FnMut(web_sys::DragEvent)>,
+    Task<()>,
+);
+
 /// The root view of the web client.
 pub struct WebShell {
     bridge: Option<Rc<Bridge>>,
@@ -132,6 +138,7 @@ pub struct WebShell {
     _plugin_tasks: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
     _popstate: Option<PopstateHandler>,
+    _file_drop: Option<FileDropHandler>,
 }
 
 impl WebShell {
@@ -180,6 +187,7 @@ impl WebShell {
             _plugin_tasks: None,
             _subscriptions: Vec::new(),
             _popstate: None,
+            _file_drop: None,
         };
         // At most a few hundred milliseconds; the screen is then drawn with
         // whatever fonts are in, fallbacks included.
@@ -674,6 +682,7 @@ impl WebShell {
             });
         self._subscriptions = vec![subscription];
         self.install_popstate(view.clone(), window, cx);
+        self.install_file_drop(view.clone(), window, cx);
         self.screen = Screen::Workbench(view, backend.clone());
         if let Some(prompts) = self.pending_enrollment_prompts.take() {
             backend.report(WorkerMessage::EnrollmentPrompts { prompts });
@@ -738,6 +747,100 @@ impl WebShell {
         self._popstate = Some((closure, task));
     }
 
+    fn install_file_drop(
+        &mut self,
+        workbench: Entity<Workbench<WebBackend<Bridge>>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use futures::StreamExt as _;
+        use wasm_bindgen::JsCast as _;
+        if let Some((old_over, old_drop, _)) = self._file_drop.take()
+            && let Some(browser) = web_sys::window()
+        {
+            let _ = browser
+                .remove_event_listener_with_callback("dragover", old_over.as_ref().unchecked_ref());
+            let _ = browser
+                .remove_event_listener_with_callback("drop", old_drop.as_ref().unchecked_ref());
+        }
+        let Some(browser) = web_sys::window() else {
+            return;
+        };
+        let (tx, mut rx) = futures::channel::mpsc::unbounded::<Vec<(String, Vec<u8>)>>();
+        let on_dragover = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::DragEvent)>::new(
+            move |event: web_sys::DragEvent| {
+                let has_files = event
+                    .data_transfer()
+                    .map(|dt| {
+                        dt.types()
+                            .iter()
+                            .any(|t| t.as_string().as_deref() == Some("Files"))
+                    })
+                    .unwrap_or(false);
+                if has_files {
+                    event.prevent_default();
+                }
+            },
+        );
+        let on_drop = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::DragEvent)>::new(
+            move |event: web_sys::DragEvent| {
+                let Some(files) = event.data_transfer().and_then(|dt| dt.files()) else {
+                    return;
+                };
+                if files.length() == 0 {
+                    return;
+                }
+                event.prevent_default();
+                let mut list = Vec::with_capacity(files.length() as usize);
+                for i in 0..files.length() {
+                    if let Some(file) = files.get(i) {
+                        list.push(file);
+                    }
+                }
+                let tx = tx.clone();
+                wasm_bindgen_futures::spawn_local(async move {
+                    let mut loaded = Vec::with_capacity(list.len());
+                    for file in list {
+                        let name = file.name();
+                        if let Ok(buf) =
+                            wasm_bindgen_futures::JsFuture::from(file.array_buffer()).await
+                        {
+                            let bytes = js_sys::Uint8Array::new(&buf).to_vec();
+                            loaded.push((name, bytes));
+                        }
+                    }
+                    if !loaded.is_empty() {
+                        let _ = tx.unbounded_send(loaded);
+                    }
+                });
+            },
+        );
+        if browser
+            .add_event_listener_with_callback("dragover", on_dragover.as_ref().unchecked_ref())
+            .is_err()
+            || browser
+                .add_event_listener_with_callback("drop", on_drop.as_ref().unchecked_ref())
+                .is_err()
+        {
+            return;
+        }
+        let task = cx.spawn_in(window, async move |_, cx| {
+            while let Some(files) = rx.next().await {
+                if cx
+                    .update(|window, cx| {
+                        workbench.update(cx, |workbench, cx| {
+                            workbench.attach_dropped_bytes(files, window, cx);
+                        });
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        self._file_drop = Some((on_dragover, on_drop, task));
+    }
+
     /// Opens a share link directly inside the shared `Workbench`, using
     /// `WebBackend::new_guest` so the editor, rendered preview, renderers,
     /// outline, comments, presence, and chrome are 100% shared with accounts.
@@ -778,6 +881,7 @@ impl WebShell {
             workbench
         });
         self._subscriptions.clear();
+        self.install_file_drop(view.clone(), window, cx);
         self.screen = Screen::Workbench(view, backend.clone());
         if let Some(prompts) = self.pending_enrollment_prompts.take() {
             backend.report(WorkerMessage::EnrollmentPrompts { prompts });

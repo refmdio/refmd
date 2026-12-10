@@ -143,6 +143,10 @@ pub enum PluginViewEvent {
     /// The plugin answered an event of the view, in which it may have
     /// opened a document or a view.
     Answered,
+    /// The user clicked an attach button (`data-action="attach"`) inside the
+    /// plugin view; the host should pick a file, encrypt/attach it to this
+    /// document, and call [`PluginView::deliver_attachment`].
+    AttachRequest { target: String },
 }
 
 /// The state of a field: one line, or several.
@@ -506,6 +510,13 @@ impl PluginView {
     /// Updates the signed-in user's display name once loaded from the backend.
     pub fn set_author(&mut self, author: Option<String>) {
         self.author = author.filter(|a| !a.trim().is_empty());
+    }
+
+    /// Delivers a host-created E2EE attachment Markdown link (e.g. from the
+    /// file picker or drag-and-drop) back to the plugin view as an `"attached"`
+    /// event on `target`.
+    pub fn deliver_attachment(&mut self, target: &str, link: String, cx: &mut Context<Self>) {
+        self.event(target, "attached", Value::String(link), cx);
     }
 
     /// An attachment viewer tab (section 6.19), given both the document and
@@ -2133,10 +2144,19 @@ impl PluginView {
             .then(|| form_of(&self.markup, &id))
             .flatten();
         // A submit button submits its form, as Enter in its fields does.
+        let is_attach = element.attribute("data-action") == Some("attach");
         let pressed = id.clone();
-        let activate = move |this: &mut Self, cx: &mut Context<Self>| match &form {
-            Some(form) => this.event(form, "submit", Value::String(pressed.clone()), cx),
-            None => this.press(&pressed, cx),
+        let activate = move |this: &mut Self, cx: &mut Context<Self>| {
+            if is_attach {
+                cx.emit(PluginViewEvent::AttachRequest {
+                    target: pressed.clone(),
+                });
+                return;
+            }
+            match &form {
+                Some(form) => this.event(form, "submit", Value::String(pressed.clone()), cx),
+                None => this.press(&pressed, cx),
+            }
         };
         let keyed = activate.clone();
         control

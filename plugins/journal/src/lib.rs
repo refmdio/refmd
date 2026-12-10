@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 use view::{PAGE, State};
 
 refmd_plugin_sdk::manifest!(
-    r#"{"id":"org.refmd.journal","name":{"en":"Journal","ja":"ジャーナル"},"version":"0.1.0","publisher":"RefMD","description":{"en":"Short entries with the time they were written, in a timeline, with tags and the activity of the last weeks.","ja":"日時付きの短いメモをタイムラインに書き留めます。タグで絞り込め、書いた日を一覧できます。"},"format":1,"contributes":{"document_types":[{"id":"journal","name":{"en":"Journal","ja":"ジャーナル"},"icon":"notebook-pen"}],"commands":[{"id":"open-journal","title":{"en":"Open Journal","ja":"ジャーナルを開く"},"icon":"notebook-pen","ribbon":true}]},"messages":{"en":{"entries":"Entries","tags":"Tags","days":"Days","today":"Today","activity":"Activity","search":"Search entries","placeholder":"What's on your mind?","new-entry":"New entry","insert-tag":"Insert a tag","insert-task":"Insert a task","save":"Save","clear":"Clear","more":"Show more","previous-month":"Previous month","next-month":"Next month","frequent-tags":"Tags","actions":"Actions","edit":"Edit","delete":"Delete","cancel":"Cancel","reply":"Reply","reply-placeholder":"Write a reply…","send-reply":"Reply","delete-reply":"Delete reply","write-reply":"Write a reply first.","empty":"No entries yet. Write the first one above.","no-matches":"No entries match.","write-first":"Write something to add first.","cannot-empty":"An entry needs some text. Delete it from its menu instead.","changed-elsewhere":"The entry was changed elsewhere meanwhile. It shows as it is now."},"ja":{"entries":"メモ","tags":"タグ","days":"日数","today":"今日","activity":"アクティビティ","search":"メモを検索","placeholder":"いま考えていること","new-entry":"新しいメモ","insert-tag":"タグを挿入","insert-task":"タスクを挿入","save":"保存","clear":"解除","more":"さらに表示","previous-month":"前の月","next-month":"次の月","frequent-tags":"よく使うタグ","actions":"操作","edit":"編集","delete":"削除","cancel":"キャンセル","reply":"返信","reply-placeholder":"返信を書く…","send-reply":"返信","delete-reply":"返信を削除","write-reply":"返信内容を入力してください。","empty":"まだメモはありません。上の欄に書き留めてみましょう。","no-matches":"一致するメモはありません。","write-first":"書き留める内容を入力してください。","cannot-empty":"メモは空にできません。消すときはメニューから削除してください。","changed-elsewhere":"このメモは他の場所で変更されていました。今の内容を表示しています。"}}}"#
+    r#"{"id":"org.refmd.journal","name":{"en":"Journal","ja":"ジャーナル"},"version":"0.1.0","publisher":"RefMD","description":{"en":"Short entries with the time they were written, in a timeline, with tags and the activity of the last weeks.","ja":"日時付きの短いメモをタイムラインに書き留めます。タグで絞り込め、書いた日を一覧できます。"},"format":1,"contributes":{"document_types":[{"id":"journal","name":{"en":"Journal","ja":"ジャーナル"},"icon":"notebook-pen"}],"commands":[{"id":"open-journal","title":{"en":"Open Journal","ja":"ジャーナルを開く"},"icon":"notebook-pen","ribbon":true}]},"messages":{"en":{"entries":"Entries","tags":"Tags","days":"Days","today":"Today","activity":"Activity","search":"Search entries","placeholder":"What's on your mind?","new-entry":"New entry","insert-tag":"Insert a tag","insert-task":"Insert a task","attach-file":"Attach file","save":"Save","clear":"Clear","more":"Show more","previous-month":"Previous month","next-month":"Next month","frequent-tags":"Tags","actions":"Actions","edit":"Edit","delete":"Delete","cancel":"Cancel","reply":"Reply","reply-placeholder":"Write a reply…","send-reply":"Reply","delete-reply":"Delete reply","write-reply":"Write a reply first.","empty":"No entries yet. Write the first one above.","no-matches":"No entries match.","write-first":"Write something to add first.","cannot-empty":"An entry needs some text. Delete it from its menu instead.","changed-elsewhere":"The entry was changed elsewhere meanwhile. It shows as it is now."},"ja":{"entries":"メモ","tags":"タグ","days":"日数","today":"今日","activity":"アクティビティ","search":"メモを検索","placeholder":"いま考えていること","new-entry":"新しいメモ","insert-tag":"タグを挿入","insert-task":"タスクを挿入","attach-file":"ファイルを添付","save":"保存","clear":"解除","more":"さらに表示","previous-month":"前の月","next-month":"次の月","frequent-tags":"よく使うタグ","actions":"操作","edit":"編集","delete":"削除","cancel":"キャンセル","reply":"返信","reply-placeholder":"返信を書く…","send-reply":"返信","delete-reply":"返信を削除","write-reply":"返信内容を入力してください。","empty":"まだメモはありません。上の欄に書き留めてみましょう。","no-matches":"一致するメモはありません。","write-first":"書き留める内容を入力してください。","cannot-empty":"メモは空にできません。消すときはメニューから削除してください。","changed-elsewhere":"このメモは他の場所で変更されていました。今の内容を表示しています。"}}}"#
 );
 
 refmd_plugin_sdk::templates! {
@@ -162,6 +162,16 @@ impl Journal {
                     state.draft.push('\n');
                 }
                 state.draft.push_str("- [ ] ");
+            }
+            ("attach-file" | "composer", "attached") if state.editable => {
+                let link = text_of(value);
+                if !link.trim().is_empty() {
+                    if !state.draft.is_empty() && !state.draft.ends_with('\n') {
+                        state.draft.push('\n');
+                    }
+                    state.draft.push_str(link.trim());
+                    state.draft.push('\n');
+                }
             }
             ("clear", _) => {
                 state.tag = None;

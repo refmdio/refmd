@@ -418,9 +418,28 @@ impl Hooks for Backend {
         window: &mut Window,
         cx: &mut Context<Workbench>,
     ) {
-        for path in paths.iter().filter(|path| path.is_file()) {
-            workbench.attach_path(path, window, cx);
+        if workbench.editor.is_some() {
+            for path in paths.iter().filter(|path| path.is_file()) {
+                workbench.attach_path(path, window, cx);
+            }
+            return;
         }
+        let mut files = Vec::new();
+        for path in paths.iter().filter(|path| path.is_file()) {
+            let name = path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            match std::fs::read(path) {
+                Ok(data) => files.push((name, data)),
+                Err(error) => crate::shared::workbench::notify(
+                    window,
+                    tr_with("attach.read_failed", &[("error", &error.to_string())]),
+                    cx,
+                ),
+            }
+        }
+        workbench.attach_dropped_bytes(files, window, cx);
     }
 
     fn import_dropped(

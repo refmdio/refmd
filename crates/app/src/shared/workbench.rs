@@ -467,6 +467,8 @@ pub struct Workbench<B: Hooks> {
     pub(crate) settings_view: Option<WeakEntity<super::settings_view::PagedView>>,
     /// The last route emitted via [`WorkbenchEvent::RouteChanged`].
     last_emitted_route: Option<AppRoute>,
+    /// A pending file-picker attachment requested by a plugin view (e.g. Journal).
+    pub(crate) pending_plugin_attach: Option<(Entity<super::plugins::view::PluginView>, String)>,
 }
 
 impl<B: Hooks> EventEmitter<WorkbenchEvent> for Workbench<B> {}
@@ -565,6 +567,7 @@ impl<B: Hooks> Workbench<B> {
             pending_route: None,
             settings_view: None,
             last_emitted_route: None,
+            pending_plugin_attach: None,
         };
         if workbench.is_guest() {
             workbench.editing.open_mode = super::layout::OpenMode::Rendered;
@@ -751,6 +754,129 @@ impl<B: Hooks> Workbench<B> {
         let replace = self.last_emitted_route.is_none();
         self.last_emitted_route = Some(route.clone());
         cx.emit(WorkbenchEvent::RouteChanged { route, replace });
+    }
+
+    fn active_plugin_view(
+        &self,
+    ) -> Option<(ItemId, ItemId, Entity<super::plugins::view::PluginView>)> {
+        let focused = self.editing.layout.focused;
+        let (workspace, resource) = self
+            .editing
+            .layout
+            .active_tab()
+            .and_then(super::layout::Tab::document)?;
+        let view = self
+            .editing
+            .open
+            .get(&(focused, workspace, resource))
+            .and_then(|open| open.view.clone())?;
+        Some((workspace, resource, view))
+    }
+
+    fn plugin_view_document(
+        &self,
+        view: &Entity<super::plugins::view::PluginView>,
+    ) -> Option<(ItemId, ItemId)> {
+        self.editing
+            .open
+            .iter()
+            .find(|(_, open)| open.view.as_ref() == Some(view))
+            .map(|(&(_, workspace, resource), _)| (workspace, resource))
+    }
+
+    fn apply_pending_plugin_attach(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((view, target)) = self.pending_plugin_attach.take() else {
+            return;
+        };
+        let Some((workspace, resource)) = self.plugin_view_document(&view) else {
+            return;
+        };
+        let picked = B::open_file(self, Vec::new(), window, cx);
+        let backend = self.backend.clone();
+        cx.spawn_in(window, async move |_, cx| {
+            let Some((name, content)) = picked.await else {
+                return;
+            };
+            let result = backend
+                .attach_bytes(workspace, resource, name.clone(), content)
+                .await;
+            cx.update(|window, cx| match result {
+                Ok((_, relative_path)) => {
+                    let link = super::preview::attachment_link(&name, &relative_path);
+                    view.update(cx, |view, cx| view.deliver_attachment(&target, link, cx));
+                }
+                Err(error) => notify(window, error, cx),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Encrypts and attaches dropped files (from Web DataTransfer or Desktop
+    /// drag-and-drop) to the active Markdown editor or plugin view (e.g. Journal).
+    pub fn attach_dropped_bytes(
+        &mut self,
+        files: Vec<(String, Vec<u8>)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if files.is_empty() {
+            return;
+        }
+        let backend = self.backend.clone();
+        if let Some(editor) = self.editor.clone() {
+            let (workspace, resource) = {
+                let editor = editor.read(cx);
+                (editor.workspace(), editor.resource())
+            };
+            cx.spawn_in(window, async move |_, cx| {
+                for (name, bytes) in files {
+                    let result = backend
+                        .attach_bytes(workspace, resource, name.clone(), bytes)
+                        .await;
+                    let keep = cx
+                        .update(|window, cx| match result {
+                            Ok((_, relative_path)) => {
+                                let link = super::preview::attachment_link(&name, &relative_path);
+                                editor.update(cx, |editor, cx| {
+                                    editor.insert_attachment_link(&link, window, cx)
+                                });
+                            }
+                            Err(error) => notify(window, error, cx),
+                        })
+                        .is_ok();
+                    if !keep {
+                        break;
+                    }
+                }
+            })
+            .detach();
+            return;
+        }
+        if let Some((workspace, resource, view)) = self.active_plugin_view() {
+            cx.spawn_in(window, async move |_, cx| {
+                for (name, bytes) in files {
+                    let result = backend
+                        .attach_bytes(workspace, resource, name.clone(), bytes)
+                        .await;
+                    let keep = cx
+                        .update(|window, cx| match result {
+                            Ok((_, relative_path)) => {
+                                let link = super::preview::attachment_link(&name, &relative_path);
+                                view.update(cx, |view, cx| {
+                                    view.deliver_attachment("composer", link, cx)
+                                });
+                            }
+                            Err(error) => notify(window, error, cx),
+                        })
+                        .is_ok();
+                    if !keep {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
     }
 
     /// Whether this device may change the documents of `workspace`; a
@@ -2773,6 +2899,7 @@ impl<B: Hooks> Render for Workbench<B> {
         self.sync_tree_decorations(cx);
         self.sync_client_calls(window, cx);
         self.apply_openings(window, cx);
+        self.apply_pending_plugin_attach(window, cx);
         if let Some(resource) = self.pending_open
             && self.workspace.is_some()
             && self.documents.iter().any(|doc| doc.resource == resource)
