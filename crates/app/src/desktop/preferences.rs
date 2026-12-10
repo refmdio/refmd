@@ -201,7 +201,48 @@ impl Render for PreferencesPanel {
                 )
             })
             .child(self.appearance.clone())
+            .child(crate::shared::settings_view::setting_row(
+                tr("settings.agent_skill_label"),
+                Some(tr("settings.agent_skill_hint")),
+                {
+                    use gpui_kit::component::Sizable as _;
+                    gpui_kit::component::button::Button::new("install-agent-skill")
+                        .small()
+                        .outline()
+                        .label(tr("settings.agent_skill_install"))
+                        .on_click(|_, window, cx| match install_agent_skill() {
+                            Ok(path) => crate::shared::workbench::notify(
+                                window,
+                                tr_with(
+                                    "settings.agent_skill_installed",
+                                    &[("path", &path.display().to_string())],
+                                ),
+                                cx,
+                            ),
+                            Err(error) => crate::shared::workbench::notify(
+                                window,
+                                tr_with("settings.agent_skill_failed", &[("error", &error)]),
+                                cx,
+                            ),
+                        })
+                },
+                cx,
+            ))
     }
+}
+
+const AGENT_SKILL_MD: &str = include_str!("../../../cli/assets/SKILL.md");
+
+fn install_agent_skill() -> Result<std::path::PathBuf, String> {
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(std::path::PathBuf::from)
+        .ok_or_else(|| "home directory not found".to_owned())?;
+    let dir = home.join(".agents").join("skills").join("refmd");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let path = dir.join("SKILL.md");
+    std::fs::write(&path, AGENT_SKILL_MD).map_err(|e| e.to_string())?;
+    Ok(path)
 }
 
 #[cfg(test)]

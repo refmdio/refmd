@@ -12,6 +12,7 @@ mod mcp;
 mod path;
 mod remote;
 mod share;
+mod skill;
 #[cfg(test)]
 mod testing;
 
@@ -42,7 +43,12 @@ use crate::remote::{Offline, Online, Remote};
 const KEY_SERVICE: &str = "RefMD command line";
 
 #[derive(Parser)]
-#[command(name = "refmd", version, about = "The RefMD command-line client")]
+#[command(
+    name = "refmd",
+    version,
+    about = "The RefMD command-line client",
+    after_help = "AI agents: run `refmd skill install` (or `refmd skill print`) to install or read the RefMD agent skill."
+)]
 struct Cli {
     #[command(flatten)]
     global: Global,
@@ -267,6 +273,9 @@ enum Command {
     },
     /// Works with documents through an E2EE share link as a guest.
     Share(share::ShareArgs),
+    /// Installs or prints the built-in AI agent skill (`SKILL.md`).
+    #[command(subcommand)]
+    Skill(skill::SkillCommand),
 }
 
 #[derive(Args)]
@@ -553,8 +562,12 @@ fn change(
 }
 
 fn run(cli: Cli) -> Result<Report, CliError> {
+    if let Command::Skill(command) = cli.command {
+        return skill::run(command);
+    }
     let context = Context::new(&cli.global)?;
     match cli.command {
+        Command::Skill(_) => unreachable!(),
         Command::Login {
             browser,
             recovery_key,
