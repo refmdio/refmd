@@ -70,8 +70,9 @@ Common servers accept these credentials:
 ## 3. Synchronization
 
 A synchronization runs when the user runs **Git: Synchronize** (also available
-from the ribbon), clicks **Sync now** in the panel/dialog, and every 15 minutes
-while the client runs, for each workspace that has a repository.
+from the left-edge icon ribbon), clicks **Sync now** in the Git panel or
+configuration dialog, and automatically every 15 minutes while the client is
+open, for each workspace that has a repository configured.
 
 1. The plugin asks the server for the branch's commit and reads the
    workspace's Markdown documents.

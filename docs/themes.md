@@ -416,13 +416,14 @@ Themes are installed like plugins ([Plugins](plugins.md), section 8):
   its settings;
 - uninstalling removes the package and its settings.
 
-Installed theme packages and their per-theme settings remain device-local
-([Local storage](storage.md), section 4) and are not shared through workspaces.
-When signed in on a full device, the user's appearance preferences (selected
-theme, light/dark/system mode, contrast enforcement, and ribbon visibility)
-synchronize end-to-end encrypted across the account's full devices via
-`AccountPreferences` (built-in and published themes apply automatically; an
-installed theme applies on devices that have it installed).
+Installed theme packages and their per-theme custom settings stay on the device
+where you installed them ([Local storage](storage.md), section 4) and are not
+shared with other workspace members. When you are signed in on a full-access
+device, your appearance choices—selected theme, light/dark/system mode, minimum
+contrast enforcement, and left-edge ribbon visibility—are synchronized
+end-to-end encrypted across your own devices (built-in and bundled themes apply
+automatically; a custom installed theme applies on every device where that
+theme package is installed).
 
 ## 10. Plugin Views
 

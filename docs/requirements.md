@@ -17,14 +17,14 @@ product does and the qualities it must have.
   edits merge without conflicts.
 - **F-EDIT-2** A document can be shown as plain Markdown, as the view (the
   rendered document, read-only), or in rendered editing (WYSIWYG); the mode
-  is chosen per tab, with an optional WASI-sandboxed Neovim mode. A split view
-  shows plain Markdown with the view in a pane beside it, which shows the text
-  as it is typed and follows the documents the plain pane shows. How documents
-  open, in one of these or as a split view, is a personal preference
-  synchronized end-to-end encrypted across the account's full devices; it
-  applies to a document opened anew, and a document the pane has a tab of shows
-  as it was left. A document of a plugin's type shows in its plugin's view, in
-  one pane.
+  is chosen per tab, with an optional sandboxed Neovim editing mode (running
+  inside WebAssembly). A split view shows plain Markdown with the view in a
+  pane beside it, which shows the text as it is typed and follows the documents
+  the plain pane shows. How documents open, in one of these or as a split view,
+  is a personal preference synchronized end-to-end encrypted across the
+  account's full-access devices; it applies to a document opened anew, and a
+  document the pane has a tab of shows as it was left. A document of a plugin's
+  type shows in its plugin's view, in one pane.
 - **F-EDIT-3** Documents open in tabs, and the window can be split into
   multiple panes. The layout is restored when the application restarts.
 - **F-EDIT-4** A command palette lists every command. Users can change keyboard

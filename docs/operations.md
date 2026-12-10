@@ -1,10 +1,10 @@
 # Operating a Server
 
 This document describes how to run a RefMD server: its components, its
-configuration, backups, and upgrades. The server never holds keys that decrypt
-protected content, so its operator cannot read workspaces, and losing the
-server's data loses ciphertext that clients may still hold locally (threat
-model, N1).
+configuration, backups, and upgrades. Because RefMD is end-to-end encrypted,
+the server never holds keys that decrypt user content—the operator cannot read
+workspaces, and losing the server's data loses encrypted copies that clients
+may still hold locally ([Threat Model](security/threat-model.md), N1).
 
 ## 1. Components
 
@@ -42,10 +42,10 @@ The server reads its configuration from environment variables when it starts.
 | `REFMD_S3_ENDPOINT`, `REFMD_S3_BUCKET`, `REFMD_S3_REGION`, `REFMD_S3_PREFIX`, `REFMD_S3_ACCESS_KEY_ID`, `REFMD_S3_SECRET_ACCESS_KEY` | An S3-compatible bucket for attachments, used instead of the directory when `REFMD_S3_BUCKET` is set; the region is `us-east-1` by default |
 | `REFMD_PUBLICATION_URL` | A separate origin, such as `https://pages.example.com`, from which published pages are served; it must reach the same server |
 | `REFMD_TRASH_RETENTION_DAYS`, `REFMD_HISTORY_RETENTION_DAYS` | Bounds and default of the retention periods that workspaces choose, as `MIN:MAX:DEFAULT`; `1:365:30` and `1:3650:365` by default |
-| `REFMD_WORKSPACE_QUOTA_MB`, `REFMD_ACCOUNT_QUOTA_MB` | Storage quotas per workspace and per account, in mebibytes; unlimited when unset (synchronization, section 13). Everything stored in a workspace, by any member or guest, counts toward the quota of the account that created it |
+| `REFMD_WORKSPACE_QUOTA_MB`, `REFMD_ACCOUNT_QUOTA_MB` | Storage quotas per workspace and per account, in mebibytes; unlimited when unset ([Synchronization and Server API](sync.md), section 13). Everything stored in a workspace, by any member or guest, counts toward the quota of the account that created it |
 | `REFMD_MAX_ATTACHMENT_MB` | Maximum size of a single attachment in mebibytes; `100` (100 MiB) by default. Advertised to clients via `GET /api/server` (`limits.attachment_bytes`) |
 | `REFMD_BEHIND_PROXY` | `true` when a reverse proxy appends the client address to `x-forwarded-for`, which rate limits then use |
-| `DNS_CLUSTER_QUERY`, `REFMD_CLUSTER_STRATEGY`, `RELEASE_COOKIE`, `REFMD_NODE_ADDRESS` | Clustering of application nodes (section 4); set `REFMD_CLUSTER_STRATEGY=postgres` (or `DNS_CLUSTER_QUERY=postgres`) when headless DNS is unavailable |
+| `DNS_CLUSTER_QUERY`, `REFMD_CLUSTER_STRATEGY`, `RELEASE_COOKIE`, `REFMD_NODE_ADDRESS` | Multi-node clustering so live updates reach users connected to any server instance (section 4); set `REFMD_CLUSTER_STRATEGY=postgres` when peer DNS discovery is unavailable |
 | `POOL_SIZE` | Database connections, 10 by default |
 
 Serving published pages from a separate origin keeps their content away from
@@ -61,7 +61,8 @@ An upgrade replaces the image and runs the migrations before the new server
 starts. Migrations only add to the schema within a major version, so a server
 of the previous release keeps working while they run.
 
-Retention runs daily at 03:17 UTC as a background job (synchronization,
+Retention (purging expired trash items and old edit history) runs daily at
+03:17 UTC as a background job ([Synchronization and Server API](sync.md),
 section 8.3).
 
 Sign-in, registration, login codes, token requests, invitations, account
@@ -80,16 +81,23 @@ The standard redundant configuration runs:
   Patroni cluster behind a virtual address;
 - S3-compatible object storage for attachments, shared by every node.
 
-The application nodes form an Erlang cluster, through which they announce
-stored objects to each other's connections. Either set `DNS_CLUSTER_QUERY` to a
-DNS name that resolves to the addresses of every node (such as a headless
-service), or set `REFMD_CLUSTER_STRATEGY=postgres` (or
-`DNS_CLUSTER_QUERY=postgres`) to discover peers through PostgreSQL heartbeats
-(`Refmd.Cluster.Postgres`, 5-second interval, 30-second TTL) when headless DNS
-is unavailable. Set `RELEASE_COOKIE` to the same random secret on every node.
-Each node names itself by its address, or by `REFMD_NODE_ADDRESS` when it has
-several. When neither `DNS_CLUSTER_QUERY` nor `REFMD_CLUSTER_STRATEGY=postgres`
-is set, Erlang distribution is turned off. Allow
+When running more than one server instance, the nodes form an Erlang cluster so
+that real-time updates, presence cursors, and device enrollment prompts
+received by one node are immediately broadcast to clients connected to other
+nodes. Set `RELEASE_COOKIE` to the same random secret on every node, and choose
+one peer-discovery method:
+
+- **DNS discovery:** Set `DNS_CLUSTER_QUERY` to an internal DNS name that
+  returns the IP addresses of all server nodes (such as a Kubernetes headless
+  service or Docker Compose service name).
+- **PostgreSQL discovery:** When internal peer DNS is unavailable, set
+  `REFMD_CLUSTER_STRATEGY=postgres` (or `DNS_CLUSTER_QUERY=postgres`). Each
+  node registers a heartbeat in PostgreSQL every 5 seconds (30-second expiry)
+  and connects to active peers automatically.
+
+Each node names itself by its own IP address, or by `REFMD_NODE_ADDRESS` when
+it has multiple interfaces. When neither `DNS_CLUSTER_QUERY` nor
+`REFMD_CLUSTER_STRATEGY=postgres` is set, Erlang distribution stays off. Allow
 the Erlang distribution ports, 4369 and the dynamic range, only between the
 nodes. `deploy/compose.cluster.yaml` runs a cluster of nodes on one host as an
 example.
