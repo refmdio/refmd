@@ -1,0 +1,19 @@
+[package]
+name = "refmd-plugin-converter"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+base64ct = { version = "1.8.3", default-features = false, features = ["alloc"] }
+refmd-plugin-sdk = { path = "../../crates/plugin-sdk" }
+serde_json = "1.0.154"
+weavon-wasm = { version = "0.3.0", features = ["all-formats"] }
+
+[lints]
+workspace = true

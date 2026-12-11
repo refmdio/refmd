@@ -23,6 +23,7 @@ defmodule Mix.Tasks.Refmd.WebPlugins do
   @packages [
     "refmd-plugin-mermaid",
     "refmd-plugin-math",
+    "refmd-plugin-converter",
     "refmd-plugin-journal",
     "refmd-plugin-pdf",
     "refmd-plugin-slides",

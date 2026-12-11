@@ -38,10 +38,11 @@ pub use crate::shared::plugins::manager::TASK_LIMIT;
 /// The official plugins: module name, and whether they start enabled in the
 /// personal (device) scope. Workspace-scoped plugins (`journal`, `slides`,
 /// `bases`, `canvas`, `git`) are managed by each workspace's shared plugins.
-const OFFICIAL: [(&str, bool); 8] = [
+const OFFICIAL: [(&str, bool); 9] = [
     ("refmd_plugin_mermaid", true),
     ("refmd_plugin_math", true),
     ("refmd_plugin_pdf", true),
+    ("refmd_plugin_converter", true),
     ("refmd_plugin_journal", false),
     ("refmd_plugin_slides", false),
     ("refmd_plugin_bases", false),

@@ -139,6 +139,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "bumpalo"
+version = "3.20.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db"
+
+[[package]]
 name = "by_address"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -165,10 +171,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "castaway"
+version = "0.2.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dec551ab6e7578819132c713a93c022a05d60159dc86e7a7050223577484c55a"
+dependencies = [
+ "rustversion",
+]
+
+[[package]]
 name = "cfg-if"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
+
+[[package]]
+name = "cfg_aliases"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f079e83a288787bcd14a6aea84cee5c87a67c5a3e660c30f557a3d24761b3527"
 
 [[package]]
 name = "color"
@@ -177,6 +198,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2ec7c5eb7a16992b1904d76c517d170ab353b0e0b3d5a0c81a8a0cd1037893cf"
 dependencies = [
  "bytemuck",
+]
+
+[[package]]
+name = "compact_str"
+version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "79fcda08c33bb58b97008b2cdada6622500e949e060f5913361763121abd2416"
+dependencies = [
+ "castaway",
+ "cfg-if",
+ "itoa",
+ "static_assertions",
+ "zmij",
 ]
 
 [[package]]
@@ -1287,6 +1321,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "650eef8c711430f1a879fdd01d4745a7deea475becfb90269c06775983bbf086"
 
 [[package]]
+name = "nix"
+version = "0.31.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2bc81ce8148d3b4f3274da811f11cdd824ae661ee4ef732cdb229825cf5be7f7"
+dependencies = [
+ "bitflags",
+ "cfg-if",
+ "cfg_aliases",
+ "libc",
+]
+
+[[package]]
 name = "num-traits"
 version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1715,6 +1761,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "refmd-plugin-converter"
+version = "0.1.0"
+dependencies = [
+ "base64ct",
+ "refmd-plugin-sdk",
+ "serde_json",
+ "weavon-wasm",
+]
+
+[[package]]
 name = "refmd-plugin-git"
 version = "0.1.0"
 dependencies = [
@@ -1850,6 +1906,12 @@ name = "rustc-hash"
 version = "2.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ca420ddf5554e546a707e0ecb8bd311d505ee00b40982a7064b8bdc48aa59336"
+
+[[package]]
+name = "rustversion"
+version = "1.0.23"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
 name = "ryu-js"
@@ -1988,6 +2050,12 @@ name = "stable_deref_trait"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
+
+[[package]]
+name = "static_assertions"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 
 [[package]]
 name = "string_cache"
@@ -2146,6 +2214,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "357cc3acc6a036009fd6c973ed009037c732d60d0b4f6c673e9041497482a28f"
 
 [[package]]
+name = "unicode-bidi"
+version = "0.3.18"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5c1cb5db39152898a79168971543b1cb5020dff7fe43c8dc468b0885f5e29df5"
+
+[[package]]
 name = "unicode-general-category"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2156,6 +2230,12 @@ name = "unicode-ident"
 version = "1.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
+
+[[package]]
+name = "unicode-linebreak"
+version = "0.1.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3b09c83c3c29d37506a3e260c08c03743a6bb66a9cd432c6934ab501a190571f"
 
 [[package]]
 name = "unicode-normalization"
@@ -2236,6 +2316,746 @@ dependencies = [
  "png",
  "vello_common",
 ]
+
+[[package]]
+name = "weavon"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3f3bc42b6ae8c0110655780cd8be6b1199f3c6f6c9b28027c5ca44b9b9c31946"
+dependencies = [
+ "flate2",
+ "weavon-archive",
+ "weavon-asciidoc",
+ "weavon-ast",
+ "weavon-bibtex",
+ "weavon-citeproc",
+ "weavon-commonmark",
+ "weavon-core",
+ "weavon-djot",
+ "weavon-docx",
+ "weavon-epub",
+ "weavon-html",
+ "weavon-html-reader",
+ "weavon-ipynb",
+ "weavon-latex",
+ "weavon-latex-reader",
+ "weavon-light",
+ "weavon-markdown",
+ "weavon-markdown-writer",
+ "weavon-native",
+ "weavon-odt",
+ "weavon-office",
+ "weavon-org",
+ "weavon-pdf",
+ "weavon-pod",
+ "weavon-roff",
+ "weavon-rst",
+ "weavon-rtf",
+ "weavon-tabular",
+ "weavon-tagsoup",
+ "weavon-tail-writers",
+ "weavon-typst",
+ "weavon-wiki",
+ "weavon-xmlformats",
+ "weavon-yaml",
+]
+
+[[package]]
+name = "weavon-archive"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "72103101c4997b828ce15cac008b249905e8ecd62f4b08686f891c03a96089ae"
+dependencies = [
+ "flate2",
+ "weavon-ast",
+ "weavon-buildutil",
+ "weavon-core",
+]
+
+[[package]]
+name = "weavon-asciidoc"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8d7f735ad98b43f57e263adcf4440b4baa0bc8e7d7ec671779b58cb2067f954c"
+dependencies = [
+ "weavon-ast",
+ "weavon-core",
+ "weavon-data",
+ "weavon-html-reader",
+ "weavon-layout",
+ "weavon-native",
+ "weavon-templates",
+]
+
+[[package]]
+name = "weavon-ast"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1b664d2aa32720645aed64b7d2b39626005e1f38d3b5250a93efc350d3d7310b"
+dependencies = [
+ "compact_str",
+ "weavon-ast-core",
+]
+
+[[package]]
+name = "weavon-ast-core"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a8f96ab6c9b888feed6f0dd86f3cb7dcd00ffd0fd3815e6436e7baa2f854fa2a"
+dependencies = [
+ "compact_str",
+]
+
+[[package]]
+name = "weavon-bibtex"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5d5ceb9c3395a0538b6316c34a04589239f472201fe276eff38ef641a3ac8549"
+dependencies = [
+ "weavon-archive",
+ "weavon-ast",
+ "weavon-citeproc",
+ "weavon-core",
+ "weavon-data",
+ "weavon-latex",
+ "weavon-latex-reader",
+ "weavon-layout",
+ "weavon-templates",
+]
+
+[[package]]
+name = "weavon-buildutil"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "94e27bf30533b5df93bff1720dea52bde4ce66d36ab26a1d54c0136907d1a6e3"
+dependencies = [
+ "flate2",
+ "zopfli",
+]
+
+[[package]]
+name = "weavon-citeproc"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7972e39f7094f6b93cb3a0632bae6a595929f1ce6d8b57af4fcc3339f009a72a"
+dependencies = [
+ "flate2",
+ "weavon-ast",
+ "weavon-buildutil",
+ "weavon-core",
+ "weavon-data",
+]
+
+[[package]]
+name = "weavon-commonmark"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4ec863044c3e99d1331ef799102eded075838e3a034e0c7378af8ad26672b43f"
+dependencies = [
+ "weavon-ast",
+ "weavon-commonmark-cold",
+ "weavon-core",
+]
+
+[[package]]
+name = "weavon-commonmark-cold"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4db9f17179afabd13243c089d987b0b6f16e453ed7cff3a0a98721f5131ff9f8"
+dependencies = [
+ "weavon-ast",
+ "weavon-core",
+ "weavon-yaml",
+]
+
+[[package]]
+name = "weavon-core"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c4b780effdb398098422ef6cebe3eedcd952bf21511adb53f484a63901170ba2"
+dependencies = [
+ "nix",
+ "weavon-ast",
+ "weavon-buildutil",
+ "weavon-data",
+ "weavon-layout",
+ "weavon-templates",
+]
+
+[[package]]
+name = "weavon-data"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7b67a794b74951e845a953385ab9016fd5b6fafa84bee92f8f6e95c5dfb738fe"
+dependencies = [
+ "flate2",
+ "weavon-buildutil",
+]
+
+[[package]]
+name = "weavon-djot"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a2285076c259b6d46f0d8b531a7a557ea5567421027a2a334e06fc28d01e7bd0"
+dependencies = [
+ "weavon-ast",
+ "weavon-core",
+ "weavon-data",
+ "weavon-layout",
+ "weavon-templates",
+]
+
+[[package]]
+name = "weavon-docx"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "90dc393da1cb04e5bf5af1bfced81c4bc745db32459a5965b66066e1701d71cf"
+dependencies = [
+ "weavon-archive",
+ "weavon-ast",
+ "weavon-citeproc",
+ "weavon-core",
+ "weavon-data",
+ "weavon-highlight",
+ "weavon-layout",
+ "weavon-math",
+ "weavon-templates",
+ "weavon-vector",
+]
+
+[[package]]
+name = "weavon-embed"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c3aaac01d7257044889a3bb47b9af2727bf0042ad1a65e77585a7d88333463f7"
+dependencies = [
+ "flate2",
+ "weavon-archive",
+ "weavon-ast",
+ "weavon-core",
+ "weavon-tagsoup",
+]
+
+[[package]]
+name = "weavon-epub"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2ebc194abd5c353371b9d6dcea4e8cac8eaf55ce0e31a66480d2bd6f62d12d65"
+dependencies = [
+ "weavon-archive",
+ "weavon-ast",
+ "weavon-core",
+ "weavon-data",
+ "weavon-highlight",
+ "weavon-html",
+ "weavon-html-reader",
+ "weavon-layout",
+ "weavon-templates",
+ "weavon-vector",
+]
+
+[[package]]
+name = "weavon-font"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "710273707721bcd9afce12a0f71016692c7184953d994459433c820f7781ae9c"
+dependencies = [
+ "unicode-bidi",
+ "unicode-linebreak",
+ "weavon-ast",
+]
+
+[[package]]
+name = "weavon-highlight"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a6f3924896d905835500e2d5b80f01b043a22a74c3d49e3c9e599f590804f2d1"
+dependencies = [
+ "flate2",
+ "weavon-ast",
+ "weavon-buildutil",
+ "weavon-highlight-core",
+]
+
+[[package]]
+name = "weavon-highlight-core"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "124c14d239707ff5716170566bf3b1e8f9d68aef2dbaa6d52d3447ea8f2b9ab5"
+dependencies = [
+ "weavon-ast",
+]
+
+[[package]]
+name = "weavon-html"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9d6d97310b5dc4e7fecefe8bbccf45e7b5da5961d13879261e24c1bd70de3e37"
+dependencies = [
+ "weavon-ast",
+ "weavon-core",
+ "weavon-data",
+ "weavon-highlight",
+ "weavon-html-core",
+ "weavon-layout",
+ "weavon-math",
+ "weavon-native",
+ "weavon-templates",
+]
+
+[[package]]
+name = "weavon-html-core"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2deba9d6b83e029f5d697b23f6c785edbeec758573f99f45ee7fffe66a225742"
+dependencies = [
+ "weavon-ast",
+ "weavon-highlight",
+ "weavon-layout",
+]
+
+[[package]]
+name = "weavon-html-reader"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e7ae6d18a645a061bca51f12b940dab3815372bfc1dbc685e0677c18a620a4c3"
+dependencies = [
+ "weavon-archive",
+ "weavon-ast",
+ "weavon-core",
+ "weavon-html-reader-cold",
+ "weavon-tagsoup",
+]
+
+[[package]]
+name = "weavon-html-reader-cold"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3fdd4e4eaf88f22ced4b90580d1495f99de07ea5d75dc22789d9aecfa360563b"
+dependencies = [
+ "weavon-archive",
+ "weavon-ast",
+ "weavon-core",
+ "weavon-tagsoup",
+]
+
+[[package]]
+name = "weavon-ipynb"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "94b8a2cd61243a499b6c87d8698ebd6f1098a659681e7c909c7c8b280e190818"
+dependencies = [
+ "weavon-archive",
+ "weavon-ast",
+ "weavon-core",
+ "weavon-markdown",
+ "weavon-markdown-writer",
+]
+
+[[package]]
+name = "weavon-latex"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1aee9b6f706775b15f24d197940f1d0e591bdf59c3fd7a68f8ad305849a5d6d1"
+dependencies = [
+ "weavon-ast",
+ "weavon-citeproc",
+ "weavon-core",
+ "weavon-highlight",
+ "weavon-latex-core",
+ "weavon-layout",
+ "weavon-native",
+ "weavon-templates",
+ "weavon-vector",
+]
+
+[[package]]
+name = "weavon-latex-core"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a0c5a9fa03ba61ca6348cc53232b39ecebf0137b57ddbfa69c41f41725115663"
+dependencies = [
+ "weavon-ast",
+ "weavon-highlight",
+ "weavon-layout-core",
+]
+
+[[package]]
+name = "weavon-latex-reader"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "47ad3809c06658c321b237ebcd4671416c1f4bd30a49761d4a9aa9f9a0fb7d33"
+dependencies = [
+ "weavon-ast",
+ "weavon-core",
+ "weavon-data",
+ "weavon-latex-reader-core",
+]
+
+[[package]]
+name = "weavon-latex-reader-core"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dcc9def3303dc8072ee2f369d71099f631a365bcaf866e7fc15ec8f06187eefe"
+dependencies = [
+ "weavon-ast",
+ "weavon-core",
+]
+
+[[package]]
+name = "weavon-layout"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "861b6dcb26c2f40c35d392ba598768893cc0a742f8e95ac610a4ea6521a91813"
+dependencies = [
+ "weavon-layout-core",
+]
+
+[[package]]
+name = "weavon-layout-core"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7a6d510243576f3ad3f4d0217d90e0fcf10aed74fccd767baf66e4ac4bcfd159"
+
+[[package]]
+name = "weavon-light"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e8405e571f9b090099170a7ad578e2e47a11136f3cfb1509aff39a8baa8fedf2"
+dependencies = [
+ "weavon-archive",
+ "weavon-ast",
+ "weavon-core",
+ "weavon-data",
+ "weavon-html",
+ "weavon-layout",
+ "weavon-markdown",
+ "weavon-markdown-writer",
+ "weavon-templates",
+]
+
+[[package]]
+name = "weavon-markdown"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f356b6107d9ceeef5c733d20cdae9f82914d4dc6dbe19caff19c4ee6ae0f57bd"
+dependencies = [
+ "weavon-ast",
+ "weavon-core",
+ "weavon-latex-reader",
+ "weavon-markdown-core",
+ "weavon-yaml",
+]
+
+[[package]]
+name = "weavon-markdown-core"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9be8383faf62d9d5535f4f567a766ef8bf2f94a5d0de5fef9ea605e786a47b1a"
+dependencies = [
+ "weavon-ast",
+ "weavon-core",
+ "weavon-latex-reader",
+]
+
+[[package]]
+name = "weavon-markdown-writer"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8db2f0298be367336c6e1dfafcb9a94f131132c22467d3140913f1cc58fc2f95"
+dependencies = [
+ "weavon-ast",
+ "weavon-core",
+ "weavon-html",
+ "weavon-layout",
+ "weavon-math",
+ "weavon-native",
+ "weavon-templates",
+]
+
+[[package]]
+name = "weavon-math"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "53d4b9edbaf580d2391a8af4739ca3aab1ba66230e39adb047cdcfd0e588da2d"
+dependencies = [
+ "flate2",
+ "weavon-ast",
+ "weavon-buildutil",
+]
+
+[[package]]
+name = "weavon-native"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "effdc8fe66c045271e380815dcb74dcb8d0a591702b8b5a5a93a141a7c439630"
+dependencies = [
+ "weavon-ast",
+ "weavon-core",
+]
+
+[[package]]
+name = "weavon-odt"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1cf7ff30ec0fe692495d3f268877e235448397914342a0e451935658b0cba679"
+dependencies = [
+ "weavon-archive",
+ "weavon-ast",
+ "weavon-citeproc",
+ "weavon-core",
+ "weavon-data",
+ "weavon-highlight",
+ "weavon-html",
+ "weavon-layout",
+ "weavon-math",
+ "weavon-templates",
+]
+
+[[package]]
+name = "weavon-office"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "86f6ada823e51c938848f35bcd594be97f151000fefba6f7af58c9df0592f2f5"
+dependencies = [
+ "weavon-archive",
+ "weavon-ast",
+ "weavon-core",
+ "weavon-data",
+ "weavon-docx",
+ "weavon-highlight",
+ "weavon-layout",
+ "weavon-math",
+ "weavon-templates",
+ "weavon-vector",
+]
+
+[[package]]
+name = "weavon-org"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "443408d97a31fe9959dad4df3aa3075d820f7825a954da91c4d181c90fb723d3"
+dependencies = [
+ "weavon-ast",
+ "weavon-core",
+ "weavon-data",
+ "weavon-layout",
+ "weavon-native",
+ "weavon-templates",
+]
+
+[[package]]
+name = "weavon-pdf"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4d554f95ca95e4004e61d1874b4059bc9384ca245c278616ec67100467c832cc"
+dependencies = [
+ "flate2",
+ "weavon-archive",
+ "weavon-ast",
+ "weavon-buildutil",
+ "weavon-core",
+ "weavon-data",
+ "weavon-embed",
+ "weavon-font",
+ "weavon-highlight",
+ "weavon-latex-reader",
+ "weavon-math",
+ "weavon-tagsoup",
+ "weavon-vector",
+]
+
+[[package]]
+name = "weavon-pod"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cead67397678f8e875a94f0cd90361ddabe039ca6fecbbe61f8b92106c46e355"
+dependencies = [
+ "weavon-ast",
+ "weavon-core",
+]
+
+[[package]]
+name = "weavon-roff"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f9b08f26450636469e44e11d6f50ccbe6967ab9f6796b5625f9651e317249edd"
+dependencies = [
+ "weavon-ast",
+ "weavon-core",
+ "weavon-data",
+ "weavon-highlight",
+ "weavon-layout",
+ "weavon-math",
+ "weavon-templates",
+]
+
+[[package]]
+name = "weavon-rst"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1d1efc00046b4b9e17c882ad9decdc91de8479b95059cfceae30c5c7203dec3c"
+dependencies = [
+ "weavon-ast",
+ "weavon-core",
+ "weavon-layout",
+ "weavon-native",
+ "weavon-templates",
+]
+
+[[package]]
+name = "weavon-rtf"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3685840c0e83fdd094d1c5d83aeb1cd154eb1afefd097dc27a9f0be1cb7e7403"
+dependencies = [
+ "weavon-archive",
+ "weavon-ast",
+ "weavon-core",
+ "weavon-data",
+ "weavon-layout",
+ "weavon-templates",
+]
+
+[[package]]
+name = "weavon-tabular"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "79599dfa57aaebc4bc627fefee1e75d43e7ec7b295dfb0b49ede3db863146665"
+dependencies = [
+ "weavon-ast",
+ "weavon-core",
+]
+
+[[package]]
+name = "weavon-tagsoup"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9bcfd537bb2c468b56661d3c365d6aff9de5c940286b6532df90151c5f5b02a5"
+dependencies = [
+ "weavon-ast",
+ "weavon-core",
+ "weavon-tagsoup-core",
+]
+
+[[package]]
+name = "weavon-tagsoup-core"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c557335fe8804e2e8b27e88d807fa58322477c312625752cd7679b74c8cf9452"
+dependencies = [
+ "weavon-core",
+]
+
+[[package]]
+name = "weavon-tail-writers"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "12b95dd66ab69d8521f6ea3ca32c750f42742070025def4228e52e9e66b3e69b"
+dependencies = [
+ "weavon-archive",
+ "weavon-ast",
+ "weavon-core",
+ "weavon-data",
+ "weavon-highlight",
+ "weavon-html",
+ "weavon-layout",
+ "weavon-math",
+ "weavon-templates",
+]
+
+[[package]]
+name = "weavon-templates"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b6184a9c672e171725f6b5f83a0d2c200b18186f192852822e6e972cb7e9b39f"
+dependencies = [
+ "weavon-ast",
+ "weavon-layout",
+]
+
+[[package]]
+name = "weavon-typst"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a1e98289f965450e8ebebfc90792693a8db2d3f9d149bb03e6fd73e66640f695"
+dependencies = [
+ "weavon-ast",
+ "weavon-buildutil",
+ "weavon-core",
+ "weavon-data",
+ "weavon-highlight",
+ "weavon-layout",
+ "weavon-math",
+ "weavon-templates",
+]
+
+[[package]]
+name = "weavon-vector"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "61cf9eae5fd359467bbbfade269cbedca42d69636bee3e0ea04a6e1a3d8694d0"
+dependencies = [
+ "flate2",
+ "weavon-ast",
+ "weavon-font",
+ "weavon-tagsoup",
+]
+
+[[package]]
+name = "weavon-wasm"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9328b354ab8cecee0e9f296bb35cc2a20b06d33ef9fd742d1f96b975f3f0d869"
+dependencies = [
+ "serde",
+ "serde_json",
+ "weavon",
+ "weavon-ast",
+ "weavon-core",
+ "weavon-data",
+ "weavon-pdf",
+]
+
+[[package]]
+name = "weavon-wiki"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2931a3b83884eb8fd7dbf82241bc51593d6757d736ab070a97e2763a78cc3ab7"
+dependencies = [
+ "weavon-ast",
+ "weavon-core",
+ "weavon-data",
+ "weavon-html",
+ "weavon-html-reader",
+ "weavon-layout",
+ "weavon-math",
+ "weavon-native",
+ "weavon-templates",
+]
+
+[[package]]
+name = "weavon-xmlformats"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0cf04c5a60d994ffc5a26f951a5b3b0e1b38306ae63b1336151f07a2e89265e2"
+dependencies = [
+ "weavon-archive",
+ "weavon-ast",
+ "weavon-citeproc",
+ "weavon-core",
+ "weavon-data",
+ "weavon-html",
+ "weavon-layout",
+ "weavon-math",
+ "weavon-templates",
+]
+
+[[package]]
+name = "weavon-yaml"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "440987cc2aeda1be7286533f9de04a45f6813a03de37c9061a95ab13e6ab1cd1"
 
 [[package]]
 name = "web_atoms"
@@ -2349,6 +3169,18 @@ name = "zmij"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
+
+[[package]]
+name = "zopfli"
+version = "0.8.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aaf7fc5d30c28483d93805c4a5e12b05bbb52407fa67c5f8bd552374cd01fb11"
+dependencies = [
+ "bumpalo",
+ "crc32fast",
+ "log",
+ "simd-adler32",
+]
 
 [[package]]
 name = "zune-core"

@@ -12,9 +12,10 @@
 
 use std::path::PathBuf;
 
-const PLUGINS: [&str; 8] = [
+const PLUGINS: [&str; 9] = [
     "refmd_plugin_bases",
     "refmd_plugin_canvas",
+    "refmd_plugin_converter",
     "refmd_plugin_git",
     "refmd_plugin_journal",
     "refmd_plugin_math",
