@@ -1329,6 +1329,11 @@ impl<B: Hooks> RenderedEditor<B> {
         self.focus.is_focused(window) || self.input.focus_handle(cx).is_focused(window)
     }
 
+    /// Whether focus is specifically in the active block's `TextareaState`.
+    pub fn is_input_focused(&self, window: &Window, cx: &App) -> bool {
+        self.input.focus_handle(cx).is_focused(window)
+    }
+
     /// Handles rendered-editing keystrokes (cross-line cursor navigation,
     /// selection, block merging, table navigation, and formatting shortcuts)
     /// before GPUI key bindings run. Returns `true` when handled.
@@ -1431,7 +1436,8 @@ impl<B: Hooks> RenderedEditor<B> {
                     return self.toggle_format(marker, window, cx);
                 }
             }
-            if !nvim_enabled {
+            let allow_block_nav = !nvim_enabled || self.editor.read(cx).nvim_is_insert();
+            if allow_block_nav {
                 let shift_only = keystroke.modifiers.shift
                     && !keystroke.modifiers.control
                     && !keystroke.modifiers.alt
@@ -1459,7 +1465,7 @@ impl<B: Hooks> RenderedEditor<B> {
                     }
                     (true, "backspace") => return self.merge_backward(window, cx),
                     (true, "delete") => return self.merge_forward(window, cx),
-                    (true, "escape") => {
+                    (true, "escape") if !nvim_enabled => {
                         self.stop_editing(window, cx);
                         return true;
                     }
@@ -1573,13 +1579,14 @@ impl<B: Hooks> RenderedEditor<B> {
             mode,
             super::nvim::NvimMode::Insert | super::nvim::NvimMode::Replace
         );
-        let was_focused = self.is_focused(window, cx)
-            || self
-                .editor
-                .read(cx)
-                .body()
-                .focus_handle(cx)
-                .is_focused(window);
+        let source_focused = self
+            .editor
+            .read(cx)
+            .body()
+            .focus_handle(cx)
+            .is_focused(window)
+            || self.editor.focus_handle(cx).is_focused(window);
+        let was_focused = !source_focused && self.is_focused(window, cx);
 
         let range_changed = self.active.as_ref() != Some(&target_range);
         self.active = Some(target_range);
@@ -3122,6 +3129,7 @@ impl<B: Hooks> RenderedEditor<B> {
         self.doc_selection = None;
         self.active_table = None;
         self.table_menu = None;
+        let doc_cursor = range.start + caret;
         self.active = Some(range);
         self.scroll_to_caret.set(true);
         self.input.update(cx, |input, cx| {
@@ -3130,6 +3138,11 @@ impl<B: Hooks> RenderedEditor<B> {
             input.set_cursor_position(Position::new(line, column), window, cx);
             input.focus(window, cx);
         });
+        if self.editor.read(cx).nvim_is_insert() {
+            self.editor.update(cx, |editor, cx| {
+                editor.sync_body_cursor_offset(doc_cursor, window, cx);
+            });
+        }
         self.decorate(cx);
         cx.notify();
     }

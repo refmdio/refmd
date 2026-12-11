@@ -114,6 +114,8 @@ jobs:
             mix compile --warnings-as-errors
             mix test
             mix rekindle.check
+            mix refmd.nvim_assets
+            cargo test -p app --features desktop --lib --locked -- desktop::nvim:: --test-threads=1
           '
 
   # The clients' sign-in, account creation, and synchronization against a

@@ -359,7 +359,22 @@ impl<B: Backend> DocumentEditor<B> {
             }
         }
         self.sync_nvim_buffer(cx);
-        rt.send_input(suffix_keys);
+        if suffix_keys != "<Esc>" {
+            let (line, col) = super::nvim::byte_offset_to_nvim_pos(&current, current_cursor);
+            let line_text = current.split('\n').nth(line).unwrap_or("");
+            let row = line + 1;
+            let reanchor = if line_text.is_empty() {
+                format!("<Esc>{row}Gi{suffix_keys}")
+            } else if col >= line_text.len() {
+                format!("<Esc>{row}G$a{suffix_keys}")
+            } else {
+                let char_col = line_text[..col].chars().count() + 1;
+                format!("<Esc>{row}G{char_col}|i{suffix_keys}")
+            };
+            rt.send_input(&reanchor);
+        } else {
+            rt.send_input(suffix_keys);
+        }
     }
 
     fn nvim_is_non_insert(&self) -> bool {

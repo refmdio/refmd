@@ -773,3 +773,7 @@ mod tests;
 #[cfg(test)]
 #[path = "nvim_editor_tests.rs"]
 mod editor_tests;
+
+#[cfg(test)]
+#[path = "nvim_rendered_tests.rs"]
+mod rendered_tests;
