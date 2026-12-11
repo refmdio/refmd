@@ -59,9 +59,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           key: prerelease-desktop-${{ matrix.name }}
-          workspaces: |
-            . -> target
-            plugins -> plugins/target
+          cache-on-failure: false
 
       - name: Cache cargo-packager binary
         id: packager-cache
@@ -170,6 +168,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           key: prerelease-cli-${{ matrix.name }}
+          cache-on-failure: false
 
       - name: Build standalone CLI
         shell: bash
@@ -227,6 +226,7 @@ jobs:
         with:
           key: prerelease-plugins
           workspaces: plugins -> plugins/target
+          cache-on-failure: false
 
       - name: Build official WASM plugins
         working-directory: plugins

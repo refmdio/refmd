@@ -117,8 +117,8 @@ jobs:
             --platform "${{ matrix.platform }}" \
             --build-arg PREBUILT_ASSETS=true \
             --build-context prebuilt=./prebuilt-ctx \
-            --cache-from "type=gha,scope=container-${{ matrix.arch }}" \
-            --cache-to "type=gha,scope=container-${{ matrix.arch }},mode=max" \
+            --cache-from "type=registry,ref=ghcr.io/${repo}-cache:container-${{ matrix.arch }}" \
+            --cache-to "type=registry,ref=ghcr.io/${repo}-cache:container-${{ matrix.arch }},mode=max" \
             --output "type=image,name=ghcr.io/${repo},push-by-digest=true,name-canonical=true,push=true" \
             --metadata-file "$RUNNER_TEMP/metadata.json" \
             .

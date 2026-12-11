@@ -211,11 +211,32 @@ jobs:
   container:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    permissions:
+      contents: read
+      packages: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
       - name: Build the image
-        run: docker build -t refmd:ci .
+        run: |
+          repo=$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')
+          cache_args=(
+            --cache-from "type=registry,ref=ghcr.io/${repo}-cache:ci-amd64"
+            --cache-from "type=registry,ref=ghcr.io/${repo}-cache:container-amd64"
+          )
+          if [ "${GITHUB_EVENT_NAME}" = "push" ] && [ "${GITHUB_REF}" = "refs/heads/main" ]; then
+            cache_args+=(--cache-to "type=registry,ref=ghcr.io/${repo}-cache:ci-amd64,mode=max")
+          fi
+          docker buildx build --load -t refmd:ci "${cache_args[@]}" .
 
       - name: Start a deployment and check it answers
         env:
