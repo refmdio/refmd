@@ -866,6 +866,28 @@ impl<B: Hooks> Workbench<B> {
         open.rendered.as_ref()?.read(cx).caret_offset(cx)
     }
 
+    /// Highlights editable text areas of the active plugin view (e.g. Journal
+    /// composer) during a file drag. Returns `true` when an editable plugin
+    /// view handled the drop indicator itself (so the outer full-window drop
+    /// overlay should stay hidden).
+    pub fn set_file_drop_active(&mut self, active: bool, cx: &mut Context<Self>) -> bool {
+        let mut handled = false;
+        let active_view = self.active_plugin_view().map(|(_, _, view)| view);
+        let editable = self
+            .active_tab()
+            .is_some_and(|open| open.editor.read(cx).editable());
+        for open in self.editing.open.values() {
+            if let Some(view) = &open.view {
+                let highlight = active && editable && active_view.as_ref() == Some(view);
+                if highlight {
+                    handled = true;
+                }
+                view.update(cx, |view, cx| view.set_file_drop_active(highlight, cx));
+            }
+        }
+        handled
+    }
+
     /// Encrypts and attaches dropped files (from Web DataTransfer or Desktop
     /// drag-and-drop) to the active Markdown editor or plugin view (e.g. Journal).
     pub fn attach_dropped_bytes(

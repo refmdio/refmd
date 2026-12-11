@@ -264,6 +264,8 @@ pub struct PluginView {
     /// The signed-in user's label and whether the document can be edited.
     author: Option<String>,
     editable: bool,
+    /// Whether the user is currently dragging files over this view to attach.
+    file_drop_active: bool,
     /// The element the view is drawn as.
     id: SharedString,
     templates: Rc<Templates>,
@@ -381,6 +383,7 @@ impl PluginView {
             fragment: None,
             author: None,
             editable: true,
+            file_drop_active: false,
             id,
             templates,
             markup: Vec::new(),
@@ -523,6 +526,15 @@ impl PluginView {
     /// event on `target`.
     pub fn deliver_attachment(&mut self, target: &str, link: String, cx: &mut Context<Self>) {
         self.event(target, "attached", Value::String(link), cx);
+    }
+
+    /// Highlights editable text areas in this plugin view while files are
+    /// dragged over the window/pane.
+    pub fn set_file_drop_active(&mut self, active: bool, cx: &mut Context<Self>) {
+        if self.file_drop_active != active {
+            self.file_drop_active = active;
+            cx.notify();
+        }
     }
 
     /// An attachment viewer tab (section 6.19), given both the document and
@@ -1008,10 +1020,16 @@ impl PluginView {
                     let changed =
                         move |this: &mut Self, event: &InputEvent, cx: &mut Context<Self>| {
                             match event {
-                                // Leaving the field, or Enter in one line.
-                                InputEvent::Blur | InputEvent::PressEnter { .. } => {
+                                // Leaving the field, or Enter in a single-line input.
+                                // In a multi-line textarea (e.g. journal composer),
+                                // Enter and Shift+Enter insert newlines; submission
+                                // happens only via the form's button or `data-keys`.
+                                InputEvent::Blur => {
                                     this.field_changed(&field_id, cx);
-                                    if matches!(event, InputEvent::PressEnter { .. }) {
+                                }
+                                InputEvent::PressEnter { shift, .. } => {
+                                    this.field_changed(&field_id, cx);
+                                    if !multiline && !*shift {
                                         this.submit_of(&field_id, cx);
                                     }
                                 }
@@ -2239,7 +2257,7 @@ impl PluginView {
         &self,
         element: &Element,
         refinement: StyleRefinement,
-        _: &mut Context<Self>,
+        cx: &mut Context<Self>,
     ) -> AnyElement {
         let Some(id) = element.id().map(str::to_owned) else {
             return div().into_any_element();
@@ -2257,6 +2275,7 @@ impl PluginView {
             .unwrap_or(3.)
             .clamp(1., 40.);
         let label = accessible_name(element, &self.markup);
+        let theme = cx.theme();
         let mut field = div()
             .id(SharedString::from(format!("plugin-{id}")))
             .test_support()
@@ -2268,6 +2287,14 @@ impl PluginView {
                     .aria_label(SharedString::from(label)),
             );
         field.style().refine(&refinement);
+        if self.file_drop_active && self.editable {
+            field = field
+                .rounded(theme.radius)
+                .border_2()
+                .border_dashed()
+                .border_color(theme.primary)
+                .bg(theme.primary.opacity(0.06));
+        }
         field.into_any_element()
     }
 

@@ -934,10 +934,16 @@ impl WebShell {
             while let Some(event) = rx.next().await {
                 match event {
                     FileDropEvent::Dragging(active) => {
+                        let handled_by_plugin = cx
+                            .update(|_, cx| {
+                                workbench.update(cx, |wb, cx| wb.set_file_drop_active(active, cx))
+                            })
+                            .unwrap_or(false);
+                        let show_overlay = active && !handled_by_plugin;
                         if this
                             .update(cx, |this, cx| {
-                                if this.file_dragging != active {
-                                    this.file_dragging = active;
+                                if this.file_dragging != show_overlay {
+                                    this.file_dragging = show_overlay;
                                     cx.notify();
                                 }
                             })
@@ -950,6 +956,7 @@ impl WebShell {
                         if cx
                             .update(|window, cx| {
                                 workbench.update(cx, |workbench, cx| {
+                                    workbench.set_file_drop_active(false, cx);
                                     workbench.attach_dropped_bytes(files, window, cx);
                                 });
                             })

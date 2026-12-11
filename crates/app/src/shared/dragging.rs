@@ -145,6 +145,8 @@ impl<B: Hooks> Workbench<B> {
         };
         if next != self.shell.drop {
             self.shell.drop = next;
+            let text_drop = matches!(next, Some(DropTarget::Text { .. }));
+            self.set_file_drop_active(text_drop, cx);
             cx.notify();
         }
     }
@@ -331,6 +333,7 @@ impl<B: Hooks> Workbench<B> {
         let Some(DropTarget::Text { pane }) = self.shell.drop.take() else {
             return;
         };
+        self.set_file_drop_active(false, cx);
         self.caret_at_drop(pane, window, cx);
         B::attach_dropped(self, paths.paths().to_vec(), window, cx);
     }
