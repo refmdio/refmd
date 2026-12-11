@@ -263,6 +263,9 @@ if config_env() == :prod and
   end
 
   # Mail: SMTP when a relay is configured.
+  # OTP 26+ verifies peer certificates by default, while gen_smtp connects by
+  # resolved IP before STARTTLS; pass explicit SNI, system CA certs, and HTTPS
+  # hostname matching so STARTTLS succeeds against strict relays (e.g. Google).
   if relay = System.get_env("REFMD_SMTP_RELAY") do
     config :refmd, Refmd.Mailer,
       adapter: Swoosh.Adapters.SMTP,
@@ -271,7 +274,16 @@ if config_env() == :prod and
       username: System.get_env("REFMD_SMTP_USERNAME"),
       password: System.get_env("REFMD_SMTP_PASSWORD"),
       tls: :always,
-      auth: :if_available
+      auth: :if_available,
+      tls_options: [
+        verify: :verify_peer,
+        cacerts: :public_key.cacerts_get(),
+        depth: 3,
+        server_name_indication: String.to_charlist(relay),
+        customize_hostname_check: [
+          match_fun: :public_key.pkix_verify_hostname_match_fun(:https)
+        ]
+      ]
   end
 
   # ## SSL Support
