@@ -786,7 +786,7 @@ impl<B: Hooks> Workbench<B> {
         cx.emit(WorkbenchEvent::RouteChanged { route, replace });
     }
 
-    fn active_plugin_view(
+    pub(crate) fn active_plugin_view(
         &self,
     ) -> Option<(ItemId, ItemId, Entity<super::plugins::view::PluginView>)> {
         let focused = self.editing.layout.focused;
@@ -869,7 +869,55 @@ impl<B: Hooks> Workbench<B> {
         }
         let total = files.len();
         let backend = self.backend.clone();
+        // Check the active plugin view before `self.editor`, because plugin
+        // tabs also keep a backing `Editor` entity in `self.editor`.
+        if let Some((workspace, resource, view)) = self.active_plugin_view() {
+            if !self
+                .active_tab()
+                .is_some_and(|open| open.editor.read(cx).editable())
+            {
+                return;
+            }
+            cx.spawn_in(window, async move |this, cx| {
+                for (index, (name, bytes)) in files.into_iter().enumerate() {
+                    let _ = this.update(cx, |this, cx| {
+                        this.uploading_attachment = Some(UploadingAttachment {
+                            current: index + 1,
+                            total,
+                            name: name.clone(),
+                        });
+                        cx.notify();
+                    });
+                    let result = backend
+                        .attach_bytes(workspace, resource, name.clone(), bytes)
+                        .await;
+                    let keep = cx
+                        .update(|window, cx| match result {
+                            Ok((_, relative_path)) => {
+                                let link = super::preview::attachment_link(&name, &relative_path);
+                                view.update(cx, |view, cx| {
+                                    view.deliver_attachment("composer", link, cx)
+                                });
+                            }
+                            Err(error) => notify(window, error, cx),
+                        })
+                        .is_ok();
+                    if !keep {
+                        break;
+                    }
+                }
+                let _ = this.update(cx, |this, cx| {
+                    this.uploading_attachment = None;
+                    cx.notify();
+                });
+            })
+            .detach();
+            return;
+        }
         if let Some(editor) = self.editor.clone() {
+            if !editor.read(cx).editable() {
+                return;
+            }
             let (workspace, resource, initial_caret) = {
                 let ed = editor.read(cx);
                 let caret = self
@@ -905,43 +953,6 @@ impl<B: Hooks> Workbench<B> {
                                     );
                                     let added = editor.text_len(cx).saturating_sub(before_len);
                                     next_offset = next_offset.saturating_add(added);
-                                });
-                            }
-                            Err(error) => notify(window, error, cx),
-                        })
-                        .is_ok();
-                    if !keep {
-                        break;
-                    }
-                }
-                let _ = this.update(cx, |this, cx| {
-                    this.uploading_attachment = None;
-                    cx.notify();
-                });
-            })
-            .detach();
-            return;
-        }
-        if let Some((workspace, resource, view)) = self.active_plugin_view() {
-            cx.spawn_in(window, async move |this, cx| {
-                for (index, (name, bytes)) in files.into_iter().enumerate() {
-                    let _ = this.update(cx, |this, cx| {
-                        this.uploading_attachment = Some(UploadingAttachment {
-                            current: index + 1,
-                            total,
-                            name: name.clone(),
-                        });
-                        cx.notify();
-                    });
-                    let result = backend
-                        .attach_bytes(workspace, resource, name.clone(), bytes)
-                        .await;
-                    let keep = cx
-                        .update(|window, cx| match result {
-                            Ok((_, relative_path)) => {
-                                let link = super::preview::attachment_link(&name, &relative_path);
-                                view.update(cx, |view, cx| {
-                                    view.deliver_attachment("composer", link, cx)
                                 });
                             }
                             Err(error) => notify(window, error, cx),

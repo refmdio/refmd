@@ -208,6 +208,30 @@ impl<B: Hooks> Workbench<B> {
                 .is_some_and(|open| open.kind.is_none() && open.editor.read(cx).editable())
     }
 
+    /// Whether a pane can attach files dropped from the system: either it edits
+    /// a Markdown document, or it shows an editable plugin view (such as the
+    /// journal).
+    pub(crate) fn accepts_file_drop(&self, pane: PaneId, cx: &App) -> bool {
+        let Some(tab) = self
+            .editing
+            .layout
+            .pane(pane)
+            .and_then(|pane| pane.active_tab())
+        else {
+            return false;
+        };
+        let Some(index) = self.editing.layout.pane(pane).map(|found| found.active) else {
+            return false;
+        };
+        let Some(open) = self.open_tab_at(pane, index) else {
+            return false;
+        };
+        if open.view.is_some() {
+            return open.editor.read(cx).editable();
+        }
+        tab.mode != super::layout::Mode::Preview && open.editor.read(cx).editable()
+    }
+
     /// Opens a document dragged from the file tree where it was dropped:
     /// among a pane's tabs, in place of a pane's document, or in a new pane
     /// on a side. Folders do not open in panes.
@@ -321,6 +345,9 @@ impl<B: Hooks> Workbench<B> {
         let Some(open) = self.active_tab() else {
             return;
         };
+        if open.view.is_some() {
+            return;
+        }
         let (editor, rendered) = (open.editor.clone(), open.rendered.clone());
         match (self.mode(), rendered) {
             (Some(super::layout::Mode::Rendered), Some(rendered)) => {

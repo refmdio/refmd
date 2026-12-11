@@ -23,7 +23,8 @@ the journal's view:
 
 - A search field, which narrows the entries as the user types.
 - A box to write an entry in, with buttons that insert a tag, insert a task,
-  or attach a file (**Attach file**), and **Save**, which adds it with the
+  or attach a file (**Attach file**, or by dragging and dropping files onto the
+  journal view), and **Save**, which adds it with the
   date and time on the device's clock, as Ctrl+Enter does. An entry may have
   several lines and Markdown, and words such as `#idea` are its tags.
 - The entries, newest first, each in a card with the author and date/time it

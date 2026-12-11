@@ -433,7 +433,7 @@ impl Hooks for Backend {
         window: &mut Window,
         cx: &mut Context<Workbench>,
     ) {
-        if workbench.editor.is_some() {
+        if workbench.active_plugin_view().is_none() && workbench.editor.is_some() {
             for path in paths.iter().filter(|path| path.is_file()) {
                 workbench.attach_path(path, window, cx);
             }

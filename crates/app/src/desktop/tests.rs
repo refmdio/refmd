@@ -3296,6 +3296,149 @@ fn files_dropped_from_the_system_are_imported_and_attached(cx: &mut TestAppConte
     assert!(text.contains("sketch.txt"), "{text}");
 }
 
+/// Files dropped from the system onto a journal view are encrypted and
+/// attached into the journal composer rather than the hidden Markdown editor.
+#[gpui_kit::test]
+fn files_dropped_on_journal_attach_to_composer(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestQueryExt as _;
+    use gpui_kit::{ExternalPaths, FileDropEvent, PlatformInput};
+
+    init(cx);
+    let (backend, engine) = local_backend();
+    if !backend
+        .plugins()
+        .plugins()
+        .iter()
+        .any(|plugin| plugin.manifest.id == "org.refmd.journal")
+    {
+        eprintln!("the Journal plugin isn't built; build plugins/ to run this test");
+        return;
+    }
+    let workspace = engine.lock().unwrap().create_workspace("Notes", 2).unwrap();
+    backend.changed();
+    let journal = engine
+        .lock()
+        .unwrap()
+        .create_document(workspace, "Daily", "org.refmd.journal/journal", None, 3)
+        .unwrap();
+    backend.changed();
+
+    let files = tempfile::tempdir().unwrap();
+    let photo = files.path().join("photo.txt");
+    std::fs::write(&photo, "journal attachment").unwrap();
+
+    let (handle, workbench) = {
+        crate::shared::open_test_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| Workbench::new(backend.clone(), window, cx))
+        })
+        .expect("open test window")
+    };
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |workbench, cx| {
+            workbench.open_document(journal.into(), window, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    // Wait for the journal plugin view (running on its own thread) to render.
+    let mut composer_center = None;
+    for _ in 0..500 {
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            composer_center = window
+                .try_find_by_label("New entry")
+                .map(|node| node.bounds().center());
+        })
+        .unwrap();
+        if composer_center.is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+        cx.executor().advance_clock(Duration::from_millis(20));
+    }
+    let position = composer_center.expect("journal composer rendered");
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let paths = ExternalPaths(vec![photo.clone()].into());
+        for event in [
+            FileDropEvent::Entered { position, paths },
+            FileDropEvent::Pending { position },
+            FileDropEvent::Pending { position },
+            FileDropEvent::Submit { position },
+        ] {
+            window.dispatch_event(PlatformInput::FileDrop(event), cx);
+            window.render_frame(cx);
+        }
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    // The attachment link goes to the composer draft, not directly into the
+    // backing journal document before saving.
+    let before_save = engine
+        .lock()
+        .unwrap()
+        .document_text(workspace, journal)
+        .unwrap();
+    assert!(
+        !before_save.contains("photo.txt"),
+        "expected attachment in composer draft before saving, got: {before_save}"
+    );
+
+    // Wait for the async attachment upload and plugin re-render, then save.
+    let mut draft_has_link = false;
+    for _ in 0..500 {
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            if let Some(node) = window.try_find_by_label("New entry")
+                && node.value().is_some_and(|v| v.contains("photo.txt"))
+            {
+                draft_has_link = true;
+            }
+        })
+        .unwrap();
+        if draft_has_link {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+        cx.executor().advance_clock(Duration::from_millis(20));
+    }
+    assert!(
+        draft_has_link,
+        "journal composer draft did not receive photo.txt link"
+    );
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("plugin-add", cx);
+    })
+    .unwrap();
+
+    let mut saved = String::new();
+    for _ in 0..500 {
+        cx.run_until_parked();
+        saved = engine
+            .lock()
+            .unwrap()
+            .document_text(workspace, journal)
+            .unwrap();
+        if saved.contains("photo.txt") {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+        cx.executor().advance_clock(Duration::from_millis(20));
+    }
+    assert!(
+        saved.contains("photo.txt"),
+        "saved journal missing attachment: {saved}"
+    );
+}
+
 /// In a split view, the view shows the plain Markdown as it is typed,
 /// before it is saved.
 #[gpui_kit::test]
