@@ -305,3 +305,46 @@ pub async fn clear_account(account: &str) {
     let _ = delete_cache(&format!("{PACKAGE_CACHE_PREFIX}{account}")).await;
     let _ = delete_cache(LEGACY_PACKAGE_CACHE).await;
 }
+
+thread_local! {
+    static LAST_THEME_COLOR: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Syncs `<meta name="theme-color">` and the document/body background color to
+/// match the active RefMD theme's chrome color (`sidebar`), so iOS Safari and
+/// mobile PWA safe areas blend seamlessly with the top and bottom bars.
+pub fn sync_browser_theme_color(color: gpui_kit::Hsla) {
+    let rgb = color.to_rgb();
+    let hex = format!(
+        "#{:02x}{:02x}{:02x}",
+        (rgb.r.clamp(0.0, 1.0) * 255.0).round() as u8,
+        (rgb.g.clamp(0.0, 1.0) * 255.0).round() as u8,
+        (rgb.b.clamp(0.0, 1.0) * 255.0).round() as u8,
+    );
+    let unchanged = LAST_THEME_COLOR.with(|last| {
+        let mut slot = last.borrow_mut();
+        if slot.as_deref() == Some(hex.as_str()) {
+            true
+        } else {
+            *slot = Some(hex.clone());
+            false
+        }
+    });
+    if unchanged {
+        return;
+    }
+    let Some(document) = web_sys::window().and_then(|w| w.document()) else {
+        return;
+    };
+    if let Ok(Some(meta)) = document.query_selector(r#"meta[name="theme-color"]"#) {
+        let _ = meta.set_attribute("content", &hex);
+    }
+    if let Some(root) = document.document_element()
+        && let Ok(html) = root.dyn_into::<web_sys::HtmlElement>()
+    {
+        let _ = html.style().set_property("background-color", &hex);
+    }
+    if let Some(body) = document.body() {
+        let _ = body.style().set_property("background-color", &hex);
+    }
+}

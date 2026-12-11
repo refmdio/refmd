@@ -3195,10 +3195,17 @@ impl<B: Hooks> Render for Workbench<B> {
             .into_any_element();
         let element = B::actions(element, cx)
             .size_full()
-            .pt(inset_top)
-            .pb(inset_bottom)
-            .pl(inset_left)
-            .pr(inset_right)
+            .when(!narrow, |this| {
+                this.pt(inset_top)
+                    .pb(inset_bottom)
+                    .pl(inset_left)
+                    .pr(inset_right)
+            })
+            .when(narrow, |this| {
+                this.pl(inset_left)
+                    .pr(inset_right)
+                    .when(keyboard_open, |this| this.pb(inset_bottom))
+            })
             .relative()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
@@ -3230,7 +3237,8 @@ impl<B: Hooks> Render for Workbench<B> {
                     let controls = super::shell::window_controls(window, cx);
                     let has_controls = controls.is_some();
                     h_flex()
-                        .h(px(44.))
+                        .h(px(44.) + inset_top)
+                        .pt(inset_top)
                         .flex_none()
                         .pl(px(8.) + super::shell::macos_header_left_inset(false))
                         .when(!has_controls, |this| this.pr_2())
@@ -3295,7 +3303,7 @@ impl<B: Hooks> Render for Workbench<B> {
                         .into_any_element()
                 })
                 .when(!keyboard_open, |this| {
-                    this.child(self.render_mobile_bottom_bar(cx))
+                    this.child(self.render_mobile_bottom_bar(inset_bottom, cx))
                 }),
         )
     }
@@ -3384,7 +3392,7 @@ impl<B: Hooks> Workbench<B> {
 
     /// Touch-friendly 5-item bottom navigation bar shown in narrow (mobile)
     /// viewports: Files, Search, New document, Commands, and Settings.
-    fn render_mobile_bottom_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_mobile_bottom_bar(&self, inset_bottom: Pixels, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let files_active = self.sidebar_open && self.shell.left == super::shell::LeftView::Files;
         let search_active = self.sidebar_open && self.shell.left == super::shell::LeftView::Search;
@@ -3418,7 +3426,8 @@ impl<B: Hooks> Workbench<B> {
         h_flex()
             .id("mobile-bottom-bar")
             .w_full()
-            .h(px(52.))
+            .h(px(52.) + inset_bottom)
+            .pb(inset_bottom)
             .flex_none()
             .bg(theme.sidebar)
             .border_t_1()
@@ -3468,7 +3477,7 @@ impl<B: Hooks> Workbench<B> {
             .child(nav_item(
                 "mobile-nav-commands",
                 Icon::new(gpui_kit::assets::IconName::SquareTerminal),
-                tr("commands.palette"),
+                tr("tabs.commands"),
                 false,
                 Box::new(cx.listener(|this, _, window, cx| {
                     this.run_command(super::commands::Command::ShowCommands, window, cx);

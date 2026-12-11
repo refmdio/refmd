@@ -1329,6 +1329,7 @@ fn panel(title: &str, description: &str, cx: &App) -> Div {
 
 impl Render for WebShell {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        appearance::sync_browser_theme_color(cx.theme().sidebar);
         if !self.fonts_ready {
             return div()
                 .size_full()
