@@ -113,7 +113,7 @@ LABEL org.opencontainers.image.source="https://github.com/refmdio/refmd" \
 # Use Debian's built-in C.UTF-8 locale instead of installing the ~30MB locales package,
 # and install only shared runtime libraries (libssl3t64 instead of full openssl CLI).
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends libstdc++6 libssl3t64 libncurses6 ca-certificates tini \
+  && apt-get install -y --no-install-recommends libstdc++6 libssl3t64 libncurses6 libsctp1 ca-certificates tini \
   && rm -rf /var/lib/apt/lists/* /var/cache/apt/* /usr/share/doc/* /usr/share/man/*
 
 ENV LANG=C.UTF-8
