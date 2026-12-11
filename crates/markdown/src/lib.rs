@@ -7,13 +7,16 @@ pub mod front_matter;
 pub mod media;
 pub mod outline;
 pub mod references;
+pub mod syntax;
 
 #[cfg(feature = "html")]
 use comrak::{
-    Options,
+    Anchorizer, Arena, Options,
     adapters::{SyntaxHighlightMeta, SyntaxHighlighterAdapter},
-    markdown_to_html_with_plugins,
+    format_html_with_plugins,
+    nodes::{AstNode, NodeValue},
     options::Plugins,
+    parse_document,
 };
 
 /// A table-of-contents entry for a rendered publication.
@@ -154,14 +157,19 @@ fn write_opening_tag(
 #[cfg(feature = "html")]
 pub fn to_html(markdown: &str) -> String {
     let (_, body) = front_matter::split(markdown);
+    let arena = Arena::new();
+    let opts = options();
+    let root = parse_document(&arena, body, &opts);
     let mut plugins = Plugins::default();
     let adapter = SyntectClassAdapter;
     plugins.render.codefence_syntax_highlighter = Some(&adapter);
-    markdown_to_html_with_plugins(body, &options(), &plugins)
+    let mut html = String::new();
+    let _ = format_html_with_plugins(root, &opts, &mut html, &plugins);
+    html
 }
 
 /// Renders a published Markdown document along with its description and table of
-/// contents extracted from headings.
+/// contents extracted directly from the Comrak AST.
 #[cfg(feature = "html")]
 pub fn render_publication(markdown: &str) -> RenderedPublication {
     let (front, body) = front_matter::split(markdown);
@@ -183,8 +191,17 @@ pub fn render_publication(markdown: &str) -> RenderedPublication {
         })
     });
 
-    let html = to_html(markdown);
-    let toc = extract_toc(&html);
+    let arena = Arena::new();
+    let opts = options();
+    let root = parse_document(&arena, body, &opts);
+    let toc = extract_toc_from_ast(root);
+
+    let mut plugins = Plugins::default();
+    let adapter = SyntectClassAdapter;
+    plugins.render.codefence_syntax_highlighter = Some(&adapter);
+    let mut html = String::new();
+    let _ = format_html_with_plugins(root, &opts, &mut html, &plugins);
+
     let description = front_description.or_else(|| extract_description(body));
     RenderedPublication {
         html,
@@ -193,81 +210,47 @@ pub fn render_publication(markdown: &str) -> RenderedPublication {
     }
 }
 
-/// Extracts heading entries (`h1`–`h4`) and their Comrak-generated anchor IDs
-/// from rendered HTML so TOC links always match the rendered DOM.
+/// Walks the parsed Comrak AST and extracts `h1`–`h4` headings with anchor IDs
+/// matching Comrak's `Anchorizer`.
 #[cfg(feature = "html")]
-fn extract_toc(html: &str) -> Vec<TocEntry> {
+fn extract_toc_from_ast<'a>(root: &'a AstNode<'a>) -> Vec<TocEntry> {
+    let mut anchorizer = Anchorizer::new();
     let mut entries = Vec::new();
-    let mut rest = html;
-    while let Some(pos) = rest.find("<h") {
-        rest = &rest[pos + 2..];
-        let mut chars = rest.chars();
-        let Some(level_ch) = chars.next() else {
-            break;
+    for node in root.descendants() {
+        let level = match &node.data.borrow().value {
+            NodeValue::Heading(h) => h.level,
+            _ => continue,
         };
-        let Some(level) = level_ch.to_digit(10).map(|d| d as u8) else {
-            continue;
-        };
-        let after_level = &rest[1..];
-        if !(1..=4).contains(&level)
-            || !(after_level.starts_with('>') || after_level.starts_with(' '))
-        {
+        let mut text = String::new();
+        collect_plain_text(node, &mut text);
+        let trimmed = text.trim().to_owned();
+        if trimmed.is_empty() {
             continue;
         }
-        let Some(open_end) = after_level.find('>') else {
-            continue;
-        };
-        let attrs = &after_level[..open_end];
-        let after_open = &after_level[open_end + 1..];
-        let closing = format!("</h{level}>");
-        let Some(end) = after_open.find(&closing) else {
-            continue;
-        };
-        let inner = &after_open[..end];
-        rest = &after_open[end + closing.len()..];
-        let id = extract_attr(attrs, "id").or_else(|| extract_attr(inner, "id"));
-        let Some(id) = id else {
-            continue;
-        };
-        let text = strip_tags(inner).trim().to_owned();
-        if !id.is_empty() && !text.is_empty() {
-            entries.push(TocEntry { level, id, text });
+        // Advance Anchorizer for every heading level so duplicate slugs stay in
+        // lockstep with Comrak's HTML formatter.
+        let id = anchorizer.anchorize(&trimmed);
+        if (1..=4).contains(&level) && !id.is_empty() {
+            entries.push(TocEntry {
+                level,
+                id,
+                text: trimmed,
+            });
         }
     }
     entries
 }
 
 #[cfg(feature = "html")]
-fn extract_attr(text: &str, name: &str) -> Option<String> {
-    let needle = format!("{name}=\"");
-    let start = text.find(&needle)?;
-    let after = &text[start + needle.len()..];
-    let end = after.find('"')?;
-    Some(unescape_html(&after[..end]))
-}
-
-#[cfg(feature = "html")]
-fn strip_tags(html: &str) -> String {
-    let mut out = String::with_capacity(html.len());
-    let mut in_tag = false;
-    for ch in html.chars() {
-        match ch {
-            '<' => in_tag = true,
-            '>' => in_tag = false,
-            _ if !in_tag => out.push(ch),
-            _ => {}
+fn collect_plain_text<'a>(node: &'a AstNode<'a>, out: &mut String) {
+    for child in node.children() {
+        match &child.data.borrow().value {
+            NodeValue::Text(t) => out.push_str(t),
+            NodeValue::Code(c) => out.push_str(&c.literal),
+            NodeValue::SoftBreak | NodeValue::LineBreak => out.push(' '),
+            _ => collect_plain_text(child, out),
         }
     }
-    unescape_html(&out)
-}
-
-#[cfg(feature = "html")]
-fn unescape_html(text: &str) -> String {
-    text.replace("&amp;", "&")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'")
 }
 
 #[cfg(feature = "html")]

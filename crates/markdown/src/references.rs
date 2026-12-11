@@ -301,42 +301,11 @@ pub fn block_ids(text: &str) -> Vec<BlockId> {
 }
 
 fn update_fence(in_fence: &mut Option<(u8, usize)>, line: &str) -> bool {
-    let trimmed = line.trim_start();
-    if line.len() - trimmed.len() <= 3
-        && let Some(&ch @ (b'`' | b'~')) = trimmed.as_bytes().first()
-    {
-        let count = trimmed.bytes().take_while(|&b| b == ch).count();
-        if count >= 3 {
-            match *in_fence {
-                Some((m, c)) if m == ch && count >= c && trimmed[count..].trim().is_empty() => {
-                    *in_fence = None;
-                    return true;
-                }
-                None => {
-                    *in_fence = Some((ch, count));
-                    return true;
-                }
-                _ => {}
-            }
-        }
-    }
-    in_fence.is_some()
+    crate::syntax::update_fence(in_fence, line)
 }
 
 fn find_ticks(bytes: &[u8], from: usize, count: usize) -> Option<usize> {
-    let mut i = from;
-    while i < bytes.len() {
-        if bytes[i] == b'`' {
-            let run = bytes[i..].iter().take_while(|&&b| b == b'`').count();
-            if run == count {
-                return Some(i);
-            }
-            i += run;
-        } else {
-            i += 1;
-        }
-    }
-    None
+    crate::syntax::find_closing_ticks(bytes, from, bytes.len(), count)
 }
 
 #[cfg(test)]

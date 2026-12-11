@@ -26,7 +26,7 @@ pub struct Task {
 fn prose_lines(text: &str) -> impl Iterator<Item = (&str, usize, usize)> {
     let start = crate::front_matter::end(text).unwrap_or(0);
     let mut offset = 0;
-    let mut fence: Option<(char, usize)> = None;
+    let mut fence: Option<(u8, usize)> = None;
     text.split_inclusive('\n')
         .enumerate()
         .filter_map(move |(number, line)| {
@@ -36,7 +36,7 @@ fn prose_lines(text: &str) -> impl Iterator<Item = (&str, usize, usize)> {
                 return None;
             }
             let content = line.trim_end_matches(['\n', '\r']);
-            if let Some(marker) = fence_marker(content) {
+            if let Some(marker) = crate::syntax::fence_marker(content) {
                 match fence {
                     None => fence = Some(marker),
                     Some((character, length)) if marker.0 == character && marker.1 >= length => {
@@ -50,18 +50,6 @@ fn prose_lines(text: &str) -> impl Iterator<Item = (&str, usize, usize)> {
         })
 }
 
-/// The character and length of a code fence that a line opens or closes.
-fn fence_marker(line: &str) -> Option<(char, usize)> {
-    let indent = line.len() - line.trim_start_matches(' ').len();
-    if indent > 3 {
-        return None;
-    }
-    let rest = &line[indent..];
-    let character = rest.chars().next().filter(|c| *c == '`' || *c == '~')?;
-    let length = rest.chars().take_while(|c| *c == character).count();
-    (length >= 3).then_some((character, length))
-}
-
 /// The ATX headings of `text`: `#` to `######` followed by a space.
 pub fn headings(text: &str) -> Vec<Heading> {
     prose_lines(text)
@@ -71,14 +59,8 @@ pub fn headings(text: &str) -> Vec<Heading> {
                 return None;
             }
             let rest = &line[indent..];
-            let level = rest.chars().take_while(|c| *c == '#').count();
-            if !(1..=6).contains(&level) {
-                return None;
-            }
+            let level = crate::syntax::heading_level(rest)? as usize;
             let after = &rest[level..];
-            if !after.is_empty() && !after.starts_with([' ', '\t']) {
-                return None;
-            }
             // Without a closing sequence of `#`.
             let mut text = after.trim();
             let trimmed = text.trim_end_matches('#');

@@ -666,23 +666,7 @@ fn push_highlight(
 
 /// Splits an optional trailing ` ^block-id` marker off a line.
 pub fn split_trailing_block_id(source: &str) -> (&str, Option<&str>) {
-    let trimmed_end = source.trim_end_matches([' ', '\t']);
-    let Some(caret_pos) = trimmed_end.rfind('^') else {
-        return (source, None);
-    };
-    if caret_pos == 0 {
-        return (source, None);
-    }
-    let before_caret = trimmed_end.as_bytes()[caret_pos - 1];
-    if before_caret != b' ' && before_caret != b'\t' {
-        return (source, None);
-    }
-    let id = &trimmed_end[caret_pos + 1..];
-    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
-        return (source, None);
-    }
-    let body = trimmed_end[..caret_pos].trim_end_matches([' ', '\t']);
-    (body, Some(id))
+    refmd_markdown::syntax::split_trailing_block_id(source)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1167,27 +1151,11 @@ pub fn active_block_style(source: &str) -> ActiveBlockStyle {
 }
 
 fn heading_level(trimmed: &str) -> Option<u8> {
-    let hashes = trimmed.bytes().take_while(|&b| b == b'#').count();
-    if (1..=6).contains(&hashes)
-        && trimmed[hashes..]
-            .bytes()
-            .next()
-            .is_none_or(|b| b == b' ' || b == b'\t')
-    {
-        Some(hashes as u8)
-    } else {
-        None
-    }
+    refmd_markdown::syntax::heading_level(trimmed)
 }
 
 fn is_fence_open(trimmed: &str) -> bool {
-    let Some(first) = trimmed.bytes().next() else {
-        return false;
-    };
-    if first != b'`' && first != b'~' {
-        return false;
-    }
-    trimmed.bytes().take_while(|&b| b == first).count() >= 3
+    refmd_markdown::syntax::fence_marker(trimmed).is_some()
 }
 
 fn is_table_delimiter(line: &str) -> bool {
@@ -1664,19 +1632,8 @@ fn scan_inline(
     }
 }
 
-fn find_closing_ticks(bytes: &[u8], mut i: usize, to: usize, ticks: usize) -> Option<usize> {
-    while i < to {
-        if bytes[i] == b'`' {
-            let count = bytes[i..to].iter().take_while(|&&b| b == b'`').count();
-            if count == ticks {
-                return Some(i);
-            }
-            i += count;
-        } else {
-            i += 1;
-        }
-    }
-    None
+fn find_closing_ticks(bytes: &[u8], i: usize, to: usize, ticks: usize) -> Option<usize> {
+    refmd_markdown::syntax::find_closing_ticks(bytes, i, to, ticks)
 }
 
 fn find_single_delim(bytes: &[u8], mut i: usize, to: usize, delim: u8) -> Option<usize> {
