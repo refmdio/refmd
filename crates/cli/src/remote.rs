@@ -132,6 +132,11 @@ impl Online {
                         "the sign-in has expired; run `refmd login`",
                     ));
                 }
+                Ok(Some(SessionEvent::Status(SyncStatus::Revoked))) => {
+                    return Err(CliError::signed_out(
+                        "this device was removed from the account; run `refmd logout --force` and `refmd login`",
+                    ));
+                }
                 Ok(Some(SessionEvent::Status(SyncStatus::Offline(reason)))) => {
                     self.online = false;
                     self.last_error = Some(reason);
@@ -164,6 +169,11 @@ impl Online {
                 Ok(Some(SessionEvent::Status(SyncStatus::SignedOut))) => {
                     return Err(CliError::signed_out(
                         "the sign-in has expired; run `refmd login`",
+                    ));
+                }
+                Ok(Some(SessionEvent::Status(SyncStatus::Revoked))) => {
+                    return Err(CliError::signed_out(
+                        "this device was removed from the account; run `refmd logout --force` and `refmd login`",
                     ));
                 }
                 Ok(Some(_)) => {}
@@ -277,6 +287,11 @@ impl Remote for Online {
                     SyncStatus::SignedOut => {
                         return Err(CliError::signed_out(
                             "the sign-in has expired; run `refmd login`",
+                        ));
+                    }
+                    SyncStatus::Revoked => {
+                        return Err(CliError::signed_out(
+                            "this device was removed from the account; run `refmd logout --force` and `refmd login`",
                         ));
                     }
                 },
