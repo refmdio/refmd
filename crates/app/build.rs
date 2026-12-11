@@ -54,6 +54,22 @@ fn main() {
         "web_plugins.json",
         b"{\"plugins\":[]}",
     );
+    let build_sha = std::env::var("REFMD_BUILD_SHA")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            std::process::Command::new("git")
+                .args(["rev-parse", "--short=8", "HEAD"])
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .and_then(|o| String::from_utf8(o.stdout).ok())
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or_else(|| "dev".to_owned());
+    println!("cargo::rerun-if-env-changed=REFMD_BUILD_SHA");
+    println!("cargo::rustc-env=REFMD_BUILD_SHA={build_sha}");
     #[cfg(target_os = "windows")]
     {
         println!("cargo::rerun-if-changed=assets/windows/refmd.rc");

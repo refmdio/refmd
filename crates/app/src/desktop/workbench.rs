@@ -38,6 +38,8 @@ pub struct Panels {
     pub plugins: Option<Entity<crate::shared::plugins::panel::PluginsPanel>>,
     /// The preferences of the settings last opened.
     pub preferences: Option<Entity<super::preferences::PreferencesPanel>>,
+    /// Latest update detected by the background check, if any.
+    pub available_update: Option<super::updater::UpdateInfo>,
     /// When the unread notifications were last counted, and how many.
     pub unread: std::cell::Cell<(Option<std::time::Instant>, usize)>,
     pub folder_name: Entity<InputState>,
@@ -139,6 +141,22 @@ impl Hooks for Backend {
                 }
             }
         });
+        #[cfg(not(test))]
+        cx.spawn_in(window, async move |this, cx| {
+            let rx = super::updater::check_async(super::updater::default_include_prerelease());
+            if let Ok(Ok(Some(info))) = rx.await {
+                let tag = info.tag.clone();
+                let _ = this.update_in(cx, |this, window, cx| {
+                    this.extra.available_update = Some(info);
+                    crate::shared::workbench::notify(
+                        window,
+                        crate::i18n::tr_with("updater.startup_notice", &[("version", &tag)]),
+                        cx,
+                    );
+                });
+            }
+        })
+        .detach();
         Panels {
             share: None,
             history: None,
@@ -147,6 +165,7 @@ impl Hooks for Backend {
             trash: None,
             plugins: None,
             preferences: None,
+            available_update: None,
             unread: Default::default(),
             folder_name,
             _plugin_tasks: plugin_tasks,
@@ -540,6 +559,8 @@ impl Hooks for Backend {
         let preferences = cx.new(super::preferences::PreferencesPanel::new);
         workbench.extra.preferences = Some(preferences.clone());
         let plugins = workbench.plugins_entity(window, cx);
+        let initial_update = workbench.extra.available_update.clone();
+        let updater = cx.new(|cx| super::updater::UpdaterPanel::new(initial_update, cx));
         vec![
             SettingsPage::view(
                 "account",
@@ -561,6 +582,12 @@ impl Hooks for Backend {
                 plugins,
             )
             .protected(),
+            SettingsPage::view(
+                "updates",
+                gpui_kit::component::Icon::new(Lucide::Download),
+                tr("updater.title"),
+                updater,
+            ),
         ]
     }
 

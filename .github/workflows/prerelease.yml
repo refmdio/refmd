@@ -71,7 +71,7 @@ jobs:
       - name: Install cargo-packager
         if: steps.packager-cache.outputs.cache-hit != 'true'
         shell: bash
-        run: cargo install cargo-packager --version 0.11.8 --locked
+        run: command -v cargo-packager >/dev/null 2>&1 || cargo install cargo-packager --version 0.11.8 --locked --force
 
       - name: Install Linux build dependencies
         if: runner.os == 'Linux'

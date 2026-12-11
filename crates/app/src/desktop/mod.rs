@@ -17,6 +17,7 @@ pub mod plugins;
 pub mod preferences;
 pub mod preview;
 pub mod sign_in;
+pub mod updater;
 pub mod workbench;
 
 use std::rc::Rc;
