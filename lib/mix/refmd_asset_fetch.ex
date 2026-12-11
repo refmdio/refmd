@@ -1,8 +1,29 @@
 defmodule Mix.Refmd.AssetFetch do
   @moduledoc """
-  Shared HTTPS asset downloader with atomic writes and SHA-256 verification
-  for RefMD Mix build tasks (`refmd.web_fonts`, `refmd.nvim_assets`).
+  Shared HTTPS asset downloader and `--require` task runner for RefMD Mix
+  build tasks (`refmd.web_fonts`, `refmd.web_plugins`, `refmd.nvim_assets`).
   """
+
+  @doc """
+  Runs `fun.()` with standard `--require` handling: raises with
+  `required_prefix` when `--require` is passed, otherwise prints a warning
+  with `warning_prefix` and `fallback_note`.
+  """
+  def run_with_require(args, required_prefix, warning_prefix, fallback_note, fun) do
+    {options, _, _} = OptionParser.parse(args, strict: [require: :boolean])
+
+    case fun.() do
+      :ok ->
+        :ok
+
+      {:error, reason} ->
+        if options[:require] do
+          Mix.raise("#{required_prefix}: #{reason}")
+        else
+          Mix.shell().error("warning: #{warning_prefix} (#{reason}); #{fallback_note}")
+        end
+    end
+  end
 
   @doc """
   Ensures `asset` (`%{name, url, sha256}`) is cached under `cache_dir` and

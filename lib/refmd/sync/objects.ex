@@ -30,21 +30,111 @@ defmodule Refmd.Sync.Objects do
     |> Repo.exists?()
   end
 
-  @doc "Encodes an account's stored account-record log as a complete `ObjectBatch`."
-  def account_log_batch(account) do
+  @doc "Converts a database timestamp to Unix milliseconds."
+  def to_unix_ms(%NaiveDateTime{} = stored),
+    do: DateTime.to_unix(DateTime.from_naive!(stored, "Etc/UTC"), :millisecond)
+
+  def to_unix_ms(%DateTime{} = stored), do: DateTime.to_unix(stored, :millisecond)
+  def to_unix_ms(stored) when is_integer(stored), do: stored
+
+  @doc "Whether any authorization entry of `workspace` names `account`."
+  def workspace_principal?(workspace, account) do
+    from(o in "objects",
+      where: o.scope_kind == "workspace" and o.scope_id == ^workspace,
+      where:
+        o.object_type == ^ObjectType.authorization_entry() and
+          fragment("? = ANY(?)", ^account, o.account_ids),
+      select: 1,
+      limit: 1
+    )
+    |> Repo.exists?()
+  end
+
+  @doc "The distinct accounts named by authorization entries of `workspace`."
+  def workspace_principals(workspace) do
+    from(o in "objects",
+      where: o.scope_kind == "workspace" and o.scope_id == ^workspace,
+      where: o.object_type == ^ObjectType.authorization_entry(),
+      select: o.account_ids
+    )
+    |> Repo.all()
+    |> List.flatten()
+    |> Enum.uniq()
+  end
+
+  @doc "The count of stored account records for `account`."
+  def account_record_count(account) do
+    from(o in "objects",
+      where:
+        o.scope_kind == "account" and o.scope_id == ^account and
+          o.object_type == ^ObjectType.account_record(),
+      select: count()
+    )
+    |> Repo.one()
+  end
+
+  @doc "Stored account records for `account` from sequence offset `from`."
+  def account_records(account, from \\ 0) do
     from(o in "objects",
       where:
         o.scope_kind == "account" and o.scope_id == ^account and
           o.object_type == ^ObjectType.account_record(),
       order_by: o.position,
+      offset: ^from,
       select: {o.position, o.stored_at, o.object_type, o.bytes}
     )
     |> Repo.all()
     |> Enum.map(fn {position, stored, type, bytes} ->
-      {position, DateTime.to_unix(DateTime.from_naive!(stored, "Etc/UTC"), :millisecond), type,
-       bytes}
+      {position, to_unix_ms(stored), type, bytes}
     end)
+  end
+
+  @doc "Encodes an account's stored account-record log as a complete `ObjectBatch`."
+  def account_log_batch(account) do
+    account
+    |> account_records()
     |> Codec.encode_batch(true)
+  end
+
+  @doc """
+  Reads up to `page_size` retained objects of `resource` in `workspace` visible
+  to `account` after `cursor`, bounded to `max_bytes`, and returns
+  `{objects, complete?}`.
+  """
+  def resource_page(workspace, account, resource, cursor, page_size \\ 1000, max_bytes \\ 4 * 1024 * 1024) do
+    rows =
+      from(o in "objects",
+        where: o.scope_kind == "workspace" and o.scope_id == ^workspace and is_nil(o.deleted_at),
+        where: o.position > ^cursor and fragment("? = ANY(?)", ^resource, o.resource_ids),
+        where:
+          is_nil(o.recipient_guest) and
+            (is_nil(o.recipient_account) or o.recipient_account == ^account),
+        order_by: o.position,
+        limit: ^page_size,
+        select: {o.id, o.position, fragment("octet_length(?)", o.bytes)}
+      )
+      |> Repo.all()
+
+    {chosen, _} =
+      Enum.reduce_while(rows, {[], 0}, fn {id, _position, size}, {chosen, total} ->
+        if chosen != [] and total + size > max_bytes,
+          do: {:halt, {chosen, total}},
+          else: {:cont, {[id | chosen], total + size}}
+      end)
+
+    objects =
+      from(o in "objects",
+        where: o.id in ^chosen,
+        order_by: o.position,
+        select: {o.position, o.stored_at, o.object_type, o.bytes}
+      )
+      |> Repo.all()
+      |> Enum.map(fn {position, stored, type, bytes} ->
+        {position, to_unix_ms(stored), type, bytes}
+      end)
+
+    complete? = length(chosen) == length(rows) and length(rows) < page_size
+    {objects, complete?}
   end
 
   @doc "Reads one page of retained object metadata after `cursor`, without bytes."
@@ -68,13 +158,7 @@ defmodule Refmd.Sync.Objects do
       }
     )
     |> Repo.all()
-    |> Enum.map(fn row ->
-      %{
-        row
-        | stored_at:
-            DateTime.to_unix(DateTime.from_naive!(row.stored_at, "Etc/UTC"), :millisecond)
-      }
-    end)
+    |> Enum.map(fn row -> %{row | stored_at: to_unix_ms(row.stored_at)} end)
   end
 
   @doc "Loads the `bytes` column for the given metadata rows, preserving order."

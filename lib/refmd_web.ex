@@ -31,12 +31,6 @@ defmodule RefmdWeb do
     end
   end
 
-  def channel do
-    quote do
-      use Phoenix.Channel
-    end
-  end
-
   def controller do
     quote do
       use Phoenix.Controller, formats: [:html, :json]
@@ -46,22 +40,6 @@ defmodule RefmdWeb do
       import Plug.Conn
 
       unquote(verified_routes())
-    end
-  end
-
-  def live_view do
-    quote do
-      use Phoenix.LiveView
-
-      unquote(html_helpers())
-    end
-  end
-
-  def live_component do
-    quote do
-      use Phoenix.LiveComponent
-
-      unquote(html_helpers())
     end
   end
 
@@ -89,7 +67,6 @@ defmodule RefmdWeb do
       import RefmdWeb.CoreComponents
 
       # Common modules used in templates
-      alias Phoenix.LiveView.JS
       alias RefmdWeb.Layouts
 
       # Routes generation with the ~p sigil

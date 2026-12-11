@@ -188,15 +188,8 @@ defmodule RefmdWeb.PublicationHTML do
     |> Enum.join("\n")
   end
 
-  defp render_updated_time(%DateTime{} = dt) do
-    iso = DateTime.to_iso8601(dt)
-    date = Calendar.strftime(dt, "%Y-%m-%d")
-    label = escape(gettext("Updated"))
-    ~s(<time class="doc-updated" datetime="#{escape(iso)}">#{label} #{date}</time>)
-  end
-
-  defp render_updated_time(%NaiveDateTime{} = dt) do
-    iso = NaiveDateTime.to_iso8601(dt)
+  defp render_updated_time(%mod{} = dt) when mod in [DateTime, NaiveDateTime] do
+    iso = mod.to_iso8601(dt)
     date = Calendar.strftime(dt, "%Y-%m-%d")
     label = escape(gettext("Updated"))
     ~s(<time class="doc-updated" datetime="#{escape(iso)}">#{label} #{date}</time>)

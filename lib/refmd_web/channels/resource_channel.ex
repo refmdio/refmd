@@ -9,10 +9,8 @@ defmodule RefmdWeb.ResourceChannel do
 
   use Phoenix.Channel
 
-  alias Refmd.Sync.{Guests, Memberships, ObjectType, Scopes}
+  alias Refmd.Sync.{Guests, Memberships, Scopes}
   alias RefmdWeb.ScopeStream
-
-  require ObjectType
 
   @per_second 20
   # A presence message is a signed cursor and selection; larger ones are
@@ -74,14 +72,7 @@ defmodule RefmdWeb.ResourceChannel do
   @impl true
   def handle_info({:stored, entries}, socket) do
     {workspace, resource} = socket.assigns.presence
-
-    if Enum.any?(entries, &(&1.type == ObjectType.authorization_entry())) and
-         not entitled?(socket, workspace, resource) do
-      push(socket, "removed", %{})
-      {:stop, :normal, socket}
-    else
-      {:noreply, socket}
-    end
+    ScopeStream.check_revoked(socket, entries, fn -> entitled?(socket, workspace, resource) end)
   end
 
   def handle_info(_message, socket), do: {:noreply, socket}

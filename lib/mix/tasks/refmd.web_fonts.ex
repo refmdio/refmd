@@ -59,22 +59,15 @@ defmodule Mix.Tasks.Refmd.WebFonts do
 
   @impl true
   def run(args) do
-    {options, _, _} = OptionParser.parse(args, strict: [require: :boolean])
     copy_page_fonts()
 
-    case build() do
-      :ok ->
-        :ok
-
-      {:error, reason} ->
-        if options[:require] do
-          Mix.raise("The web client's fonts were not built: #{reason}")
-        else
-          Mix.shell().error(
-            "warning: the web client's fonts were not built (#{reason}); it shows Latin text only"
-          )
-        end
-    end
+    Mix.Refmd.AssetFetch.run_with_require(
+      args,
+      "The web client's fonts were not built",
+      "the web client's fonts were not built",
+      "it shows Latin text only",
+      &build/0
+    )
   end
 
   # The server's own pages use the clients' bundled face, served as

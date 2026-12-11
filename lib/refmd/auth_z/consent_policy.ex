@@ -47,7 +47,7 @@ defmodule Refmd.AuthZ.ConsentPolicy do
   @impl true
   def consent(conn, _request, subject) do
     conn = fetch_session(conn)
-    digest = request_digest(conn)
+    digest = digest_of(conn.query_string)
     now = System.system_time(:second)
 
     case get_session(conn, :oauth_consent) do
@@ -62,8 +62,8 @@ defmodule Refmd.AuthZ.ConsentPolicy do
     end
   end
 
-  @doc "Identifies an authorization request by its parameters."
-  def request_digest(conn) do
-    :crypto.hash(:sha256, conn.query_string) |> Base.url_encode64(padding: false)
+  @doc "Identifies an authorization request by its query string."
+  def digest_of(query_string) do
+    :crypto.hash(:sha256, query_string) |> Base.url_encode64(padding: false)
   end
 end

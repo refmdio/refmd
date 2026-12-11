@@ -38,21 +38,13 @@ defmodule Mix.Tasks.Refmd.NvimAssets do
 
   @impl true
   def run(args) do
-    {options, _, _} = OptionParser.parse(args, strict: [require: :boolean])
-
-    case build() do
-      :ok ->
-        :ok
-
-      {:error, reason} ->
-        if options[:require] do
-          Mix.raise("The Neovim WASI assets were not fetched: #{reason}")
-        else
-          Mix.shell().error(
-            "warning: the Neovim WASI assets were not fetched (#{reason}); Neovim mode will be unavailable"
-          )
-        end
-    end
+    Mix.Refmd.AssetFetch.run_with_require(
+      args,
+      "The Neovim WASI assets were not fetched",
+      "the Neovim WASI assets were not fetched",
+      "Neovim mode will be unavailable",
+      &build/0
+    )
   end
 
   defp build do

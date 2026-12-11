@@ -8,7 +8,7 @@ defmodule RefmdWeb.PublicationController do
   use RefmdWeb, :controller
 
   alias Refmd.Sync.Publications
-  alias RefmdWeb.PublicationHTML
+  alias RefmdWeb.{PublicationHTML, ScopeStream}
 
   def publish(conn, %{"request" => request, "title" => title, "markdown" => markdown} = params)
       when is_binary(request) and is_binary(title) and is_binary(markdown) do
@@ -36,8 +36,8 @@ defmodule RefmdWeb.PublicationController do
       when is_binary(workspace) and is_binary(resource) do
     account = conn.assigns.current_user.account_id
 
-    with {:ok, <<_::128>> = workspace} <- Base.url_decode64(workspace, padding: false),
-         {:ok, <<_::128>> = resource} <- Base.url_decode64(resource, padding: false),
+    with {:ok, workspace} <- ScopeStream.decode_id(workspace),
+         {:ok, resource} <- ScopeStream.decode_id(resource),
          {:ok, publication} <- Publications.status(workspace, resource, account) do
       json(conn, %{url: public_url(publication.slug), listed: publication.listed})
     else
@@ -63,14 +63,10 @@ defmodule RefmdWeb.PublicationController do
     with true <- publication_host?(conn),
          {:ok, %{} = publication} <- Publications.get(slug) do
       conn
-      |> put_resp_header(
-        "content-security-policy",
+      |> put_publication_headers(
         "default-src 'none'; img-src data: https:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
       )
-      |> put_resp_header("x-content-type-options", "nosniff")
-      |> put_resp_header("referrer-policy", "no-referrer")
       |> robots(publication)
-      |> put_resp_content_type("text/html")
       |> send_resp(200, PublicationHTML.page(publication, public_url(publication.slug)))
     else
       _ -> not_published(conn)
@@ -81,14 +77,18 @@ defmodule RefmdWeb.PublicationController do
   # published pages, without links into the client's origin.
   defp not_published(conn) do
     conn
-    |> put_resp_header(
-      "content-security-policy",
+    |> put_publication_headers(
       "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
     )
+    |> send_resp(404, PublicationHTML.not_published_page())
+  end
+
+  defp put_publication_headers(conn, csp) do
+    conn
+    |> put_resp_header("content-security-policy", csp)
     |> put_resp_header("x-content-type-options", "nosniff")
     |> put_resp_header("referrer-policy", "no-referrer")
     |> put_resp_content_type("text/html")
-    |> send_resp(404, PublicationHTML.not_published_page())
   end
 
   # With a separate origin configured, pages are served only there, so that

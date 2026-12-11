@@ -40,7 +40,7 @@ const current = (url) =>
   url.pathname === "/" ||
   url.pathname.startsWith("/s/") ||
   /^\/rekindle\/entry(-[0-9a-f]+)?\.js$/.test(url.pathname) ||
-  /^\/(css\/client|js\/client|manifest|images\/(icon|apple-touch-icon))[-.]/.test(url.pathname);
+  /^\/(css\/client|manifest|images\/(icon|apple-touch-icon))[-.]/.test(url.pathname);
 
 self.addEventListener("fetch", (event) => {
   const request = event.request;

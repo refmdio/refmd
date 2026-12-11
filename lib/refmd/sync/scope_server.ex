@@ -249,7 +249,7 @@ defmodule Refmd.Sync.ScopeServer do
               Repo.rollback({:rejected, rejection(:duplicate, index, nil), undo(state, objects)})
 
           positions =
-            insert(state, objects, admitted, last, if(state.kind == :workspace, do: principal))
+            insert(state, objects, admitted, last, added, if(state.kind == :workspace, do: principal))
 
           mark_attachments(state, objects, positions)
           {positions, %{state | position: last + length(objects)}, admitted}
@@ -262,11 +262,10 @@ defmodule Refmd.Sync.ScopeServer do
 
   defp duplicate_index(state, objects, admitted) do
     headers =
-      for {{{_type, bytes} = object, summary}, index} <-
-            Enum.with_index(Enum.zip(objects, admitted)),
+      for {{object, summary}, index} <- Enum.with_index(Enum.zip(objects, admitted)),
           summary.header_sequence != nil do
         {index, List.first(summary.resources), summary.signer_certificate,
-         summary.header_sequence, Codec.digest(object), bytes}
+         summary.header_sequence, Codec.digest(object)}
       end
 
     if headers == [] do
@@ -296,13 +295,19 @@ defmodule Refmd.Sync.ScopeServer do
           {{resource, signer, sequence}, digest}
         end)
 
-      Enum.find_value(headers, fn {index, resource, signer, sequence, digest, _bytes} ->
-        case Map.fetch(stored, {resource, signer, sequence}) do
-          {:ok, ^digest} -> nil
-          {:ok, _other} -> index
-          :error -> nil
+      Enum.reduce_while(headers, stored, fn {index, resource, signer, sequence, digest}, seen ->
+        key = {resource, signer, sequence}
+
+        case Map.fetch(seen, key) do
+          {:ok, ^digest} -> {:cont, seen}
+          {:ok, _other} -> {:halt, {:duplicate, index}}
+          :error -> {:cont, Map.put(seen, key, digest)}
         end
       end)
+      |> case do
+        {:duplicate, index} -> index
+        _seen -> nil
+      end
     end
   end
 
@@ -399,7 +404,7 @@ defmodule Refmd.Sync.ScopeServer do
     end
   end
 
-  defp insert(state, objects, admitted, last, creator) do
+  defp insert(state, objects, admitted, last, added, creator) do
     now = DateTime.utc_now()
 
     rows =
@@ -428,8 +433,6 @@ defmodule Refmd.Sync.ScopeServer do
 
     Repo.insert_all("objects", rows)
 
-    added = Enum.sum(for row <- rows, do: byte_size(row.bytes))
-
     from(s in "scopes",
       where: s.kind == ^to_string(state.kind) and s.scope_id == ^state.id,
       update: [
@@ -452,10 +455,7 @@ defmodule Refmd.Sync.ScopeServer do
         do: reset(state),
         else: state
 
-    case catch_up(state, last) do
-      {:ok, state} -> {:ok, state}
-      {:error, reason} -> {:error, reason}
-    end
+    catch_up(state, last)
   end
 
   defp current_position(state) do

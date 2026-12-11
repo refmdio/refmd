@@ -1,87 +1,106 @@
 defmodule RefmdWeb.AttachmentController do
   @moduledoc """
-  Uploads and downloads of attachment chunks by members (`docs/sync.md`,
-  section 12).
+  Uploads and downloads of attachment chunks by members and guests
+  (`docs/sync.md`, section 12).
   """
 
   use RefmdWeb, :controller
 
   alias Refmd.Sync.{Attachments, Guests, Memberships}
+  alias RefmdWeb.ScopeStream
 
   def put_chunk(conn, params) do
-    with {:ok, workspace, attachment, index} <- target(conn, params),
-         {:ok, data, conn} <-
-           read_body(conn, length: Attachments.max_chunk(), read_length: 64 * 1024),
-         :ok <-
-           Attachments.put_chunk(
-             workspace,
-             attachment,
-             index,
-             data,
-             conn.assigns.current_user.account_id
-           ) do
-      send_resp(conn, 204, "")
+    with {:ok, workspace, attachment, index} <- member_target(conn, params) do
+      store_chunk(conn, workspace, attachment, index, conn.assigns.current_user.account_id)
     else
-      {:more, _, conn} -> conn |> put_status(413) |> json(%{error: "too_large"})
-      {:error, :too_large} -> conn |> put_status(413) |> json(%{error: "too_large"})
-      {:error, :quota} -> conn |> put_status(507) |> json(%{error: "quota"})
-      {:error, :forbidden} -> conn |> put_status(403) |> json(%{error: "forbidden"})
-      _ -> conn |> put_status(400) |> json(%{error: "invalid"})
+      error -> chunk_error(conn, error)
     end
   end
 
   def get_chunk(conn, params) do
-    with {:ok, workspace, attachment, index} <- target(conn, params),
-         {:ok, data} <- Attachments.get_chunk(workspace, attachment, index) do
-      conn |> put_resp_content_type("application/octet-stream") |> send_resp(200, data)
+    with {:ok, workspace, attachment, index} <- member_target(conn, params) do
+      fetch_chunk(conn, workspace, attachment, index)
     else
-      {:error, :forbidden} -> conn |> put_status(403) |> json(%{error: "forbidden"})
-      {:error, :not_found} -> conn |> put_status(404) |> json(%{error: "not_found"})
-      _ -> conn |> put_status(400) |> json(%{error: "invalid"})
+      error -> chunk_error(conn, error)
     end
   end
 
   def guest_put_chunk(conn, params) do
     with {:ok, workspace, attachment, index, _link, certificate, entry} <-
            guest_target(conn, params),
-         :ok <- if(entry.level == :edit, do: :ok, else: {:error, :forbidden}),
-         {:ok, data, conn} <-
-           read_body(conn, length: Attachments.max_chunk(), read_length: 64 * 1024),
-         :ok <-
-           Attachments.put_chunk(workspace, attachment, index, data, certificate) do
-      send_resp(conn, 204, "")
+         :ok <- if(entry.level == :edit, do: :ok, else: {:error, :forbidden}) do
+      store_chunk(conn, workspace, attachment, index, certificate)
     else
-      {:more, _, conn} -> conn |> put_status(413) |> json(%{error: "too_large"})
-      {:error, :too_large} -> conn |> put_status(413) |> json(%{error: "too_large"})
-      {:error, :quota} -> conn |> put_status(507) |> json(%{error: "quota"})
-      {:error, :forbidden} -> conn |> put_status(403) |> json(%{error: "forbidden"})
-      _ -> conn |> put_status(400) |> json(%{error: "invalid"})
+      error -> chunk_error(conn, error)
     end
   end
 
   def guest_get_chunk(conn, params) do
     with {:ok, workspace, attachment, index, link, certificate, _entry} <-
            guest_target(conn, params),
-         true <- Attachments.guest_may_read?(workspace, link, certificate, attachment),
-         {:ok, data} <- Attachments.get_chunk(workspace, attachment, index) do
-      conn |> put_resp_content_type("application/octet-stream") |> send_resp(200, data)
+         true <- Attachments.guest_may_read?(workspace, link, certificate, attachment) do
+      fetch_chunk(conn, workspace, attachment, index)
     else
-      false -> conn |> put_status(403) |> json(%{error: "forbidden"})
-      {:error, :forbidden} -> conn |> put_status(403) |> json(%{error: "forbidden"})
-      {:error, :not_found} -> conn |> put_status(404) |> json(%{error: "not_found"})
-      _ -> conn |> put_status(400) |> json(%{error: "invalid"})
+      false -> chunk_error(conn, {:error, :forbidden})
+      error -> chunk_error(conn, error)
     end
   end
 
-  defp guest_target(conn, %{
+  defp store_chunk(conn, workspace, attachment, index, actor) do
+    with {:ok, data, conn} <-
+           read_body(conn, length: Attachments.max_chunk(), read_length: 64 * 1024),
+         :ok <- Attachments.put_chunk(workspace, attachment, index, data, actor) do
+      send_resp(conn, 204, "")
+    else
+      {:more, _, conn} -> conn |> put_status(413) |> json(%{error: "too_large"})
+      error -> chunk_error(conn, error)
+    end
+  end
+
+  defp fetch_chunk(conn, workspace, attachment, index) do
+    case Attachments.get_chunk(workspace, attachment, index) do
+      {:ok, data} ->
+        conn |> put_resp_content_type("application/octet-stream") |> send_resp(200, data)
+
+      error ->
+        chunk_error(conn, error)
+    end
+  end
+
+  defp chunk_error(conn, {:error, :too_large}),
+    do: conn |> put_status(413) |> json(%{error: "too_large"})
+
+  defp chunk_error(conn, {:error, :quota}),
+    do: conn |> put_status(507) |> json(%{error: "quota"})
+
+  defp chunk_error(conn, {:error, :forbidden}),
+    do: conn |> put_status(403) |> json(%{error: "forbidden"})
+
+  defp chunk_error(conn, {:error, :not_found}),
+    do: conn |> put_status(404) |> json(%{error: "not_found"})
+
+  defp chunk_error(conn, _),
+    do: conn |> put_status(400) |> json(%{error: "invalid"})
+
+  defp parse_chunk_params(%{
          "workspace" => workspace,
          "attachment" => attachment,
          "index" => index
        }) do
-    with {:ok, <<_::128>> = workspace} <- Base.url_decode64(workspace, padding: false),
-         {:ok, <<_::128>> = attachment} <- Base.url_decode64(attachment, padding: false),
-         {index, ""} when index >= 0 <- Integer.parse(index),
-         {:ok, token} <- bearer_token(conn),
+    with {:ok, workspace} <- ScopeStream.decode_id(workspace),
+         {:ok, attachment} <- ScopeStream.decode_id(attachment),
+         {index, ""} when index >= 0 <- Integer.parse(index) do
+      {:ok, workspace, attachment, index}
+    else
+      _ -> {:error, :invalid}
+    end
+  end
+
+  defp parse_chunk_params(_), do: {:error, :invalid}
+
+  defp guest_target(conn, params) do
+    with {:ok, workspace, attachment, index} <- parse_chunk_params(params),
+         ["Bearer " <> token] when token != "" <- get_req_header(conn, "authorization"),
          {:ok, {^workspace, link, certificate}} <- RefmdWeb.GuestToken.verify(token),
          {:ok, entry} <- Guests.active_link(workspace, link) do
       {:ok, workspace, attachment, index, link, certificate, entry}
@@ -90,22 +109,10 @@ defmodule RefmdWeb.AttachmentController do
     end
   end
 
-  defp bearer_token(conn) do
-    case get_req_header(conn, "authorization") do
-      ["Bearer " <> token] when token != "" -> {:ok, token}
-      _ -> {:error, :forbidden}
-    end
-  end
-
-  defp target(conn, %{"workspace" => workspace, "attachment" => attachment, "index" => index}) do
-    with {:ok, <<_::128>> = workspace} <- Base.url_decode64(workspace, padding: false),
-         {:ok, <<_::128>> = attachment} <- Base.url_decode64(attachment, padding: false),
-         {index, ""} when index >= 0 <- Integer.parse(index),
+  defp member_target(conn, params) do
+    with {:ok, workspace, attachment, index} <- parse_chunk_params(params),
          :ok <- member(conn.assigns.current_user, workspace) do
       {:ok, workspace, attachment, index}
-    else
-      {:error, :forbidden} -> {:error, :forbidden}
-      _ -> {:error, :invalid}
     end
   end
 

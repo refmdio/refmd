@@ -5,7 +5,6 @@ defmodule RefmdWeb.CoreComponents do
   """
 
   use Phoenix.Component
-  use Gettext, backend: RefmdWeb.Gettext
 
   @doc "Renders the flash message of one kind."
   attr :flash, :map, default: %{}
@@ -88,14 +87,5 @@ defmodule RefmdWeb.CoreComponents do
       <p :if={@subtitle != []} class="subtitle">{render_slot(@subtitle)}</p>
     </header>
     """
-  end
-
-  @doc "Translates an error message from a changeset."
-  def translate_error({msg, opts}) do
-    if count = opts[:count] do
-      Gettext.dngettext(RefmdWeb.Gettext, "errors", msg, msg, count, opts)
-    else
-      Gettext.dgettext(RefmdWeb.Gettext, "errors", msg, opts)
-    end
   end
 end

@@ -20,9 +20,6 @@ defmodule Refmd.Accounts.Methods do
 
   @all [:password, :email_code, :oidc, :github, :passkey]
 
-  @doc "Every login method the server supports."
-  def all, do: @all
-
   @doc "The login methods enabled on this server."
   @spec enabled() :: [atom()]
   def enabled do

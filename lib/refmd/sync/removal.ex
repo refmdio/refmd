@@ -16,7 +16,7 @@ defmodule Refmd.Sync.Removal do
   import Ecto.Query
   alias Refmd.Protocol
   alias Refmd.Repo
-  alias Refmd.Sync.{Codec, ObjectType, Scopes}
+  alias Refmd.Sync.{Codec, ObjectType, Objects, Scopes}
 
   require ObjectType
 
@@ -31,21 +31,9 @@ defmodule Refmd.Sync.Removal do
   def after_cursor(_workspace, _account, 0), do: nil
 
   def after_cursor(workspace, account, cursor) do
-    if named?(workspace, account) do
+    if Objects.workspace_principal?(workspace, account) do
       replay(workspace, account, cursor)
     end
-  end
-
-  # Whether any authorization entry of the workspace names the account,
-  # as author or target; otherwise it was never a member.
-  defp named?(workspace, account) do
-    from(o in "objects",
-      where: o.scope_kind == "workspace" and o.scope_id == ^workspace,
-      where: o.object_type == ^ObjectType.authorization_entry() and ^account in o.account_ids,
-      select: 1,
-      limit: 1
-    )
-    |> Repo.exists?()
   end
 
   defp replay(workspace, account, cursor) do
@@ -153,7 +141,7 @@ defmodule Refmd.Sync.Removal do
     entries =
       Codec.encode_batch(
         Enum.map(tail, fn {position, stored, bytes, _} ->
-          {position, milliseconds(stored), ObjectType.authorization_entry(), bytes}
+          {position, Objects.to_unix_ms(stored), ObjectType.authorization_entry(), bytes}
         end),
         true
       )
@@ -162,28 +150,8 @@ defmodule Refmd.Sync.Removal do
       tail
       |> Enum.flat_map(fn {_, _, _, ids} -> ids || [] end)
       |> Enum.uniq()
-      |> Enum.map(&{&1, Codec.encode_batch(records(&1), true)})
+      |> Enum.map(&{&1, Objects.account_log_batch(&1)})
 
     {entries, accounts}
   end
-
-  defp records(account) do
-    from(o in "objects",
-      where:
-        o.scope_kind == "account" and o.scope_id == ^account and
-          o.object_type == ^ObjectType.account_record(),
-      order_by: o.position,
-      select: {o.position, o.stored_at, o.object_type, o.bytes}
-    )
-    |> Repo.all()
-    |> Enum.map(fn {position, stored, type, bytes} ->
-      {position, milliseconds(stored), type, bytes}
-    end)
-  end
-
-  defp milliseconds(%NaiveDateTime{} = stored),
-    do: DateTime.to_unix(DateTime.from_naive!(stored, "Etc/UTC"), :millisecond)
-
-  defp milliseconds(%DateTime{} = stored), do: DateTime.to_unix(stored, :millisecond)
-  defp milliseconds(stored) when is_integer(stored), do: stored
 end

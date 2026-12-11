@@ -7,13 +7,10 @@
 //! so they never wait for a long evaluation. A panic is returned to Elixir as
 //! an exception and never terminates the virtual machine.
 
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use refmd_protocol::authorization::WorkspaceState;
-use refmd_protocol::sync::{
-    AccountView, Admitted, Object, ObjectType, Rejection, Submission, WorkspaceView,
-};
+use refmd_protocol::sync::{AccountView, Admitted, Object, Rejection, Submission, WorkspaceView};
 use refmd_protocol::wire::{self, Hash, Id};
 use rustler::{Binary, Encoder, Env, NifResult, OwnedBinary, Resource, ResourceArc, Term};
 
@@ -52,31 +49,20 @@ mod atoms {
     }
 }
 
-/// An account view shared with Elixir, with the sequence number of its latest
-/// record published for readers that must not wait for the view.
+/// An account view shared with Elixir.
 pub struct AccountViewResource {
     view: Mutex<AccountView>,
-    /// The latest record's sequence number plus one, or 0 for none.
-    sequence: AtomicU64,
 }
 
 impl AccountViewResource {
     fn new(view: AccountView) -> Self {
-        let resource = Self {
+        Self {
             view: Mutex::new(view),
-            sequence: AtomicU64::new(0),
-        };
-        resource.publish(&resource.view.lock().expect("account view"));
-        resource
+        }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, AccountView> {
         self.view.lock().expect("account view")
-    }
-
-    fn publish(&self, view: &AccountView) {
-        let sequence = view.log().map_or(0, |log| log.sequence() + 1);
-        self.sequence.store(sequence, Ordering::Release);
     }
 }
 
@@ -247,34 +233,8 @@ fn account_view_apply<'a>(
     let Ok(submission) = submission(&bytes) else {
         return Ok(invalid(env));
     };
-    let result = {
-        let mut locked = view.lock();
-        let result = locked.apply(&submission);
-        view.publish(&locked);
-        result
-    };
+    let result = view.lock().apply(&submission);
     submission_result(env, result)
-}
-
-/// Evaluates an encoded `Submission` against an account view.
-#[rustler::nif(schedule = "DirtyCpu")]
-fn account_view_evaluate<'a>(
-    env: Env<'a>,
-    view: ResourceArc<AccountViewResource>,
-    bytes: Binary,
-) -> NifResult<Term<'a>> {
-    let Ok(submission) = submission(&bytes) else {
-        return Ok(invalid(env));
-    };
-    let result = view.lock().evaluate(&submission);
-    submission_result(env, result)
-}
-
-/// The sequence number of the account's latest record, or `nil`, as last
-/// published by the view.
-#[rustler::nif]
-fn account_view_sequence(view: ResourceArc<AccountViewResource>) -> Option<u64> {
-    view.sequence.load(Ordering::Acquire).checked_sub(1)
 }
 
 /// Creates a workspace view from the encoded `Object` of its creation entry and
@@ -296,7 +256,7 @@ fn workspace_view_create<'a>(
         .filter_map(|view| view.lock().log().cloned())
         .map(|log| (log.account(), log))
         .collect();
-    match WorkspaceView::create(&entry, logs) {
+    match WorkspaceView::create(&entry, logs).map(WorkspaceView::without_sequence_tracking) {
         Ok(view) => Ok((
             atoms::ok(),
             ResourceArc::new(WorkspaceViewResource::new(view)),
@@ -329,20 +289,6 @@ fn workspace_view_apply<'a>(
         view.publish(&locked);
         result
     };
-    submission_result(env, result)
-}
-
-/// Evaluates an encoded `Submission` against a workspace view.
-#[rustler::nif(schedule = "DirtyCpu")]
-fn workspace_view_evaluate<'a>(
-    env: Env<'a>,
-    view: ResourceArc<WorkspaceViewResource>,
-    bytes: Binary,
-) -> NifResult<Term<'a>> {
-    let Ok(submission) = submission(&bytes) else {
-        return Ok(invalid(env));
-    };
-    let result = view.lock().evaluate(&submission);
     submission_result(env, result)
 }
 
@@ -550,20 +496,6 @@ fn accept_error_reason(error: refmd_protocol::acceptance::AcceptError) -> &'stat
     }
 }
 
-/// The encoded value of every object type with its scope.
-#[rustler::nif]
-fn object_types() -> Vec<(u16, bool)> {
-    ObjectType::ALL
-        .iter()
-        .map(|object_type| {
-            (
-                object_type.value(),
-                object_type.scope() == refmd_protocol::sync::ScopeKind::Account,
-            )
-        })
-        .collect()
-}
-
 /// The base snapshot of a resource among encoded `Snapshot`s: its index and
 /// its coverage as `{sender_certificate, last_sequence}` pairs, or `nil`.
 #[rustler::nif(schedule = "DirtyCpu")]
@@ -672,12 +604,6 @@ fn attachment_manifest_check<'a>(
         complete,
     )
         .encode(env))
-}
-
-/// Renders published Markdown to HTML without raw HTML (sync, section 8.4).
-#[rustler::nif(schedule = "DirtyCpu")]
-fn render_markdown(markdown: String) -> String {
-    refmd_markdown::to_html(&markdown)
 }
 
 /// Renders published Markdown along with its extracted description and TOC

@@ -1,5 +1,5 @@
 defmodule Refmd.Accounts.Email do
-  @moduledoc "Emails sent for login and invitations."
+  @moduledoc "Emails sent for login, invitations, and account security notices."
 
   use Gettext, backend: RefmdWeb.Gettext
 
@@ -46,6 +46,28 @@ defmodule Refmd.Accounts.Email do
         "A member of a RefMD workspace invited you to join it.\n\nCreate your account at %{url}. Once you have created it, you are added to the workspace.\n",
         url: url
       )
+    )
+  end
+
+  @doc "An email notifying a user of a security-relevant account log event."
+  def security_notice(email, kinds) do
+    lines =
+      Enum.map(kinds, fn
+        "device_certificate" -> gettext("A device was added to your RefMD account.")
+        "device_revocation" -> gettext("A device was removed from your RefMD account.")
+        "authority" -> gettext("The identity key of your RefMD account was replaced.")
+      end)
+
+    new()
+    |> to(to_string(email))
+    |> from(sender())
+    |> subject(gettext("Security notice for your RefMD account"))
+    |> text_body(
+      Enum.join(lines, "\n") <>
+        "\n\n" <>
+        gettext(
+          "If you did not do this, sign in from a device you trust, remove the devices you do not recognize, and change how you sign in."
+        ) <> "\n"
     )
   end
 end

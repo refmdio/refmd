@@ -50,14 +50,6 @@ defmodule Refmd.Protocol do
   @spec account_view_apply(account_view(), binary()) :: result()
   def account_view_apply(_view, _submission), do: :erlang.nif_error(:nif_not_loaded)
 
-  @doc "Evaluates an encoded submission against an account view without applying it."
-  @spec account_view_evaluate(account_view(), binary()) :: result()
-  def account_view_evaluate(_view, _submission), do: :erlang.nif_error(:nif_not_loaded)
-
-  @doc "The sequence number of the account's latest record, or `nil`."
-  @spec account_view_sequence(account_view()) :: non_neg_integer() | nil
-  def account_view_sequence(_view), do: :erlang.nif_error(:nif_not_loaded)
-
   @doc """
   Creates the view of a workspace from the encoded object of its creation entry
   and the account views of its principals.
@@ -69,10 +61,6 @@ defmodule Refmd.Protocol do
   @doc "Admits an encoded submission to a workspace view and applies it."
   @spec workspace_view_apply(workspace_view(), binary()) :: result()
   def workspace_view_apply(_view, _submission), do: :erlang.nif_error(:nif_not_loaded)
-
-  @doc "Evaluates an encoded submission against a workspace view without applying it."
-  @spec workspace_view_evaluate(workspace_view(), binary()) :: result()
-  def workspace_view_evaluate(_view, _submission), do: :erlang.nif_error(:nif_not_loaded)
 
   @doc "Copies the verified log of an account view into a workspace view."
   @spec workspace_view_update_account(workspace_view(), account_view()) :: boolean()
@@ -155,10 +143,6 @@ defmodule Refmd.Protocol do
   @spec guest_certificate_hash(binary()) :: hash() | nil
   def guest_certificate_hash(_certificate), do: :erlang.nif_error(:nif_not_loaded)
 
-  @doc "Renders published Markdown to HTML, omitting raw HTML."
-  @spec render_markdown(String.t()) :: String.t()
-  def render_markdown(_markdown), do: :erlang.nif_error(:nif_not_loaded)
-
   @doc """
   Renders published Markdown to HTML along with its extracted description and
   table of contents (`{html, description, [{level, id, text}]}`).
@@ -189,8 +173,4 @@ defmodule Refmd.Protocol do
   """
   @spec resource_key_excerpts(binary(), [id()]) :: [binary()]
   def resource_key_excerpts(_keys, _resources), do: :erlang.nif_error(:nif_not_loaded)
-
-  @doc "Every object type as `{value, account_scope?}`."
-  @spec object_types() :: [{non_neg_integer(), boolean()}]
-  def object_types, do: :erlang.nif_error(:nif_not_loaded)
 end

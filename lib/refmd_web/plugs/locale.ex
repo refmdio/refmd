@@ -35,19 +35,20 @@ defmodule RefmdWeb.Plugs.Locale do
   @impl true
   def call(conn, _opts) do
     conn = fetch_cookies(conn)
+    cookie_locale = supported(conn.cookies[@cookie])
 
-    {locale, conn} =
+    {locale, chosen, conn} =
       case conn.query_params do
         %{"locale" => "system"} ->
-          {accepted(conn) || "en", delete_resp_cookie(conn, @cookie)}
+          {accepted(conn) || "en", "system", delete_resp_cookie(conn, @cookie)}
 
         %{"locale" => requested} when is_binary(requested) ->
           case supported(requested) do
             nil ->
-              {conn.cookies[@cookie] |> supported() || accepted(conn) || "en", conn}
+              {cookie_locale || accepted(conn) || "en", cookie_locale || "system", conn}
 
             locale ->
-              {locale,
+              {locale, locale,
                put_resp_cookie(conn, @cookie, locale,
                  max_age: 365 * 24 * 60 * 60,
                  same_site: "Lax"
@@ -55,28 +56,14 @@ defmodule RefmdWeb.Plugs.Locale do
           end
 
         _ ->
-          {conn.cookies[@cookie] |> supported() || accepted(conn) || "en", conn}
+          {cookie_locale || accepted(conn) || "en", cookie_locale || "system", conn}
       end
 
     Gettext.put_locale(RefmdWeb.Gettext, locale)
 
     conn
     |> assign(:locale, locale)
-    |> assign(:languages, languages(conn, chosen(conn)))
-  end
-
-  # The language the user chose, or "system" for none.
-  defp chosen(conn) do
-    case conn.query_params do
-      %{"locale" => "system"} ->
-        "system"
-
-      %{"locale" => requested} when is_binary(requested) ->
-        supported(requested) || supported(conn.cookies[@cookie]) || "system"
-
-      _ ->
-        supported(conn.cookies[@cookie]) || "system"
-    end
+    |> assign(:languages, languages(conn, chosen))
   end
 
   defp languages(conn, chosen) do

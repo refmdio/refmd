@@ -8,6 +8,7 @@ defmodule Refmd.Sync.ObjectType do
 
   defmacro account_record, do: 1
   defmacro recovery_backup, do: 2
+  defmacro enrollment_request, do: 3
   defmacro enrollment_messages, do: [3, 4, 5]
 
   defmacro authorization_entry, do: 16

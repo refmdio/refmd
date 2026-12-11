@@ -3,8 +3,7 @@ defmodule Mix.Tasks.Refmd.WebPlugins do
 
   @moduledoc """
   Publishes the official plugins the web client runs (docs/plugins.md,
-  section 7), the Mermaid and mathematics renderers and the journal, into
-  `priv/static/plugins/web`:
+  section 7) into `priv/static/plugins/web`:
 
       mix refmd.web_plugins [--require]
 
@@ -36,22 +35,13 @@ defmodule Mix.Tasks.Refmd.WebPlugins do
 
   @impl true
   def run(args) do
-    {options, _, _} = OptionParser.parse(args, strict: [require: :boolean])
-
-    case publish() do
-      :ok ->
-        :ok
-
-      {:error, reason} ->
-        if options[:require] do
-          Mix.raise("The official plugins were not published: #{reason}")
-        else
-          Mix.shell().error(
-            "warning: the official plugins were not published (#{reason}); " <>
-              "the web client renders no diagrams or formulas"
-          )
-        end
-    end
+    Mix.Refmd.AssetFetch.run_with_require(
+      args,
+      "The official plugins were not published",
+      "the official plugins were not published",
+      "the web client renders no diagrams or formulas",
+      &publish/0
+    )
   end
 
   defp publish do

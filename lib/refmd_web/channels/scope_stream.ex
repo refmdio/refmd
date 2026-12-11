@@ -251,6 +251,20 @@ defmodule RefmdWeb.ScopeStream do
     end
   end
 
+  @doc """
+  Stops the channel with a `"removed"` push when `entries` include an
+  authorization entry and `still_allowed?.()` returns `false`.
+  """
+  def check_revoked(socket, entries, still_allowed?) do
+    if Enum.any?(entries, &(&1.type == ObjectType.authorization_entry())) and
+         not still_allowed?.() do
+      push(socket, "removed", %{})
+      {:stop, :normal, socket}
+    else
+      {:noreply, socket}
+    end
+  end
+
   @doc "Reads the `after` cursor of a join payload."
   def after_position(%{"after" => cursor}) when is_integer(cursor) and cursor >= 0, do: cursor
   def after_position(_), do: 0

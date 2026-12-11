@@ -6,9 +6,6 @@ defmodule RefmdWeb.WorkspaceChannel do
 
   use Phoenix.Channel
 
-  import Ecto.Query
-
-  alias Refmd.Repo
   alias Refmd.Sync.{Codec, Memberships, ObjectType, Objects, Trash}
   alias RefmdWeb.{PrincipalLogs, ScopeStream}
 
@@ -65,10 +62,8 @@ defmodule RefmdWeb.WorkspaceChannel do
     end
   end
 
-  # Members join; anyone may join a workspace that does not exist yet, to
-  # submit its creation entry.
-  # A workspace that does not exist yet may be joined to create it; its scope
-  # server starts with the first submission.
+  # Members join; anyone may join a workspace that does not exist yet to submit
+  # its creation entry (its scope server starts with the first submission).
   defp authorize(workspace, account) do
     if Objects.exists?(:workspace, workspace) do
       if Memberships.member?(workspace, account),
@@ -78,10 +73,6 @@ defmodule RefmdWeb.WorkspaceChannel do
       {:ok, :creating}
     end
   end
-
-  # Guest certificates are stored only through guest registration, which
-  # checks the link's access token, expiry, and guest limit, and excerpts
-  # are made by the server.
 
   @doc """
   Whether a member's device receives a stored object (`docs/sync.md`, section
@@ -122,41 +113,7 @@ defmodule RefmdWeb.WorkspaceChannel do
 
   def handle_in("resource", {:binary, <<resource::binary-size(16), cursor::64>>}, socket) do
     {:workspace, workspace} = socket.assigns.scope
-    account = socket.assigns.account
-
-    rows =
-      from(o in "objects",
-        where: o.scope_kind == "workspace" and o.scope_id == ^workspace and is_nil(o.deleted_at),
-        where: o.position > ^cursor and fragment("? = ANY(?)", ^resource, o.resource_ids),
-        where:
-          is_nil(o.recipient_guest) and
-            (is_nil(o.recipient_account) or o.recipient_account == ^account),
-        order_by: o.position,
-        limit: 1000,
-        select: {o.id, o.position, fragment("octet_length(?)", o.bytes)}
-      )
-      |> Repo.all()
-
-    {chosen, _} =
-      Enum.reduce_while(rows, {[], 0}, fn {id, _position, size}, {chosen, total} ->
-        if chosen != [] and total + size > 4 * 1024 * 1024,
-          do: {:halt, {chosen, total}},
-          else: {:cont, {[id | chosen], total + size}}
-      end)
-
-    objects =
-      from(o in "objects",
-        where: o.id in ^chosen,
-        order_by: o.position,
-        select: {o.position, o.stored_at, o.object_type, o.bytes}
-      )
-      |> Repo.all()
-      |> Enum.map(fn {position, stored, type, bytes} ->
-        {position, DateTime.to_unix(DateTime.from_naive!(stored, "Etc/UTC"), :millisecond), type,
-         bytes}
-      end)
-
-    complete? = length(chosen) == length(rows) and length(rows) < 1000
+    {objects, complete?} = Objects.resource_page(workspace, socket.assigns.account, resource, cursor)
     {:reply, {:ok, {:binary, Codec.encode_batch(objects, complete?)}}, socket}
   end
 
@@ -222,13 +179,7 @@ defmodule RefmdWeb.WorkspaceChannel do
       |> PrincipalLogs.follow(Enum.flat_map(entries, &Map.get(&1.summary, :accounts, [])))
 
     # A principal removed by an entry loses the channel at once.
-    if Enum.any?(entries, &(&1.type == ObjectType.authorization_entry())) and
-         not still_member?(socket) do
-      push(socket, "removed", %{})
-      {:stop, :normal, socket}
-    else
-      {:noreply, socket}
-    end
+    ScopeStream.check_revoked(socket, entries, fn -> still_member?(socket) end)
   end
 
   def handle_info(_message, socket), do: {:noreply, socket}

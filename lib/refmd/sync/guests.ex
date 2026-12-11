@@ -84,27 +84,10 @@ defmodule Refmd.Sync.Guests do
   defp renew(hash, certificate, renewal) do
     with {:ok, renewal_hash} <-
            Protocol.guest_renewal_check(renewal, certificate, Refmd.Clock.now_ms()),
-         :ok <- once(renewal_hash) do
+         :ok <- Refmd.Sync.ServerRequests.record_once(renewal_hash) do
       {:ok, hash}
     else
       _ -> {:error, :registered}
-    end
-  end
-
-  @replay_ms 10 * 60 * 1000
-
-  # Records an accepted renewal for ten minutes, twice the window of its
-  # creation time, with the server's other signed requests.
-  defp once(hash) do
-    now = DateTime.utc_now()
-    cutoff = DateTime.add(now, -@replay_ms, :millisecond)
-    from(r in "server_requests", where: r.accepted_at < ^cutoff) |> Repo.delete_all()
-
-    case Repo.insert_all("server_requests", [%{hash: hash, accepted_at: now}],
-           on_conflict: :nothing
-         ) do
-      {1, _} -> :ok
-      {0, _} -> {:error, :replayed}
     end
   end
 

@@ -21,10 +21,6 @@ defmodule Refmd.Accounts.LoginCode do
       primary? true
       accept [:email, :code_hash, :purpose, :expires_at]
     end
-
-    update :record_attempt do
-      change atomic_update(:attempts, expr(attempts + 1))
-    end
   end
 
   attributes do

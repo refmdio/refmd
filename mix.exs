@@ -54,8 +54,6 @@ defmodule Refmd.MixProject do
   defp deps do
     [
       {:rekindle, "~> 0.1.16"},
-      {:sourceror, "~> 1.8", only: [:dev, :test]},
-      {:igniter, "~> 0.8", only: [:dev, :test], runtime: false},
       {:ash_phoenix, "~> 2.0"},
       {:ash_authentication, "~> 4.15"},
       {:ash_authentication_phoenix, "~> 2.17"},
@@ -65,7 +63,6 @@ defmodule Refmd.MixProject do
       {:ash_postgres, "~> 2.0"},
       {:oban, "~> 2.24"},
       {:hammer, "~> 7.6"},
-      {:ash_oban, "~> 0.10"},
       {:ash, "~> 3.0"},
       {:phoenix, "~> 1.8.17"},
       {:phoenix_ecto, "~> 4.5"},
@@ -74,16 +71,7 @@ defmodule Refmd.MixProject do
       {:phoenix_html, "~> 4.1"},
       {:phoenix_live_reload, "~> 1.2", only: :dev},
       {:phoenix_live_view, "~> 1.2.0"},
-      {:lazy_html, ">= 0.1.0", only: :test},
       {:phoenix_live_dashboard, "~> 0.9"},
-      {:daisyui,
-       github: "saadeghi/daisyui",
-       tag: "v5.5.20",
-       sparse: "packages/bundle",
-       only: :dev,
-       app: false,
-       compile: false,
-       depth: 1},
       {:swoosh, "~> 1.16"},
       {:gen_smtp, "~> 1.3"},
       {:req, "~> 0.5"},
@@ -183,8 +171,8 @@ defmodule Refmd.MixProject do
   # See the documentation for `Mix` for more info on aliases.
   defp aliases do
     [
-      setup: ["deps.get", "ash.setup", "assets.setup", "assets.build", "run priv/repo/seeds.exs"],
-      "ecto.setup": ["ecto.create", "ecto.migrate", "run priv/repo/seeds.exs"],
+      setup: ["deps.get", "ash.setup", "assets.setup", "assets.build"],
+      "ecto.setup": ["ecto.create", "ecto.migrate"],
       "ecto.reset": ["ecto.drop", "ecto.setup"],
       test: ["ash.setup --quiet", "test"],
       "assets.setup": ["rekindle.setup"],

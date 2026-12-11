@@ -29,9 +29,7 @@ defmodule Refmd.Sync.Attachments do
     end
   end
 
-  @doc "Maximum number of 1 MiB chunks permitted for one attachment."
-  @spec max_chunks() :: pos_integer()
-  def max_chunks do
+  defp max_chunks do
     div(max_bytes() + @chunk_plaintext_bytes - 1, @chunk_plaintext_bytes)
   end
 

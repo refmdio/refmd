@@ -16,7 +16,7 @@ defmodule RefmdWeb.Plugs.ApiUser do
   def call(%{assigns: %{current_user: %Refmd.Accounts.User{}}} = conn, _opts), do: conn
 
   def call(conn, _opts) do
-    case RefmdWeb.AccessTokens.user_from_bearer(conn) do
+    case RefmdWeb.OAuth.user_from_bearer(conn) do
       {:ok, user} ->
         assign(conn, :current_user, user)
 

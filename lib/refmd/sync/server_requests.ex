@@ -52,7 +52,7 @@ defmodule Refmd.Sync.ServerRequests do
            content: content
          },
          :ok <- check.(accepted),
-         :ok <- once(hash) do
+         :ok <- record_once(hash) do
       {:ok, accepted}
     else
       {:ok, nil} -> {:error, :forbidden}
@@ -73,9 +73,12 @@ defmodule Refmd.Sync.ServerRequests do
     end
   end
 
-  # Records the request's hash; a request seen in the last ten minutes, twice
-  # the window of its creation time, is a replay.
-  defp once(hash) do
+  @doc """
+  Records a request/renewal hash for replay protection; returns `:ok` the first
+  time and `{:error, :replayed}` if seen within the replay window.
+  """
+  @spec record_once(binary()) :: :ok | {:error, :replayed}
+  def record_once(hash) do
     now = DateTime.utc_now()
     cutoff = DateTime.add(now, -@replay_ms, :millisecond)
     from(r in "server_requests", where: r.accepted_at < ^cutoff) |> Repo.delete_all()

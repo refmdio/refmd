@@ -138,13 +138,9 @@ defmodule RefmdWeb.LinkChannel do
       |> ScopeStream.stored(entries)
       |> PrincipalLogs.follow(Enum.flat_map(entries, &Map.get(&1.summary, :accounts, [])))
 
-    if Enum.any?(entries, &(&1.type == ObjectType.authorization_entry())) and
-         not Guests.link_active?(workspace, socket.assigns.guest.link) do
-      push(socket, "removed", %{})
-      {:stop, :normal, socket}
-    else
-      {:noreply, socket}
-    end
+    ScopeStream.check_revoked(socket, entries, fn ->
+      Guests.link_active?(workspace, socket.assigns.guest.link)
+    end)
   end
 
   def handle_info(_message, socket), do: {:noreply, socket}

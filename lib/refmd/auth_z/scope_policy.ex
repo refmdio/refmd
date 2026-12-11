@@ -8,9 +8,6 @@ defmodule Refmd.AuthZ.ScopePolicy do
 
   @scopes ["refmd", "offline_access"]
 
-  @doc "The supported scopes."
-  def scopes, do: @scopes
-
   @impl true
   def authorize_scope(_client, requested) do
     if requested != [] and Enum.all?(requested, &(&1 in @scopes)),

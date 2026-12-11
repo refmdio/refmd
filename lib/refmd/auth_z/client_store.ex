@@ -14,9 +14,6 @@ defmodule Refmd.AuthZ.ClientStore do
     "refmd-cli" => %{id: "refmd-cli", name: "RefMD command line"}
   }
 
-  @doc "The identifiers of the registered clients."
-  def client_ids, do: Map.keys(@clients)
-
   @impl true
   def load_client(client_id) do
     case Map.fetch(@clients, client_id) do

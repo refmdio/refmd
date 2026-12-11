@@ -15,8 +15,10 @@ defmodule Refmd.Sync.Enrollments do
   use GenServer
 
   alias Refmd.Protocol
+  alias Refmd.Sync.ObjectType
 
-  @request 3
+  require ObjectType
+
   # Requests one account receives: enough to try again a few times, few
   # enough that a holder of the user's sign-in cannot flood the user's
   # devices with prompts or try many times.
@@ -26,9 +28,7 @@ defmodule Refmd.Sync.Enrollments do
   @spec topic(binary()) :: String.t()
   def topic(account), do: "enrollments:" <> Base.encode16(account)
 
-  @doc "How long a request may be answered after it was stored, in milliseconds."
-  @spec lifetime_ms() :: pos_integer()
-  def lifetime_ms, do: Application.get_env(:refmd, :enrollment_lifetime_ms, :timer.minutes(10))
+  defp lifetime_ms, do: Application.get_env(:refmd, :enrollment_lifetime_ms, :timer.minutes(10))
 
   @doc """
   Checks the enrollment requests among the decoded `objects` of a submission
@@ -43,7 +43,7 @@ defmodule Refmd.Sync.Enrollments do
     requests =
       objects
       |> Enum.with_index()
-      |> Enum.filter(fn {{type, _bytes}, _index} -> type == @request end)
+      |> Enum.filter(fn {{type, _bytes}, _index} -> type == ObjectType.enrollment_request() end)
 
     now = Refmd.Clock.now_ms()
 
