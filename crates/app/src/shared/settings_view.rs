@@ -113,6 +113,11 @@ pub fn setting_row(
         .into_any_element()
 }
 
+/// Clamps a preferred dialog width so it never overflows narrow mobile viewports.
+pub fn clamp_dialog_width(preferred: Pixels, window: &Window) -> Pixels {
+    preferred.min((window.viewport_size().width - px(24.)).max(px(280.)))
+}
+
 /// The pages of a dialog and the one shown.
 pub struct PagedView {
     /// What the list of pages is named, and the heading above it, if any.
@@ -120,6 +125,9 @@ pub struct PagedView {
     group: Option<SharedString>,
     pages: Vec<SettingsPage>,
     selected: usize,
+    /// In narrow (mobile) viewports, whether the page list is shown instead of
+    /// the selected page's detail view.
+    mobile_list: bool,
     focus: FocusHandle,
 }
 
@@ -136,6 +144,7 @@ impl PagedView {
             group,
             selected: selected.min(pages.len().saturating_sub(1)),
             pages,
+            mobile_list: selected == 0,
             focus: cx.focus_handle().tab_stop(true),
         };
         if view
@@ -156,6 +165,7 @@ impl PagedView {
             .get(self.selected)
             .is_some_and(|page| page.protected);
         self.selected = index.min(self.pages.len().saturating_sub(1));
+        self.mobile_list = false;
         let is = self
             .pages
             .get(self.selected)
@@ -190,7 +200,12 @@ impl Render for PagedView {
         let count = self.pages.len();
         let selected = self.selected;
         let page = self.pages.get(selected).cloned();
-        let height = (window.viewport_size().height - px(200.)).clamp(px(320.), px(720.));
+        let narrow = window.viewport_size().width < px(680.);
+        let height = if narrow {
+            (window.viewport_size().height - px(140.)).clamp(px(300.), px(720.))
+        } else {
+            (window.viewport_size().height - px(200.)).clamp(px(320.), px(720.))
+        };
         let nav = v_flex()
             .id("settings-pages")
             .role(Role::TabList)
@@ -207,18 +222,18 @@ impl Render for PagedView {
                 let next = (this.selected as isize + step).clamp(0, count as isize - 1);
                 this.show(next as usize, cx);
             }))
-            // On the dialog's own background, set off from the page by a
-            // line, with the pages inset as far from the dialog's side as
-            // from the line, and their icons under the dialog's title.
-            .w(rems(NAV))
-            .flex_none()
+            .when(!narrow, |this| {
+                this.w(rems(NAV))
+                    .flex_none()
+                    .border_r_1()
+                    .border_color(theme.border)
+            })
+            .when(narrow, |this| this.w_full())
             .h_full()
             .overflow_y_scroll()
             .px_2()
             .py_3()
             .gap_0p5()
-            .border_r_1()
-            .border_color(theme.border)
             .when_some(self.group.clone(), |this, group| {
                 this.child(
                     div()
@@ -261,7 +276,8 @@ impl Render for PagedView {
                             .flex()
                             .items_center()
                             .gap_2()
-                            .h(rems(1.6875))
+                            .when(narrow, |this| this.h(px(42.)))
+                            .when(!narrow, |this| this.h(rems(1.6875)))
                             .px_2()
                             .rounded(rems(0.5))
                             .text_size(rems(0.875))
@@ -286,6 +302,16 @@ impl Render for PagedView {
                 items
             });
         let content = page.map(|page| {
+            let back_button = narrow.then(|| {
+                Button::new("settings-mobile-back")
+                    .ghost()
+                    .icon(gpui_kit::assets::IconName::ChevronLeft)
+                    .label(self.label.clone())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.mobile_list = true;
+                        cx.notify();
+                    }))
+            });
             let column = v_flex()
                 .id("settings-content")
                 .role(Role::TabPanel)
@@ -293,9 +319,10 @@ impl Render for PagedView {
                 .test_support()
                 .size_full()
                 .overflow_y_scroll()
-                .px_8()
-                .py_6()
+                .when(!narrow, |this| this.px_8().py_6())
+                .when(narrow, |this| this.px_4().py_4())
                 .gap_4()
+                .when_some(back_button, |this, btn| this.child(btn))
                 .child(
                     div()
                         .id("settings-heading")
@@ -322,6 +349,16 @@ impl Render for PagedView {
                 .h_full()
                 .child(column)
         });
+        if narrow {
+            let body: AnyElement = if self.mobile_list {
+                nav.into_any_element()
+            } else {
+                content
+                    .map(|c| c.into_any_element())
+                    .unwrap_or_else(|| nav.into_any_element())
+            };
+            return div().id("settings").w_full().h(height).child(body);
+        }
         h_flex()
             .id("settings")
             .w_full()

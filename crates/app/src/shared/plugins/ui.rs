@@ -400,8 +400,14 @@ impl<B: Hooks> Workbench<B> {
             self.plugins.dialog = Some(shown.clone());
             window.open_dialog(
                 cx,
-                dialog_part(move |dialog, _, _| {
-                    dialog.title(title.clone()).w(px(520.)).child(shown.clone())
+                dialog_part(move |dialog, window, _| {
+                    dialog
+                        .title(title.clone())
+                        .w(crate::shared::settings_view::clamp_dialog_width(
+                            px(520.),
+                            window,
+                        ))
+                        .child(shown.clone())
                 }),
             );
         }

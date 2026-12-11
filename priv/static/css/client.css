@@ -9,7 +9,9 @@ body {
   padding: 0;
   width: 100%;
   height: 100%;
+  height: 100dvh;
   overflow: hidden;
+  overscroll-behavior: none;
 }
 
 /* Until the client has drawn its window, which then removes it: the icon

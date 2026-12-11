@@ -109,11 +109,11 @@ pub fn choose_move<B: Backend + Hooks>(
         .unwrap_or_default();
     window.open_dialog(
         cx,
-        dialog_part(move |dialog, _, cx| {
+        dialog_part(move |dialog, window, cx| {
             let this = this.clone();
             dialog
                 .title(tr_with("tree.move_title", &[("name", &name)]))
-                .w(px(420.))
+                .w(super::settings_view::clamp_dialog_width(px(420.), window))
                 .child(crate::shared::workbench::list_rows().gap_1().children(
                     choices.iter().enumerate().map(|(index, (parent, path))| {
                         let this = this.clone();

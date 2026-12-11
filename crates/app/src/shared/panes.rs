@@ -69,7 +69,9 @@ impl<B: Hooks> Workbench<B> {
             .on_any_mouse_down(
                 cx.listener(move |this, _, window, cx| this.focus_pane(id, window, cx)),
             )
-            .child(self.render_tab_header(id, &pane_chain, window, cx))
+            .when(!self.shell.narrow, |this| {
+                this.child(self.render_tab_header(id, &pane_chain, window, cx))
+            })
             .child(self.render_view_header(id, tab.as_ref(), focused, cx))
             .child(
                 // A dragged tab or document drops into the pane, or near an

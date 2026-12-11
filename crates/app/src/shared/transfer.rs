@@ -727,7 +727,7 @@ fn choose_import_format<B: Hooks + Transfer>(
     let title = tr_with("transfer.choose_format", &[("name", &name)]);
     window.open_dialog(
         cx,
-        dialog_part(move |dialog, _, cx| {
+        dialog_part(move |dialog, window, cx| {
             let muted = cx.theme().muted_foreground;
             let mut footer = DialogFooter::new()
                 .child(DialogClose::new().trigger(|button| button.label(tr("transfer.skip"))));
@@ -748,7 +748,7 @@ fn choose_import_format<B: Hooks + Transfer>(
             let skip = go_on.clone();
             dialog
                 .title(title.clone())
-                .w(px(460.))
+                .w(super::settings_view::clamp_dialog_width(px(460.), window))
                 .on_cancel(move |_, window, cx| {
                     skip(None, window, cx);
                     true
@@ -847,7 +847,7 @@ fn choose_export_format<B: Hooks + Transfer>(
     let title = tr_with("transfer.export_title_any", &[("name", &name)]);
     window.open_dialog(
         cx,
-        dialog_part(move |dialog, _, cx| {
+        dialog_part(move |dialog, window, cx| {
             let muted = cx.theme().muted_foreground;
             let mut footer = DialogFooter::new()
                 .child(DialogClose::new().trigger(|button| button.label(tr("common.cancel"))));
@@ -892,7 +892,7 @@ fn choose_export_format<B: Hooks + Transfer>(
             );
             dialog
                 .title(title.clone())
-                .w(px(480.))
+                .w(super::settings_view::clamp_dialog_width(px(480.), window))
                 .child(
                     Label::new(tr("transfer.export_hint"))
                         .text_sm()

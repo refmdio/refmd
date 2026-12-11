@@ -1811,10 +1811,10 @@ impl<B: Hooks> Workbench<B> {
         self.editing.shortcuts = Some(view.downgrade());
         window.open_dialog(
             cx,
-            dialog_part(move |dialog, _, _| {
+            dialog_part(move |dialog, window, _| {
                 dialog
                     .title(tr("command.keyboard_shortcuts"))
-                    .w(px(560.))
+                    .w(super::settings_view::clamp_dialog_width(px(560.), window))
                     .child(view.clone())
             }),
         );

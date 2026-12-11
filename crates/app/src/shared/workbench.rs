@@ -12,7 +12,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::{DialogAction, DialogClose, DialogFooter};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
-use gpui_kit::component::menu::PopupMenu;
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
@@ -1237,10 +1237,10 @@ impl<B: Hooks> Workbench<B> {
         self.enrollment_prompt = Some((view.read(cx).request().to_owned(), view.downgrade()));
         window.open_dialog(
             cx,
-            protected_dialog(move |dialog, _, _| {
+            protected_dialog(move |dialog, window, _| {
                 dialog
                     .title(tr("enrollment.title"))
-                    .w(px(560.))
+                    .w(super::settings_view::clamp_dialog_width(px(560.), window))
                     .child(view.clone())
             }),
         );
@@ -3205,9 +3205,11 @@ impl<B: Hooks> Render for Workbench<B> {
             return element.child(self.render_frame(main, window, cx));
         }
         // In a narrow window the files, or the right sidebar's views, take
-        // the document's place, and the status follows the document.
+        // the document's place, and a mobile bottom bar exposes all primary
+        // navigation (Files, Search, New, Commands, Settings) within thumb reach.
         let open = self.sidebar_open;
         let right = !open && self.shell.right_open;
+        let tab_switcher = (!open && !right).then(|| self.render_mobile_tab_switcher(cx));
         element.child(
             v_flex()
                 .w_full()
@@ -3217,9 +3219,11 @@ impl<B: Hooks> Render for Workbench<B> {
                     let controls = super::shell::window_controls(window, cx);
                     let has_controls = controls.is_some();
                     h_flex()
-                        .h(rems(super::shell::HEADER))
+                        .h(px(44.))
+                        .flex_none()
                         .pl(px(8.) + super::shell::macos_header_left_inset(false))
                         .when(!has_controls, |this| this.pr_2())
+                        .gap_1()
                         .bg(cx.theme().sidebar)
                         .border_b_1()
                         .border_color(cx.theme().sidebar_border)
@@ -3227,23 +3231,30 @@ impl<B: Hooks> Render for Workbench<B> {
                         .child(
                             Button::new("toggle-sidebar")
                                 .ghost()
-                                .small()
-                                .icon(if open {
+                                .icon(if open || right {
                                     IconName::ChevronLeft
                                 } else {
                                     IconName::PanelLeftOpen
                                 })
-                                .label(if open {
+                                .label(if open || right {
                                     tr("workbench.back_to_document")
                                 } else {
                                     tr("workbench.documents")
                                 })
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.sidebar_open = !this.sidebar_open;
+                                    if this.sidebar_open || this.shell.right_open {
+                                        this.sidebar_open = false;
+                                        this.shell.right_open = false;
+                                    } else {
+                                        this.sidebar_open = true;
+                                    }
                                     cx.notify();
                                 })),
                         )
-                        .child(super::shell::window_drag_area("narrow-drag"))
+                        .when_some(tab_switcher, |this, switcher| this.child(switcher))
+                        .when(open || right, |this| {
+                            this.child(super::shell::window_drag_area("narrow-drag"))
+                        })
                         .child(self.right_toggle(cx))
                         .children(controls)
                 })
@@ -3271,8 +3282,195 @@ impl<B: Hooks> Render for Workbench<B> {
                         .child(main)
                         .child(self.render_status(cx))
                         .into_any_element()
-                }),
+                })
+                .child(self.render_mobile_bottom_bar(cx)),
         )
+    }
+}
+
+impl<B: Hooks> Workbench<B> {
+    /// Compact centered tab switcher shown in the mobile top bar, replacing
+    /// the second-row tab bar so documents keep maximum vertical height.
+    fn render_mobile_tab_switcher(&self, cx: &mut Context<Self>) -> AnyElement {
+        let pane_id = self.editing.layout.focused;
+        let Some(pane) = self.editing.layout.pane(pane_id) else {
+            return div().flex_1().into_any_element();
+        };
+        let active = pane.active;
+        let titles: Vec<String> = if pane.tabs.is_empty() {
+            vec![tr("tabs.new_tab").to_string()]
+        } else {
+            pane.tabs.iter().map(|tab| self.tab_title(tab)).collect()
+        };
+        let current_title = titles
+            .get(active)
+            .cloned()
+            .unwrap_or_else(|| tr("tabs.new_tab").to_string());
+        let this = cx.entity().downgrade();
+        let tab_count = pane.tabs.len();
+        let label = if tab_count > 1 {
+            format!("{current_title} ({tab_count})")
+        } else {
+            current_title
+        };
+        div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .justify_center()
+            .child(
+                Button::new("mobile-tab-switcher")
+                    .ghost()
+                    .label(label)
+                    .dropdown_caret(true)
+                    .dropdown_menu_with_anchor(Anchor::TopRight, move |popup, _, _| {
+                        let mut popup = popup;
+                        for (index, title) in titles.iter().enumerate() {
+                            let this = this.clone();
+                            popup = popup.item(
+                                PopupMenuItem::new(title.clone())
+                                    .checked(index == active)
+                                    .on_click(move |_, window, cx| {
+                                        this.update(cx, |this, cx| {
+                                            this.activate_tab(pane_id, index, window, cx)
+                                        })
+                                        .ok();
+                                    }),
+                            );
+                        }
+                        let this_new = this.clone();
+                        popup = popup.separator().item(
+                            PopupMenuItem::new(tr("tabs.new_tab")).on_click(
+                                move |_, window, cx| {
+                                    this_new
+                                        .update(cx, |this, cx| {
+                                            this.editing.layout.focus(pane_id);
+                                            this.new_tab(window, cx);
+                                        })
+                                        .ok();
+                                },
+                            ),
+                        );
+                        if tab_count > 1 {
+                            let this_close = this.clone();
+                            popup = popup.item(PopupMenuItem::new(tr("tabs.close")).on_click(
+                                move |_, window, cx| {
+                                    this_close
+                                        .update(cx, |this, cx| {
+                                            this.close_tab(pane_id, active, window, cx);
+                                        })
+                                        .ok();
+                                },
+                            ));
+                        }
+                        popup
+                    }),
+            )
+            .into_any_element()
+    }
+
+    /// Touch-friendly 5-item bottom navigation bar shown in narrow (mobile)
+    /// viewports: Files, Search, New document, Commands, and Settings.
+    fn render_mobile_bottom_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let files_active = self.sidebar_open && self.shell.left == super::shell::LeftView::Files;
+        let search_active = self.sidebar_open && self.shell.left == super::shell::LeftView::Search;
+
+        type NavClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+        let nav_item = |id: &'static str,
+                        icon: Icon,
+                        label: SharedString,
+                        active: bool,
+                        on_click: NavClick| {
+            let fg = if active {
+                theme.primary
+            } else {
+                theme.muted_foreground
+            };
+            v_flex()
+                .id(id)
+                .flex_1()
+                .h_full()
+                .items_center()
+                .justify_center()
+                .gap(px(2.))
+                .cursor_pointer()
+                .text_color(fg)
+                .hover(|s| s.bg(theme.sidebar_accent))
+                .child(icon.small())
+                .child(div().text_size(px(10.)).truncate().child(label))
+                .on_click(move |ev, window, cx| on_click(ev, window, cx))
+        };
+
+        h_flex()
+            .id("mobile-bottom-bar")
+            .w_full()
+            .h(px(52.))
+            .flex_none()
+            .bg(theme.sidebar)
+            .border_t_1()
+            .border_color(theme.sidebar_border)
+            .items_center()
+            .child(nav_item(
+                "mobile-nav-files",
+                Icon::new(gpui_kit::assets::IconName::Files),
+                tr("shell.files"),
+                files_active,
+                Box::new(cx.listener(|this, _, _, cx| {
+                    if this.sidebar_open && this.shell.left == super::shell::LeftView::Files {
+                        this.sidebar_open = false;
+                    } else {
+                        this.shell.right_open = false;
+                        this.shell.left = super::shell::LeftView::Files;
+                        this.sidebar_open = true;
+                    }
+                    cx.notify();
+                })),
+            ))
+            .child(nav_item(
+                "mobile-nav-search",
+                Icon::new(IconName::Search),
+                tr("shell.search"),
+                search_active,
+                Box::new(cx.listener(|this, _, window, cx| {
+                    this.shell.right_open = false;
+                    this.shell.left = super::shell::LeftView::Search;
+                    this.sidebar_open = true;
+                    this.search
+                        .update(cx, |search, cx| search.focus(window, cx));
+                    cx.notify();
+                })),
+            ))
+            .child(nav_item(
+                "mobile-nav-new",
+                Icon::new(IconName::Plus),
+                tr("workbench.new_document"),
+                false,
+                Box::new(cx.listener(|this, _, window, cx| {
+                    this.sidebar_open = false;
+                    this.shell.right_open = false;
+                    this.new_document(window, cx);
+                })),
+            ))
+            .child(nav_item(
+                "mobile-nav-commands",
+                Icon::new(gpui_kit::assets::IconName::SquareTerminal),
+                tr("commands.palette"),
+                false,
+                Box::new(cx.listener(|this, _, window, cx| {
+                    this.run_command(super::commands::Command::ShowCommands, window, cx);
+                })),
+            ))
+            .child(nav_item(
+                "mobile-nav-settings",
+                Icon::new(IconName::Settings),
+                tr("shell.settings"),
+                false,
+                Box::new(cx.listener(|this, _, window, cx| {
+                    this.open_settings(None, window, cx);
+                })),
+            ))
+            .into_any_element()
     }
 }
 
