@@ -920,3 +920,26 @@ fn dirs_home() -> std::path::PathBuf {
         .map(std::path::PathBuf::from)
         .unwrap_or_else(std::env::temp_dir)
 }
+
+/// Clears per-session Neovim WASI user directories (`home/.config/nvim`,
+/// `home/.local/share`, `home/.local/state`, `tmp`) on sign-out or account
+/// switch so no previous account's `init.lua`, plugins, or shada state remain.
+pub(crate) fn clear_nvim_home() {
+    let root = std::env::var_os("XDG_CACHE_HOME")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| dirs_home().join(".cache"))
+        .join("refmd/nvim")
+        .join(super::nvim::NVIM_WASM_VERSION);
+    for rel in [
+        "home/.config/nvim",
+        "home/.local/share",
+        "home/.local/state",
+        "tmp",
+    ] {
+        let dir = root.join(rel);
+        if dir.exists() {
+            let _ = std::fs::remove_dir_all(&dir);
+            let _ = std::fs::create_dir_all(&dir);
+        }
+    }
+}

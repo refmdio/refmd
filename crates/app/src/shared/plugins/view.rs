@@ -55,6 +55,12 @@ thread_local! {
     static TEMPLATES: RefCell<HashMap<(String, u64), Rc<Templates>>> = RefCell::new(HashMap::new());
 }
 
+/// Clears cached plugin stylesheets and templates (on sign-out or account switch).
+pub(crate) fn clear_caches() {
+    SHEETS.with(|sheets| sheets.borrow_mut().clear());
+    TEMPLATES.with(|templates| templates.borrow_mut().clear());
+}
+
 fn hash_of(text: &impl std::hash::Hash) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     text.hash(&mut hasher);

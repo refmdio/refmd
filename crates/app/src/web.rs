@@ -702,6 +702,7 @@ impl WebShell {
                     this._subscriptions.clear();
                     this._plugin_tasks = None;
                     this.plugins = None;
+                    crate::web_backend::set_rendered_languages(Vec::new());
                     crate::shared::workbench::clear_session_globals(window, cx);
                     this.screen = Screen::SignedOut;
                     bridge::sign_in();
@@ -1066,8 +1067,12 @@ impl WebShell {
         self._subscriptions.clear();
         self._plugin_tasks = None;
         self.plugins = None;
+        crate::web_backend::set_rendered_languages(Vec::new());
         crate::shared::workbench::clear_session_globals(window, cx);
         choose_language(None, cx);
+        bridge::set_url_path("/", true);
+        self.screen = Screen::SignedOut;
+        cx.notify();
         let Some(bridge) = self.bridge() else {
             self._tasks.push(cx.spawn_in(window, async move |_, _| {
                 if let Some(account) = account {
@@ -1100,7 +1105,11 @@ impl WebShell {
         self._subscriptions.clear();
         self._plugin_tasks = None;
         self.plugins = None;
+        crate::web_backend::set_rendered_languages(Vec::new());
         crate::shared::workbench::clear_session_globals(window, cx);
+        bridge::set_url_path("/", true);
+        self.screen = Screen::SignedOut;
+        cx.notify();
         let Some(bridge) = self.bridge() else {
             bridge::end_server_session();
             return;

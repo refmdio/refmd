@@ -146,6 +146,20 @@ impl Renderers {
         self.generation.load(Ordering::Relaxed)
     }
 
+    /// Clears all cached rendered diagrams/math and per-account disabled
+    /// renderer flags (called on sign-out or account switch).
+    pub fn clear_global(cx: &mut App) {
+        if let Some(renderers) = cx.try_global::<Self>() {
+            if let Ok(mut cache) = renderers.cache.lock() {
+                cache.clear();
+            }
+            if let Ok(mut disabled) = renderers.disabled.lock() {
+                disabled.clear();
+            }
+            renderers.generation.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
     /// The rendering of a block, queuing it if it is not cached.
     fn get(&self, key: &Key) -> Rendered {
         let mut cache = self

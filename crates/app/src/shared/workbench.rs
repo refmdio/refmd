@@ -3254,9 +3254,13 @@ pub fn clear_announcement(cx: &mut App) {
 /// callback, attachment/link handlers, and live-region announcement) on
 /// sign-out or account switch so nothing from the previous account leaks.
 pub fn clear_session_globals(window: &mut Window, cx: &mut App) {
+    window.set_window_title("RefMD");
     super::appearance::Appearance::reset_to_default(Some(window), cx);
+    super::tabs::reset_zoom(cx);
     super::attachments::clear_handlers(window, cx);
     super::links::clear_handlers(window, cx);
+    super::links::clear_image_cache();
+    super::plugins::view::clear_caches();
     clear_announcement(cx);
 }
 

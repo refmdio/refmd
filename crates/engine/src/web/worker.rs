@@ -827,7 +827,9 @@ async fn switch_account() -> Result<(), String> {
     let Some(session) = SESSION.with(|session| session.borrow_mut().take()) else {
         return Ok(());
     };
-    let _account = stop_session(session).await;
+    let account = stop_session(session).await;
+    let encoded = encode_id(&account);
+    let _ = keys::clear_last(&encoded).await;
     post(&WorkerMessage::Status {
         status: Status::SignedOut,
     });

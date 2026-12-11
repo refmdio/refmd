@@ -2306,6 +2306,10 @@ const ZOOM_STEP: f32 = 2.;
 /// The device setting that keeps the zoom.
 pub const ZOOM_SETTING: &str = "zoom";
 
+pub(crate) fn reset_zoom(cx: &mut App) {
+    apply_zoom(ZOOM_DEFAULT, cx);
+}
+
 /// Sets the base text size of every window.
 pub fn apply_zoom(size: f32, cx: &mut App) {
     let size = size.clamp(ZOOM_MIN, ZOOM_MAX);

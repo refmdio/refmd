@@ -260,6 +260,8 @@ impl RefmdApp {
                         let server = backend.label().to_owned();
                         let account = backend.account();
                         attachments::clear_open_directory(cx);
+                        preview::Renderers::clear_global(cx);
+                        workbench::clear_nvim_home();
                         crate::shared::workbench::clear_session_globals(window, cx);
                         if let Some(account) = account {
                             appearance::clear_account(&this.platform, &server, &account);
@@ -355,6 +357,8 @@ impl RefmdApp {
                     let session = backend.take_session();
                     drop(backend);
                     attachments::clear_open_directory(cx);
+                    preview::Renderers::clear_global(cx);
+                    workbench::clear_nvim_home();
                     crate::shared::workbench::clear_session_globals(window, cx);
                     if let Some(account) = account {
                         appearance::clear_account(&this.platform, &server, &account);
@@ -374,12 +378,16 @@ impl RefmdApp {
                 WorkbenchEvent::SwitchAccount => {
                     drop(backend.take_session());
                     attachments::clear_open_directory(cx);
+                    preview::Renderers::clear_global(cx);
+                    workbench::clear_nvim_home();
                     crate::shared::workbench::clear_session_globals(window, cx);
                     this.show_sign_in(Some(server), None, window, cx);
                 }
                 WorkbenchEvent::SignInAgain => {
                     drop(backend.take_session());
                     attachments::clear_open_directory(cx);
+                    preview::Renderers::clear_global(cx);
+                    workbench::clear_nvim_home();
                     crate::shared::workbench::clear_session_globals(window, cx);
                     this.show_sign_in(
                         Some(server),

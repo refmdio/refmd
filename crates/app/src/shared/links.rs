@@ -324,16 +324,27 @@ pub fn image_source(uri: &SharedUri) -> ImageSource {
     ImageSource::Image(content_image(uri.as_ref()).unwrap_or_else(placeholder))
 }
 
+static CONTENT_IMAGE_CACHE: OnceLock<Mutex<HashMap<u64, Option<Arc<Image>>>>> = OnceLock::new();
+
+/// Clears cached decoded `data:` URL images (called on sign-out or account
+/// switch so no previous account's images remain in memory).
+pub fn clear_image_cache() {
+    if let Some(cache) = CONTENT_IMAGE_CACHE.get()
+        && let Ok(mut guard) = cache.lock()
+    {
+        guard.clear();
+    }
+}
+
 /// The image a `data:` URL carries, sanitized, or `None` if it is not drawn.
 pub fn content_image(url: &str) -> Option<Arc<Image>> {
     const CACHED: usize = 64;
-    static CACHE: OnceLock<Mutex<HashMap<u64, Option<Arc<Image>>>>> = OnceLock::new();
     let key = {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         url.hash(&mut hasher);
         hasher.finish()
     };
-    let cache = CACHE.get_or_init(Default::default);
+    let cache = CONTENT_IMAGE_CACHE.get_or_init(Default::default);
     if let Some(image) = cache.lock().ok()?.get(&key) {
         return image.clone();
     }
