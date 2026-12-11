@@ -237,12 +237,15 @@ pub trait Hooks: Backend + super::manage::Manage + super::comments::Comments + S
     ) {
     }
 
-    /// Starts the optional Neovim WASI runtime for this client, if available.
+    /// Starts the optional Neovim WASI runtime for this client, downloading
+    /// pinned assets on first use when needed.
     fn start_nvim(
         &self,
         _config: super::nvim::NvimConfig,
-    ) -> Result<Rc<dyn super::nvim::NvimRuntime>, String> {
-        Err("Neovim mode is not available in this client.".into())
+    ) -> super::backend::Reply<Rc<dyn super::nvim::NvimRuntime>> {
+        Box::pin(futures::future::ready(Err(
+            "Neovim mode is not available in this client.".into(),
+        )))
     }
 
     /// A document was opened in the editor.
@@ -2053,6 +2056,40 @@ impl<B: Hooks> Workbench<B> {
         }
     }
 
+    fn apply_nvim_runtime(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let runtime = self.nvim_runtime.clone();
+        let rel = self.nvim_relative_line_numbers;
+        for view in self.editing.open.values() {
+            let rt = runtime.clone();
+            view.editor.update(cx, |editor, cx| {
+                editor.set_nvim(rt, window, cx);
+                editor.set_relative_line_numbers(rel, cx);
+            });
+        }
+        cx.notify();
+    }
+
+    fn launch_nvim(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let reply = self.backend.start_nvim(self.nvim_config());
+        settle_in(self, window, cx, reply, |this, result, window, cx| {
+            if !this.nvim_enabled {
+                return;
+            }
+            match result {
+                Ok(rt) => {
+                    this.nvim_runtime = Some(rt);
+                }
+                Err(err) => {
+                    this.nvim_enabled = false;
+                    let save = this.backend.set_setting("nvim_mode", "false".into());
+                    super::backend::settle(this, cx, save, |_, _, _| {});
+                    notify(window, err, cx);
+                }
+            }
+            this.apply_nvim_runtime(window, cx);
+        });
+    }
+
     /// Restarts the Neovim runtime with the latest `init.lua` and Pure Lua
     /// plugins if Neovim mode is currently enabled.
     pub fn restart_nvim(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2060,25 +2097,8 @@ impl<B: Hooks> Workbench<B> {
             return;
         }
         self.nvim_runtime = None;
-        match self.backend.start_nvim(self.nvim_config()) {
-            Ok(rt) => {
-                self.nvim_runtime = Some(rt);
-            }
-            Err(err) => {
-                self.nvim_enabled = false;
-                notify(window, err, cx);
-            }
-        }
-        let runtime = self.nvim_runtime.clone();
-        for view in self.editing.open.values() {
-            let rt = runtime.clone();
-            let rel = self.nvim_relative_line_numbers;
-            view.editor.update(cx, |editor, cx| {
-                editor.set_nvim(rt, window, cx);
-                editor.set_relative_line_numbers(rel, cx);
-            });
-        }
-        cx.notify();
+        self.apply_nvim_runtime(window, cx);
+        self.launch_nvim(window, cx);
     }
 
     /// Saves `init.lua` on this device and restarts Neovim when enabled.
@@ -2264,29 +2284,14 @@ impl<B: Hooks> Workbench<B> {
         super::backend::settle(self, cx, reply, |_, _, _| {});
         if enabled {
             if self.nvim_runtime.is_none() {
-                match self.backend.start_nvim(self.nvim_config()) {
-                    Ok(rt) => {
-                        self.nvim_runtime = Some(rt);
-                    }
-                    Err(err) => {
-                        self.nvim_enabled = false;
-                        notify(window, err, cx);
-                    }
-                }
+                self.launch_nvim(window, cx);
+            } else {
+                self.apply_nvim_runtime(window, cx);
             }
         } else {
             self.nvim_runtime = None;
+            self.apply_nvim_runtime(window, cx);
         }
-        let runtime = self.nvim_runtime.clone();
-        for view in self.editing.open.values() {
-            let rt = runtime.clone();
-            let rel = self.nvim_relative_line_numbers;
-            view.editor.update(cx, |editor, cx| {
-                editor.set_nvim(rt, window, cx);
-                editor.set_relative_line_numbers(rel, cx);
-            });
-        }
-        cx.notify();
     }
 
     /// Enables or disables relative line numbers in rendered editing for Neovim
@@ -2912,7 +2917,7 @@ impl<B: Hooks> Workbench<B> {
         }
     }
 
-    fn render_main(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_main(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         if let Some(config_editor) = &self.nvim_config_editor {
             return config_editor.clone().into_any_element();
         }
@@ -2921,7 +2926,7 @@ impl<B: Hooks> Workbench<B> {
             && self.workspace.is_some()
             && self.editing.layout.active_tab().is_some()
         {
-            let content = B::document_content(self, self.render_panes(cx), cx);
+            let content = B::document_content(self, self.render_panes(window, cx), cx);
             return v_flex()
                 .size_full()
                 .child(div().flex_1().min_h_0().child(content))
@@ -3142,7 +3147,7 @@ impl<B: Hooks> Render for Workbench<B> {
             .size_full()
             .min_w_0()
             .child(announcer(cx))
-            .child(div().flex_1().min_h_0().child(self.render_main(cx)))
+            .child(div().flex_1().min_h_0().child(self.render_main(window, cx)))
             .into_any_element();
         let element = B::actions(element, cx)
             .size_full()
@@ -3171,12 +3176,17 @@ impl<B: Hooks> Render for Workbench<B> {
                 .w_full()
                 .flex_1()
                 .min_h_0()
-                .child(
+                .child({
+                    let controls = super::shell::window_controls(window, cx);
+                    let has_controls = controls.is_some();
                     h_flex()
-                        .px_2()
-                        .py_1()
+                        .h(rems(super::shell::HEADER))
+                        .pl(px(8.) + super::shell::macos_header_left_inset(false))
+                        .when(!has_controls, |this| this.pr_2())
+                        .bg(cx.theme().sidebar)
                         .border_b_1()
-                        .border_color(cx.theme().border)
+                        .border_color(cx.theme().sidebar_border)
+                        .items_center()
                         .child(
                             Button::new("toggle-sidebar")
                                 .ghost()
@@ -3196,9 +3206,10 @@ impl<B: Hooks> Render for Workbench<B> {
                                     cx.notify();
                                 })),
                         )
-                        .child(div().flex_1())
-                        .child(self.right_toggle(cx)),
-                )
+                        .child(super::shell::window_drag_area("narrow-drag"))
+                        .child(self.right_toggle(cx))
+                        .children(controls)
+                })
                 .child(if open {
                     div()
                         .flex_1()

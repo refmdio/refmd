@@ -293,26 +293,33 @@ impl Hooks for Backend {
     fn start_nvim(
         &self,
         config: crate::shared::nvim::NvimConfig,
-    ) -> Result<std::rc::Rc<dyn crate::shared::nvim::NvimRuntime>, String> {
-        let root = std::env::var_os("XDG_CACHE_HOME")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| dirs_home().join(".cache"))
-            .join("refmd/nvim")
-            .join(super::nvim::NVIM_WASM_VERSION);
-        let candidates = [std::path::PathBuf::from("priv/static/nvim"), root.clone()];
-        let dir = candidates
-            .into_iter()
-            .find(|d| {
-                d.join("nvim-opt.wasm").exists() && d.join("nvim-runtime-min.tar.gz").exists()
-            })
-            .ok_or_else(|| {
-                "Neovim assets not found (run `mix refmd.nvim_assets` or install nvim-opt.wasm)"
-                    .to_owned()
-            })?;
-        super::nvim::extract_runtime(&dir.join("nvim-runtime-min.tar.gz"), &root)?;
-        let nvim =
-            super::nvim::DesktopNvim::start_with_config(&dir.join("nvim-opt.wasm"), &root, config)?;
-        Ok(std::rc::Rc::new(nvim))
+    ) -> crate::shared::backend::Reply<std::rc::Rc<dyn crate::shared::nvim::NvimRuntime>> {
+        let root = super::nvim::cache_root(&dirs_home());
+        let server = self.label().to_owned();
+        let (sender, receiver) = futures::channel::oneshot::channel();
+        let started = std::thread::Builder::new()
+            .name("refmd-nvim-setup".into())
+            .spawn(move || {
+                let result = (|| -> Result<super::nvim::DesktopNvim, String> {
+                    let dir = super::nvim::ensure_assets(Some(&server), &root)?;
+                    super::nvim::extract_runtime(&dir.join("nvim-runtime-min.tar.gz"), &root)?;
+                    super::nvim::DesktopNvim::start_with_config(
+                        &dir.join("nvim-opt.wasm"),
+                        &root,
+                        config,
+                    )
+                })();
+                let _ = sender.send(result);
+            });
+        if let Err(error) = started {
+            return Box::pin(futures::future::ready(Err(error.to_string())));
+        }
+        Box::pin(async move {
+            let nvim = receiver
+                .await
+                .map_err(|_| "Neovim setup thread stopped".to_owned())??;
+            Ok(std::rc::Rc::new(nvim) as std::rc::Rc<dyn crate::shared::nvim::NvimRuntime>)
+        })
     }
 
     /// Saves a file a plugin exported where the user chooses.
@@ -925,11 +932,7 @@ fn dirs_home() -> std::path::PathBuf {
 /// `home/.local/share`, `home/.local/state`, `tmp`) on sign-out or account
 /// switch so no previous account's `init.lua`, plugins, or shada state remain.
 pub(crate) fn clear_nvim_home() {
-    let root = std::env::var_os("XDG_CACHE_HOME")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| dirs_home().join(".cache"))
-        .join("refmd/nvim")
-        .join(super::nvim::NVIM_WASM_VERSION);
+    let root = super::nvim::cache_root(&dirs_home());
     for rel in [
         "home/.config/nvim",
         "home/.local/share",

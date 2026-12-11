@@ -4,11 +4,12 @@
 //! [`crate::shared::nvim::NvimBridge`].
 
 use std::collections::VecDeque;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use flate2::read::GzDecoder;
+use sha2::{Digest as _, Sha256};
 use wasmtime::{Caller, Config, Engine, Linker, Module, Store};
 use wasmtime_wasi::cli::{IsTerminal, StdoutStream};
 use wasmtime_wasi::p1::{self, WasiP1Ctx};
@@ -30,6 +31,130 @@ pub const NVIM_RUNTIME_SHA256: &str =
 /// bytes queued yet.
 const WASI_ERRNO_AGAIN: i32 = 6;
 const WASI_ERRNO_FAULT: i32 = 21;
+
+/// Base URL for pinned upstream `nvim-wasm` release assets (fallback when the
+/// connected RefMD server does not serve `/nvim/`).
+const UPSTREAM_RELEASE_BASE: &str = "https://github.com/MuNeNiCK/nvim-wasm/releases/download";
+
+/// Returns the platform cache root for Neovim WASI assets.
+pub fn cache_root(home: &Path) -> PathBuf {
+    #[cfg(target_os = "windows")]
+    let base = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".cache"));
+    #[cfg(not(target_os = "windows"))]
+    let base = std::env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".cache"));
+    base.join("refmd").join("nvim").join(NVIM_WASM_VERSION)
+}
+
+/// Ensures `nvim-opt.wasm` and `nvim-runtime-min.tar.gz` are present locally,
+/// downloading and SHA-256 verifying them from `server_origin` (or the pinned
+/// upstream release) into `root` if missing.
+pub fn ensure_assets(server_origin: Option<&str>, root: &Path) -> Result<PathBuf, String> {
+    let candidates = [PathBuf::from("priv/static/nvim"), root.to_path_buf()];
+    if let Some(dir) = candidates
+        .into_iter()
+        .find(|d| d.join("nvim-opt.wasm").exists() && d.join("nvim-runtime-min.tar.gz").exists())
+    {
+        return Ok(dir);
+    }
+    std::fs::create_dir_all(root).map_err(|e| e.to_string())?;
+    for (file, expected_sha256) in [
+        ("nvim-opt.wasm", NVIM_WASM_SHA256),
+        ("nvim-runtime-min.tar.gz", NVIM_RUNTIME_SHA256),
+    ] {
+        let dest = root.join(file);
+        if dest.exists() {
+            continue;
+        }
+        let mut urls = Vec::new();
+        if let Some(origin) = server_origin {
+            let trimmed = origin.trim_end_matches('/');
+            if trimmed.starts_with("https://")
+                || trimmed.starts_with("http://localhost")
+                || trimmed.starts_with("http://127.0.0.1")
+            {
+                urls.push(format!("{trimmed}/nvim/{file}"));
+            }
+        }
+        urls.push(format!(
+            "{UPSTREAM_RELEASE_BASE}/{NVIM_WASM_VERSION}/{file}"
+        ));
+        let mut last_error = String::new();
+        let mut downloaded = None;
+        for url in urls {
+            match download_verified(&url, expected_sha256) {
+                Ok(bytes) => {
+                    downloaded = Some(bytes);
+                    break;
+                }
+                Err(error) => {
+                    last_error = format!("{url}: {error}");
+                }
+            }
+        }
+        let bytes = downloaded
+            .ok_or_else(|| format!("Failed to download Neovim asset ({file}): {last_error}"))?;
+        let partial = dest.with_extension("partial");
+        std::fs::write(&partial, &bytes).map_err(|e| e.to_string())?;
+        std::fs::rename(&partial, &dest).map_err(|e| e.to_string())?;
+    }
+    Ok(root.to_path_buf())
+}
+
+fn download_verified(initial_url: &str, expected_sha256: &str) -> Result<Vec<u8>, String> {
+    let mut url: url::Url = initial_url
+        .parse()
+        .map_err(|_| "invalid asset URL".to_owned())?;
+    for _ in 0..5 {
+        let response = refmd_engine::session::run_blocking(refmd_engine::session::fetch::fetch(
+            refmd_engine::session::fetch::FetchRequest {
+                method: "GET".into(),
+                url: url.clone(),
+                headers: vec![("Accept".into(), "application/octet-stream".into())],
+                body: Vec::new(),
+            },
+        ))
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+        if matches!(response.status, 301 | 302 | 303 | 307 | 308) {
+            let location = response
+                .header("location")
+                .ok_or_else(|| format!("HTTP {} without Location", response.status))?;
+            let next = url
+                .join(location)
+                .map_err(|_| "invalid redirect URL".to_owned())?;
+            if next.scheme() != "https" {
+                return Err("refusing non-HTTPS redirect for Neovim asset".to_owned());
+            }
+            url = next;
+            continue;
+        }
+        if response.status != 200 {
+            return Err(format!("HTTP {}", response.status));
+        }
+        let actual = sha256_hex(&response.body);
+        if actual != expected_sha256 {
+            return Err(format!(
+                "SHA-256 mismatch (expected {expected_sha256}, got {actual})"
+            ));
+        }
+        return Ok(response.body);
+    }
+    Err("too many redirects".to_owned())
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(hex, "{byte:02x}");
+    }
+    hex
+}
 
 /// Extracts `nvim-runtime-min.tar.gz` into `root` (`root/runtime/...`,
 /// `root/home/...`, `root/tmp/`) if not already extracted.

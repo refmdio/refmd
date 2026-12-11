@@ -42,7 +42,12 @@ const TAB_GROUP: &str = "pane-tab";
 pub(crate) const VIEW_HEADER: f32 = 2.375;
 
 impl<B: Hooks> Workbench<B> {
-    pub(crate) fn render_pane(&self, id: PaneId, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn render_pane(
+        &self,
+        id: PaneId,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let Some(pane) = self.editing.layout.pane(id) else {
             return div().into_any_element();
         };
@@ -64,7 +69,7 @@ impl<B: Hooks> Workbench<B> {
             .on_any_mouse_down(
                 cx.listener(move |this, _, window, cx| this.focus_pane(id, window, cx)),
             )
-            .child(self.render_tab_header(id, &pane_chain, cx))
+            .child(self.render_tab_header(id, &pane_chain, window, cx))
             .child(self.render_view_header(id, tab.as_ref(), focused, cx))
             .child(
                 // A dragged tab or document drops into the pane, or near an
@@ -271,6 +276,7 @@ impl<B: Hooks> Workbench<B> {
         &self,
         id: PaneId,
         pane_chain: &[PartName],
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let Some(pane) = self.editing.layout.pane(id) else {
@@ -279,14 +285,24 @@ impl<B: Hooks> Workbench<B> {
         let header_chain = within(pane_chain, PartName::new("pane-header"));
         let bar_chain = within(&header_chain, PartName::new("tab-bar"));
         let theme = cx.theme().clone();
-        let left_toggle = (!self.shell.narrow
+        let is_top = !self.shell.narrow && super::shell::is_top_pane(&self.editing.layout.root, id);
+        let is_top_left =
+            !self.shell.narrow && super::shell::top_left_pane(&self.editing.layout.root) == id;
+        let is_top_right =
+            !self.shell.narrow && super::shell::top_right_pane(&self.editing.layout.root) == id;
+        let left_toggle = (is_top_left
             && !self.shell.left_open
-            && !super::shell::ribbon_shown(cx)
-            && super::shell::top_left_pane(&self.editing.layout.root) == id)
-            .then(|| self.left_toggle(cx));
-        let right_toggle = (!self.shell.narrow
-            && super::shell::top_right_pane(&self.editing.layout.root) == id)
-            .then(|| self.right_toggle(cx));
+            && (!super::shell::ribbon_shown(cx) || cfg!(target_os = "macos")))
+        .then(|| self.left_toggle(cx));
+        let left_inset = if is_top_left && !self.shell.left_open {
+            super::shell::macos_header_left_inset(super::shell::ribbon_shown(cx))
+        } else {
+            px(0.)
+        };
+        let right_toggle = is_top_right.then(|| self.right_toggle(cx));
+        let win_controls = (is_top_right && !self.shell.right_open)
+            .then(|| super::shell::window_controls(window, cx))
+            .flatten();
         let titles: Vec<String> = if pane.tabs.is_empty() {
             vec![tr("tabs.new_tab").to_string()]
         } else {
@@ -506,7 +522,7 @@ impl<B: Hooks> Workbench<B> {
             .flex_none()
             .w_full()
             .items_end()
-            .pl_2()
+            .pl(px(8.) + left_inset)
             // The tabs are on the window's frame, as the sidebars are; the
             // document under them has its own color.
             .bg(theme.sidebar)
@@ -583,19 +599,28 @@ impl<B: Hooks> Workbench<B> {
                                     this.new_tab(window, cx)
                                 })),
                         ),
-                    ),
+                    )
+                    .when(is_top, |this| {
+                        this.child(super::shell::window_drag_area(ElementId::NamedInteger(
+                            "tab-bar-drag".into(),
+                            u64::from(id.0),
+                        )))
+                    }),
             )
             // The last button over the header's last, as far from the edge.
-            .child(
+            .child({
+                let has_controls = win_controls.is_some();
                 h_flex()
                     .h_full()
                     .pl_1()
-                    .pr_3()
+                    .when(!has_controls, |this| this.pr_3())
+                    .when(has_controls, |this| this.pr_1())
                     .gap_1()
                     .items_center()
                     .when(!empty, |this| this.child(list))
-                    .children(right_toggle),
-            )
+                    .children(right_toggle)
+            })
+            .children(win_controls)
             .into_any_element()
     }
 

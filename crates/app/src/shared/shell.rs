@@ -5,6 +5,8 @@
 //! the window's bottom corner with the document's counts and the
 //! connection's state. Either sidebar can be closed.
 
+#[cfg(not(target_arch = "wasm32"))]
+use gpui_kit::base::InteractiveElementExt as _;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -171,6 +173,150 @@ pub fn top_right_pane(node: &super::layout::Node) -> super::layout::PaneId {
                 .map(top_right_pane)
                 .unwrap_or(super::layout::PaneId(0))
         }
+    }
+}
+
+/// Whether `target` sits along the top edge of the pane layout (so its tab bar
+/// merges with the native title bar on desktop).
+pub fn is_top_pane(node: &super::layout::Node, target: super::layout::PaneId) -> bool {
+    match node {
+        super::layout::Node::Pane(pane) => pane.id == target,
+        super::layout::Node::Split { axis, children } => match axis {
+            super::layout::Axis::Row => children.iter().any(|child| is_top_pane(child, target)),
+            super::layout::Axis::Column => children
+                .first()
+                .is_some_and(|child| is_top_pane(child, target)),
+        },
+    }
+}
+
+/// Extra left padding needed on macOS so traffic lights at `(9, 9)` never
+/// overlap tabs or sidebar buttons.
+pub fn macos_header_left_inset(ribbon_visible: bool) -> Pixels {
+    if cfg!(target_os = "macos") {
+        if ribbon_visible { px(36.) } else { px(80.) }
+    } else {
+        px(0.)
+    }
+}
+
+/// Empty draggable title-bar spacer for merged tab/sidebar headers on desktop.
+pub fn window_drag_area(id: impl Into<ElementId>) -> Stateful<Div> {
+    let base = div().id(id).flex_1().min_w(px(16.)).h_full();
+    #[cfg(target_arch = "wasm32")]
+    {
+        base
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        base.window_control_area(WindowControlArea::Drag)
+            .on_mouse_down(MouseButton::Left, |_, window, _| {
+                if !window.default_prevented() {
+                    window.start_window_move();
+                }
+            })
+            .when(cfg!(target_os = "macos"), |this| {
+                this.on_double_click(|_, window, _| window.titlebar_double_click())
+            })
+            .when(cfg!(target_os = "linux"), |this| {
+                this.on_double_click(|_, window, _| window.zoom_window())
+            })
+    }
+}
+
+/// Native-style minimize / maximize / close buttons merged into the right end
+/// of the top bar on Windows and client-side-decorated Linux. Returns `None` on
+/// macOS, Web, and server-side-decorated Linux.
+pub fn window_controls(window: &Window, cx: &App) -> Option<AnyElement> {
+    #[cfg(any(target_arch = "wasm32", target_os = "macos"))]
+    {
+        let _ = (window, cx);
+        None
+    }
+    #[cfg(not(any(target_arch = "wasm32", target_os = "macos")))]
+    {
+        #[cfg(target_os = "linux")]
+        if !matches!(window.window_decorations(), Decorations::Client { .. }) {
+            return None;
+        }
+        let theme = cx.theme();
+        let is_linux = cfg!(target_os = "linux");
+        let maximized = window.is_maximized();
+        let controls = window.window_controls();
+        let fg = theme.foreground;
+        let hover_bg = theme.sidebar_accent;
+        let danger_bg = theme.danger;
+        let danger_fg = theme.danger_foreground;
+
+        let make_btn =
+            |id: &'static str, icon: IconName, area: WindowControlArea, is_close: bool| {
+                let btn = h_flex()
+                    .id(id)
+                    .w(px(36.))
+                    .h_full()
+                    .items_center()
+                    .justify_center()
+                    .text_color(fg)
+                    .hover(move |style| {
+                        if is_close {
+                            style.bg(danger_bg).text_color(danger_fg)
+                        } else {
+                            style.bg(hover_bg)
+                        }
+                    })
+                    .window_control_area(area)
+                    .child(Icon::new(icon).small());
+                if is_linux {
+                    btn.on_mouse_down(MouseButton::Left, |_, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    })
+                    .on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        match area {
+                            WindowControlArea::Min => window.minimize_window(),
+                            WindowControlArea::Max => window.zoom_window(),
+                            WindowControlArea::Close => window.remove_window(),
+                            _ => {}
+                        }
+                    })
+                } else {
+                    btn
+                }
+            };
+
+        let mut row = h_flex()
+            .id("merged-window-controls")
+            .h_full()
+            .flex_none()
+            .items_center();
+        if controls.minimize || !is_linux {
+            row = row.child(make_btn(
+                "win-minimize",
+                IconName::WindowMinimize,
+                WindowControlArea::Min,
+                false,
+            ));
+        }
+        if controls.maximize || !is_linux {
+            row = row.child(make_btn(
+                "win-maximize",
+                if maximized {
+                    IconName::WindowRestore
+                } else {
+                    IconName::WindowMaximize
+                },
+                WindowControlArea::Max,
+                false,
+            ));
+        }
+        row = row.child(make_btn(
+            "win-close",
+            IconName::WindowClose,
+            WindowControlArea::Close,
+            true,
+        ));
+        Some(row.into_any_element())
     }
 }
 
@@ -545,7 +691,9 @@ impl<B: Hooks> Workbench<B> {
                         .on_click(|_, _, cx| Appearance::set_show_ribbon(false, cx)),
                 )
             })
-            // The header row runs on above the ribbon.
+            // The header row runs on above the ribbon. On macOS the traffic
+            // lights occupy the top-left corner, so keep this cell clear and
+            // move the left-sidebar toggle below it.
             .child(
                 h_flex()
                     .h(rems(HEADER))
@@ -554,7 +702,12 @@ impl<B: Hooks> Workbench<B> {
                     .items_center()
                     .border_b_1()
                     .border_color(theme.sidebar_border)
-                    .child(self.left_toggle(cx)),
+                    .when(!cfg!(target_os = "macos"), |this| {
+                        this.child(self.left_toggle(cx))
+                    })
+                    .when(cfg!(target_os = "macos"), |this| {
+                        this.child(window_drag_area("ribbon-drag"))
+                    }),
             )
             .child(
                 // The line beside the ribbon is drawn over it, so that its
@@ -647,17 +800,23 @@ impl<B: Hooks> Workbench<B> {
 
     /// A sidebar's header: a button for each of its views, and the given
     /// buttons after them.
+    #[allow(clippy::too_many_arguments)]
     fn sidebar_header(
         &self,
         id: &'static str,
         views: Vec<(AnyElement, bool)>,
         end: Option<AnyElement>,
+        left_inset: Pixels,
+        controls: Option<AnyElement>,
+        draggable: bool,
         cx: &mut Context<Self>,
     ) -> Div {
+        let has_controls = controls.is_some();
         h_flex()
             .h(rems(HEADER))
             .flex_none()
-            .px_2()
+            .pl(px(8.) + left_inset)
+            .when(!has_controls, |this| this.pr_2())
             .gap_1()
             .items_center()
             // The line under the header runs on under the tabs.
@@ -670,10 +829,14 @@ impl<B: Hooks> Workbench<B> {
                     .role(Role::TabList)
                     .test_support()
                     .gap_1()
-                    .flex_1()
                     .children(views.into_iter().map(|(view, _)| view)),
             )
+            .when(draggable, |this| {
+                this.child(window_drag_area(SharedString::from(format!("{id}-drag"))))
+            })
+            .when(!draggable, |this| this.child(div().flex_1()))
             .children(end)
+            .children(controls)
     }
 
     /// A button of a sidebar's header that shows one of its views.
@@ -773,7 +936,15 @@ impl<B: Hooks> Workbench<B> {
         let header = self.sidebar_header(
             "left-views",
             views,
-            (!full && !ribbon_shown(cx)).then(|| self.left_toggle(cx)),
+            (!full && (!ribbon_shown(cx) || cfg!(target_os = "macos")))
+                .then(|| self.left_toggle(cx)),
+            if !full {
+                macos_header_left_inset(ribbon_shown(cx))
+            } else {
+                px(0.)
+            },
+            None,
+            !full,
             cx,
         );
         let body = match left {
@@ -1676,7 +1847,15 @@ impl<B: Hooks> Workbench<B> {
         let side = (right == RightView::Plugin)
             .then(|| self.render_side_view())
             .flatten();
-        let header = self.sidebar_header("right-views", views, None, cx);
+        let header = self.sidebar_header(
+            "right-views",
+            views,
+            None,
+            px(0.),
+            (!full).then(|| window_controls(window, cx)).flatten(),
+            !full,
+            cx,
+        );
         if let Some(side) = side {
             return self.right_sidebar_frame(full, header, side, cx);
         }

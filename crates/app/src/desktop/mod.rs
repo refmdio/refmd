@@ -421,18 +421,34 @@ impl RefmdApp {
 
 impl Render for RefmdApp {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        match &self.screen {
-            Screen::Starting => v_flex()
+        let with_titlebar = |content: AnyElement, cx: &App| {
+            let theme = cx.theme();
+            v_flex()
                 .size_full()
-                .items_center()
-                .justify_center()
-                .bg(cx.theme().background)
-                .child(Label::new(tr("app.opening")).text_color(cx.theme().muted_foreground))
-                .into_any_element(),
-            Screen::SignIn(view) => view.clone().into_any_element(),
-            Screen::Enroll(view) => view.clone().into_any_element(),
+                .bg(theme.background)
+                .child(
+                    gpui_kit::component::TitleBar::new()
+                        .bg(theme.sidebar)
+                        .border_color(theme.sidebar_border),
+                )
+                .child(div().flex_1().min_h_0().w_full().child(content))
+                .into_any_element()
+        };
+        match &self.screen {
+            Screen::Starting => with_titlebar(
+                v_flex()
+                    .size_full()
+                    .items_center()
+                    .justify_center()
+                    .bg(cx.theme().background)
+                    .child(Label::new(tr("app.opening")).text_color(cx.theme().muted_foreground))
+                    .into_any_element(),
+                cx,
+            ),
+            Screen::SignIn(view) => with_titlebar(view.clone().into_any_element(), cx),
+            Screen::Enroll(view) => with_titlebar(view.clone().into_any_element(), cx),
             Screen::Workbench(view) => view.clone().into_any_element(),
-            Screen::Incompatible(view) => view.clone().into_any_element(),
+            Screen::Incompatible(view) => with_titlebar(view.clone().into_any_element(), cx),
         }
     }
 }

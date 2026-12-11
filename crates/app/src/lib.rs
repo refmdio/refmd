@@ -222,6 +222,17 @@ pub fn open(cx: &mut App) {
     #[cfg(target_arch = "wasm32")]
     keep_bundled_fonts(cx);
     bind_keys(cx);
+    #[cfg(not(target_arch = "wasm32"))]
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+            None,
+            size(px(1180.), px(780.)),
+            cx,
+        ))),
+        window_min_size: Some(minimum_window_size()),
+        ..gpui_kit::component::TitleBar::window_options()
+    };
+    #[cfg(target_arch = "wasm32")]
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
             None,

@@ -2191,13 +2191,19 @@ impl<B: Hooks> Workbench<B> {
     }
 
     /// The panes and their tabs.
-    pub(crate) fn render_panes(&self, cx: &mut Context<Self>) -> AnyElement {
-        self.render_node(&self.editing.layout.root, 0, cx)
+    pub(crate) fn render_panes(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        self.render_node(&self.editing.layout.root, 0, window, cx)
     }
 
-    fn render_node(&self, node: &Node, depth: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn render_node(
+        &self,
+        node: &Node,
+        depth: usize,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         match node {
-            Node::Pane(pane) => self.render_pane(pane.id, cx),
+            Node::Pane(pane) => self.render_pane(pane.id, window, cx),
             Node::Split { axis, children } => {
                 let first = children
                     .first()
@@ -2222,7 +2228,7 @@ impl<B: Hooks> Workbench<B> {
                 group
                     .with_state(&state)
                     .children(children.iter().map(|child| {
-                        resizable_panel().child(self.render_node(child, depth + 1, cx))
+                        resizable_panel().child(self.render_node(child, depth + 1, window, cx))
                     }))
                     .into_any_element()
             }

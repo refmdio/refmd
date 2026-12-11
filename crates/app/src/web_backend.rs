@@ -1297,9 +1297,10 @@ impl<T: Transport> Hooks for WebBackend<T> {
     fn start_nvim(
         &self,
         config: crate::shared::nvim::NvimConfig,
-    ) -> Result<Rc<dyn crate::shared::nvim::NvimRuntime>, String> {
-        let nvim = crate::web::nvim::WebNvim::start(config)?;
-        Ok(Rc::new(nvim))
+    ) -> Reply<Rc<dyn crate::shared::nvim::NvimRuntime>> {
+        let result = crate::web::nvim::WebNvim::start(config)
+            .map(|nvim| Rc::new(nvim) as Rc<dyn crate::shared::nvim::NvimRuntime>);
+        Box::pin(futures::future::ready(result))
     }
 
     fn open_file(
