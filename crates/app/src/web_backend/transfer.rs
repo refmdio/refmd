@@ -34,10 +34,59 @@ impl<T: Transport> Transfer for WebBackend<T> {
                     current_file: first,
                 });
             }
+            let plugin_exts: std::collections::BTreeSet<String> = self
+                .plugins
+                .borrow()
+                .as_ref()
+                .map(|host| {
+                    crate::shared::plugins::processing::import_formats(host)
+                        .into_iter()
+                        .flat_map(|proc| match proc.kind {
+                            crate::shared::plugins::ProcessorKind::Import { extensions } => {
+                                extensions
+                            }
+                            _ => Vec::new(),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let mut engine_files = Vec::new();
+            let mut other_files = Vec::new();
+            let mut skipped_large = Vec::new();
+            for file in files {
+                let name = file.path.last().cloned().unwrap_or_default();
+                let ext = name
+                    .rsplit_once('.')
+                    .filter(|(stem, _)| !stem.is_empty())
+                    .map(|(_, ext)| ext.to_ascii_lowercase());
+                let is_plugin_import = ext.as_deref().is_some_and(|e| plugin_exts.contains(e));
+                if is_plugin_import {
+                    if let Some(bytes) = file.bytes() {
+                        if bytes.len() > crate::shared::plugins::processing::MAX_CONTENT {
+                            skipped_large.push((name, "larger than 64 MiB".into()));
+                        } else {
+                            other_files.push((name, bytes));
+                        }
+                    } else {
+                        skipped_large.push((name, "invalid file encoding".into()));
+                    }
+                } else {
+                    engine_files.push(file);
+                }
+            }
+            if engine_files.is_empty() {
+                return Ok(Some(ImportReport {
+                    documents: 0,
+                    folders: 0,
+                    attachments: 0,
+                    skipped: skipped_large,
+                    other_files,
+                }));
+            }
             let call = Call::ImportFiles {
                 workspace: workspace.encode(),
                 parent: parent.map(|parent| parent.encode()),
-                files,
+                files: engine_files,
             };
             let answer = self.ask(call, |answer| match answer {
                 Answer::Imported {
@@ -50,12 +99,14 @@ impl<T: Transport> Transfer for WebBackend<T> {
                     folders: folders as usize,
                     attachments: attachments as usize,
                     skipped,
-                    // The web client runs no plugins yet.
                     other_files: Vec::new(),
                 }),
                 _ => None,
             });
-            answer.await.map(Some)
+            let mut report = answer.await?;
+            report.skipped.extend(skipped_large);
+            report.other_files = other_files;
+            Ok(Some(report))
         })
     }
 
