@@ -85,26 +85,33 @@ fn random_tab_id() -> String {
     format!("tab-{now:x}-{rand:x}")
 }
 
-fn acquire_tab_close_lock(tab_id: &str) -> Rc<RefCell<Option<js_sys::Function>>> {
+fn acquire_tab_close_lock(
+    tab_id: &str,
+    on_acquired: impl FnOnce() + 'static,
+) -> Rc<RefCell<Option<js_sys::Function>>> {
     let release_slot: Rc<RefCell<Option<js_sys::Function>>> = Rc::new(RefCell::new(None));
     let Some(window) = web_sys::window() else {
+        on_acquired();
         return release_slot;
     };
     let Ok(locks) = js_sys::Reflect::get(&window.navigator(), &"locks".into()) else {
+        on_acquired();
         return release_slot;
     };
     let Ok(request) = js_sys::Reflect::get(&locks, &"request".into())
         .and_then(|f| f.dyn_into::<js_sys::Function>())
     else {
+        on_acquired();
         return release_slot;
     };
     let lock_name = format!("{TAB_CLOSE_LOCK_PREFIX}{tab_id}");
     let slot = release_slot.clone();
     let callback = Closure::once_into_js(move |_lock: JsValue| -> JsValue {
-        js_sys::Promise::new(&mut |resolve, _| {
+        let holder = js_sys::Promise::new(&mut |resolve, _| {
             *slot.borrow_mut() = Some(resolve);
-        })
-        .into()
+        });
+        on_acquired();
+        holder.into()
     });
     let _ = request.call2(&locks, &JsValue::from_str(&lock_name), &callback);
     release_slot
@@ -117,6 +124,7 @@ struct Shared {
     /// can be transparently re-sent if the leader tab closes mid-call.
     in_flight: RefCell<HashMap<u32, String>>,
     ready: Cell<bool>,
+    lock_acquired: Cell<bool>,
     connected_leader: RefCell<Option<String>>,
     /// Requests written before the worker or leader listened.
     queued: RefCell<Vec<(u32, String)>>,
@@ -173,7 +181,6 @@ impl Bridge {
         options.set_type(WorkerType::Module);
         let worker = Worker::new_with_options(&worker_url(WORKER)?, &options)
             .map_err(|error| format!("{error:?}"))?;
-        let tab_close_release = acquire_tab_close_lock(&tab_id);
         let shared = Rc::new(Shared::default());
         let (sender, receiver) = mpsc::unbounded();
         *shared.events.borrow_mut() = Some(sender);
@@ -255,7 +262,9 @@ impl Bridge {
                             queued.push((id, req));
                         }
                         drop(queued);
-                        bus_register();
+                        if bus_state.lock_acquired.get() {
+                            bus_register();
+                        }
                     }
                 }
                 BusMessage::Event { message } => {
@@ -315,26 +324,35 @@ impl Bridge {
         });
         let _ = js_sys::Reflect::set(&tab_ch, &"onmessage".into(), on_tab.as_ref());
 
-        // Announce this tab until a leader replies with `Connected`.
-        send_tab_here();
+        // Acquire the tab-close liveness lock FIRST so the leader's
+        // `watch_tab_close` can never grab it before this tab holds it, and
+        // only then announce `TabHere` until a leader replies with `Connected`.
         let poll_state = shared.clone();
         let poll_register = send_tab_here.clone();
-        wasm_bindgen_futures::spawn_local(async move {
-            for _ in 0..200 {
-                let delay = js_sys::Promise::new(&mut |resolve, _| {
-                    if let Some(window) = web_sys::window() {
-                        let _ = window
-                            .set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, 50);
-                    } else {
-                        let _ = resolve.call0(&JsValue::NULL);
-                    }
-                });
-                let _ = wasm_bindgen_futures::JsFuture::from(delay).await;
-                if poll_state.dropped.get() || poll_state.ready.get() {
-                    break;
-                }
-                poll_register();
+        let tab_close_release = acquire_tab_close_lock(&tab_id, move || {
+            if poll_state.dropped.get() {
+                return;
             }
+            poll_state.lock_acquired.set(true);
+            poll_register();
+            wasm_bindgen_futures::spawn_local(async move {
+                for _ in 0..200 {
+                    let delay = js_sys::Promise::new(&mut |resolve, _| {
+                        if let Some(window) = web_sys::window() {
+                            let _ = window.set_timeout_with_callback_and_timeout_and_arguments_0(
+                                &resolve, 50,
+                            );
+                        } else {
+                            let _ = resolve.call0(&JsValue::NULL);
+                        }
+                    });
+                    let _ = wasm_bindgen_futures::JsFuture::from(delay).await;
+                    if poll_state.dropped.get() || poll_state.ready.get() {
+                        break;
+                    }
+                    poll_register();
+                }
+            });
         });
 
         let bridge = Rc::new_cyclic(|this: &std::rc::Weak<Self>| {
