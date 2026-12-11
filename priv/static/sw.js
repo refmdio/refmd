@@ -3,7 +3,7 @@
 // It never stores or answers API requests, WebSocket traffic, or the
 // server's sign-in pages; documents live in the client's encrypted storage,
 // not here.
-const CACHE = "refmd-client-v1";
+const CACHE = "refmd-client-v2";
 const SHELL = ["/", "/css/client.css", "/rekindle/entry.js", "/manifest.webmanifest"];
 
 self.addEventListener("install", (event) => {

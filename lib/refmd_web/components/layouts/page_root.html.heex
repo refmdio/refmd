@@ -2,7 +2,7 @@
 <html lang={assigns[:locale] || "en"}>
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="csrf-token" content={get_csrf_token()} />
     <.live_title default="RefMD" suffix=" — RefMD" phx-no-format>{assigns[:page_title]}</.live_title>
     <link rel="stylesheet" href={~p"/css/pages.css"} />

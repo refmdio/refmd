@@ -3178,7 +3178,14 @@ impl<B: Hooks> Render for Workbench<B> {
         // In a window narrower than 48 rem, the sidebar's 16 and 32 for the
         // document, as at 320 CSS pixels or with text at 200%, the sidebar
         // and the document take turns (WCAG 1.4.10, 1.4.4).
-        let narrow = window.bounds().size.width < window.rem_size() * 48.;
+        let viewport = window.viewport_size();
+        let visible = window.fully_visible_bounds();
+        let inset_top = visible.origin.y.max(px(0.));
+        let inset_left = visible.origin.x.max(px(0.));
+        let inset_bottom = (viewport.height - visible.bottom()).max(px(0.));
+        let inset_right = (viewport.width - visible.right()).max(px(0.));
+        let keyboard_open = inset_bottom > px(120.);
+        let narrow = visible.size.width < window.rem_size() * 48.;
         self.shell.narrow = narrow;
         let main = v_flex()
             .size_full()
@@ -3188,6 +3195,10 @@ impl<B: Hooks> Render for Workbench<B> {
             .into_any_element();
         let element = B::actions(element, cx)
             .size_full()
+            .pt(inset_top)
+            .pb(inset_bottom)
+            .pl(inset_left)
+            .pr(inset_right)
             .relative()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
@@ -3283,7 +3294,9 @@ impl<B: Hooks> Render for Workbench<B> {
                         .child(self.render_status(cx))
                         .into_any_element()
                 })
-                .child(self.render_mobile_bottom_bar(cx)),
+                .when(!keyboard_open, |this| {
+                    this.child(self.render_mobile_bottom_bar(cx))
+                }),
         )
     }
 }
