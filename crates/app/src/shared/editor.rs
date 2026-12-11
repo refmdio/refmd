@@ -216,17 +216,20 @@ impl<B: Backend> DocumentEditor<B> {
     }
 
     /// Updates the hidden source editor's caret byte offset to match edits
-    /// performed in Rendered mode before flushing Insert mode back to Neovim.
+    /// performed in Rendered mode before flushing Insert mode back to Neovim,
+    /// without stealing window focus from the active rendered input.
     pub fn sync_body_cursor_offset(
         &mut self,
         offset: usize,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let text = self.body.read(cx).value().to_string();
-        let pos = position(&text, offset.min(text.len()));
+        let clamped = {
+            let text = self.body.read(cx).value();
+            text.floor_char_boundary(offset.min(text.len()))
+        };
         self.body.update(cx, |body, cx| {
-            body.set_cursor_position(pos, window, cx);
+            body.set_selected_range(clamped..clamped, cx);
         });
     }
 

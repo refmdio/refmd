@@ -3212,6 +3212,7 @@ impl<B: Hooks> RenderedEditor<B> {
                 input.set_cursor_position(Position::new(line, column), window, cx);
             });
         }
+        let was_input_focused = self.input.focus_handle(cx).is_focused(window);
         self.preferred_col = None;
         self.active = Some(start..end);
         self.scroll_to_caret.set(true);
@@ -3230,6 +3231,9 @@ impl<B: Hooks> RenderedEditor<B> {
             self.editor.update(cx, |editor, cx| {
                 editor.sync_body_cursor_offset(doc_cursor, window, cx);
             });
+        }
+        if was_input_focused && !self.input.focus_handle(cx).is_focused(window) {
+            self.input.update(cx, |input, cx| input.focus(window, cx));
         }
         self.decorate(cx);
         cx.notify();
