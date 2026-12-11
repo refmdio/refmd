@@ -6,24 +6,24 @@ defmodule RefmdWeb.PageController do
   @settings_page_pattern ~r/\A[a-z0-9:_-]{1,64}\z/
 
   def home(conn, _params) do
-    render(conn, :home)
+    render_web_client(conn)
   end
 
   def settings(conn, %{"page" => page}) do
     if Regex.match?(@settings_page_pattern, page) do
-      render(conn, :home)
+      render_web_client(conn)
     else
       conn |> put_status(:not_found) |> text("Not found")
     end
   end
 
   def settings(conn, _params) do
-    render(conn, :home)
+    render_web_client(conn)
   end
 
   def workspace(conn, %{"workspace" => workspace}) do
     if Regex.match?(@id_pattern, workspace) do
-      render(conn, :home)
+      render_web_client(conn)
     else
       conn |> put_status(:not_found) |> text("Not found")
     end
@@ -31,9 +31,19 @@ defmodule RefmdWeb.PageController do
 
   def document(conn, %{"workspace" => workspace, "document" => document}) do
     if Regex.match?(@id_pattern, workspace) and Regex.match?(@id_pattern, document) do
-      render(conn, :home)
+      render_web_client(conn)
     else
       conn |> put_status(:not_found) |> text("Not found")
+    end
+  end
+
+  defp render_web_client(conn) do
+    if Application.get_env(:refmd, :web_client_enabled, true) do
+      render(conn, :home)
+    else
+      conn
+      |> put_status(:not_found)
+      |> text("Web client is disabled on this server.")
     end
   end
 end

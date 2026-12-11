@@ -26,6 +26,7 @@ The server reads its configuration from environment variables when it starts.
 | Variable | Meaning |
 | --- | --- |
 | `PHX_SERVER` | Set to `true` (or `1`) to start the HTTP endpoint (set in the container image; omit or set `false` for one-off migration tasks) |
+| `REFMD_WEB_CLIENT` | Set to `false` (or `0` / `off`) to disable the browser web client while keeping sign-in, OAuth, API, WebSocket sync, and published pages active for desktop and CLI clients; enabled by default |
 | `PHX_HOST` | The public host name |
 | `PORT` | The port the server listens on, 4000 by default |
 | `DATABASE_URL` | The PostgreSQL connection, `ecto://user:password@host/database` |

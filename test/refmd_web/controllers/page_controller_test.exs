@@ -57,4 +57,23 @@ defmodule RefmdWeb.PageControllerTest do
     published = build_conn() |> get("/p/none")
     assert get_resp_header(published, "cross-origin-embedder-policy") == []
   end
+
+  test "REFMD_WEB_CLIENT=false disables web client routes while keeping login and API", %{
+    conn: conn
+  } do
+    previous = Application.get_env(:refmd, :web_client_enabled, true)
+    Application.put_env(:refmd, :web_client_enabled, false)
+
+    on_exit(fn -> Application.put_env(:refmd, :web_client_enabled, previous) end)
+
+    assert text_response(get(conn, ~p"/"), 404) =~ "disabled"
+
+    assert text_response(
+             get(build_conn(), "/s/AAAAAAAAAAAAAAAAAAAAAA/AQEBAQEBAQEBAQEBAQEBAQ"),
+             404
+           ) =~ "disabled"
+
+    assert html_response(get(build_conn(), ~p"/login"), 200) =~ "Sign in"
+    assert json_response(get(build_conn(), ~p"/api/server"), 200)["protocol"] != nil
+  end
 end

@@ -31,6 +31,10 @@ if System.get_env("PHX_SERVER") in ["true", "1"] do
   config :refmd, RefmdWeb.Endpoint, server: true
 end
 
+config :refmd,
+       :web_client_enabled,
+       System.get_env("REFMD_WEB_CLIENT") not in ~w(false 0 off)
+
 config :refmd, RefmdWeb.Endpoint, http: [port: String.to_integer(System.get_env("PORT", "4000"))]
 
 if config_env() == :dev do
