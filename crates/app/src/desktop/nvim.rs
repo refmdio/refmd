@@ -6,7 +6,8 @@
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
 
 use flate2::read::GzDecoder;
 use sha2::{Digest as _, Sha256};
@@ -428,6 +429,23 @@ fn run_wasi(
         )
         .map_err(|e| format!("{e:#}"))?;
 
+    // Intercept `poll_oneoff` so libuv-wasi wakes immediately on `StdinQueue::push`
+    // via Condvar instead of sleeping until each clock subscription expires.
+    linker
+        .func_wrap(
+            "wasi_snapshot_preview1",
+            "poll_oneoff",
+            |mut caller: Caller<'_, NvimHost>,
+             subs_ptr: i32,
+             events_ptr: i32,
+             nsubs: i32,
+             nevents_ptr: i32|
+             -> i32 {
+                poll_oneoff_with_stdin(&mut caller, subs_ptr, events_ptr, nsubs, nevents_ptr)
+            },
+        )
+        .map_err(|e| format!("{e:#}"))?;
+
     // The 4 non-WASI shims imported by nvim-wasm.
     linker
         .func_wrap("env", "flock", |_: i32, _: i32| -> i32 { 0 })
@@ -514,21 +532,72 @@ fn nonblocking_stdin_read(
     0
 }
 
+const WASI_ERRNO_INVAL: i32 = 28;
+
+fn poll_oneoff_with_stdin(
+    caller: &mut Caller<'_, NvimHost>,
+    subs_ptr: i32,
+    events_ptr: i32,
+    nsubs: i32,
+    nevents_ptr: i32,
+) -> i32 {
+    if nsubs <= 0 {
+        return WASI_ERRNO_INVAL;
+    }
+    let Some(mem) = caller.get_export("memory").and_then(|e| e.into_memory()) else {
+        return WASI_ERRNO_FAULT;
+    };
+    let mut sleep_ns: u64 = 1_000_000;
+    let count = nsubs as usize;
+    for i in 0..count {
+        let base = (subs_ptr as usize) + i * 48;
+        let mut sub = [0u8; 48];
+        if mem.read(&*caller, base, &mut sub).is_err() {
+            return WASI_ERRNO_FAULT;
+        }
+        let tag = sub[8];
+        if tag == 0 {
+            let timeout_ns = u64::from_le_bytes(sub[24..32].try_into().unwrap());
+            sleep_ns = timeout_ns.clamp(500_000, 50_000_000);
+        }
+        let mut event = [0u8; 32];
+        event[0..8].copy_from_slice(&sub[0..8]);
+        event[10] = tag;
+        let ev_base = (events_ptr as usize) + i * 32;
+        if mem.write(&mut *caller, ev_base, &event).is_err() {
+            return WASI_ERRNO_FAULT;
+        }
+    }
+    caller
+        .data()
+        .stdin
+        .wait_for_data(Duration::from_nanos(sleep_ns));
+    let _ = mem.write(
+        &mut *caller,
+        nevents_ptr as usize,
+        &(count as u32).to_le_bytes(),
+    );
+    0
+}
+
 enum StdinRead {
     Data(Vec<u8>),
     WouldBlock,
     Eof,
 }
 
-/// Thread-safe byte queue feeding non-blocking WASI stdin.
+/// Thread-safe byte queue feeding non-blocking WASI stdin with immediate
+/// Condvar wakeups for `poll_oneoff`.
 struct StdinQueue {
     state: Mutex<(VecDeque<u8>, bool)>,
+    wake: Condvar,
 }
 
 impl StdinQueue {
     fn new() -> Self {
         Self {
             state: Mutex::new((VecDeque::new(), false)),
+            wake: Condvar::new(),
         }
     }
 
@@ -537,7 +606,18 @@ impl StdinQueue {
             && !guard.1
         {
             guard.0.extend(bytes);
+            self.wake.notify_all();
         }
+    }
+
+    fn wait_for_data(&self, timeout: Duration) {
+        let Ok(guard) = self.state.lock() else {
+            return;
+        };
+        if !guard.0.is_empty() || guard.1 {
+            return;
+        }
+        let _ = self.wake.wait_timeout(guard, timeout);
     }
 
     fn try_pop(&self, max_len: usize) -> StdinRead {
@@ -558,6 +638,7 @@ impl StdinQueue {
     fn close(&self) {
         if let Ok(mut guard) = self.state.lock() {
             guard.1 = true;
+            self.wake.notify_all();
         }
     }
 }
