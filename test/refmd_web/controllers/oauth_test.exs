@@ -52,6 +52,8 @@ defmodule RefmdWeb.OAuthTest do
     # follows a form's submission.
     page = html_response(conn, 200)
     assert page =~ "Allow RefMD for desktop to use your account?"
+    assert page =~ to_string(user.email)
+    assert page =~ "Sign in with another account"
     [policy] = get_resp_header(conn, "content-security-policy")
     assert policy =~ "form-action 'self' http://127.0.0.1:53111;"
     [digest] = Regex.run(~r/name="digest" value="([^"]+)"/, page, capture: :all_but_first)
@@ -124,5 +126,28 @@ defmodule RefmdWeb.OAuthTest do
 
     conn = get(build_conn(), bad)
     assert conn.status == 400
+  end
+
+  test "switching account from OAuth consent drops the session and preserves local return_to" do
+    {_verifier, challenge} = pkce()
+    path = authorize_path(challenge)
+    user = bound_user_fixture(:crypto.strong_rand_bytes(16))
+
+    conn =
+      build_conn()
+      |> Phoenix.ConnTest.init_test_session(%{})
+      |> RefmdWeb.Session.sign_in(user)
+      |> post("/logout", %{"return_to" => path})
+
+    assert redirected_to(conn) == "/login?" <> URI.encode_query(%{return_to: path})
+
+    # External return_to is ignored on logout.
+    conn =
+      build_conn()
+      |> Phoenix.ConnTest.init_test_session(%{})
+      |> RefmdWeb.Session.sign_in(user)
+      |> post("/logout", %{"return_to" => "https://attacker.example/phish"})
+
+    assert redirected_to(conn) == "/login"
   end
 end

@@ -138,8 +138,19 @@ defmodule RefmdWeb.LoginController do
     end
   end
 
-  def sign_out(conn, _params) do
-    conn |> Session.sign_out() |> redirect(to: ~p"/login")
+  def sign_out(conn, params) do
+    target =
+      case params["return_to"] do
+        path when is_binary(path) ->
+          if Session.local_path?(path),
+            do: "/login?" <> URI.encode_query(%{return_to: path}),
+            else: ~p"/login"
+
+        _ ->
+          ~p"/login"
+      end
+
+    conn |> Session.sign_out() |> redirect(to: target)
   end
 
   # A registration whose address was never confirmed may be replaced: nobody

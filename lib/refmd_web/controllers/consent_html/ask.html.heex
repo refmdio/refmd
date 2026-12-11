@@ -1,5 +1,8 @@
 <Layouts.app flash={@flash}>
   <.header>{gettext("Allow %{client} to use your account?", client: @client)}</.header>
+  <p :if={@email}>
+    {gettext("Signed in as %{email}.", email: @email)}
+  </p>
   <p>
     {gettext(
       "%{client} on this computer asks to sign in to your RefMD account. Allow it only if you just started signing in there.",
@@ -26,6 +29,10 @@
       <input type="hidden" name="return_to" value={@return_to} />
       <input type="hidden" name="decision" value="deny" />
       <.button>{gettext("Deny")}</.button>
+    </.form>
+    <.form for={%{}} action={~p"/logout"}>
+      <input type="hidden" name="return_to" value={@return_to} />
+      <.button>{gettext("Sign in with another account")}</.button>
     </.form>
   </div>
 </Layouts.app>

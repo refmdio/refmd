@@ -19,8 +19,18 @@ defmodule RefmdWeb.ConsentController do
     # The authorization endpoint does not run the browser pipeline, so the
     # page sets up CSRF protection itself; otherwise the form's token would
     # never reach the session.
+    conn =
+      conn
+      |> fetch_session()
+      |> AshAuthentication.Plug.Helpers.retrieve_from_session(:refmd)
+
+    email =
+      case conn.assigns[:current_user] do
+        %Refmd.Accounts.User{email: email} -> to_string(email)
+        _ -> nil
+      end
+
     conn
-    |> fetch_session()
     |> Phoenix.Controller.protect_from_forgery([])
     |> put_format("html")
     |> Phoenix.Controller.fetch_flash()
@@ -33,6 +43,7 @@ defmodule RefmdWeb.ConsentController do
     |> render(:ask,
       page_title: gettext("Allow access"),
       client: Map.get(@clients, params["client_id"], params["client_id"] || ""),
+      email: email,
       port: redirect.port,
       digest: digest,
       return_to: conn.request_path <> "?" <> conn.query_string
