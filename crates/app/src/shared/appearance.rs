@@ -636,9 +636,10 @@ impl Appearance {
                         Self::host(cx),
                     )
                 });
+                let package_rc = Rc::new(package);
                 if !matches!(plan, Plan::Unchanged)
                     && host
-                        .write_package(&theme_store::package_name(&package.hash), bytes)
+                        .write_package(&theme_store::package_name(&package_rc.hash), bytes)
                         .await
                         .is_ok()
                 {
@@ -646,7 +647,7 @@ impl Appearance {
                         let appearance = cx.default_global::<Self>();
                         let unused = theme_store::apply_plan(
                             &mut appearance.installed,
-                            &package,
+                            &package_rc,
                             Source::File,
                             &plan,
                         );
@@ -655,7 +656,12 @@ impl Appearance {
                                 .host
                                 .remove_package(&theme_store::package_name(&unused));
                         }
+                        appearance.loaded = Some(package_rc);
                         Self::save_local(cx);
+                    });
+                } else {
+                    cx.update(|cx| {
+                        cx.default_global::<Self>().loaded = Some(package_rc);
                     });
                 }
             }

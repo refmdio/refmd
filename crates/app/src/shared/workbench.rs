@@ -1116,6 +1116,7 @@ impl<B: Hooks> Workbench<B> {
                     if account {
                         self.load_core_plugins_setting(window, cx);
                         self.load_nvim_setting(window, cx);
+                        self.load_appearance_setting(window, cx);
                     }
                 }
                 B::changed(self, &event, window, cx);
@@ -1305,18 +1306,7 @@ impl<B: Hooks> Workbench<B> {
             },
         );
         if !self.is_guest() {
-            let pkg_reply = self.backend.setting("theme_package");
-            let appearance_reply = self.backend.setting("appearance");
-            let handle = window.window_handle();
-            cx.spawn(async move |_, cx| {
-                let pkg = pkg_reply.await.ok().flatten();
-                let appearance = appearance_reply.await.ok().flatten();
-                super::appearance::Appearance::apply_synced_package_and_json(
-                    pkg, appearance, handle, cx,
-                )
-                .await;
-            })
-            .detach();
+            self.load_appearance_setting(window, cx);
             let language_reply = self.backend.setting("language");
             super::backend::settle_in(
                 self,
@@ -2032,6 +2022,24 @@ impl<B: Hooks> Workbench<B> {
 
     /// Loads the saved Neovim configuration (`init.lua`, Pure Lua plugins, and
     /// enabled toggle) for this device in order so the first boot uses them.
+    fn load_appearance_setting(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_guest() {
+            return;
+        }
+        let pkg_reply = self.backend.setting("theme_package");
+        let appearance_reply = self.backend.setting("appearance");
+        let handle = window.window_handle();
+        cx.spawn(async move |_, cx| {
+            let pkg = pkg_reply.await.ok().flatten();
+            let appearance = appearance_reply.await.ok().flatten();
+            super::appearance::Appearance::apply_synced_package_and_json(
+                pkg, appearance, handle, cx,
+            )
+            .await;
+        })
+        .detach();
+    }
+
     fn load_nvim_setting(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let init_reply = self.backend.setting("nvim_init_lua");
         super::backend::settle_in(self, window, cx, init_reply, |this, result, window, cx| {
