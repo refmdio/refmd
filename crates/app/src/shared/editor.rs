@@ -358,9 +358,8 @@ impl<B: Backend> DocumentEditor<B> {
                 return;
             }
         }
-        self.sync_nvim_buffer(cx);
+        let (line, col) = super::nvim::byte_offset_to_nvim_pos(&current, current_cursor);
         if suffix_keys != "<Esc>" {
-            let (line, col) = super::nvim::byte_offset_to_nvim_pos(&current, current_cursor);
             let line_text = current.split('\n').nth(line).unwrap_or("");
             let row = line + 1;
             let reanchor = if line_text.is_empty() {
@@ -371,9 +370,9 @@ impl<B: Backend> DocumentEditor<B> {
                 let char_col = line_text[..col].chars().count() + 1;
                 format!("<Esc>{row}G{char_col}|i{suffix_keys}")
             };
-            rt.send_input(&reanchor);
+            rt.sync_text_and_input(&current, Some((line, col)), &reanchor);
         } else {
-            rt.send_input(suffix_keys);
+            rt.sync_text_and_input(&current, Some((line, col)), suffix_keys);
         }
     }
 

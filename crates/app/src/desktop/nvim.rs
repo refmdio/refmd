@@ -310,6 +310,14 @@ impl crate::shared::nvim::NvimRuntime for DesktopNvim {
         DesktopNvim::sync_text(self, text, cursor);
     }
 
+    fn sync_text_and_input(&self, text: &str, cursor: Option<(usize, usize)>, keys: &str) {
+        if let Ok(mut bridge) = self.bridge.lock()
+            && let Some(frame) = bridge.push_document_text_with_input(text, cursor, Some(keys))
+        {
+            self.stdin.push(&frame);
+        }
+    }
+
     fn set_cursor(&self, line: usize, col: usize) {
         if let Ok(mut bridge) = self.bridge.lock() {
             let frame = bridge.push_cursor(line, col);

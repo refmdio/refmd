@@ -275,8 +275,25 @@ pub fn encode_apply_diff(
     lines: &[String],
     cursor: Option<(usize, usize)>,
 ) -> Vec<u8> {
+    encode_apply_diff_with_input(msgid, start, end, lines, cursor, None)
+}
+
+/// Same as [`encode_apply_diff`], and also queues `after_input` via
+/// `vim.api.nvim_input` strictly after `nvim_buf_set_lines` completes.
+pub fn encode_apply_diff_with_input(
+    msgid: u64,
+    start: usize,
+    end: usize,
+    lines: &[String],
+    cursor: Option<(usize, usize)>,
+    after_input: Option<&str>,
+) -> Vec<u8> {
     let cursor_val = match cursor {
         Some((row, col)) => Value::Array(vec![Value::Uint(row as u64), Value::Uint(col as u64)]),
+        None => Value::Nil,
+    };
+    let input_val = match after_input {
+        Some(keys) => Value::from(keys),
         None => Value::Nil,
     };
     encode_exec_lua(
@@ -287,6 +304,7 @@ pub fn encode_apply_diff(
             Value::Uint(end as u64),
             Value::Array(lines.iter().map(|s| Value::from(s.as_str())).collect()),
             cursor_val,
+            input_val,
         ],
     )
 }
@@ -337,7 +355,7 @@ vim.api.nvim_buf_attach(0, false, {
   end,
 })
 
-_G.__refmd_apply_diff = function(start_line, end_line, replacement, cursor)
+_G.__refmd_apply_diff = function(start_line, end_line, replacement, cursor, after_input)
   local was_empty = (
     vim.api.nvim_buf_line_count(0) == 1
     and (vim.api.nvim_buf_get_lines(0, 0, 1, false)[1] or "") == ""
@@ -378,6 +396,9 @@ _G.__refmd_apply_diff = function(start_line, end_line, replacement, cursor)
     local line_text = vim.api.nvim_buf_get_lines(0, row - 1, row, false)[1] or ""
     local col = math.max(0, math.min(cursor[2], #line_text))
     pcall(vim.api.nvim_win_set_cursor, 0, { row, col })
+  end
+  if after_input ~= nil and after_input ~= vim.NIL and after_input ~= "" then
+    vim.api.nvim_input(after_input)
   end
   notify_state()
   return vim.api.nvim_buf_get_changedtick(0)

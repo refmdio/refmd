@@ -224,6 +224,17 @@ impl NvimRuntime for WebNvim {
         }
     }
 
+    fn sync_text_and_input(&self, text: &str, cursor: Option<(usize, usize)>, keys: &str) {
+        if let Some(frame) = self
+            .shared
+            .borrow_mut()
+            .bridge
+            .push_document_text_with_input(text, cursor, Some(keys))
+        {
+            self.write_stdin(&frame);
+        }
+    }
+
     fn set_cursor(&self, line: usize, col: usize) {
         let frame = self.shared.borrow_mut().bridge.push_cursor(line, col);
         self.write_stdin(&frame);

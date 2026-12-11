@@ -289,6 +289,13 @@ pub trait NvimRuntime {
     fn send_input(&self, keys: &str);
     /// Synchronizes RefMD document text into Neovim using minimal line diffs.
     fn sync_text(&self, text: &str, cursor: Option<(usize, usize)>);
+
+    /// Atomically synchronizes RefMD document text into Neovim and queues
+    /// `keys` strictly after the buffer diff finishes inside the same Lua RPC.
+    fn sync_text_and_input(&self, text: &str, cursor: Option<(usize, usize)>, keys: &str) {
+        self.sync_text(text, cursor);
+        self.send_input(keys);
+    }
     /// Moves Neovim's cursor to `(0-based line, 0-based UTF-8 byte column)`.
     fn set_cursor(&self, line: usize, col: usize);
     /// Syncs the host system clipboard into Neovim's unnamed, `+`, and `*`
@@ -358,12 +365,31 @@ impl NvimBridge {
         text: &str,
         cursor: Option<(usize, usize)>,
     ) -> Option<Vec<u8>> {
+        self.push_document_text_with_input(text, cursor, None)
+    }
+
+    pub fn push_document_text_with_input(
+        &mut self,
+        text: &str,
+        cursor: Option<(usize, usize)>,
+        after_input: Option<&str>,
+    ) -> Option<Vec<u8>> {
         let new_lines: Vec<String> = if text.is_empty() {
             vec![String::new()]
         } else {
             text.split('\n').map(str::to_owned).collect()
         };
         if new_lines == self.lines {
+            if let Some(keys) = after_input {
+                let mut frame = Vec::new();
+                if let Some((line, col)) = cursor
+                    && (line, col) != (self.state.line, self.state.col)
+                {
+                    frame.extend_from_slice(&self.push_cursor(line, col));
+                }
+                frame.extend_from_slice(&protocol::encode_input(keys));
+                return Some(frame);
+            }
             return cursor
                 .filter(|&(line, col)| (line, col) != (self.state.line, self.state.col))
                 .map(|(line, col)| self.push_cursor(line, col));
@@ -385,7 +411,14 @@ impl NvimBridge {
         let replacement = &new_lines[prefix..new_end];
         let id = self.next_id();
         self.pending_sync_requests.insert(id);
-        let frame = protocol::encode_apply_diff(id, prefix, old_end, replacement, cursor);
+        let frame = protocol::encode_apply_diff_with_input(
+            id,
+            prefix,
+            old_end,
+            replacement,
+            cursor,
+            after_input,
+        );
         self.lines = new_lines;
         Some(frame)
     }

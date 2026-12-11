@@ -165,6 +165,10 @@ impl NvimRuntime for TestNvimRuntime {
         self.inner.sync_text(text, cursor);
     }
 
+    fn sync_text_and_input(&self, text: &str, cursor: Option<(usize, usize)>, keys: &str) {
+        <DesktopNvim as NvimRuntime>::sync_text_and_input(self.inner.as_ref(), text, cursor, keys);
+    }
+
     fn set_cursor(&self, line: usize, col: usize) {
         self.inner.set_cursor(line, col);
     }
