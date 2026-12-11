@@ -226,7 +226,7 @@ impl<'a, D: Directory> Context<'a, D> {
             .links()
             .get(&content.link)
             .ok_or(AcceptError::InvalidSigner)?;
-        if link.revoked() || content.level != link.level {
+        if link.revoked() || !content.matches_link(link.level, link.expires) {
             return Err(AcceptError::InvalidSigner);
         }
         verify_guest_certificate(guest, &link.grant_key).map_err(|_| AcceptError::InvalidSigner)?;

@@ -542,7 +542,7 @@ impl WorkspaceView {
         if link.revoked() {
             return Err(Rejection::Forbidden);
         }
-        if certificate.tbs.level != link.level {
+        if !certificate.tbs.matches_link(link.level, link.expires) {
             return Err(Rejection::Invalid);
         }
         crate::keys::verify_guest_certificate(certificate, &link.grant_key)
