@@ -10,9 +10,10 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
-use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::label::Label;
+use gpui_kit::component::switch::Switch;
+use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -385,73 +386,36 @@ impl<B: Manage> Render for RolesPanel<B> {
                         )
                     }),
             )
-            // Role selector chips / cards
-            .child(h_flex().w_full().flex_wrap().gap_2().children(
-                self.roles.iter().enumerate().map(|(index, role)| {
-                    let is_selected = self.selection == Some(Selection::Existing(role.role));
-                    let enabled_count = role.permissions.count_ones() as usize;
-                    let members_using = self.usage.get(&role.role).copied().unwrap_or(0);
-                    let role_clone = role.clone();
-                    v_flex()
-                        .id(("role-card", index))
-                        .cursor_pointer()
-                        .px_3()
-                        .py_2()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(if is_selected {
-                            theme.primary
-                        } else {
-                            theme.border
-                        })
-                        .bg(if is_selected {
-                            theme.primary.opacity(0.08)
-                        } else {
-                            theme.secondary.opacity(0.35)
-                        })
-                        .hover(|style| style.border_color(theme.primary.opacity(0.6)))
-                        .gap_0p5()
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.message = None;
-                            this.select_existing(&role_clone, window, cx);
-                            cx.notify();
-                        }))
-                        .child(
-                            Label::new(role_display_name(&role.name))
-                                .text_sm()
-                                .font_weight(FontWeight::SEMIBOLD),
-                        )
-                        .child(
-                            Label::new(if members_using > 0 {
-                                format!(
-                                    "{} · {}",
-                                    tr_with(
-                                        "roles.permissions_count",
-                                        &[
-                                            ("enabled", &enabled_count.to_string()),
-                                            ("total", &total_perms.to_string()),
-                                        ],
-                                    ),
-                                    tr_with(
-                                        "roles.in_use",
-                                        &[("count", &members_using.to_string())],
-                                    )
-                                )
-                            } else {
-                                tr_with(
-                                    "roles.permissions_count",
-                                    &[
-                                        ("enabled", &enabled_count.to_string()),
-                                        ("total", &total_perms.to_string()),
-                                    ],
-                                )
-                                .to_string()
-                            })
-                            .text_xs()
-                            .text_color(theme.muted_foreground),
-                        )
-                }),
-            ))
+            // Role selector: standard TabBar matching other settings panels
+            .when(!self.roles.is_empty(), |this| {
+                let selected_index = match self.selection {
+                    Some(Selection::Existing(id)) => {
+                        self.roles.iter().position(|r| r.role == id).unwrap_or(0)
+                    }
+                    _ => self.roles.len(),
+                };
+                let roles_for_click = self.roles.clone();
+                let entity = cx.entity().downgrade();
+                let mut bar = TabBar::new("roles-tabs")
+                    .underline()
+                    .selected_index(selected_index)
+                    .on_click(move |index: &usize, window, cx| {
+                        if let Some(role) = roles_for_click.get(*index).cloned() {
+                            let _ = entity.update(cx, |this, cx| {
+                                this.message = None;
+                                this.select_existing(&role, window, cx);
+                                cx.notify();
+                            });
+                        }
+                    });
+                for role in &self.roles {
+                    bar = bar.child(Tab::new().label(role_display_name(&role.name)));
+                }
+                if self.selection == Some(Selection::New) {
+                    bar = bar.child(Tab::new().label(tr("roles.new_role")));
+                }
+                this.child(bar)
+            })
             // Status message
             .when_some(self.message.clone(), |this, (text, failed)| {
                 this.child(
@@ -475,38 +439,66 @@ impl<B: Manage> Render for RolesPanel<B> {
                         .child(text),
                 )
             })
-            // Role editor card
+            // Role editor (flat sections + standard Switch rows, matching settings_view)
             .when(self.selection.is_some(), |this| {
                 let is_new = self.selection == Some(Selection::New);
                 let can_edit = self.can_manage_roles;
                 let delete_target = selected_existing.clone();
-                let mut card = v_flex()
-                    .w_full()
-                    .p_4()
-                    .gap_4()
-                    .rounded_lg()
-                    .border_1()
-                    .border_color(theme.border)
-                    .bg(theme.secondary.opacity(0.2))
-                    .child(
-                        v_flex()
-                            .gap_1()
-                            .child(
-                                Label::new(tr("roles.name_label"))
-                                    .text_xs()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(theme.muted_foreground),
-                            )
-                            .child(
-                                Input::new(&self.name_input)
-                                    .id("role-name-input")
-                                    .disabled(!can_edit)
-                                    .aria_label(tr("roles.name_label")),
-                            ),
-                    );
+                let enabled_count = self.draft_bits.count_ones() as usize;
+                let summary_text = if selected_usage > 0 {
+                    format!(
+                        "{} · {}",
+                        tr_with(
+                            "roles.permissions_count",
+                            &[
+                                ("enabled", &enabled_count.to_string()),
+                                ("total", &total_perms.to_string()),
+                            ],
+                        ),
+                        tr_with("roles.in_use", &[("count", &selected_usage.to_string())],)
+                    )
+                } else {
+                    tr_with(
+                        "roles.permissions_count",
+                        &[
+                            ("enabled", &enabled_count.to_string()),
+                            ("total", &total_perms.to_string()),
+                        ],
+                    )
+                    .to_string()
+                };
+
+                let mut editor = v_flex().w_full().gap_5().child(
+                    v_flex()
+                        .gap_1p5()
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .child(
+                                    Label::new(tr("roles.name_label"))
+                                        .text_xs()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(theme.muted_foreground),
+                                )
+                                .child(
+                                    Label::new(summary_text)
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground),
+                                ),
+                        )
+                        .child(
+                            Input::new(&self.name_input)
+                                .id("role-name-input")
+                                .disabled(!can_edit)
+                                .aria_label(tr("roles.name_label")),
+                        ),
+                );
 
                 if !can_edit {
-                    card = card.child(
+                    editor = editor.child(
                         Label::new(tr("roles.read_only"))
                             .text_xs()
                             .text_color(theme.muted_foreground),
@@ -514,39 +506,25 @@ impl<B: Manage> Render for RolesPanel<B> {
                 }
 
                 for (group_key, permissions) in GROUPS {
-                    let mut group_box = v_flex().gap_2().child(
+                    let mut group_box = v_flex().w_full().gap_1().child(
                         Label::new(tr(group_key))
                             .text_xs()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.muted_foreground),
                     );
-                    for &permission in *permissions {
+                    for (row_idx, &permission) in permissions.iter().enumerate() {
                         let checked = (self.draft_bits & bit_of(permission)) != 0;
                         let (label, desc) = permission_copy(permission);
+                        let is_last = row_idx + 1 == permissions.len();
                         group_box = group_box.child(
                             h_flex()
                                 .id(("perm-row", permission as usize))
                                 .w_full()
-                                .px_3()
-                                .py_2()
-                                .rounded_md()
-                                .border_1()
-                                .border_color(if checked {
-                                    theme.primary.opacity(0.35)
-                                } else {
-                                    theme.border.opacity(0.6)
-                                })
-                                .bg(theme.background.opacity(0.6))
-                                .items_start()
-                                .gap_3()
-                                .child(
-                                    Checkbox::new(("perm-check", permission as usize))
-                                        .checked(checked)
-                                        .disabled(!can_edit)
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.toggle_permission(permission, cx);
-                                        })),
-                                )
+                                .py_2p5()
+                                .when(!is_last, |row| row.border_b_1().border_color(theme.border))
+                                .items_center()
+                                .justify_between()
+                                .gap_4()
                                 .child(
                                     v_flex()
                                         .flex_1()
@@ -562,17 +540,25 @@ impl<B: Manage> Render for RolesPanel<B> {
                                                 .text_xs()
                                                 .text_color(theme.muted_foreground),
                                         ),
+                                )
+                                .child(
+                                    Switch::new(("perm-check", permission as usize))
+                                        .checked(checked)
+                                        .disabled(!can_edit)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.toggle_permission(permission, cx);
+                                        })),
                                 ),
                         );
                     }
-                    card = card.child(group_box);
+                    editor = editor.child(group_box);
                 }
 
                 if can_edit {
-                    card = card.child(
+                    editor = editor.child(
                         h_flex()
                             .w_full()
-                            .pt_2()
+                            .pt_3()
                             .border_t_1()
                             .border_color(theme.border)
                             .justify_between()
@@ -609,7 +595,7 @@ impl<B: Manage> Render for RolesPanel<B> {
                     );
                 }
 
-                this.child(card)
+                this.child(editor)
             })
             .into_any_element()
     }

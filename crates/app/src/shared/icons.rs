@@ -74,6 +74,7 @@ app_icons!(
     Search,
     Settings,
     Share2,
+    Shield,
     SlidersHorizontal,
     SquareKanban,
     SquareTerminal,
