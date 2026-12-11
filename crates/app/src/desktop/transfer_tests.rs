@@ -170,3 +170,103 @@ fn plugin_formats_import_and_export_beside_markdown(cx: &mut TestAppContext) {
     settle(cx, "write the Markdown file", &|_| written.exists());
     assert_eq!(std::fs::read_to_string(&written).unwrap(), "# Plan\n");
 }
+
+#[gpui_kit::test]
+fn official_converter_plugin_imports_and_exports_end_to_end(cx: &mut TestAppContext) {
+    init(cx);
+    cx.executor().allow_parking();
+    if super::preview::module("refmd_plugin_converter").is_none() {
+        eprintln!("the converter plugin isn't built; build plugins/ to run this test");
+        return;
+    }
+    let (backend, engine) = local_backend();
+    let workspace = engine.lock().unwrap().create_workspace("Notes", 2).unwrap();
+    backend.changed();
+    let (handle, workbench) = {
+        let backend = Rc::clone(&backend);
+        crate::shared::open_test_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| Workbench::new(backend, window, cx))
+        })
+        .expect("open test window")
+    };
+    cx.run_until_parked();
+
+    // Import an HTML document through the bundled org.refmd.converter plugin.
+    let files = tempfile::tempdir().unwrap();
+    let html = files.path().join("Article.html");
+    std::fs::write(
+        &html,
+        "<h1>Weavon Import</h1><p>Hello <strong>world</strong>.</p>",
+    )
+    .unwrap();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        crate::shared::open_workspace_page(window, &crate::i18n::tr("transfer.title"), cx);
+        window.click("transfer-import", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.simulate_path_prompt_response(move |_| Some(vec![html]));
+    settle(cx, "import HTML with converter", &|_| {
+        engine
+            .lock()
+            .unwrap()
+            .documents(workspace)
+            .unwrap()
+            .iter()
+            .any(|doc| doc.title == "Article")
+    });
+    let imported_doc = engine
+        .lock()
+        .unwrap()
+        .documents(workspace)
+        .unwrap()
+        .into_iter()
+        .find(|doc| doc.title == "Article")
+        .expect("imported Article document");
+    let imported_text = engine
+        .lock()
+        .unwrap()
+        .document_text(workspace, imported_doc.resource)
+        .unwrap();
+    assert!(imported_text.contains("Weavon Import"), "{imported_text}");
+    assert!(imported_text.contains("**world**"), "{imported_text}");
+
+    // Export the imported Markdown document to DOCX via org.refmd.converter.
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |workbench, cx| {
+            workbench.open_document(imported_doc.resource.into(), window, cx)
+        })
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let docx_processor = workbench.read_with(cx, |wb, cx| {
+        wb.plugin_actions(cx)
+            .into_iter()
+            .find_map(|action| match action {
+                crate::shared::plugins::ui::PluginAction::Export(proc)
+                    if proc.plugin == "org.refmd.converter" && proc.id == "export-docx" =>
+                {
+                    Some(proc)
+                }
+                _ => None,
+            })
+            .expect("export-docx processor from org.refmd.converter")
+    });
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |wb, cx| {
+            wb.export_document(docx_processor.clone(), window, cx)
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    settle(cx, "export DOCX with converter", &|cx| {
+        cx.did_prompt_for_new_path()
+    });
+    let saved = files.path().join("Article.docx");
+    let target = saved.clone();
+    cx.simulate_new_path_selection(move |_| Some(target));
+    settle(cx, "save exported DOCX", &|_| saved.exists());
+    let bytes = std::fs::read(&saved).unwrap();
+    assert!(bytes.starts_with(b"PK\x03\x04"), "expected DOCX ZIP magic");
+}

@@ -110,11 +110,11 @@ fn handle_import(params: &Value) -> Result<Value, Error> {
     }
     let markdown = String::from_utf8(out.data)
         .map_err(|_| Error::invalid("converted Markdown was not valid UTF-8"))?;
-    let title = stem_of(name);
+    let title = sanitize_filename(&stem_of(name));
     Ok(json!({
         "documents": [
             {
-                "title": title,
+                "path": title,
                 "text": markdown,
                 "attachments": []
             }
@@ -238,7 +238,7 @@ mod tests {
             .expect("html import");
         let docs = res["documents"].as_array().expect("documents");
         assert_eq!(docs.len(), 1);
-        assert_eq!(docs[0]["title"], "note");
+        assert_eq!(docs[0]["path"], "note");
         let md = docs[0]["text"].as_str().expect("text");
         assert!(md.contains("Imported Title"));
         assert!(md.contains("**world**"));

@@ -1305,6 +1305,21 @@ impl<T: Transport> Hooks for WebBackend<T> {
         Box::pin(futures::future::ready(result))
     }
 
+    /// Offers a file a plugin exported as a download.
+    fn save_file(
+        _: &mut Workbench<Self>,
+        name: String,
+        content: Vec<u8>,
+        window: &mut gpui_kit::Window,
+        cx: &mut gpui_kit::Context<Workbench<Self>>,
+    ) {
+        let message = match attachments::save(&name, &content) {
+            Ok(()) => crate::i18n::tr_with("plugins.exported", &[("name", &name)]),
+            Err(error) => crate::i18n::tr_with("plugins.save_failed", &[("error", &error)]),
+        };
+        crate::shared::workbench::notify(window, message, cx);
+    }
+
     fn open_file(
         _: &mut Workbench<Self>,
         extensions: Vec<String>,

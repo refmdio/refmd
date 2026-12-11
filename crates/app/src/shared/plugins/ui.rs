@@ -1343,6 +1343,9 @@ impl<B: Hooks> Workbench<B> {
             };
             this.update_in(cx, |this, window, cx| {
                 this.after_plugin_request(window, cx);
+                if result.is_ok() {
+                    this.backend.changed_locally();
+                }
                 this.refresh_lists(cx);
                 let message = match result {
                     Ok(created) => count("plugins.imported", created).into(),

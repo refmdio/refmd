@@ -125,7 +125,16 @@ pub fn offer(name: &str, bytes: &[u8], media_type: &str, offer: Offer) -> Result
             set(&link, "href", &url)?;
             set(&link, "download", &JsValue::from_str(name))?;
             call(&link, "click", &[])?;
-            call(&url_class, "revokeObjectURL", &[url])?;
+            // Defer revoking the object URL so the browser finishes starting
+            // the download before the Blob URL is invalidated.
+            let revoke = Closure::once_into_js(move || {
+                let _ = call(&url_class, "revokeObjectURL", &[url]);
+            });
+            call(
+                &global,
+                "setTimeout",
+                &[revoke, JsValue::from(TAB_URL_LIFETIME_MS)],
+            )?;
         }
         Offer::Tab => {
             let tab = call(&global, "open", &[url.clone(), JsValue::from_str("_blank")])?;
