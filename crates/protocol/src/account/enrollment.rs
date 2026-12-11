@@ -311,6 +311,7 @@ impl EnrollmentTranscript {
     }
 
     /// The identifiers of the emoji, in order.
+    #[cfg(test)]
     pub fn emoji_names(&self) -> [&'static str; ENROLLMENT_EMOJI_COUNT] {
         self.emoji()
             .map(|index| ENROLLMENT_EMOJI[usize::from(index)].0)

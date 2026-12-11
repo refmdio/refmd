@@ -201,6 +201,7 @@ impl<D: Directory> Context<'_, D> {
     /// the link keys that cover it. Rejected link keys are ignored; the first
     /// rejected item ends the evaluation with its index and reason, together
     /// with the versions accepted before it.
+    #[cfg(test)]
     pub fn accept_resource_keys(
         &self,
         resource: Id,

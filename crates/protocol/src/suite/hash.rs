@@ -1,5 +1,6 @@
 //! SHA-384, HKDF-SHA384, and HMAC-SHA384 (algorithms, section 2.4).
 
+#[cfg(test)]
 use hmac::{KeyInit, Mac};
 use sha2::{Digest, Sha384};
 
@@ -34,6 +35,7 @@ pub fn hkdf_sha384(
 }
 
 /// HMAC-SHA384 of the concatenation of `parts` under `key`.
+#[cfg(test)]
 pub fn hmac_sha384(key: &[u8], parts: &[&[u8]]) -> [u8; HASH_LEN] {
     let mut mac = <hmac::Hmac<Sha384> as KeyInit>::new_from_slice(key)
         .expect("HMAC accepts keys of any length");
@@ -44,6 +46,7 @@ pub fn hmac_sha384(key: &[u8], parts: &[&[u8]]) -> [u8; HASH_LEN] {
 }
 
 /// Whether HMAC-SHA384 of `parts` under `key` equals `tag`, in constant time.
+#[cfg(test)]
 pub fn hmac_sha384_verify(key: &[u8], parts: &[&[u8]], tag: &[u8]) -> bool {
     let mut mac = <hmac::Hmac<Sha384> as KeyInit>::new_from_slice(key)
         .expect("HMAC accepts keys of any length");

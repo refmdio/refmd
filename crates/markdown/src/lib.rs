@@ -202,7 +202,7 @@ pub fn render_publication(markdown: &str) -> RenderedPublication {
     let mut html = String::new();
     let _ = format_html_with_plugins(root, &opts, &mut html, &plugins);
 
-    let description = front_description.or_else(|| extract_description(body));
+    let description = front_description.or_else(|| extract_description_from_ast(root));
     RenderedPublication {
         html,
         description,
@@ -248,85 +248,26 @@ fn collect_plain_text<'a>(node: &'a AstNode<'a>, out: &mut String) {
             NodeValue::Text(t) => out.push_str(t),
             NodeValue::Code(c) => out.push_str(&c.literal),
             NodeValue::SoftBreak | NodeValue::LineBreak => out.push(' '),
+            NodeValue::Image(_) => {}
             _ => collect_plain_text(child, out),
         }
     }
 }
 
 #[cfg(feature = "html")]
-fn extract_description(body: &str) -> Option<String> {
-    let mut in_fence = false;
-    let mut paragraph = String::new();
-    for line in body.lines() {
-        let trimmed = line.trim();
-        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
-            in_fence = !in_fence;
+fn extract_description_from_ast<'a>(root: &'a AstNode<'a>) -> Option<String> {
+    for node in root.descendants() {
+        if !matches!(node.data.borrow().value, NodeValue::Paragraph) {
             continue;
         }
-        if in_fence {
-            continue;
-        }
-        if trimmed.is_empty() {
-            if !paragraph.is_empty() {
-                break;
-            }
-            continue;
-        }
-        if trimmed.starts_with('#')
-            || trimmed.starts_with("![")
-            || trimmed.starts_with("---")
-            || trimmed.starts_with("***")
-            || trimmed.starts_with('|')
-        {
-            if !paragraph.is_empty() {
-                break;
-            }
-            continue;
-        }
-        let cleaned = trimmed.trim_start_matches(['>', '-', '*', '+', ' ']);
-        if !cleaned.is_empty() {
-            if !paragraph.is_empty() {
-                paragraph.push(' ');
-            }
-            paragraph.push_str(cleaned);
-            if paragraph.chars().count() >= 180 {
-                break;
-            }
+        let mut text = String::new();
+        collect_plain_text(node, &mut text);
+        let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !collapsed.is_empty() {
+            return Some(truncate_description(&collapsed));
         }
     }
-    let plain = strip_markdown_inline(&paragraph);
-    let trimmed = plain.trim();
-    (!trimmed.is_empty()).then(|| truncate_description(trimmed))
-}
-
-#[cfg(feature = "html")]
-fn strip_markdown_inline(text: &str) -> String {
-    // Strip simple inline Markdown syntax (`[label](url)`, `**`, `*`, `` ` ``, `~~`).
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while !rest.is_empty() {
-        if let Some(after_bang) = rest.strip_prefix("![")
-            && let Some(close_bracket) = after_bang.find("](")
-            && let Some(close_paren) = after_bang[close_bracket + 2..].find(')')
-        {
-            rest = &after_bang[close_bracket + 2 + close_paren + 1..];
-            continue;
-        }
-        if let Some(after_bracket) = rest.strip_prefix('[')
-            && let Some(close_bracket) = after_bracket.find("](")
-            && let Some(close_paren) = after_bracket[close_bracket + 2..].find(')')
-        {
-            out.push_str(&after_bracket[..close_bracket]);
-            rest = &after_bracket[close_bracket + 2 + close_paren + 1..];
-            continue;
-        }
-        let ch = rest.chars().next().unwrap();
-        if !matches!(ch, '*' | '_' | '`' | '~') {
-            out.push(ch);
-        }
-        rest = &rest[ch.len_utf8()..];
-    }
-    out.split_whitespace().collect::<Vec<_>>().join(" ")
+    None
 }
 
 #[cfg(feature = "html")]

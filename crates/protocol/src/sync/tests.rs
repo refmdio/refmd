@@ -1143,7 +1143,7 @@ mod scenario {
             signing_key: SignaturePublicKey(guest_key.verifying_key()),
             encryption_key: kem_public(),
             level: ShareLevel::Edit,
-            expires: None,
+            expires: Some(1_850_000_000_000),
         }
         .sign(&secrets.grant_key)
         .unwrap();
