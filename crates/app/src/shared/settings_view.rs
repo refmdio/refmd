@@ -854,57 +854,46 @@ impl<B: Hooks> Workbench<B> {
                     .child(inner(window, cx))
                     .child(
                         v_flex()
+                            .w_full()
                             .pt_4()
                             .border_t_1()
                             .border_color(cx.theme().border)
-                            .gap_3()
+                            .gap_4()
                             .child({
                                 let switch = sign_out.clone();
-                                h_flex()
-                                    .justify_between()
-                                    .items_center()
-                                    .gap_3()
-                                    .child(
-                                        v_flex()
-                                            .child(div().text_sm().child(tr("workbench.switch_account")))
-                                            .child(
-                                                div()
-                                                    .text_xs()
-                                                    .text_color(cx.theme().muted_foreground)
-                                                    .child(tr("workbench.switch_account_hint")),
-                                            ),
-                                    )
-                                    .child(
-                                        Button::new("switch-account")
-                                            .label(tr("workbench.switch_account"))
-                                            .on_click(move |_, window, cx| {
-                                                window.close_dialog(cx);
-                                                switch
-                                                    .update(cx, |_, cx| {
-                                                        cx.emit(super::workbench::WorkbenchEvent::SwitchAccount);
-                                                    })
-                                                    .ok();
-                                            }),
-                                    )
+                                setting_row(
+                                    tr("workbench.switch_account"),
+                                    Some(tr("workbench.switch_account_hint")),
+                                    Button::new("switch-account")
+                                        .label(tr("workbench.switch_account"))
+                                        .on_click(move |_, window, cx| {
+                                            window.close_dialog(cx);
+                                            switch
+                                                .update(cx, |_, cx| {
+                                                    cx.emit(
+                                                        super::workbench::WorkbenchEvent::SwitchAccount,
+                                                    );
+                                                })
+                                                .ok();
+                                        }),
+                                    cx,
+                                )
                             })
-                            .child(
-                                h_flex()
-                                    .justify_between()
-                                    .items_center()
-                                    .gap_3()
-                                    .child(div().text_sm().child(tr("workbench.sign_out")))
-                                    .child(
-                                        Button::new("sign-out")
-                                            .label(tr("workbench.sign_out_ellipsis"))
-                                            .on_click(move |_, window, cx| {
-                                                sign_out
-                                                    .update(cx, |this, cx| {
-                                                        this.confirm_sign_out(window, cx)
-                                                    })
-                                                    .ok();
-                                            }),
-                                    ),
-                            ),
+                            .child(setting_row(
+                                tr("workbench.sign_out"),
+                                None,
+                                Button::new("sign-out")
+                                    .danger()
+                                    .label(tr("workbench.sign_out_ellipsis"))
+                                    .on_click(move |_, window, cx| {
+                                        sign_out
+                                            .update(cx, |this, cx| {
+                                                this.confirm_sign_out(window, cx)
+                                            })
+                                            .ok();
+                                    }),
+                                cx,
+                            )),
                     )
                     .into_any_element()
             });
