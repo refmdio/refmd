@@ -28,7 +28,7 @@ pub struct Report {
 }
 
 impl Report {
-    fn new(text: impl Into<String>, json: Value) -> Self {
+    pub(crate) fn new(text: impl Into<String>, json: Value) -> Self {
         Self {
             text: text.into(),
             json,

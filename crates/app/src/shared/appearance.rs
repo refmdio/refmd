@@ -200,6 +200,10 @@ pub struct Update {
 }
 
 /// The appearance of this device's interface.
+/// Maximum size (2 MiB) of a `.refmd-theme` package synced across devices via
+/// E2EE `AccountPreferences`.
+pub const MAX_SYNCED_THEME_BYTES: usize = 2 * 1024 * 1024;
+
 pub struct Appearance {
     mode: Mode,
     theme: ThemeChoice,
@@ -227,6 +231,7 @@ pub struct Appearance {
     /// Optional callback invoked when user-chosen appearance settings change,
     /// so the workbench can persist them to synced account preferences.
     sync_callback: Option<Rc<dyn Fn(String)>>,
+    package_sync_callback: Option<Rc<dyn Fn(String)>>,
 }
 
 /// Optional callback invoked when the interface language changes, so the
@@ -271,6 +276,7 @@ impl Default for Appearance {
             loading: None,
             host: Rc::new(NoStorage),
             sync_callback: None,
+            package_sync_callback: None,
         }
     }
 }
@@ -294,6 +300,7 @@ impl Appearance {
             loading: None,
             host,
             sync_callback: None,
+            package_sync_callback: None,
         });
         // Computed styles of parts depend on the theme, including its font
         // size, which the user's zoom changes.
@@ -323,6 +330,7 @@ impl Appearance {
             loading: None,
             host,
             sync_callback: None,
+            package_sync_callback: None,
         });
         super::theme_parts::invalidate(cx);
         Self::apply(window, cx);
@@ -600,6 +608,65 @@ impl Appearance {
         cx.default_global::<Self>().sync_callback = Some(callback);
     }
 
+    /// Registers a callback that receives the base64-encoded active custom
+    /// `.refmd-theme` package (or empty string for built-in themes) whenever
+    /// appearance changes locally.
+    pub fn set_package_sync_callback(callback: Rc<dyn Fn(String)>, cx: &mut App) {
+        cx.default_global::<Self>().package_sync_callback = Some(callback);
+    }
+
+    /// Installs a `.refmd-theme` package synchronized from another device
+    /// (base64-encoded) without re-triggering outbound sync, then applies
+    /// `appearance_json` if provided.
+    pub async fn apply_synced_package_and_json(
+        package_b64: Option<String>,
+        appearance_json: Option<String>,
+        window: AnyWindowHandle,
+        cx: &mut AsyncApp,
+    ) {
+        if let Some(b64) = package_b64.filter(|s| !s.trim().is_empty())
+            && let Ok(bytes) = <base64ct::Base64 as base64ct::Encoding>::decode_vec(b64.trim())
+            && bytes.len() <= MAX_SYNCED_THEME_BYTES
+        {
+            let (package, bytes) = parse_in_background(bytes, cx).await;
+            if let Ok(package) = package {
+                let (plan, host) = cx.update(|cx| {
+                    (
+                        theme_store::plan(&Self::installed(cx), &package, &Source::File),
+                        Self::host(cx),
+                    )
+                });
+                if !matches!(plan, Plan::Unchanged)
+                    && host
+                        .write_package(&theme_store::package_name(&package.hash), bytes)
+                        .await
+                        .is_ok()
+                {
+                    cx.update(|cx| {
+                        let appearance = cx.default_global::<Self>();
+                        let unused = theme_store::apply_plan(
+                            &mut appearance.installed,
+                            &package,
+                            Source::File,
+                            &plan,
+                        );
+                        if let Some(unused) = unused {
+                            appearance
+                                .host
+                                .remove_package(&theme_store::package_name(&unused));
+                        }
+                        Self::save_local(cx);
+                    });
+                }
+            }
+        }
+        if let Some(json) = appearance_json {
+            let _ = cx.update_window(window, |_, window, cx| {
+                Self::apply_synced_json(&json, Some(window), cx);
+            });
+        }
+    }
+
     /// Applies appearance preferences synchronized from another device without
     /// re-triggering the outbound sync callback.
     pub fn apply_synced_json(json: &str, window: Option<&mut Window>, cx: &mut App) {
@@ -676,6 +743,29 @@ impl Appearance {
                 "show_ribbon": appearance.show_ribbon,
             });
             callback(synced.to_string());
+        }
+        if let Some(pkg_cb) = appearance.package_sync_callback.clone() {
+            match &appearance.theme {
+                ThemeChoice::Installed(id) => {
+                    if let Some(installed) = appearance.installed.iter().find(|t| &t.id == id) {
+                        let file = theme_store::package_name(&installed.hash);
+                        let host = appearance.host.clone();
+                        cx.spawn(async move |_| {
+                            if let Some(bytes) = host.read_package(&file).await
+                                && bytes.len() <= MAX_SYNCED_THEME_BYTES
+                            {
+                                pkg_cb(<base64ct::Base64 as base64ct::Encoding>::encode_string(
+                                    &bytes,
+                                ));
+                            }
+                        })
+                        .detach();
+                    }
+                }
+                _ => {
+                    pkg_cb(String::new());
+                }
+            }
         }
     }
 

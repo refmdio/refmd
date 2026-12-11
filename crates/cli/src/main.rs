@@ -11,6 +11,7 @@ mod error;
 mod mcp;
 mod path;
 mod remote;
+mod settings;
 mod share;
 mod skill;
 #[cfg(test)]
@@ -273,6 +274,12 @@ enum Command {
     },
     /// Works with documents through an E2EE share link as a guest.
     Share(share::ShareArgs),
+    /// Reads and updates synchronized UI configuration across devices.
+    #[command(subcommand)]
+    Config(settings::ConfigCommand),
+    /// Installs and switches custom `.refmd-theme` packages across devices.
+    #[command(subcommand)]
+    Theme(settings::ThemeCommand),
     /// Installs or prints the built-in AI agent skill (`SKILL.md`).
     #[command(subcommand)]
     Skill(skill::SkillCommand),
@@ -744,6 +751,8 @@ fn run(cli: Cli) -> Result<Report, CliError> {
                 commands::attach(remote, &document, &filename, &bytes)
             })
         }
+        Command::Config(command) => settings::run_config(&context, command),
+        Command::Theme(command) => settings::run_theme(&context, command),
         Command::Share(args) => share::run(
             args,
             context.guest_root.clone(),

@@ -602,6 +602,13 @@ impl<B: Hooks> Workbench<B> {
                 }),
                 cx,
             );
+            let pkg_backend = workbench.backend.clone();
+            super::appearance::Appearance::set_package_sync_callback(
+                Rc::new(move |b64| {
+                    drop(pkg_backend.set_setting("theme_package", b64));
+                }),
+                cx,
+            );
             let lang_backend = workbench.backend.clone();
             super::appearance::LanguageSync::set(
                 Rc::new(move |choice| {
@@ -1298,18 +1305,18 @@ impl<B: Hooks> Workbench<B> {
             },
         );
         if !self.is_guest() {
+            let pkg_reply = self.backend.setting("theme_package");
             let appearance_reply = self.backend.setting("appearance");
-            super::backend::settle_in(
-                self,
-                window,
-                cx,
-                appearance_reply,
-                |_this, result, window, cx| {
-                    if let Ok(Some(json)) = result {
-                        super::appearance::Appearance::apply_synced_json(&json, Some(window), cx);
-                    }
-                },
-            );
+            let handle = window.window_handle();
+            cx.spawn(async move |_, cx| {
+                let pkg = pkg_reply.await.ok().flatten();
+                let appearance = appearance_reply.await.ok().flatten();
+                super::appearance::Appearance::apply_synced_package_and_json(
+                    pkg, appearance, handle, cx,
+                )
+                .await;
+            })
+            .detach();
             let language_reply = self.backend.setting("language");
             super::backend::settle_in(
                 self,

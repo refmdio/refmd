@@ -33,6 +33,7 @@ pub fn is_synced_ui_setting(name: &str) -> bool {
             | "nvim_init_lua"
             | "nvim_plugins"
             | "appearance"
+            | "theme_package"
             | "language"
     )
 }
