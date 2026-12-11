@@ -55,6 +55,8 @@ pub struct Backend {
     label: String,
     /// Whether the session last reported that it is online.
     connected: std::rc::Rc<std::cell::Cell<bool>>,
+    /// Progress channel for the active import, if any.
+    import_progress: Arc<Mutex<Option<crate::shared::transfer::ImportProgressSink>>>,
 }
 
 impl Backend {
@@ -72,6 +74,7 @@ impl Backend {
             on_change: Box::new(|| {}),
             label,
             connected: std::rc::Rc::new(std::cell::Cell::new(false)),
+            import_progress: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -102,6 +105,7 @@ impl Backend {
             on_change: Box::new(on_change),
             label: label.to_owned(),
             connected: std::rc::Rc::new(std::cell::Cell::new(true)),
+            import_progress: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -796,6 +800,12 @@ impl crate::shared::transfer::Transfer for Backend {
         })
     }
 
+    fn set_import_progress(&self, sink: Option<crate::shared::transfer::ImportProgressSink>) {
+        if let Ok(mut guard) = self.import_progress.lock() {
+            *guard = sink;
+        }
+    }
+
     fn import_paths(
         self: std::rc::Rc<Self>,
         workspace: crate::shared::ItemId,
@@ -803,68 +813,107 @@ impl crate::shared::transfer::Transfer for Backend {
         paths: Vec<std::path::PathBuf>,
     ) -> crate::shared::Reply<Option<crate::shared::transfer::ImportReport>> {
         use refmd_engine::transfer::disk::DirectorySource;
+        let engine = self.engine.clone();
+        let progress = self.import_progress.clone();
+        let (tx, rx) = futures::channel::oneshot::channel();
+        let spawned = std::thread::Builder::new()
+            .name("refmd-import".into())
+            .spawn(move || {
+                let emit = |completed: usize, total: usize, current_file: Option<String>| {
+                    if let Ok(guard) = progress.lock()
+                        && let Some(sink) = guard.as_ref()
+                    {
+                        let _ = sink.unbounded_send(crate::shared::transfer::ImportProgress {
+                            completed,
+                            total,
+                            current_file,
+                        });
+                    }
+                };
+                let result = (|| -> Result<crate::shared::transfer::ImportReport, String> {
+                    let mut report = crate::shared::transfer::ImportReport::default();
+                    let total = paths.len();
+                    for (idx, path) in paths.into_iter().enumerate() {
+                        let name = path
+                            .file_name()
+                            .and_then(|name| name.to_str())
+                            .unwrap_or_default()
+                            .to_owned();
+                        emit(idx, total, Some(name.clone()));
+                        let is_file =
+                            std::fs::metadata(&path).is_ok_and(|metadata| metadata.is_file());
+                        if is_file && refmd_engine::transfer::is_zip(&name) {
+                            let bytes = std::fs::read(&path)
+                                .map_err(|error| format!("{}: {error}", path.display()))?;
+                            let mut source =
+                                refmd_engine::transfer::zip::ZipSource::from_bytes(bytes)
+                                    .map_err(|error| format!("{}: {error}", path.display()))?;
+                            let summary = engine
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                                .import_tree(
+                                    Id::from(workspace),
+                                    parent.map(Id::from),
+                                    &mut source,
+                                    false,
+                                    now(),
+                                )
+                                .map_err(|error| describe(&error))?;
+                            report.documents += summary.documents.len();
+                            report.folders += summary.folders;
+                            report.attachments += summary.attachments;
+                            report.skipped.extend(summary.skipped);
+                            emit(idx + 1, total, Some(name));
+                            continue;
+                        }
+                        let other = is_file && !refmd_engine::transfer::is_markdown(&name);
+                        if other {
+                            let size =
+                                std::fs::metadata(&path).map_or(0, |metadata| metadata.len());
+                            if size > crate::shared::plugins::processing::MAX_CONTENT as u64 {
+                                report
+                                    .skipped
+                                    .push((name.clone(), "larger than 64 MiB".into()));
+                                emit(idx + 1, total, Some(name));
+                                continue;
+                            }
+                            match std::fs::read(&path) {
+                                Ok(content) => report.other_files.push((name.clone(), content)),
+                                Err(error) => {
+                                    report.skipped.push((name.clone(), error.to_string()))
+                                }
+                            }
+                            emit(idx + 1, total, Some(name));
+                            continue;
+                        }
+                        let mut source = DirectorySource::open_named(&path)
+                            .map_err(|error| format!("{}: {error}", path.display()))?;
+                        let summary = engine
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner())
+                            .import_tree(
+                                Id::from(workspace),
+                                parent.map(Id::from),
+                                &mut source,
+                                false,
+                                now(),
+                            )
+                            .map_err(|error| describe(&error))?;
+                        report.documents += summary.documents.len();
+                        report.folders += summary.folders;
+                        report.attachments += summary.attachments;
+                        report.skipped.extend(summary.skipped);
+                        emit(idx + 1, total, Some(name));
+                    }
+                    Ok(report)
+                })();
+                let _ = tx.send(result);
+            });
         Box::pin(async move {
-            let mut report = crate::shared::transfer::ImportReport::default();
-            for path in paths {
-                // A picked file that is not Markdown is for plugins' import
-                // formats, which the workbench runs.
-                let name = path
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .unwrap_or_default()
-                    .to_owned();
-                let is_file = std::fs::metadata(&path).is_ok_and(|metadata| metadata.is_file());
-                if is_file && refmd_engine::transfer::is_zip(&name) {
-                    let bytes = std::fs::read(&path)
-                        .map_err(|error| format!("{}: {error}", path.display()))?;
-                    let mut source = refmd_engine::transfer::zip::ZipSource::from_bytes(bytes)
-                        .map_err(|error| format!("{}: {error}", path.display()))?;
-                    let summary = self
-                        .engine()
-                        .import_tree(
-                            Id::from(workspace),
-                            parent.map(Id::from),
-                            &mut source,
-                            false,
-                            now(),
-                        )
-                        .map_err(|error| describe(&error))?;
-                    report.documents += summary.documents.len();
-                    report.folders += summary.folders;
-                    report.attachments += summary.attachments;
-                    report.skipped.extend(summary.skipped);
-                    continue;
-                }
-                let other = is_file && !refmd_engine::transfer::is_markdown(&name);
-                if other {
-                    let size = std::fs::metadata(&path).map_or(0, |metadata| metadata.len());
-                    if size > crate::shared::plugins::processing::MAX_CONTENT as u64 {
-                        report.skipped.push((name, "larger than 64 MiB".into()));
-                        continue;
-                    }
-                    match std::fs::read(&path) {
-                        Ok(content) => report.other_files.push((name, content)),
-                        Err(error) => report.skipped.push((name, error.to_string())),
-                    }
-                    continue;
-                }
-                let mut source = DirectorySource::open_named(&path)
-                    .map_err(|error| format!("{}: {error}", path.display()))?;
-                let summary = self
-                    .engine()
-                    .import_tree(
-                        Id::from(workspace),
-                        parent.map(Id::from),
-                        &mut source,
-                        false,
-                        now(),
-                    )
-                    .map_err(|error| describe(&error))?;
-                report.documents += summary.documents.len();
-                report.folders += summary.folders;
-                report.attachments += summary.attachments;
-                report.skipped.extend(summary.skipped);
+            if let Err(error) = spawned {
+                return Err(error.to_string());
             }
+            let report = rx.await.map_err(|_| "import worker stopped".to_owned())??;
             self.changed();
             Ok(Some(report))
         })

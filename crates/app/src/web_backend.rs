@@ -55,6 +55,8 @@ pub struct WebBackend<T: Transport> {
     plugin_admin: RefCell<Option<Rc<dyn crate::shared::plugins::panel::PluginAdmin>>>,
     /// When opened from a share link, the guest's state; `None` for an account.
     guest: Rc<RefCell<Option<refmd_web_api::Guest>>>,
+    /// Progress channel for the active import, if any.
+    import_progress: RefCell<Option<crate::shared::transfer::ImportProgressSink>>,
 }
 
 /// How a client adds a passkey to the account.
@@ -102,6 +104,7 @@ impl<T: Transport> WebBackend<T> {
             images: RefCell::default(),
             plugin_admin: RefCell::new(None),
             guest: Rc::new(RefCell::new(None)),
+            import_progress: RefCell::new(None),
         }
     }
 

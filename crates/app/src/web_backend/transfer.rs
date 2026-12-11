@@ -10,6 +10,10 @@ use crate::shared::transfer::{ExportReport, ImportReport, Transfer};
 use crate::shared::{ItemId, Reply};
 
 impl<T: Transport> Transfer for WebBackend<T> {
+    fn set_import_progress(&self, sink: Option<crate::shared::transfer::ImportProgressSink>) {
+        *self.import_progress.borrow_mut() = sink;
+    }
+
     fn import(
         self: Rc<Self>,
         workspace: ItemId,
@@ -21,6 +25,15 @@ impl<T: Transport> Transfer for WebBackend<T> {
             let Some(files) = picker::pick_folder().await? else {
                 return Ok(None);
             };
+            let total = files.len();
+            let first = files.first().map(|f| f.path.join("/"));
+            if let Some(sink) = self.import_progress.borrow().as_ref() {
+                let _ = sink.unbounded_send(crate::shared::transfer::ImportProgress {
+                    completed: 0,
+                    total,
+                    current_file: first,
+                });
+            }
             let call = Call::ImportFiles {
                 workspace: workspace.encode(),
                 parent: parent.map(|parent| parent.encode()),
@@ -57,6 +70,13 @@ impl<T: Transport> Transfer for WebBackend<T> {
             let Some((name, bytes)) = picker::pick_zip().await? else {
                 return Ok(None);
             };
+            if let Some(sink) = self.import_progress.borrow().as_ref() {
+                let _ = sink.unbounded_send(crate::shared::transfer::ImportProgress {
+                    completed: 0,
+                    total: 1,
+                    current_file: Some(name.clone()),
+                });
+            }
             let call = Call::ImportFiles {
                 workspace: workspace.encode(),
                 parent: parent.map(|parent| parent.encode()),

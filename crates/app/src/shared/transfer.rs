@@ -15,11 +15,16 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
+use futures::StreamExt as _;
+use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::{DialogClose, DialogFooter};
 use gpui_kit::component::label::Label;
+use gpui_kit::component::progress::Progress;
+use gpui_kit::component::{Disableable as _, Sizable as _};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::backend::{Backend, Reply};
@@ -28,6 +33,28 @@ use super::plugins::{Processor, ProcessorKind, processing};
 use super::text::display_title;
 use super::workbench::{Hooks, Place, Workbench};
 use crate::i18n::{count, tr, tr_with};
+
+/// Incremental progress emitted while importing files.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ImportProgress {
+    pub completed: usize,
+    pub total: usize,
+    pub current_file: Option<String>,
+}
+
+/// Sender used by desktop/web transfer backends to stream import progress to
+/// the settings UI.
+pub type ImportProgressSink = futures::channel::mpsc::UnboundedSender<ImportProgress>;
+
+/// Current or most recent import status shown in the Settings dialog.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum ImportStatus {
+    #[default]
+    Idle,
+    Running(ImportProgress),
+    Completed(ImportReport),
+    Failed(String),
+}
 
 /// What an import did.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -93,6 +120,9 @@ pub trait Transfer: Backend {
         Box::pin(async { Ok(None) })
     }
 
+    /// Registers or clears a progress channel for the active import.
+    fn set_import_progress(&self, _sink: Option<ImportProgressSink>) {}
+
     /// Exports a folder, a document, or with `root` `None` the whole
     /// workspace, to where the user chooses; `None` when the user cancels.
     fn export(
@@ -143,9 +173,19 @@ pub fn transfer_page<B: Hooks + Transfer>(
         gpui_kit::component::Icon::new(gpui_kit::assets::IconName::ArrowUpDown),
         tr("transfer.title"),
         move |_, cx| {
-            let (importing, importing_zip, exporting) =
-                (workbench.clone(), workbench.clone(), workbench.clone());
+            let status = workbench
+                .upgrade()
+                .map(|wb| wb.read(cx).import_status.clone())
+                .unwrap_or_default();
+            let is_running = matches!(status, ImportStatus::Running(_));
+            let (importing, importing_zip, exporting, dismiss_wb) = (
+                workbench.clone(),
+                workbench.clone(),
+                workbench.clone(),
+                workbench.clone(),
+            );
             gpui_kit::component::v_flex()
+                .w_full()
                 .gap_4()
                 .child(super::settings_view::setting_row(
                     tr("transfer.import"),
@@ -155,6 +195,7 @@ pub fn transfer_page<B: Hooks + Transfer>(
                         .child(
                             Button::new("transfer-import")
                                 .label(tr("transfer.import_menu"))
+                                .disabled(is_running)
                                 .on_click(move |_, window, cx| {
                                     importing
                                         .update(cx, |this, cx| start_import(this, window, cx))
@@ -164,6 +205,7 @@ pub fn transfer_page<B: Hooks + Transfer>(
                         .child(
                             Button::new("transfer-import-zip")
                                 .label(tr("transfer.import_zip_menu"))
+                                .disabled(is_running)
                                 .on_click(move |_, window, cx| {
                                     importing_zip
                                         .update(cx, |this, cx| start_import_zip(this, window, cx))
@@ -172,6 +214,10 @@ pub fn transfer_page<B: Hooks + Transfer>(
                         ),
                     cx,
                 ))
+                .when_some(
+                    render_import_status(&status, dismiss_wb, cx),
+                    |this, card| this.child(card),
+                )
                 .child(super::settings_view::setting_row(
                     tr("transfer.export"),
                     Some(tr("transfer.export_what")),
@@ -189,6 +235,207 @@ pub fn transfer_page<B: Hooks + Transfer>(
     )
 }
 
+fn render_import_status<B: Hooks + Transfer>(
+    status: &ImportStatus,
+    workbench: WeakEntity<Workbench<B>>,
+    cx: &App,
+) -> Option<AnyElement> {
+    let theme = cx.theme();
+    match status {
+        ImportStatus::Idle => None,
+        ImportStatus::Running(progress) => {
+            let heading = if progress.total > 0 {
+                tr_with(
+                    "transfer.importing_count",
+                    &[
+                        ("done", &progress.completed.to_string()),
+                        ("total", &progress.total.to_string()),
+                    ],
+                )
+            } else {
+                tr("transfer.importing")
+            };
+            let percent = if progress.total > 0 {
+                ((progress.completed as f32 / progress.total as f32) * 100.0).clamp(0.0, 100.0)
+            } else {
+                0.0
+            };
+            let mut card = gpui_kit::component::v_flex()
+                .w_full()
+                .p_3()
+                .gap_2()
+                .rounded(theme.radius)
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.muted.opacity(0.35))
+                .child(
+                    gpui_kit::component::h_flex()
+                        .w_full()
+                        .justify_between()
+                        .items_center()
+                        .child(div().text_sm().font_medium().child(heading))
+                        .when(progress.total > 0, |this| {
+                            this.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(format!("{}%", percent.round() as u32)),
+                            )
+                        }),
+                );
+            if progress.total > 0 {
+                card = card.child(Progress::new("import-progress").value(percent));
+            }
+            if let Some(file) = &progress.current_file
+                && !file.is_empty()
+            {
+                card = card.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .truncate()
+                        .child(file.clone()),
+                );
+            }
+            Some(card.into_any_element())
+        }
+        ImportStatus::Completed(report) => {
+            let dismiss = Button::new("transfer-status-dismiss")
+                .ghost()
+                .xsmall()
+                .icon(gpui_kit::assets::IconName::Close)
+                .tooltip(tr("transfer.dismiss_status"))
+                .accessibility_label(tr("transfer.dismiss_status"))
+                .on_click(move |_, _, cx| {
+                    workbench
+                        .update(cx, |this, cx| {
+                            this.set_import_status(ImportStatus::Idle, cx)
+                        })
+                        .ok();
+                });
+            let mut card = gpui_kit::component::v_flex()
+                .w_full()
+                .p_3()
+                .gap_2()
+                .rounded(theme.radius)
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.muted.opacity(0.25))
+                .child(
+                    gpui_kit::component::h_flex()
+                        .w_full()
+                        .justify_between()
+                        .items_center()
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_medium()
+                                .child(tr("transfer.import_complete")),
+                        )
+                        .child(dismiss),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(import_message(report)),
+                );
+            if !report.skipped.is_empty() {
+                let mut list = gpui_kit::component::v_flex().w_full().gap_1().pt_1();
+                for (name, reason) in report.skipped.iter().take(10) {
+                    list = list.child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .truncate()
+                            .child(format!("• {name}: {reason}")),
+                    );
+                }
+                if report.skipped.len() > 10 {
+                    list = list.child(div().text_xs().text_color(theme.muted_foreground).child(
+                        tr_with(
+                            "transfer.skipped_more",
+                            &[("count", &(report.skipped.len() - 10).to_string())],
+                        ),
+                    ));
+                }
+                card = card.child(list);
+            }
+            Some(card.into_any_element())
+        }
+        ImportStatus::Failed(error) => {
+            let dismiss = Button::new("transfer-status-dismiss")
+                .ghost()
+                .xsmall()
+                .icon(gpui_kit::assets::IconName::Close)
+                .tooltip(tr("transfer.dismiss_status"))
+                .accessibility_label(tr("transfer.dismiss_status"))
+                .on_click(move |_, _, cx| {
+                    workbench
+                        .update(cx, |this, cx| {
+                            this.set_import_status(ImportStatus::Idle, cx)
+                        })
+                        .ok();
+                });
+            Some(
+                gpui_kit::component::v_flex()
+                    .w_full()
+                    .p_3()
+                    .gap_1()
+                    .rounded(theme.radius)
+                    .border_1()
+                    .border_color(theme.danger)
+                    .child(
+                        gpui_kit::component::h_flex()
+                            .w_full()
+                            .justify_between()
+                            .items_center()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_medium()
+                                    .text_color(theme.danger)
+                                    .child(tr("transfer.import_error_title")),
+                            )
+                            .child(dismiss),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(error.clone()),
+                    )
+                    .into_any_element(),
+            )
+        }
+    }
+}
+
+fn begin_import_tracking<B: Hooks + Transfer>(
+    workbench: &mut Workbench<B>,
+    window: &mut Window,
+    cx: &mut Context<Workbench<B>>,
+) {
+    let (tx, mut rx) = futures::channel::mpsc::unbounded::<ImportProgress>();
+    workbench.backend.set_import_progress(Some(tx));
+    workbench.set_import_status(ImportStatus::Running(ImportProgress::default()), cx);
+    cx.spawn_in(window, async move |this, cx| {
+        while let Some(progress) = rx.next().await {
+            if this
+                .update(cx, |this, cx| {
+                    if matches!(this.import_status, ImportStatus::Running(_)) {
+                        this.set_import_status(ImportStatus::Running(progress), cx);
+                    }
+                })
+                .is_err()
+            {
+                break;
+            }
+        }
+    })
+    .detach();
+}
+
 /// Imports into the folder shown, or the workspace's top level.
 pub fn start_import<B: Hooks + Transfer>(
     workbench: &mut Workbench<B>,
@@ -202,6 +449,7 @@ pub fn start_import<B: Hooks + Transfer>(
         Place::Folder(folder) => Some(folder),
         _ => None,
     };
+    begin_import_tracking(workbench, window, cx);
     let reply = workbench
         .backend
         .clone()
@@ -222,6 +470,7 @@ pub fn start_import_zip<B: Hooks + Transfer>(
         Place::Folder(folder) => Some(folder),
         _ => None,
     };
+    begin_import_tracking(workbench, window, cx);
     let reply = workbench
         .backend
         .clone()
@@ -241,6 +490,7 @@ pub fn import_dropped<B: Hooks + Transfer>(
     let Some(workspace) = workbench.workspace else {
         return;
     };
+    begin_import_tracking(workbench, window, cx);
     let reply = workbench
         .backend
         .clone()
@@ -262,21 +512,31 @@ fn finish_import<B: Hooks + Transfer>(
         window,
         cx,
         reply,
-        move |this, result, window, cx| match result {
-            Ok(Some(mut report)) => {
-                let files = std::mem::take(&mut report.other_files);
-                let pending = PluginImport {
-                    workspace,
-                    parent,
-                    report,
-                    files,
-                    chosen: BTreeMap::new(),
-                };
-                import_with_plugins(this, pending, window, cx);
+        move |this, result, window, cx| {
+            this.backend.set_import_progress(None);
+            match result {
+                Ok(Some(mut report)) => {
+                    let files = std::mem::take(&mut report.other_files);
+                    let pending = PluginImport {
+                        workspace,
+                        parent,
+                        report,
+                        files,
+                        chosen: BTreeMap::new(),
+                    };
+                    import_with_plugins(this, pending, window, cx);
+                }
+                Ok(None) => {
+                    this.set_import_status(ImportStatus::Idle, cx);
+                }
+                Err(error) => {
+                    this.set_import_status(ImportStatus::Failed(error.clone()), cx);
+                    window.push_notification(
+                        tr_with("transfer.import_failed", &[("error", &error)]),
+                        cx,
+                    );
+                }
             }
-            Ok(None) => {}
-            Err(error) => window
-                .push_notification(tr_with("transfer.import_failed", &[("error", &error)]), cx),
         },
     );
 }
@@ -342,6 +602,7 @@ fn import_with_plugins<B: Hooks + Transfer>(
         for (name, _) in pending.files.drain(..) {
             pending.report.skipped.push((name, UNREAD.into()));
         }
+        workbench.set_import_status(ImportStatus::Completed(pending.report.clone()), cx);
         window.push_notification(import_message(&pending.report), cx);
         workbench.refresh_lists(cx);
         return;
@@ -355,7 +616,16 @@ fn import_with_plugins<B: Hooks + Transfer>(
             files,
             chosen,
         } = pending;
-        for (name, content) in files {
+        let total = files.len();
+        for (idx, (name, content)) in files.into_iter().enumerate() {
+            let progress = ImportProgress {
+                completed: idx,
+                total,
+                current_file: Some(name.clone()),
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.set_import_status(ImportStatus::Running(progress), cx);
+            });
             let extension = extension_of(&name).unwrap_or_default();
             let processor = match chosen.get(&extension) {
                 Some(choice) => choice.clone(),
@@ -387,6 +657,7 @@ fn import_with_plugins<B: Hooks + Transfer>(
         }
         this.update_in(cx, |this, window, cx| {
             this.backend.changed_locally();
+            this.set_import_status(ImportStatus::Completed(report.clone()), cx);
             window.push_notification(import_message(&report), cx);
             this.refresh_lists(cx);
         })

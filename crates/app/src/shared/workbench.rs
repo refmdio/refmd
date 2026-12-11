@@ -480,6 +480,8 @@ pub struct Workbench<B: Hooks> {
     pending_route: Option<AppRoute>,
     /// The currently open settings dialog view, if any (used for URL sync).
     pub(crate) settings_view: Option<WeakEntity<super::settings_view::PagedView>>,
+    /// Live status of the current or most recent import, shown in Settings.
+    pub(crate) import_status: super::transfer::ImportStatus,
     /// The last route emitted via [`WorkbenchEvent::RouteChanged`].
     last_emitted_route: Option<AppRoute>,
     /// A pending file-picker attachment requested by a plugin view (e.g. Journal).
@@ -583,6 +585,7 @@ impl<B: Hooks> Workbench<B> {
             pending_open: None,
             pending_route: None,
             settings_view: None,
+            import_status: super::transfer::ImportStatus::Idle,
             last_emitted_route: None,
             pending_plugin_attach: None,
             uploading_attachment: None,
@@ -2266,6 +2269,18 @@ impl<B: Hooks> Workbench<B> {
     pub fn close_nvim_config_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.nvim_config_editor = None;
         self.focus_active(window, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn set_import_status(
+        &mut self,
+        status: super::transfer::ImportStatus,
+        cx: &mut Context<Self>,
+    ) {
+        self.import_status = status;
+        if let Some(view) = self.settings_view.as_ref().and_then(|v| v.upgrade()) {
+            view.update(cx, |_, cx| cx.notify());
+        }
         cx.notify();
     }
 
