@@ -870,10 +870,10 @@ impl crate::shared::transfer::Transfer for Backend {
                         if other {
                             let size =
                                 std::fs::metadata(&path).map_or(0, |metadata| metadata.len());
-                            if size > crate::shared::plugins::processing::MAX_CONTENT as u64 {
-                                report
-                                    .skipped
-                                    .push((name.clone(), "larger than 64 MiB".into()));
+                            if let Err(skip) =
+                                crate::shared::transfer::check_plugin_import_size(&name, size)
+                            {
+                                report.skipped.push(skip);
                                 emit(idx + 1, total, Some(name));
                                 continue;
                             }

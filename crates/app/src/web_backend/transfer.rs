@@ -34,36 +34,20 @@ impl<T: Transport> Transfer for WebBackend<T> {
                     current_file: first,
                 });
             }
-            let plugin_exts: std::collections::BTreeSet<String> = self
-                .plugins
-                .borrow()
-                .as_ref()
-                .map(|host| {
-                    crate::shared::plugins::processing::import_formats(host)
-                        .into_iter()
-                        .flat_map(|proc| match proc.kind {
-                            crate::shared::plugins::ProcessorKind::Import { extensions } => {
-                                extensions
-                            }
-                            _ => Vec::new(),
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
+            let plugin_exts =
+                crate::shared::transfer::plugin_import_extensions(self.plugins.borrow().as_ref());
             let mut engine_files = Vec::new();
             let mut other_files = Vec::new();
             let mut skipped_large = Vec::new();
             for file in files {
                 let name = file.path.last().cloned().unwrap_or_default();
-                let ext = name
-                    .rsplit_once('.')
-                    .filter(|(stem, _)| !stem.is_empty())
-                    .map(|(_, ext)| ext.to_ascii_lowercase());
-                let is_plugin_import = ext.as_deref().is_some_and(|e| plugin_exts.contains(e));
-                if is_plugin_import {
+                if crate::shared::transfer::is_plugin_import_file(&name, &plugin_exts) {
                     if let Some(bytes) = file.bytes() {
-                        if bytes.len() > crate::shared::plugins::processing::MAX_CONTENT {
-                            skipped_large.push((name, "larger than 64 MiB".into()));
+                        if let Err(skip) = crate::shared::transfer::check_plugin_import_size(
+                            &name,
+                            bytes.len() as u64,
+                        ) {
+                            skipped_large.push(skip);
                         } else {
                             other_files.push((name, bytes));
                         }

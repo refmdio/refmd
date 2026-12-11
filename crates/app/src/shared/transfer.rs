@@ -561,6 +561,35 @@ fn extension_of(name: &str) -> Option<String> {
         .map(|(_, extension)| extension.to_ascii_lowercase())
 }
 
+/// Returns the set of lowercase file extensions accepted by enabled import
+/// plugins (used by both desktop and web transfer backends).
+pub fn plugin_import_extensions(
+    host: Option<&super::plugins::Host>,
+) -> std::collections::BTreeSet<String> {
+    host.map(processing::import_formats)
+        .unwrap_or_default()
+        .into_iter()
+        .flat_map(|proc| match proc.kind {
+            ProcessorKind::Import { extensions } => extensions,
+            _ => Vec::new(),
+        })
+        .collect()
+}
+
+/// Whether `name` has an extension handled by an enabled import plugin.
+pub fn is_plugin_import_file(name: &str, extensions: &std::collections::BTreeSet<String>) -> bool {
+    extension_of(name).is_some_and(|ext| extensions.contains(&ext))
+}
+
+/// Validates a file's byte length against the plugin import limit.
+pub fn check_plugin_import_size(name: &str, size: u64) -> Result<(), (String, String)> {
+    if size > processing::MAX_CONTENT as u64 {
+        Err((name.to_owned(), "larger than 64 MiB".into()))
+    } else {
+        Ok(())
+    }
+}
+
 /// The import formats that read files with an extension.
 fn formats_for(formats: &[Processor], extension: &str) -> Vec<Processor> {
     formats
