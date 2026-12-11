@@ -8,7 +8,7 @@ aliases = %{"BSD 2-Clause" => "BSD-2-Clause", "BSD 3-Clause" => "BSD-3-Clause"}
 
 # Dependencies fetched from Git, which carry no Hex metadata, with the license
 # of the fetched revision.
-reviewed_git = %{"daisyui" => "MIT", "heroicons" => "MIT"}
+reviewed_git = %{}
 
 failures =
   for dir <- File.ls!("deps"), File.dir?(Path.join("deps", dir)), reduce: [] do

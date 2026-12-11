@@ -11,9 +11,6 @@
 pub struct Deck {
     pub theme: String,
     pub size: String,
-    pub paginate: bool,
-    pub header: String,
-    pub footer: String,
     pub slides: Vec<Slide>,
 }
 
@@ -113,9 +110,6 @@ pub fn parse(source: &str) -> Deck {
     Deck {
         theme: normalize_theme(&global.theme),
         size: normalize_size(&global.size),
-        paginate: global.paginate,
-        header: global.header,
-        footer: global.footer,
         slides,
     }
 }
@@ -302,14 +296,7 @@ fn try_parse_directives(comment: &str, global: &mut Directives, local: &mut Dire
         };
         if !matches!(
             base_key,
-            "theme"
-                | "size"
-                | "paginate"
-                | "header"
-                | "footer"
-                | "class"
-                | "backgroundColor"
-                | "color"
+            "theme" | "size" | "paginate" | "header" | "footer" | "class"
         ) {
             all_directives = false;
             break;
@@ -411,8 +398,8 @@ not_a_separator: true
 
         let deck = parse(md);
         assert_eq!(deck.theme, "gaia");
-        assert_eq!(deck.footer, "RefMD Deck");
         assert_eq!(deck.slides.len(), 3);
+        assert_eq!(deck.slides[0].footer, "RefMD Deck");
 
         assert_eq!(deck.slides[0].number, 1);
         assert!(deck.slides[0].classes.contains(&"lead".to_owned()));

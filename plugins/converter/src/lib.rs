@@ -40,9 +40,10 @@ pub struct Converter;
 impl Plugin for Converter {
     fn handle(&mut self, method: &str, params: Value) -> Result<Value, Error> {
         match method {
+            "plugin.activate" | "plugin.deactivate" => Ok(Value::Null),
             "process.export" => handle_export(&params),
             "process.import" => handle_import(&params),
-            _ => Err(Error::invalid(format!("unknown method: {method}"))),
+            _ => Err(Error::new("not_found", format!("unknown method: {method}"))),
         }
     }
 }
@@ -267,5 +268,20 @@ mod tests {
         let md2 = imported["documents"][0]["text"].as_str().expect("text");
         assert!(md2.contains("Round Trip"));
         assert!(md2.contains("Paragraph text."));
+    }
+
+    #[test]
+    fn activates_and_deactivates_cleanly() {
+        let mut plugin = Converter;
+        assert_eq!(
+            plugin.handle("plugin.activate", json!({})).expect("activate"),
+            Value::Null
+        );
+        assert_eq!(
+            plugin
+                .handle("plugin.deactivate", json!({}))
+                .expect("deactivate"),
+            Value::Null
+        );
     }
 }

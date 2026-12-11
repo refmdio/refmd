@@ -2,16 +2,16 @@
   <header class="pdf-toolbar">
     <div class="pdf-zoom-controls">
       {% if multi_page %}
-      <button id="prev-page" class="pdf-zoom-btn" data-click="prev_page" {% if not has_prev %}disabled{% endif %}>‹</button>
+      <button id="prev-page" class="pdf-zoom-btn" data-click="prev-page" {% if not has_prev %}disabled{% endif %}>‹</button>
       {% endif %}
       <span class="pdf-counter">{{ page_counter }}</span>
       {% if multi_page %}
-      <button id="next-page" class="pdf-zoom-btn" data-click="next_page" {% if not has_next %}disabled{% endif %}>›</button>
+      <button id="next-page" class="pdf-zoom-btn" data-click="next-page" {% if not has_next %}disabled{% endif %}>›</button>
       {% endif %}
     </div>
     <div class="pdf-zoom-controls">
-      <button id="zoom-out" class="pdf-zoom-btn" data-click="zoom_out" {% if not can_zoom_out %}disabled{% endif %}>−</button>
-      <button id="zoom-in" class="pdf-zoom-btn" data-click="zoom_in" {% if not can_zoom_in %}disabled{% endif %}>+</button>
+      <button id="zoom-out" class="pdf-zoom-btn" data-click="zoom-out" {% if not can_zoom_out %}disabled{% endif %}>−</button>
+      <button id="zoom-in" class="pdf-zoom-btn" data-click="zoom-in" {% if not can_zoom_in %}disabled{% endif %}>+</button>
     </div>
   </header>
   {% if error %}

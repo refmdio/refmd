@@ -47,29 +47,15 @@ impl BaseConfig {
     /// Parses a Base configuration from the document text (accepts raw JSON or
     /// a fenced ```json block). Falls back to defaults on empty/invalid text.
     pub fn from_document(text: &str) -> Self {
-        let trimmed = text.trim();
-        if trimmed.is_empty() {
-            return Self::default();
-        }
-        if let Ok(cfg) = serde_json::from_str::<Self>(trimmed) {
-            return cfg.normalized();
-        }
-        if let Some(start) = trimmed.find("```json") {
-            let after = &trimmed[start + "```json".len()..];
-            if let Some(end) = after.find("```")
-                && let Ok(cfg) = serde_json::from_str::<Self>(after[..end].trim())
-            {
-                return cfg.normalized();
-            }
-        }
-        Self::default()
+        refmd_plugin_sdk::parse_fenced_json::<Self>(text)
+            .map(Self::normalized)
+            .unwrap_or_default()
     }
 
     /// Serializes the configuration as a clean Markdown-wrapped JSON block so
     /// the document stays readable even when opened as plain Markdown.
     pub fn to_document(&self) -> String {
-        let body = serde_json::to_string_pretty(self).unwrap_or_else(|_| "{}".to_owned());
-        format!("```json\n{body}\n```\n")
+        refmd_plugin_sdk::format_fenced_json(self)
     }
 
     pub fn normalized(mut self) -> Self {
@@ -191,12 +177,7 @@ impl DocRow {
 }
 
 /// Computes the table columns, filtered/sorted rows, tags, and Kanban groups.
-pub fn build_view_data(
-    cfg: &BaseConfig,
-    all_rows: &[DocRow],
-    needs_grant: bool,
-    status_message: Option<&str>,
-) -> Value {
+pub fn build_view_data(cfg: &BaseConfig, all_rows: &[DocRow], needs_grant: bool) -> Value {
     let mut all_tags = BTreeSet::new();
     let mut prop_counts: BTreeMap<String, usize> = BTreeMap::new();
     for row in all_rows {
@@ -307,7 +288,6 @@ pub fn build_view_data(
         "total_count": all_rows.len(),
         "tasks_summary": if total_tasks > 0 { format!("{done_tasks}/{total_tasks}") } else { String::new() },
         "needs_grant": needs_grant,
-        "message": status_message.unwrap_or(""),
     })
 }
 
@@ -376,7 +356,7 @@ mod tests {
             sort_by: "title".to_owned(),
             ..BaseConfig::default()
         };
-        let data = build_view_data(&cfg, &rows, false, None);
+        let data = build_view_data(&cfg, &rows, false);
         assert_eq!(data["count"], 2);
         assert_eq!(data["rows"][0]["title"], "Alpha");
         assert_eq!(data["rows"][1]["title"], "Beta");

@@ -18,8 +18,8 @@ mod wasm {
     use std::rc::Rc;
 
     use js_sys::{
-        Array, ArrayBuffer, Atomics, Function, Int32Array, Object, Reflect, SharedArrayBuffer,
-        Uint8Array, WebAssembly,
+        ArrayBuffer, Atomics, Function, Int32Array, Object, Reflect, SharedArrayBuffer, Uint8Array,
+        WebAssembly,
     };
     use refmd_nvim_worker::vfs::{Vfs, join_path};
     use wasm_bindgen::prelude::*;
@@ -1172,7 +1172,6 @@ mod wasm {
 
         let _ = Reflect::set(&imports, &"env".into(), &env);
         let _ = Reflect::set(&imports, &"wasi_snapshot_preview1".into(), &wasi);
-        let _ = Array::new(); // keep Array used if needed
         imports
     }
 }

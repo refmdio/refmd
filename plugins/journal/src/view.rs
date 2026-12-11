@@ -336,6 +336,7 @@ fn calendar(
 
 /// The data of the journal's view, whose text is `text`, on the local day
 /// `today`, in `language`.
+#[cfg(test)]
 pub fn data(text: &str, state: &State, today: i64, theme: &Value, language: &str) -> Value {
     data_with_meta(text, state, &Meta::default(), today, theme, language)
 }

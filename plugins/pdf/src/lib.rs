@@ -207,11 +207,18 @@ impl Plugin for PdfViewer {
                 Ok(self.view())
             }
             "view.event" => {
-                match params["action"].as_str() {
-                    Some("prev_page") if self.start_page > 1 => self.start_page -= 1,
-                    Some("next_page") if self.start_page < self.page_count => self.start_page += 1,
-                    Some("zoom_out") => self.zoom_index = self.zoom_index.saturating_sub(1),
-                    Some("zoom_in") if self.zoom_index + 1 < ZOOM_LEVELS.len() => {
+                let target = params["event"]["target"]
+                    .as_str()
+                    .or_else(|| params["action"].as_str());
+                match target {
+                    Some("prev-page" | "prev_page") if self.start_page > 1 => self.start_page -= 1,
+                    Some("next-page" | "next_page") if self.start_page < self.page_count => {
+                        self.start_page += 1
+                    }
+                    Some("zoom-out" | "zoom_out") => {
+                        self.zoom_index = self.zoom_index.saturating_sub(1);
+                    }
+                    Some("zoom-in" | "zoom_in") if self.zoom_index + 1 < ZOOM_LEVELS.len() => {
                         self.zoom_index += 1;
                     }
                     _ => {}
@@ -308,5 +315,26 @@ mod tests {
         assert_eq!(viewer.start_page, 3);
         viewer.load_bytes("demo.pdf".into(), minimal_pdf());
         assert_eq!(viewer.start_page, 1);
+    }
+
+    #[test]
+    fn view_event_handles_runtime_target_format() {
+        let mut viewer = PdfViewer::default();
+        viewer.load_bytes("demo.pdf".into(), minimal_pdf());
+        let before = viewer.zoom_index;
+        viewer
+            .handle(
+                "view.event",
+                json!({ "event": { "type": "click", "target": "zoom-in" } }),
+            )
+            .expect("zoom-in");
+        assert_eq!(viewer.zoom_index, before + 1);
+        viewer
+            .handle(
+                "view.event",
+                json!({ "event": { "type": "click", "target": "zoom-out" } }),
+            )
+            .expect("zoom-out");
+        assert_eq!(viewer.zoom_index, before);
     }
 }

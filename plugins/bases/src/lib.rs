@@ -32,7 +32,6 @@ struct ViewState {
     config: BaseConfig,
     rows: Vec<DocRow>,
     needs_grant: bool,
-    message: Option<String>,
 }
 
 impl ViewState {
@@ -49,27 +48,10 @@ impl ViewState {
     }
 
     fn save_config(&self) {
-        if !self.editable || self.document.is_empty() {
-            return;
+        if self.editable {
+            let _ =
+                refmd_plugin_sdk::save_document_if_changed(&self.document, &self.config.to_document());
         }
-        let Ok(got) = call::<_, Value>("document.get", &json!({ "document": self.document }))
-        else {
-            return;
-        };
-        let current = got["text"].as_str().unwrap_or("");
-        let next = self.config.to_document();
-        if current == next {
-            return;
-        }
-        let _ = call::<_, Value>(
-            "document.edit",
-            &json!({
-                "document": self.document,
-                "start": 0,
-                "end": current.len(),
-                "insert": next,
-            }),
-        );
     }
 
     fn query_workspace(&mut self) {
@@ -102,7 +84,7 @@ impl ViewState {
     fn render(&self) -> Value {
         json!({
             "template": "base",
-            "data": build_view_data(&self.config, &self.rows, self.needs_grant, self.message.as_deref()),
+            "data": build_view_data(&self.config, &self.rows, self.needs_grant),
         })
     }
 }
@@ -112,19 +94,9 @@ pub struct BasesPlugin {
     views: HashMap<String, ViewState>,
 }
 
-impl BasesPlugin {
-    fn key(params: &Value) -> String {
-        params["instance"]
-            .as_str()
-            .or_else(|| params["document"].as_str())
-            .unwrap_or("default")
-            .to_owned()
-    }
-}
-
 impl Plugin for BasesPlugin {
     fn handle(&mut self, method: &str, params: Value) -> Result<Value, Error> {
-        let key = Self::key(&params);
+        let key = refmd_plugin_sdk::view_key(&params);
         match method {
             "plugin.activate" | "plugin.deactivate" | "event" => Ok(Value::Null),
             "command.run" if params["command"] == "new-base" => {

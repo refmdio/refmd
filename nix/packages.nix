@@ -33,11 +33,14 @@
           cargoArtifacts = pluginsCargoArtifacts;
           doNotPostBuildInstallCargoBinaries = true;
           buildPhaseCargoCommand = ''
-            cargo build --manifest-path plugins/Cargo.toml --release --target wasm32-unknown-unknown --locked
+            cargo build --manifest-path plugins/Cargo.toml --workspace --exclude refmd-plugin-sample --release --target wasm32-unknown-unknown --locked
           '';
           installPhaseCommand = ''
             mkdir -p "$out/lib/refmd/plugins"
             for wasm in plugins/target/wasm32-unknown-unknown/release/refmd_plugin_*.wasm; do
+              case "$(basename "$wasm")" in
+                refmd_plugin_sample.wasm) continue ;;
+              esac
               cp "$wasm" "$out/lib/refmd/plugins/"
             done
           '';

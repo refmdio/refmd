@@ -355,7 +355,7 @@ impl Plugin for Journal {
                         Some(doc) => Some(doc),
                         None => host::document_create(&host::CreateDocument {
                             workspace: workspace.to_owned(),
-                            title: Some("Journal".to_owned()),
+                            title: "Journal".to_owned(),
                             kind: Some("journal".to_owned()),
                             parent: None,
                             text: None,

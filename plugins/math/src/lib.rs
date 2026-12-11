@@ -180,6 +180,7 @@ impl Fonts {
 }
 
 /// Renders a LaTeX formula to SVG.
+#[cfg(test)]
 pub fn render(source: &str) -> Result<String, Error> {
     Fonts::default().render(source)
 }

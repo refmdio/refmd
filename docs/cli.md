@@ -96,6 +96,8 @@ automation and AI tools ([Model Context Protocol Server](mcp.md)).
 | `refmd import SOURCE PATH [--overwrite]` | Imports a Markdown file, directory, or `.zip` archive into a workspace or folder (section 6). |
 | `refmd publish PATH [--allow-search-engines] [--withdraw]` | Publishes a document as a public web page, or withdraws it. The page asks search engines not to list it unless `--allow-search-engines` is given. |
 | `refmd share [--link URL] [--password PW] [--name NAME] <info\|read\|edit\|comments\|comment\|mcp>` | Participates as a guest on an end-to-end encrypted share link without an account (reads `REFMD_SHARE_LINK`, `REFMD_SHARE_PASSWORD`, `REFMD_SHARE_NAME`). |
+| `refmd config <list\|get\|set\|unset>` | Inspects and changes end-to-end encrypted account UI settings. |
+| `refmd theme <list\|install\|use\|remove\|export>` | Manages end-to-end encrypted `.refmd-theme` packages and the active theme. |
 | `refmd skill <install [--project \| --dir DIR] [--force] \| print>` | Installs or prints the bundled AI coding agent skill (`SKILL.md`). |
 | `refmd mcp [--read-only] [--workspace WORKSPACE]... [--offline] [--allow-shared] [--full-device] [--name NAME]` | Serves the account's documents to AI tools over the Model Context Protocol ([Model Context Protocol Server](mcp.md)). Runs only on a device with limited access unless `--full-device` is given. `--name` (`REFMD_MCP_NAME`) sets the live presence display name. |
 

@@ -43,27 +43,10 @@ impl ViewState {
     }
 
     fn save(&self) {
-        if !self.editable || self.document.is_empty() {
-            return;
+        if self.editable {
+            let _ =
+                refmd_plugin_sdk::save_document_if_changed(&self.document, &self.board.to_document());
         }
-        let Ok(got) = call::<_, Value>("document.get", &json!({ "document": self.document }))
-        else {
-            return;
-        };
-        let current = got["text"].as_str().unwrap_or("");
-        let next = self.board.to_document();
-        if current == next {
-            return;
-        }
-        let _ = call::<_, Value>(
-            "document.edit",
-            &json!({
-                "document": self.document,
-                "start": 0,
-                "end": current.len(),
-                "insert": next,
-            }),
-        );
     }
 
     fn render(&self) -> Value {
@@ -84,19 +67,9 @@ pub struct CanvasPlugin {
     views: HashMap<String, ViewState>,
 }
 
-impl CanvasPlugin {
-    fn key(params: &Value) -> String {
-        params["instance"]
-            .as_str()
-            .or_else(|| params["document"].as_str())
-            .unwrap_or("default")
-            .to_owned()
-    }
-}
-
 impl Plugin for CanvasPlugin {
     fn handle(&mut self, method: &str, params: Value) -> Result<Value, Error> {
-        let key = Self::key(&params);
+        let key = refmd_plugin_sdk::view_key(&params);
         match method {
             "plugin.activate" | "plugin.deactivate" | "event" => Ok(Value::Null),
             "command.run" if params["command"] == "new-canvas" => {

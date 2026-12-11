@@ -14,28 +14,10 @@ pub struct CanvasDoc {
 
 impl CanvasDoc {
     pub fn from_document(text: &str) -> Self {
-        let trimmed = text.trim();
-        if trimmed.is_empty() {
-            return Self {
-                version: 1,
-                shapes: Vec::new(),
-            };
-        }
-        if let Ok(doc) = serde_json::from_str::<Self>(trimmed) {
-            return doc;
-        }
-        if let Some(start) = trimmed.find("```json") {
-            let after = &trimmed[start + "```json".len()..];
-            if let Some(end) = after.find("```")
-                && let Ok(doc) = serde_json::from_str::<Self>(after[..end].trim())
-            {
-                return doc;
-            }
-        }
-        Self {
+        refmd_plugin_sdk::parse_fenced_json(text).unwrap_or_else(|| Self {
             version: 1,
             shapes: Vec::new(),
-        }
+        })
     }
 
     pub fn to_document(&self) -> String {
@@ -43,8 +25,7 @@ impl CanvasDoc {
             version: if self.version == 0 { 1 } else { self.version },
             shapes: self.shapes.clone(),
         };
-        let body = serde_json::to_string_pretty(&doc).unwrap_or_else(|_| "{}".to_owned());
-        format!("```json\n{body}\n```\n")
+        refmd_plugin_sdk::format_fenced_json(&doc)
     }
 
     /// Applies a `shapes` delta event (`{"added", "changed", "removed"}`) from

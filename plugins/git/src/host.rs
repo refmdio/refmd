@@ -161,7 +161,7 @@ impl Host for ClientHost {
     ) -> Result<String, GitError> {
         let created = sdk_host::document_create(&sdk_host::CreateDocument {
             workspace: workspace.to_owned(),
-            title: Some(title.to_owned()),
+            title: title.to_owned(),
             kind: None,
             parent: parent.map(str::to_owned),
             text: Some(text.to_owned()),

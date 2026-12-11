@@ -2,11 +2,19 @@
 //! sections 2.4, 2.5, 2.6, and 9.3), so a misspelled method name or parameter
 //! fails to compile.
 
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 use crate::{Error, call};
+
+fn null_as_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
 
 /// Summary of a document returned by `documents.list`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -14,9 +22,9 @@ pub struct DocumentSummary {
     pub document: String,
     pub workspace: String,
     pub title: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub path: String,
-    #[serde(rename = "type", default)]
+    #[serde(rename = "type", default, deserialize_with = "null_as_default")]
     pub kind: String,
     #[serde(default)]
     pub parent: Option<String>,
@@ -65,10 +73,12 @@ pub struct DocumentMetadata {
     pub document: String,
     pub workspace: String,
     pub title: String,
-    #[serde(rename = "type", default)]
+    #[serde(rename = "type", default, deserialize_with = "null_as_default")]
     pub kind: String,
     #[serde(default)]
     pub parent: Option<String>,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub path: String,
     #[serde(default)]
     pub tags: Vec<String>,
     #[serde(default)]
@@ -78,9 +88,17 @@ pub struct DocumentMetadata {
     #[serde(default)]
     pub links: Vec<Value>,
     #[serde(default)]
-    pub backlinks: Vec<Value>,
+    pub embeds: Vec<Value>,
+    #[serde(default)]
+    pub block_ids: Vec<Value>,
     #[serde(default)]
     pub tasks: Vec<Value>,
+    #[serde(default)]
+    pub created: Option<u64>,
+    #[serde(default)]
+    pub modified: Option<u64>,
+    #[serde(default)]
+    pub length: Option<usize>,
 }
 
 /// Parameters for `search`.
@@ -100,7 +118,9 @@ pub struct SearchHit {
     pub workspace: String,
     pub title: String,
     #[serde(default)]
-    pub snippet: String,
+    pub path: String,
+    #[serde(default)]
+    pub excerpt: String,
 }
 
 /// A document's full text and metadata returned by `document.get`.
@@ -109,9 +129,9 @@ pub struct Document {
     pub document: String,
     pub workspace: String,
     pub title: String,
-    #[serde(rename = "type", default)]
+    #[serde(rename = "type", default, deserialize_with = "null_as_default")]
     pub kind: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub text: String,
 }
 
@@ -119,8 +139,7 @@ pub struct Document {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CreateDocument {
     pub workspace: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub title: Option<String>,
+    pub title: String,
     #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -198,8 +217,6 @@ pub struct AttachmentInfo {
 /// Content of an attached file returned by `attachment.get` (base64).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AttachmentContent {
-    #[serde(default)]
-    pub attachment: String,
     #[serde(default)]
     pub name: String,
     #[serde(rename = "type", default)]
@@ -280,6 +297,13 @@ impl FetchResponse {
     }
 }
 
+/// A UTF-8 byte selection range inside a document for `workspace.open`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SelectionRange {
+    pub start: usize,
+    pub end: usize,
+}
+
 /// Position inside a document for `workspace.open`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OpenPosition {
@@ -289,6 +313,8 @@ pub struct OpenPosition {
     pub line: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub heading: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub select: Option<SelectionRange>,
 }
 
 /// Parameters for `workspace.open`.

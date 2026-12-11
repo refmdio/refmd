@@ -2,7 +2,7 @@ name: Container Image
 
 # Builds, pushes, and signs the unified self-hosted RefMD container image
 # (Server + Web client WASM + official plugins) to GHCR:
-#   1. `assets` compiles architecture-independent Web WASM + 8 official plugins
+#   1. `assets` compiles architecture-independent Web WASM + 9 official plugins
 #      once with persistent Rust/Elixir caches.
 #   2. `build` compiles the native Elixir release + NIF on amd64 and arm64 in
 #      parallel, reusing the prebuilt static assets.

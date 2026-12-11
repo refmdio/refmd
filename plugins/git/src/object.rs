@@ -125,10 +125,7 @@ pub type Store = BTreeMap<ObjectId, Object>;
 
 /// A file mode in a tree.
 pub const MODE_FILE: &str = "100644";
-pub const MODE_EXECUTABLE: &str = "100755";
-pub const MODE_SYMLINK: &str = "120000";
 pub const MODE_TREE: &str = "40000";
-pub const MODE_SUBMODULE: &str = "160000";
 
 /// An entry of a tree.
 #[derive(Clone, Debug, PartialEq, Eq)]

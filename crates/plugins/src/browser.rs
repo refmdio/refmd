@@ -163,19 +163,13 @@ impl HostBudget {
     }
 }
 
-/// The origin of an HTTPS URL, lowercased: `https://host[:port]`.
-fn origin_of(url: &str) -> Option<String> {
-    let rest = url.strip_prefix("https://")?;
-    let host = rest.split(['/', '?', '#']).next()?;
-    (!host.is_empty() && !host.contains('@'))
-        .then(|| format!("https://{}", host.to_ascii_lowercase()))
-}
-
 /// Whether a request to `requested` ended at `final_url` on another origin,
 /// as a browser's synchronous request follows redirects (section 2.5): the
 /// plugin is then told of the redirect, not given the other origin's answer.
 pub fn redirected_away(requested: &str, final_url: &str) -> bool {
-    !final_url.is_empty() && origin_of(requested) != origin_of(final_url)
+    !final_url.is_empty()
+        && crate::capability::Capability::network_for(requested)
+            != crate::capability::Capability::network_for(final_url)
 }
 
 #[cfg(test)]

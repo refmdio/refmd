@@ -50,7 +50,7 @@ jobs:
 
             cargo build -p refmd-protocol --target wasm32-unknown-unknown --locked
 
-            (cd plugins && cargo build --release --target wasm32-unknown-unknown --locked)
+            (cd plugins && cargo build --workspace --exclude refmd-plugin-sample --release --target wasm32-unknown-unknown --locked)
             cargo test -p refmd-plugins --test official --locked
 
             cargo deny check

@@ -229,7 +229,7 @@ fn send(request: &[u8]) -> Result<Vec<u8>, PluginError> {
     let length = request.len() as u32;
     let pointer = alloc
         .call1(&JsValue::NULL, &JsValue::from(length))
-        .map_err(trap)?
+        .map_err(js_error)?
         .as_f64()
         .ok_or_else(|| PluginError::invalid("bad allocation"))? as u32;
     write(&memory, pointer, request)?;
@@ -239,7 +239,7 @@ fn send(request: &[u8]) -> Result<Vec<u8>, PluginError> {
             &JsValue::from(pointer),
             &JsValue::from(length),
         )
-        .map_err(trap)?;
+        .map_err(js_error)?;
     let packed = i64::try_from(BigInt::from(packed))
         .map_err(|_| PluginError::invalid("bad response"))? as u64;
     let (pointer, length) = ((packed >> 32) as u32, packed as u32);
@@ -250,7 +250,7 @@ fn send(request: &[u8]) -> Result<Vec<u8>, PluginError> {
             &JsValue::from(pointer),
             &JsValue::from(length),
         )
-        .map_err(trap)?;
+        .map_err(js_error)?;
     Ok(response)
 }
 
@@ -306,7 +306,7 @@ fn host_call(pointer: i32, length: i32) -> i64 {
         })?;
         let pointer = alloc
             .call1(&JsValue::NULL, &JsValue::from(response.len() as u32))
-            .map_err(trap)?
+            .map_err(js_error)?
             .as_f64()
             .ok_or_else(|| PluginError::invalid("bad allocation"))? as u32;
         write(&memory, pointer, &response)?;
@@ -317,10 +317,6 @@ fn host_call(pointer: i32, length: i32) -> i64 {
         // The plugin cannot continue without an answer it could read.
         Err(error) => wasm_bindgen::throw_str(&error.to_string()),
     }
-}
-
-fn trap(error: JsValue) -> PluginError {
-    PluginError::failed(describe(&error))
 }
 
 fn js_error(error: JsValue) -> PluginError {

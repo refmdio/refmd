@@ -282,13 +282,6 @@ impl SlidesPlugin {
         }
         self.settings.render()
     }
-    fn view_key(params: &Value) -> String {
-        params["instance"]
-            .as_str()
-            .or_else(|| params["document"].as_str())
-            .unwrap_or("default")
-            .to_owned()
-    }
 
     fn handle_event(&mut self, key: &str, event: &Value) -> Value {
         let state = self.views.entry(key.to_owned()).or_default();
@@ -366,7 +359,7 @@ impl Plugin for SlidesPlugin {
     fn handle(&mut self, method: &str, params: Value) -> Result<Value, Error> {
         let is_settings = params["view"].as_str() == Some("settings")
             || params["place"].as_str() == Some("settings");
-        let key = Self::view_key(&params);
+        let key = refmd_plugin_sdk::view_key(&params);
         match method {
             "plugin.activate" => {
                 if !params["settings"].is_null() {

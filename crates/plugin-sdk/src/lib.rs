@@ -102,6 +102,54 @@ pub fn params<T: DeserializeOwned>(params: Value) -> Result<T, Error> {
     serde_json::from_value(params).map_err(|error| Error::invalid(error.to_string()))
 }
 
+/// Stable view instance key derived from `view.*` request parameters.
+pub fn view_key(params: &Value) -> String {
+    params["instance"]
+        .as_str()
+        .or_else(|| params["document"].as_str())
+        .unwrap_or("default")
+        .to_owned()
+}
+
+/// Parses a JSON value from either raw JSON document text or a fenced
+/// ```` ```json ```` block inside Markdown.
+pub fn parse_fenced_json<T: DeserializeOwned>(text: &str) -> Option<T> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(value) = serde_json::from_str::<T>(trimmed) {
+        return Some(value);
+    }
+    let start = trimmed.find("```json")?;
+    let after = &trimmed[start + "```json".len()..];
+    let end = after.find("```")?;
+    serde_json::from_str::<T>(after[..end].trim()).ok()
+}
+
+/// Serializes `value` as a pretty-printed Markdown fenced ```` ```json ```` block.
+pub fn format_fenced_json<T: Serialize>(value: &T) -> String {
+    let body = serde_json::to_string_pretty(value).unwrap_or_else(|_| "{}".to_owned());
+    format!("```json\n{body}\n```\n")
+}
+
+/// Replaces `document`'s text with `next` if it differs from the current text.
+pub fn save_document_if_changed(document: &str, next: &str) -> Result<(), Error> {
+    if document.is_empty() {
+        return Ok(());
+    }
+    let current = host::document_get(document)?.text;
+    if current == next {
+        return Ok(());
+    }
+    host::document_edit(&host::EditDocument::replace_range(
+        document,
+        0,
+        current.len(),
+        next,
+    ))
+}
+
 #[cfg(target_arch = "wasm32")]
 #[allow(unsafe_code)]
 #[link(wasm_import_module = "refmd")]
