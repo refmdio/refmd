@@ -2,11 +2,13 @@
 //! signed-in user and answers the requests of the user interface
 //! ([`super::messages`]).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 
 use js_sys::Date;
+use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::spawn_local;
@@ -23,9 +25,51 @@ use super::{guest_worker, handlers, opfs, tabs};
 use crate::store::{DatabaseKey, Store, StoreError};
 use crate::{Engine, Error, Id};
 
+struct TabConnection {
+    channel: JsValue,
+    _closure: Closure<dyn FnMut(JsValue)>,
+}
+
+#[derive(Deserialize)]
+struct ControlMessage {
+    #[serde(rename = "__refmd_control")]
+    control: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum BusMessage {
+    LeaderHere {
+        leader: String,
+    },
+    TabHere {
+        tab: String,
+    },
+    Event {
+        message: WorkerMessage,
+    },
+    EventExcept {
+        exclude: String,
+        message: WorkerMessage,
+    },
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum TabMessage {
+    Connected { leader: String, status: Status },
+    Response { message: WorkerMessage },
+}
+
 thread_local! {
     static SESSION: RefCell<Option<WebSession>> = const { RefCell::new(None) };
-    static STARTING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static STARTING: Cell<bool> = const { Cell::new(false) };
+    static LEADER_MODE: Cell<bool> = const { Cell::new(false) };
+    static ELECTING: Cell<bool> = const { Cell::new(false) };
+    static LEADER_ID: RefCell<Option<String>> = const { RefCell::new(None) };
+    static LAST_STATUS: RefCell<Status> = const { RefCell::new(Status::Connecting) };
+    static CONNECTED_TABS: RefCell<HashMap<String, TabConnection>> = RefCell::new(HashMap::new());
+    static TAB_PRESENCE: RefCell<HashMap<String, HashSet<(Id, Id)>>> = RefCell::new(HashMap::new());
 }
 
 struct StartGuard;
@@ -60,8 +104,153 @@ fn scope() -> Result<DedicatedWorkerGlobalScope, JsValue> {
 }
 
 pub(super) fn post(message: &WorkerMessage) {
+    if let WorkerMessage::Status { status } = message {
+        LAST_STATUS.with(|last| *last.borrow_mut() = status.clone());
+    }
+    if LEADER_MODE.with(Cell::get) {
+        if let Ok(bus) = tabs::bus_channel()
+            && let Ok(text) = serde_json::to_string(&BusMessage::Event {
+                message: message.clone(),
+            })
+        {
+            tabs::post_channel(&bus, &text);
+        }
+        return;
+    }
     if let (Ok(scope), Ok(text)) = (scope(), serde_json::to_string(message)) {
         let _ = scope.post_message(&JsValue::from_str(&text));
+    }
+}
+
+fn post_except(exclude_tab: &str, message: &WorkerMessage) {
+    if !LEADER_MODE.with(Cell::get) {
+        return;
+    }
+    if let Ok(bus) = tabs::bus_channel()
+        && let Ok(text) = serde_json::to_string(&BusMessage::EventExcept {
+            exclude: exclude_tab.to_owned(),
+            message: message.clone(),
+        })
+    {
+        tabs::post_channel(&bus, &text);
+    }
+}
+
+fn send_tab_message(channel: &JsValue, message: &TabMessage) {
+    if let Ok(text) = serde_json::to_string(message) {
+        tabs::post_channel(channel, &text);
+    }
+}
+
+fn current_leader_id() -> String {
+    LEADER_ID.with(|id| id.borrow().clone()).unwrap_or_default()
+}
+
+fn current_status() -> Status {
+    LAST_STATUS.with(|status| status.borrow().clone())
+}
+
+fn connect_tab(tab_id: String) {
+    let leader = current_leader_id();
+    let status = current_status();
+    let already = CONNECTED_TABS.with(|tabs| {
+        tabs.borrow().get(&tab_id).map(|conn| {
+            send_tab_message(
+                &conn.channel,
+                &TabMessage::Connected {
+                    leader: leader.clone(),
+                    status: status.clone(),
+                },
+            );
+        })
+    });
+    if already.is_some() {
+        return;
+    }
+    let Ok(channel) = tabs::open_channel(&tabs::tab_channel_name(&tab_id)) else {
+        return;
+    };
+    let reply_channel = channel.clone();
+    let rpc_tab = tab_id.clone();
+    let Ok(closure) = tabs::on_channel_message(&channel, move |text| {
+        let Ok(request) = serde_json::from_str::<Request>(&text) else {
+            return;
+        };
+        let reply_channel = reply_channel.clone();
+        let tab = rpc_tab.clone();
+        spawn_local(async move {
+            let result = answer_for_tab(Some(&tab), request.call).await;
+            send_tab_message(
+                &reply_channel,
+                &TabMessage::Response {
+                    message: WorkerMessage::Response {
+                        id: request.id,
+                        result,
+                    },
+                },
+            );
+        });
+    }) else {
+        tabs::close_channel(&channel);
+        return;
+    };
+    CONNECTED_TABS.with(|tabs| {
+        tabs.borrow_mut().insert(
+            tab_id.clone(),
+            TabConnection {
+                channel: channel.clone(),
+                _closure: closure,
+            },
+        );
+    });
+    let close_tab = tab_id.clone();
+    let _ = tabs::watch_tab_close(&tab_id, move || {
+        disconnect_tab(&close_tab);
+    });
+    send_tab_message(&channel, &TabMessage::Connected { leader, status });
+}
+
+fn disconnect_tab(tab_id: &str) {
+    if let Some(conn) = CONNECTED_TABS.with(|tabs| tabs.borrow_mut().remove(tab_id)) {
+        tabs::close_channel(&conn.channel);
+    }
+    let released = TAB_PRESENCE.with(|presence| {
+        let mut map = presence.borrow_mut();
+        let Some(docs) = map.remove(tab_id) else {
+            return Vec::new();
+        };
+        docs.into_iter()
+            .filter(|doc| !map.values().any(|other| other.contains(doc)))
+            .collect::<Vec<_>>()
+    });
+    for (workspace, resource) in released {
+        let _ = with_presence(|presence| presence.close(workspace, resource));
+    }
+}
+
+async fn run_leader_election() {
+    if ELECTING.with(|flag| flag.replace(true)) {
+        return;
+    }
+    if tabs::acquire(true).await.is_err() {
+        return;
+    }
+    let leader_id = Id::random()
+        .map(|id| encode_id(&id))
+        .unwrap_or_else(|_| format!("leader-{}", now()));
+    LEADER_ID.with(|slot| *slot.borrow_mut() = Some(leader_id.clone()));
+    LEADER_MODE.with(|flag| flag.set(true));
+    if let Ok(bus) = tabs::bus_channel() {
+        if let Ok(closure) = tabs::on_channel_message(&bus, |text| {
+            if let Ok(BusMessage::TabHere { tab }) = serde_json::from_str::<BusMessage>(&text) {
+                connect_tab(tab);
+            }
+        }) {
+            closure.forget();
+        }
+        if let Ok(announce) = serde_json::to_string(&BusMessage::LeaderHere { leader: leader_id }) {
+            tabs::post_channel(&bus, &announce);
+        }
     }
 }
 
@@ -82,11 +271,17 @@ pub fn start() -> Result<(), JsValue> {
         let Some(text) = event.data().as_string() else {
             return;
         };
+        if let Ok(ctrl) = serde_json::from_str::<ControlMessage>(&text)
+            && ctrl.control == "elect_leader"
+        {
+            spawn_local(run_leader_election());
+            return;
+        }
         let Ok(request) = serde_json::from_str::<Request>(&text) else {
             return;
         };
         spawn_local(async move {
-            let result = answer(request.call).await;
+            let result = answer_for_tab(None, request.call).await;
             post(&WorkerMessage::Response {
                 id: request.id,
                 result,
@@ -194,7 +389,130 @@ pub(super) fn changed() {
     });
 }
 
-async fn answer(call: Call) -> Result<Reply, String> {
+fn notify_other_tabs(
+    source_tab: Option<&str>,
+    workspaces: Vec<String>,
+    documents: Vec<(String, String)>,
+    account: bool,
+) {
+    let Some(tab) = source_tab else {
+        return;
+    };
+    let accounts = if account {
+        SESSION
+            .with(|session| session.borrow().as_ref().map(|s| encode_id(&s.account())))
+            .into_iter()
+            .collect()
+    } else {
+        Vec::new()
+    };
+    if workspaces.is_empty() && documents.is_empty() && accounts.is_empty() {
+        return;
+    }
+    post_except(
+        tab,
+        &WorkerMessage::Changed {
+            workspaces,
+            documents,
+            accounts,
+        },
+    );
+}
+
+fn handler_change_hint(call: &Call) -> (Vec<String>, Vec<(String, String)>, bool) {
+    match call {
+        Call::MoveDocument { workspace, .. }
+        | Call::TrashDocument { workspace, .. }
+        | Call::RestoreDocument { workspace, .. }
+        | Call::PurgeDocument { workspace, .. }
+        | Call::ImportFiles { workspace, .. }
+        | Call::SaveWorkspaceSettings { workspace, .. }
+        | Call::SetWorkspacePlugins { workspace, .. }
+        | Call::Invite { workspace, .. }
+        | Call::CancelInvitation { workspace, .. }
+        | Call::ChangeMemberRole { workspace, .. }
+        | Call::RemoveMember { workspace, .. }
+        | Call::DefineRole { workspace, .. }
+        | Call::ChangeRole { workspace, .. }
+        | Call::DeleteRole { workspace, .. }
+        | Call::CreateShareLink { workspace, .. }
+        | Call::RevokeShareLink { workspace, .. } => (vec![workspace.clone()], Vec::new(), false),
+        Call::SetDocumentTags {
+            workspace,
+            resource,
+            ..
+        }
+        | Call::RestoreVersion {
+            workspace,
+            resource,
+            ..
+        }
+        | Call::Attach {
+            workspace,
+            resource,
+            ..
+        }
+        | Call::PostComment {
+            workspace,
+            resource,
+            ..
+        }
+        | Call::EditComment {
+            workspace,
+            resource,
+            ..
+        }
+        | Call::DeleteComment {
+            workspace,
+            resource,
+            ..
+        }
+        | Call::ResolveThread {
+            workspace,
+            resource,
+            ..
+        }
+        | Call::Publish {
+            workspace,
+            resource,
+            ..
+        }
+        | Call::WithdrawPublication {
+            workspace,
+            resource,
+        } => (
+            vec![workspace.clone()],
+            vec![(workspace.clone(), resource.clone())],
+            false,
+        ),
+        Call::SetPluginSetting { .. }
+        | Call::DeletePluginSecrets { .. }
+        | Call::SetMemberDisplayName { .. }
+        | Call::RemoveDevice { .. }
+        | Call::ChangeDeviceWorkspaces { .. }
+        | Call::ApproveEnrollment { .. }
+        | Call::DenyEnrollment { .. }
+        | Call::SetIdentityVerified { .. } => (Vec::new(), Vec::new(), true),
+        _ => (Vec::new(), Vec::new(), false),
+    }
+}
+
+fn needs_active_session(call: &Call) -> bool {
+    !matches!(
+        call,
+        Call::Start
+            | Call::TakeOver
+            | Call::CreateAccount { .. }
+            | Call::RemoveLocalData { .. }
+            | Call::ResetAccount { .. }
+            | Call::AddThisDevice
+            | Call::SignOut
+            | Call::SwitchAccount
+            | Call::Network { .. }
+    )
+}
+
+async fn answer_for_tab(source_tab: Option<&str>, call: Call) -> Result<Reply, String> {
     if let Call::Network { online } = call {
         if super::session::set_page_online(online) {
             SESSION.with(|session| {
@@ -208,6 +526,14 @@ async fn answer(call: Call) -> Result<Reply, String> {
     // A guest of a share link answers the document requests itself.
     if guest_worker::handles(&call) {
         return guest_worker::answer(call).await;
+    }
+    // After a leader failover, a follower tab may issue an RPC before
+    // `Call::Start` runs on the new leader; open the session automatically.
+    if LEADER_MODE.with(Cell::get)
+        && needs_active_session(&call)
+        && SESSION.with(|session| session.borrow().is_none())
+    {
+        let _ = start_session(false).await;
     }
     match call {
         Call::Start => start_session(false)
@@ -303,9 +629,9 @@ async fn answer(call: Call) -> Result<Reply, String> {
         Call::CreateWorkspace { name } => {
             let workspace = with_engine(|engine| engine.create_workspace(&name, now()))?;
             changed();
-            Ok(Reply::Created {
-                id: encode_id(&workspace),
-            })
+            let encoded = encode_id(&workspace);
+            notify_other_tabs(source_tab, vec![encoded.clone()], Vec::new(), false);
+            Ok(Reply::Created { id: encoded })
         }
         Call::CreateDocument {
             workspace,
@@ -313,24 +639,37 @@ async fn answer(call: Call) -> Result<Reply, String> {
             kind,
             parent,
         } => {
+            let ws_encoded = workspace.clone();
             let workspace = id(&workspace)?;
             let parent = parent.as_deref().map(id).transpose()?;
             let resource = with_engine(|engine| {
                 engine.create_document(workspace, &title, &kind, parent, now())
             })?;
             changed();
-            Ok(Reply::Created {
-                id: encode_id(&resource),
-            })
+            let res_encoded = encode_id(&resource);
+            notify_other_tabs(
+                source_tab,
+                vec![ws_encoded.clone()],
+                vec![(ws_encoded, res_encoded.clone())],
+                false,
+            );
+            Ok(Reply::Created { id: res_encoded })
         }
         Call::SetText {
             workspace,
             resource,
             text,
         } => {
+            let (ws_encoded, res_encoded) = (workspace.clone(), resource.clone());
             let (workspace, resource) = (id(&workspace)?, id(&resource)?);
             if with_engine(|engine| engine.set_document_text(workspace, resource, &text, now()))? {
                 changed();
+                notify_other_tabs(
+                    source_tab,
+                    Vec::new(),
+                    vec![(ws_encoded, res_encoded)],
+                    false,
+                );
             }
             Ok(Reply::Done)
         }
@@ -339,9 +678,16 @@ async fn answer(call: Call) -> Result<Reply, String> {
             resource,
             title,
         } => {
+            let (ws_encoded, res_encoded) = (workspace.clone(), resource.clone());
             let (workspace, resource) = (id(&workspace)?, id(&resource)?);
             with_engine(|engine| engine.rename_document(workspace, resource, &title, now()))?;
             changed();
+            notify_other_tabs(
+                source_tab,
+                vec![ws_encoded.clone()],
+                vec![(ws_encoded, res_encoded)],
+                false,
+            );
             Ok(Reply::Done)
         }
         Call::SignOut => sign_out().await.map(|()| Reply::Done),
@@ -357,6 +703,7 @@ async fn answer(call: Call) -> Result<Reply, String> {
             let queued = with_engine(|engine| engine.set_ui_setting(&name, &value, now()))?;
             if queued {
                 changed();
+                notify_other_tabs(source_tab, Vec::new(), Vec::new(), true);
             }
             Ok(Reply::Done)
         }
@@ -365,7 +712,24 @@ async fn answer(call: Call) -> Result<Reply, String> {
             resource,
         } => {
             let (workspace, resource) = (id(&workspace)?, id(&resource)?);
-            with_presence(|presence| presence.open(workspace, resource))
+            let should_open = match source_tab {
+                Some(tab) => TAB_PRESENCE.with(|presence| {
+                    let mut map = presence.borrow_mut();
+                    let already_open = map
+                        .values()
+                        .any(|docs| docs.contains(&(workspace, resource)));
+                    map.entry(tab.to_owned())
+                        .or_default()
+                        .insert((workspace, resource));
+                    !already_open
+                }),
+                None => true,
+            };
+            if should_open {
+                with_presence(|presence| presence.open(workspace, resource))
+            } else {
+                Ok(Reply::Done)
+            }
         }
         Call::SendPresence {
             workspace,
@@ -383,12 +747,32 @@ async fn answer(call: Call) -> Result<Reply, String> {
             resource,
         } => {
             let (workspace, resource) = (id(&workspace)?, id(&resource)?);
-            with_presence(|presence| presence.close(workspace, resource))
+            let should_close = match source_tab {
+                Some(tab) => TAB_PRESENCE.with(|presence| {
+                    let mut map = presence.borrow_mut();
+                    if let Some(docs) = map.get_mut(tab) {
+                        docs.remove(&(workspace, resource));
+                    }
+                    !map.values()
+                        .any(|docs| docs.contains(&(workspace, resource)))
+                }),
+                None => true,
+            };
+            if should_close {
+                with_presence(|presence| presence.close(workspace, resource))
+            } else {
+                Ok(Reply::Done)
+            }
         }
         Call::AddThisDevice => add_this_device()
             .await
             .map(|start| Reply::Started { start }),
-        other => handlers::answer(other).await,
+        other => {
+            let (ws, docs, acc) = handler_change_hint(&other);
+            let reply = handlers::answer(other).await?;
+            notify_other_tabs(source_tab, ws, docs, acc);
+            Ok(reply)
+        }
     }
 }
 
@@ -396,6 +780,14 @@ async fn answer(call: Call) -> Result<Reply, String> {
 /// account. Unless `wait` is set, another tab holding the store is reported
 /// instead of waited for.
 async fn start_session(wait: bool) -> Result<Start, String> {
+    // If another tab's `Start` is already in progress on this leader, wait for
+    // it to finish instead of failing with a concurrent startup error.
+    for _ in 0..200 {
+        if !STARTING.with(Cell::get) {
+            break;
+        }
+        gloo_timers::future::sleep(std::time::Duration::from_millis(25)).await;
+    }
     if let Some(account) =
         SESSION.with(|session| session.borrow().as_ref().map(WebSession::account))
     {

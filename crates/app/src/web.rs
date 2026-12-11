@@ -214,7 +214,13 @@ impl WebShell {
             })
             .ok();
         }));
-        match Bridge::start() {
+        let is_guest_link = bridge::current_pathname().starts_with("/s/");
+        let started = if is_guest_link {
+            Bridge::start_direct()
+        } else {
+            Bridge::start()
+        };
+        match started {
             Ok(bridge) => {
                 shell.listen(&bridge, window, cx);
                 shell.bridge = Some(bridge);
@@ -240,7 +246,12 @@ impl WebShell {
         self.devices_online = None;
         self.pending_enrollment_prompts = None;
         self.pending_workbench_messages.clear();
-        match Bridge::start() {
+        let started = if bridge::current_pathname().starts_with("/s/") {
+            Bridge::start_direct()
+        } else {
+            Bridge::start()
+        };
+        match started {
             Ok(bridge) => {
                 self.listen(&bridge, window, cx);
                 self.bridge = Some(bridge);

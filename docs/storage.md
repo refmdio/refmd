@@ -57,11 +57,16 @@ database, so the database key protects them all.
 The core and the database run in one dedicated worker. The user interface
 communicates with it by messages.
 
-Synchronous access handles are exclusive, so one browser tab at a time opens a
-database. A tab acquires an exclusive Web Lock (`refmd-store`) per origin
-before opening it. Other tabs show that the workspace is open
-elsewhere and can ask the owning tab, over a broadcast channel, to release the
-lock.
+Synchronous access handles are exclusive, so one dedicated worker per origin
+holds the database at a time. Tabs elect a single leader worker via an
+exclusive Web Lock (`refmd-store`). The leader opens the database and runs
+synchronization, while all tabs route requests to the leader over per-tab
+`BroadcastChannel` channels (`refmd-store-tab:<id>`) and receive live updates
+and sign-out events over the shared bus (`refmd-store-bus`). Each tab holds a
+liveness Web Lock (`refmd-tab-close:<id>`) so the leader cleans up resources
+and presence when a tab closes; when the leader tab closes, the browser
+releases the leader lock and another open tab's worker automatically takes over
+as the new leader.
 
 The client requests persistent storage when it first stores data, because a
 browser may otherwise evict the origin's data, including device keys and unsent
@@ -198,6 +203,10 @@ WebAssembly and running in a browser worker over the origin private file
 system, it indexes them in 0.8 s and answers in 1 to 9 ms. In both, a wrong key
 is rejected and no plaintext appears in the stored files.
 
-**One tab at a time.** The web storage that supports synchronous, transactional
-access gives one context exclusive access to a file. Coordinating tabs with a
-lock is simpler and safer than proxying one tab's database to others.
+**Single leader worker across tabs.** The web storage that supports
+synchronous, transactional access (`SyncAccessHandle`) gives one dedicated
+worker exclusive access to the OPFS pool. Electing a single leader worker with
+Web Locks and proxying other tabs' requests over `BroadcastChannel` lets
+multiple tabs edit and stay in sync simultaneously while keeping one database
+owner and one WebSocket connection, with automatic failover when the leader tab
+closes.

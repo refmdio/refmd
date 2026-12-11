@@ -13,15 +13,23 @@ use wasm_bindgen_futures::JsFuture;
 
 use super::keys::describe;
 
-/// The lock and channel name; the store holds every account of the origin.
+/// The lock name for the single leader worker that owns the OPFS store.
 const NAME: &str = "refmd-store";
-/// The message that asks the holder to release the store.
+/// The shared broadcast channel for leader announcements, tab registration,
+/// and worker-to-tab event broadcasts.
+pub const BUS_CHANNEL: &str = "refmd-store-bus";
+/// Prefix for per-tab RPC broadcast channels (`refmd-store-tab:<tab_id>`).
+pub const TAB_CHANNEL_PREFIX: &str = "refmd-store-tab:";
+/// Prefix for per-tab liveness Web Locks (`refmd-tab-close:<tab_id>`).
+pub const TAB_CLOSE_LOCK_PREFIX: &str = "refmd-tab-close:";
+/// The message that asks the holder to release the store (legacy single-tab).
 const RELEASE: &str = "release";
 
 thread_local! {
     /// Resolves the promise that holds the lock.
     static HELD: RefCell<Option<Function>> = const { RefCell::new(None) };
     static CHANNEL: RefCell<Option<JsValue>> = const { RefCell::new(None) };
+    static BUS: RefCell<Option<JsValue>> = const { RefCell::new(None) };
 }
 
 fn locks() -> Result<JsValue, String> {
@@ -134,4 +142,84 @@ pub fn request_release() -> Result<(), String> {
     post.call1(&channel, &RELEASE.into())
         .map(|_| ())
         .map_err(|error| describe(&error))
+}
+
+/// Opens a new `BroadcastChannel` named `name`.
+pub fn open_channel(name: &str) -> Result<JsValue, String> {
+    let constructor: Function = Reflect::get(&js_sys::global(), &"BroadcastChannel".into())
+        .map_err(|error| describe(&error))?
+        .dyn_into()
+        .map_err(|_| "this browser does not support broadcast channels".to_owned())?;
+    Reflect::construct(&constructor, &js_sys::Array::of1(&name.into()))
+        .map_err(|error| describe(&error))
+}
+
+/// Returns the shared multi-tab bus `BroadcastChannel` (`refmd-store-bus`).
+pub fn bus_channel() -> Result<JsValue, String> {
+    if let Some(bus) = BUS.with(|bus| bus.borrow().clone()) {
+        return Ok(bus);
+    }
+    let bus = open_channel(BUS_CHANNEL)?;
+    BUS.with(|slot| *slot.borrow_mut() = Some(bus.clone()));
+    Ok(bus)
+}
+
+/// Posts a string message to `channel`.
+pub fn post_channel(channel: &JsValue, text: &str) {
+    if let Ok(post) = Reflect::get(channel, &"postMessage".into())
+        && let Ok(post) = post.dyn_into::<Function>()
+    {
+        let _ = post.call1(channel, &JsValue::from_str(text));
+    }
+}
+
+/// Closes a `BroadcastChannel`.
+pub fn close_channel(channel: &JsValue) {
+    if let Ok(close) = Reflect::get(channel, &"close".into())
+        && let Ok(close) = close.dyn_into::<Function>()
+    {
+        let _ = close.call0(channel);
+    }
+}
+
+/// Registers an `onmessage` callback on `channel`, returning the closure so
+/// the caller can keep it alive until the channel is closed.
+pub fn on_channel_message(
+    channel: &JsValue,
+    handler: impl Fn(String) + 'static,
+) -> Result<Closure<dyn FnMut(JsValue)>, String> {
+    let closure = Closure::<dyn FnMut(JsValue)>::new(move |event: JsValue| {
+        if let Some(text) = Reflect::get(&event, &"data".into())
+            .ok()
+            .and_then(|data| data.as_string())
+        {
+            handler(text);
+        }
+    });
+    Reflect::set(channel, &"onmessage".into(), closure.as_ref())
+        .map_err(|error| describe(&error))?;
+    Ok(closure)
+}
+
+/// Returns the per-tab RPC `BroadcastChannel` name for `tab_id`.
+pub fn tab_channel_name(tab_id: &str) -> String {
+    format!("{TAB_CHANNEL_PREFIX}{tab_id}")
+}
+
+/// Watches `tab_id`'s liveness lock (`refmd-tab-close:<tab_id>`). Once the tab
+/// closes (or drops its bridge) and releases the lock, `on_close` runs.
+pub fn watch_tab_close(tab_id: &str, on_close: impl FnOnce() + 'static) -> Result<(), String> {
+    let locks = locks()?;
+    let request: Function = Reflect::get(&locks, &"request".into())
+        .map_err(|error| describe(&error))?
+        .dyn_into()
+        .map_err(|_| "Web Locks are not callable".to_owned())?;
+    let lock_name = format!("{TAB_CLOSE_LOCK_PREFIX}{tab_id}");
+    let callback = Closure::once_into_js(move |_lock: JsValue| {
+        on_close();
+    });
+    let _ = request
+        .call2(&locks, &JsValue::from_str(&lock_name), &callback)
+        .map_err(|error| describe(&error))?;
+    Ok(())
 }

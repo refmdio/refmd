@@ -7,31 +7,137 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use futures::channel::{mpsc, oneshot};
-use refmd_web_api::{Call, Reply, Request, WorkerMessage};
+use refmd_web_api::{Call, Reply, Request, Status, WorkerMessage};
+use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{MessageEvent, Worker, WorkerOptions, WorkerType};
 
 /// The name of the engine worker in the build configuration.
 const WORKER: &str = "store";
+const BUS_CHANNEL: &str = "refmd-store-bus";
+const TAB_CHANNEL_PREFIX: &str = "refmd-store-tab:";
+const TAB_CLOSE_LOCK_PREFIX: &str = "refmd-tab-close:";
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum BusMessage {
+    LeaderHere {
+        leader: String,
+    },
+    TabHere {
+        tab: String,
+    },
+    Event {
+        message: WorkerMessage,
+    },
+    EventExcept {
+        exclude: String,
+        message: WorkerMessage,
+    },
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum TabMessage {
+    Connected { leader: String, status: Status },
+    Response { message: WorkerMessage },
+}
+
+fn open_broadcast_channel(name: &str) -> Result<JsValue, String> {
+    let constructor: js_sys::Function =
+        js_sys::Reflect::get(&js_sys::global(), &"BroadcastChannel".into())
+            .map_err(|e| format!("{e:?}"))?
+            .dyn_into()
+            .map_err(|_| "BroadcastChannel is not available".to_owned())?;
+    js_sys::Reflect::construct(&constructor, &js_sys::Array::of1(&name.into()))
+        .map_err(|e| format!("{e:?}"))
+}
+
+fn post_broadcast_channel(channel: &JsValue, text: &str) {
+    if let Ok(post) = js_sys::Reflect::get(channel, &"postMessage".into())
+        && let Ok(post) = post.dyn_into::<js_sys::Function>()
+    {
+        let _ = post.call1(channel, &JsValue::from_str(text));
+    }
+}
+
+fn close_broadcast_channel(channel: &JsValue) {
+    if let Ok(close) = js_sys::Reflect::get(channel, &"close".into())
+        && let Ok(close) = close.dyn_into::<js_sys::Function>()
+    {
+        let _ = close.call0(channel);
+    }
+}
+
+fn random_tab_id() -> String {
+    if let Some(window) = web_sys::window()
+        && let Ok(crypto) = js_sys::Reflect::get(&window, &"crypto".into())
+        && let Ok(random_uuid) = js_sys::Reflect::get(&crypto, &"randomUUID".into())
+        && let Ok(func) = random_uuid.dyn_into::<js_sys::Function>()
+        && let Ok(val) = func.call0(&crypto)
+        && let Some(uuid) = val.as_string()
+    {
+        return uuid;
+    }
+    let now = js_sys::Date::now() as u64;
+    let rand = (js_sys::Math::random() * 1e15) as u64;
+    format!("tab-{now:x}-{rand:x}")
+}
+
+fn acquire_tab_close_lock(tab_id: &str) -> Rc<RefCell<Option<js_sys::Function>>> {
+    let release_slot: Rc<RefCell<Option<js_sys::Function>>> = Rc::new(RefCell::new(None));
+    let Some(window) = web_sys::window() else {
+        return release_slot;
+    };
+    let Ok(locks) = js_sys::Reflect::get(&window.navigator(), &"locks".into()) else {
+        return release_slot;
+    };
+    let Ok(request) = js_sys::Reflect::get(&locks, &"request".into())
+        .and_then(|f| f.dyn_into::<js_sys::Function>())
+    else {
+        return release_slot;
+    };
+    let lock_name = format!("{TAB_CLOSE_LOCK_PREFIX}{tab_id}");
+    let slot = release_slot.clone();
+    let callback = Closure::once_into_js(move |_lock: JsValue| -> JsValue {
+        js_sys::Promise::new(&mut |resolve, _| {
+            *slot.borrow_mut() = Some(resolve);
+        })
+        .into()
+    });
+    let _ = request.call2(&locks, &JsValue::from_str(&lock_name), &callback);
+    release_slot
+}
 
 #[derive(Default)]
 struct Shared {
     pending: RefCell<HashMap<u32, oneshot::Sender<Result<Reply, String>>>>,
+    /// Serialized `Request` strings currently in flight to the leader, so they
+    /// can be transparently re-sent if the leader tab closes mid-call.
+    in_flight: RefCell<HashMap<u32, String>>,
     ready: Cell<bool>,
-    /// Requests written before the worker listened.
-    queued: RefCell<Vec<String>>,
+    connected_leader: RefCell<Option<String>>,
+    /// Requests written before the worker or leader listened.
+    queued: RefCell<Vec<(u32, String)>>,
     events: RefCell<Option<mpsc::UnboundedSender<WorkerMessage>>>,
+    dropped: Cell<bool>,
 }
 
-/// The engine worker of the page.
+/// The engine worker of the page (multi-tab leader/follower proxy or direct
+/// dedicated worker for guest share links).
 pub struct Bridge {
     worker: Worker,
     shared: Rc<Shared>,
     next_id: Cell<u32>,
     events: RefCell<Option<mpsc::UnboundedReceiver<WorkerMessage>>>,
+    tab_channel: Option<JsValue>,
+    bus_channel: Option<JsValue>,
+    tab_close_release: Option<Rc<RefCell<Option<js_sys::Function>>>>,
     _on_message: Closure<dyn FnMut(MessageEvent)>,
     _on_error: Closure<dyn FnMut(JsValue)>,
+    _on_bus: Option<Closure<dyn FnMut(JsValue)>>,
+    _on_tab: Option<Closure<dyn FnMut(JsValue)>>,
     _network: Vec<Closure<dyn FnMut()>>,
 }
 
@@ -51,8 +157,214 @@ pub(super) fn worker_url(name: &str) -> Result<String, String> {
 }
 
 impl Bridge {
-    /// Starts the engine worker.
+    /// Starts the multi-tab leader/follower bridge: spawns a local store worker
+    /// as a leader candidate (Web Locks) and routes all RPCs over
+    /// `BroadcastChannel` to whichever tab currently holds the leader lock.
     pub fn start() -> Result<Rc<Self>, String> {
+        let Ok(bus) = open_broadcast_channel(BUS_CHANNEL) else {
+            return Self::start_direct();
+        };
+        let tab_id = random_tab_id();
+        let Ok(tab_ch) = open_broadcast_channel(&format!("{TAB_CHANNEL_PREFIX}{tab_id}")) else {
+            close_broadcast_channel(&bus);
+            return Self::start_direct();
+        };
+        let options = WorkerOptions::new();
+        options.set_type(WorkerType::Module);
+        let worker = Worker::new_with_options(&worker_url(WORKER)?, &options)
+            .map_err(|error| format!("{error:?}"))?;
+        let tab_close_release = acquire_tab_close_lock(&tab_id);
+        let shared = Rc::new(Shared::default());
+        let (sender, receiver) = mpsc::unbounded();
+        *shared.events.borrow_mut() = Some(sender);
+
+        // Once our local worker reports Ready, tell it to enter the Web Locks
+        // leader election (the current leader keeps running until closed).
+        let worker_for_ready = worker.clone();
+        let on_message = Closure::<dyn FnMut(MessageEvent)>::new(move |event: MessageEvent| {
+            let Some(message) = event
+                .data()
+                .as_string()
+                .and_then(|text| serde_json::from_str::<WorkerMessage>(&text).ok())
+            else {
+                return;
+            };
+            if matches!(message, WorkerMessage::Ready) {
+                let _ = worker_for_ready
+                    .post_message(&JsValue::from_str(r#"{"__refmd_control":"elect_leader"}"#));
+            }
+        });
+        worker.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
+
+        let error_state = shared.clone();
+        let on_error = Closure::<dyn FnMut(JsValue)>::new(move |event: JsValue| {
+            let message = js_sys::Reflect::get(&event, &JsValue::from_str("message"))
+                .ok()
+                .and_then(|v| v.as_string())
+                .unwrap_or_default();
+            let reason = if message.is_empty() {
+                "the engine worker failed".to_owned()
+            } else {
+                format!("the engine worker failed: {message}")
+            };
+            if !error_state.ready.get() {
+                error_state.queued.borrow_mut().clear();
+                error_state.in_flight.borrow_mut().clear();
+                for (_, sender) in error_state.pending.borrow_mut().drain() {
+                    let _ = sender.send(Err(reason.clone()));
+                }
+            }
+        });
+        worker.set_onerror(Some(on_error.as_ref().unchecked_ref()));
+
+        let send_tab_here = {
+            let bus = bus.clone();
+            let tab_id = tab_id.clone();
+            Rc::new(move || {
+                if let Ok(text) = serde_json::to_string(&BusMessage::TabHere {
+                    tab: tab_id.clone(),
+                }) {
+                    post_broadcast_channel(&bus, &text);
+                }
+            })
+        };
+
+        // Shared bus: leader announcements + broadcasted engine events.
+        let bus_state = shared.clone();
+        let bus_tab_id = tab_id.clone();
+        let bus_register = send_tab_here.clone();
+        let on_bus = Closure::<dyn FnMut(JsValue)>::new(move |event: JsValue| {
+            let Some(text) = js_sys::Reflect::get(&event, &"data".into())
+                .ok()
+                .and_then(|v| v.as_string())
+            else {
+                return;
+            };
+            let Ok(msg) = serde_json::from_str::<BusMessage>(&text) else {
+                return;
+            };
+            match msg {
+                BusMessage::LeaderHere { leader } => {
+                    let changed = bus_state.connected_leader.borrow().as_deref() != Some(&leader);
+                    if changed {
+                        bus_state.ready.set(false);
+                        // Re-queue any in-flight RPCs so they transparently
+                        // run on the newly elected leader.
+                        let mut queued = bus_state.queued.borrow_mut();
+                        for (id, req) in bus_state.in_flight.borrow_mut().drain() {
+                            queued.push((id, req));
+                        }
+                        drop(queued);
+                        bus_register();
+                    }
+                }
+                BusMessage::Event { message } => {
+                    if let Some(events) = bus_state.events.borrow().as_ref() {
+                        let _ = events.unbounded_send(message);
+                    }
+                }
+                BusMessage::EventExcept { exclude, message } => {
+                    if exclude != bus_tab_id
+                        && let Some(events) = bus_state.events.borrow().as_ref()
+                    {
+                        let _ = events.unbounded_send(message);
+                    }
+                }
+                BusMessage::TabHere { .. } => {}
+            }
+        });
+        let _ = js_sys::Reflect::set(&bus, &"onmessage".into(), on_bus.as_ref());
+
+        // Per-tab channel: connection handshake + RPC responses.
+        let tab_state = shared.clone();
+        let tab_ch_for_flush = tab_ch.clone();
+        let on_tab = Closure::<dyn FnMut(JsValue)>::new(move |event: JsValue| {
+            let Some(text) = js_sys::Reflect::get(&event, &"data".into())
+                .ok()
+                .and_then(|v| v.as_string())
+            else {
+                return;
+            };
+            let Ok(msg) = serde_json::from_str::<TabMessage>(&text) else {
+                return;
+            };
+            match msg {
+                TabMessage::Connected { leader, status } => {
+                    *tab_state.connected_leader.borrow_mut() = Some(leader);
+                    tab_state.ready.set(true);
+                    let mut in_flight = tab_state.in_flight.borrow_mut();
+                    for (id, req) in tab_state.queued.borrow_mut().drain(..) {
+                        in_flight.insert(id, req.clone());
+                        post_broadcast_channel(&tab_ch_for_flush, &req);
+                    }
+                    drop(in_flight);
+                    if let Some(events) = tab_state.events.borrow().as_ref() {
+                        let _ = events.unbounded_send(WorkerMessage::Status { status });
+                    }
+                }
+                TabMessage::Response {
+                    message: WorkerMessage::Response { id, result },
+                } => {
+                    tab_state.in_flight.borrow_mut().remove(&id);
+                    if let Some(sender) = tab_state.pending.borrow_mut().remove(&id) {
+                        let _ = sender.send(result);
+                    }
+                }
+                TabMessage::Response { .. } => {}
+            }
+        });
+        let _ = js_sys::Reflect::set(&tab_ch, &"onmessage".into(), on_tab.as_ref());
+
+        // Announce this tab until a leader replies with `Connected`.
+        send_tab_here();
+        let poll_state = shared.clone();
+        let poll_register = send_tab_here.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            for _ in 0..200 {
+                let delay = js_sys::Promise::new(&mut |resolve, _| {
+                    if let Some(window) = web_sys::window() {
+                        let _ = window
+                            .set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, 50);
+                    } else {
+                        let _ = resolve.call0(&JsValue::NULL);
+                    }
+                });
+                let _ = wasm_bindgen_futures::JsFuture::from(delay).await;
+                if poll_state.dropped.get() || poll_state.ready.get() {
+                    break;
+                }
+                poll_register();
+            }
+        });
+
+        let bridge = Rc::new_cyclic(|this: &std::rc::Weak<Self>| {
+            let network = Self::install_network_listeners(this);
+            Self {
+                worker,
+                shared,
+                next_id: Cell::new(1),
+                events: RefCell::new(Some(receiver)),
+                tab_channel: Some(tab_ch),
+                bus_channel: Some(bus),
+                tab_close_release: Some(tab_close_release),
+                _on_message: on_message,
+                _on_error: on_error,
+                _on_bus: Some(on_bus),
+                _on_tab: Some(on_tab),
+                _network: network,
+            }
+        });
+        if let Some(window) = web_sys::window() {
+            drop(bridge.call(Call::Network {
+                online: window.navigator().on_line(),
+            }));
+        }
+        Ok(bridge)
+    }
+
+    /// Starts a direct dedicated-worker bridge (used for guest share links and
+    /// environments without `BroadcastChannel`).
+    pub fn start_direct() -> Result<Rc<Self>, String> {
         let options = WorkerOptions::new();
         options.set_type(WorkerType::Module);
         let worker = Worker::new_with_options(&worker_url(WORKER)?, &options)
@@ -74,7 +386,7 @@ impl Bridge {
             match message {
                 WorkerMessage::Ready => {
                     state.ready.set(true);
-                    for request in state.queued.borrow_mut().drain(..) {
+                    for (_, request) in state.queued.borrow_mut().drain(..) {
                         let _ = target.post_message(&JsValue::from_str(&request));
                     }
                 }
@@ -109,36 +421,19 @@ impl Bridge {
         });
         worker.set_onerror(Some(on_error.as_ref().unchecked_ref()));
         let bridge = Rc::new_cyclic(|this: &std::rc::Weak<Self>| {
-            // The worker hears of the network from the page too, which every
-            // browser tells: it then drops or renews its connection at once.
-            let network = [true, false]
-                .map(|online| {
-                    let this = this.clone();
-                    Closure::<dyn FnMut()>::new(move || {
-                        if let Some(bridge) = this.upgrade() {
-                            drop(bridge.call(Call::Network { online }));
-                        }
-                    })
-                })
-                .into_iter()
-                .collect::<Vec<_>>();
-            if let Some(window) = web_sys::window() {
-                let _ = window.add_event_listener_with_callback(
-                    "online",
-                    network[0].as_ref().unchecked_ref(),
-                );
-                let _ = window.add_event_listener_with_callback(
-                    "offline",
-                    network[1].as_ref().unchecked_ref(),
-                );
-            }
+            let network = Self::install_network_listeners(this);
             Self {
                 worker,
                 shared,
                 next_id: Cell::new(1),
                 events: RefCell::new(Some(receiver)),
+                tab_channel: None,
+                bus_channel: None,
+                tab_close_release: None,
                 _on_message: on_message,
                 _on_error: on_error,
+                _on_bus: None,
+                _on_tab: None,
                 _network: network,
             }
         });
@@ -150,6 +445,27 @@ impl Bridge {
         Ok(bridge)
     }
 
+    fn install_network_listeners(this: &std::rc::Weak<Self>) -> Vec<Closure<dyn FnMut()>> {
+        let network = [true, false]
+            .map(|online| {
+                let this = this.clone();
+                Closure::<dyn FnMut()>::new(move || {
+                    if let Some(bridge) = this.upgrade() {
+                        drop(bridge.call(Call::Network { online }));
+                    }
+                })
+            })
+            .into_iter()
+            .collect::<Vec<_>>();
+        if let Some(window) = web_sys::window() {
+            let _ = window
+                .add_event_listener_with_callback("online", network[0].as_ref().unchecked_ref());
+            let _ = window
+                .add_event_listener_with_callback("offline", network[1].as_ref().unchecked_ref());
+        }
+        network
+    }
+
     /// Sends a request and returns its answer.
     pub fn call(&self, call: Call) -> impl Future<Output = Result<Reply, String>> + 'static {
         let id = self.next_id.get();
@@ -158,9 +474,14 @@ impl Bridge {
         self.shared.pending.borrow_mut().insert(id, sender);
         match serde_json::to_string(&Request { id, call }) {
             Ok(text) if self.shared.ready.get() => {
-                let _ = self.worker.post_message(&JsValue::from_str(&text));
+                if let Some(tab_ch) = &self.tab_channel {
+                    self.shared.in_flight.borrow_mut().insert(id, text.clone());
+                    post_broadcast_channel(tab_ch, &text);
+                } else {
+                    let _ = self.worker.post_message(&JsValue::from_str(&text));
+                }
             }
-            Ok(text) => self.shared.queued.borrow_mut().push(text),
+            Ok(text) => self.shared.queued.borrow_mut().push((id, text)),
             Err(error) => {
                 if let Some(sender) = self.shared.pending.borrow_mut().remove(&id) {
                     let _ = sender.send(Err(error.to_string()));
@@ -183,6 +504,7 @@ impl Bridge {
 
 impl Drop for Bridge {
     fn drop(&mut self) {
+        self.shared.dropped.set(true);
         if let Some(window) = web_sys::window() {
             let _ = window.remove_event_listener_with_callback(
                 "online",
@@ -193,7 +515,19 @@ impl Drop for Bridge {
                 self._network[1].as_ref().unchecked_ref(),
             );
         }
+        if let Some(release) = &self.tab_close_release
+            && let Some(func) = release.borrow_mut().take()
+        {
+            let _ = func.call0(&JsValue::NULL);
+        }
+        if let Some(tab_ch) = &self.tab_channel {
+            close_broadcast_channel(tab_ch);
+        }
+        if let Some(bus) = &self.bus_channel {
+            close_broadcast_channel(bus);
+        }
         self.shared.queued.borrow_mut().clear();
+        self.shared.in_flight.borrow_mut().clear();
         for (_, sender) in self.shared.pending.borrow_mut().drain() {
             let _ = sender.send(Err("the engine stopped".to_owned()));
         }
