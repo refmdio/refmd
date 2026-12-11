@@ -54,7 +54,7 @@ impl Encode for PreferenceEntry {
         match &self.value {
             Some(value) => {
                 writer.u8(1);
-                writer.opaque(1_048_576, value.as_bytes());
+                writer.opaque(3_145_728, value.as_bytes());
             }
             None => writer.u8(0),
         }
@@ -69,7 +69,7 @@ impl Decode for PreferenceEntry {
         let value = match reader.u8()? {
             0 => None,
             1 => {
-                let bytes = reader.opaque(0, 1_048_576)?;
+                let bytes = reader.opaque(0, 3_145_728)?;
                 Some(String::from_utf8(bytes.to_vec()).map_err(|_| Error::InvalidValue)?)
             }
             _ => return Err(Error::InvalidValue),
@@ -84,13 +84,13 @@ impl Decode for PreferenceEntry {
 
 impl Encode for PreferencesPayload {
     fn encode(&self, writer: &mut Writer) {
-        writer.vector(1024, &self.entries);
+        writer.vector(4_194_304, &self.entries);
     }
 }
 
 impl Decode for PreferencesPayload {
     fn decode(reader: &mut Reader<'_>) -> Result<Self, Error> {
-        let entries = reader.vector(0, 1024)?;
+        let entries = reader.vector(0, 4_194_304)?;
         Ok(Self { entries })
     }
 }
