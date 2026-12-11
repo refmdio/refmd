@@ -163,9 +163,7 @@ pub struct RenderedEditor<B: Hooks> {
     inline_text: String,
     inline_host: Option<(super::plugins::Host, String)>,
     #[allow(clippy::type_complexity)]
-    inline_views: Rc<
-        std::cell::RefCell<HashMap<String, Entity<super::plugins::view::PluginView>>>,
-    >,
+    inline_views: Rc<std::cell::RefCell<HashMap<String, Entity<super::plugins::view::PluginView>>>>,
     /// Others' carets in the block being edited, drawn as bars.
     caret_marks: Vec<presence::CaretMark>,
     /// The text of each rendered block as its Markdown view holds it, so
@@ -3768,10 +3766,8 @@ impl<B: Hooks> RenderedEditor<B> {
                                     "template": template,
                                     "data": data,
                                 });
-                                let cache_key = format!(
-                                    "{plugin}\0{part}\0{}\0{answer}",
-                                    base + range.start
-                                );
+                                let cache_key =
+                                    format!("{plugin}\0{part}\0{}\0{answer}", base + range.start);
                                 let view = self
                                     .inline_views
                                     .borrow_mut()
@@ -4906,13 +4902,18 @@ impl<B: Hooks> RenderedEditor<B> {
                             .text_color(cx.theme().link)
                             .child(format!("[{id}]")),
                     )
-                    .child(div().flex_1().min_w_0().child(self.render_inline_for_unit_at(
-                        ElementId::NamedInteger("rendered-inline".into(), index as u64),
-                        body,
-                        Some(unit.range.start + (source.len() - body.len())),
-                        false,
-                        cx,
-                    )))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(self.render_inline_for_unit_at(
+                                ElementId::NamedInteger("rendered-inline".into(), index as u64),
+                                body,
+                                Some(unit.range.start + (source.len() - body.len())),
+                                false,
+                                cx,
+                            )),
+                    )
                     .into_any_element()
             }
             LiveUnitKind::Callout {

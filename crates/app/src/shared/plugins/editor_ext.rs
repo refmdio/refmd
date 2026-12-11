@@ -378,7 +378,9 @@ fn looks_like_uri_list(text: &str) -> bool {
 }
 
 /// Converts a clipboard item into `(mime, text, content)` tuples for `editor.paste`.
-pub fn clipboard_paste_items(item: &ClipboardItem) -> Vec<(String, Option<String>, Option<Vec<u8>>)> {
+pub fn clipboard_paste_items(
+    item: &ClipboardItem,
+) -> Vec<(String, Option<String>, Option<Vec<u8>>)> {
     let mut out = Vec::new();
     if let Some(text) = item.text()
         && !text.is_empty()
@@ -862,8 +864,7 @@ impl<B: Hooks> Workbench<B> {
                         let Some(editor) = this.editor.clone() else {
                             return;
                         };
-                        let attachments =
-                            crate::shared::editor::clipboard_attachments_from(&item);
+                        let attachments = crate::shared::editor::clipboard_attachments_from(&item);
                         if !attachments.is_empty() {
                             editor.update(cx, |editor, cx| {
                                 editor.attach_pasted_items(attachments, None, window, cx);

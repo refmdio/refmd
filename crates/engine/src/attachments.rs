@@ -470,7 +470,9 @@ pub(crate) fn store_downloaded_chunk_in(
     accessed: Timestamp,
 ) -> Result<(), Error> {
     let chunk: AeadCiphertext = decode(bytes)?;
-    store_chunk(connection, workspace, attachment, index, &chunk, true, accessed)
+    store_chunk(
+        connection, workspace, attachment, index, &chunk, true, accessed,
+    )
 }
 
 pub(crate) fn attachment_status_for(

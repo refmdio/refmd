@@ -441,7 +441,9 @@ fn editor_ext_wiring_and_payload_schemas(cx: &mut gpui_kit::TestAppContext) {
     use std::rc::Rc;
 
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{AppContext as _, Bounds, ClipboardItem, Keystroke, WindowBounds, WindowOptions, px, size};
+    use gpui_kit::{
+        AppContext as _, Bounds, ClipboardItem, Keystroke, WindowBounds, WindowOptions, px, size,
+    };
 
     use crate::shared::{
         Backend, BackendEvent, DocumentItem, Features, Reply, SearchItem, WorkspaceItem,

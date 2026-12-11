@@ -120,7 +120,11 @@ async fn open_link(url: &str) -> Result<Reply, String> {
         }
         stop();
     }
-    let lock_name = format!("refmd-guest-{}-{}", encode_id(&workspace), encode_id(&link_id));
+    let lock_name = format!(
+        "refmd-guest-{}-{}",
+        encode_id(&workspace),
+        encode_id(&link_id)
+    );
     if !tabs::acquire_named(&lock_name, false).await? {
         return Err("This link is open in another tab.".into());
     }

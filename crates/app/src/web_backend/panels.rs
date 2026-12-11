@@ -305,10 +305,7 @@ pub fn guest_document_commands<T: Transport>(
     commands
 }
 
-fn comments_toggle_button<T: Transport>(
-    this: &Bench<T>,
-    cx: &mut Context<Bench<T>>,
-) -> AnyElement {
+fn comments_toggle_button<T: Transport>(this: &Bench<T>, cx: &mut Context<Bench<T>>) -> AnyElement {
     let comments = this.comments_shown();
     Button::new("toggle-comments")
         .small()

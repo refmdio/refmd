@@ -386,14 +386,13 @@ impl<B: Hooks> Workbench<B> {
                     .unwrap_or_default()
             });
             let paste_workbench = cx.entity().downgrade();
-            let paste_handler: super::editor::PasteHandler =
-                Rc::new(move |item, window, cx| {
-                    paste_workbench
-                        .update(cx, |workbench, cx| {
-                            workbench.dispatch_plugin_clipboard_paste(item, window, cx)
-                        })
-                        .unwrap_or(false)
-                });
+            let paste_handler: super::editor::PasteHandler = Rc::new(move |item, window, cx| {
+                paste_workbench
+                    .update(cx, |workbench, cx| {
+                        workbench.dispatch_plugin_clipboard_paste(item, window, cx)
+                    })
+                    .unwrap_or(false)
+            });
             let nvim_runtime = self.nvim_runtime.clone();
             let nvim_rel = self.nvim_relative_line_numbers;
             let editor = cx.new(|cx| {

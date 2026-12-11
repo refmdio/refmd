@@ -1522,9 +1522,7 @@ impl Render for WebShell {
                         Button::new("use-here")
                             .primary()
                             .label(tr("web.try_again"))
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.start(window, cx)),
-                            ),
+                            .on_click(cx.listener(|this, _, window, cx| this.start(window, cx))),
                     )
                     .into_any_element()
             }

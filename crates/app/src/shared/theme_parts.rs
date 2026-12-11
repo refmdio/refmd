@@ -985,7 +985,11 @@ pub fn content_chain(mode: &'static str) -> Chain {
 }
 
 /// The part of a rendered unit of a document, by what it holds.
-pub fn block_part(kind: &super::rendered_markdown::LiveUnitKind, source: &str, plugin: bool) -> PartName {
+pub fn block_part(
+    kind: &super::rendered_markdown::LiveUnitKind,
+    source: &str,
+    plugin: bool,
+) -> PartName {
     use super::rendered_markdown::LiveUnitKind;
     match kind {
         LiveUnitKind::Heading(level) => {

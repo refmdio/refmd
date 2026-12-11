@@ -789,10 +789,12 @@ impl<B: Hooks> Workbench<B> {
                                 .icon(Icon::new(Lucide::X))
                                 .tooltip(tr("tabs.close"))
                                 .accessibility_label(tr("tabs.close"))
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.close_tab(pane_id, index, window, cx);
-                                    cx.notify();
-                                })),
+                                .on_click(cx.listener(
+                                    move |this, _, window, cx| {
+                                        this.close_tab(pane_id, index, window, cx);
+                                        cx.notify();
+                                    },
+                                )),
                             )
                         }),
                 )
@@ -910,39 +912,41 @@ impl<B: Hooks> Workbench<B> {
                                     .child(tabs_label)
                                     .child(Icon::new(Lucide::ChevronDown).xsmall()),
                             )
-                            .dropdown_menu_with_anchor(Anchor::BottomLeft, move |mut menu, _, _| {
-                                let wb = this.clone();
-                                menu = menu.item(
-                                    PopupMenuItem::new(tr("tabs.new_tab")).on_click(
-                                        move |_, window, cx| {
-                                            wb.update(cx, |this, cx| {
-                                                this.shell.mobile_sheet = MobileSheet::None;
-                                                this.editing.layout.focus(pane_id);
-                                                this.new_tab(window, cx);
-                                            })
-                                            .ok();
-                                        },
-                                    ),
-                                );
-                                if tab_count > 1 {
+                            .dropdown_menu_with_anchor(
+                                Anchor::BottomLeft,
+                                move |mut menu, _, _| {
                                     let wb = this.clone();
-                                    menu = menu.separator().item(
-                                        PopupMenuItem::new(tr("tabs.close_others")).on_click(
+                                    menu =
+                                        menu.item(PopupMenuItem::new(tr("tabs.new_tab")).on_click(
                                             move |_, window, cx| {
                                                 wb.update(cx, |this, cx| {
-                                                    this.close_other_tabs(
-                                                        pane_id, active, window, cx,
-                                                    );
                                                     this.shell.mobile_sheet = MobileSheet::None;
-                                                    cx.notify();
+                                                    this.editing.layout.focus(pane_id);
+                                                    this.new_tab(window, cx);
                                                 })
                                                 .ok();
                                             },
-                                        ),
-                                    );
-                                }
-                                menu
-                            }),
+                                        ));
+                                    if tab_count > 1 {
+                                        let wb = this.clone();
+                                        menu = menu.separator().item(
+                                            PopupMenuItem::new(tr("tabs.close_others")).on_click(
+                                                move |_, window, cx| {
+                                                    wb.update(cx, |this, cx| {
+                                                        this.close_other_tabs(
+                                                            pane_id, active, window, cx,
+                                                        );
+                                                        this.shell.mobile_sheet = MobileSheet::None;
+                                                        cx.notify();
+                                                    })
+                                                    .ok();
+                                                },
+                                            ),
+                                        );
+                                    }
+                                    menu
+                                },
+                            ),
                     )
                     .child(
                         Button::new("mobile-tabs-done")
@@ -1134,13 +1138,7 @@ impl<B: Hooks> Workbench<B> {
                             .pb_2()
                             .flex()
                             .justify_center()
-                            .child(
-                                div()
-                                    .w(px(36.))
-                                    .h(px(4.))
-                                    .rounded_full()
-                                    .bg(theme.border),
-                            ),
+                            .child(div().w(px(36.)).h(px(4.)).rounded_full().bg(theme.border)),
                     )
                     .child(
                         v_flex()
@@ -1401,7 +1399,9 @@ fn toggle_wrap_selection<T: TextInput>(
         return;
     }
     let selected = &text[start..end];
-    if !selected.is_empty() && selected.starts_with(prefix) && selected.ends_with(suffix)
+    if !selected.is_empty()
+        && selected.starts_with(prefix)
+        && selected.ends_with(suffix)
         && selected.len() >= prefix.len() + suffix.len()
     {
         let inner = &selected[prefix.len()..selected.len() - suffix.len()];

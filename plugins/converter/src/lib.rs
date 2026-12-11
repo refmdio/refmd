@@ -274,7 +274,9 @@ mod tests {
     fn activates_and_deactivates_cleanly() {
         let mut plugin = Converter;
         assert_eq!(
-            plugin.handle("plugin.activate", json!({})).expect("activate"),
+            plugin
+                .handle("plugin.activate", json!({}))
+                .expect("activate"),
             Value::Null
         );
         assert_eq!(

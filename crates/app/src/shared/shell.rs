@@ -1915,7 +1915,8 @@ impl<B: Hooks> Workbench<B> {
             .active_tab()
             .and_then(|tab| tab.document())
             .is_some();
-        let mobile_pill = full.then(|| self.render_mobile_right_view_pill(has_details, has_doc, cx));
+        let mobile_pill =
+            full.then(|| self.render_mobile_right_view_pill(has_details, has_doc, cx));
         let mobile_footer = full.then(|| self.render_mobile_right_footer(cx)).flatten();
         if let Some(side) = side {
             return self.right_sidebar_frame(full, header, side, mobile_pill, mobile_footer, cx);
@@ -2041,10 +2042,8 @@ impl<B: Hooks> Workbench<B> {
                             menu = menu.item(PopupMenuItem::new(title).checked(selected).on_click(
                                 move |_, window, cx| {
                                     let own = own.clone();
-                                    wb.update(cx, |this, cx| {
-                                        this.open_own_view(&own, window, cx)
-                                    })
-                                    .ok();
+                                    wb.update(cx, |this, cx| this.open_own_view(&own, window, cx))
+                                        .ok();
                                 },
                             ));
                         }
@@ -2152,10 +2151,8 @@ impl<B: Hooks> Workbench<B> {
                             menu = menu.item(PopupMenuItem::new(title).checked(selected).on_click(
                                 move |_, window, cx| {
                                     let own = own.clone();
-                                    wb.update(cx, |this, cx| {
-                                        this.open_own_view(&own, window, cx)
-                                    })
-                                    .ok();
+                                    wb.update(cx, |this, cx| this.open_own_view(&own, window, cx))
+                                        .ok();
                                 },
                             ));
                         }
@@ -2166,7 +2163,11 @@ impl<B: Hooks> Workbench<B> {
     }
 
     fn render_mobile_right_footer(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let tab = self.editing.layout.active_tab().filter(|t| t.page.is_some())?;
+        let tab = self
+            .editing
+            .layout
+            .active_tab()
+            .filter(|t| t.page.is_some())?;
         let title = self.tab_title(tab);
         let count_line = self.editor.as_ref().map(|editor| {
             let text = editor.read(cx).body().read(cx).value();

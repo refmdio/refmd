@@ -190,8 +190,14 @@ impl Engine {
     pub fn open_presence(&self, workspace: Id, resource: Id, bytes: &[u8]) -> Result<Peer, Error> {
         let view = self.workspace(&workspace).ok_or(Error::NoWorkspace)?;
         let (_, own, _, _) = self.identity()?;
-        let (device, state, anchor, head) =
-            open_presence_message(self.store().connection(), view, workspace, resource, own, bytes)?;
+        let (device, state, anchor, head) = open_presence_message(
+            self.store().connection(),
+            view,
+            workspace,
+            resource,
+            own,
+            bytes,
+        )?;
         let account = self.members(workspace)?.into_iter().find_map(|member| {
             self.account_log(&member.account)?
                 .devices()
@@ -272,9 +278,8 @@ pub(crate) fn open_presence_message(
         .ok_or(Error::Refused("no key for the document"))?;
     accept_presence(&message, keys, view.log().current())
         .map_err(|_| Error::Refused("presence"))?;
-    let key =
-        document::resource_key(connection, workspace, resource, message.context.key_version)?
-            .ok_or(Error::Refused("no key for the document"))?;
+    let key = document::resource_key(connection, workspace, resource, message.context.key_version)?
+        .ok_or(Error::Refused("no key for the document"))?;
     let plaintext = open_presence(&message, &key)?;
     let state: PresenceState = decode(&plaintext)?;
     let device = message.ciphertext.sender_certificate;

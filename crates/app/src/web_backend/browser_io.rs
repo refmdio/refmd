@@ -39,15 +39,16 @@ pub fn call(target: &JsValue, method: &str, arguments: &[JsValue]) -> Result<JsV
 }
 
 pub async fn wait(promise: JsValue) -> Result<JsValue, String> {
-    JsFuture::from(Promise::from(promise))
-        .await
-        .map_err(error)
+    JsFuture::from(Promise::from(promise)).await.map_err(error)
 }
 
 /// Synchronously creates and clicks an `<input type="file">` (preserving user
 /// activation) and returns `(input, chosen_promise)` that resolves on `change`
 /// or `cancel`.
-pub fn open_file_input(accept: Option<&str>, directory: bool) -> Result<(JsValue, Promise), String> {
+pub fn open_file_input(
+    accept: Option<&str>,
+    directory: bool,
+) -> Result<(JsValue, Promise), String> {
     let document = get(&js_sys::global(), "document")?;
     let input = call(&document, "createElement", &[JsValue::from_str("input")])?;
     set(&input, "type", &JsValue::from_str("file"))?;

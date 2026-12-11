@@ -223,9 +223,9 @@ pub fn parse_invitation_accepted(payload: &Payload) -> Option<ScopeEvent> {
     let email = value["email"].as_str()?.to_owned();
     let account = value["account"].as_str().and_then(decode_id)?;
     let workspace = value["workspace"].as_str().and_then(decode_id)?;
-    let invitation = value["invitation"].as_str().and_then(|text| {
-        decode(&Base64UrlUnpadded::decode_vec(text).ok()?).ok()
-    });
+    let invitation = value["invitation"]
+        .as_str()
+        .and_then(|text| decode(&Base64UrlUnpadded::decode_vec(text).ok()?).ok());
     Some(ScopeEvent::InvitationAccepted {
         email,
         account,
@@ -348,7 +348,9 @@ fn reply_reason(reply: &phoenix_channel_client::Reply) -> String {
 pub async fn flush_channel<C: ChannelRpc>(
     channel: &C,
     scope: Scope,
-    mut with_engine: impl FnMut(&mut dyn FnMut(&mut Engine) -> Result<(), Error>) -> Result<(), ClientError>,
+    mut with_engine: impl FnMut(
+        &mut dyn FnMut(&mut Engine) -> Result<(), Error>,
+    ) -> Result<(), ClientError>,
 ) -> Result<Vec<Sent>, ClientError> {
     let mut queued = Vec::new();
     with_engine(&mut |engine| {
@@ -389,7 +391,9 @@ pub async fn request_account_records_on<C: ChannelRpc>(
     channel: &C,
     account: Id,
     from: u64,
-    mut with_engine: impl FnMut(&mut dyn FnMut(&mut Engine) -> Result<Changes, Error>) -> Result<Changes, ClientError>,
+    mut with_engine: impl FnMut(
+        &mut dyn FnMut(&mut Engine) -> Result<Changes, Error>,
+    ) -> Result<Changes, ClientError>,
 ) -> Result<Changes, ClientError> {
     let mut request = account.0.to_vec();
     request.extend_from_slice(&from.to_be_bytes());
@@ -413,7 +417,9 @@ pub async fn fetch_resource_on<C: ChannelRpc>(
     channel: &C,
     scope: Scope,
     resource: Id,
-    mut with_engine: impl FnMut(&mut dyn FnMut(&mut Engine) -> Result<Changes, Error>) -> Result<Changes, ClientError>,
+    mut with_engine: impl FnMut(
+        &mut dyn FnMut(&mut Engine) -> Result<Changes, Error>,
+    ) -> Result<Changes, ClientError>,
 ) -> Result<Changes, ClientError> {
     let Scope::Workspace(workspace) = scope else {
         return Ok(Changes::default());

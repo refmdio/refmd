@@ -44,8 +44,10 @@ impl ViewState {
 
     fn save(&self) {
         if self.editable {
-            let _ =
-                refmd_plugin_sdk::save_document_if_changed(&self.document, &self.board.to_document());
+            let _ = refmd_plugin_sdk::save_document_if_changed(
+                &self.document,
+                &self.board.to_document(),
+            );
         }
     }
 

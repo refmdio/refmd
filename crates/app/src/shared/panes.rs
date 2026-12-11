@@ -962,16 +962,23 @@ impl<B: Hooks> Workbench<B> {
                       command: Command,
                       first: bool,
                       cx: &mut Context<Self>| {
-            let shortcut = (!narrow).then(|| {
-                keymap
-                    .shortcut(command)
-                    .and_then(|shortcut| commands::keystroke(&shortcut))
-            }).flatten();
+            let shortcut = (!narrow)
+                .then(|| {
+                    keymap
+                        .shortcut(command)
+                        .and_then(|shortcut| commands::keystroke(&shortcut))
+                })
+                .flatten();
             Button::new(id)
                 .outline()
-                .when(narrow, |this| this.w_full().h(px(48.)).rounded(px(10.)).px_4())
+                .when(narrow, |this| {
+                    this.w_full().h(px(48.)).rounded(px(10.)).px_4()
+                })
                 .when(!narrow, |this| {
-                    this.rounded(px(999.)).min_w(rems(10.5)).h(rems(2.375)).px_3()
+                    this.rounded(px(999.))
+                        .min_w(rems(10.5))
+                        .h(rems(2.375))
+                        .px_3()
                 })
                 .accessibility_label(label.clone())
                 .when(first && focused, |this| this.track_focus(&empty_focus))
@@ -1010,9 +1017,14 @@ impl<B: Hooks> Workbench<B> {
                     let icon = kind.icon.icon();
                     Button::new(id)
                         .outline()
-                        .when(narrow, |this| this.w_full().h(px(48.)).rounded(px(10.)).px_4())
+                        .when(narrow, |this| {
+                            this.w_full().h(px(48.)).rounded(px(10.)).px_4()
+                        })
                         .when(!narrow, |this| {
-                            this.rounded(px(999.)).min_w(rems(10.5)).h(rems(2.375)).px_3()
+                            this.rounded(px(999.))
+                                .min_w(rems(10.5))
+                                .h(rems(2.375))
+                                .px_3()
                         })
                         .accessibility_label(label.clone())
                         .child(
