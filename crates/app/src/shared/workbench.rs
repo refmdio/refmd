@@ -12,7 +12,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::{DialogAction, DialogClose, DialogFooter};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu};
 use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
@@ -29,6 +29,7 @@ use super::theme_parts::{PartName, Themed as _, area_layer, chain, within};
 use super::theme_style::States;
 use crate::i18n::{tr, tr_with};
 
+mod mobile;
 mod render;
 mod route;
 mod widgets;
@@ -2500,6 +2501,10 @@ impl<B: Hooks> Workbench<B> {
         self.place = Place::Nothing;
         self.folder = document.parent;
         self.sidebar_open = false;
+        self.shell.mobile_sheet = crate::shared::shell::MobileSheet::None;
+        if self.shell.narrow {
+            self.shell.right_open = false;
+        }
         self.open_tab(workspace, resource, &document.title, window, cx);
     }
 

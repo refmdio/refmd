@@ -1323,6 +1323,11 @@ impl<B: Hooks> RenderedEditor<B> {
         &self.input
     }
 
+    /// The active block's textarea when a unit is currently open for editing.
+    pub fn active_input(&self) -> Option<Entity<TextareaState>> {
+        self.active.is_some().then(|| self.input.clone())
+    }
+
     /// Whether focus is in the rendered editor or its active block input.
     pub fn is_focused(&self, window: &Window, cx: &App) -> bool {
         self.focus.is_focused(window) || self.input.focus_handle(cx).is_focused(window)

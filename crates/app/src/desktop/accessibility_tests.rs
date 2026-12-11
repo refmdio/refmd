@@ -1096,3 +1096,167 @@ fn the_new_device_screen_has_a_heading_and_focus_follows_the_request(cx: &mut Te
     );
     focused_on(cx, Enrolling::Declined, "ask-again");
 }
+
+/// Mobile shell in narrow viewports: single 48px top bar (no duplicate pane
+/// header), 6-button floating pill bottom navigation bar (Back, Forward,
+/// Search, New note, Tabs `[N]`, Menu), 2-column Tab Switcher overlay, Ribbon
+/// bottom sheet, and slide-over drawers with bottom view-switcher pills.
+#[gpui_kit::test]
+fn mobile_shell_navigation_tabs_ribbon_and_drawers(cx: &mut TestAppContext) {
+    init(cx);
+    cx.update(crate::bind_keys);
+    let (backend, engine) = local_backend();
+    let workspace = engine.lock().unwrap().create_workspace("Notes", 2).unwrap();
+    backend.changed();
+    let plan = engine
+        .lock()
+        .unwrap()
+        .create_document(workspace, "Plan", KIND_MARKDOWN, None, 3)
+        .unwrap();
+    let diary = engine
+        .lock()
+        .unwrap()
+        .create_document(workspace, "Diary", KIND_MARKDOWN, None, 4)
+        .unwrap();
+    backend.changed();
+
+    let options = gpui_kit::WindowOptions {
+        window_bounds: Some(gpui_kit::WindowBounds::Windowed(gpui_kit::Bounds {
+            origin: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
+            size: gpui_kit::size(gpui_kit::px(390.), gpui_kit::px(844.)),
+        })),
+        ..window_options()
+    };
+    let (handle, workbench) = {
+        let backend = Rc::clone(&backend);
+        crate::shared::open_test_window(options, cx, |window, cx| {
+            cx.new(|cx| Workbench::new(backend, window, cx))
+        })
+        .expect("open mobile test window")
+    };
+    cx.run_until_parked();
+
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |wb, cx| {
+            wb.open_document(plan.into(), window, cx);
+        });
+        window.render_frame(cx);
+        // Single top bar only — no duplicate desktop view-header in narrow mode.
+        assert!(window.try_find("mobile-bottom-bar").is_some());
+        assert!(window.try_find("mobile-nav-back").is_some());
+        assert!(window.try_find("mobile-nav-forward").is_some());
+        assert!(window.try_find("mobile-nav-search").is_some());
+        assert!(window.try_find("mobile-nav-new").is_some());
+        assert!(window.try_find("mobile-nav-tabs").is_some());
+        assert!(window.try_find("mobile-nav-ribbon").is_some());
+        assert!(
+            window
+                .try_find(gpui_kit::ElementId::NamedInteger("view-header".into(), 1))
+                .is_none(),
+            "duplicate desktop view-header should not render on mobile"
+        );
+    })
+    .unwrap();
+
+    // Open a second tab via the full-screen Tab Switcher overlay.
+    cx.update_window(handle, |_, window, cx| {
+        window.click("mobile-nav-tabs", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("mobile-tab-switcher-overlay").is_some());
+        assert!(window.try_find("mobile-tabs-count").is_some());
+        assert!(window.try_find("mobile-tabs-done").is_some());
+        window.click("mobile-tabs-new", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |wb, cx| wb.open_document(diary.into(), window, cx));
+        window.render_frame(cx);
+        // Re-open Tab Switcher and switch back to the first tab ("Plan").
+        window.click("mobile-nav-tabs", cx);
+        window.render_frame(cx);
+        assert!(
+            window
+                .try_find(gpui_kit::ElementId::NamedInteger(
+                    "mobile-tab-card".into(),
+                    0
+                ))
+                .is_some()
+        );
+        assert!(
+            window
+                .try_find(gpui_kit::ElementId::NamedInteger(
+                    "mobile-tab-card".into(),
+                    1
+                ))
+                .is_some()
+        );
+        window.click(
+            gpui_kit::ElementId::NamedInteger("mobile-tab-open".into(), 0),
+            cx,
+        );
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("mobile-tab-switcher-overlay").is_none());
+        assert_eq!(
+            workbench
+                .read(cx)
+                .editor()
+                .map(|editor| editor.read(cx).resource()),
+            Some(plan.into())
+        );
+    })
+    .unwrap();
+
+    // Open and close the Ribbon bottom sheet.
+    cx.update_window(handle, |_, window, cx| {
+        window.click("mobile-nav-ribbon", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("mobile-ribbon-overlay").is_some());
+        assert!(window.try_find("mobile-ribbon-settings").is_some());
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("mobile-ribbon-overlay").is_none());
+    })
+    .unwrap();
+
+    // Open left slide-over drawer (with bottom view-switcher pill and counts), then close.
+    cx.update_window(handle, |_, window, cx| {
+        window.click("toggle-sidebar", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("left-sidebar").is_some());
+        assert!(window.try_find("mobile-left-view-pill").is_some());
+        assert!(window.try_find("mobile-drawer-counts").is_some());
+        window.click("toggle-sidebar", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("left-sidebar").is_none());
+    })
+    .unwrap();
+
+    // Open right slide-over drawer (with bottom view-switcher pill and footer), then close.
+    cx.update_window(handle, |_, window, cx| {
+        window.click("toggle-right-sidebar", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("right-sidebar").is_some());
+        assert!(window.try_find("mobile-right-view-pill").is_some());
+        assert!(window.try_find("mobile-right-footer").is_some());
+        window.click("toggle-right-sidebar", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("right-sidebar").is_none());
+    })
+    .unwrap();
+
+    // Tapping Search in the bottom pill opens the left drawer on Search.
+    cx.update_window(handle, |_, window, cx| {
+        window.click("mobile-nav-search", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("left-sidebar").is_some());
+        window.click("toggle-sidebar", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("left-sidebar").is_none());
+    })
+    .unwrap();
+}

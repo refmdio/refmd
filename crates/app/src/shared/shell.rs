@@ -66,6 +66,17 @@ pub enum SortOrder {
     NameDescending,
 }
 
+/// Which mobile sheet is currently open in narrow viewports.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MobileSheet {
+    #[default]
+    None,
+    /// Full-screen Tab Switcher opened by tapping the `[N]` tab count button.
+    Tabs,
+    /// Slide-up Ribbon action sheet opened by tapping `≡` in the bottom bar.
+    Ribbon,
+}
+
 /// What the frame shows.
 pub struct Shell {
     pub left_open: bool,
@@ -91,9 +102,13 @@ pub struct Shell {
     /// The document or folder being renamed in the tree, with the field of
     /// its new name.
     pub renaming: Option<(ItemId, Entity<InputState>, Subscription)>,
-    /// Whether the window is narrow, where the sidebars take turns with the
-    /// document and a bar above them holds their toggles.
+    /// Whether the window is narrow (mobile layout: single top bar, floating
+    /// pill navigation bar, slide-over drawers, and tab switcher / ribbon sheets).
     pub narrow: bool,
+    /// Which mobile overlay sheet is active in narrow viewports.
+    pub mobile_sheet: MobileSheet,
+    /// Starting point of an in-progress horizontal swipe gesture on narrow viewports.
+    pub mobile_swipe: Option<Point<Pixels>>,
     /// Where a tab or document being dragged would drop now.
     pub drop: Option<super::dragging::DropTarget>,
     /// The comments view, once shown, and what it asks of the workbench.
@@ -116,6 +131,8 @@ impl Default for Shell {
             share_aside: false,
             renaming: None,
             narrow: false,
+            mobile_sheet: MobileSheet::None,
+            mobile_swipe: None,
             drop: None,
             comments: None,
         }
@@ -734,15 +751,31 @@ impl<B: Hooks> Workbench<B> {
             .into_any_element()
     }
 
-    /// Opens or closes the left sidebar.
+    /// Opens or closes the left sidebar (in narrow mode, toggles the mobile
+    /// left drawer and dismisses any competing right drawer or mobile sheet).
     pub fn toggle_left_sidebar(&mut self, cx: &mut Context<Self>) {
-        self.shell.left_open = !self.shell.left_open;
+        if self.shell.narrow {
+            let opening = !self.sidebar_open;
+            self.sidebar_open = opening;
+            if opening {
+                self.shell.right_open = false;
+                self.shell.mobile_sheet = MobileSheet::None;
+            }
+        } else {
+            self.shell.left_open = !self.shell.left_open;
+        }
         cx.notify();
     }
 
-    /// Opens or closes the right sidebar.
+    /// Opens or closes the right sidebar (in narrow mode, toggles the mobile
+    /// right drawer and dismisses any competing left drawer or mobile sheet).
     pub fn toggle_right_sidebar(&mut self, cx: &mut Context<Self>) {
-        self.shell.right_open = !self.shell.right_open;
+        let opening = !self.shell.right_open;
+        self.shell.right_open = opening;
+        if self.shell.narrow && opening {
+            self.sidebar_open = false;
+            self.shell.mobile_sheet = MobileSheet::None;
+        }
         cx.notify();
     }
 
@@ -933,20 +966,18 @@ impl<B: Hooks> Workbench<B> {
                 selected,
             ));
         }
-        let header = self.sidebar_header(
-            "left-views",
-            views,
-            (!full && (!ribbon_shown(cx) || cfg!(target_os = "macos")))
-                .then(|| self.left_toggle(cx)),
-            if !full {
-                macos_header_left_inset(ribbon_shown(cx))
-            } else {
-                px(0.)
-            },
-            None,
-            !full,
-            cx,
-        );
+        let header = (!full).then(|| {
+            self.sidebar_header(
+                "left-views",
+                views,
+                (!ribbon_shown(cx) || cfg!(target_os = "macos")).then(|| self.left_toggle(cx)),
+                macos_header_left_inset(ribbon_shown(cx)),
+                None,
+                true,
+                cx,
+            )
+        });
+        let mobile_pill = full.then(|| self.render_mobile_left_view_pill(cx));
         let body = match left {
             LeftView::Files => self.render_files(cx),
             LeftView::Search => self.render_search(cx),
@@ -956,8 +987,25 @@ impl<B: Hooks> Workbench<B> {
                 .render_left_view()
                 .unwrap_or_else(|| self.render_files(cx)),
         };
+        let mobile_counts = full.then(|| {
+            let files = self.documents.iter().filter(|doc| !doc.is_folder()).count();
+            let folders = self.documents.iter().filter(|doc| doc.is_folder()).count();
+            div()
+                .id("mobile-drawer-counts")
+                .test_support()
+                .px_3()
+                .pb_2()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(format!(
+                    "{}, {}",
+                    crate::i18n::count("count.files", files),
+                    crate::i18n::count("count.folders", folders),
+                ))
+        });
         let sidebar = v_flex()
             .id("left-sidebar")
+            .test_support()
             .role(Role::Navigation)
             .aria_label(tr("shell.left_sidebar"))
             .when(full, |this| this.w_full())
@@ -968,9 +1016,11 @@ impl<B: Hooks> Workbench<B> {
             .border_r_1()
             .border_color(cx.theme().sidebar_border)
             .themed(&chain(&["window", "sidebar"]), cx)
-            .child(header)
+            .children(header)
             .child(div().flex_1().min_h_0().child(body))
-            .child(self.render_workspace_profile(cx));
+            .children(mobile_pill)
+            .child(self.render_workspace_profile(cx))
+            .children(mobile_counts);
         // A theme's image is drawn behind the sidebar (themes section 7).
         match area_layer(&chain(&["window", "sidebar"]), window, cx) {
             Some(layer) => div()
@@ -1847,17 +1897,28 @@ impl<B: Hooks> Workbench<B> {
         let side = (right == RightView::Plugin)
             .then(|| self.render_side_view())
             .flatten();
-        let header = self.sidebar_header(
-            "right-views",
-            views,
-            None,
-            px(0.),
-            (!full).then(|| window_controls(window, cx)).flatten(),
-            !full,
-            cx,
-        );
+        let header = (!full).then(|| {
+            self.sidebar_header(
+                "right-views",
+                views,
+                None,
+                px(0.),
+                window_controls(window, cx),
+                true,
+                cx,
+            )
+        });
+        let has_details = details.is_some();
+        let has_doc = self
+            .editing
+            .layout
+            .active_tab()
+            .and_then(|tab| tab.document())
+            .is_some();
+        let mobile_pill = full.then(|| self.render_mobile_right_view_pill(has_details, has_doc, cx));
+        let mobile_footer = full.then(|| self.render_mobile_right_footer(cx)).flatten();
         if let Some(side) = side {
-            return self.right_sidebar_frame(full, header, side, cx);
+            return self.right_sidebar_frame(full, header, side, mobile_pill, mobile_footer, cx);
         }
         let body = match (right, comments, details) {
             (RightView::Comments, Some(comments), _) => comments.into_any_element(),
@@ -1884,18 +1945,281 @@ impl<B: Hooks> Workbench<B> {
             _ => self.render_outline(cx),
         };
         let _ = window;
-        self.right_sidebar_frame(full, header, body, cx)
+        self.right_sidebar_frame(full, header, body, mobile_pill, mobile_footer, cx)
+    }
+
+    fn render_mobile_left_view_pill(&self, cx: &mut Context<Self>) -> AnyElement {
+        let left = self.shell.left;
+        let current_label: SharedString = match left {
+            LeftView::Files => tr("shell.files"),
+            LeftView::Search => tr("shell.search"),
+            LeftView::Bookmarks => tr("core_plugins.bookmarks"),
+            LeftView::Plugin => self
+                .own_views()
+                .into_iter()
+                .find(|own| {
+                    own.left
+                        && self.shell.left_plugin.as_ref()
+                            == Some(&(own.plugin.clone(), own.id.clone()))
+                })
+                .map(|own| SharedString::from(own.title))
+                .unwrap_or_else(|| tr("shell.files")),
+        };
+        let this = cx.entity().downgrade();
+        let bookmarks_on = self.core_plugins.bookmarks;
+        let own_views: Vec<_> = self
+            .own_views()
+            .into_iter()
+            .filter(|own| own.left)
+            .collect();
+        let active_plugin = self.shell.left_plugin.clone();
+        h_flex()
+            .w_full()
+            .flex_none()
+            .justify_center()
+            .py_2()
+            .child(
+                Button::new("mobile-left-view-pill")
+                    .outline()
+                    .rounded_full()
+                    .h(px(36.))
+                    .px_4()
+                    .accessibility_label(tr("mobile.switch_view"))
+                    .child(
+                        h_flex()
+                            .gap_1p5()
+                            .items_center()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(current_label)
+                            .child(Icon::new(Lucide::ChevronUp).xsmall()),
+                    )
+                    .dropdown_menu_with_anchor(Anchor::BottomLeft, move |mut menu, _, _| {
+                        let wb = this.clone();
+                        menu = menu.item(
+                            PopupMenuItem::new(tr("shell.files"))
+                                .checked(left == LeftView::Files)
+                                .on_click(move |_, _, cx| {
+                                    wb.update(cx, |this, cx| {
+                                        this.show_left_view(LeftView::Files, cx)
+                                    })
+                                    .ok();
+                                }),
+                        );
+                        let wb = this.clone();
+                        menu = menu.item(
+                            PopupMenuItem::new(tr("shell.search"))
+                                .checked(left == LeftView::Search)
+                                .on_click(move |_, window, cx| {
+                                    wb.update(cx, |this, cx| {
+                                        this.show_left_view(LeftView::Search, cx);
+                                        this.search
+                                            .update(cx, |search, cx| search.focus(window, cx));
+                                    })
+                                    .ok();
+                                }),
+                        );
+                        if bookmarks_on {
+                            let wb = this.clone();
+                            menu = menu.item(
+                                PopupMenuItem::new(tr("core_plugins.bookmarks"))
+                                    .checked(left == LeftView::Bookmarks)
+                                    .on_click(move |_, _, cx| {
+                                        wb.update(cx, |this, cx| {
+                                            this.show_left_view(LeftView::Bookmarks, cx)
+                                        })
+                                        .ok();
+                                    }),
+                            );
+                        }
+                        for own in own_views.clone() {
+                            let selected = left == LeftView::Plugin
+                                && active_plugin.as_ref()
+                                    == Some(&(own.plugin.clone(), own.id.clone()));
+                            let wb = this.clone();
+                            let title = SharedString::from(own.title.clone());
+                            menu = menu.item(PopupMenuItem::new(title).checked(selected).on_click(
+                                move |_, window, cx| {
+                                    let own = own.clone();
+                                    wb.update(cx, |this, cx| {
+                                        this.open_own_view(&own, window, cx)
+                                    })
+                                    .ok();
+                                },
+                            ));
+                        }
+                        menu
+                    }),
+            )
+            .into_any_element()
+    }
+
+    fn render_mobile_right_view_pill(
+        &self,
+        has_details: bool,
+        has_doc: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let right = self.shell.right;
+        let current_label: SharedString = match right {
+            RightView::Outline => tr("shell.outline"),
+            RightView::Links => tr("shell.links"),
+            RightView::Comments => tr("comments.title"),
+            RightView::Plugin => self
+                .own_views()
+                .into_iter()
+                .find(|own| {
+                    own.sidebar
+                        && self.shell.right_plugin.as_ref()
+                            == Some(&(own.plugin.clone(), own.id.clone()))
+                })
+                .map(|own| SharedString::from(own.title))
+                .unwrap_or_else(|| tr("shell.outline")),
+        };
+        let this = cx.entity().downgrade();
+        let outline_on = self.core_plugins.outline;
+        let own_views: Vec<_> = self
+            .own_views()
+            .into_iter()
+            .filter(|own| own.sidebar)
+            .collect();
+        let active_plugin = self.shell.right_plugin.clone();
+        h_flex()
+            .w_full()
+            .flex_none()
+            .justify_center()
+            .py_2()
+            .child(
+                Button::new("mobile-right-view-pill")
+                    .outline()
+                    .rounded_full()
+                    .h(px(36.))
+                    .px_4()
+                    .accessibility_label(tr("mobile.switch_view"))
+                    .child(
+                        h_flex()
+                            .gap_1p5()
+                            .items_center()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(current_label)
+                            .child(Icon::new(Lucide::ChevronUp).xsmall()),
+                    )
+                    .dropdown_menu_with_anchor(Anchor::BottomLeft, move |mut menu, _, _| {
+                        if outline_on {
+                            let wb = this.clone();
+                            menu = menu.item(
+                                PopupMenuItem::new(tr("shell.outline"))
+                                    .checked(right == RightView::Outline)
+                                    .on_click(move |_, _, cx| {
+                                        wb.update(cx, |this, cx| {
+                                            this.show_right_view(RightView::Outline, cx)
+                                        })
+                                        .ok();
+                                    }),
+                            );
+                        }
+                        if has_details {
+                            let wb = this.clone();
+                            menu = menu.item(
+                                PopupMenuItem::new(tr("shell.links"))
+                                    .checked(right == RightView::Links)
+                                    .on_click(move |_, _, cx| {
+                                        wb.update(cx, |this, cx| {
+                                            this.show_right_view(RightView::Links, cx)
+                                        })
+                                        .ok();
+                                    }),
+                            );
+                        }
+                        if has_doc {
+                            let wb = this.clone();
+                            menu = menu.item(
+                                PopupMenuItem::new(tr("comments.title"))
+                                    .checked(right == RightView::Comments)
+                                    .on_click(move |_, window, cx| {
+                                        wb.update(cx, |this, cx| this.show_comments(window, cx))
+                                            .ok();
+                                    }),
+                            );
+                        }
+                        for own in own_views.clone() {
+                            let selected = right == RightView::Plugin
+                                && active_plugin.as_ref()
+                                    == Some(&(own.plugin.clone(), own.id.clone()));
+                            let wb = this.clone();
+                            let title = SharedString::from(own.title.clone());
+                            menu = menu.item(PopupMenuItem::new(title).checked(selected).on_click(
+                                move |_, window, cx| {
+                                    let own = own.clone();
+                                    wb.update(cx, |this, cx| {
+                                        this.open_own_view(&own, window, cx)
+                                    })
+                                    .ok();
+                                },
+                            ));
+                        }
+                        menu
+                    }),
+            )
+            .into_any_element()
+    }
+
+    fn render_mobile_right_footer(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let tab = self.editing.layout.active_tab().filter(|t| t.page.is_some())?;
+        let title = self.tab_title(tab);
+        let count_line = self.editor.as_ref().map(|editor| {
+            let text = editor.read(cx).body().read(cx).value();
+            let (words, chars) = counts(&text);
+            format!(
+                "{}, {}",
+                crate::i18n::count("count.words", words),
+                crate::i18n::count("count.characters", chars),
+            )
+        });
+        Some(
+            v_flex()
+                .id("mobile-right-footer")
+                .test_support()
+                .w_full()
+                .flex_none()
+                .items_center()
+                .px_3()
+                .py_2()
+                .gap(px(2.))
+                .border_t_1()
+                .border_color(cx.theme().sidebar_border)
+                .child(
+                    div()
+                        .max_w_full()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(cx.theme().foreground)
+                        .truncate()
+                        .child(title),
+                )
+                .children(count_line.map(|line| {
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(line)
+                }))
+                .into_any_element(),
+        )
     }
 
     fn right_sidebar_frame(
         &self,
         full: bool,
-        header: Div,
+        header: Option<Div>,
         body: AnyElement,
+        mobile_pill: Option<AnyElement>,
+        mobile_footer: Option<AnyElement>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         v_flex()
             .id("right-sidebar")
+            .test_support()
             .role(Role::Complementary)
             .aria_label(tr("shell.right_sidebar"))
             .when(full, |this| this.w_full())
@@ -1912,8 +2236,10 @@ impl<B: Hooks> Workbench<B> {
                 ),
                 cx,
             )
-            .child(header)
+            .children(header)
             .child(div().flex_1().min_h_0().child(body))
+            .children(mobile_pill)
+            .children(mobile_footer)
             .into_any_element()
     }
 

@@ -71,8 +71,8 @@ impl<B: Hooks> Workbench<B> {
             )
             .when(!self.shell.narrow, |this| {
                 this.child(self.render_tab_header(id, &pane_chain, window, cx))
+                    .child(self.render_view_header(id, tab.as_ref(), focused, cx))
             })
-            .child(self.render_view_header(id, tab.as_ref(), focused, cx))
             .child(
                 // A dragged tab or document drops into the pane, or near an
                 // edge into a new pane on that side, which a tint shows.
@@ -917,7 +917,7 @@ impl<B: Hooks> Workbench<B> {
     }
 
     /// The titles of the folders a tab's document is in, outermost first.
-    fn folders_of(&self, tab: &Tab) -> Vec<String> {
+    pub(crate) fn folders_of(&self, tab: &Tab) -> Vec<String> {
         let Some((workspace, resource)) = tab.document() else {
             return Vec::new();
         };
@@ -950,36 +950,40 @@ impl<B: Hooks> Workbench<B> {
     /// A pane without a document: commands to create one or go to one, with
     /// their shortcuts.
     fn render_empty_tab(&self, focused: bool, cx: &mut Context<Self>) -> AnyElement {
+        let narrow = self.shell.narrow;
         let keymap = &self.editing.keymap;
         let empty_focus = self.empty_focus.clone();
         // Buttons, reached with Tab and pressed with Enter or Space, drawn as
-        // pills with their shortcut; the first holds the focus an empty tab
-        // gives.
+        // pills with their shortcut on desktop, or full-width touch buttons on
+        // narrow mobile viewports.
         let action = |id: &'static str,
                       icon: Icon,
                       label: SharedString,
                       command: Command,
                       first: bool,
                       cx: &mut Context<Self>| {
-            let shortcut = keymap
-                .shortcut(command)
-                .and_then(|shortcut| commands::keystroke(&shortcut));
+            let shortcut = (!narrow).then(|| {
+                keymap
+                    .shortcut(command)
+                    .and_then(|shortcut| commands::keystroke(&shortcut))
+            }).flatten();
             Button::new(id)
                 .outline()
-                .rounded(px(999.))
+                .when(narrow, |this| this.w_full().h(px(48.)).rounded(px(10.)).px_4())
+                .when(!narrow, |this| {
+                    this.rounded(px(999.)).min_w(rems(10.5)).h(rems(2.375)).px_3()
+                })
                 .accessibility_label(label.clone())
                 .when(first && focused, |this| this.track_focus(&empty_focus))
-                .min_w(rems(10.5))
-                .h(rems(2.375))
-                .px_3()
                 .child(
                     h_flex()
                         .w_full()
                         .gap_2()
                         .items_center()
-                        .text_size(rems(0.875))
+                        .when(narrow, |this| this.justify_center().text_size(px(15.)))
+                        .when(!narrow, |this| this.text_size(rems(0.875)))
                         .child(icon.small())
-                        .child(div().flex_1().child(label))
+                        .child(div().when(!narrow, |this| this.flex_1()).child(label))
                         .children(shortcut.map(Kbd::new)),
                 )
                 .on_click(
@@ -990,6 +994,12 @@ impl<B: Hooks> Workbench<B> {
             && self
                 .workspace
                 .is_some_and(|workspace| self.can_edit_in(workspace));
+        let can_close = narrow
+            && self
+                .editing
+                .layout
+                .pane(self.editing.layout.focused)
+                .is_some_and(|pane| pane.tabs.len() > 1);
         // A document of each plugin's type, as a journal, after Markdown.
         let types: Vec<AnyElement> = if editable {
             self.document_types()
@@ -1000,19 +1010,20 @@ impl<B: Hooks> Workbench<B> {
                     let icon = kind.icon.icon();
                     Button::new(id)
                         .outline()
-                        .rounded(px(999.))
+                        .when(narrow, |this| this.w_full().h(px(48.)).rounded(px(10.)).px_4())
+                        .when(!narrow, |this| {
+                            this.rounded(px(999.)).min_w(rems(10.5)).h(rems(2.375)).px_3()
+                        })
                         .accessibility_label(label.clone())
-                        .min_w(rems(10.5))
-                        .h(rems(2.375))
-                        .px_3()
                         .child(
                             h_flex()
                                 .w_full()
                                 .gap_2()
                                 .items_center()
-                                .text_size(rems(0.875))
+                                .when(narrow, |this| this.justify_center().text_size(px(15.)))
+                                .when(!narrow, |this| this.text_size(rems(0.875)))
                                 .child(icon.small())
-                                .child(div().flex_1().child(label)),
+                                .child(div().when(!narrow, |this| this.flex_1()).child(label)),
                         )
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.new_typed_document(kind.clone(), window, cx)
@@ -1029,10 +1040,13 @@ impl<B: Hooks> Workbench<B> {
             .min_h_0()
             .items_center()
             .justify_center()
-            // One column, each command as wide as the widest.
+            .when(narrow, |this| this.px_4())
+            // One column, each command as wide as the widest (or capped to
+            // 320px on mobile).
             .child(
                 v_flex()
-                    .gap_2()
+                    .when(narrow, |this| this.w_full().max_w(px(320.)).gap_3())
+                    .when(!narrow, |this| this.gap_2())
                     .when(editable, |this| {
                         this.child(action(
                             "empty-new-note",
@@ -1051,7 +1065,17 @@ impl<B: Hooks> Workbench<B> {
                         Command::GoToDocument,
                         !editable,
                         cx,
-                    )),
+                    ))
+                    .when(can_close, |this| {
+                        this.child(action(
+                            "empty-close-tab",
+                            Icon::new(Lucide::X),
+                            tr("common.close"),
+                            Command::CloseTab,
+                            false,
+                            cx,
+                        ))
+                    }),
             )
             .into_any_element()
     }

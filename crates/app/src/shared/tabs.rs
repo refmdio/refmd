@@ -1439,6 +1439,21 @@ impl<B: Hooks> Workbench<B> {
             }
         }
         let plain = keystroke.modifiers == Modifiers::default();
+        // In narrow (mobile) viewports, Escape dismisses the topmost overlay
+        // sheet or slide-over drawer first.
+        if plain && keystroke.key == "escape" && self.shell.narrow {
+            if self.shell.mobile_sheet != super::shell::MobileSheet::None {
+                self.shell.mobile_sheet = super::shell::MobileSheet::None;
+                cx.notify();
+                return true;
+            }
+            if self.sidebar_open || self.shell.right_open {
+                self.sidebar_open = false;
+                self.shell.right_open = false;
+                cx.notify();
+                return true;
+            }
+        }
         // Escape leaves the document's text, where Tab indents, for the
         // controls before it (WCAG 2.1.2); first it closes suggestions.
         // When Neovim mode is active, Escape belongs to Neovim.

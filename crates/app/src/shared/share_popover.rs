@@ -77,8 +77,10 @@ impl<B: Hooks> Workbench<B> {
             })
             .content(move |_, window, _| {
                 let height = (window.viewport_size().height * 0.8).max(px(240.));
+                let width =
+                    (window.rem_size() * WIDTH).min((window.viewport_size().width - px(24.)).max(px(260.)));
                 v_flex()
-                    .w(rems(WIDTH))
+                    .w(width)
                     .max_h(height)
                     .gap_2()
                     .child(
