@@ -205,14 +205,18 @@ impl Workbench {
         let history = item(tr("history.menu"), |this, window, cx| {
             this.open_history(window, cx)
         });
+        let export = item(tr("transfer.export_doc_menu"), |this, window, cx| {
+            crate::shared::transfer::confirm_export_document(this, window, cx)
+        });
         if !editable {
-            return menu.item(history);
+            return menu.item(history).item(export);
         }
         menu.item(item(tr("tags.menu"), crate::shared::tags::open_details))
             .item(item(tr("tree.attach_menu"), |this, window, cx| {
                 this.attach_file(window, cx)
             }))
             .item(history)
+            .item(export)
             .separator()
             .item(item(tr("tree.move_menu"), |this, window, cx| {
                 crate::shared::moving::choose_move_target(this, window, cx)

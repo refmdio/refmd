@@ -369,12 +369,19 @@ pub fn document_menu<T: Transport>(
             this.update(cx, |this, cx| action(this, window, cx)).ok();
         })
     };
+    let history = item(tr("history.menu"), open_history);
+    let export = item(
+        tr("transfer.export_doc_menu"),
+        crate::shared::transfer::confirm_export_document,
+    );
     if !editable {
-        return menu.item(item(tr("history.menu"), open_history));
+        return menu.item(history).item(export);
     }
     menu.item(item(tr("tags.menu"), crate::shared::tags::open_details))
         .item(item(tr("tree.attach_menu"), attach_file))
-        .item(item(tr("history.menu"), open_history))
+        .item(history)
+        .item(export)
+        .separator()
         .item(item(
             tr("tree.move_menu"),
             crate::shared::moving::choose_move_target,

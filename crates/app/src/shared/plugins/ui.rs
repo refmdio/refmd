@@ -1361,13 +1361,14 @@ impl<B: Hooks> Workbench<B> {
         .detach();
     }
 
-    /// What plugins do with the open document: conversions and export
-    /// formats, for the document menu.
+    /// What plugins do with the open document: conversions and document-menu
+    /// commands (export formats are offered through the single "Export…"
+    /// dialog instead of cluttering the document menu).
     pub(crate) fn plugin_document_actions(&self, cx: &mut Context<Self>) -> Vec<PluginAction> {
         self.plugin_actions(cx)
             .into_iter()
             .filter(|action| match action {
-                PluginAction::Convert(_) | PluginAction::Export(_) => true,
+                PluginAction::Convert(_) => true,
                 PluginAction::Command(command) => command.in_menu("document"),
                 _ => false,
             })

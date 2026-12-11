@@ -141,15 +141,40 @@ fn plugin_formats_import_and_export_beside_markdown(cx: &mut TestAppContext) {
     })
     .unwrap();
     cx.run_until_parked();
+    // The document menu keeps export formats out of the flat plugin list
+    // (they live inside the single "Export…" format dialog instead).
+    let flat_exports = cx.update(|cx| {
+        workbench.update(cx, |wb, cx| {
+            wb.plugin_document_actions(cx)
+                .into_iter()
+                .any(|action| matches!(action, crate::shared::plugins::ui::PluginAction::Export(_)))
+        })
+    });
+    assert!(
+        !flat_exports,
+        "export formats should not clutter the flat document menu"
+    );
+
     choose(cx, "transfer-export");
     cx.update_window(handle, |_, window, cx| {
-        use gpui_kit::test::{TestEventExt as _, TestQueryExt as _};
         window.render_frame(cx);
-        let center = window.find_by_label("Export as TXT…").bounds().center();
-        window.pointer_down(center, gpui_kit::MouseButton::Left, cx);
-        window.pointer_up(center, gpui_kit::MouseButton::Left, cx);
+        window.within("export-format-select").click("input", cx);
     })
     .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.input("Export as TXT", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    click(cx, "export-confirm");
     cx.run_until_parked();
     settle(cx, "export the document", &|cx| {
         cx.did_prompt_for_new_path()
@@ -160,9 +185,9 @@ fn plugin_formats_import_and_export_beside_markdown(cx: &mut TestAppContext) {
     settle(cx, "save the file", &|_| saved.exists());
     assert!(std::fs::read_to_string(&saved).unwrap().starts_with("Plan"));
 
-    // Or as Markdown files, into a new directory named after it.
+    // Or as Markdown files (the default choice), into a new directory named after it.
     choose(cx, "transfer-export");
-    click(cx, "export-markdown");
+    click(cx, "export-confirm");
     let destination = tempfile::tempdir().unwrap();
     let chosen = destination.path().to_path_buf();
     cx.simulate_path_prompt_response(move |_| Some(vec![chosen]));

@@ -23,7 +23,8 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::{DialogClose, DialogFooter};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::progress::Progress;
-use gpui_kit::component::{Disableable as _, Sizable as _};
+use gpui_kit::component::select::{SearchableVec, Select, SelectItem, SelectState};
+use gpui_kit::component::{Disableable as _, IndexPath, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -753,6 +754,30 @@ fn choose_import_format<B: Hooks + Transfer>(
     );
 }
 
+/// Asks before exporting the currently open document, offering Markdown and
+/// any enabled plugin export formats in a single format-picker dialog.
+pub fn confirm_export_document<B: Hooks + Transfer>(
+    workbench: &mut Workbench<B>,
+    window: &mut Window,
+    cx: &mut Context<Workbench<B>>,
+) {
+    let Some(workspace) = workbench.workspace else {
+        return;
+    };
+    let Some(editor) = &workbench.editor else {
+        confirm_export(workbench, window, cx);
+        return;
+    };
+    let resource = editor.read(cx).resource();
+    let name = workbench
+        .documents
+        .iter()
+        .find(|item| item.resource == resource)
+        .map(|item| display_title(&item.title))
+        .unwrap_or_default();
+    open_export_dialog(workbench, workspace, Some(resource), name, window, cx);
+}
+
 /// Asks before exporting, since the files are not encrypted.
 pub fn confirm_export<B: Hooks + Transfer>(
     workbench: &mut Workbench<B>,
@@ -763,6 +788,17 @@ pub fn confirm_export<B: Hooks + Transfer>(
         return;
     };
     let (root, name) = export_target(workbench, cx);
+    open_export_dialog(workbench, workspace, root, name, window, cx);
+}
+
+fn open_export_dialog<B: Hooks + Transfer>(
+    workbench: &mut Workbench<B>,
+    workspace: ItemId,
+    root: Option<ItemId>,
+    name: String,
+    window: &mut Window,
+    cx: &mut Context<Workbench<B>>,
+) {
     // A Markdown document can also go out in a plugin's format.
     let is_document = root.is_some_and(|root| {
         workbench
@@ -799,22 +835,7 @@ pub fn confirm_export<B: Hooks + Transfer>(
                             .backend
                             .clone()
                             .export(workspace, root, name, window, cx);
-                        super::backend::settle_in(
-                            this,
-                            window,
-                            cx,
-                            reply,
-                            |_, result, window, cx| match result {
-                                Ok(Some(report)) => {
-                                    window.push_notification(export_message(&report), cx)
-                                }
-                                Ok(None) => {}
-                                Err(error) => window.push_notification(
-                                    tr_with("transfer.export_failed", &[("error", &error)]),
-                                    cx,
-                                ),
-                            },
-                        );
+                        super::backend::settle_in(this, window, cx, reply, report_export);
                     })
                     .ok();
                     true
@@ -823,8 +844,34 @@ pub fn confirm_export<B: Hooks + Transfer>(
     );
 }
 
-/// Asks how to export a Markdown document, after saying that the result is
-/// not encrypted: as Markdown files, or in a plugin's format.
+/// One format option in the document export dialog.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ExportFormat {
+    Markdown,
+    Plugin(Processor),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ExportFormatChoice {
+    value: ExportFormat,
+    title: SharedString,
+}
+
+impl SelectItem for ExportFormatChoice {
+    type Value = ExportFormat;
+
+    fn title(&self) -> SharedString {
+        self.title.clone()
+    }
+
+    fn value(&self) -> &Self::Value {
+        &self.value
+    }
+}
+
+/// Asks how to export a Markdown document: Markdown or any enabled plugin
+/// export format chosen from a single `Select`, followed by the unencrypted
+/// notice and a primary Export button.
 fn choose_export_format<B: Hooks + Transfer>(
     workspace: ItemId,
     root: Option<ItemId>,
@@ -835,51 +882,65 @@ fn choose_export_format<B: Hooks + Transfer>(
 ) {
     let this = cx.entity().downgrade();
     let title = tr_with("transfer.export_title_any", &[("name", &name)]);
+    let mut choices = Vec::with_capacity(formats.len() + 1);
+    choices.push(ExportFormatChoice {
+        value: ExportFormat::Markdown,
+        title: tr("transfer.format_markdown"),
+    });
+    for processor in formats {
+        choices.push(ExportFormatChoice {
+            title: processor.title.clone().into(),
+            value: ExportFormat::Plugin(processor),
+        });
+    }
+    let select_state = cx.new(|cx| {
+        SelectState::new(
+            SearchableVec::new(choices),
+            Some(IndexPath::default()),
+            window,
+            cx,
+        )
+        .searchable(true)
+    });
     window.open_dialog(
         cx,
         dialog_part(move |dialog, window, cx| {
             let muted = cx.theme().muted_foreground;
-            let mut format_buttons = gpui_kit::component::v_flex().w_full().gap_2();
-            for (index, processor) in formats.iter().enumerate() {
-                let (this, processor) = (this.clone(), processor.clone());
-                format_buttons = format_buttons.child(
-                    Button::new(SharedString::from(format!("export-format-{index}")))
-                        .w_full()
-                        .label(processor.title.clone())
-                        .on_click(move |_, window, cx| {
-                            window.close_dialog(cx);
-                            let processor = processor.clone();
-                            this.update(cx, |this, cx| {
-                                this.export_document(processor, window, cx)
-                            })
-                            .ok();
-                        }),
-                );
-            }
-            let (this, name) = (this.clone(), name.clone());
+            let (this, name, select_state_for_ok) =
+                (this.clone(), name.clone(), select_state.clone());
             let footer = DialogFooter::new()
                 .child(DialogClose::new().trigger(|button| button.label(tr("common.cancel"))))
                 .child(
                     div().size_full().child(
-                        Button::new("export-markdown")
+                        Button::new("export-confirm")
                             .primary()
                             .w_full()
-                            .label(tr("transfer.export_markdown"))
+                            .label(tr("transfer.export_confirm"))
                             .on_click(move |_, window, cx| {
+                                let selected = select_state_for_ok
+                                    .read(cx)
+                                    .selected_value()
+                                    .cloned()
+                                    .unwrap_or(ExportFormat::Markdown);
                                 window.close_dialog(cx);
                                 let name = name.clone();
-                                this.update(cx, |this, cx| {
-                                    let reply = this
-                                        .backend
-                                        .clone()
-                                        .export(workspace, root, name, window, cx);
-                                    super::backend::settle_in(
-                                        this,
-                                        window,
-                                        cx,
-                                        reply,
-                                        report_export,
-                                    );
+                                this.update(cx, |this, cx| match selected {
+                                    ExportFormat::Markdown => {
+                                        let reply = this
+                                            .backend
+                                            .clone()
+                                            .export(workspace, root, name, window, cx);
+                                        super::backend::settle_in(
+                                            this,
+                                            window,
+                                            cx,
+                                            reply,
+                                            report_export,
+                                        );
+                                    }
+                                    ExportFormat::Plugin(processor) => {
+                                        this.export_document(processor, window, cx);
+                                    }
                                 })
                                 .ok();
                             }),
@@ -887,17 +948,28 @@ fn choose_export_format<B: Hooks + Transfer>(
                 );
             dialog
                 .title(title.clone())
-                .w(super::settings_view::clamp_dialog_width(px(480.), window))
+                .w(super::settings_view::clamp_dialog_width(px(440.), window))
                 .child(
                     gpui_kit::component::v_flex()
                         .w_full()
                         .gap_3()
                         .child(
+                            gpui_kit::component::v_flex()
+                                .w_full()
+                                .gap_1p5()
+                                .child(Label::new(tr("transfer.format_label")).text_sm())
+                                .child(
+                                    Select::new(&select_state)
+                                        .id("export-format-select")
+                                        .w_full()
+                                        .accessibility_label(tr("transfer.format_label")),
+                                ),
+                        )
+                        .child(
                             Label::new(tr("transfer.export_hint"))
                                 .text_sm()
                                 .text_color(muted),
-                        )
-                        .child(format_buttons),
+                        ),
                 )
                 .footer(footer)
         }),
