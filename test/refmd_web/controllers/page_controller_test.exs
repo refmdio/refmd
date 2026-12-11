@@ -56,6 +56,9 @@ defmodule RefmdWeb.PageControllerTest do
 
     published = build_conn() |> get("/p/none")
     assert get_resp_header(published, "cross-origin-embedder-policy") == []
+
+    login = build_conn() |> get("/login")
+    assert get_resp_header(login, "cross-origin-embedder-policy") == []
   end
 
   test "REFMD_WEB_CLIENT=false disables web client routes while keeping login and API", %{

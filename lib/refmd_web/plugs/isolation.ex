@@ -21,7 +21,9 @@ defmodule RefmdWeb.Plugs.Isolation do
   def init(opts), do: opts
 
   @impl true
-  def call(%Plug.Conn{path_info: ["p" | _]} = conn, _opts), do: conn
+  def call(%Plug.Conn{path_info: [first | _]} = conn, _opts)
+      when first in ["p", "login", "register", "logout", "auth", "oauth"],
+      do: conn
 
   def call(conn, _opts) do
     conn
