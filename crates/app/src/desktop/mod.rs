@@ -58,7 +58,10 @@ impl Platform {
         });
         Self {
             options,
-            default_server: std::env::var("REFMD_SERVER").unwrap_or_default(),
+            default_server: std::env::var("REFMD_SERVER")
+                .ok()
+                .filter(|value| !value.trim().is_empty())
+                .unwrap_or_else(|| "https://app.refmd.io".into()),
         }
     }
 }

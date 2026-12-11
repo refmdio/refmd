@@ -118,6 +118,30 @@ if config_env() == :prod and
       redirect_uri: System.fetch_env!("REFMD_GITHUB_REDIRECT_URI")
   end
 
+  # Behind a reverse proxy, rate limits use the address it appends to
+  # x-forwarded-for.
+  behind_proxy? = System.get_env("REFMD_BEHIND_PROXY") in ~w(true 1)
+  config :refmd, :behind_proxy, behind_proxy?
+
+  # RefMD's Bandit listener serves plain HTTP behind TLS termination (matching
+  # `force_ssl: [rewrite_on: [:x_forwarded_proto]]` in config/prod.exs), so
+  # AttestoPhoenix must trust X-Forwarded-Proto unless restricted via
+  # REFMD_TRUSTED_PROXIES.
+  trusted_proxies =
+    case System.get_env("REFMD_TRUSTED_PROXIES") do
+      nil ->
+        [:any]
+
+      "" ->
+        [:any]
+
+      raw ->
+        raw
+        |> String.split(",", trim: true)
+        |> Enum.map(&String.trim/1)
+        |> Enum.reject(&(&1 == ""))
+    end
+
   # The OAuth authorization server signs access tokens with an ML-DSA-87 key,
   # given as an RFC 9964 private AKP JWK (see `mix refmd.gen.oauth_key`).
   host = System.get_env("PHX_HOST") || "example.com"
@@ -126,7 +150,8 @@ if config_env() == :prod and
     issuer: "https://#{host}",
     audience: "https://#{host}/api",
     keystore: Attesto.Keystore.StaticAKP,
-    post_quantum_signatures: true
+    post_quantum_signatures: true,
+    trusted_proxies: trusted_proxies
 
   config :attesto, Attesto.Keystore.StaticAKP,
     signing_jwk: JSON.decode!(System.fetch_env!("REFMD_OAUTH_SIGNING_JWK"))
@@ -186,10 +211,6 @@ if config_env() == :prod and
       adapter: Refmd.Storage.Local,
       root: System.get_env("REFMD_STORAGE_DIR", "/var/lib/refmd/storage")
   end
-
-  # Behind a reverse proxy, rate limits use the address it appends to
-  # x-forwarded-for.
-  config :refmd, :behind_proxy, System.get_env("REFMD_BEHIND_PROXY") in ~w(true 1)
 
   # Retention bounds and defaults in days, as MIN:MAX:DEFAULT.
   bounds = fn name ->

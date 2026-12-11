@@ -88,7 +88,7 @@ impl SignInView {
         let value = server.unwrap_or_else(|| platform.default_server.clone());
         let server = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("refmd.example.com")
+                .placeholder("https://app.refmd.io")
                 .default_value(value)
         });
         let display_name = cx.new(|cx| InputState::new(window, cx));
