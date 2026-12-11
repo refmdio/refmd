@@ -1,4 +1,4 @@
-.journal { display: flex; column-gap: 20px; align-items: flex-start; min-height: 100vh; padding: 20px 24px; background: var(--muted-background) }
+.journal { display: flex; column-gap: 20px; align-items: flex-start; min-height: 100vh; padding: 20px 24px; background: transparent }
 .main { display: flex; flex-direction: column; row-gap: 8px; flex-grow: 1; flex-basis: 0; min-width: 0; max-width: 640px; margin: 0 auto }
 .side { display: none; flex-direction: column; row-gap: 12px; flex-shrink: 0 }
 .side-left { width: 216px }
@@ -29,7 +29,7 @@
 .chip { padding: 0 8px; border-radius: 12px; border-color: transparent; background: var(--background); font-size: 12px; color: var(--muted-foreground) }
 .chip.selected { background: var(--accent-background); color: var(--link) }
 .entries { display: flex; flex-direction: column; row-gap: 8px }
-.entry { display: flex; flex-direction: column; padding: 12px 18px; border: 1px solid transparent; border-radius: 8px; background: var(--background) }
+.entry { display: flex; flex-direction: column; padding: 12px 18px; border: 1px solid var(--border); border-radius: 8px; background: var(--background) }
 .entry:hover { border-color: var(--border) }
 .entry-top { display: flex; align-items: center; justify-content: space-between; height: 24px; margin-bottom: 8px }
 .entry-head { display: flex; align-items: center; column-gap: 6px }

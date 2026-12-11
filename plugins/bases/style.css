@@ -4,7 +4,7 @@
   row-gap: 12px;
   padding: 16px 20px;
   min-height: 100vh;
-  background: var(--muted-background);
+  background: transparent;
 }
 
 .bases-toolbar {
