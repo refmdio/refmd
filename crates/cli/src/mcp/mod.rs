@@ -7,6 +7,7 @@
 
 pub mod access;
 pub mod items;
+pub mod share;
 pub mod tools;
 
 use std::collections::{BTreeMap, VecDeque};
@@ -29,11 +30,11 @@ const VERSION_KEY: &str = "io.modelcontextprotocol/protocolVersion";
 const CAPABILITIES_KEY: &str = "io.modelcontextprotocol/clientCapabilities";
 const SERVER_INFO_KEY: &str = "io.modelcontextprotocol/serverInfo";
 
-const PARSE_ERROR: i64 = -32700;
+pub(crate) const PARSE_ERROR: i64 = -32700;
 const INVALID_REQUEST: i64 = -32600;
-const METHOD_NOT_FOUND: i64 = -32601;
-const INVALID_PARAMS: i64 = -32602;
-const INTERNAL_ERROR: i64 = -32603;
+pub(crate) const METHOD_NOT_FOUND: i64 = -32601;
+pub(crate) const INVALID_PARAMS: i64 = -32602;
+pub(crate) const INTERNAL_ERROR: i64 = -32603;
 const UNSUPPORTED_VERSION: i64 = -32022;
 
 /// How long clients may consider lists of tools and the discovery result
@@ -93,7 +94,7 @@ trait Client {
 }
 
 /// Newline-delimited JSON-RPC over a pair of streams.
-struct Connection<R, W> {
+pub(crate) struct Connection<R, W> {
     lines: std::io::Lines<R>,
     /// Messages that arrived while the server waited for a response.
     queued: VecDeque<String>,
@@ -102,14 +103,23 @@ struct Connection<R, W> {
 }
 
 impl<R: BufRead, W: Write> Connection<R, W> {
-    fn next_line(&mut self) -> std::io::Result<Option<String>> {
+    pub(crate) fn new(input: R, output: W) -> Self {
+        Self {
+            lines: input.lines(),
+            queued: VecDeque::new(),
+            output,
+            next: 0,
+        }
+    }
+
+    pub(crate) fn next_line(&mut self) -> std::io::Result<Option<String>> {
         if let Some(line) = self.queued.pop_front() {
             return Ok(Some(line));
         }
         self.lines.next().transpose()
     }
 
-    fn send(&mut self, message: &Value) -> std::io::Result<()> {
+    pub(crate) fn send(&mut self, message: &Value) -> std::io::Result<()> {
         let mut text = message.to_string();
         text.push('\n');
         self.output.write_all(text.as_bytes())?;

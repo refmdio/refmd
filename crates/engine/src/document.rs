@@ -59,10 +59,7 @@ const COMPACT_BYTES: usize = 256 * 1024;
 const META: &str = "meta";
 const BODY: &str = "body";
 
-/// The type of a Markdown document.
-pub const KIND_MARKDOWN: &str = "markdown";
-/// The type of a folder.
-pub const KIND_FOLDER: &str = "folder";
+pub use refmd_web_api::{KIND_FOLDER, KIND_MARKDOWN};
 /// The type of a workspace's plugin data resource, which holds one plugin's
 /// data shared by the workspace's members and does not appear in the folder
 /// tree (key hierarchy, section 6.8). Its title is the plugin's identifier.

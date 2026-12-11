@@ -6,6 +6,7 @@
 pub mod account;
 pub mod attachments;
 pub mod audit;
+pub mod channel_wire;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod client;
 pub mod comments;
@@ -65,6 +66,7 @@ pub use queries::{DocumentSummary, SearchHit, WorkspaceSummary};
 pub use refmd_protocol::authorization::ShareLevel;
 pub use refmd_protocol::authorization::{Permission, Permissions};
 pub use refmd_protocol::wire::Id;
+pub use refmd_web_api::{civil_from_days, days_from_civil};
 pub use settings::{DayBounds, Retention, WorkspaceSettingsSummary};
 pub use tree::ServerRequest;
 

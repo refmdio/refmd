@@ -22,6 +22,7 @@ use super::presence::WebPresence;
 use crate::{AcceptedInvitation, Changes, Enrolling, Error, Scope, outbox};
 
 use super::offline::{NetworkChange, network_change, retry_delay};
+use crate::channel_wire::{CONFLICT, RETRYABLE};
 
 thread_local! {
     /// What the page last said of the network, which it hears of even where
@@ -46,14 +47,6 @@ pub fn browser_online() -> bool {
 
 /// What the session says when the browser is offline.
 const OFFLINE: &str = "This device is offline";
-
-/// Rejection reasons after which the same submission may be accepted later
-/// (sync, section 6).
-const RETRYABLE: [&str; 3] = ["pending", "quota", "rate_limited"];
-
-/// The rejection of an authorization entry that no longer follows the last
-/// entry: the change is built again once the engine has caught up.
-const CONFLICT: &str = "conflict";
 
 /// The current time in milliseconds since the Unix epoch.
 pub fn now() -> u64 {

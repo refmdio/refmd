@@ -12,92 +12,16 @@ use phoenix_channel_client::{ConnectionConfig, SocketStatus, SubscriptionEvent};
 use phoenix_channel_runtime::{Payload, ReplyStatus};
 use phoenix_channel_runtime_native::{
     NativeChannel, NativeConnectionConfigLoader, NativeJoinPayloadLoader, NativeOptions,
-    NativeRuntimeError, NativeSocket, NativeSocketStatusChanges, NativeTransportOptions,
+    NativeSocket, NativeSocketStatusChanges, NativeTransportOptions,
 };
-use refmd_protocol::sync::{AnyObject, ObjectBatch};
+use refmd_protocol::sync::ObjectBatch;
 use refmd_protocol::wire::{Id, decode, encode};
 use serde_json::json;
 use tokio::sync::{mpsc, watch};
 
+pub use crate::channel_wire::{ClientError, ScopeEvent, Sent, topic, workspace_list};
+use crate::channel_wire::{base64url, binary, decode_id, json_payload, reply_binary};
 use crate::{Changes, Engine, Error, Scope};
-
-/// A failure of the connection.
-#[derive(Debug)]
-pub enum ClientError {
-    Connection(String),
-    Engine(Error),
-    /// The server refused to let this account join the scope.
-    Forbidden,
-}
-
-impl core::fmt::Display for ClientError {
-    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        match self {
-            Self::Connection(error) => write!(formatter, "connection: {error}"),
-            Self::Engine(error) => write!(formatter, "{error}"),
-            Self::Forbidden => formatter.write_str("forbidden"),
-        }
-    }
-}
-
-impl std::error::Error for ClientError {}
-
-impl From<NativeRuntimeError> for ClientError {
-    fn from(error: NativeRuntimeError) -> Self {
-        Self::Connection(error.to_string())
-    }
-}
-
-impl From<Error> for ClientError {
-    fn from(error: Error) -> Self {
-        Self::Engine(error)
-    }
-}
-
-/// The outcome of sending one queued submission.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Sent {
-    /// Stored at these positions.
-    Stored(Vec<u64>),
-    /// Rejected with the server's reason; the submission stays in the outbox
-    /// for the engine to evaluate again.
-    Rejected(String),
-}
-
-/// Something that happened in a joined scope.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ScopeEvent {
-    /// Objects were stored and evaluated.
-    Ingested(Changes),
-    /// The scope has caught up with the server.
-    CaughtUp,
-    /// The account's workspaces, from the account channel (sync, section
-    /// 4.2).
-    Workspaces(Vec<Id>),
-    /// Account log records of a workspace's principals were added.
-    AccountRecords(Changes),
-    /// The server closed the channel, for example after a removal.
-    Closed,
-    /// The server's trash marks of the workspace, as (resource, account that
-    /// marked it) (sync, section 8.4).
-    TrashState(Vec<(Id, Id)>),
-    /// An invited email address belongs to an account now (sync, section
-    /// 11.3), with the signed invitation, which the client checks.
-    InvitationAccepted {
-        email: String,
-        account: Id,
-        workspace: Id,
-        invitation: Option<refmd_protocol::sync::Invitation>,
-    },
-    /// A request to join the account expired (sync, section 11.2).
-    EnrollmentExpired,
-    /// How many full devices of the account are connected (sync, section
-    /// 11.2).
-    DevicesOnline(u32),
-    /// How many invitations wait for this account to be added (sync, section
-    /// 11.3).
-    InvitationsWaiting(u32),
-}
 
 /// Obtains a fresh socket token for each connection attempt.
 pub type TokenLoader = Arc<dyn Fn() -> BoxFuture<'static, Result<String, String>> + Send + Sync>;
@@ -599,18 +523,7 @@ impl Client {
 /// Adds the account records of a batch to the engine.
 fn add_records(engine: &Arc<Mutex<Engine>>, batch: &ObjectBatch) -> Result<Changes, Error> {
     let mut engine = engine.lock().map_err(|_| Error::Internal("engine lock"))?;
-    let mut changes = Changes::default();
-    for stored in &batch.objects {
-        if let Ok(AnyObject::AccountRecord(record)) = stored.object.parse() {
-            let account = record.tbs.account;
-            let before = engine.account_log(&account).map(|log| log.sequence());
-            engine.add_account_record(account, &record)?;
-            if engine.account_log(&account).map(|log| log.sequence()) != before {
-                changes.accounts.insert(account);
-            }
-        }
-    }
-    Ok(changes)
+    crate::channel_wire::add_records(&mut engine, batch)
 }
 
 impl JoinedScope {
@@ -634,68 +547,11 @@ impl JoinedScope {
     }
 }
 
-/// The workspaces of a `{"workspaces": [...]}` object.
-pub fn workspace_list(value: &serde_json::Value) -> Vec<Id> {
-    value["workspaces"]
-        .as_array()
-        .map(|list| {
-            list.iter()
-                .filter_map(|item| item.as_str().and_then(decode_id))
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-fn decode_id(text: &str) -> Option<Id> {
-    use base64ct::{Base64UrlUnpadded, Encoding};
-    Some(Id(Base64UrlUnpadded::decode_vec(text)
-        .ok()?
-        .try_into()
-        .ok()?))
-}
-
-/// The channel topic of a scope.
-pub fn topic(scope: Scope) -> String {
-    let (prefix, id) = match scope {
-        Scope::Account(id) => ("account", id),
-        Scope::Workspace(id) => ("workspace", id),
-    };
-    format!("{prefix}:{}", base64url(&id.0))
-}
-
-fn base64url(bytes: &[u8]) -> String {
-    use base64ct::{Base64UrlUnpadded, Encoding};
-    Base64UrlUnpadded::encode_string(bytes)
-}
-
-fn binary(payload: &Payload) -> Option<&[u8]> {
-    match payload {
-        Payload::Binary(bytes) => Some(bytes),
-        _ => None,
-    }
-}
-
-fn reply_binary(payload: &Payload) -> Option<&[u8]> {
-    match payload {
-        Payload::Binary(bytes) => Some(bytes),
-        Payload::Reply { response, .. } => reply_binary(response),
-        Payload::Json(_) => None,
-    }
-}
-
 /// The time now, in milliseconds since the Unix epoch.
 fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |duration| duration.as_millis() as u64)
-}
-
-fn json_payload(payload: &Payload) -> Option<serde_json::Value> {
-    match payload {
-        Payload::Json(value) => Some(value.clone()),
-        Payload::Reply { response, .. } => json_payload(response),
-        Payload::Binary(_) => None,
-    }
 }
 
 #[cfg(test)]

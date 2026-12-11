@@ -1,7 +1,7 @@
 //! `refmd share`: read, edit, comment on, or serve via MCP the documents of a
 //! share link as a guest, decrypting and signing locally in an isolated store.
 
-use std::io::{self, BufRead, Read, Write};
+use std::io::{self, Read};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -16,7 +16,7 @@ use refmd_engine::session::run_blocking;
 use refmd_protocol::authorization::ShareLevel;
 use refmd_protocol::keys::ShareLinkUrl;
 use refmd_protocol::wire::Id;
-use serde_json::{Map, Value, json};
+use serde_json::json;
 
 use crate::commands::{Report, now};
 use crate::error::CliError;
@@ -195,7 +195,7 @@ pub fn run(
             })
         }
         ShareCommand::Mcp => {
-            serve_mcp(&mut session, timeout)?;
+            crate::mcp::share::serve(&mut session, timeout)?;
             Ok(Report {
                 silent: true,
                 ..Report::default()
@@ -218,7 +218,9 @@ fn parse_link(raw: &str, password: Option<&str>) -> Result<ShareLinkUrl, CliErro
     }
 }
 
-fn block<T>(future: impl std::future::Future<Output = Result<T, String>>) -> Result<T, CliError> {
+pub(crate) fn block<T>(
+    future: impl std::future::Future<Output = Result<T, String>>,
+) -> Result<T, CliError> {
     run_blocking(future)
         .map_err(|error| CliError::failure(error.to_string()))?
         .map_err(CliError::failure)
@@ -269,7 +271,7 @@ fn level_name(level: ShareLevel) -> &'static str {
     }
 }
 
-fn info_report(engine: &GuestEngine) -> Result<Report, CliError> {
+pub(crate) fn info_report(engine: &GuestEngine) -> Result<Report, CliError> {
     let items = engine
         .documents()
         .map_err(|error| CliError::failure(error.to_string()))?;
@@ -308,7 +310,7 @@ fn info_report(engine: &GuestEngine) -> Result<Report, CliError> {
     })
 }
 
-fn read_report(engine: &GuestEngine, doc: Option<&str>) -> Result<Report, CliError> {
+pub(crate) fn read_report(engine: &GuestEngine, doc: Option<&str>) -> Result<Report, CliError> {
     let item = resolve_document(engine, doc)?;
     let text = engine
         .document_text(item.resource)
@@ -324,7 +326,7 @@ fn read_report(engine: &GuestEngine, doc: Option<&str>) -> Result<Report, CliErr
     })
 }
 
-fn comments_report(engine: &GuestEngine, doc: Option<&str>) -> Result<Report, CliError> {
+pub(crate) fn comments_report(engine: &GuestEngine, doc: Option<&str>) -> Result<Report, CliError> {
     let item = resolve_document(engine, doc)?;
     let threads = engine
         .comments(item.resource)
@@ -371,7 +373,7 @@ fn comments_report(engine: &GuestEngine, doc: Option<&str>) -> Result<Report, Cl
     })
 }
 
-fn resolve_document(
+pub(crate) fn resolve_document(
     engine: &GuestEngine,
     query: Option<&str>,
 ) -> Result<DocumentSummary, CliError> {
@@ -419,7 +421,11 @@ fn resolve_document(
     )))
 }
 
-fn apply_single_replacement(current: &str, old: &str, new: &str) -> Result<String, CliError> {
+pub(crate) fn apply_single_replacement(
+    current: &str,
+    old: &str,
+    new: &str,
+) -> Result<String, CliError> {
     if old.is_empty() {
         return Err(CliError::usage("`--old` must not be empty"));
     }
@@ -435,7 +441,7 @@ fn apply_single_replacement(current: &str, old: &str, new: &str) -> Result<Strin
     }
 }
 
-fn parse_id(raw: &str) -> Result<Id, CliError> {
+pub(crate) fn parse_id(raw: &str) -> Result<Id, CliError> {
     use base64ct::{Base64UrlUnpadded, Encoding};
     let bare = raw.strip_prefix('@').unwrap_or(raw);
     let bytes = Base64UrlUnpadded::decode_vec(bare)
@@ -444,331 +450,6 @@ fn parse_id(raw: &str) -> Result<Id, CliError> {
         .try_into()
         .map_err(|_| CliError::usage(format!("invalid identifier `{raw}`")))?;
     Ok(Id(array))
-}
-
-/// Minimal stdio MCP server scoped strictly to one share link.
-fn serve_mcp(session: &mut GuestLinkSession, timeout: Duration) -> Result<(), CliError> {
-    let stdin = io::stdin();
-    let stdout = io::stdout();
-    let mut out = stdout.lock();
-
-    for line in stdin.lock().lines() {
-        let line = line?;
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let message: Value = match serde_json::from_str(trimmed) {
-            Ok(value) => value,
-            Err(_) => {
-                write_json_line(
-                    &mut out,
-                    &json!({
-                        "jsonrpc": "2.0",
-                        "id": Value::Null,
-                        "error": { "code": -32700, "message": "parse error" }
-                    }),
-                )?;
-                continue;
-            }
-        };
-        let Some(id) = message.get("id").cloned() else {
-            // Notification; no response.
-            continue;
-        };
-        let method = message
-            .get("method")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        let params = message.get("params").cloned().unwrap_or(Value::Null);
-        let response = match handle_mcp_request(session, timeout, method, &params) {
-            Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
-            Err((code, msg)) => json!({
-                "jsonrpc": "2.0",
-                "id": id,
-                "error": { "code": code, "message": msg }
-            }),
-        };
-        write_json_line(&mut out, &response)?;
-    }
-    Ok(())
-}
-
-fn write_json_line(out: &mut impl Write, value: &Value) -> io::Result<()> {
-    let mut text = value.to_string();
-    text.push('\n');
-    out.write_all(text.as_bytes())?;
-    out.flush()
-}
-
-fn handle_mcp_request(
-    session: &mut GuestLinkSession,
-    timeout: Duration,
-    method: &str,
-    params: &Value,
-) -> Result<Value, (i64, String)> {
-    match method {
-        "initialize" => {
-            let requested = params
-                .get("protocolVersion")
-                .and_then(Value::as_str)
-                .unwrap_or("2025-11-25");
-            Ok(json!({
-                "protocolVersion": requested,
-                "capabilities": {
-                    "tools": {},
-                    "resources": {}
-                },
-                "serverInfo": {
-                    "name": "refmd-share",
-                    "version": env!("CARGO_PKG_VERSION")
-                }
-            }))
-        }
-        "ping" => Ok(json!({})),
-        "tools/list" => Ok(json!({ "tools": mcp_tools(session.engine()) })),
-        "tools/call" => {
-            let name = params
-                .get("name")
-                .and_then(Value::as_str)
-                .ok_or((-32602, "missing tool name".to_owned()))?;
-            let args = params
-                .get("arguments")
-                .and_then(Value::as_object)
-                .cloned()
-                .unwrap_or_default();
-            Ok(call_mcp_tool(session, timeout, name, &args))
-        }
-        "resources/list" => {
-            let _ = run_blocking(session.sync(timeout));
-            let items = session
-                .engine()
-                .documents()
-                .map_err(|error| (-32603, error.to_string()))?;
-            let resources: Vec<Value> = items
-                .into_iter()
-                .filter(|item| item.trashed.is_none() && item.kind != KIND_FOLDER)
-                .map(|item| {
-                    json!({
-                        "uri": format!("refmd-share://document/{}", encode_id(&item.resource)),
-                        "name": item.title,
-                        "mimeType": "text/markdown",
-                    })
-                })
-                .collect();
-            Ok(json!({ "resources": resources }))
-        }
-        "resources/read" => {
-            let uri = params
-                .get("uri")
-                .and_then(Value::as_str)
-                .ok_or((-32602, "missing uri".to_owned()))?;
-            let id_str = uri
-                .strip_prefix("refmd-share://document/")
-                .ok_or((-32602, "unsupported resource uri".to_owned()))?;
-            let _ = run_blocking(session.sync(timeout));
-            let item = resolve_document(session.engine(), Some(id_str))
-                .map_err(|error| (-32602, error.to_string()))?;
-            let text = session
-                .engine()
-                .document_text(item.resource)
-                .map_err(|error| (-32603, error.to_string()))?;
-            Ok(json!({
-                "contents": [{
-                    "uri": uri,
-                    "mimeType": "text/markdown",
-                    "text": text,
-                }]
-            }))
-        }
-        _ => Err((-32601, format!("method not found: {method}"))),
-    }
-}
-
-fn mcp_tools(engine: &GuestEngine) -> Vec<Value> {
-    let mut tools = vec![
-        json!({
-            "name": "list_documents",
-            "description": "List the documents shared by this link.",
-            "inputSchema": { "type": "object", "properties": {} },
-            "annotations": { "readOnlyHint": true }
-        }),
-        json!({
-            "name": "read_document",
-            "description": "Read a shared document's Markdown text.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "doc": { "type": "string", "description": "Document title or @id (optional for single-document links)." }
-                }
-            },
-            "annotations": { "readOnlyHint": true }
-        }),
-        json!({
-            "name": "list_comments",
-            "description": "List comment threads on a shared document.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "doc": { "type": "string", "description": "Document title or @id (optional for single-document links)." }
-                }
-            },
-            "annotations": { "readOnlyHint": true }
-        }),
-    ];
-    if engine.can_comment() {
-        tools.push(json!({
-            "name": "add_comment",
-            "description": "Post a comment or reply to a comment thread on a shared document.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "doc": { "type": "string", "description": "Document title or @id (optional for single-document links)." },
-                    "text": { "type": "string", "description": "Comment text." },
-                    "thread": { "type": "string", "description": "Optional thread @id to reply to." }
-                },
-                "required": ["text"]
-            }
-        }));
-    }
-    if engine.level() == ShareLevel::Edit {
-        tools.push(json!({
-            "name": "edit_document",
-            "description": "Replace a unique substring `old_text` with `new_text` in a shared document.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "doc": { "type": "string", "description": "Document title or @id (optional for single-document links)." },
-                    "old_text": { "type": "string", "description": "Exact substring to replace (must occur once)." },
-                    "new_text": { "type": "string", "description": "Replacement text." }
-                },
-                "required": ["old_text", "new_text"]
-            }
-        }));
-        tools.push(json!({
-            "name": "replace_document",
-            "description": "Replace a shared document's entire Markdown text.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "doc": { "type": "string", "description": "Document title or @id (optional for single-document links)." },
-                    "text": { "type": "string", "description": "Full replacement Markdown." }
-                },
-                "required": ["text"]
-            }
-        }));
-    }
-    tools
-}
-
-fn call_mcp_tool(
-    session: &mut GuestLinkSession,
-    timeout: Duration,
-    name: &str,
-    args: &Map<String, Value>,
-) -> Value {
-    let result = (|| -> Result<Value, CliError> {
-        block(session.sync(timeout))?;
-        let doc = args.get("doc").and_then(Value::as_str);
-        match name {
-            "list_documents" => Ok(info_report(session.engine())?.json),
-            "read_document" => Ok(read_report(session.engine(), doc)?.json),
-            "list_comments" => Ok(comments_report(session.engine(), doc)?.json),
-            "add_comment" => {
-                if !session.engine().can_comment() {
-                    return Err(CliError::failure(
-                        "this share link does not allow commenting",
-                    ));
-                }
-                let text = args
-                    .get("text")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| CliError::usage("missing `text`"))?;
-                let thread = match args.get("thread").and_then(Value::as_str) {
-                    Some(raw) => Some(parse_id(raw)?),
-                    None => None,
-                };
-                let item = resolve_document(session.engine(), doc)?;
-                let comment_id = session
-                    .engine_mut()
-                    .post_comment(item.resource, thread, None, text, now())
-                    .map_err(|error| CliError::failure(error.to_string()))?;
-                let resolved_thread = thread.unwrap_or(comment_id);
-                block(session.sync(timeout))?;
-                Ok(json!({
-                    "document_id": encode_id(&item.resource),
-                    "thread": encode_id(&resolved_thread),
-                    "comment": encode_id(&comment_id),
-                }))
-            }
-            "edit_document" => {
-                if session.engine().level() != ShareLevel::Edit {
-                    return Err(CliError::failure("this share link does not allow editing"));
-                }
-                let old = args
-                    .get("old_text")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| CliError::usage("missing `old_text`"))?;
-                let new = args
-                    .get("new_text")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| CliError::usage("missing `new_text`"))?;
-                let item = resolve_document(session.engine(), doc)?;
-                let current = session
-                    .engine()
-                    .document_text(item.resource)
-                    .map_err(|error| CliError::failure(error.to_string()))?;
-                let replaced = apply_single_replacement(&current, old, new)?;
-                let changed = session
-                    .engine_mut()
-                    .set_document_text(item.resource, &replaced, now())
-                    .map_err(|error| CliError::failure(error.to_string()))?;
-                if changed {
-                    block(session.sync(timeout))?;
-                }
-                Ok(json!({
-                    "id": encode_id(&item.resource),
-                    "title": item.title,
-                    "changed": changed,
-                }))
-            }
-            "replace_document" => {
-                if session.engine().level() != ShareLevel::Edit {
-                    return Err(CliError::failure("this share link does not allow editing"));
-                }
-                let text = args
-                    .get("text")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| CliError::usage("missing `text`"))?;
-                let item = resolve_document(session.engine(), doc)?;
-                let changed = session
-                    .engine_mut()
-                    .set_document_text(item.resource, text, now())
-                    .map_err(|error| CliError::failure(error.to_string()))?;
-                if changed {
-                    block(session.sync(timeout))?;
-                }
-                Ok(json!({
-                    "id": encode_id(&item.resource),
-                    "title": item.title,
-                    "changed": changed,
-                }))
-            }
-            other => Err(CliError::usage(format!("unknown tool: {other}"))),
-        }
-    })();
-
-    match result {
-        Ok(value) => json!({
-            "content": [{ "type": "text", "text": value.to_string() }],
-            "structuredContent": value,
-            "isError": false
-        }),
-        Err(error) => json!({
-            "content": [{ "type": "text", "text": error.to_string() }],
-            "isError": true
-        }),
-    }
 }
 
 #[cfg(test)]

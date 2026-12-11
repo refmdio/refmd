@@ -11,27 +11,9 @@ use tokio::sync::{Notify, mpsc};
 
 use super::auth::{AuthError, Credentials, Server};
 use super::{SessionError, SessionEvent, SyncStatus};
+use crate::channel_wire::{CONFLICT, RETRY_DELAYS, RETRYABLE};
 use crate::client::{Client, JoinedScope, ScopeEvent, Sent, TokenLoader};
 use crate::{Changes, Engine, Error, Scope, outbox};
-
-/// Delays between attempts to connect.
-const RETRY_DELAYS: [Duration; 6] = [
-    Duration::from_secs(1),
-    Duration::from_secs(2),
-    Duration::from_secs(5),
-    Duration::from_secs(10),
-    Duration::from_secs(30),
-    Duration::from_secs(60),
-];
-
-/// Rejection reasons after which the same submission may be accepted later
-/// (sync, section 6): the state it refers to is not stored yet, or storage
-/// is freed.
-const RETRYABLE: [&str; 3] = ["pending", "quota", "rate_limited"];
-
-/// The rejection of an authorization entry that no longer follows the last
-/// entry: the change is built again once the engine has caught up.
-const CONFLICT: &str = "conflict";
 
 fn now() -> u64 {
     std::time::SystemTime::now()

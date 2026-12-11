@@ -14,87 +14,15 @@ use phoenix_channel_client::{
 };
 use phoenix_channel_runtime::{Payload, ReplyStatus};
 use phoenix_channel_runtime_web::{WebConnector, WebTimer};
-use refmd_protocol::sync::{AnyObject, ObjectBatch};
+use refmd_protocol::sync::ObjectBatch;
 use refmd_protocol::wire::{Id, decode, encode};
 use serde_json::json;
 use wasm_bindgen_futures::spawn_local;
 
 use super::messages::{decode_id, encode_id};
+pub use crate::channel_wire::{ClientError, ScopeEvent, Sent, topic};
+use crate::channel_wire::{binary, json_payload, reply_binary, workspace_list};
 use crate::{Changes, Engine, Error, Scope};
-
-/// A failure of the connection.
-#[derive(Debug)]
-pub enum ClientError {
-    Connection(String),
-    Engine(Error),
-    /// The server refused to let this account join the scope.
-    Forbidden,
-}
-
-impl core::fmt::Display for ClientError {
-    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        match self {
-            Self::Connection(error) => write!(formatter, "connection: {error}"),
-            Self::Engine(error) => write!(formatter, "{error}"),
-            Self::Forbidden => formatter.write_str("forbidden"),
-        }
-    }
-}
-
-impl std::error::Error for ClientError {}
-
-impl From<phoenix_channel_client::ClientError> for ClientError {
-    fn from(error: phoenix_channel_client::ClientError) -> Self {
-        Self::Connection(error.to_string())
-    }
-}
-
-impl From<Error> for ClientError {
-    fn from(error: Error) -> Self {
-        Self::Engine(error)
-    }
-}
-
-/// The outcome of sending one queued submission.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Sent {
-    /// Stored at these positions.
-    Stored(Vec<u64>),
-    /// Rejected with the server's reason; the submission stays queued.
-    Rejected(String),
-}
-
-/// Something that happened in a joined scope.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ScopeEvent {
-    /// Objects were stored and evaluated.
-    Ingested(Changes),
-    /// The scope has caught up with the server.
-    CaughtUp,
-    /// The account's workspaces, from the account channel.
-    Workspaces(Vec<Id>),
-    /// Account log records of a workspace's principals were added.
-    AccountRecords(Changes),
-    /// The server closed the channel, for example after a removal.
-    Closed,
-    /// The resources the server holds as trashed, and who marked each.
-    TrashState(Vec<(Id, Id)>),
-    /// An invited address belongs to an account now (sync, section 11.3),
-    /// with the signed invitation, which the client checks.
-    InvitationAccepted {
-        email: String,
-        account: Id,
-        workspace: Id,
-        invitation: Option<refmd_protocol::sync::Invitation>,
-    },
-    /// A request to join the account expired.
-    EnrollmentExpired,
-    /// How many full devices of the account are connected.
-    DevicesOnline(u32),
-    /// How many invitations wait for this account to be added (sync, section
-    /// 11.3).
-    InvitationsWaiting(u32),
-}
 
 /// Obtains a fresh socket token for each connection attempt.
 pub type TokenLoader = Rc<dyn Fn() -> LocalBoxFuture<'static, Result<String, String>>>;
@@ -545,66 +473,12 @@ impl Client {
 /// Adds the account records of a batch to the engine.
 fn add_records(engine: &SharedEngine, batch: &ObjectBatch) -> Result<Changes, Error> {
     let mut engine = engine.borrow_mut();
-    let mut changes = Changes::default();
-    for stored in &batch.objects {
-        if let Ok(AnyObject::AccountRecord(record)) = stored.object.parse() {
-            let account = record.tbs.account;
-            let before = engine.account_log(&account).map(|log| log.sequence());
-            engine.add_account_record(account, &record)?;
-            if engine.account_log(&account).map(|log| log.sequence()) != before {
-                changes.accounts.insert(account);
-            }
-        }
-    }
-    Ok(changes)
+    crate::channel_wire::add_records(&mut engine, batch)
 }
 
 impl JoinedScope {
     /// The workspaces listed in the reply to joining an account channel.
     pub fn workspaces(&self) -> Vec<Id> {
         workspace_list(&self.reply)
-    }
-}
-
-/// The workspaces of a `{"workspaces": [...]}` object.
-fn workspace_list(value: &serde_json::Value) -> Vec<Id> {
-    value["workspaces"]
-        .as_array()
-        .map(|list| {
-            list.iter()
-                .filter_map(|item| item.as_str().and_then(decode_id))
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-/// The channel topic of a scope.
-pub fn topic(scope: Scope) -> String {
-    match scope {
-        Scope::Account(id) => format!("account:{}", encode_id(&id)),
-        Scope::Workspace(id) => format!("workspace:{}", encode_id(&id)),
-    }
-}
-
-fn binary(payload: &Payload) -> Option<&[u8]> {
-    match payload {
-        Payload::Binary(bytes) => Some(bytes),
-        _ => None,
-    }
-}
-
-fn reply_binary(payload: &Payload) -> Option<&[u8]> {
-    match payload {
-        Payload::Binary(bytes) => Some(bytes),
-        Payload::Reply { response, .. } => reply_binary(response),
-        Payload::Json(_) => None,
-    }
-}
-
-fn json_payload(payload: &Payload) -> Option<serde_json::Value> {
-    match payload {
-        Payload::Json(value) => Some(value.clone()),
-        Payload::Reply { response, .. } => json_payload(response),
-        Payload::Binary(_) => None,
     }
 }
