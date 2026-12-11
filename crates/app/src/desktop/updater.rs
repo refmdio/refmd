@@ -105,6 +105,8 @@ struct GhRelease {
     #[serde(default)]
     html_url: String,
     #[serde(default)]
+    published_at: String,
+    #[serde(default)]
     draft: bool,
     #[serde(default)]
     prerelease: bool,
@@ -125,44 +127,66 @@ fn check_for_updates(include_prerelease: bool) -> Result<Option<UpdateInfo>, Str
     let target_os = std::env::consts::OS;
     let target_arch = std::env::consts::ARCH;
     let prefer_tarball = linux_exe_writable();
+    Ok(select_latest_update(
+        releases,
+        include_prerelease,
+        target_os,
+        target_arch,
+        prefer_tarball,
+        PKG_VERSION,
+        BUILD_SHA,
+    ))
+}
 
-    for release in releases {
+fn select_latest_update(
+    mut releases: Vec<GhRelease>,
+    include_prerelease: bool,
+    target_os: &str,
+    target_arch: &str,
+    prefer_tarball: bool,
+    current_version: &str,
+    current_sha: &str,
+) -> Option<UpdateInfo> {
+    // GitHub's `/releases` endpoint can order pre-releases by tag name rather
+    // than chronology (e.g. `v0.0.0-f5d2ca8a` ahead of newer `v0.0.0-ef712674`).
+    // Always sort by ISO-8601 UTC `published_at` descending and only consider
+    // the single newest applicable release so we never downgrade to an older one.
+    releases.sort_by(|a, b| b.published_at.cmp(&a.published_at));
+
+    let latest = releases.into_iter().find(|release| {
         if release.draft || (release.prerelease && !include_prerelease) {
-            continue;
-        }
-        if !is_newer_release(&release.tag_name, PKG_VERSION, BUILD_SHA) {
-            continue;
+            return false;
         }
         let asset_names: Vec<&str> = release.assets.iter().map(|a| a.name.as_str()).collect();
-        let Some(chosen_name) =
-            pick_asset_for_target(&asset_names, target_os, target_arch, prefer_tarball)
-        else {
-            continue;
-        };
-        let Some(asset) = release.assets.iter().find(|a| a.name == chosen_name) else {
-            continue;
-        };
-        let sha256_url = release
-            .assets
-            .iter()
-            .find(|a| a.name == "SHA256SUMS")
-            .map(|a| a.browser_download_url.clone());
-        let name = if release.name.trim().is_empty() {
-            release.tag_name.clone()
-        } else {
-            release.name
-        };
-        return Ok(Some(UpdateInfo {
-            tag: release.tag_name,
-            name,
-            asset_name: asset.name.clone(),
-            asset_url: asset.browser_download_url.clone(),
-            sha256_url,
-            release_url: release.html_url,
-            prerelease: release.prerelease,
-        }));
+        pick_asset_for_target(&asset_names, target_os, target_arch, prefer_tarball).is_some()
+    })?;
+
+    if !is_newer_release(&latest.tag_name, current_version, current_sha) {
+        return None;
     }
-    Ok(None)
+
+    let asset_names: Vec<&str> = latest.assets.iter().map(|a| a.name.as_str()).collect();
+    let chosen_name = pick_asset_for_target(&asset_names, target_os, target_arch, prefer_tarball)?;
+    let asset = latest.assets.iter().find(|a| a.name == chosen_name)?;
+    let sha256_url = latest
+        .assets
+        .iter()
+        .find(|a| a.name == "SHA256SUMS")
+        .map(|a| a.browser_download_url.clone());
+    let name = if latest.name.trim().is_empty() {
+        latest.tag_name.clone()
+    } else {
+        latest.name
+    };
+    Some(UpdateInfo {
+        tag: latest.tag_name,
+        name,
+        asset_name: asset.name.clone(),
+        asset_url: asset.browser_download_url.clone(),
+        sha256_url,
+        release_url: latest.html_url,
+        prerelease: latest.prerelease,
+    })
 }
 
 fn download_and_apply(info: &UpdateInfo) -> Result<String, String> {
@@ -731,7 +755,59 @@ impl Render for UpdaterPanel {
 
 #[cfg(test)]
 mod tests {
-    use super::{find_sha256_for_asset, is_newer_release, pick_asset_for_target};
+    use super::{
+        GhAsset, GhRelease, find_sha256_for_asset, is_newer_release, pick_asset_for_target,
+        select_latest_update,
+    };
+
+    #[test]
+    fn selects_newest_by_published_at_and_never_downgrades() {
+        let mk = |tag: &str, published_at: &str| GhRelease {
+            tag_name: tag.into(),
+            name: tag.into(),
+            html_url: format!("https://github.com/refmdio/refmd/releases/tag/{tag}"),
+            published_at: published_at.into(),
+            draft: false,
+            prerelease: true,
+            assets: vec![GhAsset {
+                name: "windows-x86_64-refmd-desktop_0.0.0_x64_en-US.msi".into(),
+                browser_download_url: format!("https://example.test/{tag}.msi"),
+            }],
+        };
+        // Intentionally out-of-order by published_at (matching GitHub's tag sort).
+        let releases = || {
+            vec![
+                mk("v0.0.0-f5d2ca8a", "2026-12-11T02:12:19Z"),
+                mk("v0.0.0-efc659c5", "2026-12-11T03:23:11Z"),
+                mk("v0.0.0-ef712674", "2026-12-11T07:11:45Z"),
+                mk("v0.0.0-e7ae7981", "2026-12-11T05:49:21Z"),
+            ]
+        };
+        // Older build (`e7ae7981`) must upgrade to newest by date (`ef712674`), NOT `f5d2ca8a`.
+        let update = select_latest_update(
+            releases(),
+            true,
+            "windows",
+            "x86_64",
+            false,
+            "0.1.0",
+            "e7ae7981",
+        )
+        .expect("should offer newest release");
+        assert_eq!(update.tag, "v0.0.0-ef712674");
+
+        // Already on newest (`ef712674`): must return None and NEVER fall through to older releases.
+        let none = select_latest_update(
+            releases(),
+            true,
+            "windows",
+            "x86_64",
+            false,
+            "0.1.0",
+            "ef712674",
+        );
+        assert_eq!(none, None);
+    }
 
     #[test]
     fn compares_prerelease_and_semver_tags() {
