@@ -3,8 +3,9 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use refmd_plugin_sdk::host as sdk_host;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::GitError;
 
@@ -105,47 +106,38 @@ pub trait Host {
 /// The client's host functions, called through the SDK.
 pub struct ClientHost;
 
-#[derive(Deserialize)]
-struct Fetched {
-    status: u16,
-    #[serde(default)]
-    headers: Value,
-    #[serde(default)]
-    body: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct Created {
-    document: String,
-}
-
-#[derive(Deserialize)]
-struct CreatedFolder {
-    folder: String,
-}
-
-#[derive(Deserialize)]
-struct Got {
-    text: String,
-}
-
 impl Host for ClientHost {
     fn documents(&mut self, workspace: Option<&str>) -> Result<Vec<DocumentInfo>, GitError> {
-        let params = match workspace {
-            Some(workspace) => json!({ "workspace": workspace }),
-            None => json!({}),
-        };
-        Ok(refmd_plugin_sdk::call("documents.list", &params)?)
+        let items = sdk_host::documents_list(workspace)?;
+        Ok(items
+            .into_iter()
+            .map(|item| DocumentInfo {
+                workspace: item.workspace,
+                document: item.document,
+                parent: item.parent,
+                path: item.path,
+                title: item.title,
+                kind: (!item.kind.is_empty()).then_some(item.kind),
+            })
+            .collect())
     }
 
     fn document_text(&mut self, document: &str) -> Result<String, GitError> {
-        let got: Got = refmd_plugin_sdk::call("document.get", &json!({ "document": document }))?;
-        Ok(got.text)
+        Ok(sdk_host::document_get(document)?.text)
     }
 
     fn folders(&mut self, workspace: &str) -> Result<Option<Vec<FolderInfo>>, GitError> {
-        match refmd_plugin_sdk::call("folders.list", &json!({ "workspace": workspace })) {
-            Ok(folders) => Ok(Some(folders)),
+        match sdk_host::folders_list(Some(workspace)) {
+            Ok(folders) => Ok(Some(
+                folders
+                    .into_iter()
+                    .map(|folder| FolderInfo {
+                        workspace: folder.workspace,
+                        folder: folder.folder,
+                        path: folder.path,
+                    })
+                    .collect(),
+            )),
             Err(error) if error.code == "not_found" => Ok(None),
             Err(error) => Err(error.into()),
         }
@@ -157,11 +149,7 @@ impl Host for ClientHost {
         parent: Option<&str>,
         title: &str,
     ) -> Result<String, GitError> {
-        let created: CreatedFolder = refmd_plugin_sdk::call(
-            "folder.create",
-            &json!({ "workspace": workspace, "parent": parent, "title": title }),
-        )?;
-        Ok(created.folder)
+        Ok(sdk_host::folder_create(workspace, title, parent)?.folder)
     }
 
     fn create_document(
@@ -171,11 +159,13 @@ impl Host for ClientHost {
         title: &str,
         text: &str,
     ) -> Result<String, GitError> {
-        let mut params = json!({ "workspace": workspace, "title": title, "text": text });
-        if let Some(parent) = parent {
-            params["parent"] = Value::String(parent.to_owned());
-        }
-        let created: Created = refmd_plugin_sdk::call("document.create", &params)?;
+        let created = sdk_host::document_create(&sdk_host::CreateDocument {
+            workspace: workspace.to_owned(),
+            title: Some(title.to_owned()),
+            kind: None,
+            parent: parent.map(str::to_owned),
+            text: Some(text.to_owned()),
+        })?;
         Ok(created.document)
     }
 
@@ -186,84 +176,58 @@ impl Host for ClientHost {
         end: usize,
         insert: &str,
     ) -> Result<(), GitError> {
-        let _: Value = refmd_plugin_sdk::call(
-            "document.edit",
-            &json!({ "document": document, "start": start, "end": end, "insert": insert }),
-        )?;
+        sdk_host::document_edit(&sdk_host::EditDocument::replace_range(
+            document, start, end, insert,
+        ))?;
         Ok(())
     }
 
     fn data_get(&mut self, workspace: &str) -> Result<Value, GitError> {
-        Ok(refmd_plugin_sdk::call(
-            "data.get",
-            &json!({ "place": { "workspace": workspace } }),
-        )?)
+        Ok(
+            sdk_host::data_get::<Value>(&sdk_host::DataPlace::Workspace(workspace.to_owned()))?
+                .unwrap_or(Value::Null),
+        )
     }
 
     fn data_set(&mut self, workspace: &str, value: &Value) -> Result<(), GitError> {
-        let _: Value = refmd_plugin_sdk::call(
-            "data.set",
-            &json!({ "place": { "workspace": workspace }, "value": value }),
-        )?;
+        sdk_host::data_set(&sdk_host::DataPlace::Workspace(workspace.to_owned()), value)?;
         Ok(())
     }
 
     fn fetch(&mut self, request: &HttpRequest) -> Result<HttpResponse, GitError> {
-        let headers: serde_json::Map<String, Value> = request
-            .headers
-            .iter()
-            .map(|(name, value)| (name.clone(), Value::String(value.clone())))
-            .collect();
-        let mut params =
-            json!({ "url": request.url, "method": request.method, "headers": headers });
-        if let Some(body) = &request.body {
-            params["body"] = Value::String(STANDARD.encode(body));
-        }
-        let fetched: Fetched = refmd_plugin_sdk::call("network.fetch", &params)?;
+        let fetched = sdk_host::fetch(&sdk_host::FetchRequest {
+            url: request.url.clone(),
+            method: Some(request.method.to_owned()),
+            headers: request.headers.iter().cloned().collect(),
+            body: request.body.as_ref().map(|body| STANDARD.encode(body)),
+        })?;
         decode_response(fetched)
     }
 
     fn credential(&mut self, name: &str) -> Result<Option<String>, GitError> {
-        Ok(refmd_plugin_sdk::call(
-            "credentials.get",
-            &json!({ "name": name }),
-        )?)
+        Ok(sdk_host::credential_get(name)?)
     }
 
     fn set_credential(&mut self, name: &str, value: Option<&str>) -> Result<(), GitError> {
-        let _: Value =
-            refmd_plugin_sdk::call("credentials.set", &json!({ "name": name, "value": value }))?;
+        sdk_host::credential_set(name, value)?;
         Ok(())
     }
 
     fn notify(&mut self, title: &str, body: &str) -> Result<(), GitError> {
-        let _: Value = refmd_plugin_sdk::call("notify", &json!({ "title": title, "body": body }))?;
+        sdk_host::notify(title, body)?;
         Ok(())
     }
+
     fn now(&mut self) -> Option<i64> {
-        let milliseconds: i64 = refmd_plugin_sdk::call("time.now", &Value::Null).ok()?;
+        let milliseconds = sdk_host::time_now().ok()? as i64;
         Some(milliseconds / 1000)
     }
 }
 
 /// Reads response headers given as an object or as a list of name and value
 /// pairs.
-fn decode_response(fetched: Fetched) -> Result<HttpResponse, GitError> {
-    let headers = match fetched.headers {
-        Value::Object(map) => map
-            .into_iter()
-            .filter_map(|(name, value)| value.as_str().map(|value| (name, value.to_owned())))
-            .collect(),
-        Value::Array(pairs) => pairs
-            .into_iter()
-            .filter_map(|pair| {
-                let name = pair.get(0)?.as_str()?.to_owned();
-                let value = pair.get(1)?.as_str()?.to_owned();
-                Some((name, value))
-            })
-            .collect(),
-        _ => Vec::new(),
-    };
+fn decode_response(fetched: sdk_host::FetchResponse) -> Result<HttpResponse, GitError> {
+    let headers = fetched.header_pairs();
     let body = match fetched.body {
         Some(body) => STANDARD
             .decode(body)
@@ -284,12 +248,12 @@ pub fn parse_http_date(text: &str) -> Option<i64> {
     let [_, day, month, year, time, "GMT"] = parts.as_slice() else {
         return None;
     };
-    let day: i64 = day.parse().ok()?;
+    let day: u32 = day.parse().ok()?;
     let month = [
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
     ]
     .iter()
-    .position(|name| name == month)? as i64
+    .position(|name| name == month)? as u32
         + 1;
     let year: i64 = year.parse().ok()?;
     let clock: Vec<i64> = time
@@ -300,18 +264,12 @@ pub fn parse_http_date(text: &str) -> Option<i64> {
     let [hour, minute, second] = clock.as_slice() else {
         return None;
     };
-    Some(days_from_civil(year, month, day) * 86_400 + hour * 3_600 + minute * 60 + second)
-}
-
-/// Days since 1970-01-01 of a proleptic Gregorian date.
-fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
-    let year = if month <= 2 { year - 1 } else { year };
-    let era = year.div_euclid(400);
-    let year_of_era = year - era * 400;
-    let month_index = (month + 9) % 12;
-    let day_of_year = (153 * month_index + 2) / 5 + day - 1;
-    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
-    era * 146_097 + day_of_era - 719_468
+    Some(
+        refmd_plugin_sdk::days_from_civil(year, month, day) * 86_400
+            + hour * 3_600
+            + minute * 60
+            + second,
+    )
 }
 
 #[cfg(test)]
@@ -334,15 +292,15 @@ mod tests {
 
     #[test]
     fn responses_accept_header_objects_and_pairs() {
-        let fetched: Fetched = serde_json::from_value(
-            json!({ "status": 200, "headers": { "Date": "x" }, "body": "aGk=" }),
+        let fetched: sdk_host::FetchResponse = serde_json::from_value(
+            serde_json::json!({ "status": 200, "headers": { "Date": "x" }, "body": "aGk=" }),
         )
         .unwrap();
         let response = decode_response(fetched).unwrap();
         assert_eq!(response.body, b"hi");
         assert_eq!(response.header("date"), Some("x"));
-        let fetched: Fetched = serde_json::from_value(
-            json!({ "status": 401, "headers": [["WWW-Authenticate", "Basic"]] }),
+        let fetched: sdk_host::FetchResponse = serde_json::from_value(
+            serde_json::json!({ "status": 401, "headers": [["WWW-Authenticate", "Basic"]] }),
         )
         .unwrap();
         assert_eq!(

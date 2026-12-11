@@ -9,7 +9,7 @@ use hayro::hayro_interpret::InterpreterSettings;
 use hayro::hayro_syntax::Pdf;
 use hayro::vello_cpu::color::palette::css::WHITE;
 use hayro::{PixmapSettings, RenderCache, RenderSettings};
-use refmd_plugin_sdk::{Error, Plugin, call};
+use refmd_plugin_sdk::{Error, Plugin};
 use serde_json::{Value, json};
 
 refmd_plugin_sdk::manifest!(
@@ -194,11 +194,13 @@ impl Plugin for PdfViewer {
                 self.start_page = 1;
                 self.apply_fragment(params["fragment"].as_str());
                 if let Some(attachment) = params["attachment"].as_str() {
-                    let reply: Value =
-                        call("attachment.get", &json!({ "attachment": attachment }))?;
-                    let encoded = reply["content"].as_str().unwrap_or_default();
-                    let name = reply["name"].as_str().unwrap_or("document.pdf").to_owned();
-                    let bytes = Base64::decode_vec(encoded)
+                    let reply = refmd_plugin_sdk::host::attachment_get(attachment)?;
+                    let name = if reply.name.is_empty() {
+                        "document.pdf".to_owned()
+                    } else {
+                        reply.name
+                    };
+                    let bytes = Base64::decode_vec(&reply.content)
                         .map_err(|_| Error::invalid("attachment content is not base64"))?;
                     self.load_bytes(name, bytes);
                 }

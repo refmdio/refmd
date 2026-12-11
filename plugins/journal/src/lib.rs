@@ -18,7 +18,8 @@ pub mod view;
 
 use std::collections::HashMap;
 
-use refmd_plugin_sdk::{Error, Plugin, call};
+use refmd_plugin_sdk::host::{self, DataPlace, EditDocument};
+use refmd_plugin_sdk::{Error, Plugin};
 use serde_json::{Value, json};
 
 use view::{PAGE, State};
@@ -50,50 +51,41 @@ fn text_of(value: &Value) -> String {
 
 /// The document's text.
 fn read(document: &str) -> Result<String, Error> {
-    let got: Value = call("document.get", &json!({ "document": document }))?;
-    Ok(text_of(&got["text"]))
+    Ok(host::document_get(document)?.text)
 }
 
 /// Applies an edit of the document's text.
 fn apply(document: &str, edit: entries::Edit) -> Result<(), Error> {
-    call::<_, Value>(
-        "document.edit",
-        &json!({
-            "document": document,
-            "start": edit.range.start,
-            "end": edit.range.end,
-            "insert": edit.insert,
-        }),
-    )?;
-    Ok(())
+    host::document_edit(&EditDocument::replace_range(
+        document,
+        edit.range.start,
+        edit.range.end,
+        edit.insert,
+    ))
 }
 
 /// Reads the journal's collaborative metadata (`authors`, `replies`) from
 /// `type_document` plugin data.
 fn read_meta(document: &str) -> view::Meta {
-    call::<_, Value>(
-        "data.get",
-        &json!({ "place": { "type_document": document } }),
-    )
-    .map(|value| view::Meta::from_json(&value))
-    .unwrap_or_default()
+    host::data_get::<Value>(&DataPlace::TypeDocument(document.to_owned()))
+        .ok()
+        .flatten()
+        .map(|value| view::Meta::from_json(&value))
+        .unwrap_or_default()
 }
 
 /// Saves the journal's collaborative metadata to `type_document` plugin data.
 fn write_meta(document: &str, meta: &view::Meta) {
-    let _ = call::<_, Value>(
-        "data.set",
-        &json!({
-            "place": { "type_document": document },
-            "value": meta.to_json(),
-        }),
+    let _ = host::data_set(
+        &DataPlace::TypeDocument(document.to_owned()),
+        &meta.to_json(),
     );
 }
 
 /// The local time now, from the client's clock and time zone.
 fn now() -> Result<clock::Local, Error> {
-    let milliseconds: i64 = call("time.now", &Value::Null)?;
-    let offset: i64 = call("time.offset", &Value::Null).unwrap_or(0);
+    let milliseconds = host::time_now()? as i64;
+    let offset = host::time_offset().unwrap_or(0);
     Ok(clock::Local::at(milliseconds, offset))
 }
 
@@ -351,37 +343,32 @@ impl Plugin for Journal {
             }
             "command.run" if params["command"] == "open-journal" => {
                 if let Some(workspace) = params["workspace"].as_str() {
-                    let existing =
-                        call::<_, Value>("documents.list", &json!({ "workspace": workspace }))
-                            .ok()
-                            .and_then(|list| {
-                                list.as_array().and_then(|items| {
-                                    items.iter().find_map(|item| {
-                                        let kind = item["type"].as_str()?;
-                                        (kind == "org.refmd.journal/journal" || kind == "journal")
-                                            .then(|| item["document"].as_str().map(str::to_owned))
-                                            .flatten()
-                                    })
-                                })
-                            });
+                    let existing = host::documents_list(Some(workspace))
+                        .ok()
+                        .and_then(|items| {
+                            items.into_iter().find_map(|item| {
+                                (item.kind == "org.refmd.journal/journal" || item.kind == "journal")
+                                    .then_some(item.document)
+                            })
+                        });
                     let doc = match existing {
                         Some(doc) => Some(doc),
-                        None => call::<_, Value>(
-                            "document.create",
-                            &json!({
-                                "workspace": workspace,
-                                "title": "Journal",
-                                "type": "journal",
-                            }),
-                        )
+                        None => host::document_create(&host::CreateDocument {
+                            workspace: workspace.to_owned(),
+                            title: Some("Journal".to_owned()),
+                            kind: Some("journal".to_owned()),
+                            parent: None,
+                            text: None,
+                        })
                         .ok()
-                        .and_then(|created| created["document"].as_str().map(str::to_owned)),
+                        .map(|created| created.document),
                     };
                     if let Some(doc) = doc {
-                        let _ = call::<_, Value>(
-                            "workspace.open",
-                            &json!({ "document": doc, "place": "tab" }),
-                        );
+                        let _ = host::workspace_open(&host::OpenTarget {
+                            document: Some(doc),
+                            place: Some("tab".to_owned()),
+                            ..Default::default()
+                        });
                     }
                 }
                 Ok(Value::Null)

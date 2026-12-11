@@ -14,6 +14,8 @@ pub struct DocumentSummary {
     pub document: String,
     pub workspace: String,
     pub title: String,
+    #[serde(default)]
+    pub path: String,
     #[serde(rename = "type", default)]
     pub kind: String,
     #[serde(default)]
@@ -25,16 +27,17 @@ pub struct DocumentSummary {
 pub struct FolderSummary {
     pub folder: String,
     pub workspace: String,
+    #[serde(default)]
     pub title: String,
+    #[serde(default)]
+    pub path: String,
     #[serde(default)]
     pub parent: Option<String>,
 }
 
-/// Parameters for `documents.query` (section 2.4).
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-pub struct DocumentQuery {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub workspace: Option<String>,
+/// Filter criteria for `documents.query` (`docs/plugins.md`, section 2.4).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct DocumentFilter {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -42,7 +45,18 @@ pub struct DocumentQuery {
     #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub include: Option<Vec<String>>,
+    pub front_matter: Option<serde_json::Map<String, Value>>,
+}
+
+/// Parameters for `documents.query` (`docs/plugins.md`, section 2.4).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct DocumentQuery {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fields: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub filter: Option<DocumentFilter>,
 }
 
 /// Metadata of one document returned by `documents.query` (section 2.6).
@@ -141,6 +155,35 @@ pub struct EditDocument {
     pub insert: Option<String>,
 }
 
+impl EditDocument {
+    /// Replaces the entire text of `document`.
+    pub fn replace_all(document: impl Into<String>, text: impl Into<String>) -> Self {
+        Self {
+            document: document.into(),
+            text: Some(text.into()),
+            start: None,
+            end: None,
+            insert: None,
+        }
+    }
+
+    /// Replaces the byte range `start..end` of `document` with `insert`.
+    pub fn replace_range(
+        document: impl Into<String>,
+        start: usize,
+        end: usize,
+        insert: impl Into<String>,
+    ) -> Self {
+        Self {
+            document: document.into(),
+            text: None,
+            start: Some(start),
+            end: Some(end),
+            insert: Some(insert.into()),
+        }
+    }
+}
+
 /// Metadata of an attached file returned by `attachments.list`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AttachmentInfo {
@@ -155,10 +198,13 @@ pub struct AttachmentInfo {
 /// Content of an attached file returned by `attachment.get` (base64).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AttachmentContent {
+    #[serde(default)]
     pub attachment: String,
+    #[serde(default)]
     pub name: String,
     #[serde(rename = "type", default)]
     pub media_type: String,
+    #[serde(default)]
     pub content: String,
 }
 
@@ -200,14 +246,38 @@ pub struct FetchRequest {
     pub body: Option<String>,
 }
 
-/// Result of `fetch` (section 2.5).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// Result of `network.fetch` (section 2.5).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FetchResponse {
     pub status: u16,
     #[serde(default)]
-    pub headers: BTreeMap<String, String>,
+    pub headers: Value,
     #[serde(default)]
-    pub body: String,
+    pub body: Option<String>,
+}
+
+impl FetchResponse {
+    /// Reads response headers whether returned as a JSON object or an array of
+    /// `[name, value]` pairs.
+    pub fn header_pairs(&self) -> Vec<(String, String)> {
+        match &self.headers {
+            Value::Object(map) => map
+                .iter()
+                .filter_map(|(name, value)| value.as_str().map(|v| (name.clone(), v.to_owned())))
+                .collect(),
+            Value::Array(pairs) => pairs
+                .iter()
+                .filter_map(|pair| {
+                    let pair = pair.as_array()?;
+                    Some((
+                        pair.first()?.as_str()?.to_owned(),
+                        pair.get(1)?.as_str()?.to_owned(),
+                    ))
+                })
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
 }
 
 /// Position inside a document for `workspace.open`.
@@ -399,16 +469,16 @@ pub fn data_set<T: Serialize>(place: &DataPlace, value: &T) -> Result<(), Error>
 }
 
 pub fn credential_get(name: &str) -> Result<Option<String>, Error> {
-    call("credential.get", &json!({ "name": name }))
+    call("credentials.get", &json!({ "name": name }))
 }
 
 pub fn credential_set(name: &str, value: Option<&str>) -> Result<(), Error> {
-    let _: Value = call("credential.set", &json!({ "name": name, "value": value }))?;
+    let _: Value = call("credentials.set", &json!({ "name": name, "value": value }))?;
     Ok(())
 }
 
 pub fn fetch(request: &FetchRequest) -> Result<FetchResponse, Error> {
-    call("fetch", request)
+    call("network.fetch", request)
 }
 
 pub fn notify(title: &str, body: &str) -> Result<(), Error> {
