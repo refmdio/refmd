@@ -107,17 +107,7 @@ impl<B: Hooks> Render for Workbench<B> {
                 },
             ))
             .track_focus(&self.focus)
-            .key_context("Workbench")
-            .on_action(
-                cx.listener(|this, _: &NewDocument, window, cx| this.new_document(window, cx)),
-            )
-            .on_action(cx.listener(|this, _: &NewFolder, window, cx| this.new_folder(window, cx)))
-            .on_action(
-                cx.listener(|this, _: &NewWorkspace, window, cx| this.new_workspace(window, cx)),
-            )
-            .on_action(
-                cx.listener(|this, _: &FocusSearch, window, cx| this.focus_search(window, cx)),
-            );
+            .key_context("Workbench");
         // In a window narrower than 48 rem, the sidebar's 16 and 32 for the
         // document, as at 320 CSS pixels or with text at 200%, the sidebar
         // and the document take turns (WCAG 1.4.10, 1.4.4).
@@ -136,7 +126,7 @@ impl<B: Hooks> Render for Workbench<B> {
             .child(announcer(cx))
             .child(div().flex_1().min_h_0().child(self.render_main(window, cx)))
             .into_any_element();
-        let element = B::actions(element, cx)
+        let element = element
             .size_full()
             .when(!narrow, |this| {
                 this.pt(inset_top)

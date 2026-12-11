@@ -390,26 +390,11 @@ fn now_ms() -> u64 {
 }
 
 fn guest_body(workspace: Id, link: Id, access_token: &[u8; 32]) -> serde_json::Value {
-    json!({
-        "workspace": encode_id(&workspace),
-        "link": encode_id(&link),
-        "access_token": Base64UrlUnpadded::encode_string(access_token),
-    })
+    crate::channel_wire::guest_body(workspace, link, access_token)
 }
 
 fn link_error(response: &http::Response) -> String {
-    let reason = response
-        .json()
-        .and_then(|json| json["error"].as_str().map(str::to_owned))
-        .unwrap_or_default();
-    match reason.as_str() {
-        "revoked" => "This link was turned off by the people who shared it.".to_owned(),
-        "expired" => "This link has expired.".to_owned(),
-        "full" => "This link has been opened by as many people as it allows.".to_owned(),
-        "registered" => "This guest's access to the link can't be renewed.".to_owned(),
-        "not_found" => "This link doesn't exist, or it was copied incompletely.".to_owned(),
-        _ => format!("The server answered with status {}.", response.status),
-    }
+    crate::channel_wire::format_link_error(response.status, response.json().as_ref())
 }
 
 /// Asks the server for a share link's permission level and expiry.

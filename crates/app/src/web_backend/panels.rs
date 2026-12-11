@@ -300,23 +300,28 @@ pub fn guest_document_commands<T: Transport>(
         );
     }
     if this.editor.is_some() {
-        let comments = this.comments_shown();
-        commands.push(
-            Button::new("toggle-comments")
-                .small()
-                .ghost()
-                .icon(gpui_kit::component::Icon::new(
-                    gpui_kit::assets::IconName::MessageSquare,
-                ))
-                .tooltip(tr("comments.title"))
-                .accessibility_label(tr("comments.title"))
-                .selected(comments)
-                .toggled(comments)
-                .on_click(cx.listener(|this, _, window, cx| this.toggle_comments(window, cx)))
-                .into_any_element(),
-        );
+        commands.push(comments_toggle_button(this, cx));
     }
     commands
+}
+
+fn comments_toggle_button<T: Transport>(
+    this: &Bench<T>,
+    cx: &mut Context<Bench<T>>,
+) -> AnyElement {
+    let comments = this.comments_shown();
+    Button::new("toggle-comments")
+        .small()
+        .ghost()
+        .icon(gpui_kit::component::Icon::new(
+            gpui_kit::assets::IconName::MessageSquare,
+        ))
+        .tooltip(tr("comments.title"))
+        .accessibility_label(tr("comments.title"))
+        .selected(comments)
+        .toggled(comments)
+        .on_click(cx.listener(|this, _, window, cx| this.toggle_comments(window, cx)))
+        .into_any_element()
 }
 
 /// The Share and Comments commands for the open document, in its pane's
@@ -328,7 +333,6 @@ pub fn document_commands<T: Transport>(
     if this.editor.is_none() {
         return Vec::new();
     }
-    let comments = this.comments_shown();
     let Some(document) = open_document(this, cx) else {
         return Vec::new();
     };
@@ -346,18 +350,7 @@ pub fn document_commands<T: Transport>(
             Anchor::TopRight,
             cx,
         ),
-        Button::new("toggle-comments")
-            .small()
-            .ghost()
-            .icon(gpui_kit::component::Icon::new(
-                gpui_kit::assets::IconName::MessageSquare,
-            ))
-            .tooltip(tr("comments.title"))
-            .accessibility_label(tr("comments.title"))
-            .selected(comments)
-            .toggled(comments)
-            .on_click(cx.listener(|this, _, window, cx| this.toggle_comments(window, cx)))
-            .into_any_element(),
+        comments_toggle_button(this, cx),
     ]
 }
 

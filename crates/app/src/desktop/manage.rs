@@ -576,21 +576,7 @@ impl Manage for Backend {
         let access = match access {
             EnrollmentAccess::Full => refmd_engine::DeviceAccess::Full,
             EnrollmentAccess::Limited { workspaces, edit } => {
-                let mut permissions = vec![Permission::Comment];
-                if edit {
-                    permissions.push(Permission::Edit);
-                }
-                let permissions = Permissions::of(&permissions);
-                refmd_engine::DeviceAccess::Limited(
-                    workspaces
-                        .into_iter()
-                        .map(|workspace| ScopeEntry {
-                            workspace: workspace.into(),
-                            resource: None,
-                            permissions,
-                        })
-                        .collect(),
-                )
+                refmd_engine::DeviceAccess::Limited(limited_scope(workspaces, edit))
             }
         };
         self.change(move |engine| engine.approve_enrollment(request, &emoji, access, now()))
@@ -615,19 +601,7 @@ impl Manage for Backend {
         if let Err(error) = self.require_connection() {
             return answer(Err(error));
         }
-        let mut permissions = vec![Permission::Comment];
-        if edit {
-            permissions.push(Permission::Edit);
-        }
-        let permissions = Permissions::of(&permissions);
-        let scope = workspaces
-            .into_iter()
-            .map(|workspace| ScopeEntry {
-                workspace: workspace.into(),
-                resource: None,
-                permissions,
-            })
-            .collect();
+        let scope = limited_scope(workspaces, edit);
         self.change(move |engine| engine.change_restricted_scope(device.into(), scope, now()))
     }
 
@@ -946,6 +920,22 @@ impl History for Backend {
                 .map(|_| ())
         })
     }
+}
+
+fn limited_scope(workspaces: Vec<ItemId>, edit: bool) -> Vec<ScopeEntry> {
+    let mut permissions = vec![Permission::Comment];
+    if edit {
+        permissions.push(Permission::Edit);
+    }
+    let permissions = Permissions::of(&permissions);
+    workspaces
+        .into_iter()
+        .map(|workspace| ScopeEntry {
+            workspace: workspace.into(),
+            resource: None,
+            permissions,
+        })
+        .collect()
 }
 
 /// A request's hash from its base64url text.

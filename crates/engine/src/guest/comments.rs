@@ -282,61 +282,24 @@ impl GuestEngine {
         body: Option<&refmd_protocol::content::CommentBody>,
         created: Timestamp,
     ) -> Result<(), Error> {
-        use refmd_protocol::content::{ContentHeader, seal_comment_event};
         if !self.can_comment() {
             return Err(Error::Refused("the link does not allow comments"));
         }
         let signer = self.signer()?;
         let (version, key) = self.current_key(resource, signer.authorization.sequence)?;
-        let workspace = self.workspace;
-        let signing = &self.signing;
-        let submission = self
-            .store
-            .transaction(|transaction| -> Result<Submission, Error> {
-                let sequence =
-                    counters::next_header_sequence(transaction, &workspace.0, &resource.0)?;
-                let mut base = b"comment".to_vec();
-                base.extend_from_slice(&workspace.0);
-                base.extend_from_slice(&resource.0);
-                base.extend_from_slice(&version.to_be_bytes());
-                let generation =
-                    counters::reserve(transaction, &base, aead::COMMENT_EVENT.as_str(), 1)?;
-                let header = ContentHeader {
-                    workspace,
-                    resource,
-                    key_version: version,
-                    signer,
-                    sequence,
-                };
-                let event =
-                    seal_comment_event(header, kind, comment, body, &key, generation, signing)?;
-                let submission = Submission {
-                    objects: vec![AnyObject::CommentEvent(event).to_object()],
-                };
-                outbox::queue(
-                    transaction,
-                    Scope::Workspace(workspace),
-                    &submission,
-                    created,
-                )?;
-                Ok(submission)
-            })?;
-        // The view checks the guest's permission as other clients will.
-        if let Some(view) = &self.view
-            && let Err((_, rejection)) = view.clone().apply(&submission)
-            && rejection.reason() != "pending"
-        {
-            let connection = self.store.connection();
-            let queued = outbox::pending(connection, Scope::Workspace(workspace))?;
-            if let Some(item) = queued
-                .iter()
-                .rev()
-                .find(|item| item.submission == submission)
-            {
-                outbox::remove(connection, item.id)?;
-            }
-            return Err(Error::Refused(rejection.reason()));
-        }
-        Ok(())
+        crate::comments::queue_comment_event(
+            &mut self.store,
+            self.view.as_ref(),
+            self.workspace,
+            resource,
+            version,
+            &key,
+            signer,
+            &self.signing,
+            kind,
+            comment,
+            body,
+            created,
+        )
     }
 }

@@ -43,6 +43,7 @@ fn settle(cx: &mut TestAppContext, what: &str, done: &dyn Fn(&mut TestAppContext
 #[gpui_kit::test]
 fn plugin_formats_import_and_export_beside_markdown(cx: &mut TestAppContext) {
     init(cx);
+    cx.executor().allow_parking();
     let Some(module) = sample_module() else {
         assert!(
             std::env::var_os("CI").is_none()
@@ -141,7 +142,15 @@ fn plugin_formats_import_and_export_beside_markdown(cx: &mut TestAppContext) {
     .unwrap();
     cx.run_until_parked();
     choose(cx, "transfer-export");
-    click(cx, "export-format-0");
+    cx.update_window(handle, |_, window, cx| {
+        use gpui_kit::test::{TestEventExt as _, TestQueryExt as _};
+        window.render_frame(cx);
+        let center = window.find_by_label("Export as TXT…").bounds().center();
+        window.pointer_down(center, gpui_kit::MouseButton::Left, cx);
+        window.pointer_up(center, gpui_kit::MouseButton::Left, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
     settle(cx, "export the document", &|cx| {
         cx.did_prompt_for_new_path()
     });

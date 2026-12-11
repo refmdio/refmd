@@ -431,14 +431,14 @@ fn rendered_editing_edits_blocks_as_markdown(cx: &mut TestAppContext) {
     });
     cx.read(|cx| {
         let rendered = rendered.read(cx);
-        assert_eq!(rendered.blocks().len(), 3);
+        assert_eq!(rendered.units().len(), 6);
         assert_eq!(rendered.active_range(), None);
     });
 
     // Clicking a rendered block shows its Markdown with the caret at its end.
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        rendered.update(cx, |rendered, cx| rendered.edit_block(1, true, window, cx));
+        rendered.update(cx, |rendered, cx| rendered.edit_unit(2, true, window, cx));
         window.render_frame(cx);
         window.input(" more", cx);
     })
@@ -504,7 +504,7 @@ fn rendered_editing_edits_blocks_as_markdown(cx: &mut TestAppContext) {
         backend.text(ALPHA),
         "# Alphaか\n\nFirst paragraph more\n\n- one\n- two\n- three"
     );
-    cx.read(|cx| assert_eq!(rendered.read(cx).blocks().len(), 3));
+    cx.read(|cx| assert_eq!(rendered.read(cx).units().len(), 7));
 
     // Escape shows every block rendered again; the preview and the source
     // show the same text.
@@ -680,7 +680,7 @@ fn links_to_documents_go_in_at_the_caret(cx: &mut TestAppContext) {
     act(cx, handle, &workbench, |wb, window, cx| {
         wb.set_mode(Mode::Rendered, window, cx);
         let rendered = wb.active_tab().unwrap().rendered.clone().unwrap();
-        rendered.update(cx, |rendered, cx| rendered.edit_block(1, true, window, cx));
+        rendered.update(cx, |rendered, cx| rendered.edit_unit(2, true, window, cx));
     });
     act(cx, handle, &workbench, |wb, window, cx| {
         wb.run_command(Command::LinkToDocument, window, cx)
@@ -793,8 +793,8 @@ fn rendered_editing_continues_lists(cx: &mut TestAppContext) {
     });
     act(cx, handle, &workbench, |wb, window, cx| {
         let rendered = wb.active_tab().unwrap().rendered.clone().unwrap();
-        // The list, the third block, with the caret at its end.
-        rendered.update(cx, |rendered, cx| rendered.edit_block(2, true, window, cx));
+        // The last list item, with the caret at its end.
+        rendered.update(cx, |rendered, cx| rendered.edit_unit(5, true, window, cx));
     });
     let block = |cx: &mut TestAppContext| {
         cx.read(|cx| {
@@ -808,7 +808,7 @@ fn rendered_editing_continues_lists(cx: &mut TestAppContext) {
             rendered.read(cx).input().read(cx).value().to_string()
         })
     };
-    assert_eq!(block(cx), "- one\n- two");
+    assert_eq!(block(cx), "- two");
     // Pressing Enter creates a new list item line; previous items render and
     // only the new `- ` line stays active.
     press(cx, handle, "enter");
@@ -1602,10 +1602,13 @@ fn front_matter_shows_as_properties(cx: &mut TestAppContext) {
     cx.read(|cx| {
         let rendered = rendered.read(cx);
         assert_eq!(
-            rendered.blocks()[0].kind,
-            super::blocks::BlockKind::FrontMatter
+            rendered.units()[0].kind,
+            super::rendered_markdown::LiveUnitKind::FrontMatter
         );
-        assert_eq!(rendered.blocks()[1].kind, super::blocks::BlockKind::Heading);
+        assert_eq!(
+            rendered.units()[1].kind,
+            super::rendered_markdown::LiveUnitKind::Heading(1)
+        );
     });
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
@@ -1618,7 +1621,7 @@ fn front_matter_shows_as_properties(cx: &mut TestAppContext) {
     // Clicking the properties edits the front matter as Markdown.
     act(cx, handle, &workbench, |wb, window, cx| {
         let rendered = wb.active_tab().unwrap().rendered.clone().unwrap();
-        rendered.update(cx, |rendered, cx| rendered.edit_block(0, true, window, cx));
+        rendered.update(cx, |rendered, cx| rendered.edit_unit(0, true, window, cx));
     });
     cx.read(|cx| {
         assert_eq!(
@@ -1654,7 +1657,7 @@ fn rendered_live_preview_splits_merges_navigates_and_formats(cx: &mut TestAppCon
     // 1. Typing `\n\n` at the end of a paragraph renders it and opens a fresh
     // empty active block below.
     cx.update_window(handle, |_, window, cx| {
-        rendered.update(cx, |r, cx| r.edit_block(1, true, window, cx));
+        rendered.update(cx, |r, cx| r.edit_unit(2, true, window, cx));
         window.render_frame(cx);
         window.input("\n\n", cx);
     })
@@ -1999,7 +2002,7 @@ fn rendered_shift_arrows_and_select_all_select_across_lines(cx: &mut TestAppCont
     // to select across the blank line into "# Alpha".
     act(cx, handle, &workbench, |wb, window, cx| {
         let r = wb.active_tab().unwrap().rendered.clone().unwrap();
-        r.update(cx, |r, cx| r.edit_block(1, true, window, cx));
+        r.update(cx, |r, cx| r.edit_unit(2, true, window, cx));
     });
     press(cx, handle, "shift-up");
     press(cx, handle, "shift-up");

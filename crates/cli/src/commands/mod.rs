@@ -296,19 +296,12 @@ pub(crate) fn parent_of<'p>(
             None => {
                 return Err(CliError::not_found(format!(
                     "the folder {} does not exist; use --parents to create it",
-                    segment_text(segment)
+                    path::display_segment(segment)
                 )));
             }
         };
     }
     Ok((workspace, parent, last))
-}
-
-fn segment_text(segment: &Segment) -> String {
-    match segment {
-        Segment::Title(title) => path::escape(title),
-        Segment::Id(id) => format!("@{}", id_text(id)),
-    }
 }
 
 fn create_item(
@@ -321,7 +314,7 @@ fn create_item(
     let Segment::Title(title) = segment else {
         return Err(CliError::not_found(format!(
             "{} does not exist",
-            segment_text(segment)
+            path::display_segment(segment)
         )));
     };
     Ok(engine.create_document(workspace, title, kind, parent, now())?)

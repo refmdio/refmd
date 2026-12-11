@@ -2,21 +2,15 @@
 //! compare with the account's other device while the user approves there,
 //! or restores the account with the recovery key.
 
-use crate::shared::theme_parts::{SafeTone, safe_text};
 use std::rc::Rc;
 
-use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::label::Label;
-use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
 use refmd_engine::Enrolling;
 use refmd_engine::session::{SessionEvent, SyncStatus};
 
 use super::backend::Backend;
-use crate::i18n::{tr, tr_with};
+use crate::i18n::tr;
 
 pub enum EnrollEvent {
     /// This device is a full device of the account.
@@ -53,7 +47,9 @@ impl EventEmitter<EnrollEvent> for EnrollView {}
 impl EnrollView {
     pub fn new(backend: Rc<Backend>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let recovery = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-…")
+            InputState::new(window, cx)
+                .placeholder("XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-…")
+                .masked(true)
         });
         let subscription = cx.subscribe_in(&recovery, window, |this, _, event, _, cx| {
             if let InputEvent::PressEnter { .. } = event {
@@ -160,164 +156,56 @@ impl EnrollView {
         self.error = self.backend.request_enrollment().err().map(Into::into);
         cx.notify();
     }
-
-    fn render_progress(&self, cx: &mut Context<Self>) -> AnyElement {
-        let muted = cx.theme().muted_foreground;
-        let focus = self.main_focus.clone();
-        let ask_again = |cx: &mut Context<Self>| {
-            Button::new("ask-again")
-                .track_focus(&focus)
-                .label(tr("enrollment.ask_again"))
-                .on_click(cx.listener(|this, _, _, cx| this.ask_again(cx)))
-        };
-        match &self.progress {
-            Enrolling::Compare { emoji } => v_flex()
-                .gap_3()
-                .child(safe_text(
-                    tr("enrollment.compare_here"),
-                    SafeTone::Normal,
-                    cx,
-                ))
-                .child(crate::shared::enrollment::emoji_row(
-                    "enrollment-emoji",
-                    emoji,
-                    false,
-                    tr("enrollment.compare_here"),
-                    &self.main_focus,
-                    cx,
-                ))
-                .into_any_element(),
-            Enrolling::Enrolled => Label::new(tr("enroll.added")).into_any_element(),
-            Enrolling::Declined => v_flex()
-                .gap_2()
-                .child(Label::new(tr("enrollment.declined")).text_color(muted))
-                .child(h_flex().child(ask_again(cx)))
-                .into_any_element(),
-            Enrolling::Expired => v_flex()
-                .gap_2()
-                .child(Label::new(tr("enrollment.expired")).text_color(muted))
-                .child(h_flex().child(ask_again(cx)))
-                .into_any_element(),
-            Enrolling::NotRequested | Enrolling::Waiting => {
-                let text = match (&self.status, self.online) {
-                    (SyncStatus::Offline(_), _) => tr("enroll.offline"),
-                    (_, Some(0)) => tr("enrollment.none_online"),
-                    (_, Some(count)) => {
-                        tr_with("enrollment.online", &[("count", &count.to_string())])
-                    }
-                    (_, None) => tr("enrollment.waiting"),
-                };
-                crate::shared::enrollment::progress_announcement("enroll-progress", text)
-                    .text_color(muted)
-                    .into_any_element()
-            }
-        }
-    }
 }
 
 impl Render for EnrollView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use crate::shared::enrollment::{EnrollHandlers, EnrollProgress, render_enroll_screen};
         if std::mem::take(&mut self.refocus) && !self.using_recovery_key {
             window.focus(&self.main_focus, cx);
         }
-        let recovery = v_flex()
-            .gap_2()
-            .child(Label::new(tr("common.recovery_key")))
-            .child(
-                Input::new(&self.recovery)
-                    .id("recovery-key-input")
-                    .aria_label(tr("common.recovery_key")),
-            )
-            .when_some(self.error.clone(), |this, error| {
-                this.child(
-                    div()
-                        .id("enroll-error")
-                        .role(Role::Status)
-                        .aria_label(error.clone())
-                        .test_support()
-                        .text_color(cx.theme().danger)
-                        .child(error),
-                )
-            })
-            .child(
-                h_flex()
-                    .justify_end()
-                    .gap_2()
-                    .child(
-                        Button::new("back-to-device")
-                            .ghost()
-                            .label(tr("common.back"))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.using_recovery_key = false;
-                                this.error = None;
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        Button::new("restore-account")
-                            .primary()
-                            .label(tr("enroll.restore"))
-                            .on_click(cx.listener(|this, _, _, cx| this.restore(cx))),
-                    ),
-            )
-            .child(
-                h_flex().child(
-                    Button::new("lost-everything")
-                        .ghost()
-                        .label(tr("reset.lost_everything"))
-                        .on_click(cx.listener(|this, _, window, cx| this.offer_reset(window, cx))),
+        let progress = match &self.progress {
+            Enrolling::Compare { emoji } => EnrollProgress::Compare(*emoji),
+            Enrolling::Enrolled => EnrollProgress::Enrolled,
+            Enrolling::Declined => EnrollProgress::Declined,
+            Enrolling::Expired => EnrollProgress::Expired,
+            Enrolling::NotRequested | Enrolling::Waiting => EnrollProgress::Waiting {
+                offline: matches!(self.status, SyncStatus::Offline(_)),
+                online: self.online,
+            },
+        };
+        render_enroll_screen(
+            tr("enroll.title"),
+            tr("enroll.hint"),
+            tr("enroll.added"),
+            tr("enroll.offline"),
+            progress,
+            &self.main_focus,
+            &self.recovery,
+            self.using_recovery_key,
+            false,
+            self.error.clone(),
+            self.reset.clone(),
+            EnrollHandlers {
+                on_ask_again: Box::new(cx.listener(|this, _, _, cx| this.ask_again(cx))),
+                on_back: Box::new(cx.listener(|this, _, _, cx| {
+                    this.using_recovery_key = false;
+                    this.error = None;
+                    cx.notify();
+                })),
+                on_restore: Box::new(cx.listener(|this, _, _, cx| this.restore(cx))),
+                on_offer_reset: Box::new(
+                    cx.listener(|this, _, window, cx| this.offer_reset(window, cx)),
                 ),
-            );
-        let waiting = v_flex().gap_4().child(self.render_progress(cx)).child(
-            h_flex()
-                .justify_between()
-                .child(
-                    Button::new("cancel-enrollment")
-                        .ghost()
-                        .label(tr("common.cancel"))
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(EnrollEvent::Cancel))),
-                )
-                .child(
-                    Button::new("use-recovery-key")
-                        .when(
-                            matches!(self.progress, Enrolling::NotRequested | Enrolling::Waiting),
-                            |button| button.track_focus(&self.main_focus),
-                        )
-                        .label(tr("enroll.use_recovery_key"))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.using_recovery_key = true;
-                            this.recovery
-                                .update(cx, |input, cx| input.focus(window, cx));
-                            cx.notify();
-                        })),
-                ),
-        );
-        v_flex()
-            .size_full()
-            .items_center()
-            .justify_center()
-            .bg(cx.theme().background)
-            .text_color(cx.theme().foreground)
-            .child(
-                v_flex()
-                    .w(px(460.))
-                    .max_w_full()
-                    .p_6()
-                    .gap_4()
-                    .child(crate::shared::enrollment::screen_heading(
-                        "enroll-heading",
-                        tr("enroll.title"),
-                    ))
-                    .child(Label::new(tr("enroll.hint")).text_color(cx.theme().muted_foreground))
-                    .map(|this| {
-                        if let Some(reset) = self.reset.clone() {
-                            this.child(reset)
-                        } else if self.using_recovery_key {
-                            this.child(recovery)
-                        } else {
-                            this.child(waiting)
-                        }
-                    }),
-            )
+                on_cancel: Box::new(cx.listener(|_, _, _, cx| cx.emit(EnrollEvent::Cancel))),
+                on_use_recovery_key: Box::new(cx.listener(|this, _, window, cx| {
+                    this.using_recovery_key = true;
+                    this.recovery
+                        .update(cx, |input, cx| input.focus(window, cx));
+                    cx.notify();
+                })),
+            },
+            cx,
+        )
     }
 }

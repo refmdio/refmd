@@ -47,6 +47,30 @@ impl NvimMode {
             Self::OperatorPending => "NORMAL",
         }
     }
+
+    /// Highlight style for the Neovim block/replace cursor in both source and
+    /// rendered editors.
+    pub fn cursor_highlight(self, cx: &gpui_kit::App) -> gpui_kit::HighlightStyle {
+        use gpui_kit::component::ActiveTheme as _;
+        let primary = cx.theme().primary;
+        if matches!(self, Self::Replace) {
+            gpui_kit::HighlightStyle {
+                background_color: Some(primary.opacity(0.28)),
+                underline: Some(gpui_kit::UnderlineStyle {
+                    thickness: gpui_kit::px(2.),
+                    color: Some(primary),
+                    wavy: false,
+                }),
+                ..Default::default()
+            }
+        } else {
+            gpui_kit::HighlightStyle {
+                color: Some(cx.theme().primary_foreground),
+                background_color: Some(primary),
+                ..Default::default()
+            }
+        }
+    }
 }
 
 /// Active command-line state (`:`, `/`, `?`).

@@ -193,26 +193,7 @@ pub async fn server_info() -> Result<(crate::Retention, Option<u64>), TokenError
         .json()
         .filter(|_| reply.status == 200)
         .ok_or(TokenError::Server(reply.status))?;
-    let bounds = |value: &serde_json::Value, fallback: crate::DayBounds| {
-        let field = |name: &str, default: u32| {
-            value[name]
-                .as_u64()
-                .and_then(|days| u32::try_from(days).ok())
-                .unwrap_or(default)
-        };
-        crate::DayBounds {
-            min: field("min", fallback.min),
-            max: field("max", fallback.max),
-            default: field("default", fallback.default),
-        }
-    };
-    let fallback = crate::Retention::default();
-    let retention = crate::Retention {
-        trash_days: bounds(&json["retention"]["trash_days"], fallback.trash_days),
-        history_days: bounds(&json["retention"]["history_days"], fallback.history_days),
-    };
-    let attachment_bytes = json["limits"]["attachment_bytes"].as_u64();
-    Ok((retention, attachment_bytes))
+    Ok(crate::channel_wire::parse_server_info(&json))
 }
 
 /// The account of an email address, for adding it to `workspace`, and the
@@ -265,15 +246,7 @@ pub async fn invite(invitation: &refmd_protocol::sync::Invitation) -> Result<(),
     }
 }
 
-/// The signed-in user's configured and server-enabled sign-in methods.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AuthMethods {
-    pub email: String,
-    pub has_password: bool,
-    pub passkey_count: u32,
-    pub methods: Vec<String>,
-    pub oidc_provider: Option<String>,
-}
+pub use refmd_web_api::AuthMethods;
 
 /// Fetches the signed-in user's configured and available sign-in methods.
 pub async fn auth_methods() -> Result<AuthMethods, TokenError> {
@@ -283,21 +256,7 @@ pub async fn auth_methods() -> Result<AuthMethods, TokenError> {
         .json()
         .filter(|_| status == 200)
         .ok_or(TokenError::Server(status))?;
-    Ok(AuthMethods {
-        email: json["email"].as_str().unwrap_or_default().to_owned(),
-        has_password: json["has_password"].as_bool().unwrap_or(false),
-        passkey_count: json["passkey_count"].as_u64().unwrap_or(0) as u32,
-        methods: json["methods"]
-            .as_array()
-            .map(|items| {
-                items
-                    .iter()
-                    .filter_map(|v| v.as_str().map(str::to_owned))
-                    .collect()
-            })
-            .unwrap_or_default(),
-        oidc_provider: json["oidc_provider"].as_str().map(str::to_owned),
-    })
+    Ok(crate::channel_wire::parse_auth_methods(&json))
 }
 
 /// Sets or changes the signed-in user's password. Returns a structured error
@@ -483,29 +442,15 @@ pub struct LinkInfo {
 
 /// Why a share link cannot be opened.
 fn link_error(reply: &Reply) -> String {
-    let reason = reply
-        .json()
-        .and_then(|json| json["error"].as_str().map(str::to_owned))
-        .unwrap_or_default();
-    match reason.as_str() {
-        "revoked" => "This link was turned off by the people who shared it.".to_owned(),
-        "expired" => "This link has expired.".to_owned(),
-        "full" => "This link has been opened by as many people as it allows.".to_owned(),
-        "registered" => {
-            "This browser's access to the link can't be renewed. Open the link in a new private window to join again.".to_owned()
-        }
-        "not_found" => "This link doesn't exist, or it was copied incompletely.".to_owned(),
-        _ => format!("The server answered with status {}.", reply.status),
+    let json = reply.json();
+    if json.as_ref().and_then(|j| j["error"].as_str()) == Some("registered") {
+        return "This browser's access to the link can't be renewed. Open the link in a new private window to join again.".to_owned();
     }
+    crate::channel_wire::format_link_error(reply.status, json.as_ref())
 }
 
 fn guest_body(workspace: Id, link: Id, access_token: &[u8; 32]) -> serde_json::Value {
-    use base64ct::Base64UrlUnpadded;
-    serde_json::json!({
-        "workspace": encode_id(&workspace),
-        "link": encode_id(&link),
-        "access_token": Base64UrlUnpadded::encode_string(access_token),
-    })
+    crate::channel_wire::guest_body(workspace, link, access_token)
 }
 
 /// Asks for a share link's level and expiry (sync, section 9.1).

@@ -434,3 +434,381 @@ fn workspace_plugins_round_trips_third_party_sources() {
     assert!(!removed.contains("org.example.kanban"));
     assert!(removed.source("org.example.kanban").is_none());
 }
+
+#[gpui_kit::test]
+fn editor_ext_wiring_and_payload_schemas(cx: &mut gpui_kit::TestAppContext) {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{AppContext as _, Bounds, ClipboardItem, Keystroke, WindowBounds, WindowOptions, px, size};
+
+    use crate::shared::{
+        Backend, BackendEvent, DocumentItem, Features, Reply, SearchItem, WorkspaceItem,
+        workbench::{Hooks, Workbench},
+    };
+
+    type Responder = Rc<dyn Fn(&str, &Value) -> Value>;
+
+    #[derive(Clone)]
+    struct MockHost {
+        manifest: Manifest,
+        requests: Rc<RefCell<Vec<(String, Value)>>>,
+        responder: Responder,
+    }
+
+    impl PluginHost for MockHost {
+        fn installed(&self) -> Vec<PluginInfo> {
+            vec![PluginInfo {
+                id: self.manifest.id.clone(),
+                manifest: self.manifest.clone(),
+                enabled: true,
+                grants: Default::default(),
+                official: false,
+                hash: String::new(),
+                source: None,
+            }]
+        }
+
+        fn request(
+            &self,
+            _: &str,
+            method: &str,
+            params: Value,
+            _: Vec<String>,
+            _: &gpui_kit::App,
+        ) -> PluginReply {
+            self.requests
+                .borrow_mut()
+                .push((method.to_owned(), params.clone()));
+            let answer = (self.responder)(method, &params);
+            Box::pin(async move { Ok(answer) })
+        }
+
+        fn take_wrote(&self) -> bool {
+            false
+        }
+    }
+
+    struct MockBackend {
+        workspace: ItemId,
+        doc: ItemId,
+        text: RefCell<String>,
+        host: Host,
+    }
+
+    fn ok<T: 'static>(v: T) -> Reply<T> {
+        Box::pin(futures::future::ready(Ok(v)))
+    }
+
+    impl Backend for MockBackend {
+        fn label(&self) -> gpui_kit::SharedString {
+            "mock".into()
+        }
+        fn features(&self) -> Features {
+            Features::default()
+        }
+        fn workspaces(&self) -> Reply<Vec<WorkspaceItem>> {
+            ok(vec![WorkspaceItem {
+                workspace: self.workspace,
+                name: Some("WS".into()),
+                pending: false,
+                can_edit: true,
+            }])
+        }
+        fn documents(&self, _: ItemId) -> Reply<Vec<DocumentItem>> {
+            ok(vec![DocumentItem {
+                resource: self.doc,
+                title: "Doc".into(),
+                kind: "markdown".into(),
+                parent: None,
+                trashed: None,
+            }])
+        }
+        fn document_text(&self, _: ItemId, _: ItemId) -> Reply<String> {
+            ok(self.text.borrow().clone())
+        }
+        fn search(&self, _: String) -> Reply<Vec<SearchItem>> {
+            ok(Vec::new())
+        }
+        fn create_workspace(&self, _: String) -> Reply<ItemId> {
+            Box::pin(futures::future::ready(Err("unused".into())))
+        }
+        fn create_document(
+            &self,
+            _: ItemId,
+            _: String,
+            _: String,
+            _: Option<ItemId>,
+        ) -> Reply<ItemId> {
+            Box::pin(futures::future::ready(Err("unused".into())))
+        }
+        fn set_text(&self, _: ItemId, _: ItemId, text: String) -> Reply<()> {
+            *self.text.borrow_mut() = text;
+            ok(())
+        }
+        fn rename(&self, _: ItemId, _: ItemId, _: String) -> Reply<()> {
+            ok(())
+        }
+        fn take_events(&self) -> Option<futures::stream::LocalBoxStream<'static, BackendEvent>> {
+            None
+        }
+        fn plugin_host(&self) -> Option<Host> {
+            Some(self.host.clone())
+        }
+    }
+
+    impl crate::shared::manage::Manage for MockBackend {}
+    impl crate::shared::comments::Comments for MockBackend {}
+    impl Hooks for MockBackend {
+        type Extra = ();
+        fn extra(_: &mut gpui_kit::Window, _: &mut gpui_kit::Context<Workbench<Self>>) {}
+    }
+
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+        crate::bind_keys(cx);
+    });
+
+    let manifest: Manifest = serde_json::from_value(json!({
+        "id": "org.example.ext",
+        "name": "Ext",
+        "version": "1.0.0",
+        "publisher": "Example",
+        "format": 1,
+        "contributes": {
+            "inline": [{ "id": "dice", "pattern": "`dice: [^`]+`" }],
+            "editor": {
+                "decorations": true,
+                "keys": [
+                    { "key": "tab", "context": ["table"] },
+                    { "key": "f9", "context": ["any"] }
+                ],
+                "paste": ["text/uri-list"]
+            }
+        }
+    }))
+    .unwrap();
+
+    let requests = Rc::new(RefCell::new(Vec::<(String, Value)>::new()));
+    let host: Host = Rc::new(MockHost {
+        manifest,
+        requests: requests.clone(),
+        responder: Rc::new(|method, params| match method {
+            "editor.decorate" => json!({
+                "decorations": [{ "start": 0, "end": 5, "style": "warning", "id": "typo-1" }]
+            }),
+            "decoration.activate" => json!({
+                "choice": {
+                    "id": "fix",
+                    "items": [{ "id": "fixed", "label": "Fix typo" }]
+                }
+            }),
+            "editor.key" if params["key"] == "tab" => {
+                let start = params["selection"]["start"].as_u64().unwrap_or(0);
+                json!({
+                    "handled": true,
+                    "edits": [{ "start": start, "end": start, "insert": " | next" }],
+                    "selection": { "start": start + 7, "end": start + 7 }
+                })
+            }
+            "editor.key" => json!({ "handled": false }),
+            "editor.paste" => {
+                let uri = params["items"][0]["text"].as_str().unwrap_or("");
+                if uri.contains("handle-me") {
+                    json!({ "handled": true, "insert": format!("[Link]({uri})") })
+                } else {
+                    json!({ "handled": false })
+                }
+            }
+            "inline.render" => {
+                let count = params["matches"].as_array().map_or(0, Vec::len);
+                json!({
+                    "results": (0..count)
+                        .map(|_| json!({ "class": "roll", "click": true }))
+                        .collect::<Vec<_>>()
+                })
+            }
+            _ => Value::Null,
+        }),
+    });
+
+    let ws = ItemId([7; 16]);
+    let doc = ItemId([8; 16]);
+    let initial = "| a | b |\nRoll `dice: 2d6` here.";
+    let backend = Rc::new(MockBackend {
+        workspace: ws,
+        doc,
+        text: RefCell::new(initial.to_owned()),
+        host,
+    });
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+            gpui_kit::point(px(0.), px(0.)),
+            size(px(900.), px(640.)),
+        ))),
+        ..Default::default()
+    };
+    let (handle, workbench) = crate::shared::open_test_window(options, cx, |window, cx| {
+        cx.new(|cx| Workbench::new(backend.clone(), window, cx))
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    // Open document in Source mode.
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |wb, cx| {
+            wb.open_document(doc, window, cx);
+            wb.run_command(crate::shared::commands::Command::EditSource, window, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    // 1. Verify `inline.render` sent spec-compliant {"document", "matches": [{"pattern", "text", "start", "end"}]}.
+    {
+        let reqs = requests.borrow();
+        let (_, inline_params) = reqs
+            .iter()
+            .find(|(m, _)| m == "inline.render")
+            .expect("inline.render should be sent on document open");
+        assert_eq!(inline_params["document"], document_id(ws, doc));
+        let matches = inline_params["matches"].as_array().unwrap();
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0]["pattern"], "dice");
+        assert_eq!(matches[0]["text"], "`dice: 2d6`");
+        assert_eq!(
+            matches[0]["start"].as_u64().unwrap() as usize,
+            initial.find("`dice: 2d6`").unwrap()
+        );
+    }
+
+    // 2. Verify `decoration.activate` sends {"document", "decoration"} via Command::ActivateDecoration.
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |wb, cx| {
+            let body = wb.editor().unwrap().read(cx).body().clone();
+            body.update(cx, |b, cx| b.set_selected_range(2..2, cx));
+            wb.run_command(
+                crate::shared::commands::Command::ActivateDecoration,
+                window,
+                cx,
+            );
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    {
+        let reqs = requests.borrow();
+        let (_, act_params) = reqs
+            .iter()
+            .find(|(m, _)| m == "decoration.activate")
+            .expect("decoration.activate should be sent");
+        assert_eq!(act_params["document"], document_id(ws, doc));
+        assert_eq!(act_params["decoration"], "typo-1");
+        assert!(act_params.get("id").is_none());
+    }
+
+    // 3. Verify `editor.key` handled edit in table context.
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |wb, cx| {
+            let body = wb.editor().unwrap().read(cx).body().clone();
+            body.update(cx, |b, cx| b.set_selected_range(3..3, cx));
+            let tab = Keystroke::parse("tab").unwrap();
+            assert!(wb.dispatch_plugin_editor_key(&tab, window, cx));
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let after_key = cx.read(|cx| {
+        workbench
+            .read(cx)
+            .editor()
+            .unwrap()
+            .read(cx)
+            .body()
+            .read(cx)
+            .value()
+            .to_string()
+    });
+    assert!(
+        after_key.starts_with("| a | next"),
+        "expected plugin editor.key edit, got: {after_key:?}"
+    );
+
+    // 4. Verify `editor.paste` schema (document, selection, items, drop) + handled insert AND unhandled fallback.
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |wb, cx| {
+            let body = wb.editor().unwrap().read(cx).body().clone();
+            body.update(cx, |b, cx| b.set_selected_range(0..0, cx));
+            let handled_item = ClipboardItem::new_string("https://example.com/handle-me".into());
+            assert!(wb.dispatch_plugin_clipboard_paste(&handled_item, window, cx));
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    {
+        let reqs = requests.borrow();
+        let (_, paste_params) = reqs
+            .iter()
+            .find(|(m, _)| m == "editor.paste")
+            .expect("editor.paste should be sent");
+        assert_eq!(paste_params["document"], document_id(ws, doc));
+        assert_eq!(paste_params["drop"], false);
+        assert_eq!(paste_params["selection"]["start"], 0);
+        assert_eq!(paste_params["selection"]["end"], 0);
+        assert_eq!(paste_params["items"][0]["type"], "text/uri-list");
+    }
+    let after_paste = cx.read(|cx| {
+        workbench
+            .read(cx)
+            .editor()
+            .unwrap()
+            .read(cx)
+            .body()
+            .read(cx)
+            .value()
+            .to_string()
+    });
+    assert!(
+        after_paste.starts_with("[Link](https://example.com/handle-me)"),
+        "expected plugin paste insert, got: {after_paste:?}"
+    );
+
+    // Unhandled paste must fall back to inserting the clipboard text.
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |wb, cx| {
+            let body = wb.editor().unwrap().read(cx).body().clone();
+            body.update(cx, |b, cx| b.set_selected_range(0..0, cx));
+            let fallback_item = ClipboardItem::new_string("https://example.com/plain".into());
+            assert!(wb.dispatch_plugin_clipboard_paste(&fallback_item, window, cx));
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let after_fallback = cx.read(|cx| {
+        workbench
+            .read(cx)
+            .editor()
+            .unwrap()
+            .read(cx)
+            .body()
+            .read(cx)
+            .value()
+            .to_string()
+    });
+    assert!(
+        after_fallback.starts_with("https://example.com/plain"),
+        "expected unhandled paste fallback, got: {after_fallback:?}"
+    );
+
+    // 5. Switch to Rendered mode and verify inline part renders without panic.
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |wb, cx| {
+            wb.run_command(crate::shared::commands::Command::EditRendered, window, cx);
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+}

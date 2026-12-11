@@ -2528,7 +2528,7 @@ fn installs_a_plugin_from_an_address_and_updates_it(cx: &mut TestAppContext) {
     let panel = cx.read(|cx| workbench.read(cx).plugins_panel().unwrap().clone());
     // Install, then From address…, opens a field for the address.
     cx.update_window(handle, |_, window, cx| {
-        window.render_frame(cx);
+        crate::shared::reveal(window, "install-plugin", cx);
         crate::shared::choose_menu_item(
             window,
             "install-plugin",
@@ -3936,7 +3936,7 @@ fn comments_work_in_rendered_editing(cx: &mut TestAppContext) {
     });
     // "client" selected in the second block, edited.
     cx.update_window(handle, |_, window, cx| {
-        rendered.update(cx, |rendered, cx| rendered.edit_block(1, true, window, cx));
+        rendered.update(cx, |rendered, cx| rendered.edit_unit(2, true, window, cx));
         let input = rendered.read(cx).input().clone();
         input.update(cx, |input, cx| input.set_selected_range(9..15, cx));
         workbench.update(cx, |workbench, cx| workbench.add_comment(window, cx));

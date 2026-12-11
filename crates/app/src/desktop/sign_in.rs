@@ -145,10 +145,6 @@ impl SignInView {
         cx.notify();
     }
 
-    pub fn server_input(&self) -> &Entity<InputState> {
-        &self.server
-    }
-
     pub fn error(&self) -> Option<&SharedString> {
         self.error.as_ref()
     }

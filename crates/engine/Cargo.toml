@@ -7,30 +7,30 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+base64ct = { version = "1.8.3", features = ["alloc"] }
 crc32fast = "1.5.6"
+futures = "0.3.34"
 getrandom = "0.4.3"
 loro = "1.19.1"
 miniz_oxide = { version = "0.9.1", default-features = false, features = ["with-alloc"] }
+phoenix-channel-client = "0.1.2"
+phoenix-channel-runtime = "0.1.2"
 # Front matter, headings, and tasks for plugins' queries of metadata.
 refmd-markdown = { path = "../markdown", default-features = false }
 refmd-protocol = { path = "../protocol" }
 # The rows of the audit log that both clients show.
 refmd-web-api = { path = "../web-api" }
+serde_json = "1.0.154"
 zeroize = "1.9.2"
 
 # SQLCipher: bundled with vendored OpenSSL on native targets, and compiled to
 # WebAssembly with LibTomCrypt in the browser (docs/storage.md, section 1).
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-base64ct = { version = "1.8.3", features = ["alloc"] }
 dirs = "7.0.0"
-futures = "0.3.34"
-phoenix-channel-client = "0.1.2"
-phoenix-channel-runtime = "0.1.2"
 phoenix-channel-runtime-native = "0.1.2"
 rusqlite = { version = "0.43.0", features = ["bundled-sqlcipher-vendored-openssl"] }
 rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
 rustls-native-certs = "0.8.5"
-serde_json = "1.0.154"
 sha2 = { version = "0.11.3", default-features = false }
 tokio = { version = "1.54.1", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
 tokio-rustls = { version = "0.26.6", default-features = false }
@@ -73,22 +73,15 @@ sqlite-wasm-rs = { version = "0.6.3", features = ["wasm-bindgen", "sqlcipher"] }
 # The web client (docs/storage.md, section 3): the database in the origin
 # private file system, keys wrapped with WebCrypto, and the server connection
 # from a dedicated worker.
-base64ct = { version = "1.8.3", features = ["alloc"] }
-futures = "0.3.34"
 gloo-timers = { version = "0.4.1", features = ["futures"] }
 js-sys = "0.3.107"
-phoenix-channel-client = "0.1.2"
-phoenix-channel-runtime = "0.1.2"
 phoenix-channel-runtime-web = "0.1.2"
 rsqlite-vfs = "0.2.0"
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.154"
 sqlite-wasm-vfs = { version = "0.3.0", features = ["sahpool"] }
 wasm-bindgen = "=0.2.130"
 wasm-bindgen-futures = "0.4.80"
 web-sys = { version = "0.3.107", features = [
-    "AesGcmParams",
-    "Crypto",
     "CryptoKey",
     "DedicatedWorkerGlobalScope",
     "DomException",
@@ -107,10 +100,8 @@ web-sys = { version = "0.3.107", features = [
     "RequestCredentials",
     "RequestInit",
     "Response",
-    "StorageManager",
     "SubtleCrypto",
     "WorkerGlobalScope",
-    "WorkerLocation",
     "WorkerNavigator",
 ] }
 
@@ -120,8 +111,6 @@ wasm-bindgen-test = "0.3.80"
 # The native tests use files and sockets.
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 tempfile = "3.23.0"
-tokio = { version = "1.54.1", features = ["io-util", "macros", "net", "rt", "time"] }
-url = "2.5.9"
 
 [[bin]]
 name = "web-worker"

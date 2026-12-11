@@ -3,18 +3,18 @@
 //! MIME matching for `editor.paste`, `decoration.activate`, and inline
 //! pattern matching outside code blocks for `inline.render`.
 
+use std::collections::BTreeMap;
 use std::ops::Range;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use base64ct::{Base64, Encoding as _};
-use gpui_kit::component::WindowExt as _;
 use gpui_kit::*;
 use serde_json::{Value, json};
 
 use super::decorations::Decoration;
-use super::view::PluginView;
 use super::{document_id, editor_keys, editor_paste_handlers, enabled, inline_parts};
-use crate::shared::theme_parts::dialog_part;
+use crate::shared::layout::Mode;
 use crate::shared::workbench::{Hooks, Workbench};
 
 /// Maximum time the editor waits for `editor.key` before acting as usual (6.5).
@@ -261,19 +261,33 @@ pub fn parse_inline_results(
     matches: &[(Range<usize>, String)],
     answer: &Value,
 ) -> Vec<(Range<usize>, InlineRender)> {
+    let tagged: Vec<(String, Range<usize>, String)> = matches
+        .iter()
+        .map(|(range, matched)| (part.to_owned(), range.clone(), matched.clone()))
+        .collect();
+    parse_inline_results_batch(plugin, &tagged, answer)
+}
+
+/// Parses the `results` array returned by `inline.render` for a batch of
+/// `(part_id, range, matched_text)` matches belonging to one plugin.
+pub fn parse_inline_results_batch(
+    plugin: &str,
+    matches: &[(String, Range<usize>, String)],
+    answer: &Value,
+) -> Vec<(Range<usize>, InlineRender)> {
     let Some(results) = answer["results"].as_array() else {
         return Vec::new();
     };
     matches
         .iter()
         .zip(results.iter())
-        .filter_map(|((range, matched), result)| {
+        .filter_map(|((part, range, matched), result)| {
             if let Some(class) = result["class"].as_str() {
                 return Some((
                     range.clone(),
                     InlineRender::Class {
                         plugin: plugin.to_owned(),
-                        part: part.to_owned(),
+                        part: part.clone(),
                         class: class.to_owned(),
                         click: result["click"] == Value::Bool(true),
                         matched: matched.clone(),
@@ -285,7 +299,7 @@ pub fn parse_inline_results(
                     range.clone(),
                     InlineRender::View {
                         plugin: plugin.to_owned(),
-                        part: part.to_owned(),
+                        part: part.clone(),
                         template: template.to_owned(),
                         data: result["data"].clone(),
                     },
@@ -296,22 +310,140 @@ pub fn parse_inline_results(
         .collect()
 }
 
+/// Fallback action run when no plugin handles `editor.paste`.
+pub enum PasteFallback {
+    None,
+    Clipboard(ClipboardItem),
+    Dropped(Vec<PathBuf>),
+}
+
+/// Computes the minimal `(start, old_end, new_slice)` diff between `old` and
+/// `new` at UTF-8 character boundaries so replacing it is a single undo step.
+fn minimal_diff<'a>(old: &str, new: &'a str) -> (Range<usize>, &'a str) {
+    let mut prefix = old
+        .bytes()
+        .zip(new.bytes())
+        .take_while(|(a, b)| a == b)
+        .count();
+    while prefix > 0 && (!old.is_char_boundary(prefix) || !new.is_char_boundary(prefix)) {
+        prefix -= 1;
+    }
+    let old_rest = &old[prefix..];
+    let new_rest = &new[prefix..];
+    let mut suffix = old_rest
+        .bytes()
+        .rev()
+        .zip(new_rest.bytes().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    while suffix > 0
+        && (!old.is_char_boundary(old.len() - suffix) || !new.is_char_boundary(new.len() - suffix))
+    {
+        suffix -= 1;
+    }
+    (prefix..old.len() - suffix, &new[prefix..new.len() - suffix])
+}
+
+fn image_mime(format: ImageFormat) -> &'static str {
+    match format {
+        ImageFormat::Png => "image/png",
+        ImageFormat::Jpeg => "image/jpeg",
+        ImageFormat::Webp => "image/webp",
+        ImageFormat::Gif => "image/gif",
+        ImageFormat::Svg => "image/svg+xml",
+        ImageFormat::Bmp => "image/bmp",
+        ImageFormat::Tiff => "image/tiff",
+        ImageFormat::Ico => "image/x-icon",
+        _ => "image/png",
+    }
+}
+
+fn looks_like_uri_list(text: &str) -> bool {
+    let mut saw_uri = false;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if trimmed.starts_with("http://")
+            || trimmed.starts_with("https://")
+            || trimmed.starts_with("file://")
+        {
+            saw_uri = true;
+        } else {
+            return false;
+        }
+    }
+    saw_uri
+}
+
+/// Converts a clipboard item into `(mime, text, content)` tuples for `editor.paste`.
+pub fn clipboard_paste_items(item: &ClipboardItem) -> Vec<(String, Option<String>, Option<Vec<u8>>)> {
+    let mut out = Vec::new();
+    if let Some(text) = item.text()
+        && !text.is_empty()
+    {
+        if looks_like_uri_list(&text) {
+            out.push(("text/uri-list".to_owned(), Some(text.clone()), None));
+        }
+        out.push(("text/plain".to_owned(), Some(text), None));
+    }
+    for entry in item.entries() {
+        match entry {
+            ClipboardEntry::Image(image) if !image.bytes.is_empty() => {
+                out.push((
+                    image_mime(image.format).to_owned(),
+                    None,
+                    Some(image.bytes.clone()),
+                ));
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            ClipboardEntry::ExternalPaths(paths) => {
+                for path in paths.paths() {
+                    if path.is_file()
+                        && let Ok(bytes) = std::fs::read(path)
+                        && !bytes.is_empty()
+                    {
+                        let name = path
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default();
+                        let mime = crate::shared::attachments::media_type(&name).to_owned();
+                        out.push((mime, None, Some(bytes)));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
 impl<B: Hooks> Workbench<B> {
     /// Activates the first decoration with an `id` covering the caret in the
     /// active editor (`decoration.activate`, section 6.5).
-    pub fn activate_decoration_at_caret(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn activate_decoration_at_caret(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Some(host) = self.plugin_host() else {
-            return;
+            return false;
         };
         let Some(editor) = self.editor.clone() else {
-            return;
+            return false;
         };
-        let (doc_pair, cursor) = {
+        let doc_pair = {
             let editor = editor.read(cx);
-            (
-                (editor.workspace(), editor.resource()),
-                editor.body().read(cx).cursor(),
-            )
+            (editor.workspace(), editor.resource())
+        };
+        let cursor = if self.mode() == Some(Mode::Rendered) {
+            self.active_tab()
+                .and_then(|open| open.rendered.as_ref())
+                .and_then(|rendered| rendered.read(cx).caret_offset(cx))
+                .unwrap_or_else(|| editor.read(cx).body().read(cx).cursor())
+        } else {
+            editor.read(cx).body().read(cx).cursor()
         };
         let Some(decoration) = self
             .plugins
@@ -325,9 +457,10 @@ impl<B: Hooks> Workbench<B> {
             })
             .cloned()
         else {
-            return;
+            return false;
         };
         self.activate_decoration(host, doc_pair, decoration, window, cx);
+        true
     }
 
     fn activate_decoration(
@@ -346,12 +479,10 @@ impl<B: Hooks> Workbench<B> {
             &decoration.plugin,
             "decoration.activate",
             json!({
-                "id": id,
                 "document": doc,
-                "start": decoration.range.start,
-                "end": decoration.range.end,
+                "decoration": id,
             }),
-            vec![doc],
+            vec![doc.clone()],
             cx,
         );
         let plugin = decoration.plugin;
@@ -361,30 +492,33 @@ impl<B: Hooks> Workbench<B> {
             };
             let _ = this.update_in(cx, |this, window, cx| {
                 this.after_plugin_request(window, cx);
-                if answer.is_object() {
-                    let shown = cx.new(|cx| {
-                        PluginView::new(host.clone(), plugin, id.clone(), answer, window, cx)
-                    });
-                    this.watch_view(&shown, cx);
-                    this.plugins.dialog = Some(shown.clone());
-                    window.open_dialog(
-                        cx,
-                        dialog_part(move |dialog, _, _| dialog.w(px(420.)).child(shown.clone())),
-                    );
-                }
+                this.handle_command_answer(
+                    host,
+                    plugin,
+                    id.clone(),
+                    id,
+                    answer,
+                    vec![doc],
+                    window,
+                    cx,
+                );
             });
         })
         .detach();
     }
 
-    /// Asks plugins that declared `editor.keys` matching `key` and the
-    /// caret's block context (`editor.key`, section 6.5).
+    /// Asks plugins that declared `editor.keys` matching `keystroke` and the
+    /// caret's block context (`editor.key`, section 6.5). If no plugin handles
+    /// it within [`KEY_TIMEOUT`], replays the keystroke on the editor.
     pub fn dispatch_plugin_editor_key(
         &mut self,
-        key: &str,
+        keystroke: &Keystroke,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.plugins.replaying_plugin_key {
+            return false;
+        }
         let Some(host) = self.plugin_host() else {
             return false;
         };
@@ -393,7 +527,13 @@ impl<B: Hooks> Workbench<B> {
         };
         let (doc, text, selection) = {
             let ed = editor.read(cx);
+            if !ed.editable() {
+                return false;
+            }
             let body = ed.body().read(cx);
+            if body.is_composing() {
+                return false;
+            }
             let range = body.selected_range();
             (
                 document_id(ed.workspace(), ed.resource()),
@@ -402,39 +542,56 @@ impl<B: Hooks> Workbench<B> {
             )
         };
         let (context_name, block_range) = block_context(&text, selection.0);
-        let key_lower = key.to_ascii_lowercase();
-        let matching: Vec<String> = editor_keys(&enabled(host.as_ref()))
+        let canonical = crate::shared::commands::canonical(keystroke);
+        let printable = (!keystroke.modifiers.control
+            && !keystroke.modifiers.alt
+            && !keystroke.modifiers.platform)
+            .then_some(keystroke.key_char.as_deref())
+            .flatten()
+            .filter(|ch| !ch.is_empty());
+        let printable_lower = printable.map(str::to_ascii_lowercase);
+        let matching: Vec<(String, String)> = editor_keys(&enabled(host.as_ref()))
             .into_iter()
-            .filter(|spec| {
-                spec.key == key_lower
-                    && spec
-                        .contexts
-                        .iter()
-                        .any(|ctx| ctx == "any" || ctx == context_name)
+            .filter_map(|spec| {
+                let context_ok = spec
+                    .contexts
+                    .iter()
+                    .any(|ctx| ctx == "any" || ctx == context_name);
+                if !context_ok {
+                    return None;
+                }
+                if spec.key == canonical {
+                    Some((spec.plugin, canonical.clone()))
+                } else if printable_lower.as_deref() == Some(spec.key.as_str()) {
+                    Some((spec.plugin, printable.unwrap_or(&canonical).to_owned()))
+                } else {
+                    None
+                }
             })
-            .map(|spec| spec.plugin)
             .collect();
         if matching.is_empty() {
             return false;
         }
-        let params = json!({
-            "key": key,
-            "context": context_name,
-            "document": doc,
-            "block": {
-                "start": block_range.start,
-                "end": block_range.end,
-                "text": &text[block_range.clone()],
-            },
-            "selection": { "start": selection.0, "end": selection.1 },
-        });
         let replies: Vec<_> = matching
             .into_iter()
-            .map(|plugin| {
-                host.request(&plugin, "editor.key", params.clone(), vec![doc.clone()], cx)
+            .map(|(plugin, matched_key)| {
+                let params = json!({
+                    "key": matched_key,
+                    "context": context_name,
+                    "document": doc,
+                    "block": {
+                        "start": block_range.start,
+                        "end": block_range.end,
+                        "text": &text[block_range.clone()],
+                    },
+                    "selection": { "start": selection.0, "end": selection.1 },
+                });
+                host.request(&plugin, "editor.key", params, vec![doc.clone()], cx)
             })
             .collect();
+        let replay = keystroke.clone();
         cx.spawn_in(window, async move |this, cx| {
+            let mut handled = false;
             for reply in replies {
                 let timer = std::pin::pin!(cx.background_executor().timer(KEY_TIMEOUT));
                 let answer = futures::future::select(reply, timer).await;
@@ -447,6 +604,7 @@ impl<B: Hooks> Workbench<B> {
                 if answer["handled"] != Value::Bool(true) {
                     continue;
                 }
+                handled = true;
                 let _ = this.update_in(cx, |this, window, cx| {
                     let Some(editor) = this.editor.clone() else {
                         return;
@@ -454,24 +612,127 @@ impl<B: Hooks> Workbench<B> {
                     if let Some(edits) = answer["edits"].as_array() {
                         let current = editor.read(cx).body().read(cx).value().to_string();
                         if let Some(updated) = apply_edits(&current, edits) {
+                            let (replace_range, slice) = minimal_diff(&current, &updated);
+                            let slice = slice.to_owned();
                             let body = editor.read(cx).body().clone();
                             body.update(cx, |body, cx| {
-                                body.set_value(updated, window, cx);
+                                body.set_selected_range(replace_range, cx);
+                                body.replace(slice, window, cx);
                                 if let (Some(start), Some(end)) = (
                                     answer["selection"]["start"].as_u64(),
                                     answer["selection"]["end"].as_u64(),
                                 ) {
-                                    body.set_selected_range(start as usize..end as usize, cx);
+                                    let len = body.value().len();
+                                    let mut s = (start as usize).min(len);
+                                    let mut e = (end as usize).min(len);
+                                    let val = body.value();
+                                    while !val.is_char_boundary(s) {
+                                        s -= 1;
+                                    }
+                                    while !val.is_char_boundary(e) {
+                                        e -= 1;
+                                    }
+                                    body.set_selected_range(s.min(e)..s.max(e), cx);
                                 }
                             });
+                            editor.update(cx, |editor, cx| editor.save_now(cx));
                         }
                     }
+                    this.after_plugin_request(window, cx);
                 });
                 break;
+            }
+            if !handled {
+                let _ = this.update_in(cx, |this, window, cx| {
+                    this.plugins.replaying_plugin_key = true;
+                    let result = window.dispatch_event(
+                        PlatformInput::KeyDown(KeyDownEvent {
+                            keystroke: replay.clone(),
+                            is_held: false,
+                            prefer_character_input: false,
+                        }),
+                        cx,
+                    );
+                    this.plugins.replaying_plugin_key = false;
+                    if result.propagate
+                        && !replay.modifiers.control
+                        && !replay.modifiers.alt
+                        && !replay.modifiers.platform
+                        && let Some(ch) = replay.key_char.as_deref()
+                        && !ch.is_empty()
+                        && let Some(editor) = this.editor.clone()
+                    {
+                        let body = editor.read(cx).body().clone();
+                        body.update(cx, |body, cx| {
+                            body.replace(ch.to_owned(), window, cx);
+                        });
+                    }
+                });
             }
         })
         .detach();
         true
+    }
+
+    /// Asks plugins that declared `editor.paste` matching clipboard `item`'s
+    /// MIME types before default paste handling.
+    pub fn dispatch_plugin_clipboard_paste(
+        &mut self,
+        item: &ClipboardItem,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let items = clipboard_paste_items(item);
+        if items.is_empty() {
+            return false;
+        }
+        self.dispatch_plugin_editor_paste(
+            items,
+            false,
+            PasteFallback::Clipboard(item.clone()),
+            window,
+            cx,
+        )
+    }
+
+    /// Asks plugins that declared `editor.paste` matching dropped `paths`'s
+    /// MIME types before default attachment upload.
+    pub fn dispatch_plugin_editor_drop(
+        &mut self,
+        paths: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(host) = self.plugin_host() else {
+            return false;
+        };
+        let handlers = editor_paste_handlers(&enabled(host.as_ref()));
+        if handlers.is_empty() {
+            return false;
+        }
+        let mut items = Vec::new();
+        for path in &paths {
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let mime = crate::shared::attachments::media_type(&name).to_owned();
+            let matches_any = handlers
+                .iter()
+                .any(|(_, patterns)| patterns.iter().any(|p| mime_matches(p, &mime)));
+            if !matches_any {
+                continue;
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            let bytes = std::fs::read(path).ok();
+            #[cfg(target_arch = "wasm32")]
+            let bytes: Option<Vec<u8>> = None;
+            items.push((mime, None, bytes));
+        }
+        if items.is_empty() {
+            return false;
+        }
+        self.dispatch_plugin_editor_paste(items, true, PasteFallback::Dropped(paths), window, cx)
     }
 
     /// Asks plugins that declared `editor.paste` matching any of `items`'s
@@ -479,6 +740,8 @@ impl<B: Hooks> Workbench<B> {
     pub fn dispatch_plugin_editor_paste(
         &mut self,
         items: Vec<(String, Option<String>, Option<Vec<u8>>)>,
+        drop: bool,
+        fallback: PasteFallback,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -488,6 +751,9 @@ impl<B: Hooks> Workbench<B> {
         let Some(editor) = self.editor.clone() else {
             return false;
         };
+        if !editor.read(cx).editable() {
+            return false;
+        }
         let matching: Vec<String> = editor_paste_handlers(&enabled(host.as_ref()))
             .into_iter()
             .filter(|(_, patterns)| {
@@ -500,9 +766,10 @@ impl<B: Hooks> Workbench<B> {
         if matching.is_empty() {
             return false;
         }
-        let (workspace, resource) = {
+        let (workspace, resource, selection) = {
             let ed = editor.read(cx);
-            (ed.workspace(), ed.resource())
+            let range = ed.body().read(cx).selected_range();
+            (ed.workspace(), ed.resource(), (range.start, range.end))
         };
         let doc = document_id(workspace, resource);
         let payload_items: Vec<Value> = items
@@ -518,7 +785,12 @@ impl<B: Hooks> Workbench<B> {
                 obj
             })
             .collect();
-        let params = json!({ "document": doc, "items": payload_items });
+        let params = json!({
+            "document": doc,
+            "selection": { "start": selection.0, "end": selection.1 },
+            "items": payload_items,
+            "drop": drop,
+        });
         let replies: Vec<_> = matching
             .into_iter()
             .map(|plugin| {
@@ -533,6 +805,7 @@ impl<B: Hooks> Workbench<B> {
             .collect();
         let backend = self.backend.clone();
         cx.spawn_in(window, async move |this, cx| {
+            let mut handled = false;
             for reply in replies {
                 let Ok(answer) = reply.await else {
                     continue;
@@ -540,6 +813,7 @@ impl<B: Hooks> Workbench<B> {
                 if answer["handled"] != Value::Bool(true) {
                     continue;
                 }
+                handled = true;
                 let mut insert = answer["insert"].as_str().unwrap_or_default().to_owned();
                 if let Some(attachments) = answer["attachments"].as_array() {
                     for (index, att) in attachments.iter().enumerate() {
@@ -571,13 +845,40 @@ impl<B: Hooks> Workbench<B> {
                 }
                 let _ = this.update_in(cx, |this, window, cx| {
                     if let Some(editor) = this.editor.clone() {
-                        editor.update(cx, |editor, cx| {
-                            editor.insert_at_cursor(&insert, window, cx);
+                        let body = editor.read(cx).body().clone();
+                        body.update(cx, |body, cx| {
+                            body.replace(insert, window, cx);
                         });
+                        editor.update(cx, |editor, cx| editor.save_now(cx));
                     }
                     this.after_plugin_request(window, cx);
                 });
                 break;
+            }
+            if !handled {
+                let _ = this.update_in(cx, |this, window, cx| match fallback {
+                    PasteFallback::None => {}
+                    PasteFallback::Clipboard(item) => {
+                        let Some(editor) = this.editor.clone() else {
+                            return;
+                        };
+                        let attachments =
+                            crate::shared::editor::clipboard_attachments_from(&item);
+                        if !attachments.is_empty() {
+                            editor.update(cx, |editor, cx| {
+                                editor.attach_pasted_items(attachments, None, window, cx);
+                            });
+                        } else if let Some(text) = item.text() {
+                            let body = editor.read(cx).body().clone();
+                            body.update(cx, |body, cx| {
+                                body.replace(text, window, cx);
+                            });
+                        }
+                    }
+                    PasteFallback::Dropped(paths) => {
+                        B::attach_dropped(this, paths, window, cx);
+                    }
+                });
             }
         })
         .detach();
@@ -585,7 +886,8 @@ impl<B: Hooks> Workbench<B> {
     }
 
     /// Evaluates inline parts (`contributes.inline`, section 6.4) for a
-    /// Markdown document.
+    /// Markdown document, grouping matches per plugin and sending
+    /// `{"pattern", "text", "start", "end"}` objects as specified.
     pub async fn render_inline_parts(
         host: super::Host,
         document: String,
@@ -593,35 +895,122 @@ impl<B: Hooks> Workbench<B> {
         cx: &gpui_kit::AsyncApp,
     ) -> Vec<(Range<usize>, InlineRender)> {
         let parts = inline_parts(&enabled(host.as_ref()));
-        let mut out = Vec::new();
+        let mut by_plugin: BTreeMap<String, Vec<(String, Range<usize>, String)>> = BTreeMap::new();
         for part in parts {
             let matches = find_inline_matches(&text, &part.pattern);
             if matches.is_empty() {
                 continue;
             }
-            let matched_texts: Vec<String> = matches.iter().map(|(_, m)| m.clone()).collect();
+            let entry = by_plugin.entry(part.plugin).or_default();
+            for (range, matched) in matches {
+                entry.push((part.id.clone(), range, matched));
+            }
+        }
+        let mut out = Vec::new();
+        for (plugin, mut matches) in by_plugin {
+            matches.sort_by_key(|(_, range, _)| (range.start, range.end));
+            let payload_matches: Vec<Value> = matches
+                .iter()
+                .map(|(part_id, range, matched)| {
+                    json!({
+                        "pattern": part_id,
+                        "text": matched,
+                        "start": range.start,
+                        "end": range.end,
+                    })
+                })
+                .collect();
             let reply = cx.update(|cx: &mut App| {
                 host.request(
-                    &part.plugin,
+                    &plugin,
                     "inline.render",
                     json!({
-                        "part": part.id,
                         "document": document,
-                        "matches": matched_texts,
+                        "matches": payload_matches,
                     }),
                     vec![document.clone()],
                     cx,
                 )
             });
             if let Ok(answer) = reply.await {
-                out.extend(parse_inline_results(
-                    &part.plugin,
-                    &part.id,
-                    &matches,
-                    &answer,
-                ));
+                out.extend(parse_inline_results_batch(&plugin, &matches, &answer));
             }
         }
+        out.sort_by_key(|(range, _)| (range.start, range.end));
         out
+    }
+
+    /// Evaluates inline parts for the active document and pushes them to its
+    /// rendered/preview view.
+    pub fn refresh_inline_parts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(host) = self.plugin_host() else {
+            return;
+        };
+        if inline_parts(&enabled(host.as_ref())).is_empty() {
+            if self.plugins.inline_renders.take().is_some() {
+                self.apply_inline_renders(cx);
+            }
+            return;
+        }
+        let Some(editor) = self.editor.clone() else {
+            return;
+        };
+        let (workspace, resource, text) = {
+            let ed = editor.read(cx);
+            (
+                ed.workspace(),
+                ed.resource(),
+                ed.body().read(cx).value().to_string(),
+            )
+        };
+        let document = document_id(workspace, resource);
+        self.plugins.inline_rendering = Some(cx.spawn_in(window, async move |this, cx| {
+            let rendered = Self::render_inline_parts(host, document, text.clone(), cx).await;
+            this.update(cx, |this, cx| {
+                this.plugins.inline_renders = Some(((workspace, resource), text, rendered));
+                this.apply_inline_renders(cx);
+            })
+            .ok();
+        }));
+    }
+
+    /// Pushes evaluated inline part renders to any open rendered/preview view
+    /// showing the active document.
+    pub(crate) fn apply_inline_renders(&mut self, cx: &mut Context<Self>) {
+        let Some(host) = self.plugin_host() else {
+            return;
+        };
+        let Some(editor) = self.editor.clone() else {
+            return;
+        };
+        let (workspace, resource, current_text) = {
+            let ed = editor.read(cx);
+            (
+                ed.workspace(),
+                ed.resource(),
+                ed.body().read(cx).value().to_string(),
+            )
+        };
+        let doc_pair = (workspace, resource);
+        let renders = match &self.plugins.inline_renders {
+            Some((doc, text, list)) if *doc == doc_pair && *text == current_text => list.clone(),
+            _ => Vec::new(),
+        };
+        let doc_id = document_id(workspace, resource);
+        for (&(_, ws, res), open) in &self.editing.open {
+            if (ws, res) == doc_pair
+                && let Some(rendered) = &open.rendered
+            {
+                rendered.update(cx, |view, cx| {
+                    view.set_inline_renders(
+                        Some(host.clone()),
+                        doc_id.clone(),
+                        current_text.clone(),
+                        renders.clone(),
+                        cx,
+                    );
+                });
+            }
+        }
     }
 }

@@ -245,6 +245,9 @@ impl Engine {
         text: &str,
         created: Timestamp,
     ) -> Result<(), Error> {
+        if text.trim().is_empty() {
+            return Err(Error::Refused("empty comment"));
+        }
         let thread = self
             .comments(workspace, resource)?
             .into_iter()
@@ -344,61 +347,81 @@ impl Engine {
         };
         let key = document::resource_key(self.store().connection(), workspace, resource, version)?
             .ok_or(Error::NoWorkspace)?;
-        let submission =
-            self.store_mut()
-                .transaction(|transaction| -> Result<Submission, Error> {
-                    let sequence =
-                        counters::next_header_sequence(transaction, &workspace.0, &resource.0)?;
-                    let mut base = b"comment".to_vec();
-                    base.extend_from_slice(&workspace.0);
-                    base.extend_from_slice(&resource.0);
-                    base.extend_from_slice(&version.to_be_bytes());
-                    let generation =
-                        counters::reserve(transaction, &base, aead::COMMENT_EVENT.as_str(), 1)?;
-                    let header = ContentHeader {
-                        workspace,
-                        resource,
-                        key_version: version,
-                        signer,
-                        sequence,
-                    };
-                    let event = seal_comment_event(
-                        header,
-                        kind,
-                        comment,
-                        body,
-                        &key,
-                        generation,
-                        &keys.signing,
-                    )?;
-                    let submission = Submission {
-                        objects: vec![AnyObject::CommentEvent(event).to_object()],
-                    };
-                    outbox::queue(
-                        transaction,
-                        Scope::Workspace(workspace),
-                        &submission,
-                        created,
-                    )?;
-                    Ok(submission)
-                })?;
-        // The view checks authorship and permissions as other clients will.
-        if let Some(view) = self.workspace(&workspace)
-            && let Err((_, rejection)) = view.clone().apply(&submission)
-            && rejection.reason() != "pending"
-        {
-            let queued = outbox::pending(self.store().connection(), Scope::Workspace(workspace))?;
-            if let Some(item) = queued
-                .iter()
-                .rev()
-                .find(|item| item.submission == submission)
-            {
-                outbox::remove(self.store().connection(), item.id)?;
-            }
-            return Err(Error::Refused(rejection.reason()));
-        }
-        Ok(())
+        let view = self.workspace(&workspace).cloned();
+        queue_comment_event(
+            self.store_mut(),
+            view.as_ref(),
+            workspace,
+            resource,
+            version,
+            &key,
+            signer,
+            &keys.signing,
+            kind,
+            comment,
+            body,
+            created,
+        )
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn queue_comment_event(
+    store: &mut crate::store::Store,
+    view: Option<&refmd_protocol::sync::WorkspaceView>,
+    workspace: Id,
+    resource: Id,
+    version: u64,
+    key: &[u8; 32],
+    signer: refmd_protocol::wire::Signer,
+    signing: &refmd_protocol::suite::signature::SigningKey,
+    kind: CommentEventType,
+    comment: Id,
+    body: Option<&CommentBody>,
+    created: Timestamp,
+) -> Result<(), Error> {
+    let submission = store.transaction(|transaction| -> Result<Submission, Error> {
+        let sequence = counters::next_header_sequence(transaction, &workspace.0, &resource.0)?;
+        let mut base = b"comment".to_vec();
+        base.extend_from_slice(&workspace.0);
+        base.extend_from_slice(&resource.0);
+        base.extend_from_slice(&version.to_be_bytes());
+        let generation = counters::reserve(transaction, &base, aead::COMMENT_EVENT.as_str(), 1)?;
+        let header = ContentHeader {
+            workspace,
+            resource,
+            key_version: version,
+            signer,
+            sequence,
+        };
+        let event = seal_comment_event(header, kind, comment, body, key, generation, signing)?;
+        let submission = Submission {
+            objects: vec![AnyObject::CommentEvent(event).to_object()],
+        };
+        outbox::queue(
+            transaction,
+            Scope::Workspace(workspace),
+            &submission,
+            created,
+        )?;
+        Ok(submission)
+    })?;
+    // The view checks authorship and permissions as other clients will.
+    if let Some(view) = view
+        && let Err((_, rejection)) = view.clone().apply(&submission)
+        && rejection.reason() != "pending"
+    {
+        let queued = outbox::pending(store.connection(), Scope::Workspace(workspace))?;
+        if let Some(item) = queued
+            .iter()
+            .rev()
+            .find(|item| item.submission == submission)
+        {
+            outbox::remove(store.connection(), item.id)?;
+        }
+        return Err(Error::Refused(rejection.reason()));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

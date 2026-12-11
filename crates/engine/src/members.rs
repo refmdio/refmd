@@ -368,6 +368,7 @@ impl Engine {
     /// Adds the account of `member_log`, a verified account log, to a
     /// workspace with `role`, and delivers the current workspace key to it,
     /// in one submission.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn add_member(
         &mut self,
         workspace: Id,

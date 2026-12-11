@@ -10,7 +10,6 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use flate2::read::GzDecoder;
-use sha2::{Digest as _, Sha256};
 use wasmtime::{Caller, Config, Engine, Linker, Module, Store};
 use wasmtime_wasi::cli::{IsTerminal, StdoutStream};
 use wasmtime_wasi::p1::{self, WasiP1Ctx};
@@ -106,55 +105,14 @@ pub fn ensure_assets(server_origin: Option<&str>, root: &Path) -> Result<PathBuf
 }
 
 fn download_verified(initial_url: &str, expected_sha256: &str) -> Result<Vec<u8>, String> {
-    let mut url: url::Url = initial_url
-        .parse()
-        .map_err(|_| "invalid asset URL".to_owned())?;
-    for _ in 0..5 {
-        let response = refmd_engine::session::run_blocking(refmd_engine::session::fetch::fetch(
-            refmd_engine::session::fetch::FetchRequest {
-                method: "GET".into(),
-                url: url.clone(),
-                headers: vec![("Accept".into(), "application/octet-stream".into())],
-                body: Vec::new(),
-            },
-        ))
-        .map_err(|e| e.to_string())?
-        .map_err(|e| e.to_string())?;
-        if matches!(response.status, 301 | 302 | 303 | 307 | 308) {
-            let location = response
-                .header("location")
-                .ok_or_else(|| format!("HTTP {} without Location", response.status))?;
-            let next = url
-                .join(location)
-                .map_err(|_| "invalid redirect URL".to_owned())?;
-            if next.scheme() != "https" {
-                return Err("refusing non-HTTPS redirect for Neovim asset".to_owned());
-            }
-            url = next;
-            continue;
-        }
-        if response.status != 200 {
-            return Err(format!("HTTP {}", response.status));
-        }
-        let actual = sha256_hex(&response.body);
-        if actual != expected_sha256 {
-            return Err(format!(
-                "SHA-256 mismatch (expected {expected_sha256}, got {actual})"
-            ));
-        }
-        return Ok(response.body);
+    let body = super::updater::fetch_https(initial_url, "application/octet-stream")?;
+    let actual = super::updater::sha256_hex(&body);
+    if actual != expected_sha256 {
+        return Err(format!(
+            "SHA-256 mismatch (expected {expected_sha256}, got {actual})"
+        ));
     }
-    Err("too many redirects".to_owned())
-}
-
-fn sha256_hex(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
-    let mut hex = String::with_capacity(digest.len() * 2);
-    for byte in digest {
-        use std::fmt::Write as _;
-        let _ = write!(hex, "{byte:02x}");
-    }
-    hex
+    Ok(body)
 }
 
 /// Extracts `nvim-runtime-min.tar.gz` into `root` (`root/runtime/...`,

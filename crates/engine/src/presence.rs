@@ -167,62 +167,31 @@ impl Engine {
         let key = document::resource_key(connection, workspace, resource, version)?
             .ok_or(Error::Refused("no key for the document"))?;
         let (_, certificate, _, _) = self.identity()?;
-        let text = document::load(connection, workspace, resource, &certificate)?;
         let name = match display_name.map(str::trim).filter(|n| !n.is_empty()) {
             Some(override_name) => presence_name(Some(override_name.to_owned())),
             None => presence_name(self.own_display_name()?),
         };
-        let state = PresenceState {
-            sent,
-            anchor: text.cursor_at(anchor).unwrap_or_default(),
-            head: text.cursor_at(head).unwrap_or_default(),
-            name,
-        };
-        let mut base = b"presence".to_vec();
-        base.extend_from_slice(&workspace.0);
-        base.extend_from_slice(&resource.0);
-        base.extend_from_slice(&version.to_be_bytes());
-        let generation = generations.next(connection, base)?;
-        let context = PresenceContext {
+        seal_presence_message(
+            connection,
             workspace,
             resource,
-            key_version: version,
-        };
-        let message = seal_presence(context, &key, &encode(&state), &certificate, generation)?;
-        Ok(encode(&message))
+            version,
+            &key,
+            &certificate,
+            (anchor, head),
+            sent,
+            name,
+            generations,
+        )
     }
 
     /// Opens an encoded `PresenceMessage` from another device about a
     /// document.
     pub fn open_presence(&self, workspace: Id, resource: Id, bytes: &[u8]) -> Result<Peer, Error> {
-        let message: PresenceMessage = decode(bytes)?;
-        if message.context.workspace != workspace || message.context.resource != resource {
-            return Err(Error::Refused("presence for another document"));
-        }
         let view = self.workspace(&workspace).ok_or(Error::NoWorkspace)?;
-        let keys = view
-            .resource_keys(&resource)
-            .ok_or(Error::Refused("no key for the document"))?;
-        accept_presence(&message, keys, view.log().current())
-            .map_err(|_| Error::Refused("presence"))?;
-        let connection = self.store().connection();
-        let key =
-            document::resource_key(connection, workspace, resource, message.context.key_version)?
-                .ok_or(Error::Refused("no key for the document"))?;
-        let plaintext = open_presence(&message, &key)?;
-        let state: PresenceState = decode(&plaintext)?;
         let (_, own, _, _) = self.identity()?;
-        let device = message.ciphertext.sender_certificate;
-        if device == own {
-            return Err(Error::Refused("own presence"));
-        }
-        let text = document::load(connection, workspace, resource, &own)?;
-        let length = text.body().len_unicode();
-        let anchor = text.cursor_offset(&state.anchor).unwrap_or(0).min(length);
-        let head = text
-            .cursor_offset(&state.head)
-            .unwrap_or(anchor)
-            .min(length);
+        let (device, state, anchor, head) =
+            open_presence_message(self.store().connection(), view, workspace, resource, own, bytes)?;
         let account = self.members(workspace)?.into_iter().find_map(|member| {
             self.account_log(&member.account)?
                 .devices()
@@ -249,6 +218,77 @@ impl Engine {
             sent: state.sent,
         })
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn seal_presence_message(
+    connection: &rusqlite::Connection,
+    workspace: Id,
+    resource: Id,
+    version: u64,
+    key: &[u8; 32],
+    certificate: &Hash,
+    selection: (usize, usize),
+    sent: u64,
+    name: Vec<u8>,
+    generations: &mut Generations,
+) -> Result<Vec<u8>, Error> {
+    let (anchor, head) = selection;
+    let text = document::load(connection, workspace, resource, certificate)?;
+    let state = PresenceState {
+        sent,
+        anchor: text.cursor_at(anchor).unwrap_or_default(),
+        head: text.cursor_at(head).unwrap_or_default(),
+        name,
+    };
+    let mut base = b"presence".to_vec();
+    base.extend_from_slice(&workspace.0);
+    base.extend_from_slice(&resource.0);
+    base.extend_from_slice(&version.to_be_bytes());
+    let generation = generations.next(connection, base)?;
+    let context = PresenceContext {
+        workspace,
+        resource,
+        key_version: version,
+    };
+    let message = seal_presence(context, key, &encode(&state), certificate, generation)?;
+    Ok(encode(&message))
+}
+
+pub(crate) fn open_presence_message(
+    connection: &rusqlite::Connection,
+    view: &refmd_protocol::sync::WorkspaceView,
+    workspace: Id,
+    resource: Id,
+    own_certificate: Hash,
+    bytes: &[u8],
+) -> Result<(Hash, PresenceState, usize, usize), Error> {
+    let message: PresenceMessage = decode(bytes)?;
+    if message.context.workspace != workspace || message.context.resource != resource {
+        return Err(Error::Refused("presence for another document"));
+    }
+    let keys = view
+        .resource_keys(&resource)
+        .ok_or(Error::Refused("no key for the document"))?;
+    accept_presence(&message, keys, view.log().current())
+        .map_err(|_| Error::Refused("presence"))?;
+    let key =
+        document::resource_key(connection, workspace, resource, message.context.key_version)?
+            .ok_or(Error::Refused("no key for the document"))?;
+    let plaintext = open_presence(&message, &key)?;
+    let state: PresenceState = decode(&plaintext)?;
+    let device = message.ciphertext.sender_certificate;
+    if device == own_certificate {
+        return Err(Error::Refused("own presence"));
+    }
+    let text = document::load(connection, workspace, resource, &own_certificate)?;
+    let length = text.body().len_unicode();
+    let anchor = text.cursor_offset(&state.anchor).unwrap_or(0).min(length);
+    let head = text
+        .cursor_offset(&state.head)
+        .unwrap_or(anchor)
+        .min(length);
+    Ok((device, state, anchor, head))
 }
 
 impl Engine {

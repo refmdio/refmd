@@ -8,7 +8,6 @@ pub mod appearance_view;
 pub mod attachments;
 pub mod audit;
 pub mod backend;
-pub mod blocks;
 pub mod code_colors;
 pub mod commands;
 pub mod comments;
@@ -135,9 +134,14 @@ pub(crate) fn reveal(
         if control.top() >= view.top() && control.bottom() <= view.bottom() {
             return;
         }
+        let delta = if control.top() < view.top() {
+            gpui_kit::px(120.)
+        } else {
+            gpui_kit::px(-120.)
+        };
         window.scroll(
             page,
-            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(-120.))),
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(0.), delta)),
             cx,
         );
     }

@@ -984,38 +984,40 @@ pub fn content_chain(mode: &'static str) -> Chain {
     within(&editor_chain(mode), PartName::new("content"))
 }
 
-/// The part of a block of a document, by what it holds.
-pub fn block_part(block: &super::blocks::Block, source: &str, plugin: bool) -> PartName {
-    use super::blocks::BlockKind;
-    match &block.kind {
-        BlockKind::Heading => {
-            let level = source
-                .trim_start()
-                .chars()
-                .take_while(|c| *c == '#')
-                .count()
-                .clamp(1, 6);
-            PartName::new("heading").attribute("level", level.to_string())
+/// The part of a rendered unit of a document, by what it holds.
+pub fn block_part(kind: &super::rendered_markdown::LiveUnitKind, source: &str, plugin: bool) -> PartName {
+    use super::rendered_markdown::LiveUnitKind;
+    match kind {
+        LiveUnitKind::Heading(level) => {
+            PartName::new("heading").attribute("level", (*level).clamp(1, 6).to_string())
         }
-        BlockKind::Paragraph => {
+        LiveUnitKind::Paragraph => {
             let trimmed = source.trim();
             let image =
                 trimmed.starts_with("![") && trimmed.ends_with(')') && !trimmed.contains('\n');
             PartName::new(if image { "image" } else { "paragraph" })
         }
-        BlockKind::List => PartName::new("list"),
-        BlockKind::Quote => PartName::new("blockquote"),
-        BlockKind::Table => PartName::new("table"),
-        BlockKind::Rule => PartName::new("rule"),
-        BlockKind::Code { language } if plugin => {
+        LiveUnitKind::ListItem { .. } => PartName::new("list"),
+        LiveUnitKind::Quote { .. } | LiveUnitKind::Callout { .. } => PartName::new("blockquote"),
+        LiveUnitKind::Table => PartName::new("table"),
+        LiveUnitKind::Rule => PartName::new("rule"),
+        LiveUnitKind::Code { language } if plugin => {
             let formula = matches!(
                 language.to_ascii_lowercase().as_str(),
                 "math" | "latex" | "tex" | "katex"
             );
             PartName::new(if formula { "formula" } else { "diagram" })
         }
-        BlockKind::Code { .. } => PartName::new("code-block"),
-        BlockKind::FrontMatter => PartName::new("properties"),
+        LiveUnitKind::MathBlock => PartName::new("formula"),
+        LiveUnitKind::Code { .. }
+        | LiveUnitKind::CodeFenceOpen { .. }
+        | LiveUnitKind::CodeLine { .. }
+        | LiveUnitKind::CodeFenceClose { .. } => PartName::new("code-block"),
+        LiveUnitKind::Image(_) => PartName::new("image"),
+        LiveUnitKind::FrontMatter => PartName::new("properties"),
+        LiveUnitKind::Blank | LiveUnitKind::Embed(_) | LiveUnitKind::FootnoteDef { .. } => {
+            PartName::new("paragraph")
+        }
     }
 }
 
@@ -2081,16 +2083,19 @@ mod tests {
 
     #[test]
     fn blocks_are_named_by_what_they_hold() {
-        use super::super::blocks::split;
+        use super::super::rendered_markdown::{LiveUnitKind, split_live_units_with};
         use super::block_part;
-        let text = "# Title\n\n### Third\n\nText.\n\n- one\n- two\n\n> quoted\n\n---\n\n| a |\n|---|\n| 1 |\n\n```rust\nfn main() {}\n```\n\n```mermaid\ngraph TD\n```\n\n```math\nx\n```\n\n![alt](refmd://attachment)\n";
-        let blocks = split(text);
-        let names: Vec<(String, Option<String>)> = blocks
+        let text = "# Title\n\n### Third\n\nText.\n\n- one\n\n> quoted\n\n---\n\n| a |\n|---|\n| 1 |\n\n```rust\nfn main() {}\n```\n\n```mermaid\ngraph TD\n```\n\n```math\nx\n```\n\n![alt](refmd://attachment)\n";
+        let units = split_live_units_with(text, |src| {
+            src.starts_with("```mermaid") || src.starts_with("```math")
+        });
+        let names: Vec<(String, Option<String>)> = units
             .iter()
-            .map(|block| {
-                let source = &text[block.range.clone()];
+            .filter(|unit| !matches!(unit.kind, LiveUnitKind::Blank))
+            .map(|unit| {
+                let source = &text[unit.range.clone()];
                 let plugin = source.starts_with("```mermaid") || source.starts_with("```math");
-                let part = block_part(block, source, plugin);
+                let part = block_part(&unit.kind, source, plugin);
                 let level = part
                     .attributes
                     .iter()
@@ -2107,6 +2112,8 @@ mod tests {
             ("blockquote", None),
             ("rule", None),
             ("table", None),
+            ("code-block", None),
+            ("code-block", None),
             ("code-block", None),
             ("diagram", None),
             ("formula", None),

@@ -7,13 +7,13 @@ use std::rc::Rc;
 
 use futures::future::LocalBoxFuture;
 use gpui_kit::*;
-use js_sys::{Array, Function, Object, Promise, Reflect, Uint8Array};
+use js_sys::{Array, Function, Object, Reflect, Uint8Array};
 use wasm_bindgen::JsCast as _;
 use wasm_bindgen::prelude::*;
-use wasm_bindgen_futures::JsFuture;
 
 use crate::shared::appearance::{Appearance, AppearanceHost, NoStorage};
 use crate::shared::theme_package::MAX_PACKAGE;
+use crate::web_backend::browser_io::{self, call, error as message, get, set, wait};
 
 /// The query parameter that opens the client with the default theme
 /// (themes section 8).
@@ -47,35 +47,6 @@ impl BrowserHost {
     fn storage() -> Option<web_sys::Storage> {
         web_sys::window()?.local_storage().ok().flatten()
     }
-}
-
-fn get(target: &JsValue, name: &str) -> Result<JsValue, String> {
-    Reflect::get(target, &JsValue::from_str(name)).map_err(message)
-}
-
-fn set(target: &JsValue, name: &str, value: &JsValue) -> Result<(), String> {
-    Reflect::set(target, &JsValue::from_str(name), value)
-        .map(|_| ())
-        .map_err(message)
-}
-
-fn call(target: &JsValue, method: &str, arguments: &[JsValue]) -> Result<JsValue, String> {
-    let function: Function = get(target, method)?.dyn_into().map_err(message)?;
-    let arguments: Array = arguments.iter().collect();
-    Reflect::apply(&function, target, &arguments).map_err(message)
-}
-
-async fn wait(promise: JsValue) -> Result<JsValue, String> {
-    JsFuture::from(Promise::from(promise))
-        .await
-        .map_err(message)
-}
-
-fn message(value: JsValue) -> String {
-    value
-        .as_string()
-        .or_else(|| Reflect::get(&value, &"message".into()).ok()?.as_string())
-        .unwrap_or_else(|| "The browser refused.".to_owned())
 }
 
 /// The cache entry's address for a stored name: on the page's own origin,
@@ -144,36 +115,13 @@ async fn remove_package(cache_name: String, name: String) -> Result<(), String> 
 
 /// Lets the user pick a `.refmd-theme` file.
 async fn pick_package() -> Result<Option<Vec<u8>>, String> {
-    let document = get(&js_sys::global(), "document")?;
-    let input = call(&document, "createElement", &[JsValue::from_str("input")])?;
-    set(&input, "type", &JsValue::from_str("file"))?;
-    set(&input, "accept", &JsValue::from_str(".refmd-theme"))?;
-    let chosen = Promise::new(&mut |resolve, _| {
-        for event in ["change", "cancel"] {
-            let resolve = resolve.clone();
-            let listener = Closure::once_into_js(move || {
-                resolve.call0(&JsValue::NULL).ok();
-            });
-            call(
-                &input,
-                "addEventListener",
-                &[JsValue::from_str(event), listener],
-            )
-            .ok();
-        }
-    });
-    call(&input, "click", &[])?;
-    JsFuture::from(chosen).await.map_err(message)?;
-    let list = get(&input, "files")?;
-    if get(&list, "length")?.as_f64().unwrap_or(0.0) < 1.0 {
-        return Ok(None);
-    }
-    let file = call(&list, "item", &[JsValue::from(0)])?;
-    if get(&file, "size")?.as_f64().unwrap_or(0.0) > MAX_PACKAGE as f64 {
-        return Err(crate::i18n::tr("theme.invalid.too_large").to_string());
-    }
-    let buffer = wait(call(&file, "arrayBuffer", &[])?).await?;
-    Ok(Some(Uint8Array::new(&buffer).to_vec()))
+    Ok(browser_io::pick_single_file(
+        Some(".refmd-theme"),
+        MAX_PACKAGE as f64,
+        crate::i18n::tr("theme.invalid.too_large").to_string(),
+    )
+    .await?
+    .map(|(_, bytes)| bytes))
 }
 
 /// Downloads a package. The browser applies its own rules: the address must

@@ -39,6 +39,8 @@ pub enum EditorEvent {
     NvimAction(super::nvim::NvimWorkbenchAction),
     /// Neovim mode, cursor, or readiness changed (refreshes the workbench status bar).
     NvimStateChanged,
+    /// The user clicked in the plain Markdown body without dragging a selection.
+    BodyClicked,
 }
 
 /// A plugin's command chosen in the editor's menu, which runs on the open
@@ -57,6 +59,10 @@ pub struct RunPluginCommand {
 /// The plugins' commands the editor's menu offers: the plugin, the command,
 /// its title, and the menu placement (`"editor"`, `"link"`, or `"tag"`).
 pub type MenuCommands = Rc<dyn Fn(&App) -> Vec<(String, String, SharedString, &'static str)>>;
+
+/// Intercepts clipboard paste in the plain Markdown editor for plugins
+/// declaring `editor.paste` (docs/plugins.md, section 6.5).
+pub type PasteHandler = Rc<dyn Fn(&ClipboardItem, &mut Window, &mut App) -> bool>;
 
 use super::lists::Key as ListKey;
 
@@ -109,6 +115,8 @@ pub struct DocumentEditor<B: Backend> {
     applied_line_numbers: bool,
     /// The plugins' commands of the editor's menu.
     menu_commands: Option<MenuCommands>,
+    /// Plugin `editor.paste` interceptor for the plain Markdown editor.
+    paste_handler: Option<PasteHandler>,
     /// Optional Neovim WASI runtime shared from the workbench.
     nvim: Option<Rc<dyn super::nvim::NvimRuntime>>,
     nvim_ready: bool,
@@ -140,6 +148,11 @@ impl<B: Backend> DocumentEditor<B> {
     /// Offers plugins' commands in the editor's menu.
     pub fn set_menu_commands(&mut self, commands: MenuCommands) {
         self.menu_commands = Some(commands);
+    }
+
+    /// Sets the plugin `editor.paste` interceptor for the plain Markdown editor.
+    pub fn set_paste_handler(&mut self, handler: PasteHandler) {
+        self.paste_handler = Some(handler);
     }
 
     /// Attaches or detaches the shared Neovim WASI runtime for this editor.
@@ -409,24 +422,7 @@ impl<B: Backend> DocumentEditor<B> {
                     self.nvim_state.col,
                 )
             {
-                let style = if matches!(mode, super::nvim::NvimMode::Replace) {
-                    gpui_kit::HighlightStyle {
-                        background_color: Some(primary.opacity(0.28)),
-                        underline: Some(gpui_kit::UnderlineStyle {
-                            thickness: px(2.),
-                            color: Some(primary),
-                            wavy: false,
-                        }),
-                        ..Default::default()
-                    }
-                } else {
-                    gpui_kit::HighlightStyle {
-                        color: Some(cx.theme().primary_foreground),
-                        background_color: Some(primary),
-                        ..Default::default()
-                    }
-                };
-                decorations.push(TextDecoration::new(range, style));
+                decorations.push(TextDecoration::new(range, mode.cursor_highlight(cx)));
             }
         }
         let layer = self.nvim_marks.take();
@@ -1023,6 +1019,7 @@ impl<B: Backend> DocumentEditor<B> {
             show_line_numbers: false,
             applied_line_numbers: false,
             menu_commands: None,
+            paste_handler: None,
             nvim: None,
             nvim_ready: false,
             relative_line_numbers: false,
@@ -1189,6 +1186,7 @@ impl<B: Backend> DocumentEditor<B> {
             .unwrap_or_default()
     }
 
+    #[cfg(test)]
     pub fn plugin_ranges(&self, cx: &App) -> Vec<std::ops::Range<usize>> {
         self.plugin_marks
             .as_ref()
@@ -1407,7 +1405,13 @@ impl<B: Backend> DocumentEditor<B> {
             return false;
         }
         if let Some(item) = cx.read_from_clipboard() {
-            let attachments = clipboard_attachments(&item);
+            if at_offset.is_none()
+                && let Some(handler) = self.paste_handler.clone()
+                && handler(&item, window, cx)
+            {
+                return true;
+            }
+            let attachments = clipboard_attachments_from(&item);
             if attachments.is_empty() {
                 return false;
             }
@@ -1421,11 +1425,17 @@ impl<B: Backend> DocumentEditor<B> {
             let Ok(Some(item)) = read.await else {
                 return;
             };
-            let attachments = clipboard_attachments(&item);
-            if attachments.is_empty() {
-                return;
-            }
             this.update_in(cx, |this, window, cx| {
+                if at_offset.is_none()
+                    && let Some(handler) = this.paste_handler.clone()
+                    && handler(&item, window, cx)
+                {
+                    return;
+                }
+                let attachments = clipboard_attachments_from(&item);
+                if attachments.is_empty() {
+                    return;
+                }
                 this.attach_pasted_items(attachments, at_offset, window, cx);
             })
             .ok();
@@ -1434,7 +1444,7 @@ impl<B: Backend> DocumentEditor<B> {
         false
     }
 
-    fn attach_pasted_items(
+    pub(crate) fn attach_pasted_items(
         &mut self,
         items: Vec<(String, Vec<u8>)>,
         at_offset: Option<usize>,
@@ -1749,7 +1759,7 @@ impl<B: Backend> DocumentEditor<B> {
 
 /// Extracts attachable images (and on native targets, copied files) from a
 /// clipboard item.
-fn clipboard_attachments(item: &ClipboardItem) -> Vec<(String, Vec<u8>)> {
+pub(crate) fn clipboard_attachments_from(item: &ClipboardItem) -> Vec<(String, Vec<u8>)> {
     let mut out = Vec::new();
     for entry in item.entries() {
         match entry {
@@ -2066,7 +2076,17 @@ impl<B: Backend> Render for DocumentEditor<B> {
                         {
                             cx.stop_propagation();
                         }
-                    })),
+                    }))
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            if !this.nvim_is_non_insert()
+                                && this.body.read(cx).selected_range().is_empty()
+                            {
+                                cx.emit(EditorEvent::BodyClicked);
+                            }
+                        }),
+                    ),
             );
         v_flex()
             .id("document-editor")

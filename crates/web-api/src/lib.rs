@@ -21,11 +21,11 @@ pub fn decode_id(text: &str) -> Option<[u8; 16]> {
     Base64UrlUnpadded::decode_vec(text).ok()?.try_into().ok()
 }
 
-/// Encodes bytes in unpadded base64url, as the server's JSON carries them.
 /// The error of a recovery key that does not open the account's backup, or
 /// is not a recovery key at all.
 pub const WRONG_RECOVERY_KEY: &str = "wrong recovery key";
 
+/// Encodes bytes in unpadded base64url, as the server's JSON carries them.
 pub fn encode_bytes(bytes: &[u8]) -> String {
     Base64UrlUnpadded::encode_string(bytes)
 }
@@ -66,7 +66,19 @@ pub fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
 
 /// A file name safe on every platform, matching the engine's export sanitizer.
 pub fn sanitize_export_name(title: &str) -> String {
-    let name: String = title
+    sanitize_file_name(title, "Export")
+}
+
+/// Sanitizes `title` into a cross-platform file name, avoiding control
+/// characters, path separators, trailing dots/spaces, and Windows reserved
+/// device names (`CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`),
+/// inserting `_` before any extension on reserved names.
+pub fn sanitize_file_name(title: &str, fallback: &str) -> String {
+    const RESERVED: [&str; 22] = [
+        "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
+        "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    ];
+    let mut name: String = title
         .chars()
         .map(|character| match character {
             '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
@@ -74,12 +86,22 @@ pub fn sanitize_export_name(title: &str) -> String {
             character => character,
         })
         .collect();
-    let name = name.trim().trim_end_matches('.').to_owned();
-    if name.is_empty() {
-        "Export".into()
-    } else {
-        name
+    while name.ends_with(['.', ' ']) {
+        name.pop();
     }
+    let name = name.trim_start().to_owned();
+    if name.is_empty() {
+        return fallback.to_owned();
+    }
+    let stem = name.split('.').next().unwrap_or_default().trim_end();
+    if RESERVED
+        .iter()
+        .any(|reserved| stem.eq_ignore_ascii_case(reserved))
+    {
+        let end = name.find('.').unwrap_or(name.len());
+        return format!("{}_{}", &name[..end], &name[end..]);
+    }
+    name
 }
 
 /// The span that turns `old` into `new`: the byte offset where they start to
@@ -186,8 +208,6 @@ pub enum Call {
     /// Stops the active account's session while keeping its encrypted database
     /// and keys on this browser so the user can switch back without re-enrolling.
     SwitchAccount,
-    /// Asks the tab that has the store open to release it, then starts.
-    TakeOver,
 
     // The document tree and the trash.
     /// Moves a document or folder beneath `parent`, or to the top level.
@@ -382,8 +402,6 @@ pub enum Call {
     SetDisplayName {
         name: String,
     },
-    /// Deletes this browser's copy of the open link.
-    LeaveLink,
     /// The comment threads of a shared document, answered with
     /// [`Reply::Comments`].
     GuestComments {
@@ -1342,8 +1360,6 @@ pub enum WorkerMessage {
     Rejected {
         reason: String,
     },
-    /// Another tab took the store over; this worker has stopped.
-    Released,
     /// The progress of adding this browser to the account.
     Enrollment {
         progress: Enrolling,

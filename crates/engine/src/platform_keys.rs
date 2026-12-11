@@ -39,11 +39,6 @@ impl PlatformKeyStorage {
         }
     }
 
-    /// Whether keys go to the platform credential store rather than files.
-    pub fn uses_credential_store(&self) -> bool {
-        self.store.is_some()
-    }
-
     /// The credential store entry of a key, or `None` without a store.
     fn entry(&self, name: &str) -> Result<Option<Entry>, KeyStorageError> {
         let Some(store) = self.store.as_ref() else {

@@ -146,71 +146,13 @@ impl Engine {
     /// The documents and folders of a workspace stored on this device, by
     /// title.
     pub fn documents(&self, workspace: Id) -> Result<Vec<DocumentSummary>, Error> {
-        // Resources beneath a folder in the trash are in the trash with it.
-        let all = self.all_documents(workspace)?;
-        let trashed: BTreeSet<Id> = all
-            .iter()
-            .filter(|document| document.trashed.is_some())
-            .map(|document| document.resource)
-            .collect();
-        let parents: std::collections::BTreeMap<Id, Option<Id>> = all
-            .iter()
-            .map(|document| (document.resource, document.parent))
-            .collect();
-        let in_trash = |document: &DocumentSummary| {
-            let mut current = Some(document.resource);
-            let mut steps = 0;
-            while let Some(id) = current {
-                if trashed.contains(&id) {
-                    return true;
-                }
-                steps += 1;
-                if steps > 1024 {
-                    return false;
-                }
-                current = parents.get(&id).copied().flatten();
-            }
-            false
-        };
-        Ok(all
-            .iter()
-            .filter(|document| !in_trash(document))
-            .cloned()
-            .collect())
+        visible_documents_in(self.store().connection(), workspace)
     }
 
     /// Every document and folder of a workspace stored on this device,
     /// including those in the trash.
     pub fn all_documents(&self, workspace: Id) -> Result<Vec<DocumentSummary>, Error> {
-        let mut statement = self.store().connection().prepare(
-            "SELECT resource, title, kind, parent, trashed_at FROM documents
-             WHERE workspace = ?1 AND kind != 'plugin-data'
-             ORDER BY title COLLATE NOCASE, resource",
-        )?;
-        let rows = statement.query_map(params![workspace.0.to_vec()], |row| {
-            Ok((
-                row.get::<_, Vec<u8>>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, Option<Vec<u8>>>(3)?,
-                row.get::<_, Option<i64>>(4)?,
-            ))
-        })?;
-        let mut documents = Vec::new();
-        for row in rows {
-            let (resource, title, kind, parent, trashed) = row?;
-            let Ok(resource) = resource.try_into() else {
-                continue;
-            };
-            documents.push(DocumentSummary {
-                resource: Id(resource),
-                title,
-                kind,
-                parent: parent.and_then(|parent| parent.try_into().ok()).map(Id),
-                trashed: trashed.map(|time| time as u64),
-            });
-        }
-        Ok(documents)
+        all_documents_in(self.store().connection(), workspace)
     }
 
     /// Searches the titles and bodies of every document on this device.
@@ -558,4 +500,76 @@ impl Engine {
             .flatten()
             .map(|version| version as u64))
     }
+}
+
+pub(crate) fn all_documents_in(
+    connection: &rusqlite::Connection,
+    workspace: Id,
+) -> Result<Vec<DocumentSummary>, Error> {
+    let mut statement = connection.prepare(
+        "SELECT resource, title, kind, parent, trashed_at FROM documents
+         WHERE workspace = ?1 AND kind != 'plugin-data'
+         ORDER BY title COLLATE NOCASE, resource",
+    )?;
+    let rows = statement.query_map(params![workspace.0.to_vec()], |row| {
+        Ok((
+            row.get::<_, Vec<u8>>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, Option<Vec<u8>>>(3)?,
+            row.get::<_, Option<i64>>(4)?,
+        ))
+    })?;
+    let mut documents = Vec::new();
+    for row in rows {
+        let (resource, title, kind, parent, trashed) = row?;
+        let Ok(resource) = resource.try_into() else {
+            continue;
+        };
+        documents.push(DocumentSummary {
+            resource: Id(resource),
+            title,
+            kind,
+            parent: parent.and_then(|parent| parent.try_into().ok()).map(Id),
+            trashed: trashed.map(|time| time as u64),
+        });
+    }
+    Ok(documents)
+}
+
+pub(crate) fn visible_documents_in(
+    connection: &rusqlite::Connection,
+    workspace: Id,
+) -> Result<Vec<DocumentSummary>, Error> {
+    // Resources beneath a folder in the trash are in the trash with it.
+    let all = all_documents_in(connection, workspace)?;
+    let trashed: BTreeSet<Id> = all
+        .iter()
+        .filter(|document| document.trashed.is_some())
+        .map(|document| document.resource)
+        .collect();
+    let parents: std::collections::BTreeMap<Id, Option<Id>> = all
+        .iter()
+        .map(|document| (document.resource, document.parent))
+        .collect();
+    let in_trash = |document: &DocumentSummary| {
+        let mut current = Some(document.resource);
+        let mut steps = 0;
+        while let Some(id) = current {
+            if trashed.contains(&id) {
+                return true;
+            }
+            steps += 1;
+            if steps > 1024 {
+                return false;
+            }
+            current = parents.get(&id).copied().flatten();
+        }
+        false
+    };
+    Ok(all
+        .iter()
+        .filter(|document| !in_trash(document))
+        .cloned()
+        .collect())
 }

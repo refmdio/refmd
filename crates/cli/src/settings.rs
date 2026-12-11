@@ -31,19 +31,6 @@ fn with_engine<T>(
 /// `AccountPreferences`.
 const MAX_SYNCED_THEME_BYTES: usize = 2 * 1024 * 1024;
 
-const KNOWN_CONFIG_KEYS: [&str; 10] = [
-    "appearance",
-    "bookmarks",
-    "core_plugins",
-    "keymap",
-    "language",
-    "nvim_init_lua",
-    "nvim_mode",
-    "nvim_plugins",
-    "open_mode",
-    "theme_package",
-];
-
 #[derive(Subcommand)]
 pub(crate) enum ConfigCommand {
     /// Lists synchronized UI configuration keys and their values.
@@ -121,7 +108,7 @@ pub(crate) fn run_config(context: &Context, command: ConfigCommand) -> Result<Re
             let mut entries = Map::new();
             let mut lines = Vec::new();
             with_engine(&*remote, |engine| {
-                for key in KNOWN_CONFIG_KEYS {
+                for key in refmd_engine::preferences::SYNCED_UI_SETTING_KEYS {
                     if let Some(raw) = engine.device_setting(&format!("ui.{key}"))?
                         && let Ok(text) = String::from_utf8(raw)
                         && !text.is_empty()

@@ -92,36 +92,7 @@ pub fn sanitize_attachment_name(name: &str) -> String {
     }
 }
 
-/// The span that turns `old` into `new`: the byte offset where they start to
-/// differ, the number of bytes of `old` to remove there, and the text to
-/// insert. Offsets fall on character boundaries.
-pub fn splice<'a>(old: &str, new: &'a str) -> Option<(usize, usize, &'a str)> {
-    if old == new {
-        return None;
-    }
-    let mut prefix = old
-        .bytes()
-        .zip(new.bytes())
-        .take_while(|(a, b)| a == b)
-        .count();
-    while !old.is_char_boundary(prefix) || !new.is_char_boundary(prefix) {
-        prefix -= 1;
-    }
-    let mut suffix = old[prefix..]
-        .bytes()
-        .rev()
-        .zip(new[prefix..].bytes().rev())
-        .take_while(|(a, b)| a == b)
-        .count();
-    while !old.is_char_boundary(old.len() - suffix) || !new.is_char_boundary(new.len() - suffix) {
-        suffix -= 1;
-    }
-    Some((
-        prefix,
-        old.len() - suffix - prefix,
-        &new[prefix..new.len() - suffix],
-    ))
-}
+pub use refmd_web_api::splice;
 
 impl Document {
     fn new(peer: u64) -> Result<Self, Error> {

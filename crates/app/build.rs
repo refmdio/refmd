@@ -4,10 +4,10 @@
 //! builds, and looks for the modules at run time instead.
 //!
 //! Also embeds the manifest of the web client's font subsets when they have
-//! been built (`packaging/web-fonts.py`, docs/technology.md, section 3.2),
+//! been built (`mix refmd.web_fonts`, docs/technology.md, section 3.2),
 //! from `REFMD_WEB_FONTS` or `priv/static/fonts/web`. Without it the web
 //! client shows Latin text only. Likewise the manifest of the official
-//! plugins the web client fetches (`packaging/web-plugins.py`), from
+//! plugins the web client fetches (`mix refmd.web_plugins`), from
 //! `REFMD_WEB_PLUGINS` or `priv/static/plugins/web`.
 
 use std::path::PathBuf;

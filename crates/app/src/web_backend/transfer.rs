@@ -168,7 +168,7 @@ impl<T: Transport> Transfer for WebBackend<T> {
                 .collect::<Result<Vec<_>, String>>()?;
             let archive = super::zip::archive(&entries)?;
             let file_name = format!("{}.zip", refmd_web_api::sanitize_export_name(&name));
-            picker::download(&file_name, &archive)?;
+            picker::download(&file_name, &archive, "application/zip")?;
             Ok(Some(ExportReport {
                 files: entries.len(),
                 destination: crate::i18n::tr("transfer.download").to_string(),
@@ -182,12 +182,11 @@ impl<T: Transport> Transfer for WebBackend<T> {
 /// Choosing files and downloading, through the browser.
 #[cfg(target_arch = "wasm32")]
 pub(crate) mod picker {
-    use js_sys::{Promise, Uint8Array};
+    use js_sys::Uint8Array;
     use wasm_bindgen::JsValue;
-    use wasm_bindgen::closure::Closure;
     use wasm_bindgen_futures::JsFuture;
 
-    use super::super::browser_io::{self, Offer, call, error, get, set};
+    use super::super::browser_io::{self, Offer, call, error, get};
     use super::TransferFile;
 
     /// Upper safety bound for a single file read in the browser; the actual
@@ -198,27 +197,7 @@ pub(crate) mod picker {
     /// Lets the user pick a folder, such as a folder of notes, and reads its
     /// files; `None` when the user cancels.
     pub async fn pick_folder() -> Result<Option<Vec<TransferFile>>, String> {
-        let document = get(&js_sys::global(), "document")?;
-        let input = call(&document, "createElement", &[JsValue::from_str("input")])?;
-        set(&input, "type", &JsValue::from_str("file"))?;
-        set(&input, "multiple", &JsValue::TRUE)?;
-        set(&input, "webkitdirectory", &JsValue::TRUE)?;
-        // Resolves when files are chosen, or the picker is closed.
-        let chosen = Promise::new(&mut |resolve, _| {
-            for event in ["change", "cancel"] {
-                let resolve = resolve.clone();
-                let listener = Closure::once_into_js(move || {
-                    resolve.call0(&JsValue::NULL).ok();
-                });
-                call(
-                    &input,
-                    "addEventListener",
-                    &[JsValue::from_str(event), listener],
-                )
-                .ok();
-            }
-        });
-        call(&input, "click", &[])?;
+        let (input, chosen) = browser_io::open_file_input(None, true)?;
         JsFuture::from(chosen).await.map_err(error)?;
         let list = get(&input, "files")?;
         let count = get(&list, "length")?.as_f64().unwrap_or(0.0) as u32;
@@ -236,9 +215,7 @@ pub(crate) mod picker {
                 .filter(|path| !path.is_empty())
                 .or_else(|| get(&file, "name").ok()?.as_string())
                 .unwrap_or_default();
-            let buffer = JsFuture::from(Promise::from(call(&file, "arrayBuffer", &[])?))
-                .await
-                .map_err(error)?;
+            let buffer = browser_io::wait(call(&file, "arrayBuffer", &[])?).await?;
             let bytes = Uint8Array::new(&buffer).to_vec();
             files.push(TransferFile::new(
                 path.split('/').map(str::to_owned).collect(),
@@ -252,58 +229,22 @@ pub(crate) mod picker {
     /// user activation) and returns a future that resolves to the chosen file's
     /// name and bytes, or `None` when cancelled.
     pub fn start_pick_file(extensions: &[String]) -> crate::shared::plugins::ui::FileReply {
-        let setup = (|| -> Result<(JsValue, Promise), String> {
-            let document = get(&js_sys::global(), "document")?;
-            let input = call(&document, "createElement", &[JsValue::from_str("input")])?;
-            set(&input, "type", &JsValue::from_str("file"))?;
-            if !extensions.is_empty() {
-                let accept = extensions
-                    .iter()
-                    .map(|ext| {
-                        let ext = ext.trim_start_matches('.');
-                        format!(".{ext}")
-                    })
-                    .collect::<Vec<_>>()
-                    .join(",");
-                set(&input, "accept", &JsValue::from_str(&accept))?;
-            }
-            let chosen = Promise::new(&mut |resolve, _| {
-                for event in ["change", "cancel"] {
-                    let resolve = resolve.clone();
-                    let listener = Closure::once_into_js(move || {
-                        resolve.call0(&JsValue::NULL).ok();
-                    });
-                    call(
-                        &input,
-                        "addEventListener",
-                        &[JsValue::from_str(event), listener],
-                    )
-                    .ok();
-                }
-            });
-            call(&input, "click", &[])?;
-            Ok((input, chosen))
-        })();
+        let accept = (!extensions.is_empty()).then(|| {
+            extensions
+                .iter()
+                .map(|ext| format!(".{}", ext.trim_start_matches('.')))
+                .collect::<Vec<_>>()
+                .join(",")
+        });
+        let setup = browser_io::open_file_input(accept.as_deref(), false);
         Box::pin(async move {
             let Ok((input, chosen)) = setup else {
                 return None;
             };
-            if JsFuture::from(chosen).await.is_err() {
-                return None;
-            }
-            let list = get(&input, "files").ok()?;
-            if get(&list, "length").ok()?.as_f64().unwrap_or(0.0) < 1.0 {
-                return None;
-            }
-            let file = call(&list, "item", &[JsValue::from(0)]).ok()?;
-            if get(&file, "size").ok()?.as_f64().unwrap_or(0.0) > MAX_FILE {
-                return None;
-            }
-            let name = get(&file, "name").ok()?.as_string().unwrap_or_default();
-            let buffer = JsFuture::from(Promise::from(call(&file, "arrayBuffer", &[]).ok()?))
+            browser_io::read_single_file(input, chosen, MAX_FILE, String::new())
                 .await
-                .ok()?;
-            Some((name, Uint8Array::new(&buffer).to_vec()))
+                .ok()
+                .flatten()
         })
     }
 
@@ -311,81 +252,28 @@ pub(crate) mod picker {
     /// `None` when the user cancels.
     pub async fn pick_zip() -> Result<Option<(String, Vec<u8>)>, String> {
         const MAX_ZIP: f64 = 256.0 * 1024.0 * 1024.0;
-        let document = get(&js_sys::global(), "document")?;
-        let input = call(&document, "createElement", &[JsValue::from_str("input")])?;
-        set(&input, "type", &JsValue::from_str("file"))?;
-        set(&input, "accept", &JsValue::from_str(".zip,application/zip"))?;
-        let chosen = Promise::new(&mut |resolve, _| {
-            for event in ["change", "cancel"] {
-                let resolve = resolve.clone();
-                let listener = Closure::once_into_js(move || {
-                    resolve.call0(&JsValue::NULL).ok();
-                });
-                call(
-                    &input,
-                    "addEventListener",
-                    &[JsValue::from_str(event), listener],
-                )
-                .ok();
-            }
-        });
-        call(&input, "click", &[])?;
-        JsFuture::from(chosen).await.map_err(error)?;
-        let list = get(&input, "files")?;
-        if get(&list, "length")?.as_f64().unwrap_or(0.0) < 1.0 {
-            return Ok(None);
-        }
-        let file = call(&list, "item", &[JsValue::from(0)])?;
-        if get(&file, "size")?.as_f64().unwrap_or(0.0) > MAX_ZIP {
-            return Err("ZIP archive is larger than 256 MiB".into());
-        }
-        let name = get(&file, "name")?.as_string().unwrap_or_default();
-        let buffer = JsFuture::from(Promise::from(call(&file, "arrayBuffer", &[])?))
-            .await
-            .map_err(error)?;
-        Ok(Some((name, Uint8Array::new(&buffer).to_vec())))
+        browser_io::pick_single_file(
+            Some(".zip,application/zip"),
+            MAX_ZIP,
+            "ZIP archive is larger than 256 MiB".into(),
+        )
+        .await
     }
 
     /// Lets the user pick one file and reads it: its name and contents, or
     /// `None` when the user cancels.
     pub async fn pick_file() -> Result<Option<(String, Vec<u8>)>, String> {
-        let document = get(&js_sys::global(), "document")?;
-        let input = call(&document, "createElement", &[JsValue::from_str("input")])?;
-        set(&input, "type", &JsValue::from_str("file"))?;
-        let chosen = Promise::new(&mut |resolve, _| {
-            for event in ["change", "cancel"] {
-                let resolve = resolve.clone();
-                let listener = Closure::once_into_js(move || {
-                    resolve.call0(&JsValue::NULL).ok();
-                });
-                call(
-                    &input,
-                    "addEventListener",
-                    &[JsValue::from_str(event), listener],
-                )
-                .ok();
-            }
-        });
-        call(&input, "click", &[])?;
-        JsFuture::from(chosen).await.map_err(error)?;
-        let list = get(&input, "files")?;
-        if get(&list, "length")?.as_f64().unwrap_or(0.0) < 1.0 {
-            return Ok(None);
-        }
-        let file = call(&list, "item", &[JsValue::from(0)])?;
-        if get(&file, "size")?.as_f64().unwrap_or(0.0) > MAX_FILE {
-            return Err(crate::i18n::tr("attach.too_large").to_string());
-        }
-        let name = get(&file, "name")?.as_string().unwrap_or_default();
-        let buffer = JsFuture::from(Promise::from(call(&file, "arrayBuffer", &[])?))
-            .await
-            .map_err(error)?;
-        Ok(Some((name, Uint8Array::new(&buffer).to_vec())))
+        browser_io::pick_single_file(
+            None,
+            MAX_FILE,
+            crate::i18n::tr("attach.too_large").to_string(),
+        )
+        .await
     }
 
-    /// Offers bytes as a file to download.
-    pub fn download(name: &str, bytes: &[u8]) -> Result<(), String> {
-        browser_io::offer(name, bytes, "application/zip", Offer::Download)
+    /// Offers bytes as a file to download with an explicit MIME type.
+    pub fn download(name: &str, bytes: &[u8], media_type: &str) -> Result<(), String> {
+        browser_io::offer(name, bytes, media_type, Offer::Download)
     }
 }
 
@@ -410,7 +298,7 @@ pub(crate) mod picker {
         Box::pin(futures::future::ready(None))
     }
 
-    pub fn download(_name: &str, _bytes: &[u8]) -> Result<(), String> {
+    pub fn download(_name: &str, _bytes: &[u8], _media_type: &str) -> Result<(), String> {
         Ok(())
     }
 }

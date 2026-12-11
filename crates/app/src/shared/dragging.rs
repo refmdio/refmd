@@ -335,6 +335,11 @@ impl<B: Hooks> Workbench<B> {
         };
         self.set_file_drop_active(false, cx);
         self.caret_at_drop(pane, window, cx);
+        if self.mode() == Some(super::layout::Mode::Source)
+            && self.dispatch_plugin_editor_drop(paths.paths().to_vec(), window, cx)
+        {
+            return;
+        }
         B::attach_dropped(self, paths.paths().to_vec(), window, cx);
     }
 

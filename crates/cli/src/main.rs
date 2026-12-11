@@ -909,7 +909,6 @@ struct RestrictedScope {
     edit: bool,
 }
 
-/// A twelve-digit code in three groups of four.
 /// The names of seven emoji, as a terminal shows them: "dog cat lion …".
 fn emoji_names(emoji: &[u8; 7]) -> String {
     emoji
@@ -984,20 +983,14 @@ fn device_add(
             if restricted.edit {
                 permissions.push(Permission::Edit);
             }
-            let mut scope = Vec::new();
-            for name in &restricted.workspaces {
-                let parsed = Path::parse(name)?;
-                if !parsed.items.is_empty() {
-                    return Err(CliError::usage(format!(
-                        "--workspace {name} names more than a workspace"
-                    )));
-                }
-                scope.push(ScopeEntry {
-                    workspace: path::resolve_workspace(&engine, &parsed.workspace)?,
+            let scope: Vec<ScopeEntry> = resolve_workspace_flags(&engine, &restricted.workspaces)?
+                .into_iter()
+                .map(|workspace| ScopeEntry {
+                    workspace,
                     resource: None,
                     permissions: Permissions::of(&permissions),
-                });
-            }
+                })
+                .collect();
             Some(scope)
         }
     };
@@ -1234,17 +1227,11 @@ fn serve_mcp(context: &Context, options: &McpOptions) -> Result<Report, CliError
         None
     } else {
         let engine = remote.lock()?;
-        let mut visible = std::collections::BTreeSet::new();
-        for workspace in &options.workspaces {
-            let parsed = Path::parse(workspace)?;
-            if !parsed.items.is_empty() {
-                return Err(CliError::usage(format!(
-                    "--workspace {workspace} names more than a workspace"
-                )));
-            }
-            visible.insert(path::resolve_workspace(&engine, &parsed.workspace)?);
-        }
-        Some(visible)
+        Some(
+            resolve_workspace_flags(&engine, &options.workspaces)?
+                .into_iter()
+                .collect(),
+        )
     };
     let access = mcp::access::Access::for_device(&*remote.lock()?, visible, options.read_only)
         .allowing_shared(options.allow_shared);
@@ -1303,7 +1290,7 @@ fn publish(
     allow_search_engines: bool,
 ) -> Result<Report, CliError> {
     let mut online = context.open_online(&context.profile()?)?;
-    let mut warnings = online.sync()?;
+    let warnings = online.sync()?;
     let (workspace, item) = {
         let engine = online.lock()?;
         match path::resolve(&engine, &Path::parse(target)?)? {
@@ -1314,11 +1301,10 @@ fn publish(
     let api = online.session().api();
     let report = if withdraw {
         run_blocking(api.withdraw(workspace, item.resource))?.map_err(publication_error)?;
-        Report {
-            text: format!("Withdrew the publication of {target}"),
-            json: json!({ "withdrawn": true }),
-            ..Report::default()
-        }
+        Report::new(
+            format!("Withdrew the publication of {target}"),
+            json!({ "withdrawn": true }),
+        )
     } else {
         // Diagrams stay as code: the command line runs no renderer plugins.
         let draft = api
@@ -1331,14 +1317,30 @@ fn publish(
         };
         let url = run_blocking(api.publish_text(workspace, item.resource, &draft, &options))?
             .map_err(publication_error)?;
-        Report {
-            text: format!("Published {target} as plaintext at {url}"),
-            json: json!({ "url": url }),
-            ..Report::default()
-        }
+        Report::new(
+            format!("Published {target} as plaintext at {url}"),
+            json!({ "url": url }),
+        )
     };
-    warnings.extend(report.warnings.iter().cloned());
     Ok(Report { warnings, ..report })
+}
+
+fn resolve_workspace_flags(
+    engine: &refmd_engine::Engine,
+    workspaces: &[String],
+) -> Result<Vec<refmd_protocol::wire::Id>, CliError> {
+    workspaces
+        .iter()
+        .map(|name| {
+            let parsed = Path::parse(name)?;
+            if !parsed.items.is_empty() {
+                return Err(CliError::usage(format!(
+                    "--workspace {name} names more than a workspace"
+                )));
+            }
+            path::resolve_workspace(engine, &parsed.workspace)
+        })
+        .collect()
 }
 
 /// The command-line error of a refused or failed publication.

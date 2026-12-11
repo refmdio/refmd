@@ -764,7 +764,7 @@ fn documents_this_device_may_not_change_are_read_only(cx: &mut TestAppContext) {
             .active_tab()
             .and_then(|open| open.rendered.clone())
             .expect("rendered editor");
-        rendered.update(cx, |rendered, cx| rendered.edit_block(0, true, window, cx));
+        rendered.update(cx, |rendered, cx| rendered.edit_unit(0, true, window, cx));
         window.render_frame(cx);
         assert!(window.find("read-only-notice").visible());
         assert!(window.try_find("rendered-source").is_none());
@@ -841,6 +841,6 @@ fn rendered_editing_shows_text_that_arrives_after_it_opens(cx: &mut TestAppConte
     cx.read(|cx| {
         let rendered = rendered.read(cx);
         assert_eq!(rendered.active_range(), None);
-        assert_eq!(rendered.blocks().len(), 2);
+        assert_eq!(rendered.units().len(), 3);
     });
 }

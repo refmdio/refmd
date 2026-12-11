@@ -559,42 +559,8 @@ impl PluginCanvas {
 }
 
 fn parse_color(text: Option<&str>, fallback: Hsla) -> Hsla {
-    let Some(hex) = text.and_then(|t| t.strip_prefix('#')) else {
-        return fallback;
-    };
-    let (r, g, b) = match hex.len() {
-        3 => {
-            let Ok(r) = u8::from_str_radix(&hex[0..1], 16) else {
-                return fallback;
-            };
-            let Ok(g) = u8::from_str_radix(&hex[1..2], 16) else {
-                return fallback;
-            };
-            let Ok(b) = u8::from_str_radix(&hex[2..3], 16) else {
-                return fallback;
-            };
-            (r * 17, g * 17, b * 17)
-        }
-        6 => {
-            let Ok(r) = u8::from_str_radix(&hex[0..2], 16) else {
-                return fallback;
-            };
-            let Ok(g) = u8::from_str_radix(&hex[2..4], 16) else {
-                return fallback;
-            };
-            let Ok(b) = u8::from_str_radix(&hex[4..6], 16) else {
-                return fallback;
-            };
-            (r, g, b)
-        }
-        _ => return fallback,
-    };
-    Hsla::from(Rgba {
-        r: f32::from(r) / 255.,
-        g: f32::from(g) / 255.,
-        b: f32::from(b) / 255.,
-        a: 1.,
-    })
+    text.and_then(crate::shared::theme_values::parse_color)
+        .unwrap_or(fallback)
 }
 
 #[allow(clippy::too_many_arguments)]

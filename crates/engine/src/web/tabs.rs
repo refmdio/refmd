@@ -22,13 +22,10 @@ pub const BUS_CHANNEL: &str = "refmd-store-bus";
 pub const TAB_CHANNEL_PREFIX: &str = "refmd-store-tab:";
 /// Prefix for per-tab liveness Web Locks (`refmd-tab-close:<tab_id>`).
 pub const TAB_CLOSE_LOCK_PREFIX: &str = "refmd-tab-close:";
-/// The message that asks the holder to release the store (legacy single-tab).
-const RELEASE: &str = "release";
 
 thread_local! {
     /// Resolves the promise that holds the lock.
     static HELD: RefCell<Option<Function>> = const { RefCell::new(None) };
-    static CHANNEL: RefCell<Option<JsValue>> = const { RefCell::new(None) };
     static BUS: RefCell<Option<JsValue>> = const { RefCell::new(None) };
 }
 
@@ -47,9 +44,15 @@ pub fn held() -> bool {
     HELD.with(|held| held.borrow().is_some())
 }
 
-/// Acquires the store's lock. If `wait` is false and another tab holds it,
-/// returns `false` at once.
+/// Acquires the account store's exclusive Web Lock. If `wait` is false and
+/// another tab holds it, returns `false` at once.
 pub async fn acquire(wait: bool) -> Result<bool, String> {
+    acquire_named(NAME, wait).await
+}
+
+/// Acquires an exclusive Web Lock with `name`. If `wait` is false and another
+/// tab holds it, returns `false` at once.
+pub async fn acquire_named(name: &str, wait: bool) -> Result<bool, String> {
     if held() {
         return Ok(true);
     }
@@ -85,7 +88,7 @@ pub async fn acquire(wait: bool) -> Result<bool, String> {
         .map_err(|_| "Web Locks are not callable".to_owned())?;
     // The returned promise settles only when the lock is released.
     let _ = request
-        .call3(&locks, &NAME.into(), &options, &callback)
+        .call3(&locks, &name.into(), &options, &callback)
         .map_err(|error| describe(&error))?;
     let granted = JsFuture::from(granted)
         .await
@@ -93,55 +96,11 @@ pub async fn acquire(wait: bool) -> Result<bool, String> {
     Ok(granted.as_bool() == Some(true))
 }
 
-/// Releases the store's lock.
+/// Releases the held Web Lock, if any.
 pub fn release() {
     if let Some(release) = HELD.with(|held| held.borrow_mut().take()) {
         let _ = release.call0(&JsValue::NULL);
     }
-}
-
-fn channel() -> Result<JsValue, String> {
-    if let Some(channel) = CHANNEL.with(|channel| channel.borrow().clone()) {
-        return Ok(channel);
-    }
-    let constructor: Function = Reflect::get(&js_sys::global(), &"BroadcastChannel".into())
-        .map_err(|error| describe(&error))?
-        .dyn_into()
-        .map_err(|_| "this browser does not support broadcast channels".to_owned())?;
-    let channel = Reflect::construct(&constructor, &js_sys::Array::of1(&NAME.into()))
-        .map_err(|error| describe(&error))?;
-    CHANNEL.with(|slot| *slot.borrow_mut() = Some(channel.clone()));
-    Ok(channel)
-}
-
-/// Calls `on_release` when another tab asks for the store while this worker
-/// holds it.
-pub fn listen(on_release: impl Fn() + 'static) -> Result<(), String> {
-    let channel = channel()?;
-    let handler = Closure::<dyn FnMut(JsValue)>::new(move |event: JsValue| {
-        let data = Reflect::get(&event, &"data".into())
-            .ok()
-            .and_then(|data| data.as_string());
-        if data.as_deref() == Some(RELEASE) && held() {
-            on_release();
-        }
-    });
-    Reflect::set(&channel, &"onmessage".into(), handler.as_ref())
-        .map_err(|error| describe(&error))?;
-    handler.forget();
-    Ok(())
-}
-
-/// Asks the tab that holds the store to release it.
-pub fn request_release() -> Result<(), String> {
-    let channel = channel()?;
-    let post: Function = Reflect::get(&channel, &"postMessage".into())
-        .map_err(|error| describe(&error))?
-        .dyn_into()
-        .map_err(|_| "broadcast channels are not callable".to_owned())?;
-    post.call1(&channel, &RELEASE.into())
-        .map(|_| ())
-        .map_err(|error| describe(&error))
 }
 
 /// Opens a new `BroadcastChannel` named `name`.

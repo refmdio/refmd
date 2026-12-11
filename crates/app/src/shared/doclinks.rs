@@ -257,35 +257,7 @@ impl<B: Hooks> Workbench<B> {
             .map(|item| item.title.clone())
             .unwrap_or_default();
         let link = markdown_link(&title, workspace, resource);
-        let rendering = self.mode() == Some(Mode::Rendered);
-        let Some(tab) = self.active_tab() else {
-            return;
-        };
-        // In rendered editing, into the block being edited.
-        let (editor, rendered) = (
-            tab.editor.clone(),
-            tab.rendered
-                .clone()
-                .filter(|rendered| rendering && rendered.read(cx).active_range().is_some()),
-        );
-        match &rendered {
-            Some(rendered) => {
-                let input = rendered.read(cx).input().clone();
-                put_link(&input, &link, replace_back, window, cx);
-            }
-            None => {
-                let input = editor.read(cx).body().clone();
-                put_link(&input, &link, replace_back, window, cx);
-            }
-        }
-        // The text changed without typing: it is saved, through the rendered
-        // block when one is edited.
-        match rendered {
-            Some(rendered) => {
-                rendered.update(cx, |rendered, cx| rendered.input_changed(window, cx))
-            }
-            None => editor.update(cx, |editor, cx| editor.save_now(cx)),
-        }
+        self.insert_text_at_caret(&link, replace_back, window, cx);
     }
 }
 

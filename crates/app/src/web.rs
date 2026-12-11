@@ -237,32 +237,6 @@ impl WebShell {
         self.bridge.clone()
     }
 
-    /// Starts a new engine worker, after the previous one stopped.
-    fn restart_engine(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // Drop the previous bridge first so its cleanup finishes before the
-        // new bridge installs its listeners.
-        self.bridge = None;
-        self.last_enrollment = None;
-        self.devices_online = None;
-        self.pending_enrollment_prompts = None;
-        self.pending_workbench_messages.clear();
-        let started = if bridge::current_pathname().starts_with("/s/") {
-            Bridge::start_direct()
-        } else {
-            Bridge::start()
-        };
-        match started {
-            Ok(bridge) => {
-                self.listen(&bridge, window, cx);
-                self.bridge = Some(bridge);
-            }
-            Err(error) => {
-                self.bridge = None;
-                self.screen = Screen::Failed(tr_with("web.engine_failed", &[("error", &error)]));
-            }
-        }
-    }
-
     /// Forwards the worker's reports to this view.
     fn listen(&mut self, bridge: &Rc<Bridge>, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(mut events) = bridge.take_events() {
@@ -414,12 +388,6 @@ impl WebShell {
                 }
             }
         }
-    }
-
-    /// Asks the tab that has the notes open to release them, then opens them
-    /// here.
-    fn take_over(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.request_start(Call::TakeOver, window, cx);
     }
 
     fn request_start(&mut self, call: Call, window: &mut Window, cx: &mut Context<Self>) {
@@ -1151,16 +1119,6 @@ impl WebShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let WorkerMessage::Released = message {
-            // Another tab took the notes over; this tab's engine has stopped.
-            self._subscriptions.clear();
-            self._plugin_tasks = None;
-            self.plugins = None;
-            self.screen = Screen::OpenElsewhere;
-            self.restart_engine(window, cx);
-            cx.notify();
-            return;
-        }
         if let WorkerMessage::Status { status } = &message {
             self.status = status.clone();
             if matches!(status, Status::SignedOut)
@@ -1459,6 +1417,7 @@ impl Render for WebShell {
                                                                         match crate::web_backend::transfer::picker::download(
                                                                             "refmd-recovery-key.txt",
                                                                             content.as_bytes(),
+                                                                            "text/plain",
                                                                         ) {
                                                                             Ok(()) => {
                                                                                 this.mark_recovery_saved(cx);
@@ -1562,9 +1521,9 @@ impl Render for WebShell {
                     .child(
                         Button::new("use-here")
                             .primary()
-                            .label(tr("web.use_here"))
+                            .label(tr("web.try_again"))
                             .on_click(
-                                cx.listener(|this, _, window, cx| this.take_over(window, cx)),
+                                cx.listener(|this, _, window, cx| this.start(window, cx)),
                             ),
                     )
                     .into_any_element()

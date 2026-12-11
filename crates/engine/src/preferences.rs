@@ -20,22 +20,25 @@ use crate::outbox;
 use crate::secrets::{self, name};
 use crate::{Error, Scope};
 
+/// All UI setting keys (without the `"ui."` prefix) synchronized across an
+/// account's full devices, in alphabetical order.
+pub const SYNCED_UI_SETTING_KEYS: [&str; 10] = [
+    "appearance",
+    "bookmarks",
+    "core_plugins",
+    "keymap",
+    "language",
+    "nvim_init_lua",
+    "nvim_mode",
+    "nvim_plugins",
+    "open_mode",
+    "theme_package",
+];
+
 /// Whether a UI setting key (without the `"ui."` prefix) is synchronized
 /// across the account's full devices.
 pub fn is_synced_ui_setting(name: &str) -> bool {
-    matches!(
-        name,
-        "bookmarks"
-            | "open_mode"
-            | "keymap"
-            | "core_plugins"
-            | "nvim_mode"
-            | "nvim_init_lua"
-            | "nvim_plugins"
-            | "appearance"
-            | "theme_package"
-            | "language"
-    )
+    SYNCED_UI_SETTING_KEYS.contains(&name)
 }
 
 fn value_key(name: &str) -> String {

@@ -789,60 +789,7 @@ impl GuestEngine {
         if !self.anchored {
             return Ok(Vec::new());
         }
-        let mut statement = self.store.connection().prepare(
-            "SELECT resource, title, kind, parent, trashed_at FROM documents
-             WHERE workspace = ?1 AND kind != 'plugin-data'
-             ORDER BY title COLLATE NOCASE, resource",
-        )?;
-        let rows = statement.query_map(params![self.workspace.0.to_vec()], |row| {
-            Ok((
-                row.get::<_, Vec<u8>>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, Option<Vec<u8>>>(3)?,
-                row.get::<_, Option<i64>>(4)?,
-            ))
-        })?;
-        let mut documents = Vec::new();
-        for row in rows {
-            let (resource, title, kind, parent, trashed) = row?;
-            let Ok(resource) = resource.try_into() else {
-                continue;
-            };
-            documents.push(DocumentSummary {
-                resource: Id(resource),
-                title,
-                kind,
-                parent: parent.and_then(|parent| parent.try_into().ok()).map(Id),
-                trashed: trashed.map(|time| time as u64),
-            });
-        }
-        let trashed: BTreeSet<Id> = documents
-            .iter()
-            .filter(|document| document.trashed.is_some())
-            .map(|document| document.resource)
-            .collect();
-        let in_trash = |document: &DocumentSummary| {
-            let mut current = Some(document.resource);
-            for _ in 0..1024 {
-                let Some(id) = current else {
-                    return false;
-                };
-                if trashed.contains(&id) {
-                    return true;
-                }
-                current = documents
-                    .iter()
-                    .find(|other| other.resource == id)
-                    .and_then(|other| other.parent);
-            }
-            false
-        };
-        Ok(documents
-            .iter()
-            .filter(|document| !in_trash(document))
-            .cloned()
-            .collect())
+        crate::queries::visible_documents_in(self.store.connection(), self.workspace)
     }
 
     /// The body of a document as stored.

@@ -93,29 +93,6 @@ pub fn code_blocks(text: &str) -> Vec<CodeBlock> {
     blocks
 }
 
-/// The theme that plugins draw publications in: light, in the colors and
-/// fonts of published pages.
-pub fn publication_theme() -> String {
-    serde_json::json!({
-        "mode": "light",
-        "colors": {
-            "background": "#ffffff",
-            "foreground": "#1f2328",
-            "muted": "#59636e",
-            "accent": "#0969da",
-            "border": "#d0d7de",
-            "success": "#1a7f37",
-            "warning": "#9a6700",
-            "danger": "#d1242f",
-        },
-        "fonts": {
-            "text": "IBM Plex Sans",
-            "mono": "IBM Plex Mono",
-        },
-    })
-    .to_string()
-}
-
 /// The text alternative of a block drawn as an image: its language and its
 /// first line, as Markdown image text.
 pub fn alt_text(language: &str, source: &str) -> String {
@@ -256,17 +233,6 @@ pub fn rasterize_svg_images(text: &str) -> String {
     }
     out.push_str(rest);
     out
-}
-
-/// Draws the blocks of `text` that `renderer` renders, waiting for the
-/// plugins, and finishes the text for publication using the default light
-/// publication theme.
-pub async fn prepare(
-    text: String,
-    renderer: Option<Arc<dyn BlockRenderer>>,
-    cx: &AsyncApp,
-) -> Finished {
-    prepare_with_theme(text, renderer, publication_theme(), [255, 255, 255], cx).await
 }
 
 /// Draws the blocks of `text` that `renderer` renders with `theme`, waiting

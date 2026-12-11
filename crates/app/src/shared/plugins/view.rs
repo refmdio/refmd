@@ -444,6 +444,30 @@ impl PluginView {
         this
     }
 
+    /// A small inline view returned by `inline.render` (section 6.4).
+    pub fn inline(
+        host: Host,
+        plugin: impl Into<String>,
+        view: impl Into<String>,
+        document: String,
+        answer: Value,
+        id: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut this = Self::blank(
+            host,
+            plugin.into(),
+            view.into(),
+            "inline",
+            Some(document),
+            id.into(),
+            cx,
+        );
+        this.follow_theme(cx);
+        this.answer(answer, cx);
+        this
+    }
+
     /// A view of the plugin's own, not of a document, in a tab or a sidebar,
     /// given the workspace shown.
     pub fn open_own(

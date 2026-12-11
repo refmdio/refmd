@@ -87,6 +87,7 @@ impl Engine {
     }
 
     /// Prepares the publication of a document as it is: its draft, signed.
+    #[cfg(test)]
     pub fn prepare_publication(
         &self,
         workspace: Id,

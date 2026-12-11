@@ -19,7 +19,7 @@ use crate::transfer::item_reference;
 use crate::transfer::markdown::{Link, normalize_tag, rewrite_links};
 use crate::{Engine, Error};
 
-fn ensure_tables(connection: &Connection) -> rusqlite::Result<()> {
+pub(crate) fn ensure_tables(connection: &Connection) -> rusqlite::Result<()> {
     let existed: bool = connection.query_row(
         "SELECT count(*) > 0 FROM sqlite_master WHERE type = 'table' AND name = 'document_links'",
         [],
@@ -81,7 +81,6 @@ pub(crate) fn index(
     resource: Id,
     document: &Document,
 ) -> Result<(), Error> {
-    ensure_tables(connection)?;
     forget(connection, workspace, resource)?;
     let key = (workspace.0.to_vec(), resource.0.to_vec());
     for tag in document.tags() {
@@ -106,7 +105,6 @@ pub(crate) fn index(
 
 /// Forgets what was indexed of a document.
 pub(crate) fn forget(connection: &Connection, workspace: Id, resource: Id) -> rusqlite::Result<()> {
-    ensure_tables(connection)?;
     let key = params![workspace.0.to_vec(), resource.0.to_vec()];
     connection
         .prepare_cached("DELETE FROM document_tags WHERE workspace = ?1 AND resource = ?2")?
@@ -132,7 +130,6 @@ impl Engine {
             return Ok(Some(Vec::new()));
         };
         let connection = self.store().connection();
-        ensure_tables(connection)?;
         let mut statement = connection.prepare(
             "SELECT t.workspace, t.resource, d.title FROM document_tags t
              JOIN documents d ON d.workspace = t.workspace AND d.resource = t.resource
@@ -165,7 +162,6 @@ impl Engine {
     pub fn workspace_tags(&self, workspace: Id) -> Result<Vec<(String, usize)>, Error> {
         self.index_documents()?;
         let connection = self.store().connection();
-        ensure_tables(connection)?;
         let mut statement = connection.prepare(
             "SELECT t.tag, count(*) FROM document_tags t
              JOIN documents d ON d.workspace = t.workspace AND d.resource = t.resource
@@ -183,7 +179,6 @@ impl Engine {
     pub fn backlinks(&self, workspace: Id, resource: Id) -> Result<Vec<DocumentSummary>, Error> {
         self.index_documents()?;
         let connection = self.store().connection();
-        ensure_tables(connection)?;
         let mut statement = connection.prepare(
             "SELECT l.source FROM document_links l
              JOIN documents d ON d.workspace = l.workspace AND d.resource = l.source

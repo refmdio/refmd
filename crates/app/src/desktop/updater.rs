@@ -345,7 +345,7 @@ fn update_cache_dir(tag: &str) -> PathBuf {
     base.join("refmd").join("updates").join(safe_tag)
 }
 
-fn fetch_https(initial_url: &str, accept: &str) -> Result<Vec<u8>, String> {
+pub(super) fn fetch_https(initial_url: &str, accept: &str) -> Result<Vec<u8>, String> {
     let mut url: url::Url = initial_url
         .parse()
         .map_err(|_| "invalid release URL".to_owned())?;
@@ -384,7 +384,7 @@ fn fetch_https(initial_url: &str, accept: &str) -> Result<Vec<u8>, String> {
     Err("too many redirects".to_owned())
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
+pub(super) fn sha256_hex(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
     let mut hex = String::with_capacity(digest.len() * 2);
     for byte in digest {

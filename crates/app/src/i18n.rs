@@ -70,7 +70,7 @@ fn script_region(language: &str, script: &str) -> Option<&'static str> {
 
 impl Language {
     /// The catalog every other falls back to, English.
-    pub const ENGLISH: Self = Self(FALLBACK);
+    const ENGLISH: Self = Self(FALLBACK);
 
     /// Every language the interface has, English first.
     pub fn all() -> Vec<Self> {
@@ -187,7 +187,7 @@ pub fn count(key: &str, count: usize) -> String {
 }
 
 /// [`count`] in a given language.
-pub fn count_in(language: Language, key: &str, count: usize) -> String {
+fn count_in(language: Language, key: &str, count: usize) -> String {
     let category = plural_category(language, count);
     let text = crate::_rust_i18n_try_translate(language.tag(), format!("{key}.{category}"))
         .unwrap_or_else(|| rust_i18n::t!(format!("{key}.other"), locale = language.tag()));
@@ -221,7 +221,7 @@ fn plural_category(language: Language, count: usize) -> &'static str {
 }
 
 /// A whole number with the language's digits and grouping.
-pub fn format_number_in(language: Language, number: u64) -> String {
+fn format_number_in(language: Language, number: u64) -> String {
     NUMBERS.with_borrow_mut(|numbers| {
         let formatter = numbers.entry(language.tag()).or_insert_with(|| {
             DecimalFormatter::try_new(language.locale().into(), Default::default()).ok()
@@ -234,6 +234,7 @@ pub fn format_number_in(language: Language, number: u64) -> String {
 }
 
 /// The values a catalog's `format.datetime` pattern may use.
+#[cfg(test)]
 pub const DATETIME_VALUES: [&str; 7] = ["year", "month", "day", "month2", "day2", "hour", "minute"];
 
 /// A time in UTC, written with the language's pattern, `format.datetime`.

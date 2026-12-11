@@ -9,18 +9,21 @@ use std::sync::{Arc, Mutex};
 use futures::FutureExt;
 use futures::future::BoxFuture;
 use phoenix_channel_client::{ConnectionConfig, SocketStatus, SubscriptionEvent};
-use phoenix_channel_runtime::{Payload, ReplyStatus};
 use phoenix_channel_runtime_native::{
     NativeChannel, NativeConnectionConfigLoader, NativeJoinPayloadLoader, NativeOptions,
     NativeSocket, NativeSocketStatusChanges, NativeTransportOptions,
 };
 use refmd_protocol::sync::ObjectBatch;
-use refmd_protocol::wire::{Id, decode, encode};
+use refmd_protocol::wire::{Id, decode};
 use serde_json::json;
 use tokio::sync::{mpsc, watch};
 
 pub use crate::channel_wire::{ClientError, ScopeEvent, Sent, topic, workspace_list};
-use crate::channel_wire::{base64url, binary, decode_id, json_payload, reply_binary};
+use crate::channel_wire::{
+    base64url, binary, dismiss_invitation_on, fetch_resource_on, flush_channel, json_payload,
+    parse_devices_online, parse_invitation_accepted, parse_invitations_waiting, parse_trash_state,
+    request_account_records_on, resource_request_on,
+};
 use crate::{Changes, Engine, Error, Scope};
 
 /// Obtains a fresh socket token for each connection attempt.
@@ -235,22 +238,8 @@ impl Client {
         tokio::spawn(async move {
             while let Ok(event) = trash.next().await {
                 if let SubscriptionEvent::Message(payload) = event
-                    && let Some(value) = json_payload(&payload)
+                    && let Some(marks) = parse_trash_state(&payload)
                 {
-                    let marks = value["trashed"]
-                        .as_array()
-                        .map(|marks| {
-                            marks
-                                .iter()
-                                .filter_map(|mark| {
-                                    Some((
-                                        decode_id(mark["resource"].as_str()?)?,
-                                        decode_id(mark["by"].as_str()?)?,
-                                    ))
-                                })
-                                .collect()
-                        })
-                        .unwrap_or_default();
                     let _ = sender.send((scope, ScopeEvent::TrashState(marks)));
                 }
             }
@@ -267,13 +256,9 @@ impl Client {
         tokio::spawn(async move {
             while let Ok(event) = online.next().await {
                 if let SubscriptionEvent::Message(payload) = event
-                    && let Some(full) =
-                        json_payload(&payload).and_then(|value| value["full"].as_u64())
+                    && let Some(full) = parse_devices_online(&payload)
                 {
-                    let _ = sender.send((
-                        scope,
-                        ScopeEvent::DevicesOnline(u32::try_from(full).unwrap_or(u32::MAX)),
-                    ));
+                    let _ = sender.send((scope, ScopeEvent::DevicesOnline(full)));
                 }
             }
         });
@@ -281,26 +266,9 @@ impl Client {
         tokio::spawn(async move {
             while let Ok(event) = invitations.next().await {
                 if let SubscriptionEvent::Message(payload) = event
-                    && let Some(value) = json_payload(&payload)
-                    && let (Some(email), Some(account), Some(workspace)) = (
-                        value["email"].as_str(),
-                        value["account"].as_str().and_then(decode_id),
-                        value["workspace"].as_str().and_then(decode_id),
-                    )
+                    && let Some(accepted) = parse_invitation_accepted(&payload)
                 {
-                    let invitation = value["invitation"].as_str().and_then(|text| {
-                        use base64ct::{Base64UrlUnpadded, Encoding};
-                        decode(&Base64UrlUnpadded::decode_vec(text).ok()?).ok()
-                    });
-                    let _ = sender.send((
-                        scope,
-                        ScopeEvent::InvitationAccepted {
-                            email: email.to_owned(),
-                            account,
-                            workspace,
-                            invitation,
-                        },
-                    ));
+                    let _ = sender.send((scope, accepted));
                 }
             }
         });
@@ -308,9 +276,7 @@ impl Client {
         tokio::spawn(async move {
             while let Ok(event) = waiting.next().await {
                 if let SubscriptionEvent::Message(payload) = event
-                    && let Some(count) = json_payload(&payload)
-                        .and_then(|value| value["count"].as_u64())
-                        .and_then(|count| u32::try_from(count).ok())
+                    && let Some(count) = parse_invitations_waiting(&payload)
                 {
                     let _ = sender.send((scope, ScopeEvent::InvitationsWaiting(count)));
                 }
@@ -333,52 +299,14 @@ impl Client {
 
     /// Sends the queued submissions of a joined scope in order.
     pub async fn flush(&self, joined: &JoinedScope) -> Result<Vec<Sent>, ClientError> {
-        let queued = {
-            let engine = self
+        flush_channel(&joined.channel, joined.scope, |op| {
+            let mut engine = self
                 .engine
                 .lock()
                 .map_err(|_| Error::Internal("engine lock"))?;
-            // Nothing waits that a fork holds back (forks.rs).
-            engine.sendable(joined.scope)?
-        };
-        let mut results = Vec::new();
-        for item in queued {
-            let reply = joined
-                .channel
-                .call("submit", Payload::Binary(encode(&item.submission)))
-                .await?;
-            match reply.status {
-                ReplyStatus::Ok => {
-                    let positions = reply
-                        .deserialize::<serde_json::Value>()
-                        .ok()
-                        .and_then(|value| value.get("positions").cloned())
-                        .and_then(|value| serde_json::from_value::<Vec<u64>>(value).ok())
-                        .unwrap_or_default();
-                    let mut engine = self
-                        .engine
-                        .lock()
-                        .map_err(|_| Error::Internal("engine lock"))?;
-                    engine.acknowledge(&item, &positions)?;
-                    results.push(Sent::Stored(positions));
-                }
-                ReplyStatus::Error => {
-                    let reason = reply
-                        .deserialize::<serde_json::Value>()
-                        .ok()
-                        .and_then(|value| {
-                            value
-                                .get("reason")
-                                .and_then(|reason| reason.as_str().map(str::to_owned))
-                        })
-                        .unwrap_or_else(|| "invalid".to_owned());
-                    results.push(Sent::Rejected(reason));
-                    // Later submissions may depend on this one.
-                    break;
-                }
-            }
-        }
-        Ok(results)
+            Ok(op(&mut engine)?)
+        })
+        .await
     }
 
     /// Requests the records of `account` from sequence number `from` on, on a
@@ -389,21 +317,14 @@ impl Client {
         account: Id,
         from: u64,
     ) -> Result<Changes, ClientError> {
-        let mut request = account.0.to_vec();
-        request.extend_from_slice(&from.to_be_bytes());
-        let reply = joined
-            .channel
-            .call("account_records", Payload::Binary(request))
-            .await?;
-        if reply.status != ReplyStatus::Ok {
-            return Err(ClientError::Forbidden);
-        }
-        let Some(batch) =
-            reply_binary(&reply.response).and_then(|bytes| decode::<ObjectBatch>(bytes).ok())
-        else {
-            return Ok(Changes::default());
-        };
-        Ok(add_records(&self.engine, &batch)?)
+        request_account_records_on(&joined.channel, account, from, |op| {
+            let mut engine = self
+                .engine
+                .lock()
+                .map_err(|_| Error::Internal("engine lock"))?;
+            Ok(op(&mut engine)?)
+        })
+        .await
     }
 
     /// Fetches the stored objects of one resource of a joined workspace, a
@@ -415,37 +336,11 @@ impl Client {
         joined: &JoinedScope,
         resource: Id,
     ) -> Result<Changes, ClientError> {
-        let Scope::Workspace(workspace) = joined.scope else {
-            return Ok(Changes::default());
-        };
-        let mut changes = Changes::default();
-        let mut after = 0;
-        loop {
-            let request = refmd_protocol::sync::ResourceObjectsRequest { resource, after };
-            let reply = joined
-                .channel
-                .call("resource", Payload::Binary(encode(&request)))
-                .await?;
-            if reply.status != ReplyStatus::Ok {
-                return Err(ClientError::Forbidden);
-            }
-            let Some(batch) =
-                reply_binary(&reply.response).and_then(|bytes| decode::<ObjectBatch>(bytes).ok())
-            else {
-                return Err(ClientError::Forbidden);
-            };
-            let last = batch.objects.iter().map(|stored| stored.position).max();
-            changes.extend(
-                self.engine
-                    .lock()
-                    .map_err(|_| ClientError::Forbidden)?
-                    .take_in_resource(workspace, &batch.objects)?,
-            );
-            match last {
-                Some(last) if !batch.caught_up && last > after => after = last,
-                _ => return Ok(changes),
-            }
-        }
+        fetch_resource_on(&joined.channel, joined.scope, resource, |op| {
+            let mut engine = self.engine.lock().map_err(|_| ClientError::Forbidden)?;
+            Ok(op(&mut engine)?)
+        })
+        .await
     }
 
     /// Sends a request about a resource on a joined workspace, such as
@@ -456,23 +351,7 @@ impl Client {
         event: &str,
         request: &refmd_protocol::sync::ServerRequest,
     ) -> Result<Result<(), String>, ClientError> {
-        let reply = joined
-            .channel
-            .call(event, Payload::Binary(encode(request)))
-            .await?;
-        if reply.status == ReplyStatus::Ok {
-            return Ok(Ok(()));
-        }
-        let reason = reply
-            .deserialize::<serde_json::Value>()
-            .ok()
-            .and_then(|value| {
-                value
-                    .get("reason")
-                    .and_then(|reason| reason.as_str().map(str::to_owned))
-            })
-            .unwrap_or_else(|| "invalid".to_owned());
-        Ok(Err(reason))
+        resource_request_on(&joined.channel, event, request).await
     }
 
     /// Stops the server from repeating an accepted invitation, on the account
@@ -483,14 +362,7 @@ impl Client {
         email: &str,
         workspace: Id,
     ) -> Result<(), ClientError> {
-        joined
-            .channel
-            .call(
-                "dismiss_invitation",
-                Payload::Json(json!({ "email": email, "workspace": base64url(&workspace.0) })),
-            )
-            .await?;
-        Ok(())
+        dismiss_invitation_on(&joined.channel, email, workspace).await
     }
 
     /// The presence topic of a document (sync, section 10), not yet joined.

@@ -120,7 +120,8 @@ async fn open_link(url: &str) -> Result<Reply, String> {
         }
         stop();
     }
-    if !tabs::acquire(false).await? {
+    let lock_name = format!("refmd-guest-{}-{}", encode_id(&workspace), encode_id(&link_id));
+    if !tabs::acquire_named(&lock_name, false).await? {
         return Err("This link is open in another tab.".into());
     }
     opfs::install().await?;
@@ -183,23 +184,7 @@ pub fn stop() {
     if let Some(session) = GUEST.with(|guest| guest.borrow_mut().take()) {
         session.stop();
     }
-}
-
-/// Deletes this browser's copy of the open link.
-async fn leave() -> Result<(), String> {
-    let Some(session) = GUEST.with(|guest| guest.borrow_mut().take()) else {
-        return Ok(());
-    };
-    let (workspace, link) = {
-        let engine = session.engine().borrow();
-        (engine.workspace(), engine.link())
-    };
-    session.stop();
-    drop(session);
-    opfs::remove(&database(workspace, link))?;
-    keys::delete(&key_name(workspace, link))
-        .await
-        .map_err(|error| error.to_string())
+    tabs::release();
 }
 
 fn document(summary: crate::DocumentSummary) -> Document {
@@ -219,7 +204,6 @@ pub fn handles(call: &Call) -> bool {
         Call::OpenLink { .. }
         | Call::GuestInfo
         | Call::SetDisplayName { .. }
-        | Call::LeaveLink
         | Call::GuestComments { .. }
         | Call::GuestComment { .. }
         | Call::GuestEditComment { .. }
@@ -258,7 +242,6 @@ pub async fn answer(call: Call) -> Result<Reply, String> {
             changed();
             result.map(|()| Reply::Done)
         }
-        Call::LeaveLink => leave().await.map(|()| Reply::Done),
         Call::GuestComments { resource } => {
             let resource = id(&resource)?;
             with_guest(|guest| {

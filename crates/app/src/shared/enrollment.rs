@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::Disableable as _;
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -720,4 +720,193 @@ fn safe_segment(
     crate::shared::workbench::segment(id, label, selected, cx)
         .text_color(colors.foreground)
         .when(selected, |this| this.bg(colors.background))
+}
+
+/// Client-agnostic view of the enrollment progress for [`render_enroll_screen`].
+pub enum EnrollProgress {
+    Waiting { offline: bool, online: Option<u32> },
+    Compare([u8; 7]),
+    Enrolled,
+    Declined,
+    Expired,
+}
+
+/// Click callback stored in [`EnrollHandlers`].
+pub type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+
+/// Callbacks wired from desktop or web `EnrollView` into [`render_enroll_screen`].
+pub struct EnrollHandlers {
+    pub on_ask_again: ClickHandler,
+    pub on_back: ClickHandler,
+    pub on_restore: ClickHandler,
+    pub on_offer_reset: ClickHandler,
+    pub on_cancel: ClickHandler,
+    pub on_use_recovery_key: ClickHandler,
+}
+
+/// Shared enrollment / recovery-key screen used by both desktop and web clients.
+#[allow(clippy::too_many_arguments)]
+pub fn render_enroll_screen(
+    title: SharedString,
+    hint: SharedString,
+    added_label: SharedString,
+    offline_label: SharedString,
+    progress: EnrollProgress,
+    main_focus: &FocusHandle,
+    recovery_input: &Entity<gpui_kit::component::input::InputState>,
+    using_recovery_key: bool,
+    restoring: bool,
+    error: Option<SharedString>,
+    reset: Option<Entity<crate::shared::account_reset::ResetForm>>,
+    handlers: EnrollHandlers,
+    cx: &App,
+) -> AnyElement {
+    use gpui_kit::component::input::Input;
+    use gpui_kit::component::label::Label;
+
+    let muted = cx.theme().muted_foreground;
+    let is_waiting = matches!(progress, EnrollProgress::Waiting { .. });
+    let progress_el: AnyElement = match progress {
+        EnrollProgress::Compare(emoji) => v_flex()
+            .gap_3()
+            .child(safe_text(
+                tr("enrollment.compare_here"),
+                SafeTone::Normal,
+                cx,
+            ))
+            .child(emoji_row(
+                "enrollment-emoji",
+                &emoji,
+                false,
+                tr("enrollment.compare_here"),
+                main_focus,
+                cx,
+            ))
+            .into_any_element(),
+        EnrollProgress::Enrolled => Label::new(added_label).into_any_element(),
+        EnrollProgress::Declined => v_flex()
+            .gap_2()
+            .child(Label::new(tr("enrollment.declined")).text_color(muted))
+            .child(
+                h_flex().child(
+                    Button::new("ask-again")
+                        .track_focus(main_focus)
+                        .label(tr("enrollment.ask_again"))
+                        .on_click(handlers.on_ask_again),
+                ),
+            )
+            .into_any_element(),
+        EnrollProgress::Expired => v_flex()
+            .gap_2()
+            .child(Label::new(tr("enrollment.expired")).text_color(muted))
+            .child(
+                h_flex().child(
+                    Button::new("ask-again")
+                        .track_focus(main_focus)
+                        .label(tr("enrollment.ask_again"))
+                        .on_click(handlers.on_ask_again),
+                ),
+            )
+            .into_any_element(),
+        EnrollProgress::Waiting { offline, online } => {
+            let text = match (offline, online) {
+                (true, _) => offline_label,
+                (_, Some(0)) => tr("enrollment.none_online"),
+                (_, Some(count)) => tr_with("enrollment.online", &[("count", &count.to_string())]),
+                (_, None) => tr("enrollment.waiting"),
+            };
+            progress_announcement("enroll-progress", text)
+                .text_color(muted)
+                .into_any_element()
+        }
+    };
+
+    let recovery = v_flex()
+        .gap_2()
+        .child(Label::new(tr("common.recovery_key")))
+        .child(
+            Input::new(recovery_input)
+                .id("recovery-key-input")
+                .aria_label(tr("common.recovery_key")),
+        )
+        .when_some(error, |this, error| {
+            this.child(
+                div()
+                    .id("enroll-error")
+                    .role(Role::Status)
+                    .aria_label(error.clone())
+                    .test_support()
+                    .text_color(cx.theme().danger)
+                    .child(error),
+            )
+        })
+        .child(
+            h_flex()
+                .justify_end()
+                .gap_2()
+                .child(
+                    Button::new("back-to-device")
+                        .ghost()
+                        .label(tr("common.back"))
+                        .on_click(handlers.on_back),
+                )
+                .child(
+                    Button::new("restore-account")
+                        .primary()
+                        .label(tr("enroll.restore"))
+                        .loading(restoring)
+                        .on_click(handlers.on_restore),
+                ),
+        )
+        .child(
+            h_flex().child(
+                Button::new("lost-everything")
+                    .ghost()
+                    .label(tr("reset.lost_everything"))
+                    .on_click(handlers.on_offer_reset),
+            ),
+        );
+
+    let waiting = v_flex().gap_4().child(progress_el).child(
+        h_flex()
+            .justify_between()
+            .child(
+                Button::new("cancel-enrollment")
+                    .ghost()
+                    .label(tr("common.cancel"))
+                    .on_click(handlers.on_cancel),
+            )
+            .child(
+                Button::new("use-recovery-key")
+                    .when(is_waiting, |button| button.track_focus(main_focus))
+                    .label(tr("enroll.use_recovery_key"))
+                    .on_click(handlers.on_use_recovery_key),
+            ),
+    );
+
+    v_flex()
+        .size_full()
+        .items_center()
+        .justify_center()
+        .bg(cx.theme().background)
+        .text_color(cx.theme().foreground)
+        .child(
+            v_flex()
+                .w(px(460.))
+                .max_w_full()
+                .p_6()
+                .gap_4()
+                .child(screen_heading("enroll-heading", title))
+                .child(Label::new(hint).text_color(muted))
+                .map(|this| {
+                    if let Some(reset) = reset {
+                        this.child(reset)
+                    } else if using_recovery_key {
+                        this.child(recovery)
+                    } else {
+                        this.child(waiting)
+                    }
+                }),
+        )
+        .into_any_element()
 }

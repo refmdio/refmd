@@ -263,7 +263,7 @@ fn resolve_among(engine: &Engine, path: &Path, trash: bool) -> Result<Target, Cl
     })
 }
 
-fn display_segment(segment: &Segment) -> String {
+pub(crate) fn display_segment(segment: &Segment) -> String {
     match segment {
         Segment::Title(title) => escape(title),
         Segment::Id(id) => format!("@{}", encode_id(id)),

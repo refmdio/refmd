@@ -111,34 +111,7 @@ pub struct Export {
 /// and names Windows reserves for devices, with any extension, get `_`
 /// before the extension.
 pub fn file_name(title: &str) -> String {
-    const RESERVED: [&str; 22] = [
-        "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
-        "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
-    ];
-    let mut name: String = title
-        .chars()
-        .map(|character| match character {
-            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
-            character if character.is_control() => '_',
-            character => character,
-        })
-        .collect();
-    while name.ends_with(['.', ' ']) {
-        name.pop();
-    }
-    let name = name.trim_start().to_owned();
-    if name.is_empty() {
-        return "Untitled".into();
-    }
-    let stem = name.split('.').next().unwrap_or_default().trim_end();
-    if RESERVED
-        .iter()
-        .any(|reserved| stem.eq_ignore_ascii_case(reserved))
-    {
-        let end = name.find('.').unwrap_or(name.len());
-        return format!("{}_{}", &name[..end], &name[end..]);
-    }
-    name
+    refmd_web_api::sanitize_file_name(title, "Untitled")
 }
 
 /// Picks `name`, or `name (2)`, `name (3)`, ..., so that names within one

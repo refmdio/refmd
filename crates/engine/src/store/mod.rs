@@ -208,6 +208,7 @@ impl Store {
     }
 
     /// The schema version of the database.
+    #[cfg(test)]
     pub fn schema_version(&self) -> Result<u32, StoreError> {
         Ok(self
             .connection

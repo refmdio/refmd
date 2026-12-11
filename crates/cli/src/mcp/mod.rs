@@ -233,12 +233,7 @@ impl<'a> Server<'a> {
     /// Serves messages from `input` until it ends, writing replies to
     /// `output`.
     pub fn serve(&mut self, input: impl BufRead, output: impl Write) -> std::io::Result<()> {
-        let mut connection = Connection {
-            lines: input.lines(),
-            queued: VecDeque::new(),
-            output,
-            next: 0,
-        };
+        let mut connection = Connection::new(input, output);
         while let Some(line) = connection.next_line()? {
             if line.trim().is_empty() {
                 continue;

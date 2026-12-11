@@ -64,6 +64,7 @@ pub struct EditorWidget {
 /// The decorations a plugin returned for `text`: those within the text, at
 /// character boundaries, not empty, and of a known style; others are left
 /// out.
+#[cfg(test)]
 pub fn read_decorations(result: &Value, text: &str) -> Vec<Decoration> {
     read_decorations_for("", result, text)
 }

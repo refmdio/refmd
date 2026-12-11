@@ -1,9 +1,9 @@
 //! Workspace settings: the name and the retention periods, which the
 //! server bounds (sync, section 2.2).
 
-use refmd_protocol::authorization::{
-    EncryptedMetadata, PrivateSettings, RecommendedPlugin, WorkspaceSettings,
-};
+#[cfg(test)]
+use refmd_protocol::authorization::RecommendedPlugin;
+use refmd_protocol::authorization::{EncryptedMetadata, PrivateSettings, WorkspaceSettings};
 use refmd_protocol::keys::{WorkspaceEpoch, workspace_metadata_key};
 use refmd_protocol::wire::label::aead;
 use refmd_protocol::wire::ops::encrypt;
@@ -213,6 +213,7 @@ impl Engine {
 
     /// Replaces the plugins a workspace recommends to its members (F-EXT-6),
     /// keeping its name and retention periods.
+    #[cfg(test)]
     pub fn set_recommended_plugins(
         &mut self,
         workspace: Id,

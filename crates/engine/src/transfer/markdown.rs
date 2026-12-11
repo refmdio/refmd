@@ -24,9 +24,9 @@ pub enum Link<'a> {
 /// `rewrite` returns the replacement of a whole link, or `None` to keep it.
 pub fn rewrite_links(text: &str, mut rewrite: impl FnMut(Link<'_>) -> Option<String>) -> String {
     let mut out = String::with_capacity(text.len());
-    let mut fence: Option<(char, usize)> = None;
+    let mut fence: Option<(u8, usize)> = None;
     for line in text.split_inclusive('\n') {
-        if let Some(marker) = fence_marker(line) {
+        if let Some(marker) = refmd_markdown::syntax::fence_marker(line) {
             match fence {
                 None => fence = Some(marker),
                 Some((character, length)) if marker.0 == character && marker.1 >= length => {
@@ -44,18 +44,6 @@ pub fn rewrite_links(text: &str, mut rewrite: impl FnMut(Link<'_>) -> Option<Str
         rewrite_line(line, &mut out, &mut rewrite);
     }
     out
-}
-
-/// The character and length of a code fence that a line opens or closes.
-fn fence_marker(line: &str) -> Option<(char, usize)> {
-    let indent = line.len() - line.trim_start_matches(' ').len();
-    if indent > 3 {
-        return None;
-    }
-    let rest = &line[indent..];
-    let character = rest.chars().next().filter(|c| *c == '`' || *c == '~')?;
-    let length = rest.chars().take_while(|c| *c == character).count();
-    (length >= 3).then_some((character, length))
 }
 
 fn rewrite_line(
@@ -186,21 +174,7 @@ fn parse_link(line: &str, open: usize, embed: bool) -> Option<(Link<'_>, usize)>
 
 /// Splits leading YAML front matter, between `---` lines, from the text.
 pub fn split_front_matter(text: &str) -> (Option<&str>, &str) {
-    let Some(after) = text
-        .strip_prefix("---\n")
-        .or_else(|| text.strip_prefix("---\r\n"))
-    else {
-        return (None, text);
-    };
-    let mut offset = 0;
-    for line in after.split_inclusive('\n') {
-        let trimmed = line.trim_end();
-        if trimmed == "---" || trimmed == "..." {
-            return (Some(&after[..offset]), &after[offset + line.len()..]);
-        }
-        offset += line.len();
-    }
-    (None, text)
+    refmd_markdown::front_matter::split(text)
 }
 
 /// Takes the tags out of YAML front matter: `tags:` (or `tag:`) as a list,
@@ -317,9 +291,9 @@ pub fn normalize_tag(word: &str) -> Option<String> {
 /// The tags written in the text as `#tag`, outside code.
 pub fn inline_tags(text: &str) -> Vec<String> {
     let mut tags = Vec::new();
-    let mut fence: Option<(char, usize)> = None;
+    let mut fence: Option<(u8, usize)> = None;
     for line in text.split_inclusive('\n') {
-        if let Some(marker) = fence_marker(line) {
+        if let Some(marker) = refmd_markdown::syntax::fence_marker(line) {
             fence = match fence {
                 None => Some(marker),
                 Some((character, length)) if marker.0 == character && marker.1 >= length => None,

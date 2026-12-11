@@ -5,9 +5,10 @@
 use std::time::Duration;
 
 use base64ct::{Base64UrlUnpadded, Encoding as _};
-use phoenix_channel_runtime::Payload;
+use phoenix_channel_runtime::{Payload, ReplyStatus};
 use refmd_protocol::sync::{AnyObject, ObjectBatch};
-use refmd_protocol::wire::Id;
+use refmd_protocol::wire::{Id, decode, encode};
+use serde_json::json;
 
 use crate::{Changes, Engine, Error, Scope};
 
@@ -182,4 +183,291 @@ pub fn json_payload(payload: &Payload) -> Option<serde_json::Value> {
         Payload::Reply { response, .. } => json_payload(response),
         Payload::Binary(_) => None,
     }
+}
+
+/// Parses a `trash_state` channel event payload into `(resource, by)` pairs.
+pub fn parse_trash_state(payload: &Payload) -> Option<Vec<(Id, Id)>> {
+    let value = json_payload(payload)?;
+    let marks = value["trashed"]
+        .as_array()
+        .map(|marks| {
+            marks
+                .iter()
+                .filter_map(|mark| {
+                    Some((
+                        decode_id(mark["resource"].as_str()?)?,
+                        decode_id(mark["by"].as_str()?)?,
+                    ))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(marks)
+}
+
+/// Parses a `devices_online` channel event payload.
+pub fn parse_devices_online(payload: &Payload) -> Option<u32> {
+    let full = json_payload(payload)?.get("full")?.as_u64()?;
+    Some(u32::try_from(full).unwrap_or(u32::MAX))
+}
+
+/// Parses an `invitations_waiting` channel event payload.
+pub fn parse_invitations_waiting(payload: &Payload) -> Option<u32> {
+    let count = json_payload(payload)?.get("count")?.as_u64()?;
+    u32::try_from(count).ok()
+}
+
+/// Parses an `invitation_accepted` channel event payload.
+pub fn parse_invitation_accepted(payload: &Payload) -> Option<ScopeEvent> {
+    let value = json_payload(payload)?;
+    let email = value["email"].as_str()?.to_owned();
+    let account = value["account"].as_str().and_then(decode_id)?;
+    let workspace = value["workspace"].as_str().and_then(decode_id)?;
+    let invitation = value["invitation"].as_str().and_then(|text| {
+        decode(&Base64UrlUnpadded::decode_vec(text).ok()?).ok()
+    });
+    Some(ScopeEvent::InvitationAccepted {
+        email,
+        account,
+        workspace,
+        invitation,
+    })
+}
+
+/// Parses `GET /api/server` JSON into `(Retention, attachment_bytes)`.
+pub fn parse_server_info(json: &serde_json::Value) -> (crate::Retention, Option<u64>) {
+    let bounds = |value: &serde_json::Value, fallback: crate::DayBounds| {
+        let field = |name: &str, default: u32| {
+            value[name]
+                .as_u64()
+                .and_then(|days| u32::try_from(days).ok())
+                .unwrap_or(default)
+        };
+        crate::DayBounds {
+            min: field("min", fallback.min),
+            max: field("max", fallback.max),
+            default: field("default", fallback.default),
+        }
+    };
+    let fallback = crate::Retention::default();
+    let retention = crate::Retention {
+        trash_days: bounds(&json["retention"]["trash_days"], fallback.trash_days),
+        history_days: bounds(&json["retention"]["history_days"], fallback.history_days),
+    };
+    let attachment_bytes = json["limits"]["attachment_bytes"].as_u64();
+    (retention, attachment_bytes)
+}
+
+/// Parses `GET /api/account/auth` JSON into [`refmd_web_api::AuthMethods`].
+pub fn parse_auth_methods(json: &serde_json::Value) -> refmd_web_api::AuthMethods {
+    refmd_web_api::AuthMethods {
+        email: json["email"].as_str().unwrap_or_default().to_owned(),
+        has_password: json["has_password"].as_bool().unwrap_or(false),
+        passkey_count: json["passkey_count"].as_u64().unwrap_or(0) as u32,
+        methods: json["methods"]
+            .as_array()
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|v| v.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default(),
+        oidc_provider: json["oidc_provider"].as_str().map(str::to_owned),
+    }
+}
+
+/// Shared JSON request body for `/api/guests/*` endpoints.
+pub fn guest_body(workspace: Id, link: Id, access_token: &[u8; 32]) -> serde_json::Value {
+    json!({
+        "workspace": base64url(&workspace.0),
+        "link": base64url(&link.0),
+        "access_token": base64url(access_token),
+    })
+}
+
+/// Maps a `/api/guests/*` HTTP error response to a user-facing message.
+pub fn format_link_error(status: u16, json: Option<&serde_json::Value>) -> String {
+    let reason = json
+        .and_then(|json| json["error"].as_str())
+        .unwrap_or_default();
+    match reason {
+        "revoked" => "This link was turned off by the people who shared it.".to_owned(),
+        "expired" => "This link has expired.".to_owned(),
+        "full" => "This link has been opened by as many people as it allows.".to_owned(),
+        "registered" => "This guest's access to the link can't be renewed.".to_owned(),
+        "not_found" => "This link doesn't exist, or it was copied incompletely.".to_owned(),
+        _ => format!("The server answered with status {status}."),
+    }
+}
+
+/// Minimal async RPC surface shared by `NativeChannel` and web `Channel`.
+pub trait ChannelRpc {
+    fn rpc(
+        &self,
+        event: &str,
+        payload: Payload,
+    ) -> impl std::future::Future<Output = Result<phoenix_channel_client::Reply, ClientError>>;
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl ChannelRpc for phoenix_channel_runtime_native::NativeChannel {
+    async fn rpc(
+        &self,
+        event: &str,
+        payload: Payload,
+    ) -> Result<phoenix_channel_client::Reply, ClientError> {
+        Ok(self.call(event, payload).await?)
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+impl ChannelRpc for phoenix_channel_client::Channel {
+    async fn rpc(
+        &self,
+        event: &str,
+        payload: Payload,
+    ) -> Result<phoenix_channel_client::Reply, ClientError> {
+        Ok(self.call(event.to_owned(), payload).await?)
+    }
+}
+
+fn reply_reason(reply: &phoenix_channel_client::Reply) -> String {
+    reply
+        .deserialize::<serde_json::Value>()
+        .ok()
+        .and_then(|value| {
+            value
+                .get("reason")
+                .and_then(|reason| reason.as_str().map(str::to_owned))
+        })
+        .unwrap_or_else(|| "invalid".to_owned())
+}
+
+/// Sends the queued submissions of a joined scope in order.
+pub async fn flush_channel<C: ChannelRpc>(
+    channel: &C,
+    scope: Scope,
+    mut with_engine: impl FnMut(&mut dyn FnMut(&mut Engine) -> Result<(), Error>) -> Result<(), ClientError>,
+) -> Result<Vec<Sent>, ClientError> {
+    let mut queued = Vec::new();
+    with_engine(&mut |engine| {
+        queued = engine.sendable(scope)?;
+        Ok(())
+    })?;
+    let mut results = Vec::new();
+    for item in queued {
+        let reply = channel
+            .rpc("submit", Payload::Binary(encode(&item.submission)))
+            .await?;
+        match reply.status {
+            ReplyStatus::Ok => {
+                let positions = reply
+                    .deserialize::<serde_json::Value>()
+                    .ok()
+                    .and_then(|value| value.get("positions").cloned())
+                    .and_then(|value| serde_json::from_value::<Vec<u64>>(value).ok())
+                    .unwrap_or_default();
+                with_engine(&mut |engine| {
+                    engine.acknowledge(&item, &positions)?;
+                    Ok(())
+                })?;
+                results.push(Sent::Stored(positions));
+            }
+            ReplyStatus::Error => {
+                results.push(Sent::Rejected(reply_reason(&reply)));
+                // Later submissions may depend on this one.
+                break;
+            }
+        }
+    }
+    Ok(results)
+}
+
+/// Requests the account records of `account` from sequence number `from` on.
+pub async fn request_account_records_on<C: ChannelRpc>(
+    channel: &C,
+    account: Id,
+    from: u64,
+    mut with_engine: impl FnMut(&mut dyn FnMut(&mut Engine) -> Result<Changes, Error>) -> Result<Changes, ClientError>,
+) -> Result<Changes, ClientError> {
+    let mut request = account.0.to_vec();
+    request.extend_from_slice(&from.to_be_bytes());
+    let reply = channel
+        .rpc("account_records", Payload::Binary(request))
+        .await?;
+    if reply.status != ReplyStatus::Ok {
+        return Err(ClientError::Forbidden);
+    }
+    let Some(batch) =
+        reply_binary(&reply.response).and_then(|bytes| decode::<ObjectBatch>(bytes).ok())
+    else {
+        return Ok(Changes::default());
+    };
+    with_engine(&mut |engine| add_records(engine, &batch))
+}
+
+/// Fetches the stored objects of one resource of a joined workspace, a page at
+/// a time, without advancing the scope's cursor.
+pub async fn fetch_resource_on<C: ChannelRpc>(
+    channel: &C,
+    scope: Scope,
+    resource: Id,
+    mut with_engine: impl FnMut(&mut dyn FnMut(&mut Engine) -> Result<Changes, Error>) -> Result<Changes, ClientError>,
+) -> Result<Changes, ClientError> {
+    let Scope::Workspace(workspace) = scope else {
+        return Ok(Changes::default());
+    };
+    let mut changes = Changes::default();
+    let mut after = 0;
+    loop {
+        let request = refmd_protocol::sync::ResourceObjectsRequest { resource, after };
+        let reply = channel
+            .rpc("resource", Payload::Binary(encode(&request)))
+            .await?;
+        if reply.status != ReplyStatus::Ok {
+            return Err(ClientError::Forbidden);
+        }
+        let Some(batch) =
+            reply_binary(&reply.response).and_then(|bytes| decode::<ObjectBatch>(bytes).ok())
+        else {
+            return Err(ClientError::Forbidden);
+        };
+        let last = batch.objects.iter().map(|stored| stored.position).max();
+        changes.extend(with_engine(&mut |engine| {
+            engine.take_in_resource(workspace, &batch.objects)
+        })?);
+        match last {
+            Some(last) if !batch.caught_up && last > after => after = last,
+            _ => return Ok(changes),
+        }
+    }
+}
+
+/// Sends a signed `ServerRequest` event (`trash`, `restore`, `purge`).
+pub async fn resource_request_on<C: ChannelRpc>(
+    channel: &C,
+    event: &str,
+    request: &refmd_protocol::sync::ServerRequest,
+) -> Result<Result<(), String>, ClientError> {
+    let reply = channel.rpc(event, Payload::Binary(encode(request))).await?;
+    if reply.status == ReplyStatus::Ok {
+        return Ok(Ok(()));
+    }
+    Ok(Err(reply_reason(&reply)))
+}
+
+/// Dismisses an accepted invitation on the account channel.
+pub async fn dismiss_invitation_on<C: ChannelRpc>(
+    channel: &C,
+    email: &str,
+    workspace: Id,
+) -> Result<(), ClientError> {
+    channel
+        .rpc(
+            "dismiss_invitation",
+            Payload::Json(json!({ "email": email, "workspace": base64url(&workspace.0) })),
+        )
+        .await?;
+    Ok(())
 }

@@ -1,9 +1,10 @@
 //! Shared browser JS reflection and Blob download/tab-open helpers used by
 //! `web_backend::attachments` and `web_backend::transfer`.
 
-use js_sys::{Array, Function, Object, Reflect, Uint8Array};
+use js_sys::{Array, Function, Object, Promise, Reflect, Uint8Array};
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast as _, JsValue};
+use wasm_bindgen_futures::JsFuture;
 
 /// How long a Blob URL opened in a tab stays valid before its contents are
 /// released.
@@ -35,6 +36,76 @@ pub fn call(target: &JsValue, method: &str, arguments: &[JsValue]) -> Result<JsV
     let function: Function = get(target, method)?.dyn_into().map_err(error)?;
     let arguments: Array = arguments.iter().collect();
     Reflect::apply(&function, target, &arguments).map_err(error)
+}
+
+pub async fn wait(promise: JsValue) -> Result<JsValue, String> {
+    JsFuture::from(Promise::from(promise))
+        .await
+        .map_err(error)
+}
+
+/// Synchronously creates and clicks an `<input type="file">` (preserving user
+/// activation) and returns `(input, chosen_promise)` that resolves on `change`
+/// or `cancel`.
+pub fn open_file_input(accept: Option<&str>, directory: bool) -> Result<(JsValue, Promise), String> {
+    let document = get(&js_sys::global(), "document")?;
+    let input = call(&document, "createElement", &[JsValue::from_str("input")])?;
+    set(&input, "type", &JsValue::from_str("file"))?;
+    if directory {
+        set(&input, "multiple", &JsValue::TRUE)?;
+        set(&input, "webkitdirectory", &JsValue::TRUE)?;
+    }
+    if let Some(accept) = accept {
+        set(&input, "accept", &JsValue::from_str(accept))?;
+    }
+    let chosen = Promise::new(&mut |resolve, _| {
+        for event in ["change", "cancel"] {
+            let resolve = resolve.clone();
+            let listener = Closure::once_into_js(move || {
+                resolve.call0(&JsValue::NULL).ok();
+            });
+            call(
+                &input,
+                "addEventListener",
+                &[JsValue::from_str(event), listener],
+            )
+            .ok();
+        }
+    });
+    call(&input, "click", &[])?;
+    Ok((input, chosen))
+}
+
+/// Waits for `open_file_input` and reads the first chosen file's `(name, bytes)`,
+/// returning `Ok(None)` when cancelled or `Err(too_large_err)` if over `max_bytes`.
+pub async fn read_single_file(
+    input: JsValue,
+    chosen: Promise,
+    max_bytes: f64,
+    too_large_err: String,
+) -> Result<Option<(String, Vec<u8>)>, String> {
+    JsFuture::from(chosen).await.map_err(error)?;
+    let list = get(&input, "files")?;
+    if get(&list, "length")?.as_f64().unwrap_or(0.0) < 1.0 {
+        return Ok(None);
+    }
+    let file = call(&list, "item", &[JsValue::from(0)])?;
+    if get(&file, "size")?.as_f64().unwrap_or(0.0) > max_bytes {
+        return Err(too_large_err);
+    }
+    let name = get(&file, "name")?.as_string().unwrap_or_default();
+    let buffer = wait(call(&file, "arrayBuffer", &[])?).await?;
+    Ok(Some((name, Uint8Array::new(&buffer).to_vec())))
+}
+
+/// Opens a single-file picker and reads the chosen file's `(name, bytes)`.
+pub async fn pick_single_file(
+    accept: Option<&str>,
+    max_bytes: f64,
+    too_large_err: String,
+) -> Result<Option<(String, Vec<u8>)>, String> {
+    let (input, chosen) = open_file_input(accept, false)?;
+    read_single_file(input, chosen, max_bytes, too_large_err).await
 }
 
 /// Offers bytes to the user: as a file download named `name`, or in a new tab.

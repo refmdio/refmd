@@ -263,14 +263,6 @@ fn maybe_set_display_name(
     Ok(())
 }
 
-fn level_name(level: ShareLevel) -> &'static str {
-    match level {
-        ShareLevel::View => "view",
-        ShareLevel::Comment => "comment",
-        ShareLevel::Edit => "edit",
-    }
-}
-
 pub(crate) fn info_report(engine: &GuestEngine) -> Result<Report, CliError> {
     let items = engine
         .documents()
@@ -283,14 +275,15 @@ pub(crate) fn info_report(engine: &GuestEngine) -> Result<Report, CliError> {
         .iter()
         .filter(|item| item.trashed.is_none() && item.kind == KIND_FOLDER)
         .collect();
-    let mut lines = vec![format!("Level: {}", level_name(engine.level()))];
+    let level = crate::mcp::items::level_name(engine.level());
+    let mut lines = vec![format!("Level: {level}")];
     for doc in &docs {
         lines.push(format!("  {}  @{}", doc.title, encode_id(&doc.resource)));
     }
     let json = json!({
         "workspace": encode_id(&engine.workspace()),
         "link": encode_id(&engine.link()),
-        "level": level_name(engine.level()),
+        "level": level,
         "can_comment": engine.can_comment(),
         "can_edit": engine.level() == ShareLevel::Edit,
         "documents": docs.iter().map(|doc| json!({
@@ -442,14 +435,9 @@ pub(crate) fn apply_single_replacement(
 }
 
 pub(crate) fn parse_id(raw: &str) -> Result<Id, CliError> {
-    use base64ct::{Base64UrlUnpadded, Encoding};
     let bare = raw.strip_prefix('@').unwrap_or(raw);
-    let bytes = Base64UrlUnpadded::decode_vec(bare)
-        .map_err(|_| CliError::usage(format!("invalid identifier `{raw}`")))?;
-    let array: [u8; 16] = bytes
-        .try_into()
-        .map_err(|_| CliError::usage(format!("invalid identifier `{raw}`")))?;
-    Ok(Id(array))
+    refmd_engine::session::auth::decode_id(bare)
+        .ok_or_else(|| CliError::usage(format!("invalid identifier `{raw}`")))
 }
 
 #[cfg(test)]

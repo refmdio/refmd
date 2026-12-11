@@ -28,7 +28,6 @@ use super::text::display_title;
 use super::theme_parts::{PartName, Themed as _, area_layer, chain, within};
 use super::theme_style::States;
 use crate::i18n::{tr, tr_with};
-use crate::{FocusSearch, NewDocument, NewFolder, NewWorkspace};
 
 mod render;
 mod route;
@@ -185,11 +184,6 @@ pub trait Hooks: Backend + super::manage::Manage + super::comments::Comments + S
         _: &mut Context<Workbench<Self>>,
     ) -> Vec<super::settings_view::SettingsPage> {
         Vec::new()
-    }
-
-    /// More actions the workbench handles.
-    fn actions(element: Stateful<Div>, _: &mut Context<Workbench<Self>>) -> Stateful<Div> {
-        element
     }
 
     /// A folder was selected in the tree.

@@ -11,7 +11,6 @@ use refmd_engine::{Changes, Id};
 
 use super::backend::{Backend, describe, now};
 use super::preview::Preview;
-use crate::TogglePreview;
 use crate::i18n::{tr, tr_with};
 use crate::shared::panels::devices::{AccountEvent, AccountPanel};
 use crate::shared::panels::members::{MembersEvent, MembersPanel};
@@ -591,12 +590,6 @@ impl Hooks for Backend {
         ]
     }
 
-    fn actions(element: Stateful<Div>, cx: &mut Context<Workbench>) -> Stateful<Div> {
-        element.on_action(
-            cx.listener(|this, _: &TogglePreview, window, cx| this.toggle_preview(window, cx)),
-        )
-    }
-
     fn folder_selected(
         workbench: &mut Workbench,
         folder: ItemId,
@@ -726,12 +719,8 @@ impl Workbench {
         self.open_settings(Some("plugins"), window, cx);
     }
 
-    /// The selected workspace, as the engine names it.
-    pub fn engine_workspace(&self) -> Option<Id> {
-        self.workspace.map(Id::from)
-    }
-
     /// The members panel, once opened.
+    #[cfg(test)]
     pub fn members_panel(&self) -> Option<&Entity<MembersPanel<Backend>>> {
         self.extra.members.as_ref()
     }

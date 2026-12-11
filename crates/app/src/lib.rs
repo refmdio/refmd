@@ -28,16 +28,6 @@ use gpui_kit::*;
 actions!(
     refmd,
     [
-        /// Creates a document in the current workspace.
-        NewDocument,
-        /// Creates a folder in the current workspace.
-        NewFolder,
-        /// Creates a workspace.
-        NewWorkspace,
-        /// Moves focus to the search field.
-        FocusSearch,
-        /// Switches the open document between its text and its preview.
-        TogglePreview,
         /// Quits the application.
         Quit,
     ]
@@ -67,12 +57,6 @@ pub fn command_key() -> bool {
     {
         cfg!(target_os = "macos")
     }
-}
-
-/// Adjusts the theme's colors that fall short of WCAG 2.2 AA contrast, as for
-/// every theme (`shared::contrast`).
-pub fn apply_accessible_colors(cx: &mut App) {
-    shared::contrast::guard(cx);
 }
 
 /// The families of the faces the web client bundles (`bin/web.rs`): the

@@ -196,6 +196,23 @@ CREATE TABLE opened_notifications (
     sender BLOB,
     stored_at INTEGER NOT NULL
 ) STRICT;
+
+-- Tags and intra-workspace document links indexed alongside search.
+CREATE TABLE document_tags (
+    workspace BLOB NOT NULL,
+    resource BLOB NOT NULL,
+    tag TEXT NOT NULL COLLATE NOCASE,
+    PRIMARY KEY (workspace, resource, tag)
+);
+CREATE INDEX document_tags_by_tag ON document_tags (tag, workspace);
+
+CREATE TABLE document_links (
+    workspace BLOB NOT NULL,
+    source BLOB NOT NULL,
+    target BLOB NOT NULL,
+    PRIMARY KEY (workspace, source, target)
+);
+CREATE INDEX document_links_by_target ON document_links (workspace, target);
 ";
 
 /// Creates the schema in a new store, and refuses a store of another
@@ -210,7 +227,10 @@ pub(super) fn prepare(connection: &mut Connection) -> Result<(), StoreError> {
             transaction.commit()?;
             Ok(())
         }
-        SCHEMA_VERSION => Ok(()),
+        SCHEMA_VERSION => {
+            crate::references::ensure_tables(connection)?;
+            Ok(())
+        }
         _ => Err(StoreError::Incompatible),
     }
 }

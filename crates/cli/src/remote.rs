@@ -72,7 +72,6 @@ impl Remote for Offline {
 pub struct Online {
     session: Session,
     events: tokio_mpsc::UnboundedReceiver<SessionEvent>,
-    online: bool,
     /// The session has caught up since its connection (re)started.
     caught_up: bool,
     last_error: Option<String>,
@@ -87,7 +86,6 @@ impl Online {
         Ok(Self {
             session,
             events,
-            online: false,
             caught_up: false,
             last_error: None,
             timeout,
@@ -126,7 +124,6 @@ impl Online {
                         return Ok(());
                     }
                 }
-                Ok(Some(SessionEvent::Status(SyncStatus::Online))) => self.online = true,
                 Ok(Some(SessionEvent::Status(SyncStatus::SignedOut))) => {
                     return Err(CliError::signed_out(
                         "the sign-in has expired; run `refmd login`",
@@ -138,10 +135,8 @@ impl Online {
                     ));
                 }
                 Ok(Some(SessionEvent::Status(SyncStatus::Offline(reason)))) => {
-                    self.online = false;
                     self.last_error = Some(reason);
                 }
-                Ok(Some(SessionEvent::Status(SyncStatus::Connecting))) => self.online = false,
                 Ok(Some(_)) => {}
                 Ok(None) => return Err(CliError::failure("the session stopped")),
                 Err(_) => {}
@@ -160,10 +155,7 @@ impl Online {
             let event =
                 run_blocking(async { tokio::time::timeout(remaining, self.events.recv()).await })?;
             match event {
-                Ok(Some(SessionEvent::Status(SyncStatus::Online))) => self.online = true,
-                Ok(Some(SessionEvent::Status(SyncStatus::Connecting))) => self.online = false,
                 Ok(Some(SessionEvent::Status(SyncStatus::Offline(reason)))) => {
-                    self.online = false;
                     self.last_error = Some(reason);
                 }
                 Ok(Some(SessionEvent::Status(SyncStatus::SignedOut))) => {
@@ -209,13 +201,10 @@ impl Remote for Online {
     fn refresh(&mut self) {
         while let Ok(event) = self.events.try_recv() {
             match event {
-                SessionEvent::Status(SyncStatus::Online) => self.online = true,
                 SessionEvent::Status(SyncStatus::Connecting) => {
-                    self.online = false;
                     self.caught_up = false;
                 }
                 SessionEvent::Status(SyncStatus::Offline(reason)) => {
-                    self.online = false;
                     self.caught_up = false;
                     self.last_error = Some(reason);
                 }
@@ -274,13 +263,11 @@ impl Remote for Online {
                 run_blocking(async { tokio::time::timeout(wait, self.events.recv()).await })?;
             match event {
                 Ok(Some(SessionEvent::Status(status))) => match status {
-                    SyncStatus::Online => self.online = true,
+                    SyncStatus::Online => {}
                     SyncStatus::Connecting => {
-                        self.online = false;
                         self.caught_up = false;
                     }
                     SyncStatus::Offline(reason) => {
-                        self.online = false;
                         self.caught_up = false;
                         self.last_error = Some(reason);
                     }

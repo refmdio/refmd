@@ -38,7 +38,7 @@ impl TreeColor {
             "warning" => Some(Self::Warning),
             "danger" => Some(Self::Danger),
             "muted" => Some(Self::Muted),
-            other => parse_hex(other).map(Self::Hex),
+            other => crate::shared::theme_values::parse_color(other).map(Self::Hex),
         }
     }
 
@@ -53,31 +53,6 @@ impl TreeColor {
             Self::Hex(color) => *color,
         }
     }
-}
-
-fn parse_hex(text: &str) -> Option<Hsla> {
-    let hex = text.strip_prefix('#')?;
-    let (r, g, b) = match hex.len() {
-        3 => {
-            let r = u8::from_str_radix(&hex[0..1], 16).ok()? * 17;
-            let g = u8::from_str_radix(&hex[1..2], 16).ok()? * 17;
-            let b = u8::from_str_radix(&hex[2..3], 16).ok()? * 17;
-            (r, g, b)
-        }
-        6 => {
-            let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
-            let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
-            let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
-            (r, g, b)
-        }
-        _ => return None,
-    };
-    Some(Hsla::from(Rgba {
-        r: f32::from(r) / 255.,
-        g: f32::from(g) / 255.,
-        b: f32::from(b) / 255.,
-        a: 1.,
-    }))
 }
 
 /// What a plugin adds to a row of the file tree or a tab (section 6.15).

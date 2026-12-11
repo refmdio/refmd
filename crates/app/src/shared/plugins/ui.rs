@@ -124,6 +124,16 @@ pub struct PluginUi {
     /// The decorations of the active document, with the text they are for.
     pub decorations: Option<((ItemId, ItemId), String, Vec<Decoration>)>,
     decorating: Option<Task<()>>,
+    /// The inline part renders of the active document, with the text they are for (section 6.4).
+    #[allow(clippy::type_complexity)]
+    pub inline_renders: Option<(
+        (ItemId, ItemId),
+        String,
+        Vec<(std::ops::Range<usize>, super::editor_ext::InlineRender)>,
+    )>,
+    pub(super) inline_rendering: Option<Task<()>>,
+    /// Guards against re-entering `editor.key` while replaying an unhandled keystroke.
+    pub(super) replaying_plugin_key: bool,
     /// Where a plugin opened a document, once it shows.
     pub pending_position: Option<((ItemId, ItemId), super::Position)>,
     /// Applies what plugins ask of the interface as soon as they ask.
@@ -247,6 +257,7 @@ impl<B: Hooks> Workbench<B> {
     }
 
     /// The view a plugin's command showed last.
+    #[cfg(test)]
     pub fn plugin_dialog(&self) -> Option<&Entity<PluginView>> {
         self.plugins.dialog.as_ref()
     }
@@ -976,6 +987,7 @@ impl<B: Hooks> Workbench<B> {
             });
         }
         self.redecorate(window, cx);
+        self.refresh_inline_parts(window, cx);
     }
 
     /// Sends an event to the plugins turned on that declare it (section

@@ -117,6 +117,32 @@ fn acquire_tab_close_lock(
     release_slot
 }
 
+fn worker_error_closure(
+    error_state: Rc<Shared>,
+    only_before_ready: bool,
+) -> Closure<dyn FnMut(JsValue)> {
+    Closure::<dyn FnMut(JsValue)>::new(move |event: JsValue| {
+        let message = js_sys::Reflect::get(&event, &JsValue::from_str("message"))
+            .ok()
+            .and_then(|v| v.as_string())
+            .unwrap_or_default();
+        let reason = if message.is_empty() {
+            "the engine worker failed".to_owned()
+        } else {
+            format!("the engine worker failed: {message}")
+        };
+        if !only_before_ready || !error_state.ready.get() {
+            error_state.queued.borrow_mut().clear();
+            if only_before_ready {
+                error_state.in_flight.borrow_mut().clear();
+            }
+            for (_, sender) in error_state.pending.borrow_mut().drain() {
+                let _ = sender.send(Err(reason.clone()));
+            }
+        }
+    })
+}
+
 #[derive(Default)]
 struct Shared {
     pending: RefCell<HashMap<u32, oneshot::Sender<Result<Reply, String>>>>,
@@ -203,25 +229,7 @@ impl Bridge {
         });
         worker.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
 
-        let error_state = shared.clone();
-        let on_error = Closure::<dyn FnMut(JsValue)>::new(move |event: JsValue| {
-            let message = js_sys::Reflect::get(&event, &JsValue::from_str("message"))
-                .ok()
-                .and_then(|v| v.as_string())
-                .unwrap_or_default();
-            let reason = if message.is_empty() {
-                "the engine worker failed".to_owned()
-            } else {
-                format!("the engine worker failed: {message}")
-            };
-            if !error_state.ready.get() {
-                error_state.queued.borrow_mut().clear();
-                error_state.in_flight.borrow_mut().clear();
-                for (_, sender) in error_state.pending.borrow_mut().drain() {
-                    let _ = sender.send(Err(reason.clone()));
-                }
-            }
-        });
+        let on_error = worker_error_closure(shared.clone(), true);
         worker.set_onerror(Some(on_error.as_ref().unchecked_ref()));
 
         let send_tab_here = {
@@ -421,22 +429,7 @@ impl Bridge {
             }
         });
         worker.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
-        let error_state = shared.clone();
-        let on_error = Closure::<dyn FnMut(JsValue)>::new(move |event: JsValue| {
-            let message = js_sys::Reflect::get(&event, &JsValue::from_str("message"))
-                .ok()
-                .and_then(|v| v.as_string())
-                .unwrap_or_default();
-            let reason = if message.is_empty() {
-                "the engine worker failed".to_owned()
-            } else {
-                format!("the engine worker failed: {message}")
-            };
-            error_state.queued.borrow_mut().clear();
-            for (_, sender) in error_state.pending.borrow_mut().drain() {
-                let _ = sender.send(Err(reason.clone()));
-            }
-        });
+        let on_error = worker_error_closure(shared.clone(), false);
         worker.set_onerror(Some(on_error.as_ref().unchecked_ref()));
         let bridge = Rc::new_cyclic(|this: &std::rc::Weak<Self>| {
             let network = Self::install_network_listeners(this);

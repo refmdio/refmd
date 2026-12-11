@@ -45,6 +45,7 @@ pub enum Command {
     SplitView,
     AddComment,
     ToggleComments,
+    ActivateDecoration,
     SplitRight,
     SplitDown,
     CloseTab,
@@ -66,7 +67,7 @@ pub enum Command {
 }
 
 impl Command {
-    pub const ALL: [Command; 44] = [
+    pub const ALL: [Command; 45] = [
         Command::ShowCommands,
         Command::KeyboardShortcuts,
         Command::GoToDocument,
@@ -96,6 +97,7 @@ impl Command {
         Command::SplitView,
         Command::AddComment,
         Command::ToggleComments,
+        Command::ActivateDecoration,
         Command::SplitRight,
         Command::SplitDown,
         Command::CloseTab,
@@ -145,6 +147,7 @@ impl Command {
             Command::SplitView => "split_view",
             Command::AddComment => "add_comment",
             Command::ToggleComments => "toggle_comments",
+            Command::ActivateDecoration => "activate_decoration",
             Command::SplitRight => "split_right",
             Command::SplitDown => "split_down",
             Command::CloseTab => "close_tab",
@@ -189,6 +192,7 @@ impl Command {
                 | Command::SplitView
                 | Command::AddComment
                 | Command::ToggleComments
+                | Command::ActivateDecoration
                 | Command::SplitRight
                 | Command::SplitDown
                 | Command::CloseTab
@@ -222,6 +226,7 @@ impl Command {
                 Command::LinkToDocument => Some("cmd-k"),
                 Command::TogglePreview => Some("cmd-e"),
                 Command::AddComment => Some("cmd-alt-m"),
+                Command::ActivateDecoration => Some("cmd-."),
                 Command::SplitRight => Some("cmd-\\"),
                 Command::CloseTab => Some("cmd-w"),
                 Command::NextTab => Some("ctrl-tab"),
@@ -246,6 +251,7 @@ impl Command {
             Command::LinkToDocument => Some("ctrl-k"),
             Command::TogglePreview => Some("ctrl-e"),
             Command::AddComment => Some("ctrl-alt-m"),
+            Command::ActivateDecoration => Some("ctrl-."),
             Command::SplitRight => Some("ctrl-\\"),
             Command::CloseTab => Some("ctrl-w"),
             Command::NextTab => Some("ctrl-tab"),

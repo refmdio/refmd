@@ -1,5 +1,5 @@
 //! The manifest of the web client's font subsets (docs/technology.md, section
-//! 3.2), as `packaging/web-fonts.py` writes it: each subset's file, SHA-384
+//! 3.2), as `mix refmd.web_fonts` writes it: each subset's file, SHA-384
 //! hash, and code point ranges, and the language whose interface messages it
 //! covers, if any. The web client fetches subsets by it (`web/fonts.rs`).
 

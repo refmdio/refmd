@@ -308,23 +308,6 @@ pub fn start() -> Result<(), JsValue> {
         }
         changed.forget();
     }
-    // Another tab asks for the store: stop the session first and yield briefly
-    // so `WebSession::run` drops its OPFS/SQLite handle before releasing the
-    // Web Lock and closing the worker.
-    let _ = tabs::listen(|| {
-        if let Some(session) = SESSION.with(|session| session.borrow_mut().take()) {
-            session.stop();
-        }
-        guest_worker::stop();
-        post(&WorkerMessage::Released);
-        spawn_local(async {
-            gloo_timers::future::sleep(std::time::Duration::from_millis(25)).await;
-            tabs::release();
-            if let Ok(scope) = scope() {
-                scope.close();
-            }
-        });
-    });
     post(&WorkerMessage::Ready);
     Ok(())
 }
@@ -501,7 +484,6 @@ fn needs_active_session(call: &Call) -> bool {
     !matches!(
         call,
         Call::Start
-            | Call::TakeOver
             | Call::CreateAccount { .. }
             | Call::RemoveLocalData { .. }
             | Call::ResetAccount { .. }
@@ -539,12 +521,6 @@ async fn answer_for_tab(source_tab: Option<&str>, call: Call) -> Result<Reply, S
         Call::Start => start_session(false)
             .await
             .map(|start| Reply::Started { start }),
-        Call::TakeOver => {
-            tabs::request_release()?;
-            start_session(true)
-                .await
-                .map(|start| Reply::Started { start })
-        }
         Call::CreateAccount {
             display_name,
             default_workspace,

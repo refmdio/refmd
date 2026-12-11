@@ -241,6 +241,20 @@ fn render_import_status<B: Hooks + Transfer>(
     cx: &App,
 ) -> Option<AnyElement> {
     let theme = cx.theme();
+    let dismiss_button = |wb: WeakEntity<Workbench<B>>| {
+        Button::new("transfer-status-dismiss")
+            .ghost()
+            .xsmall()
+            .icon(gpui_kit::assets::IconName::Close)
+            .tooltip(tr("transfer.dismiss_status"))
+            .accessibility_label(tr("transfer.dismiss_status"))
+            .on_click(move |_, _, cx| {
+                wb.update(cx, |this, cx| {
+                    this.set_import_status(ImportStatus::Idle, cx)
+                })
+                .ok();
+            })
+    };
     match status {
         ImportStatus::Idle => None,
         ImportStatus::Running(progress) => {
@@ -300,19 +314,7 @@ fn render_import_status<B: Hooks + Transfer>(
             Some(card.into_any_element())
         }
         ImportStatus::Completed(report) => {
-            let dismiss = Button::new("transfer-status-dismiss")
-                .ghost()
-                .xsmall()
-                .icon(gpui_kit::assets::IconName::Close)
-                .tooltip(tr("transfer.dismiss_status"))
-                .accessibility_label(tr("transfer.dismiss_status"))
-                .on_click(move |_, _, cx| {
-                    workbench
-                        .update(cx, |this, cx| {
-                            this.set_import_status(ImportStatus::Idle, cx)
-                        })
-                        .ok();
-                });
+            let dismiss = dismiss_button(workbench);
             let mut card = gpui_kit::component::v_flex()
                 .w_full()
                 .p_3()
@@ -364,19 +366,7 @@ fn render_import_status<B: Hooks + Transfer>(
             Some(card.into_any_element())
         }
         ImportStatus::Failed(error) => {
-            let dismiss = Button::new("transfer-status-dismiss")
-                .ghost()
-                .xsmall()
-                .icon(gpui_kit::assets::IconName::Close)
-                .tooltip(tr("transfer.dismiss_status"))
-                .accessibility_label(tr("transfer.dismiss_status"))
-                .on_click(move |_, _, cx| {
-                    workbench
-                        .update(cx, |this, cx| {
-                            this.set_import_status(ImportStatus::Idle, cx)
-                        })
-                        .ok();
-                });
+            let dismiss = dismiss_button(workbench);
             Some(
                 gpui_kit::component::v_flex()
                     .w_full()
@@ -849,54 +839,65 @@ fn choose_export_format<B: Hooks + Transfer>(
         cx,
         dialog_part(move |dialog, window, cx| {
             let muted = cx.theme().muted_foreground;
-            let mut footer = DialogFooter::new()
-                .child(DialogClose::new().trigger(|button| button.label(tr("common.cancel"))));
+            let mut format_buttons = gpui_kit::component::v_flex().w_full().gap_2();
             for (index, processor) in formats.iter().enumerate() {
                 let (this, processor) = (this.clone(), processor.clone());
-                footer = footer.child(
+                format_buttons = format_buttons.child(
+                    Button::new(SharedString::from(format!("export-format-{index}")))
+                        .w_full()
+                        .label(processor.title.clone())
+                        .on_click(move |_, window, cx| {
+                            window.close_dialog(cx);
+                            let processor = processor.clone();
+                            this.update(cx, |this, cx| {
+                                this.export_document(processor, window, cx)
+                            })
+                            .ok();
+                        }),
+                );
+            }
+            let (this, name) = (this.clone(), name.clone());
+            let footer = DialogFooter::new()
+                .child(DialogClose::new().trigger(|button| button.label(tr("common.cancel"))))
+                .child(
                     div().size_full().child(
-                        Button::new(SharedString::from(format!("export-format-{index}")))
+                        Button::new("export-markdown")
+                            .primary()
                             .w_full()
-                            .label(processor.title.clone())
+                            .label(tr("transfer.export_markdown"))
                             .on_click(move |_, window, cx| {
                                 window.close_dialog(cx);
-                                let processor = processor.clone();
+                                let name = name.clone();
                                 this.update(cx, |this, cx| {
-                                    this.export_document(processor, window, cx)
+                                    let reply = this
+                                        .backend
+                                        .clone()
+                                        .export(workspace, root, name, window, cx);
+                                    super::backend::settle_in(
+                                        this,
+                                        window,
+                                        cx,
+                                        reply,
+                                        report_export,
+                                    );
                                 })
                                 .ok();
                             }),
                     ),
                 );
-            }
-            let (this, name) = (this.clone(), name.clone());
-            footer = footer.child(
-                div().size_full().child(
-                    Button::new("export-markdown")
-                        .primary()
-                        .w_full()
-                        .label(tr("transfer.export_markdown"))
-                        .on_click(move |_, window, cx| {
-                            window.close_dialog(cx);
-                            let name = name.clone();
-                            this.update(cx, |this, cx| {
-                                let reply = this
-                                    .backend
-                                    .clone()
-                                    .export(workspace, root, name, window, cx);
-                                super::backend::settle_in(this, window, cx, reply, report_export);
-                            })
-                            .ok();
-                        }),
-                ),
-            );
             dialog
                 .title(title.clone())
                 .w(super::settings_view::clamp_dialog_width(px(480.), window))
                 .child(
-                    Label::new(tr("transfer.export_hint"))
-                        .text_sm()
-                        .text_color(muted),
+                    gpui_kit::component::v_flex()
+                        .w_full()
+                        .gap_3()
+                        .child(
+                            Label::new(tr("transfer.export_hint"))
+                                .text_sm()
+                                .text_color(muted),
+                        )
+                        .child(format_buttons),
                 )
                 .footer(footer)
         }),

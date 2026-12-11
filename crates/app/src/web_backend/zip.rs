@@ -1,19 +1,6 @@
 //! A ZIP archive of an export, for the browser to download: files stored
 //! without compression, with UTF-8 names (ZIP application note, 4.4.4).
 
-/// The CRC-32 of the archive format (polynomial 0xEDB88320).
-fn crc32(bytes: &[u8]) -> u32 {
-    let mut crc = 0xffff_ffffu32;
-    for byte in bytes {
-        crc ^= u32::from(*byte);
-        for _ in 0..8 {
-            let mask = (crc & 1).wrapping_neg();
-            crc = (crc >> 1) ^ (0xedb8_8320 & mask);
-        }
-    }
-    !crc
-}
-
 /// An archive of files named by their paths. Exports beyond the format's
 /// 4 GiB limits are refused.
 pub fn archive(files: &[(String, Vec<u8>)]) -> Result<Vec<u8>, String> {
@@ -25,7 +12,7 @@ pub fn archive(files: &[(String, Vec<u8>)]) -> Result<Vec<u8>, String> {
         let offset = u32::try_from(out.len()).map_err(|_| too_large())?;
         let size = u32::try_from(bytes.len()).map_err(|_| too_large())?;
         let name_length = u16::try_from(name.len()).map_err(|_| too_large())?;
-        let crc = crc32(bytes);
+        let crc = crc32fast::hash(bytes);
         // Local file header.
         out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
         out.extend_from_slice(&20u16.to_le_bytes());
@@ -76,7 +63,7 @@ mod tests {
 
     #[test]
     fn writes_stored_entries_with_their_checksums() {
-        assert_eq!(crc32(b"123456789"), 0xcbf4_3926);
+        assert_eq!(crc32fast::hash(b"123456789"), 0xcbf4_3926);
         let archive = archive(&[
             ("Notes/Plan.md".into(), b"plan".to_vec()),
             ("attachments/a b.png".into(), vec![1, 2, 3]),

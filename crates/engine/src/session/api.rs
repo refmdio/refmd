@@ -27,42 +27,16 @@ pub async fn server_info(server: &Server) -> Result<(crate::Retention, Option<u6
         .json()
         .filter(|_| response.status == 200)
         .ok_or(SessionError::Auth(AuthError::Server(response.status)))?;
-    let bounds = |value: &serde_json::Value, fallback: crate::DayBounds| {
-        let field = |name: &str, default: u32| {
-            value[name]
-                .as_u64()
-                .and_then(|days| u32::try_from(days).ok())
-                .unwrap_or(default)
-        };
-        crate::DayBounds {
-            min: field("min", fallback.min),
-            max: field("max", fallback.max),
-            default: field("default", fallback.default),
-        }
-    };
-    let fallback = crate::Retention::default();
-    let retention = crate::Retention {
-        trash_days: bounds(&json["retention"]["trash_days"], fallback.trash_days),
-        history_days: bounds(&json["retention"]["history_days"], fallback.history_days),
-    };
-    let attachment_bytes = json["limits"]["attachment_bytes"].as_u64();
-    Ok((retention, attachment_bytes))
+    Ok(crate::channel_wire::parse_server_info(&json))
 }
 
 /// The retention periods a server accepts, from `GET /api/server`
 /// (sync, section 2.2), which needs no authentication.
+#[cfg(test)]
 pub async fn server_retention(server: &Server) -> Result<crate::Retention, SessionError> {
     Ok(server_info(server).await?.0)
 }
 
-fn timestamp() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_millis() as u64)
-        .unwrap_or(0)
-}
-
-/// The error of a refused publication request, with the server's reason.
 /// How a document is published.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PublishOptions {
@@ -75,15 +49,7 @@ pub struct PublishOptions {
     pub theme: Option<serde_json::Value>,
 }
 
-/// The signed-in user's configured and server-enabled sign-in methods.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AuthMethods {
-    pub email: String,
-    pub has_password: bool,
-    pub passkey_count: u32,
-    pub methods: Vec<String>,
-    pub oidc_provider: Option<String>,
-}
+pub use refmd_web_api::AuthMethods;
 
 /// A document's publication as the server reports it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -216,21 +182,7 @@ impl Api {
         }
         let json: serde_json::Value = serde_json::from_slice(&response.body)
             .map_err(|_| SessionError::Auth(AuthError::Server(response.status)))?;
-        Ok(AuthMethods {
-            email: json["email"].as_str().unwrap_or_default().to_owned(),
-            has_password: json["has_password"].as_bool().unwrap_or(false),
-            passkey_count: json["passkey_count"].as_u64().unwrap_or(0) as u32,
-            methods: json["methods"]
-                .as_array()
-                .map(|items| {
-                    items
-                        .iter()
-                        .filter_map(|v| v.as_str().map(str::to_owned))
-                        .collect()
-                })
-                .unwrap_or_default(),
-            oidc_provider: json["oidc_provider"].as_str().map(str::to_owned),
-        })
+        Ok(crate::channel_wire::parse_auth_methods(&json))
     }
 
     /// Sets or changes the signed-in user's password.
@@ -296,7 +248,7 @@ impl Api {
             .engine
             .lock()
             .map_err(|_| Error::Internal("engine lock"))?
-            .sign_publication(workspace, resource, &publication.markdown, timestamp())?;
+            .sign_publication(workspace, resource, &publication.markdown, now())?;
         let body = serde_json::json!({
             "request": Base64::encode_string(&refmd_protocol::wire::encode(&request)),
             "title": publication.title,
@@ -351,7 +303,7 @@ impl Api {
             .engine
             .lock()
             .map_err(|_| Error::Internal("engine lock"))?
-            .withdraw_request(workspace, resource, timestamp())?;
+            .withdraw_request(workspace, resource, now())?;
         let body = serde_json::json!({
             "request": Base64::encode_string(&refmd_protocol::wire::encode(&request)),
         });
@@ -380,7 +332,7 @@ impl Api {
         self.engine
             .lock()
             .map_err(|_| Error::Internal("engine lock"))?
-            .record_audit(workspace, operation, resource, timestamp())?;
+            .record_audit(workspace, operation, resource, now())?;
         Ok(())
     }
 
@@ -465,10 +417,7 @@ impl Api {
             .missing_chunks(workspace, attachment)?;
         for index in missing {
             let bytes = self.download_chunk(workspace, attachment, index).await?;
-            let accessed = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|elapsed| elapsed.as_millis() as u64)
-                .unwrap_or(0);
+            let accessed = now();
             self.engine
                 .lock()
                 .map_err(|_| Error::Internal("engine lock"))?

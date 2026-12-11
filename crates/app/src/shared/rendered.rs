@@ -24,7 +24,6 @@ use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::blocks::{Block, BlockKind, split};
 use super::editor::{DocumentEditor, EditorEvent};
 use super::lists::Key as ListKey;
 use super::presence::{self, Caret};
@@ -97,7 +96,6 @@ pub struct RenderedEditor<B: Hooks> {
     /// Last value observed from `self.editor`'s body, so an unchanged initial
     /// empty read doesn't overwrite a live `preview_text` update in split view.
     last_source_text: String,
-    blocks: Vec<Block>,
     /// Line-native Live Preview units (1:1 lines including blanks, plus
     /// multi-line FrontMatter / Code / Table blocks).
     units: Vec<LiveUnit>,
@@ -160,6 +158,14 @@ pub struct RenderedEditor<B: Hooks> {
     /// plugins' decorations of the block being edited.
     marks: Vec<super::comments::Mark>,
     plugin_marks: Vec<gpui_kit::component::input::TextDecoration>,
+    /// Evaluated plugin inline part renders for `inline_text` (docs/plugins.md 6.4).
+    inline_renders: Vec<(Range<usize>, super::plugins::editor_ext::InlineRender)>,
+    inline_text: String,
+    inline_host: Option<(super::plugins::Host, String)>,
+    #[allow(clippy::type_complexity)]
+    inline_views: Rc<
+        std::cell::RefCell<HashMap<String, Entity<super::plugins::view::PluginView>>>,
+    >,
     /// Others' carets in the block being edited, drawn as bars.
     caret_marks: Vec<presence::CaretMark>,
     /// The text of each rendered block as its Markdown view holds it, so
@@ -251,14 +257,12 @@ impl<B: Hooks> RenderedEditor<B> {
             // The caret moves without changing the text.
             cx.observe(&input, |_, _, cx| cx.notify()),
         ];
-        let blocks = split(&text);
         let units = split_live_units_with(&text, B::renders_block);
         let mut editor_view = Self {
             backend,
             editor,
             last_source_text: text.clone(),
             text,
-            blocks,
             units,
             active: None,
             active_table: None,
@@ -285,6 +289,10 @@ impl<B: Hooks> RenderedEditor<B> {
             drag_block: None,
             marks: Vec::new(),
             plugin_marks: Vec::new(),
+            inline_renders: Vec::new(),
+            inline_text: String::new(),
+            inline_host: None,
+            inline_views: Rc::new(std::cell::RefCell::new(HashMap::new())),
             caret_marks: Vec::new(),
             block_texts: HashMap::new(),
             read_only: false,
@@ -304,10 +312,6 @@ impl<B: Hooks> RenderedEditor<B> {
 
     pub fn text(&self) -> &str {
         &self.text
-    }
-
-    pub fn blocks(&self) -> &[Block] {
-        &self.blocks
     }
 
     pub fn units(&self) -> &[LiveUnit] {
@@ -367,7 +371,6 @@ impl<B: Hooks> RenderedEditor<B> {
 
     fn set_text_local(&mut self, text: String) {
         self.text = text;
-        self.blocks = split(&self.text);
         self.units = split_live_units_with(&self.text, B::renders_block);
     }
 
@@ -2018,22 +2021,6 @@ impl<B: Hooks> RenderedEditor<B> {
         true
     }
 
-    /// Edits a block as Markdown, with the caret at its start or end.
-    pub fn edit_block(
-        &mut self,
-        index: usize,
-        at_end: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(block) = self.blocks.get(index) else {
-            return;
-        };
-        let range = block.range.clone();
-        self.last_block = index;
-        self.edit_range(range, at_end, window, cx);
-    }
-
     /// Edits a Live Preview unit as Markdown.
     pub fn edit_unit(
         &mut self,
@@ -3477,26 +3464,9 @@ impl<B: Hooks> RenderedEditor<B> {
                         let s = doc_range.start.max(active.start);
                         let e = doc_range.end.min(active.end);
                         if s < e {
-                            let style = if matches!(mode, super::nvim::NvimMode::Replace) {
-                                gpui_kit::HighlightStyle {
-                                    background_color: Some(primary.opacity(0.28)),
-                                    underline: Some(gpui_kit::UnderlineStyle {
-                                        thickness: px(2.),
-                                        color: Some(primary),
-                                        wavy: false,
-                                    }),
-                                    ..Default::default()
-                                }
-                            } else {
-                                gpui_kit::HighlightStyle {
-                                    color: Some(cx.theme().primary_foreground),
-                                    background_color: Some(primary),
-                                    ..Default::default()
-                                }
-                            };
                             decorations.push(gpui_kit::component::input::TextDecoration::new(
                                 (s - active.start)..(e - active.start),
-                                style,
+                                mode.cursor_highlight(cx),
                             ));
                         }
                     }
@@ -3539,6 +3509,25 @@ impl<B: Hooks> RenderedEditor<B> {
     ) {
         self.plugin_marks = marks;
         self.decorate(cx);
+    }
+
+    /// Updates evaluated plugin inline part renders for the document (section 6.4).
+    pub fn set_inline_renders(
+        &mut self,
+        host: Option<super::plugins::Host>,
+        document: String,
+        text: String,
+        renders: Vec<(Range<usize>, super::plugins::editor_ext::InlineRender)>,
+        cx: &mut Context<Self>,
+    ) {
+        let changed = self.inline_renders != renders || self.inline_text != text;
+        self.inline_host = host.map(|h| (h, document));
+        self.inline_text = text;
+        self.inline_renders = renders;
+        if changed {
+            self.inline_views.borrow_mut().clear();
+            cx.notify();
+        }
     }
 
     /// The characters of the document selected in the block being edited,
@@ -3641,6 +3630,201 @@ impl<B: Hooks> RenderedEditor<B> {
     /// `InteractiveText` when links are present so clicking a link navigates
     /// directly without entering edit mode).
     fn render_inline_for_unit(
+        &self,
+        id: ElementId,
+        source: &str,
+        strike_all: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        self.render_inline_for_unit_at(id, source, None, strike_all, cx)
+    }
+
+    /// Like [`Self::render_inline_for_unit`], also applying any plugin
+    /// `inline.render` replacements whose document byte ranges fall within
+    /// `source_offset..source_offset + source.len()` (docs/plugins.md 6.4).
+    fn render_inline_for_unit_at(
+        &self,
+        id: ElementId,
+        source: &str,
+        source_offset: Option<usize>,
+        strike_all: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if let Some(base) = source_offset
+            && !self.inline_renders.is_empty()
+            && self.text == self.inline_text
+        {
+            let end = base + source.len();
+            let matching: Vec<(Range<usize>, &super::plugins::editor_ext::InlineRender)> = self
+                .inline_renders
+                .iter()
+                .filter(|(range, _)| {
+                    range.start >= base
+                        && range.end <= end
+                        && range.start < range.end
+                        && source.is_char_boundary(range.start - base)
+                        && source.is_char_boundary(range.end - base)
+                })
+                .map(|(range, render)| (range.start - base..range.end - base, render))
+                .collect();
+            if !matching.is_empty() {
+                let mut children: Vec<AnyElement> = Vec::new();
+                let mut cursor = 0usize;
+                for (part_idx, (range, render)) in matching.into_iter().enumerate() {
+                    if range.start < cursor {
+                        continue;
+                    }
+                    if range.start > cursor {
+                        let seg = &source[cursor..range.start];
+                        children.push(self.render_inline_plain(
+                            ElementId::NamedInteger(
+                                format!("{id}-seg-{part_idx}").into(),
+                                (base + cursor) as u64,
+                            ),
+                            seg,
+                            strike_all,
+                            cx,
+                        ));
+                    }
+                    match render {
+                        super::plugins::editor_ext::InlineRender::Class {
+                            plugin,
+                            part,
+                            class,
+                            click,
+                            matched,
+                        } => {
+                            let theme = cx.theme();
+                            let (bg, fg) = match class.as_str() {
+                                "danger" | "error" => (theme.danger.opacity(0.15), theme.danger),
+                                "warning" => (theme.warning.opacity(0.15), theme.warning),
+                                "success" => (theme.success.opacity(0.15), theme.success),
+                                "muted" => (theme.muted, theme.muted_foreground),
+                                _ => (theme.primary.opacity(0.14), theme.primary),
+                            };
+                            let mut chip = div()
+                                .id(ElementId::NamedInteger(
+                                    format!("plugin-inline-{plugin}-{part}").into(),
+                                    (base + range.start) as u64,
+                                ))
+                                .test_support()
+                                .px(px(5.))
+                                .py(px(1.))
+                                .rounded(px(4.))
+                                .bg(bg)
+                                .text_color(fg)
+                                .child(matched.clone());
+                            if *click {
+                                let host = self.inline_host.clone();
+                                let plugin = plugin.clone();
+                                let part = part.clone();
+                                let matched = matched.clone();
+                                chip = chip
+                                    .cursor_pointer()
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                    .on_click(move |_, _, cx| {
+                                        cx.stop_propagation();
+                                        if let Some((host, doc)) = &host {
+                                            let params = serde_json::json!({
+                                                "view": part,
+                                                "document": doc,
+                                                "event": {
+                                                    "type": "click",
+                                                    "target": part,
+                                                    "value": matched,
+                                                },
+                                            });
+                                            let reply = host.request(
+                                                &plugin,
+                                                "view.event",
+                                                params,
+                                                vec![doc.clone()],
+                                                cx,
+                                            );
+                                            cx.spawn(async move |_| {
+                                                let _ = reply.await;
+                                            })
+                                            .detach();
+                                        }
+                                    });
+                            }
+                            children.push(chip.into_any_element());
+                        }
+                        super::plugins::editor_ext::InlineRender::View {
+                            plugin,
+                            part,
+                            template,
+                            data,
+                        } => {
+                            if let Some((host, doc)) = &self.inline_host {
+                                let answer = serde_json::json!({
+                                    "template": template,
+                                    "data": data,
+                                });
+                                let cache_key = format!(
+                                    "{plugin}\0{part}\0{}\0{answer}",
+                                    base + range.start
+                                );
+                                let view = self
+                                    .inline_views
+                                    .borrow_mut()
+                                    .entry(cache_key)
+                                    .or_insert_with(|| {
+                                        let elem_id = format!(
+                                            "plugin-inline-view-{part}-{}",
+                                            base + range.start
+                                        );
+                                        cx.new(|cx| {
+                                            super::plugins::view::PluginView::inline(
+                                                host.clone(),
+                                                plugin.clone(),
+                                                part.clone(),
+                                                doc.clone(),
+                                                answer.clone(),
+                                                elem_id,
+                                                cx,
+                                            )
+                                        })
+                                    })
+                                    .clone();
+                                children.push(
+                                    div()
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation();
+                                        })
+                                        .child(view)
+                                        .into_any_element(),
+                                );
+                            }
+                        }
+                    }
+                    cursor = range.end;
+                }
+                if cursor < source.len() {
+                    children.push(self.render_inline_plain(
+                        ElementId::NamedInteger(
+                            format!("{id}-tail").into(),
+                            (base + cursor) as u64,
+                        ),
+                        &source[cursor..],
+                        strike_all,
+                        cx,
+                    ));
+                }
+                return h_flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_1()
+                    .children(children)
+                    .into_any_element();
+            }
+        }
+        self.render_inline_plain(id, source, strike_all, cx)
+    }
+
+    fn render_inline_plain(
         &self,
         id: ElementId,
         source: &str,
@@ -4024,6 +4208,7 @@ impl<B: Hooks> RenderedEditor<B> {
                 let body = trimmed[hashes..].trim_start();
                 let prefix_chars = source[..source.len() - body.len()].chars().count();
                 let display_text = render_inline_styled(body, cx).text;
+                let body_offset = unit.range.start + (source.len() - body.len());
                 div()
                     .relative()
                     .w_full()
@@ -4031,9 +4216,10 @@ impl<B: Hooks> RenderedEditor<B> {
                     .text_size(fs)
                     .line_height(lh)
                     .font_weight(fw)
-                    .child(self.render_inline_for_unit(
+                    .child(self.render_inline_for_unit_at(
                         ElementId::NamedInteger("rendered-inline".into(), index as u64),
                         body,
+                        Some(body_offset),
                         false,
                         cx,
                     ))
@@ -4121,9 +4307,10 @@ impl<B: Hooks> RenderedEditor<B> {
                     .text_size(fs)
                     .line_height(lh)
                     .font_weight(fw)
-                    .child(self.render_inline_for_unit(
+                    .child(self.render_inline_for_unit_at(
                         ElementId::NamedInteger("rendered-inline".into(), index as u64),
                         &source,
+                        Some(unit.range.start),
                         false,
                         cx,
                     ))
@@ -4145,6 +4332,7 @@ impl<B: Hooks> RenderedEditor<B> {
                 let body = source.get(*content_start..).unwrap_or("");
                 let prefix_chars = source[..(*content_start).min(source.len())].chars().count();
                 let display_text = render_inline_styled(body, cx).text;
+                let body_offset = unit.range.start + (*content_start).min(source.len());
                 let mut inner = div()
                     .relative()
                     .w_full()
@@ -4153,9 +4341,10 @@ impl<B: Hooks> RenderedEditor<B> {
                     .line_height(lh)
                     .font_weight(fw)
                     .text_color(cx.theme().muted_foreground)
-                    .child(self.render_inline_for_unit(
+                    .child(self.render_inline_for_unit_at(
                         ElementId::NamedInteger("rendered-inline".into(), index as u64),
                         body,
+                        Some(body_offset),
                         false,
                         cx,
                     ))
@@ -4275,9 +4464,10 @@ impl<B: Hooks> RenderedEditor<B> {
                             .text_size(fs)
                             .line_height(lh)
                             .font_weight(fw)
-                            .child(self.render_inline_for_unit(
+                            .child(self.render_inline_for_unit_at(
                                 ElementId::NamedInteger("rendered-inline".into(), index as u64),
                                 body,
+                                Some(unit.range.start + (source.len() - body.len())),
                                 checked,
                                 cx,
                             ))
@@ -4711,9 +4901,10 @@ impl<B: Hooks> RenderedEditor<B> {
                             .text_color(cx.theme().link)
                             .child(format!("[{id}]")),
                     )
-                    .child(div().flex_1().min_w_0().child(self.render_inline_for_unit(
+                    .child(div().flex_1().min_w_0().child(self.render_inline_for_unit_at(
                         ElementId::NamedInteger("rendered-inline".into(), index as u64),
                         body,
+                        Some(unit.range.start + (source.len() - body.len())),
                         false,
                         cx,
                     )))
@@ -4900,11 +5091,7 @@ impl<B: Hooks> RenderedEditor<B> {
                         cx,
                     );
                 }
-                let block = Block {
-                    range: unit.range.clone(),
-                    kind: BlockKind::Table,
-                };
-                let part = block_part(&block, &source, false);
+                let part = block_part(&unit.kind, &source, false);
                 let content_parts = content_chain("rendered");
                 let tv = super::links::guard(TextView::new(&self.block_text(
                     index,
@@ -4920,17 +5107,6 @@ impl<B: Hooks> RenderedEditor<B> {
                     .into_any_element()
             }
             LiveUnitKind::FrontMatter | LiveUnitKind::Code { .. } => {
-                let block = Block {
-                    range: unit.range.clone(),
-                    kind: match &unit.kind {
-                        LiveUnitKind::FrontMatter => BlockKind::FrontMatter,
-                        LiveUnitKind::Code { language } => BlockKind::Code {
-                            language: language.clone(),
-                        },
-                        LiveUnitKind::Table => BlockKind::Table,
-                        _ => BlockKind::Paragraph,
-                    },
-                };
                 let view = match self.views.get(&source) {
                     Some(view) => Some(view.clone()),
                     None if !B::renders_block(&source) => None,
@@ -4955,7 +5131,7 @@ impl<B: Hooks> RenderedEditor<B> {
                         created
                     }
                 };
-                let part = block_part(&block, &source, view.is_some());
+                let part = block_part(&unit.kind, &source, view.is_some());
                 let content_parts = content_chain("rendered");
                 let properties = (unit.kind == LiveUnitKind::FrontMatter)
                     .then(|| super::properties::render(&source, true, cx))

@@ -68,7 +68,6 @@ refmd-engine = { path = "../engine", features = ["platform-keys"] }
 # Local times in plugin views (src/shared/plugins/template.rs).
 jiff = "1.1.0"
 sys-locale = "0.3.2"
-serde_json = "1.0.154"
 zeroize = "1.9.2"
 # Optional Neovim mode: runs the pinned nvim-wasm WASI binary on desktop.
 wasmtime = { version = "51.0.1", default-features = false, features = ["cache", "cranelift", "gc", "gc-drc", "parallel-compilation", "runtime", "std"] }
@@ -92,15 +91,11 @@ embed-resource = "3.0.12"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 refmd-engine = { path = "../engine", features = ["platform-keys", "test-support"] }
-refmd-protocol = { path = "../protocol" }
 tempfile = "3.23.0"
 
 # The web client's user interface; its engine runs in a worker.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-futures = "0.3.34"
 js-sys = "0.3.107"
-refmd-web-api = { path = "../web-api" }
-serde_json = "1.0.154"
 # Turns the text of plugins' drawings into outlines with the fonts the page
 # loaded (src/web/fonts.rs); GPUI already links it.
 usvg = { version = "0.51.0", default-features = false, features = ["text", "fontdb", "writer"] }

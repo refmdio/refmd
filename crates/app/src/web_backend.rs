@@ -325,7 +325,6 @@ pub fn event(message: WorkerMessage) -> Option<BackendEvent> {
         },
         WorkerMessage::Ready
         | WorkerMessage::Response { .. }
-        | WorkerMessage::Released
         | WorkerMessage::Enrollment { .. }
         | WorkerMessage::DevicesOnline { .. }
         | WorkerMessage::CaughtUp
@@ -1552,7 +1551,7 @@ impl<T: Transport> Hooks for WebBackend<T> {
 mod attachments;
 mod audit;
 #[cfg(target_arch = "wasm32")]
-mod browser_io;
+pub(crate) mod browser_io;
 mod palette;
 mod panels;
 mod references;

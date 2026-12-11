@@ -385,6 +385,15 @@ impl<B: Hooks> Workbench<B> {
                     })
                     .unwrap_or_default()
             });
+            let paste_workbench = cx.entity().downgrade();
+            let paste_handler: super::editor::PasteHandler =
+                Rc::new(move |item, window, cx| {
+                    paste_workbench
+                        .update(cx, |workbench, cx| {
+                            workbench.dispatch_plugin_clipboard_paste(item, window, cx)
+                        })
+                        .unwrap_or(false)
+                });
             let nvim_runtime = self.nvim_runtime.clone();
             let nvim_rel = self.nvim_relative_line_numbers;
             let editor = cx.new(|cx| {
@@ -392,6 +401,7 @@ impl<B: Hooks> Workbench<B> {
                     DocumentEditor::new(backend, workspace, resource, &title, window, cx);
                 editor.set_editable(editable, cx);
                 editor.set_menu_commands(commands);
+                editor.set_paste_handler(paste_handler);
                 editor.set_relative_line_numbers(nvim_rel, cx);
                 if let Some(rt) = nvim_runtime {
                     editor.set_nvim(Some(rt), window, cx);
@@ -436,6 +446,9 @@ impl<B: Hooks> Workbench<B> {
                         }
                         EditorEvent::NvimStateChanged => {
                             cx.notify();
+                        }
+                        EditorEvent::BodyClicked => {
+                            this.activate_decoration_at_caret(window, cx);
                         }
                     }
                 }),
@@ -541,6 +554,7 @@ impl<B: Hooks> Workbench<B> {
                         open._subscriptions.push(scrolled);
                     }
                     self.show_carets((key.1, key.2), cx);
+                    self.apply_inline_renders(cx);
                 }
             }
         }
@@ -1266,6 +1280,7 @@ impl<B: Hooks> Workbench<B> {
     }
 
     #[cfg(test)]
+    #[cfg(test)]
     pub fn close_active_tab_for_test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_active_tab(window, cx);
     }
@@ -1316,6 +1331,9 @@ impl<B: Hooks> Workbench<B> {
             Command::SplitView => self.split_view(window, cx),
             Command::AddComment => self.add_comment(window, cx),
             Command::ToggleComments => self.toggle_comments(window, cx),
+            Command::ActivateDecoration => {
+                self.activate_decoration_at_caret(window, cx);
+            }
             Command::SplitRight => self.split(Axis::Row, window, cx),
             Command::SplitDown => self.split(Axis::Column, window, cx),
             Command::CloseTab => self.close_active_tab(window, cx),
@@ -1405,6 +1423,20 @@ impl<B: Hooks> Workbench<B> {
         if !nvim_claims_ctrl && let Some(command) = self.editing.keymap.command_for(&shortcut) {
             self.run_command(command, window, cx);
             return true;
+        }
+        // Plugin editor.key interceptors in the plain Markdown editor (docs/plugins.md 6.5).
+        if self.mode() == Some(Mode::Source)
+            && let Some(open) = self.active_tab()
+            && open.view.is_none()
+        {
+            let editor = open.editor.read(cx);
+            let nvim_insert_or_off = !self.nvim_enabled || editor.nvim_is_insert();
+            if nvim_insert_or_off
+                && editor.body().focus_handle(cx).is_focused(window)
+                && self.dispatch_plugin_editor_key(keystroke, window, cx)
+            {
+                return true;
+            }
         }
         let plain = keystroke.modifiers == Modifiers::default();
         // Escape leaves the document's text, where Tab indents, for the
