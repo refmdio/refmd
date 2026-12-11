@@ -34,7 +34,8 @@ mod wasm {
         fn wrap_path_open(f: &JsValue) -> JsValue;
     }
 
-    const CACHE_NAME: &str = "refmd-nvim-v0.1.1";
+    const DEFAULT_CACHE_NAME: &str = "refmd-nvim-v0.1.2";
+    const MANIFEST_URL: &str = "/nvim/manifest.json";
     const WASM_URL: &str = "/nvim/nvim-opt.wasm";
     const RUNTIME_URL: &str = "/nvim/nvim-runtime-min.tar.gz";
 
@@ -280,12 +281,43 @@ mod wasm {
         let _ = scope.post_message(&msg);
     }
 
+    async fn resolve_cache_name(scope: &DedicatedWorkerGlobalScope) -> String {
+        let Ok(resp_val) = JsFuture::from(scope.fetch_with_str(MANIFEST_URL)).await else {
+            return DEFAULT_CACHE_NAME.to_owned();
+        };
+        let resp: Response = resp_val.unchecked_into();
+        if !resp.ok() {
+            return DEFAULT_CACHE_NAME.to_owned();
+        }
+        let Ok(text_promise) = resp.text() else {
+            return DEFAULT_CACHE_NAME.to_owned();
+        };
+        let Ok(text_val) = JsFuture::from(text_promise).await else {
+            return DEFAULT_CACHE_NAME.to_owned();
+        };
+        let Some(text) = text_val.as_string() else {
+            return DEFAULT_CACHE_NAME.to_owned();
+        };
+        let Ok(parsed) = js_sys::JSON::parse(&text) else {
+            return DEFAULT_CACHE_NAME.to_owned();
+        };
+        match Reflect::get(&parsed, &"version".into())
+            .ok()
+            .and_then(|v| v.as_string())
+            .filter(|v| !v.is_empty())
+        {
+            Some(version) => format!("refmd-nvim-{version}"),
+            None => DEFAULT_CACHE_NAME.to_owned(),
+        }
+    }
+
     async fn fetch_cached(
         scope: &DedicatedWorkerGlobalScope,
+        cache_name: &str,
         url: &str,
     ) -> Result<Vec<u8>, String> {
         let caches = scope.caches().map_err(|e| format!("{e:?}"))?;
-        let cache: web_sys::Cache = JsFuture::from(caches.open(CACHE_NAME))
+        let cache: web_sys::Cache = JsFuture::from(caches.open(cache_name))
             .await
             .map_err(|e| format!("{e:?}"))?
             .unchecked_into();
@@ -320,8 +352,9 @@ mod wasm {
         sab: SharedArrayBuffer,
         init_lua: Option<String>,
     ) -> Result<(), String> {
-        let wasm_bytes = fetch_cached(&scope, WASM_URL).await?;
-        let runtime_bytes = fetch_cached(&scope, RUNTIME_URL).await?;
+        let cache_name = resolve_cache_name(&scope).await;
+        let wasm_bytes = fetch_cached(&scope, &cache_name, WASM_URL).await?;
+        let runtime_bytes = fetch_cached(&scope, &cache_name, RUNTIME_URL).await?;
 
         let mut vfs = Vfs::new();
         vfs.unpack_tar_gz(&runtime_bytes)?;
