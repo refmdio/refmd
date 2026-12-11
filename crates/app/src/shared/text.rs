@@ -73,17 +73,8 @@ pub fn format_time(milliseconds: u64) -> String {
     let seconds = milliseconds / 1000;
     let days = (seconds / 86_400) as i64;
     let (hour, minute) = ((seconds % 86_400) / 3600, (seconds % 3600) / 60);
-    // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe + era * 400 + i64::from(month <= 2);
-    crate::i18n::format_datetime(year, month as u32, day as u32, hour as u32, minute as u32)
+    let (year, month, day) = refmd_web_api::civil_from_days(days);
+    crate::i18n::format_datetime(year, month, day, hour as u32, minute as u32)
 }
 
 #[cfg(test)]

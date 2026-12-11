@@ -7,7 +7,7 @@
 
 use serde_json::{Value, json};
 
-use super::theme_package::{PackageError, ThemePackage};
+use super::theme_package::ThemePackage;
 
 /// Where a theme came from.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -178,12 +178,6 @@ pub fn theme_address(text: &str) -> Option<String> {
         "http" if loopback => Some(text.to_owned()),
         _ => None,
     }
-}
-
-/// A package that failed, with the catalog key and value of the message.
-pub fn error_message(error: &PackageError) -> (&'static str, String) {
-    let (key, value) = error.message_key();
-    (key, value.to_owned())
 }
 
 #[cfg(test)]

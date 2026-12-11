@@ -92,11 +92,11 @@ thread_local! {
 pub fn save(name: &str, bytes: &[u8]) -> Result<(), String> {
     #[cfg(target_arch = "wasm32")]
     {
-        browser::offer(
+        super::browser_io::offer(
             name,
             bytes,
             "application/octet-stream",
-            browser::Offer::Download,
+            super::browser_io::Offer::Download,
         )
     }
     #[cfg(not(target_arch = "wasm32"))]
@@ -117,11 +117,11 @@ pub fn open(name: &str, bytes: &[u8]) -> Result<(), String> {
         let media_type = crate::shared::attachments::media_type(name);
         let offer = if media_type == "application/octet-stream" {
             // A browser can't show it, so it is downloaded.
-            browser::Offer::Download
+            super::browser_io::Offer::Download
         } else {
-            browser::Offer::Tab
+            super::browser_io::Offer::Tab
         };
-        browser::offer(name, bytes, media_type, offer)
+        super::browser_io::offer(name, bytes, media_type, offer)
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -130,87 +130,6 @@ pub fn open(name: &str, bytes: &[u8]) -> Result<(), String> {
                 .borrow_mut()
                 .push(("open", name.to_owned(), bytes.len()))
         });
-        Ok(())
-    }
-}
-
-#[cfg(target_arch = "wasm32")]
-mod browser {
-    use js_sys::{Array, Function, Object, Reflect, Uint8Array};
-    use wasm_bindgen::closure::Closure;
-    use wasm_bindgen::{JsCast as _, JsValue};
-
-    /// How long a Blob URL opened in a tab stays valid, so the tab can load
-    /// it, before its contents are released.
-    const TAB_URL_LIFETIME_MS: i32 = 60_000;
-
-    pub enum Offer {
-        Download,
-        Tab,
-    }
-
-    fn error(value: JsValue) -> String {
-        value
-            .as_string()
-            .or_else(|| {
-                Reflect::get(&value, &JsValue::from_str("message"))
-                    .ok()
-                    .and_then(|message| message.as_string())
-            })
-            .unwrap_or_else(|| "the browser refused".to_owned())
-    }
-
-    fn get(target: &JsValue, name: &str) -> Result<JsValue, String> {
-        Reflect::get(target, &JsValue::from_str(name)).map_err(error)
-    }
-
-    fn call(target: &JsValue, name: &str, arguments: &[JsValue]) -> Result<JsValue, String> {
-        let function: Function = get(target, name)?.dyn_into().map_err(error)?;
-        function
-            .apply(target, &arguments.iter().collect::<Array>())
-            .map_err(error)
-    }
-
-    /// Offers bytes to the user: as a download named `name`, or in a new tab.
-    pub fn offer(name: &str, bytes: &[u8], media_type: &str, offer: Offer) -> Result<(), String> {
-        let global = js_sys::global();
-        let parts = Array::of1(&Uint8Array::from(bytes));
-        let options = Object::new();
-        Reflect::set(&options, &"type".into(), &JsValue::from_str(media_type)).map_err(error)?;
-        let blob_class: Function = get(&global, "Blob")?.dyn_into().map_err(error)?;
-        let blob = Reflect::construct(&blob_class, &Array::of2(&parts, &options)).map_err(error)?;
-        let url_class = get(&global, "URL")?;
-        let url = call(&url_class, "createObjectURL", &[blob])?;
-        match offer {
-            Offer::Download => {
-                let document = get(&global, "document")?;
-                let link = call(&document, "createElement", &[JsValue::from_str("a")])?;
-                Reflect::set(&link, &"href".into(), &url).map_err(error)?;
-                Reflect::set(&link, &"download".into(), &JsValue::from_str(name)).map_err(error)?;
-                call(&link, "click", &[])?;
-                call(&url_class, "revokeObjectURL", &[url])?;
-            }
-            Offer::Tab => {
-                let tab = call(&global, "open", &[url.clone(), JsValue::from_str("_blank")])?;
-                if tab.is_null() || tab.is_undefined() {
-                    // A browser opens tabs only right after a click; a long
-                    // download can outlast that. The contents are here now,
-                    // so asking again opens it at once.
-                    call(&url_class, "revokeObjectURL", &[url])?;
-                    return Err(crate::i18n::tr("attachments.tab_blocked").to_string());
-                }
-                // The new tab doesn't get a handle to this page.
-                Reflect::set(&tab, &"opener".into(), &JsValue::NULL).map_err(error)?;
-                let revoke = Closure::once_into_js(move || {
-                    let _ = call(&url_class, "revokeObjectURL", &[url]);
-                });
-                call(
-                    &global,
-                    "setTimeout",
-                    &[revoke, JsValue::from(TAB_URL_LIFETIME_MS)],
-                )?;
-            }
-        }
         Ok(())
     }
 }

@@ -220,16 +220,8 @@ fn strftime(seconds: i64, format: &str) -> String {
         second_of_day % 3600 / 60,
         second_of_day % 60,
     );
-    // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe + era * 400 + i64::from(month <= 2);
+    let (year, month, day) = refmd_web_api::civil_from_days(days);
+    let (month, day) = (i64::from(month), i64::from(day));
     // Days since the start of the year, and the weekday (Sunday is 0).
     let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
     const BEFORE: [i64; 12] = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334];

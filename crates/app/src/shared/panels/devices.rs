@@ -194,11 +194,6 @@ impl<B: Manage> AccountPanel<B> {
         });
     }
 
-    /// Whether signing out every device is offered.
-    pub fn offers_sign_out_everywhere(&self) -> bool {
-        self.removed.is_some() && self.backend.can_sign_out_everywhere()
-    }
-
     /// Publishes the name in the field to the account's workspaces.
     fn save_name(&mut self, cx: &mut Context<Self>) {
         let name = self.name.read(cx).value().trim().to_owned();

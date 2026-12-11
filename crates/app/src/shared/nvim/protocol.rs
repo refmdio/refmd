@@ -123,44 +123,9 @@ pub fn encode_ui_attach(msgid: u64, cols: u64, rows: u64) -> Vec<u8> {
     )
 }
 
-/// Encodes `nvim_buf_attach(0, false, {})`.
-pub fn encode_buf_attach(msgid: u64) -> Vec<u8> {
-    encode_request(
-        msgid,
-        "nvim_buf_attach",
-        vec![Value::Uint(0), Value::Bool(false), Value::Map(Vec::new())],
-    )
-}
-
 /// Encodes `nvim_input(keys)`.
 pub fn encode_input(keys: &str) -> Vec<u8> {
     encode_notification("nvim_input", vec![Value::from(keys)])
-}
-
-/// Encodes `nvim_buf_set_lines(0, start, end, false, lines)`.
-pub fn encode_buf_set_lines(msgid: u64, start: i64, end: i64, lines: &[String]) -> Vec<u8> {
-    encode_request(
-        msgid,
-        "nvim_buf_set_lines",
-        vec![
-            Value::Uint(0),
-            Value::Int(start),
-            Value::Int(end),
-            Value::Bool(false),
-            Value::Array(lines.iter().map(|s| Value::from(s.as_str())).collect()),
-        ],
-    )
-}
-
-/// Encodes `nvim_win_set_cursor(0, [row_1based, col_0based])`.
-pub fn encode_win_set_cursor(row_1based: u64, col_0based: u64) -> Vec<u8> {
-    encode_notification(
-        "nvim_win_set_cursor",
-        vec![
-            Value::Uint(0),
-            Value::Array(vec![Value::Uint(row_1based), Value::Uint(col_0based)]),
-        ],
-    )
 }
 
 /// Encodes `nvim_exec_lua(code, args)`.

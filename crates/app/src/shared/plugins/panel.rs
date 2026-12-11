@@ -438,26 +438,6 @@ impl PluginsPanel {
         .detach();
     }
 
-    /// Shows what a module file is and asks before installing it.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn offer_install(
-        &mut self,
-        path: &std::path::Path,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        match std::fs::read(path) {
-            Ok(module) => self.offer_module(module, window, cx),
-            Err(error) => {
-                self.message = Some((
-                    tr_with("attach.read_failed", &[("error", &error.to_string())]),
-                    true,
-                ));
-                cx.notify();
-            }
-        }
-    }
-
     /// Shows what a module is and asks before installing it.
     pub fn offer_module(&mut self, module: Vec<u8>, window: &mut Window, cx: &mut Context<Self>) {
         match self.admin.registry().inspect(module) {

@@ -68,14 +68,6 @@ fn of_kind(host: &Host, wanted: impl Fn(&ProcessorKind) -> bool) -> Vec<Processo
         .collect()
 }
 
-/// The import format that reads a file, by its extension.
-pub fn import_format_for(host: &Host, file_name: &str) -> Option<Processor> {
-    let extension = file_name.rsplit_once('.')?.1.to_ascii_lowercase();
-    import_formats(host).into_iter().find(|processor| {
-        matches!(&processor.kind, ProcessorKind::Import { extensions } if extensions.contains(&extension))
-    })
-}
-
 /// Runs a conversion of a document's text; returns the new text.
 pub async fn convert(
     host: Host,

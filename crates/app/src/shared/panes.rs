@@ -1270,22 +1270,6 @@ pub(crate) fn tab_shape(fill: Hsla, line: Hsla) -> impl IntoElement {
 /// pixels.
 const FLARE: f32 = 10.;
 
-/// A document's title above its text, as its first heading.
-pub fn inline_title(title: impl Into<SharedString>) -> AnyElement {
-    div()
-        .id("inline-title")
-        .role(Role::Heading)
-        .aria_level(1)
-        .test_support()
-        .w_full()
-        .pb(rems(0.8))
-        .text_size(rems(1.618))
-        .font_weight(FontWeight::BOLD)
-        .line_height(rems(1.95))
-        .child(title.into())
-        .into_any_element()
-}
-
 /// An item of a tab's menu that runs `run` on the workbench.
 fn tab_menu_item<B: Hooks>(
     workbench: &WeakEntity<Workbench<B>>,

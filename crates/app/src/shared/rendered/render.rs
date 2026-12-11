@@ -1,0 +1,714 @@
+//! GPUI `Render` / `Focusable` implementation and block rendering for [`RenderedEditor`].
+
+use super::*;
+
+impl<B: Hooks> Focusable for RenderedEditor<B> {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl<B: Hooks> EventEmitter<Scrolled> for RenderedEditor<B> {}
+
+impl<B: Hooks> Render for RenderedEditor<B> {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.editor.read(cx).is_pending() {
+            return div().relative().size_full().child(
+                div()
+                    .id("rendered-editor")
+                    .test_support()
+                    .key_context("RenderedEditor")
+                    .track_focus(&self.focus)
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .themed(&editor_chain("rendered"), cx)
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(Spinner::new().color(cx.theme().muted_foreground))
+                            .child(tr("editor.loading")),
+                    ),
+            );
+        }
+        let doc_editable = self.editor.read(cx).editable();
+        let editable = !self.read_only && doc_editable;
+        let units = self.units.clone();
+        let char_ranges = unit_char_ranges(&self.text, &units);
+        let code_highlights = self.compute_code_block_highlights(cx);
+        let mut children: Vec<AnyElement> = Vec::new();
+        let mut input_shown = false;
+        let active = self.active.clone();
+        let (show_rel, active_line) = {
+            let ed = self.editor.read(cx);
+            (
+                ed.nvim_ready() && ed.relative_line_numbers(),
+                ed.nvim_state().line.max(1),
+            )
+        };
+        let active_start_line = active
+            .as_ref()
+            .map(|r| line_number_at(&self.text, r.start))
+            .unwrap_or(active_line);
+        let mut hidden_until: Option<usize> = None;
+        for (index, unit) in units.iter().enumerate() {
+            let overlaps = active
+                .as_ref()
+                .is_some_and(|active| unit_overlaps_active(unit, active));
+            if overlaps {
+                if !input_shown {
+                    let row = self.render_input(window, cx);
+                    children.push(wrap_relative_gutter(
+                        row,
+                        active_start_line,
+                        active_line,
+                        show_rel,
+                        cx,
+                    ));
+                    input_shown = true;
+                }
+                continue;
+            }
+            if let Some(until) = hidden_until
+                && index <= until
+            {
+                continue;
+            }
+            if let Some(active) = &active
+                && !input_shown
+                && unit.range.start >= active.end
+            {
+                let row = self.render_input(window, cx);
+                children.push(wrap_relative_gutter(
+                    row,
+                    active_start_line,
+                    active_line,
+                    show_rel,
+                    cx,
+                ));
+                input_shown = true;
+            }
+            let unit_line = line_number_at(&self.text, unit.range.start);
+            let row = self.render_unit(
+                index,
+                unit,
+                char_ranges[index],
+                &code_highlights,
+                window,
+                cx,
+            );
+            children.push(wrap_relative_gutter(
+                row,
+                unit_line,
+                active_line,
+                show_rel,
+                cx,
+            ));
+            if self.folded_starts.contains(&unit.range.start)
+                && let Some(end_idx) = fold_end_index(&units, index)
+            {
+                hidden_until = Some(hidden_until.map_or(end_idx, |cur| cur.max(end_idx)));
+            }
+        }
+        if active.is_some() && !input_shown {
+            let row = self.render_input(window, cx);
+            children.push(wrap_relative_gutter(
+                row,
+                active_start_line,
+                active_line,
+                show_rel,
+                cx,
+            ));
+        }
+        // Views of blocks that are gone are dropped.
+        let mut sources: std::collections::HashSet<String> = units
+            .iter()
+            .filter(|u| u.kind.is_multiline_block() || matches!(u.kind, LiveUnitKind::Paragraph))
+            .map(|u| match u.kind {
+                LiveUnitKind::MathBlock => {
+                    format!(
+                        "```math\n{}\n```",
+                        math_block_body(&self.text[u.range.clone()])
+                    )
+                }
+                _ => self.text[u.range.clone()].to_owned(),
+            })
+            .collect();
+        self.views
+            .retain(|source, _| sources.remove(source) || sources.contains(source));
+        // The placeholders follow the interface's language: this view's,
+        // and those of the document's title and text it shows.
+        let language = crate::i18n::current();
+        if self.language != Some(language) {
+            self.language = Some(language);
+            self.editor
+                .update(cx, |editor, cx| editor.follow_language(window, cx));
+        }
+        let empty = self.units.is_empty() && active.is_none();
+        let title = self.editor.read(cx).title_input().clone();
+        let editor = self.editor.clone();
+        let scroll_area = div()
+            .id("rendered-editor")
+            .test_support()
+            .key_context("RenderedEditor")
+            .track_focus(&self.focus)
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if !this.read_only && this.editor.read(cx).editable() {
+                    this.handle_nvim_key(event, window, cx);
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &Undo, window, cx| {
+                if !this.editor.read(cx).nvim_ready() && this.undo(window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &Redo, window, cx| {
+                if !this.editor.read(cx).nvim_ready() && this.redo(window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .relative()
+            .size_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .on_scroll(cx.listener(|_, _, window, cx| {
+                cx.defer_in(window, |_, _, cx| cx.emit(Scrolled));
+            }))
+            .flex()
+            .flex_col()
+            .items_center()
+            .themed(&editor_chain("rendered"), cx)
+            .child(
+                v_flex()
+                    .id(if self.read_only {
+                        "preview-content"
+                    } else {
+                        "rendered-content"
+                    })
+                    .test_support()
+                    .flex_shrink_0()
+                    .w_full()
+                    .max_w(rems(crate::shared::panes::READABLE))
+                    .px_8()
+                    .pt_8()
+                    .pb_16()
+                    .gap_0()
+                    .themed(&content_chain("rendered"), cx)
+                    .when(!doc_editable, |this| {
+                        this.child(crate::shared::editor::read_only_notice(cx))
+                    })
+                    // The title above the text, as its first heading: Enter
+                    // in it goes on to the text's first line.
+                    .child(
+                        div()
+                            .pb_3()
+                            .capture_action(cx.listener(move |this, action: &Enter, window, cx| {
+                                if action.secondary || title.read(cx).is_composing() {
+                                    return;
+                                }
+                                cx.stop_propagation();
+                                editor.update(cx, |editor, cx| editor.save_now(cx));
+                                if let Some(first) = this.units.first().cloned() {
+                                    if first.kind == LiveUnitKind::Table {
+                                        this.edit_table_cell_in_range_at(
+                                            first.range,
+                                            0,
+                                            0,
+                                            false,
+                                            window,
+                                            cx,
+                                        );
+                                    } else {
+                                        this.edit_range(first.range, false, window, cx);
+                                    }
+                                } else {
+                                    this.edit_range(0..0, false, window, cx);
+                                }
+                            }))
+                            .child(crate::shared::editor::title_field(
+                                self.editor.read(cx).title_input(),
+                                editable,
+                            )),
+                    )
+                    .children(children)
+                    // Empty canvas below the last block: clicking it appends a
+                    // new paragraph and starts editing immediately.
+                    .when(editable, |this| {
+                        this.child(
+                            div()
+                                .id("rendered-canvas-tail")
+                                .h(rems(8.))
+                                .w_full()
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.append_block(window, cx);
+                                })),
+                        )
+                    }),
+            )
+            .when(empty && editable, |this| {
+                this.on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, window, cx| {
+                        let end = this.text.len();
+                        this.edit_range(0..end, true, window, cx)
+                    }),
+                )
+            });
+        div()
+            .relative()
+            .size_full()
+            .child(scroll_area)
+            .vertical_scrollbar(&self.scroll)
+            .children(self.editor.read(cx).render_nvim_cmdline(cx))
+    }
+}
+
+impl<B: Hooks> RenderedEditor<B> {
+    /// Resolves a `[[Title]]` or `[[Title#Heading]]` wikilink against the
+    /// current workspace's documents and opens the matching document.
+    pub(super) fn open_wikilink(
+        &mut self,
+        target: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (doc_title, _heading) = match target.split_once('#') {
+            Some((title, heading)) => (title.trim(), Some(heading.trim())),
+            None => (target.trim(), None),
+        };
+        if doc_title.is_empty() {
+            return;
+        }
+        let workspace = self.editor.read(cx).workspace();
+        let reply = self.backend.documents(workspace);
+        let title_owned = doc_title.to_owned();
+        let fallback_url = target.to_owned();
+        crate::shared::backend::settle_in(self, window, cx, reply, move |_, result, window, cx| {
+            if let Ok(docs) = result
+                && let Some(doc) = docs.iter().find(|doc| {
+                    !doc.is_folder()
+                        && doc.trashed.is_none()
+                        && doc.title.trim().eq_ignore_ascii_case(&title_owned)
+                })
+            {
+                let link = crate::shared::links::document_link(workspace, doc.resource);
+                crate::shared::links::activate(&link, window, cx);
+            } else {
+                crate::shared::links::activate(&fallback_url, window, cx);
+            }
+        });
+    }
+
+    pub(super) fn render_empty_line_nvim_cursor(&self, cx: &App) -> Option<AnyElement> {
+        let ed = self.editor.read(cx);
+        if !ed.nvim_ready() || matches!(ed.nvim_state().mode, crate::shared::nvim::NvimMode::Insert)
+        {
+            return None;
+        }
+        let active = self.active.as_ref()?;
+        let st = ed.nvim_state();
+        if crate::shared::nvim::block_cursor_byte_range(&self.text, st.line, st.col).is_some() {
+            return None;
+        }
+        let doc_offset = crate::shared::nvim::nvim_pos_to_byte_offset(&self.text, st.line, st.col);
+        if doc_offset < active.start || doc_offset > active.end {
+            return None;
+        }
+        let local_offset = doc_offset - active.start;
+        let input = self.input.clone();
+        let color = cx.theme().primary;
+        let is_replace = matches!(st.mode, crate::shared::nvim::NvimMode::Replace);
+        Some(
+            canvas(
+                |_, _, _| {},
+                move |bounds, _, window, cx| {
+                    let Some(at) = input
+                        .read(cx)
+                        .range_to_bounds(&(local_offset..local_offset))
+                    else {
+                        return;
+                    };
+                    let cursor_bounds = if is_replace {
+                        Bounds::new(
+                            point(at.origin.x, at.bottom() - px(2.)),
+                            size(px(8.), px(2.)),
+                        )
+                    } else {
+                        Bounds::new(at.origin, size(px(8.), at.size.height.max(px(14.))))
+                    };
+                    window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                        window.paint_quad(fill(cursor_bounds, color).corner_radii(px(1.)));
+                    });
+                },
+            )
+            .absolute()
+            .inset_0()
+            .into_any_element(),
+        )
+    }
+
+    pub(super) fn render_input(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let value = self.input.read(cx).value();
+        let active_kind = self.active_unit().map(|u| u.kind.clone());
+        let style = match &active_kind {
+            Some(
+                LiveUnitKind::CodeFenceOpen { .. }
+                | LiveUnitKind::CodeLine { .. }
+                | LiveUnitKind::CodeFenceClose { .. },
+            ) => ActiveBlockStyle::Code,
+            _ => active_block_style(value.as_ref()),
+        };
+        let (fs, lh, fw) = unit_typography(style);
+        let mono = cx.theme().mono_font_family.clone();
+        let editable = !self.read_only && self.editor.read(cx).editable();
+        if !editable {
+            return div().into_any_element();
+        }
+        self.input.update(cx, |input, _| {
+            input.set_editor_paddings(Edges::default());
+        });
+        let mut field = div()
+            .relative()
+            .w_full()
+            .min_h(lh)
+            .text_size(fs)
+            .line_height(lh)
+            .font_weight(fw)
+            .text_color(cx.theme().foreground);
+        if matches!(style, ActiveBlockStyle::Code | ActiveBlockStyle::Table) {
+            field = field.font_family(mono);
+        }
+        let pending_click = self.pending_click.clone();
+        let scroll_to_caret = self.scroll_to_caret.clone();
+        let scroll_for_caret = self.scroll.clone();
+        let input_for_click = self.input.clone();
+        let editor_for_click = self.editor.clone();
+        let focus_for_click = self.focus.clone();
+        let click_resolver = canvas(
+            |_, _, _| {},
+            move |bounds, _, window, cx| {
+                if scroll_to_caret.get() {
+                    let viewport = scroll_for_caret.bounds();
+                    if viewport.size.height <= px(1.) {
+                        window.refresh();
+                    } else {
+                        scroll_to_caret.set(false);
+                        let target = input_for_click
+                            .read(cx)
+                            .cursor_layout()
+                            .map(|(b, _)| b)
+                            .unwrap_or(bounds);
+                        let margin = px(48.).min(viewport.size.height / 3.);
+                        let offset = scroll_for_caret.offset();
+                        let max_y = scroll_for_caret.max_offset().y;
+                        let mut next_y = offset.y;
+                        if target.bottom() + margin > viewport.bottom() {
+                            next_y -= (target.bottom() + margin) - viewport.bottom();
+                        } else if target.top() - margin < viewport.top() {
+                            next_y += viewport.top() - (target.top() - margin);
+                        }
+                        let clamped_y = next_y.clamp(-max_y, px(0.));
+                        if (f32::from(clamped_y) - f32::from(offset.y)).abs() > 0.5 {
+                            scroll_for_caret.set_offset(point(offset.x, clamped_y));
+                            window.refresh();
+                        }
+                    }
+                }
+                let Some((unit_start, pt)) = pending_click.get() else {
+                    return;
+                };
+                let Some(text_bounds) = input_for_click.read(cx).text_bounds() else {
+                    window.refresh();
+                    return;
+                };
+                pending_click.set(None);
+                let hit_pt = if !input_for_click.read(cx).value().contains('\n') {
+                    point(pt.x, text_bounds.center().y)
+                } else {
+                    pt
+                };
+                let hit = input_for_click.read(cx).hit_test(hit_pt);
+                let offset = match hit {
+                    Some(gpui_kit::component::input::InputHit {
+                        area: gpui_kit::component::input::InputHitArea::Text { offset, .. },
+                        ..
+                    }) => Some(offset),
+                    _ => None,
+                };
+                let input = input_for_click.clone();
+                let editor = editor_for_click.clone();
+                let focus = focus_for_click.clone();
+                window.defer(cx, move |window, cx| {
+                    let doc_offset = if let Some(offset) = offset {
+                        input.update(cx, |input, cx| {
+                            input.set_selected_range(offset..offset, cx);
+                        });
+                        unit_start + offset
+                    } else {
+                        unit_start + input.read(cx).cursor()
+                    };
+                    if editor.read(cx).nvim_ready() {
+                        editor.update(cx, |ed, cx| {
+                            ed.set_nvim_cursor_at_offset(doc_offset, cx);
+                        });
+                        if !editor.read(cx).nvim_is_insert() {
+                            window.focus(&focus, cx);
+                        }
+                    }
+                });
+            },
+        )
+        .absolute()
+        .inset_0();
+        field = field
+            .child(gpui_kit::base::input::Textarea::new(&self.input))
+            .child(presence::caret_layer(&self.input, self.caret_marks.clone()))
+            .children(self.render_empty_line_nvim_cursor(cx))
+            .child(click_resolver);
+        let container = div().id("rendered-source").test_support().w_full();
+        let content_parts = content_chain("rendered");
+        let code_part = theme_parts::PartName::new("code-block");
+        let code_bg = cx.theme().muted.opacity(0.45);
+        let code_border = cx.theme().border;
+        let (container, child) = match (&active_kind, style) {
+            (
+                Some(LiveUnitKind::CodeFenceOpen {
+                    has_body,
+                    has_close,
+                    ..
+                }),
+                _,
+            ) => (
+                container
+                    .mt(px(4.))
+                    .pl_2()
+                    .border_l_2()
+                    .border_color(transparent_black()),
+                div()
+                    .w_full()
+                    .px_3()
+                    .pt(px(4.))
+                    .rounded_t(cx.theme().radius)
+                    .when(!has_body && !has_close, |this| {
+                        this.pb(px(4.)).rounded_b(cx.theme().radius).border_b_1()
+                    })
+                    .bg(code_bg)
+                    .border_t_1()
+                    .border_l_1()
+                    .border_r_1()
+                    .border_color(code_border)
+                    .child(field)
+                    .into_any_element(),
+            ),
+            (
+                Some(LiveUnitKind::CodeLine {
+                    is_last_unclosed, ..
+                }),
+                _,
+            ) => (
+                container
+                    .pl_2()
+                    .border_l_2()
+                    .border_color(transparent_black()),
+                div()
+                    .w_full()
+                    .px_3()
+                    .bg(code_bg)
+                    .border_l_1()
+                    .border_r_1()
+                    .border_color(code_border)
+                    .when(*is_last_unclosed, |this| {
+                        this.pb(px(10.))
+                            .mb(px(4.))
+                            .rounded_b(cx.theme().radius)
+                            .border_b_1()
+                    })
+                    .child(field)
+                    .into_any_element(),
+            ),
+            (Some(LiveUnitKind::CodeFenceClose { .. }), _) => (
+                container
+                    .mb(px(4.))
+                    .pl_2()
+                    .border_l_2()
+                    .border_color(transparent_black()),
+                div()
+                    .w_full()
+                    .px_3()
+                    .pb(px(4.))
+                    .rounded_b(cx.theme().radius)
+                    .bg(code_bg)
+                    .border_b_1()
+                    .border_l_1()
+                    .border_r_1()
+                    .border_color(code_border)
+                    .child(field)
+                    .into_any_element(),
+            ),
+            (_, ActiveBlockStyle::Code) => (
+                container
+                    .py(px(1.))
+                    .pl_2()
+                    .border_l_2()
+                    .border_color(transparent_black()),
+                div()
+                    .w_full()
+                    .px_3()
+                    .py_2()
+                    .rounded(cx.theme().radius)
+                    .bg(code_bg)
+                    .border_1()
+                    .border_color(code_border)
+                    .themed(&within(&content_parts, code_part), cx)
+                    .child(field)
+                    .into_any_element(),
+            ),
+            (_, ActiveBlockStyle::Quote) => (
+                container
+                    .py(px(1.))
+                    .pl_3()
+                    .border_l_2()
+                    .border_color(cx.theme().muted_foreground.opacity(0.5)),
+                field.into_any_element(),
+            ),
+            _ => {
+                let source = value.as_ref();
+                let preview_below = if crate::shared::preview::embeds_attachment(source) {
+                    let view = match self.views.get(source) {
+                        Some(view) => Some(view.clone()),
+                        None => {
+                            let (workspace, document) = {
+                                let ed = self.editor.read(cx);
+                                (ed.workspace(), ed.resource())
+                            };
+                            let created = B::markdown_view(
+                                &self.backend,
+                                value.clone(),
+                                workspace,
+                                window,
+                                cx,
+                            );
+                            if let Some(view) = &created {
+                                B::set_markdown_document(view, document, cx);
+                                B::set_markdown_attachments(view, self.attachments.clone(), cx);
+                                if let Ok(preview) =
+                                    view.clone().downcast::<crate::shared::preview::Preview>()
+                                {
+                                    preview.update(cx, |preview, cx| preview.set_inline(true, cx));
+                                }
+                                self.views.insert(source.to_owned(), view.clone());
+                            }
+                            created
+                        }
+                    };
+                    view.map(|view| view.into_any_element())
+                } else {
+                    None
+                };
+                (
+                    container
+                        .py(px(1.))
+                        .pl_2()
+                        .border_l_2()
+                        .border_color(transparent_black()),
+                    match preview_below {
+                        Some(preview) => v_flex()
+                            .w_full()
+                            .gap_1()
+                            .child(field)
+                            .child(preview)
+                            .into_any_element(),
+                        None => field.into_any_element(),
+                    },
+                )
+            }
+        };
+        let active_unit_idx = self.active.as_ref().and_then(|range| {
+            self.units
+                .iter()
+                .position(|u| range.start >= u.range.start && range.start <= u.range.end)
+        });
+        container
+            .on_drag_move(cx.listener(
+                move |this, event: &DragMoveEvent<crate::shared::dragging::DraggedItem>, _, _| {
+                    if let Some(idx) = active_unit_idx
+                        && event.bounds.contains(&event.event.position)
+                    {
+                        this.drag_block = Some(idx);
+                    }
+                },
+            ))
+            .child(child)
+            // Before the text field takes them: Enter, Tab, and Shift+Tab in
+            // Markdown lists and quotes, as in the source.
+            .capture_action(cx.listener(|this, action: &Enter, window, cx| {
+                let nvim_non_insert =
+                    this.editor.read(cx).nvim_ready() && !this.editor.read(cx).nvim_is_insert();
+                if !nvim_non_insert
+                    && !action.secondary
+                    && !action.shift
+                    && this.list_key(ListKey::Enter, window, cx)
+                {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &IndentInline, window, cx| {
+                let nvim_non_insert =
+                    this.editor.read(cx).nvim_ready() && !this.editor.read(cx).nvim_is_insert();
+                if !nvim_non_insert && this.list_key(ListKey::Indent, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &OutdentInline, window, cx| {
+                let nvim_non_insert =
+                    this.editor.read(cx).nvim_ready() && !this.editor.read(cx).nvim_is_insert();
+                if !nvim_non_insert && this.list_key(ListKey::Outdent, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &Paste, window, cx| {
+                let nvim_non_insert =
+                    this.editor.read(cx).nvim_ready() && !this.editor.read(cx).nvim_is_insert();
+                if nvim_non_insert || this.read_only {
+                    return;
+                }
+                let at_offset = this
+                    .active
+                    .as_ref()
+                    .map(|active| active.start + this.input.read(cx).cursor().min(active.len()));
+                let handled = this.editor.update(cx, |editor, cx| {
+                    editor.paste_clipboard_attachments(at_offset, window, cx)
+                });
+                if handled {
+                    cx.stop_propagation();
+                }
+            }))
+            .into_any_element()
+    }
+
+    /// Continues, ends, indents, or outdents the Markdown list item or quote
+    /// at the caret of the block being edited (`shared::lists`).
+    pub(super) fn list_key(
+        &mut self,
+        key: ListKey,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.editor.read(cx).editable() {
+            return false;
+        }
+        let handled = crate::shared::lists::apply(&self.input, key, window, cx);
+        if handled {
+            self.input_changed(window, cx);
+        }
+        handled
+    }
+}

@@ -167,7 +167,7 @@ impl<T: Transport> Transfer for WebBackend<T> {
                 })
                 .collect::<Result<Vec<_>, String>>()?;
             let archive = super::zip::archive(&entries)?;
-            let file_name = format!("{}.zip", export_name(&name));
+            let file_name = format!("{}.zip", refmd_web_api::sanitize_export_name(&name));
             picker::download(&file_name, &archive)?;
             Ok(Some(ExportReport {
                 files: entries.len(),
@@ -179,61 +179,21 @@ impl<T: Transport> Transfer for WebBackend<T> {
     }
 }
 
-/// A file name valid on every platform, as the engine makes for exports.
-fn export_name(title: &str) -> String {
-    let name: String = title
-        .chars()
-        .map(|character| match character {
-            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
-            character if character.is_control() => '_',
-            character => character,
-        })
-        .collect();
-    let name = name.trim().trim_end_matches('.').to_owned();
-    if name.is_empty() {
-        "Export".into()
-    } else {
-        name
-    }
-}
-
 /// Choosing files and downloading, through the browser.
 #[cfg(target_arch = "wasm32")]
 pub(crate) mod picker {
-    use js_sys::{Array, Function, Object, Promise, Reflect, Uint8Array};
+    use js_sys::{Promise, Uint8Array};
+    use wasm_bindgen::JsValue;
     use wasm_bindgen::closure::Closure;
-    use wasm_bindgen::{JsCast as _, JsValue};
     use wasm_bindgen_futures::JsFuture;
 
+    use super::super::browser_io::{self, Offer, call, error, get, set};
     use super::TransferFile;
 
     /// Upper safety bound for a single file read in the browser; the actual
     /// server-configured attachment limit (`REFMD_MAX_ATTACHMENT_MB`) is
     /// enforced by the engine worker.
     const MAX_FILE: f64 = 1024.0 * 1024.0 * 1024.0;
-
-    fn get(target: &JsValue, name: &str) -> Result<JsValue, String> {
-        Reflect::get(target, &JsValue::from_str(name)).map_err(error)
-    }
-
-    fn set(target: &JsValue, name: &str, value: &JsValue) -> Result<(), String> {
-        Reflect::set(target, &JsValue::from_str(name), value)
-            .map(|_| ())
-            .map_err(error)
-    }
-
-    fn call(target: &JsValue, method: &str, arguments: &[JsValue]) -> Result<JsValue, String> {
-        let function: Function = get(target, method)?.dyn_into().map_err(error)?;
-        let arguments: Array = arguments.iter().collect();
-        Reflect::apply(&function, target, &arguments).map_err(error)
-    }
-
-    fn error(value: JsValue) -> String {
-        value
-            .as_string()
-            .or_else(|| get(&value, "message").ok()?.as_string())
-            .unwrap_or_else(|| "The browser refused.".to_owned())
-    }
 
     /// Lets the user pick a folder, such as a folder of notes, and reads its
     /// files; `None` when the user cancels.
@@ -425,21 +385,7 @@ pub(crate) mod picker {
 
     /// Offers bytes as a file to download.
     pub fn download(name: &str, bytes: &[u8]) -> Result<(), String> {
-        let global = js_sys::global();
-        let parts = Array::of1(&Uint8Array::from(bytes));
-        let options = Object::new();
-        set(&options, "type", &JsValue::from_str("application/zip"))?;
-        let blob_class: Function = get(&global, "Blob")?.dyn_into().map_err(error)?;
-        let blob = Reflect::construct(&blob_class, &Array::of2(&parts, &options)).map_err(error)?;
-        let url_class = get(&global, "URL")?;
-        let url = call(&url_class, "createObjectURL", &[blob])?;
-        let document = get(&global, "document")?;
-        let link = call(&document, "createElement", &[JsValue::from_str("a")])?;
-        set(&link, "href", &url)?;
-        set(&link, "download", &JsValue::from_str(name))?;
-        call(&link, "click", &[])?;
-        call(&url_class, "revokeObjectURL", &[url])?;
-        Ok(())
+        browser_io::offer(name, bytes, "application/zip", Offer::Download)
     }
 }
 

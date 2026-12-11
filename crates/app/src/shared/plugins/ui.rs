@@ -18,7 +18,7 @@ use super::processing;
 use super::view::{PluginView, PluginViewEvent};
 use super::{
     DocumentType, EditorPane, Host, PluginCommand, Processor, ProcessorKind, commands, document_id,
-    document_types, enabled, inserts, panes, parse_document_id, parse_kind, processors,
+    document_types, enabled, inserts, panes, parse_kind, processors,
 };
 use crate::i18n::{count, tr, tr_with};
 use crate::shared::model::ItemId;
@@ -1396,18 +1396,6 @@ impl<B: Hooks> Workbench<B> {
         documents.sort();
         documents.dedup();
         documents
-    }
-
-    /// Opens a document a plugin names, if it is in the selected workspace.
-    pub fn open_plugin_document(
-        &mut self,
-        document: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some((workspace, resource)) = parse_document_id(document) {
-            self.open_item(workspace, resource, window, cx);
-        }
     }
 
     /// Commands of enabled plugins placed in `menu` (section 6.1).

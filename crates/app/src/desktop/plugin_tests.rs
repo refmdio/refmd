@@ -48,6 +48,11 @@ fn settle(cx: &mut TestAppContext, what: &str, done: &dyn Fn(&mut TestAppContext
 fn plugins_contribute_document_types_panes_decorations_and_processing(cx: &mut TestAppContext) {
     init(cx);
     let Some(module) = sample_module() else {
+        assert!(
+            std::env::var_os("CI").is_none()
+                && std::env::var_os("REFMD_REQUIRE_PLUGIN_TESTS").is_none(),
+            "the sample plugin isn't built; run `(cd plugins && cargo build --target wasm32-unknown-unknown -p refmd-plugin-sample)`"
+        );
         eprintln!("the sample plugin isn't built; build plugins/ to run this test");
         return;
     };
@@ -785,6 +790,11 @@ fn typed_documents_open_without_a_split_view(cx: &mut TestAppContext) {
 fn plugins_open_views_of_their_own_and_their_documents(cx: &mut TestAppContext) {
     init(cx);
     let Some(module) = sample_module() else {
+        assert!(
+            std::env::var_os("CI").is_none()
+                && std::env::var_os("REFMD_REQUIRE_PLUGIN_TESTS").is_none(),
+            "the sample plugin isn't built; run `(cd plugins && cargo build --target wasm32-unknown-unknown -p refmd-plugin-sample)`"
+        );
         eprintln!("the sample plugin isn't built; build plugins/ to run this test");
         return;
     };
@@ -949,6 +959,11 @@ fn plugins_put_commands_in_the_ribbon_and_menus(cx: &mut TestAppContext) {
 
     init(cx);
     let Some(module) = sample_module() else {
+        assert!(
+            std::env::var_os("CI").is_none()
+                && std::env::var_os("REFMD_REQUIRE_PLUGIN_TESTS").is_none(),
+            "the sample plugin isn't built; run `(cd plugins && cargo build --target wasm32-unknown-unknown -p refmd-plugin-sample)`"
+        );
         eprintln!("the sample plugin isn't built; build plugins/ to run this test");
         return;
     };
@@ -1089,6 +1104,11 @@ fn plugins_put_commands_in_the_ribbon_and_menus(cx: &mut TestAppContext) {
 fn plugins_are_told_of_documents_opened_saved_and_changed(cx: &mut TestAppContext) {
     init(cx);
     let Some(module) = sample_module() else {
+        assert!(
+            std::env::var_os("CI").is_none()
+                && std::env::var_os("REFMD_REQUIRE_PLUGIN_TESTS").is_none(),
+            "the sample plugin isn't built; run `(cd plugins && cargo build --target wasm32-unknown-unknown -p refmd-plugin-sample)`"
+        );
         eprintln!("the sample plugin isn't built; build plugins/ to run this test");
         return;
     };

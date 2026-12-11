@@ -44,6 +44,11 @@ fn settle(cx: &mut TestAppContext, what: &str, done: &dyn Fn(&mut TestAppContext
 fn plugin_formats_import_and_export_beside_markdown(cx: &mut TestAppContext) {
     init(cx);
     let Some(module) = sample_module() else {
+        assert!(
+            std::env::var_os("CI").is_none()
+                && std::env::var_os("REFMD_REQUIRE_PLUGIN_TESTS").is_none(),
+            "the sample plugin isn't built; run `(cd plugins && cargo build --target wasm32-unknown-unknown -p refmd-plugin-sample)`"
+        );
         eprintln!("the sample plugin isn't built; build plugins/ to run this test");
         return;
     };

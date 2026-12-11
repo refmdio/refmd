@@ -1551,6 +1551,8 @@ impl<T: Transport> Hooks for WebBackend<T> {
 
 mod attachments;
 mod audit;
+#[cfg(target_arch = "wasm32")]
+mod browser_io;
 mod palette;
 mod panels;
 mod references;

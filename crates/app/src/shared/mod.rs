@@ -36,6 +36,7 @@ pub mod moving;
 pub mod nvim;
 pub mod nvim_config_view;
 pub mod open_mode_picker;
+pub mod palette;
 pub mod panels;
 pub mod panes;
 pub mod plugins;

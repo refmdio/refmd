@@ -395,21 +395,6 @@ pub fn side_details<B: Hooks + References>(
     workbench.shell.details = Some((document, details.into()));
 }
 
-/// The Tags and Links command above the open document.
-pub fn details_button<B: Hooks + References>(workbench: &WeakEntity<Workbench<B>>) -> AnyElement {
-    let workbench = workbench.clone();
-    Button::new("document-details")
-        .ghost()
-        .small()
-        .label(tr("tags.button"))
-        .on_click(move |_, window, cx| {
-            workbench
-                .update(cx, |this, cx| open_details(this, window, cx))
-                .ok();
-        })
-        .into_any_element()
-}
-
 #[cfg(test)]
 #[path = "tags_tests.rs"]
 mod tests;

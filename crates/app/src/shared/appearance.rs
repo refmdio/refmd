@@ -12,7 +12,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use futures::future::LocalBoxFuture;
-use gpui_kit::component::{Theme, ThemeConfig, ThemeMode, ThemeRegistry, ThemeSet};
+use gpui_kit::component::{Theme, ThemeConfig, ThemeMode, ThemeRegistry};
 use gpui_kit::*;
 use serde_json::{Value, json};
 
@@ -1235,11 +1235,6 @@ impl Appearance {
             diagram_bg: rgb(diagram.background),
         }
     }
-}
-
-/// The built-in themes as sets, for listing.
-pub fn built_in_sets() -> Vec<ThemeSet> {
-    vec![theme_builtin::high_contrast()]
 }
 
 #[cfg(test)]
