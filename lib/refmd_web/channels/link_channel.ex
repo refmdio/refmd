@@ -12,17 +12,10 @@ defmodule RefmdWeb.LinkChannel do
   use Phoenix.Channel
 
   alias Refmd.Protocol
-  alias Refmd.Sync.{Guests, Scopes}
+  alias Refmd.Sync.{Guests, ObjectType}
   alias RefmdWeb.{PrincipalLogs, ScopeStream}
 
-  @authorization_entry 16
-  @resource_keys 19
-  @resource_key_excerpt 20
-  @link_keys 21
-  @guest_certificate 22
-  @guest_profile 23
-  @guest_key_delivery 24
-  @content [25, 26, 27, 28]
+  require ObjectType
 
   @impl true
   def join("link:" <> encoded, params, socket) do
@@ -32,21 +25,18 @@ defmodule RefmdWeb.LinkChannel do
          {:ok, workspace} <- ScopeStream.decode_id(workspace64),
          {:ok, link} <- ScopeStream.decode_id(link64),
          true <- workspace == guest.workspace and link == guest.link,
-         :ok <- active(workspace, link),
+         true <- Guests.link_active?(workspace, link),
          :ok <- RefmdWeb.ChannelLimits.admit(socket, :joined) do
       socket =
         socket
         |> assign(:coverage, coverage(workspace, link))
-        |> then(fn socket ->
-          ScopeStream.start(
-            socket,
-            :workspace,
-            workspace,
-            ScopeStream.after_position(params),
-            &visible?(socket_coverage(&1, socket), guest, &1),
-            &expand(socket_coverage(&1, socket), &1)
-          )
-        end)
+        |> ScopeStream.start(
+          :workspace,
+          workspace,
+          ScopeStream.after_position(params),
+          &visible?(&1.assigns.coverage, guest, &2),
+          &expand(&1.assigns.coverage, &2)
+        )
         |> PrincipalLogs.follow(PrincipalLogs.principals(workspace))
 
       {:ok, socket}
@@ -55,53 +45,36 @@ defmodule RefmdWeb.LinkChannel do
     end
   end
 
-  # The coverage is read through the process dictionary, so that the filter
-  # closures see updates made after the join.
-  defp socket_coverage(_row, socket), do: Process.get(:coverage, socket.assigns.coverage)
-
   defp coverage(workspace, link) do
     resources = Guests.covered_resources(workspace, link)
 
-    coverage = %{
+    %{
       resources: resources,
       links: Guests.covering_links(workspace, resources),
       link: link
     }
-
-    Process.put(:coverage, coverage)
-    coverage
-  end
-
-  defp active(workspace, link) do
-    with {:ok, view} when view != nil <- Scopes.view(:workspace, workspace),
-         %{revoked: false} <-
-           Enum.find(Protocol.workspace_view_state(view).links, &(&1.link == link)) do
-      :ok
-    else
-      _ -> :error
-    end
   end
 
   defp visible?(coverage, guest, row) do
     case row.object_type do
-      @authorization_entry ->
+      ObjectType.authorization_entry() ->
         true
 
       # The link keys of every link that covers a resource of this link, so
       # that the guest can verify what the guests of those links sign.
-      @link_keys ->
+      ObjectType.link_keys() ->
         MapSet.member?(coverage.links, row.link)
 
-      @resource_keys ->
+      ObjectType.resource_keys() ->
         Enum.any?(row.resource_ids, &MapSet.member?(coverage.resources, &1))
 
-      type when type in [@guest_certificate, @guest_profile] ->
+      type when type in [ObjectType.guest_certificate(), ObjectType.guest_profile()] ->
         MapSet.member?(coverage.links, row.link)
 
-      @guest_key_delivery ->
+      ObjectType.guest_key_delivery() ->
         row.recipient_guest == guest.certificate
 
-      type when type in @content ->
+      type when type in ObjectType.guest_content_types() ->
         MapSet.member?(coverage.resources, row.resource_id)
 
       _ ->
@@ -110,10 +83,10 @@ defmodule RefmdWeb.LinkChannel do
   end
 
   # Resource key batches are delivered as excerpts of the covered items.
-  defp expand(coverage, %{object_type: @resource_keys} = row) do
+  defp expand(coverage, %{object_type: ObjectType.resource_keys()} = row) do
     row.bytes
     |> Protocol.resource_key_excerpts(MapSet.to_list(coverage.resources))
-    |> Enum.map(&%{row | object_type: @resource_key_excerpt, bytes: &1})
+    |> Enum.map(&%{row | object_type: ObjectType.resource_key_excerpt(), bytes: &1})
   end
 
   defp expand(_coverage, row), do: [row]
@@ -122,11 +95,17 @@ defmodule RefmdWeb.LinkChannel do
   # Guests submit their profile, content changes, attachment manifests,
   # comments, activity entries, and notifications; never keys, entries, or
   # certificates.
-  @guest_types [23, 25, 26, 27, 28, 29, 30]
-
   def handle_in("submit", {:binary, submission}, socket) do
     {:workspace, workspace} = socket.assigns.scope
-    ScopeStream.submit_allowed(socket, :workspace, workspace, submission, nil, @guest_types)
+
+    ScopeStream.submit_allowed(
+      socket,
+      :workspace,
+      workspace,
+      submission,
+      nil,
+      ObjectType.guest_types()
+    )
   end
 
   def handle_in("account_records", {:binary, <<account::binary-size(16), from::64>>}, socket) do
@@ -147,18 +126,20 @@ defmodule RefmdWeb.LinkChannel do
 
     # New link keys change what the guest covers; a revocation ends the
     # channel.
-    if Enum.any?(entries, &(&1.type == @link_keys)) do
-      socket = assign(socket, :coverage, coverage(workspace, socket.assigns.guest.link))
-      Process.put(:coverage, socket.assigns.coverage)
-    end
+    socket =
+      if Enum.any?(entries, &(&1.type == ObjectType.link_keys())) do
+        assign(socket, :coverage, coverage(workspace, socket.assigns.guest.link))
+      else
+        socket
+      end
 
     socket =
       socket
       |> ScopeStream.stored(entries)
       |> PrincipalLogs.follow(Enum.flat_map(entries, &Map.get(&1.summary, :accounts, [])))
 
-    if Enum.any?(entries, &(&1.type == @authorization_entry)) and
-         active(workspace, socket.assigns.guest.link) != :ok do
+    if Enum.any?(entries, &(&1.type == ObjectType.authorization_entry())) and
+         not Guests.link_active?(workspace, socket.assigns.guest.link) do
       push(socket, "removed", %{})
       {:stop, :normal, socket}
     else

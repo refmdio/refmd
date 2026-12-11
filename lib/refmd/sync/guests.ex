@@ -9,9 +9,9 @@ defmodule Refmd.Sync.Guests do
 
   alias Refmd.Protocol
   alias Refmd.Repo
-  alias Refmd.Sync.{Codec, Scopes}
+  alias Refmd.Sync.{Codec, ObjectType, Scopes}
 
-  @guest_certificate 22
+  require ObjectType
 
   @doc """
   Registers the guest whose encoded `GuestCertificate` is `certificate` with
@@ -179,7 +179,7 @@ defmodule Refmd.Sync.Guests do
   end
 
   defp store_certificate(workspace, link, certificate) do
-    submission = Codec.encode_submission([{@guest_certificate, certificate}])
+    submission = Codec.encode_submission([{ObjectType.guest_certificate(), certificate}])
 
     with {:ok, [position]} <- Scopes.submit(:workspace, workspace, submission, nil),
          %{recipient_guest: hash, link: ^link} <- stored(workspace, position) do
@@ -199,12 +199,27 @@ defmodule Refmd.Sync.Guests do
     )
   end
 
+  @doc "Whether `link` in `workspace` currently exists and is not revoked."
+  @spec link_active?(binary(), binary()) :: boolean()
+  def link_active?(workspace, link) do
+    case Scopes.view(:workspace, workspace) do
+      {:ok, view} when view != nil ->
+        match?(
+          %{revoked: false},
+          Enum.find(Protocol.workspace_view_state(view).links, &(&1.link == link))
+        )
+
+      _ ->
+        false
+    end
+  end
+
   @doc "The resources that the link keys of a link cover."
   @spec covered_resources(binary(), binary()) :: MapSet.t(binary())
   def covered_resources(workspace, link) do
     from(o in "objects",
       where: o.scope_kind == "workspace" and o.scope_id == ^workspace and o.link == ^link,
-      where: o.object_type == 21,
+      where: o.object_type == ^ObjectType.link_keys(),
       select: o.resource_ids
     )
     |> Repo.all()
@@ -218,7 +233,9 @@ defmodule Refmd.Sync.Guests do
     resources = MapSet.to_list(resources)
 
     from(o in "objects",
-      where: o.scope_kind == "workspace" and o.scope_id == ^workspace and o.object_type == 21,
+      where:
+        o.scope_kind == "workspace" and o.scope_id == ^workspace and
+          o.object_type == ^ObjectType.link_keys(),
       where: fragment("? && ?", o.resource_ids, type(^resources, {:array, :binary})),
       select: o.link
     )

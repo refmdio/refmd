@@ -8,12 +8,12 @@ defmodule RefmdWeb.ScopeStream do
   backed up, so memory stays bounded however large the scope is.
   """
 
-  import Ecto.Query
   import Phoenix.Channel, only: [push: 3]
   import Phoenix.Socket, only: [assign: 3]
 
-  alias Refmd.Repo
-  alias Refmd.Sync.{Codec, Scopes}
+  alias Refmd.Sync.{Codec, ObjectType, Objects, Scopes}
+
+  require ObjectType
 
   # Rows of metadata read per catch-up step, and the most bytes loaded and
   # pushed at once (one larger object is pushed alone).
@@ -33,7 +33,7 @@ defmodule RefmdWeb.ScopeStream do
   dropped: each catch-up step reads the database after them, so it delivers
   those objects itself.
   """
-  def start(socket, kind, id, cursor, visible?, expand \\ &List.wrap/1) do
+  def start(socket, kind, id, cursor, visible?, expand \\ &default_expand/2) do
     Phoenix.PubSub.subscribe(Refmd.PubSub, Scopes.topic(kind, id))
     send(self(), :catch_up)
 
@@ -44,6 +44,11 @@ defmodule RefmdWeb.ScopeStream do
     |> assign(:visible?, visible?)
     |> assign(:expand, expand)
   end
+
+  defp default_expand(_socket, row), do: [row]
+
+  defp call_filter(fun, socket, row) when is_function(fun, 2), do: fun.(socket, row)
+  defp call_filter(fun, _socket, row) when is_function(fun, 1), do: fun.(row)
 
   @doc "Runs one step of the catch-up, and schedules the next until done."
   def catch_up(socket) do
@@ -68,7 +73,7 @@ defmodule RefmdWeb.ScopeStream do
     {kind, id} = socket.assigns.scope
     rows = page(kind, id, socket.assigns.position)
     complete? = length(rows) < @page
-    visible = Enum.filter(rows, fn row -> socket.assigns.visible?.(row) end)
+    visible = Enum.filter(rows, fn row -> call_filter(socket.assigns.visible?, socket, row) end)
 
     chunks = chunk_by_size(visible)
     count = length(chunks)
@@ -76,7 +81,11 @@ defmodule RefmdWeb.ScopeStream do
     chunks
     |> Enum.with_index(1)
     |> Enum.each(fn {chunk, index} ->
-      objects = chunk |> load_bytes() |> Enum.flat_map(fn row -> socket.assigns.expand.(row) end)
+      objects =
+        chunk
+        |> Objects.load_bytes()
+        |> Enum.flat_map(fn row -> call_filter(socket.assigns.expand, socket, row) end)
+
       push_batch(socket, objects, complete? and index == count)
     end)
 
@@ -94,34 +103,7 @@ defmodule RefmdWeb.ScopeStream do
   end
 
   # Metadata of the next page of retained objects, without their bytes.
-  defp page(kind, id, cursor) do
-    from(o in "objects",
-      where: o.scope_kind == ^to_string(kind) and o.scope_id == ^id,
-      where: o.position > ^cursor and is_nil(o.deleted_at),
-      order_by: o.position,
-      limit: @page,
-      select: %{
-        id: o.id,
-        size: fragment("octet_length(?)", o.bytes),
-        position: o.position,
-        stored_at: o.stored_at,
-        object_type: o.object_type,
-        recipient_account: o.recipient_account,
-        recipient_guest: o.recipient_guest,
-        resource_ids: o.resource_ids,
-        resource_id: o.resource_id,
-        link: o.link
-      }
-    )
-    |> Repo.all()
-    |> Enum.map(fn row ->
-      %{
-        row
-        | stored_at:
-            DateTime.to_unix(DateTime.from_naive!(row.stored_at, "Etc/UTC"), :millisecond)
-      }
-    end)
-  end
+  defp page(kind, id, cursor), do: Objects.metadata_page(kind, id, cursor, @page)
 
   # Groups rows into chunks of at most 4 MiB of bytes.
   defp chunk_by_size(rows) do
@@ -138,17 +120,6 @@ defmodule RefmdWeb.ScopeStream do
         {chunk, _} -> {:cont, Enum.reverse(chunk), {[], 0}}
       end
     )
-  end
-
-  defp load_bytes(rows) do
-    ids = Enum.map(rows, & &1.id)
-
-    bytes =
-      from(o in "objects", where: o.id in ^ids, select: {o.id, o.bytes})
-      |> Repo.all()
-      |> Map.new()
-
-    Enum.map(rows, &Map.put(&1, :bytes, Map.fetch!(bytes, &1.id)))
   end
 
   @doc "Pushes objects that a scope server announced as stored."
@@ -179,8 +150,8 @@ defmodule RefmdWeb.ScopeStream do
       _ ->
         objects =
           fresh
-          |> Enum.filter(fn row -> socket.assigns.visible?.(row) end)
-          |> Enum.flat_map(fn row -> socket.assigns.expand.(row) end)
+          |> Enum.filter(fn row -> call_filter(socket.assigns.visible?, socket, row) end)
+          |> Enum.flat_map(fn row -> call_filter(socket.assigns.expand, socket, row) end)
 
         push_batch(socket, objects, true)
         assign(socket, :position, List.last(fresh).position)
@@ -220,7 +191,6 @@ defmodule RefmdWeb.ScopeStream do
     end
   end
 
-  @notification 30
   # Notifications one sender may submit to one workspace (docs/sync.md,
   # section 13): enough for mentioning every member of a large workspace
   # several times, few enough that a member or guest cannot flood the others.
@@ -233,12 +203,13 @@ defmodule RefmdWeb.ScopeStream do
   later.
   """
   def notification_budget(sender, workspace, objects) do
-    count = Enum.count(objects, fn {type, _bytes} -> type == @notification end)
+    count = Enum.count(objects, fn {type, _bytes} -> type == ObjectType.notification() end)
 
     if count == 0 do
       :ok
     else
-      index = Enum.find_index(objects, fn {type, _bytes} -> type == @notification end)
+      index =
+        Enum.find_index(objects, fn {type, _bytes} -> type == ObjectType.notification() end)
 
       allowed? =
         Enum.all?(@notification_limits, fn {scale, limit} ->

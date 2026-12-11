@@ -20,12 +20,9 @@ defmodule RefmdWeb.AccountChannel do
 
   use Phoenix.Channel
 
-  import Ecto.Query
-
   alias Refmd.Accounts
   alias Refmd.Accounts.Invitations
-  alias Refmd.Repo
-  alias Refmd.Sync.{Enrollments, Memberships, Scopes}
+  alias Refmd.Sync.{Enrollments, Memberships, Objects, Scopes}
   alias RefmdWeb.{Presence, ScopeStream}
 
   intercept ["presence_diff"]
@@ -68,15 +65,8 @@ defmodule RefmdWeb.AccountChannel do
   end
 
   defp unclaimed?(account) do
-    stored? =
-      from(o in "objects",
-        where: o.scope_kind == "account" and o.scope_id == ^account,
-        select: 1,
-        limit: 1
-      )
-      |> Repo.exists?()
-
-    not stored? and match?({:error, _}, Accounts.get_user_by_account(account))
+    not Objects.exists?(:account, account) and
+      match?({:error, _}, Accounts.get_user_by_account(account))
   end
 
   @impl true

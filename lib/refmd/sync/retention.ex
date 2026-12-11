@@ -13,13 +13,10 @@ defmodule Refmd.Sync.Retention do
   import Ecto.Query
 
   alias Refmd.{Protocol, Repo, Storage}
-  alias Refmd.Sync.Scopes
+  alias Refmd.Sync.{ObjectType, Scopes}
 
-  @update_batch 25
-  @snapshot 26
-  @attachment_manifest 27
-  @notification 30
-  @enrollment_messages [3, 4, 5]
+  require ObjectType
+
   @day_ms 24 * 60 * 60 * 1000
   @message_days 30
 
@@ -90,7 +87,7 @@ defmodule Refmd.Sync.Retention do
   defp resources_with_snapshots(workspace) do
     from(o in "objects",
       where: o.scope_kind == "workspace" and o.scope_id == ^workspace,
-      where: o.object_type == @snapshot and is_nil(o.deleted_at),
+      where: o.object_type == ^ObjectType.snapshot() and is_nil(o.deleted_at),
       distinct: true,
       select: o.resource_id
     )
@@ -104,7 +101,7 @@ defmodule Refmd.Sync.Retention do
       from(o in "objects",
         where:
           o.scope_kind == "workspace" and o.scope_id == ^workspace and o.resource_id == ^resource,
-        where: o.object_type == @snapshot and is_nil(o.deleted_at),
+        where: o.object_type == ^ObjectType.snapshot() and is_nil(o.deleted_at),
         order_by: o.position,
         select: %{id: o.id, bytes: o.bytes, stored_at: o.stored_at}
       )
@@ -123,7 +120,8 @@ defmodule Refmd.Sync.Retention do
             o.scope_kind == "workspace" and o.scope_id == ^workspace and
               o.resource_id == ^resource,
           where:
-            o.object_type == @update_batch and is_nil(o.deleted_at) and o.stored_at < ^cutoff,
+            o.object_type == ^ObjectType.update_batch() and is_nil(o.deleted_at) and
+              o.stored_at < ^cutoff,
           select: {o.id, o.signer_certificate, o.header_sequence}
         )
         |> Repo.all()
@@ -169,9 +167,10 @@ defmodule Refmd.Sync.Retention do
   # stored (docs/sync.md, section 3.2).
   defp delete_messages(now) do
     cutoff = DateTime.add(now, -@message_days * @day_ms, :millisecond)
+    types = [ObjectType.notification() | ObjectType.enrollment_messages()]
 
     from(o in "objects",
-      where: o.object_type in ^[@notification | @enrollment_messages],
+      where: o.object_type in ^types,
       where: is_nil(o.deleted_at) and o.stored_at < ^cutoff,
       select: o.id
     )
@@ -185,7 +184,7 @@ defmodule Refmd.Sync.Retention do
       from(o in "objects",
         where:
           o.scope_kind == "workspace" and o.scope_id == ^workspace and o.resource_id == ^resource,
-        where: o.object_type == @attachment_manifest and is_nil(o.deleted_at),
+        where: o.object_type == ^ObjectType.attachment_manifest() and is_nil(o.deleted_at),
         select: o.bytes
       )
       |> Repo.all()

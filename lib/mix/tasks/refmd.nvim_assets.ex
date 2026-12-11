@@ -59,7 +59,7 @@ defmodule Mix.Tasks.Refmd.NvimAssets do
     File.mkdir_p!(@out)
 
     Enum.reduce_while(@assets, :ok, fn asset, :ok ->
-      case fetch(asset) do
+      case Mix.Refmd.AssetFetch.fetch(@cache, asset) do
         {:ok, cached_path, data} ->
           dest = Path.join(@out, asset.name)
           File.cp!(cached_path, dest)
@@ -98,52 +98,6 @@ defmodule Mix.Tasks.Refmd.NvimAssets do
         end)
     }
 
-    File.write!(Path.join(@out, "manifest.json"), JSON.encode!(manifest))
-  end
-
-  defp fetch(asset) do
-    path = Path.join(@cache, asset.name)
-
-    with :ok <- download(asset.url, path),
-         {:ok, data} <- File.read(path) do
-      digest = :crypto.hash(:sha256, data) |> Base.encode16(case: :lower)
-
-      if digest == asset.sha256 do
-        {:ok, path, data}
-      else
-        File.rm(path)
-        {:error, "#{asset.name} has SHA-256 #{digest}, not #{asset.sha256}"}
-      end
-    end
-  end
-
-  defp download(url, path) do
-    if File.exists?(path) do
-      :ok
-    else
-      Mix.shell().info("Downloading #{url}")
-      File.mkdir_p!(Path.dirname(path))
-      {:ok, _} = Application.ensure_all_started([:inets, :ssl])
-
-      ssl = [
-        verify: :verify_peer,
-        cacerts: :public_key.cacerts_get(),
-        customize_hostname_check: [match_fun: :public_key.pkix_verify_hostname_match_fun(:https)]
-      ]
-
-      case :httpc.request(:get, {String.to_charlist(url), []}, [ssl: ssl, timeout: 120_000],
-             body_format: :binary
-           ) do
-        {:ok, {{_, 200, _}, _, body}} ->
-          File.write!(path <> ".part", body)
-          File.rename!(path <> ".part", path)
-
-        {:ok, {{_, status, _}, _, _}} ->
-          {:error, "#{url} answered #{status}"}
-
-        {:error, reason} ->
-          {:error, "#{url}: #{inspect(reason)}"}
-      end
-    end
+    File.write!(Path.join(@out, "manifest.json"), Jason.encode!(manifest))
   end
 end

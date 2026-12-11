@@ -95,8 +95,8 @@ defmodule Mix.Tasks.Refmd.WebFonts do
   defp build do
     fonts =
       Enum.reduce_while(@fonts, {:ok, []}, fn font, {:ok, fonts} ->
-        with {:ok, source} <- fetch(font.source),
-             {:ok, license} <- fetch(font.license) do
+        with {:ok, source, _} <- Mix.Refmd.AssetFetch.fetch(@cache, font.source),
+             {:ok, license, _} <- Mix.Refmd.AssetFetch.fetch(@cache, font.license) do
           {:cont, {:ok, fonts ++ [plan(font, source, license)]}}
         else
           error -> {:halt, error}
@@ -130,54 +130,6 @@ defmodule Mix.Tasks.Refmd.WebFonts do
   defp catalog(language) do
     own = Path.join(@locales, "#{language}.yml")
     if File.exists?(own), do: own, else: Path.join(@locales, "app.yml")
-  end
-
-  # The cached file of `item`, downloaded first if needed; its hash is
-  # checked either way.
-  defp fetch(item) do
-    path = Path.join(@cache, item.name)
-
-    with :ok <- download(item.url, path),
-         {:ok, data} <- File.read(path) do
-      digest = :crypto.hash(:sha256, data) |> Base.encode16(case: :lower)
-
-      if digest == item.sha256 do
-        {:ok, path}
-      else
-        File.rm(path)
-        {:error, "#{item.name} has SHA-256 #{digest}, not #{item.sha256}"}
-      end
-    end
-  end
-
-  defp download(url, path) do
-    if File.exists?(path) do
-      :ok
-    else
-      Mix.shell().info("Downloading #{url}")
-      File.mkdir_p!(Path.dirname(path))
-      {:ok, _} = Application.ensure_all_started([:inets, :ssl])
-
-      ssl = [
-        verify: :verify_peer,
-        cacerts: :public_key.cacerts_get(),
-        customize_hostname_check: [match_fun: :public_key.pkix_verify_hostname_match_fun(:https)]
-      ]
-
-      case :httpc.request(:get, {String.to_charlist(url), []}, [ssl: ssl, timeout: 120_000],
-             body_format: :binary
-           ) do
-        {:ok, {{_, 200, _}, _, body}} ->
-          File.write!(path <> ".part", body)
-          File.rename!(path <> ".part", path)
-
-        {:ok, {{_, status, _}, _, _}} ->
-          {:error, "#{url} answered #{status}"}
-
-        {:error, reason} ->
-          {:error, "#{url}: #{inspect(reason)}"}
-      end
-    end
   end
 
   defp subset(plan) do

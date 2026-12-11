@@ -8,12 +8,11 @@ defmodule RefmdWeb.WorkspaceChannel do
 
   import Ecto.Query
 
-  alias Refmd.Protocol
   alias Refmd.Repo
-  alias Refmd.Sync.{Codec, Scopes}
+  alias Refmd.Sync.{Codec, Memberships, ObjectType, Objects, Trash}
   alias RefmdWeb.{PrincipalLogs, ScopeStream}
 
-  @authorization_entry 16
+  require ObjectType
 
   # A user whose first client has not yet created its account has no
   # workspaces.
@@ -34,7 +33,7 @@ defmodule RefmdWeb.WorkspaceChannel do
         |> ScopeStream.start(:workspace, workspace, ScopeStream.after_position(params), visible?)
         |> PrincipalLogs.follow(PrincipalLogs.principals(workspace))
 
-      Phoenix.PubSub.subscribe(Refmd.PubSub, trash_topic(workspace))
+      Phoenix.PubSub.subscribe(Refmd.PubSub, Trash.topic(workspace))
       send(self(), :trash_state)
       {:ok, socket}
     else
@@ -71,40 +70,18 @@ defmodule RefmdWeb.WorkspaceChannel do
   # A workspace that does not exist yet may be joined to create it; its scope
   # server starts with the first submission.
   defp authorize(workspace, account) do
-    if exists?(workspace) do
-      case Scopes.view(:workspace, workspace) do
-        {:ok, view} when view != nil ->
-          if member?(view, account), do: {:ok, :joined}, else: {:error, :not_member, workspace}
-
-        _ ->
-          :error
-      end
+    if Objects.exists?(:workspace, workspace) do
+      if Memberships.member?(workspace, account),
+        do: {:ok, :joined},
+        else: {:error, :not_member, workspace}
     else
       {:ok, :creating}
     end
   end
 
-  defp exists?(workspace) do
-    from(o in "objects",
-      where: o.scope_kind == "workspace" and o.scope_id == ^workspace,
-      select: 1,
-      limit: 1
-    )
-    |> Repo.exists?()
-  end
-
-  defp member?(view, account) do
-    view
-    |> Protocol.workspace_view_state()
-    |> Map.fetch!(:members)
-    |> Enum.any?(fn {member, _role, _permissions} -> member == account end)
-  end
-
   # Guest certificates are stored only through guest registration, which
   # checks the link's access token, expiry, and guest limit, and excerpts
   # are made by the server.
-  @member_types [16, 17, 18, 19, 21, 23, 24, 25, 26, 27, 28, 29, 30, 31]
-  @guest_certificate 22
 
   @doc """
   Whether a member's device receives a stored object (`docs/sync.md`, section
@@ -113,7 +90,7 @@ defmodule RefmdWeb.WorkspaceChannel do
   guests' changes and to send them keys.
   """
   def visible?(object, account) do
-    (object.recipient_guest == nil or object.object_type == @guest_certificate) and
+    (object.recipient_guest == nil or object.object_type == ObjectType.guest_certificate()) and
       object.recipient_account in [nil, account]
   end
 
@@ -121,7 +98,15 @@ defmodule RefmdWeb.WorkspaceChannel do
   def handle_in("submit", {:binary, submission}, socket) do
     {:workspace, workspace} = socket.assigns.scope
     account = socket.assigns.account
-    ScopeStream.submit_allowed(socket, :workspace, workspace, submission, account, @member_types)
+
+    ScopeStream.submit_allowed(
+      socket,
+      :workspace,
+      workspace,
+      submission,
+      account,
+      ObjectType.member_types()
+    )
   end
 
   def handle_in("account_records", {:binary, <<account::binary-size(16), from::64>>}, socket) do
@@ -183,12 +168,9 @@ defmodule RefmdWeb.WorkspaceChannel do
 
     case Refmd.Sync.ServerRequests.accept(request, [operation]) do
       {:ok, %{workspace: ^workspace, account: account, resource: resource}} ->
-        if resource?(workspace, resource) do
-          apply_trash(event, workspace, resource, account)
-          Phoenix.PubSub.broadcast(Refmd.PubSub, trash_topic(workspace), :trash_state)
-          {:reply, {:ok, %{}}, socket}
-        else
-          {:reply, {:error, %{reason: "invalid"}}, socket}
+        case Trash.apply_operation(operation, workspace, resource, account) do
+          :ok -> {:reply, {:ok, %{}}, socket}
+          {:error, :not_found} -> {:reply, {:error, %{reason: "invalid"}}, socket}
         end
 
       {:ok, _other_workspace} ->
@@ -201,17 +183,6 @@ defmodule RefmdWeb.WorkspaceChannel do
 
   def handle_in(_event, _payload, socket), do: {:reply, {:error, %{reason: "invalid"}}, socket}
 
-  defp trash_topic(workspace), do: "trash:" <> Base.url_encode64(workspace, padding: false)
-
-  # Only resources that have stored objects can be marked.
-  defp resource?(workspace, resource) do
-    from(o in "objects",
-      where: o.scope_kind == "workspace" and o.scope_id == ^workspace,
-      where: fragment("? = ANY(?)", ^resource, o.resource_ids)
-    )
-    |> Repo.exists?()
-  end
-
   # Members see every trash marker, with the account that set it, so that
   # their clients restore resources whose signed metadata is not in the
   # trash (docs/sync.md, section 8.4).
@@ -220,44 +191,17 @@ defmodule RefmdWeb.WorkspaceChannel do
     encode = &Base.url_encode64(&1, padding: false)
 
     trashed =
-      from(t in "trashed_resources",
-        where: t.workspace == ^workspace,
-        order_by: t.trashed_at,
-        select: {t.resource, t.trashed_at, t.trashed_by}
-      )
-      |> Repo.all()
-      |> Enum.map(fn {resource, since, by} ->
+      workspace
+      |> Trash.list()
+      |> Enum.map(fn %{resource: resource, since_ms: since_ms, by: by} ->
         %{
           resource: encode.(resource),
-          since: since |> DateTime.from_naive!("Etc/UTC") |> DateTime.to_unix(:millisecond),
+          since: since_ms,
           by: by && encode.(by)
         }
       end)
 
     push(socket, "trash_state", %{trashed: trashed})
-  end
-
-  defp apply_trash("trash", workspace, resource, account) do
-    Refmd.Sync.TrashedResource
-    |> Ash.Changeset.for_create(:trash, %{
-      workspace: workspace,
-      resource: resource,
-      trashed_by: account
-    })
-    |> Ash.create!(authorize?: false)
-  end
-
-  defp apply_trash("restore", workspace, resource, _account) do
-    from(t in "trashed_resources", where: t.workspace == ^workspace and t.resource == ^resource)
-    |> Repo.delete_all()
-  end
-
-  defp apply_trash("purge", workspace, resource, _account) do
-    trashed? =
-      from(t in "trashed_resources", where: t.workspace == ^workspace and t.resource == ^resource)
-      |> Repo.exists?()
-
-    if trashed?, do: Refmd.Sync.Retention.delete_resource(workspace, resource)
   end
 
   @impl true
@@ -278,7 +222,8 @@ defmodule RefmdWeb.WorkspaceChannel do
       |> PrincipalLogs.follow(Enum.flat_map(entries, &Map.get(&1.summary, :accounts, [])))
 
     # A principal removed by an entry loses the channel at once.
-    if Enum.any?(entries, &(&1.type == @authorization_entry)) and not still_member?(socket) do
+    if Enum.any?(entries, &(&1.type == ObjectType.authorization_entry())) and
+         not still_member?(socket) do
       push(socket, "removed", %{})
       {:stop, :normal, socket}
     else
@@ -290,10 +235,6 @@ defmodule RefmdWeb.WorkspaceChannel do
 
   defp still_member?(socket) do
     {:workspace, workspace} = socket.assigns.scope
-
-    case Scopes.view(:workspace, workspace) do
-      {:ok, view} when view != nil -> member?(view, socket.assigns.account)
-      _ -> false
-    end
+    Memberships.member?(workspace, socket.assigns.account)
   end
 end

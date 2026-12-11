@@ -8,8 +8,19 @@ defmodule Refmd.Accounts.Passkeys do
   require Ash.Query
 
   alias Refmd.Accounts.{Passkey, User}
+  alias Refmd.Repo
+  import Ecto.Query, only: [from: 2]
 
   @algorithms [-7, -8, -257]
+
+  @doc "Returns the number of registered passkeys for `user`."
+  def count_for_user(%User{id: user_id}) do
+    from(p in "passkeys",
+      where: p.user_id == type(^user_id, Ecto.UUID),
+      select: count(p.id)
+    )
+    |> Repo.one()
+  end
 
   @doc "A registration challenge and the options for `navigator.credentials.create`."
   def registration_options(%User{} = user, origin) do

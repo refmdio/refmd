@@ -10,9 +10,10 @@ defmodule Refmd.Sync.Memberships do
 
   alias Refmd.Protocol
   alias Refmd.Repo
-  alias Refmd.Sync.Scopes
+  alias Refmd.Sync.{ObjectType, Scopes}
 
-  @authorization_entry 16
+  require ObjectType
+
   @manage_members 9
 
   @doc "The PubSub topic on which changes to an account's memberships are announced."
@@ -22,7 +23,7 @@ defmodule Refmd.Sync.Memberships do
   @spec list(binary()) :: [binary()]
   def list(account) do
     from(o in "objects",
-      where: o.scope_kind == "workspace" and o.object_type == @authorization_entry,
+      where: o.scope_kind == "workspace" and o.object_type == ^ObjectType.authorization_entry(),
       where: fragment("? = ANY(?)", ^account, o.account_ids),
       distinct: true,
       select: o.scope_id

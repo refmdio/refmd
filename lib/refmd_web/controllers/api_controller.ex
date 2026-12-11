@@ -6,14 +6,9 @@ defmodule RefmdWeb.ApiController do
 
   use RefmdWeb, :controller
 
-  import Ecto.Query
-
   alias Refmd.Accounts
-  alias Refmd.Accounts.Invitations
-  alias Refmd.Repo
-  alias Refmd.Sync.Codec
-
-  @account_record 1
+  alias Refmd.Accounts.{Invitations, Passkeys, Password}
+  alias Refmd.Sync.Objects
 
   def socket_token(conn, _params) do
     user = conn.assigns.current_user
@@ -35,13 +30,7 @@ defmodule RefmdWeb.ApiController do
   @doc "Returns the signed-in user's configured and available sign-in methods."
   def auth_methods(conn, _params) do
     user = conn.assigns.current_user
-
-    passkey_count =
-      from(p in "passkeys",
-        where: p.user_id == type(^user.id, Ecto.UUID),
-        select: count(p.id)
-      )
-      |> Repo.one()
+    passkey_count = Passkeys.count_for_user(user)
 
     oidc_provider =
       case Accounts.Methods.oidc_provider() do
@@ -64,55 +53,37 @@ defmodule RefmdWeb.ApiController do
   """
   def set_password(conn, params) do
     user = conn.assigns.current_user
-    password = params["password"]
-    confirmation = params["password_confirmation"]
-    current = params["current_password"]
 
-    cond do
-      not Accounts.Methods.enabled?(:password) ->
+    case Password.change(
+           user,
+           params["password"],
+           params["password_confirmation"],
+           params["current_password"]
+         ) do
+      {:ok, updated} ->
+        conn =
+          if get_session(conn, "user_token"),
+            do: RefmdWeb.Session.sign_in(conn, updated),
+            else: conn
+
+        json(conn, %{has_password: true})
+
+      {:error, :forbidden} ->
         forbidden(conn)
 
-      not is_binary(password) or not is_binary(confirmation) ->
-        conn |> put_status(422) |> json(%{error: "invalid_password"})
-
-      String.length(password) < 12 ->
-        conn |> put_status(422) |> json(%{error: "password_too_short"})
-
-      password != confirmation ->
-        conn |> put_status(422) |> json(%{error: "password_mismatch"})
-
-      is_binary(user.hashed_password) and user.hashed_password != "" and
-          not valid_current_password?(current, user.hashed_password) ->
-        conn |> put_status(422) |> json(%{error: "current_password_invalid"})
-
-      true ->
-        case Accounts.set_password(user, password, confirmation, authorize?: false) do
-          {:ok, updated} ->
-            conn =
-              if get_session(conn, "user_token"),
-                do: RefmdWeb.Session.sign_in(conn, updated),
-                else: conn
-
-            json(conn, %{has_password: true})
-
-          {:error, _} ->
-            conn |> put_status(422) |> json(%{error: "invalid_password"})
-        end
+      {:error, reason} ->
+        conn |> put_status(422) |> json(%{error: Atom.to_string(reason)})
     end
   end
-
-  defp valid_current_password?(current, hashed) when is_binary(current) do
-    strategy = AshAuthentication.Info.strategy!(Refmd.Accounts.User, :password)
-    strategy.hash_provider.valid?(current, hashed)
-  end
-
-  defp valid_current_password?(_, _), do: false
 
   def lookup_account(conn, %{"email" => email, "workspace" => workspace}) do
     with {:ok, _workspace} <- manager(conn, workspace),
          {:ok, %{account_id: <<_::128>> = account, confirmed_at: %DateTime{}}} <-
            Accounts.get_user_by_email(email) do
-      json(conn, %{account: encode_id(account), log: Base.encode64(account_log(account))})
+      json(conn, %{
+        account: encode_id(account),
+        log: Base.encode64(Objects.account_log_batch(account))
+      })
     else
       {:error, :forbidden} -> forbidden(conn)
       _ -> not_found(conn)
@@ -211,21 +182,6 @@ defmodule RefmdWeb.ApiController do
   defp manager(_conn, _encoded), do: {:error, :invalid}
 
   defp forbidden(conn), do: conn |> put_status(403) |> json(%{error: "forbidden"})
-
-  defp account_log(account) do
-    from(o in "objects",
-      where:
-        o.scope_kind == "account" and o.scope_id == ^account and o.object_type == @account_record,
-      order_by: o.position,
-      select: {o.position, o.stored_at, o.object_type, o.bytes}
-    )
-    |> Repo.all()
-    |> Enum.map(fn {position, stored, type, bytes} ->
-      {position, DateTime.to_unix(DateTime.from_naive!(stored, "Etc/UTC"), :millisecond), type,
-       bytes}
-    end)
-    |> Codec.encode_batch(true)
-  end
 
   defp encode_id(nil), do: nil
   defp encode_id(id), do: Base.url_encode64(id, padding: false)

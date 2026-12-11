@@ -10,17 +10,17 @@ defmodule RefmdWeb.PrincipalLogs do
   import Phoenix.Socket, only: [assign: 3]
 
   alias Refmd.Repo
-  alias Refmd.Sync.Codec
+  alias Refmd.Sync.{Codec, ObjectType}
 
-  @authorization_entry 16
-  @account_record 1
+  require ObjectType
 
   @doc "Whether an entry of the workspace names `account`."
   def principal?(workspace, account) do
     from(o in "objects",
       where: o.scope_kind == "workspace" and o.scope_id == ^workspace,
       where:
-        o.object_type == @authorization_entry and fragment("? = ANY(?)", ^account, o.account_ids),
+        o.object_type == ^ObjectType.authorization_entry() and
+          fragment("? = ANY(?)", ^account, o.account_ids),
       select: 1,
       limit: 1
     )
@@ -31,7 +31,7 @@ defmodule RefmdWeb.PrincipalLogs do
   def principals(workspace) do
     from(o in "objects",
       where: o.scope_kind == "workspace" and o.scope_id == ^workspace,
-      where: o.object_type == @authorization_entry,
+      where: o.object_type == ^ObjectType.authorization_entry(),
       select: o.account_ids
     )
     |> Repo.all()
@@ -79,7 +79,8 @@ defmodule RefmdWeb.PrincipalLogs do
   defp count(account) do
     from(o in "objects",
       where:
-        o.scope_kind == "account" and o.scope_id == ^account and o.object_type == @account_record,
+        o.scope_kind == "account" and o.scope_id == ^account and
+          o.object_type == ^ObjectType.account_record(),
       select: count()
     )
     |> Repo.one()
@@ -89,7 +90,8 @@ defmodule RefmdWeb.PrincipalLogs do
   defp records(account, from) do
     from(o in "objects",
       where:
-        o.scope_kind == "account" and o.scope_id == ^account and o.object_type == @account_record,
+        o.scope_kind == "account" and o.scope_id == ^account and
+          o.object_type == ^ObjectType.account_record(),
       order_by: o.position,
       offset: ^from,
       select: {o.position, o.stored_at, o.object_type, o.bytes}

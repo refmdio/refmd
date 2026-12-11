@@ -16,11 +16,9 @@ defmodule Refmd.Sync.Removal do
   import Ecto.Query
   alias Refmd.Protocol
   alias Refmd.Repo
-  alias Refmd.Sync.{Codec, Scopes}
+  alias Refmd.Sync.{Codec, ObjectType, Scopes}
 
-  @account_record 1
-  @authorization_entry 16
-  @state_types [16, 19, 21, 22]
+  require ObjectType
 
   @doc """
   The removal of `account` from `workspace` after position `cursor`, as
@@ -43,7 +41,7 @@ defmodule Refmd.Sync.Removal do
   defp named?(workspace, account) do
     from(o in "objects",
       where: o.scope_kind == "workspace" and o.scope_id == ^workspace,
-      where: o.object_type == @authorization_entry and ^account in o.account_ids,
+      where: o.object_type == ^ObjectType.authorization_entry() and ^account in o.account_ids,
       select: 1,
       limit: 1
     )
@@ -51,10 +49,12 @@ defmodule Refmd.Sync.Removal do
   end
 
   defp replay(workspace, account, cursor) do
+    state_types = ObjectType.workspace_state_types()
+
     objects =
       from(o in "objects",
         where: o.scope_kind == "workspace" and o.scope_id == ^workspace,
-        where: o.object_type in ^@state_types,
+        where: o.object_type in ^state_types,
         order_by: o.position,
         select: {o.position, o.stored_at, o.object_type, o.bytes, o.account_ids}
       )
@@ -87,11 +87,11 @@ defmodule Refmd.Sync.Removal do
          {nil, _, _},
          account,
          cursor,
-         {position, stored, @authorization_entry, bytes, ids},
+         {position, stored, ObjectType.authorization_entry(), bytes, ids},
          accounts
        ) do
     case Protocol.workspace_view_create(
-           Codec.encode_object({@authorization_entry, bytes}),
+           Codec.encode_object({ObjectType.authorization_entry(), bytes}),
            accounts
          ) do
       {:ok, view} ->
@@ -112,7 +112,7 @@ defmodule Refmd.Sync.Removal do
          _accounts
        ) do
     case Protocol.workspace_view_apply(view, Codec.encode_submission([{type, bytes}])) do
-      {:ok, _} when type == @authorization_entry ->
+      {:ok, _} when type == ObjectType.authorization_entry() ->
         after_apply({view, member?, tail}, account, cursor, {position, stored, bytes, ids})
 
       {:ok, _} ->
@@ -153,7 +153,7 @@ defmodule Refmd.Sync.Removal do
     entries =
       Codec.encode_batch(
         Enum.map(tail, fn {position, stored, bytes, _} ->
-          {position, milliseconds(stored), @authorization_entry, bytes}
+          {position, milliseconds(stored), ObjectType.authorization_entry(), bytes}
         end),
         true
       )
@@ -170,7 +170,8 @@ defmodule Refmd.Sync.Removal do
   defp records(account) do
     from(o in "objects",
       where:
-        o.scope_kind == "account" and o.scope_id == ^account and o.object_type == @account_record,
+        o.scope_kind == "account" and o.scope_id == ^account and
+          o.object_type == ^ObjectType.account_record(),
       order_by: o.position,
       select: {o.position, o.stored_at, o.object_type, o.bytes}
     )

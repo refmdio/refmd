@@ -15,20 +15,21 @@ defmodule Refmd.Sync.ScopeServer do
 
   alias Refmd.Protocol
   alias Refmd.Repo
-  alias Refmd.Sync.{Codec, Scopes}
+  alias Refmd.Sync.{Codec, ObjectType, Scopes}
 
-  # Object types that change a view (docs/sync.md, section 3.1).
-  @account_record 1
-  @recovery_backup 2
-  @authorization_entry 16
-  @resource_keys 19
-  @link_keys 21
-  @guest_certificate 22
-  @workspace_state_types [@authorization_entry, @resource_keys, @link_keys, @guest_certificate]
+  require ObjectType
 
   @idle_timeout :timer.minutes(10)
 
-  defstruct [:kind, :id, :view, :library, position: 0, accounts: MapSet.new()]
+  defstruct [
+    :kind,
+    :id,
+    :view,
+    :library,
+    position: 0,
+    accounts: MapSet.new(),
+    subscribed: MapSet.new()
+  ]
 
   def start_link({kind, id}) do
     GenServer.start_link(__MODULE__, {kind, id}, name: Scopes.via(kind, id))
@@ -180,15 +181,13 @@ defmodule Refmd.Sync.ScopeServer do
   # Only authorization entries, resource keys, link keys, and guest
   # certificates change a server view; a failed submission without them
   # leaves the view as it was, so it need not be rebuilt.
-  @view_types [16, 19, 21, 22]
-
   defp undo(state, objects) do
-    if Enum.any?(objects, fn {type, _bytes} -> type in @view_types end),
+    view_types = ObjectType.workspace_state_types()
+
+    if Enum.any?(objects, fn {type, _bytes} -> type in view_types end),
       do: reset(state),
       else: state
   end
-
-  @attachment_manifest 27
 
   # An attachment manifest is stored only once the server holds the chunks it
   # names (docs/sync.md, section 12). Chunks cannot change once uploaded, so
@@ -198,7 +197,7 @@ defmodule Refmd.Sync.ScopeServer do
     objects
     |> Enum.with_index()
     |> Enum.find_value(:ok, fn
-      {{@attachment_manifest, bytes}, index} ->
+      {{ObjectType.attachment_manifest(), bytes}, index} ->
         case Refmd.Sync.Attachments.check_manifest(workspace, bytes) do
           :ok -> nil
           :too_large -> {:error, rejection(:too_large, index, nil)}
@@ -213,7 +212,7 @@ defmodule Refmd.Sync.ScopeServer do
   defp attachments_present(_state, _objects), do: :ok
 
   defp mark_attachments(%{kind: :workspace, id: workspace}, objects, positions) do
-    for {{@attachment_manifest, bytes}, position} <- Enum.zip(objects, positions),
+    for {{ObjectType.attachment_manifest(), bytes}, position} <- Enum.zip(objects, positions),
         {:ok, attachment, _, _, _} <- [Protocol.attachment_manifest_check(bytes, [])] do
       Refmd.Sync.Attachments.mark_referenced(workspace, attachment, position)
     end
@@ -331,11 +330,12 @@ defmodule Refmd.Sync.ScopeServer do
   # Evaluates a submission against the view, creating the view of a new
   # workspace from its creation entry and the account view of its creator.
   defp evaluate(%{kind: :workspace, view: nil} = state, submission, creator) do
-    with {:ok, [{@authorization_entry, entry} | rest]} <- decode(submission),
+    with {:ok, [{ObjectType.authorization_entry(), entry} | rest]} <- decode(submission),
          {:ok, view} <-
-           Protocol.workspace_view_create(Codec.encode_object({@authorization_entry, entry}), [
-             creator
-           ]) do
+           Protocol.workspace_view_create(
+             Codec.encode_object({ObjectType.authorization_entry(), entry}),
+             [creator]
+           ) do
       state = %{state | view: view}
 
       case rest do
@@ -379,7 +379,7 @@ defmodule Refmd.Sync.ScopeServer do
       |> Enum.map(&elem(&1, 0))
 
     %{
-      object_type: @authorization_entry,
+      object_type: ObjectType.authorization_entry(),
       resources: [],
       signer_certificate: nil,
       header_sequence: nil,
@@ -481,7 +481,7 @@ defmodule Refmd.Sync.ScopeServer do
         do: state,
         else: %{state | view: Protocol.account_view_new(state.id), position: 0}
 
-    stored(state, [@account_record, @recovery_backup])
+    stored(state, [ObjectType.account_record(), ObjectType.recovery_backup()])
     |> Enum.reduce_while({:ok, state}, fn {position, type, bytes}, {:ok, state} ->
       case Protocol.account_view_apply(state.view, Codec.encode_submission([{type, bytes}])) do
         {:ok, _} -> {:cont, {:ok, %{state | position: position}}}
@@ -492,7 +492,7 @@ defmodule Refmd.Sync.ScopeServer do
   end
 
   defp catch_up(%{kind: :workspace} = state, last) do
-    objects = stored(state, @workspace_state_types)
+    objects = stored(state, ObjectType.workspace_state_types())
 
     state =
       if state.view == nil do
@@ -510,7 +510,7 @@ defmodule Refmd.Sync.ScopeServer do
         state
       end
 
-    Enum.each(state.accounts, &Phoenix.PubSub.subscribe(Refmd.PubSub, "account_log:" <> &1))
+    state = subscribe_accounts(state, state.accounts)
 
     objects
     |> Enum.reduce_while({:ok, state}, fn {position, type, bytes}, {:ok, state} ->
@@ -525,7 +525,7 @@ defmodule Refmd.Sync.ScopeServer do
   defp finish({:ok, state}, last), do: {:ok, %{state | position: max(state.position, last)}}
   defp finish(error, _last), do: error
 
-  defp apply_stored(%{view: nil} = state, @authorization_entry, bytes) do
+  defp apply_stored(%{view: nil} = state, ObjectType.authorization_entry(), bytes) do
     account_views =
       state.accounts
       |> Enum.map(&Scopes.view(:account, &1))
@@ -535,7 +535,7 @@ defmodule Refmd.Sync.ScopeServer do
       end)
 
     case Protocol.workspace_view_create(
-           Codec.encode_object({@authorization_entry, bytes}),
+           Codec.encode_object({ObjectType.authorization_entry(), bytes}),
            account_views
          ) do
       {:ok, view} -> {:ok, %{state | view: view}}
@@ -564,15 +564,21 @@ defmodule Refmd.Sync.ScopeServer do
 
   ## Notifications
 
+  defp subscribe_accounts(state, accounts) do
+    new = MapSet.difference(accounts, state.subscribed)
+    Enum.each(new, &Phoenix.PubSub.subscribe(Refmd.PubSub, "account_log:" <> &1))
+    %{state | subscribed: MapSet.union(state.subscribed, new)}
+  end
+
   defp track_accounts(%{kind: :workspace} = state, admitted) do
-    new =
+    seen =
       admitted
       |> Enum.flat_map(& &1.accounts)
       |> MapSet.new()
-      |> MapSet.difference(state.accounts)
 
-    Enum.each(new, &Phoenix.PubSub.subscribe(Refmd.PubSub, "account_log:" <> &1))
-    %{state | accounts: MapSet.union(state.accounts, new)}
+    state
+    |> subscribe_accounts(seen)
+    |> Map.update!(:accounts, &MapSet.union(&1, seen))
   end
 
   defp track_accounts(state, _admitted), do: state
@@ -581,7 +587,7 @@ defmodule Refmd.Sync.ScopeServer do
   # that create the account (its first authority record and first device).
   defp notify_security_changes(account, objects) do
     kinds =
-      for {@account_record, bytes} <- objects,
+      for {ObjectType.account_record(), bytes} <- objects,
           {kind, sequence} <- [Protocol.account_record_kind(bytes)],
           sequence > 1,
           do: kind
@@ -603,7 +609,7 @@ defmodule Refmd.Sync.ScopeServer do
 
     if state.kind == :workspace do
       admitted
-      |> Enum.filter(&(&1.object_type == @authorization_entry))
+      |> Enum.filter(&(&1.object_type == ObjectType.authorization_entry()))
       |> Enum.flat_map(& &1.accounts)
       |> Enum.uniq()
       |> Refmd.Sync.Memberships.changed()
@@ -613,7 +619,8 @@ defmodule Refmd.Sync.ScopeServer do
       notify_security_changes(state.id, objects)
     end
 
-    if state.kind == :account and Enum.any?(objects, fn {type, _} -> type == @account_record end) do
+    if state.kind == :account and
+         Enum.any?(objects, fn {type, _} -> type == ObjectType.account_record() end) do
       Phoenix.PubSub.broadcast(
         Refmd.PubSub,
         "account_log:" <> state.id,

@@ -9,15 +9,15 @@ defmodule RefmdWeb.ResourceChannel do
 
   use Phoenix.Channel
 
-  alias Refmd.Protocol
-  alias Refmd.Sync.{Guests, Scopes}
+  alias Refmd.Sync.{Guests, Memberships, ObjectType, Scopes}
   alias RefmdWeb.ScopeStream
+
+  require ObjectType
 
   @per_second 20
   # A presence message is a signed cursor and selection; larger ones are
   # dropped.
   @max_message 16 * 1024
-  @authorization_entry 16
 
   # A user whose first client has not yet created its account has no
   # workspaces.
@@ -47,34 +47,12 @@ defmodule RefmdWeb.ResourceChannel do
   # A guest may join the resources its link covers while the link is active;
   # a member any resource of its workspace.
   defp entitled?(%{assigns: %{guest: guest}}, workspace, resource) do
-    workspace == guest.workspace and link_active?(workspace, guest.link) and
+    workspace == guest.workspace and Guests.link_active?(workspace, guest.link) and
       MapSet.member?(Guests.covered_resources(workspace, guest.link), resource)
   end
 
   defp entitled?(socket, workspace, _resource) do
-    case Scopes.view(:workspace, workspace) do
-      {:ok, view} when view != nil ->
-        view
-        |> Protocol.workspace_view_state()
-        |> Map.fetch!(:members)
-        |> Enum.any?(fn {member, _role, _permissions} -> member == socket.assigns.account end)
-
-      _ ->
-        false
-    end
-  end
-
-  defp link_active?(workspace, link) do
-    case Scopes.view(:workspace, workspace) do
-      {:ok, view} when view != nil ->
-        match?(
-          %{revoked: false},
-          Enum.find(Protocol.workspace_view_state(view).links, &(&1.link == link))
-        )
-
-      _ ->
-        false
-    end
+    Memberships.member?(workspace, socket.assigns.account)
   end
 
   @impl true
@@ -97,7 +75,7 @@ defmodule RefmdWeb.ResourceChannel do
   def handle_info({:stored, entries}, socket) do
     {workspace, resource} = socket.assigns.presence
 
-    if Enum.any?(entries, &(&1.type == @authorization_entry)) and
+    if Enum.any?(entries, &(&1.type == ObjectType.authorization_entry())) and
          not entitled?(socket, workspace, resource) do
       push(socket, "removed", %{})
       {:stop, :normal, socket}
