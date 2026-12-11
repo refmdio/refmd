@@ -75,6 +75,20 @@ impl Backend {
         }
     }
 
+    /// The active account identifier of this backend, if known.
+    pub fn account(&self) -> Option<refmd_protocol::wire::Id> {
+        self.session
+            .borrow()
+            .as_ref()
+            .map(Session::account)
+            .or_else(|| {
+                self.engine
+                    .lock()
+                    .ok()
+                    .and_then(|engine| engine.account().ok().flatten())
+            })
+    }
+
     /// A backend over an engine, which calls `on_change` after each local
     /// change. Used by tests.
     pub fn local(engine: Arc<Mutex<Engine>>, label: &str, on_change: impl Fn() + 'static) -> Self {
@@ -706,6 +720,7 @@ pub(crate) mod shared_backend {
                 SyncStatus::Online => Status::Online,
                 SyncStatus::Offline(reason) => Status::Offline(reason),
                 SyncStatus::SignedOut => Status::SignedOut,
+                SyncStatus::Revoked => Status::Revoked,
             }),
             SessionEvent::Changed(changes) => BackendEvent::Changed {
                 workspaces: changes.workspaces.iter().copied().map(item).collect(),

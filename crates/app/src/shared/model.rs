@@ -121,6 +121,8 @@ pub enum Status {
     Offline(String),
     /// The sign-in expired.
     SignedOut,
+    /// This device was revoked from another device.
+    Revoked,
 }
 
 /// What the backend reports while the interface is open.

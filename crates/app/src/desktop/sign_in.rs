@@ -27,6 +27,8 @@ pub type ReadySession = Rc<RefCell<Option<Session>>>;
 
 pub enum SignInEvent {
     Ready(ReadySession),
+    /// Opens an existing account profile already stored on this device.
+    Resume(refmd_engine::session::Profile),
     /// The account's data on this device was written by an incompatible
     /// version of RefMD; it must be removed before signing in again.
     Incompatible(refmd_engine::session::Profile),
@@ -398,12 +400,59 @@ impl SignInView {
     }
 
     fn render_server(&self, cx: &mut Context<Self>) -> AnyElement {
+        let profiles = self
+            .platform
+            .options
+            .as_ref()
+            .map(|options| options.paths.profiles())
+            .unwrap_or_default();
         v_flex()
             .gap_4()
             .child(heading(tr("sign_in.title")))
             .child(muted(tr("sign_in.encrypted"), cx))
             .when_some(self.notice.clone(), |this, notice| {
                 this.child(message(notice, IconName::Info, cx))
+            })
+            .when(!profiles.is_empty(), |this| {
+                this.child(
+                    v_flex()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(safe_text(
+                                    tr("sign_in.saved_accounts"),
+                                    SafeTone::Muted,
+                                    cx,
+                                )),
+                        )
+                        .children(profiles.into_iter().enumerate().map(|(index, profile)| {
+                            let host = crate::shared::workbench::server_host(&profile.server);
+                            let short = crate::shared::ItemId::from(profile.account).encode();
+                            let short = &short[..short.len().min(8)];
+                            let label: SharedString = format!("{host} ({short})").into();
+                            let resume_profile = profile.clone();
+                            h_flex()
+                                .px_3()
+                                .py_2()
+                                .rounded(cx.theme().radius)
+                                .border_1()
+                                .border_color(cx.theme().border)
+                                .justify_between()
+                                .items_center()
+                                .gap_2()
+                                .child(div().text_sm().child(label))
+                                .child(
+                                    Button::new(("resume-profile", index))
+                                        .small()
+                                        .label(tr("sign_in.open_account"))
+                                        .on_click(cx.listener(move |_, _, _, cx| {
+                                            cx.emit(SignInEvent::Resume(resume_profile.clone()));
+                                        })),
+                                )
+                        })),
+                )
             })
             .child(
                 Form::new()

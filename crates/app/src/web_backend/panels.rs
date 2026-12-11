@@ -210,7 +210,7 @@ fn devices_entity<T: Transport>(
         let subscription = cx.subscribe_in(&panel, window, |_, _, event, window, cx| {
             let AccountEvent::SignedOutEverywhere = event;
             window.close_dialog(cx);
-            cx.emit(crate::shared::workbench::WorkbenchEvent::SignInAgain);
+            cx.emit(crate::shared::workbench::WorkbenchEvent::SignedOut);
         });
         this.subscriptions.push(subscription);
         this.extra.devices = Some(panel);

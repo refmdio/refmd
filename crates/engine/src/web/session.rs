@@ -173,6 +173,8 @@ enum Exit {
     /// The account was bound to the user, or this browser was added to it; a
     /// new connection joins what it now may.
     Reconnect,
+    /// This device was revoked in the account log.
+    Revoked,
 }
 
 type Events = mpsc::UnboundedSender<(Scope, ScopeEvent)>;
@@ -302,6 +304,11 @@ impl Context {
 }
 
 async fn run(context: Context, mut signals: Signals) {
+    if context.with(|engine| engine.is_this_device_revoked()).ok() == Some(true) {
+        context.status(Status::Revoked);
+        let _ = signals.stop.next().await;
+        return;
+    }
     let mut attempt = 0usize;
     loop {
         context.status(Status::Connecting);
@@ -309,6 +316,11 @@ async fn run(context: Context, mut signals: Signals) {
             Ok(Exit::Stopped) => return,
             Ok(Exit::Reconnect) => {
                 attempt = 0;
+            }
+            Ok(Exit::Revoked) => {
+                context.status(Status::Revoked);
+                let _ = signals.stop.next().await;
+                return;
             }
             Err(SyncError::SignedOut) => {
                 context.status(Status::SignedOut);
@@ -417,6 +429,9 @@ async fn joined_loop(
         };
     }
     context.status(Status::Online);
+    if context.with(|engine| engine.is_this_device_revoked())? {
+        return Ok(Exit::Revoked);
+    }
     // A device with limited access is enrolled too, in the workspaces of its
     // scope; waiting for enrollment would find it enrolled and reconnect
     // without end.
@@ -495,6 +510,11 @@ async fn joined_loop(
                     waiting.remove(&scope);
                 }
                 handle(context, client, &mut joined, &sender, scope, event).await?;
+                if matches!(scope, Scope::Account(_))
+                    && context.with(|engine| engine.is_this_device_revoked())?
+                {
+                    return Ok(Exit::Revoked);
+                }
                 index_after = INDEX_IDLE;
             }
             now = status.changed().fuse() => {

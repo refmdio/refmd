@@ -213,6 +213,8 @@ pub enum SyncStatus {
     Offline(String),
     /// The sign-in expired; the user must sign in again.
     SignedOut,
+    /// This device was revoked from another device; local data must be deleted.
+    Revoked,
 }
 
 /// Something the user interface may need to show.

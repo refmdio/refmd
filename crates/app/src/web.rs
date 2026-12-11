@@ -110,6 +110,9 @@ enum FileDropEvent {
 /// The root view of the web client.
 pub struct WebShell {
     bridge: Option<Rc<Bridge>>,
+    /// The active account ID (base64url) once opened or created, used to scope
+    /// per-account appearance storage and wipe it on sign-out.
+    active_account: Option<String>,
     screen: Screen,
     /// The latest connection state, which the workbench shows when it opens.
     status: Status,
@@ -178,6 +181,7 @@ impl WebShell {
         );
         let mut shell = Self {
             bridge: None,
+            active_account: None,
             screen: Screen::Starting,
             status: Status::Connecting,
             persistence_requested: false,
@@ -419,17 +423,24 @@ impl WebShell {
             this.update_in(cx, |this, window, cx| {
                 this.screen = match result {
                     Ok(Reply::Started {
-                        start: Start::Open { enrolled: true, .. },
+                        start:
+                            Start::Open {
+                                account,
+                                enrolled: true,
+                            },
                     }) => {
+                        this.active_account = Some(account);
                         this.show_workbench(window, cx);
                         return;
                     }
                     Ok(Reply::Started {
                         start:
                             Start::Open {
-                                enrolled: false, ..
+                                account,
+                                enrolled: false,
                             },
                     }) => {
+                        this.active_account = Some(account);
                         this.show_enrollment(window, cx);
                         return;
                     }
@@ -518,10 +529,11 @@ impl WebShell {
             this.update_in(cx, |this, window, cx| {
                 match result {
                     Ok(Reply::AccountCreated {
+                        account,
                         recovery_key,
                         welcome_document,
-                        ..
                     }) => {
+                        this.active_account = Some(account);
                         this.pending_welcome = welcome_document
                             .as_deref()
                             .and_then(crate::shared::ItemId::decode);
@@ -581,8 +593,11 @@ impl WebShell {
             this.update_in(cx, |this, window, cx| {
                 match result {
                     Ok(Reply::AccountCreated {
-                        welcome_document, ..
+                        account,
+                        welcome_document,
+                        ..
                     }) => {
+                        this.active_account = Some(account);
                         this.pending_open_mode = Some(this.open_mode);
                         this.pending_welcome = welcome_document
                             .as_deref()
@@ -609,6 +624,9 @@ impl WebShell {
         let Some(bridge) = self.bridge() else {
             return;
         };
+        if let Some(account) = self.active_account.clone() {
+            appearance::activate_account(&account, window, cx);
+        }
         let backend = Rc::new(WebBackend::new(
             bridge,
             bridge::origin(),
@@ -679,9 +697,12 @@ impl WebShell {
         let subscription =
             cx.subscribe_in(&view, window, |this, _, event, window, cx| match event {
                 WorkbenchEvent::SignedOut => this.sign_out(window, cx),
+                WorkbenchEvent::SwitchAccount => this.switch_account(window, cx),
                 WorkbenchEvent::SignInAgain => {
                     this._subscriptions.clear();
                     this._plugin_tasks = None;
+                    this.plugins = None;
+                    crate::shared::workbench::clear_session_globals(window, cx);
                     this.screen = Screen::SignedOut;
                     bridge::sign_in();
                     cx.notify();
@@ -1041,12 +1062,50 @@ impl WebShell {
     }
 
     fn sign_out(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let account = self.active_account.take();
+        self._subscriptions.clear();
+        self._plugin_tasks = None;
+        self.plugins = None;
+        crate::shared::workbench::clear_session_globals(window, cx);
+        choose_language(None, cx);
+        let Some(bridge) = self.bridge() else {
+            self._tasks.push(cx.spawn_in(window, async move |_, _| {
+                if let Some(account) = account {
+                    appearance::clear_account(&account).await;
+                }
+                bridge::end_server_session();
+            }));
+            return;
+        };
+        let request = bridge.call(Call::SignOut);
+        self._tasks.push(cx.spawn_in(window, async move |this, cx| {
+            let result = request.await;
+            if result.is_ok()
+                && let Some(account) = account
+            {
+                appearance::clear_account(&account).await;
+            }
+            this.update_in(cx, |_, window, cx| match result {
+                Ok(_) => bridge::end_server_session(),
+                Err(error) => {
+                    window.push_notification(tr_with("web.delete_failed", &[("error", &error)]), cx)
+                }
+            })
+            .ok();
+        }));
+    }
+
+    fn switch_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.active_account = None;
+        self._subscriptions.clear();
+        self._plugin_tasks = None;
+        self.plugins = None;
+        crate::shared::workbench::clear_session_globals(window, cx);
         let Some(bridge) = self.bridge() else {
             bridge::end_server_session();
             return;
         };
-        self._plugin_tasks = None;
-        let request = bridge.call(Call::SignOut);
+        let request = bridge.call(Call::SwitchAccount);
         self._tasks.push(cx.spawn_in(window, async move |this, cx| {
             let result = request.await;
             this.update_in(cx, |_, window, cx| match result {
@@ -1121,11 +1180,18 @@ impl WebShell {
                     view.update(cx, |view, cx| view.set_online(full, cx));
                 }
                 WorkerMessage::Status {
+                    status: Status::Revoked,
+                } => {
+                    self.sign_out(window, cx);
+                }
+                WorkerMessage::Status {
                     status: Status::SignedOut,
                 } => {
                     self.screen = Screen::SignedOut;
                     self._subscriptions.clear();
                     self._plugin_tasks = None;
+                    self.plugins = None;
+                    crate::shared::workbench::clear_session_globals(window, cx);
                     bridge::sign_in();
                     cx.notify();
                 }
@@ -1447,7 +1513,9 @@ impl Render for WebShell {
                         .child(
                             Button::new("sign-out-other")
                                 .label(tr("web.sign_out"))
-                                .on_click(|_, _, _| bridge::end_server_session()),
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.sign_out(window, cx)),
+                                ),
                         )
                         .child(
                             Button::new("add-this-browser")

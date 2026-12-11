@@ -1,7 +1,7 @@
-//! Where the web client keeps its appearance (themes section 9): the record
-//! of the user's choices in the browser's local storage, beside the
-//! interface's language, so that it applies before sign-in, and theme
-//! packages in the browser's cache storage, which holds large files.
+//! Where the web client keeps each account's appearance (themes section 9):
+//! scoped per account in the browser's local storage and cache storage so
+//! signing out or switching accounts never leaks one account's theme or custom
+//! packages into another.
 
 use std::rc::Rc;
 
@@ -12,21 +12,36 @@ use wasm_bindgen::JsCast as _;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
 
-use crate::shared::appearance::{Appearance, AppearanceHost};
+use crate::shared::appearance::{Appearance, AppearanceHost, NoStorage};
 use crate::shared::theme_package::MAX_PACKAGE;
 
 /// The query parameter that opens the client with the default theme
 /// (themes section 8).
 const DEFAULT_THEME_QUERY: (&str, &str) = ("theme", "default");
 
-/// The cache that holds theme packages.
-const PACKAGE_CACHE: &str = "refmd-themes";
+/// Legacy unscoped cache name cleaned up on sign-out.
+const LEGACY_PACKAGE_CACHE: &str = "refmd-themes";
 
-struct BrowserHost;
+/// Prefix for per-account theme package caches.
+const PACKAGE_CACHE_PREFIX: &str = "refmd-themes-";
+
+struct BrowserHost {
+    scope: String,
+}
 
 impl BrowserHost {
-    fn key(name: &str) -> String {
-        format!("refmd.appearance.{name}")
+    fn for_account(account: &str) -> Self {
+        Self {
+            scope: account.to_owned(),
+        }
+    }
+
+    fn key(&self, name: &str) -> String {
+        format!("refmd.appearance.{}.{name}", self.scope)
+    }
+
+    fn cache_name(&self) -> String {
+        format!("{PACKAGE_CACHE_PREFIX}{}", self.scope)
     }
 
     fn storage() -> Option<web_sys::Storage> {
@@ -74,13 +89,19 @@ fn package_request(name: &str) -> Result<String, String> {
     Ok(format!("{origin}/.refmd-theme-store/{name}"))
 }
 
-async fn open_cache() -> Result<JsValue, String> {
+async fn open_cache(cache_name: &str) -> Result<JsValue, String> {
     let caches = get(&js_sys::global(), "caches")?;
-    wait(call(&caches, "open", &[JsValue::from_str(PACKAGE_CACHE)])?).await
+    wait(call(&caches, "open", &[JsValue::from_str(cache_name)])?).await
 }
 
-async fn read_package(name: String) -> Result<Option<Vec<u8>>, String> {
-    let cache = open_cache().await?;
+async fn delete_cache(cache_name: &str) -> Result<(), String> {
+    let caches = get(&js_sys::global(), "caches")?;
+    wait(call(&caches, "delete", &[JsValue::from_str(cache_name)])?).await?;
+    Ok(())
+}
+
+async fn read_package(cache_name: String, name: String) -> Result<Option<Vec<u8>>, String> {
+    let cache = open_cache(&cache_name).await?;
     let response = wait(call(
         &cache,
         "match",
@@ -94,8 +115,8 @@ async fn read_package(name: String) -> Result<Option<Vec<u8>>, String> {
     Ok(Some(Uint8Array::new(&buffer).to_vec()))
 }
 
-async fn write_package(name: String, bytes: Vec<u8>) -> Result<(), String> {
-    let cache = open_cache().await?;
+async fn write_package(cache_name: String, name: String, bytes: Vec<u8>) -> Result<(), String> {
+    let cache = open_cache(&cache_name).await?;
     let class: Function = get(&js_sys::global(), "Response")?
         .dyn_into()
         .map_err(message)?;
@@ -110,8 +131,8 @@ async fn write_package(name: String, bytes: Vec<u8>) -> Result<(), String> {
     Ok(())
 }
 
-async fn remove_package(name: String) -> Result<(), String> {
-    let cache = open_cache().await?;
+async fn remove_package(cache_name: String, name: String) -> Result<(), String> {
+    let cache = open_cache(&cache_name).await?;
     wait(call(
         &cache,
         "delete",
@@ -182,7 +203,7 @@ async fn download(address: String) -> Result<Vec<u8>, String> {
 
 impl AppearanceHost for BrowserHost {
     fn read(&self, name: &str) -> Option<Vec<u8>> {
-        let text = Self::storage()?.get_item(&Self::key(name)).ok().flatten()?;
+        let text = Self::storage()?.get_item(&self.key(name)).ok().flatten()?;
         Some(text.into_bytes())
     }
 
@@ -190,19 +211,20 @@ impl AppearanceHost for BrowserHost {
         let text = std::str::from_utf8(bytes).map_err(|_| "not text".to_owned())?;
         Self::storage()
             .ok_or("no local storage")?
-            .set_item(&Self::key(name), text)
+            .set_item(&self.key(name), text)
             .map_err(|_| "the browser refused to store it".to_owned())
     }
 
     fn remove(&self, name: &str) {
         if let Some(storage) = Self::storage() {
-            let _ = storage.remove_item(&Self::key(name));
+            let _ = storage.remove_item(&self.key(name));
         }
     }
 
     fn read_package(&self, name: &str) -> LocalBoxFuture<'static, Option<Vec<u8>>> {
+        let cache = self.cache_name();
         let name = name.to_owned();
-        Box::pin(async move { read_package(name).await.ok().flatten() })
+        Box::pin(async move { read_package(cache, name).await.ok().flatten() })
     }
 
     fn write_package(
@@ -210,13 +232,15 @@ impl AppearanceHost for BrowserHost {
         name: &str,
         bytes: Vec<u8>,
     ) -> LocalBoxFuture<'static, Result<(), String>> {
-        Box::pin(write_package(name.to_owned(), bytes))
+        let cache = self.cache_name();
+        Box::pin(write_package(cache, name.to_owned(), bytes))
     }
 
     fn remove_package(&self, name: &str) {
+        let cache = self.cache_name();
         let name = name.to_owned();
         wasm_bindgen_futures::spawn_local(async move {
-            let _ = remove_package(name).await;
+            let _ = remove_package(cache, name).await;
         });
     }
 
@@ -248,10 +272,36 @@ fn opened_with_default_theme() -> bool {
         .any(|pair| pair == DEFAULT_THEME_QUERY)
 }
 
-/// Reads the appearance from the browser, uses the default theme when the
-/// page was opened with `?theme=default`, and follows the window's
-/// appearance.
+/// Initializes the web client with the built-in default theme until an account
+/// is active, so no previous account's theme leaks onto the sign-in screen.
 pub fn init(window: &mut Window, cx: &mut App) {
-    Appearance::init(Rc::new(BrowserHost), opened_with_default_theme(), cx);
+    Appearance::init(Rc::new(NoStorage), opened_with_default_theme(), cx);
     Appearance::follow(window, cx);
+}
+
+/// Loads `account`'s isolated appearance settings and theme packages.
+pub fn activate_account(account: &str, window: &mut Window, cx: &mut App) {
+    Appearance::switch_host(Rc::new(BrowserHost::for_account(account)), Some(window), cx);
+}
+
+/// Deletes `account`'s appearance record and theme package cache from this
+/// browser (used on explicit sign-out or device revocation).
+pub async fn clear_account(account: &str) {
+    if let Some(storage) = BrowserHost::storage() {
+        let prefix = format!("refmd.appearance.{account}.");
+        let len = storage.length().unwrap_or(0);
+        let mut to_remove = Vec::new();
+        for index in 0..len {
+            if let Ok(Some(key)) = storage.key(index)
+                && (key.starts_with(&prefix) || key == "refmd.appearance.appearance.json")
+            {
+                to_remove.push(key);
+            }
+        }
+        for key in to_remove {
+            let _ = storage.remove_item(&key);
+        }
+    }
+    let _ = delete_cache(&format!("{PACKAGE_CACHE_PREFIX}{account}")).await;
+    let _ = delete_cache(LEGACY_PACKAGE_CACHE).await;
 }

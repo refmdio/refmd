@@ -61,6 +61,8 @@ enum Exit {
     Stopped,
     /// The account was bound to the user; a new socket token carries it.
     Reconnect,
+    /// This device was revoked in the account log.
+    Revoked,
 }
 
 impl Context {
@@ -102,6 +104,16 @@ impl Context {
 const INDEX_IDLE: Duration = Duration::from_secs(1);
 
 pub(super) async fn run(context: Context) {
+    if context
+        .engine()
+        .ok()
+        .and_then(|engine| engine.is_this_device_revoked().ok())
+        == Some(true)
+    {
+        context.status(SyncStatus::Revoked);
+        context.stop.notified().await;
+        return;
+    }
     let mut attempt = 0usize;
     loop {
         context.status(SyncStatus::Connecting);
@@ -112,6 +124,11 @@ pub(super) async fn run(context: Context) {
             Ok(Exit::Reconnect) => {
                 attempt = 0;
                 continue;
+            }
+            Ok(Exit::Revoked) => {
+                context.status(SyncStatus::Revoked);
+                context.stop.notified().await;
+                return;
             }
             Err(SessionError::Auth(AuthError::SignedOut)) => {
                 context.status(SyncStatus::SignedOut);
@@ -213,6 +230,9 @@ async fn joined_loop(
         };
     }
     context.status(SyncStatus::Online);
+    if context.engine()?.is_this_device_revoked()? {
+        return Ok(Exit::Revoked);
+    }
     let enrolled = {
         let engine = context.engine()?;
         engine.is_full_device()? || engine.is_restricted_device()?
@@ -264,6 +284,11 @@ async fn joined_loop(
                     waiting.remove(&scope);
                 }
                 handle(context, client, &mut joined, &sender, scope, event).await?;
+                if matches!(scope, Scope::Account(_))
+                    && context.engine()?.is_this_device_revoked()?
+                {
+                    return Ok(Exit::Revoked);
+                }
                 index_after = INDEX_IDLE;
             }
             _ = tokio::time::sleep(index_after) => {

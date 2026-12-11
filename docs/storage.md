@@ -87,14 +87,16 @@ memory.
 
 Choices that apply before sign-in are also cached outside the database: the
 interface language and the appearance, with the installed themes' records and
-settings, in the application data directory on desktop and in the browser's
-local storage on the web, and the theme packages, by hash, beside them or in
-the browser's cache storage ([Themes](themes.md), section 9). Once signed in on
-a full device, `appearance` (`mode`, `theme`, `enforce_contrast`, `show_ribbon`)
-and `language` synchronize end-to-end encrypted across the account's full
-devices via `AccountPreferences` (wire format, section 5.5), while installed
-theme packages and per-theme custom settings remain device-local. None of them
-is content of a workspace.
+settings, isolated per account under the application data directory on desktop
+and in the browser's local storage on the web, and the theme packages, by hash,
+beside them or in a per-account browser cache storage ([Themes](themes.md),
+section 9). When signed out, the client resets to the default theme so no
+account's appearance leaks to the sign-in screen or to another account. Once
+signed in on a full device, `appearance` (`mode`, `theme`, `enforce_contrast`,
+`show_ribbon`) and `language` synchronize end-to-end encrypted across the
+account's full devices via `AccountPreferences` (wire format, section 5.5),
+while installed theme packages and per-theme custom settings remain
+device-local. None of them is content of a workspace.
 
 ## 5. Consistency
 
@@ -159,8 +161,14 @@ was just opened. Everything else is kept until it is deleted on purpose.
 
 ## 7. Deletion
 
-- Logging out on a device, or revoking it from one of the account's other
-  devices, deletes its database and its key when the client next runs.
+- Logging out on a device, signing out everywhere, or revoking it from one of
+  the account's other devices, deletes its database, its key, its per-account
+  appearance settings and theme packages, and any decrypted attachment copies
+  opened in external applications, and resets in-memory appearance and session
+  handlers to their defaults. Switching accounts instead keeps the account's
+  encrypted database, key, and per-account appearance isolated on the device so
+  the user can return without re-enrolling while clearing in-memory state and
+  temporary opened attachments.
 - When the account leaves or is removed from a workspace, or a restricted
   device's scope no longer includes it, the client deletes that workspace's
   data in one transaction: its documents, their states and search entries,

@@ -48,6 +48,15 @@ impl Paths {
             .join(format!("{}.db", encode_id(account)))
     }
 
+    /// Account-scoped device-local data (appearance record and installed theme
+    /// packages), isolated from every other account on this device.
+    pub fn account_directory(&self, server: &Server, account: &Id) -> PathBuf {
+        self.root
+            .join("accounts")
+            .join(server_slug(server))
+            .join(encode_id(account))
+    }
+
     /// The directory of database keys kept in files, where the platform has
     /// no credential store.
     pub fn key_directory(&self) -> PathBuf {

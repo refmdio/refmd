@@ -240,6 +240,10 @@ impl LanguageSync {
         cx.set_global(Self(Some(callback)));
     }
 
+    pub fn clear(cx: &mut App) {
+        cx.set_global(Self(None));
+    }
+
     pub fn notify(choice: Option<crate::i18n::Language>, cx: &App) {
         if let Some(cb) = cx.try_global::<Self>().and_then(|g| g.0.as_ref()) {
             cb(choice);
@@ -297,6 +301,39 @@ impl Appearance {
         cx.observe_global::<Theme>(super::theme_parts::invalidate)
             .detach();
         Self::apply(None, cx);
+    }
+
+    /// Switches appearance storage to `host` (e.g. when activating another
+    /// account), clearing any previous account's loaded theme, sync callback,
+    /// and cached styles before applying the new account's choices.
+    pub fn switch_host(host: Rc<dyn AppearanceHost>, window: Option<&mut Window>, cx: &mut App) {
+        let safe = cx.try_global::<Self>().is_some_and(|a| a.safe);
+        let record = read_record(host.as_ref());
+        cx.set_global(Self {
+            mode: record.mode,
+            theme: record.theme,
+            safe,
+            enforce_contrast: record.enforce_contrast,
+            show_ribbon: record.show_ribbon,
+            installed: record.installed,
+            loaded: None,
+            stylesheet: None,
+            images: HashMap::new(),
+            font_failures: Vec::new(),
+            loading: None,
+            host,
+            sync_callback: None,
+        });
+        super::theme_parts::invalidate(cx);
+        Self::apply(window, cx);
+    }
+
+    /// Resets appearance to the built-in default with no persistent storage
+    /// (used when signed out so no account's theme leaks to the sign-in screen
+    /// or to another account).
+    pub fn reset_to_default(window: Option<&mut Window>, cx: &mut App) {
+        LanguageSync::clear(cx);
+        Self::switch_host(Rc::new(NoStorage), window, cx);
     }
 
     pub fn mode(cx: &App) -> Mode {

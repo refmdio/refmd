@@ -200,6 +200,25 @@ impl Engine {
         )
     }
 
+    /// Whether this device has been revoked in the account log
+    /// (docs/storage.md, section 7).
+    pub fn is_this_device_revoked(&self) -> Result<bool, Error> {
+        let Some(account) = self.account()? else {
+            return Ok(false);
+        };
+        let Some(log) = self.account_log(&account) else {
+            return Ok(false);
+        };
+        let Some(this) =
+            secrets::get_fixed::<16>(self.store().connection(), name::DEVICE_ID)?.map(|id| Id(*id))
+        else {
+            return Ok(false);
+        };
+        Ok(log
+            .devices()
+            .any(|entry| entry.certificate.device == this && entry.revoked_at.is_some()))
+    }
+
     /// Prepares this device to join `account`: creates its device keys,
     /// which another device certifies or the recovery key does.
     pub fn prepare_device(&mut self, account: Id) -> Result<(), Error> {

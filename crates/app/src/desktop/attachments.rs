@@ -115,6 +115,15 @@ fn open_directory(cx: &App) -> Option<PathBuf> {
     Some(options.paths.root().join(OPEN_DIRECTORY))
 }
 
+/// Deletes all decrypted attachment copies opened in external applications
+/// (called on sign-out and account switch so plaintext files never remain on
+/// disk for another account).
+pub fn clear_open_directory(cx: &App) {
+    if let Some(dir) = open_directory(cx) {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
 /// A file name that stays inside its directory and that other applications
 /// accept: no separators, control characters, or leading dots, at most 120
 /// characters, keeping the extension.

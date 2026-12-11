@@ -230,6 +230,7 @@ pub fn status(status: refmd_web_api::Status) -> Status {
         refmd_web_api::Status::Online => Status::Online,
         refmd_web_api::Status::Offline { reason } => Status::Offline(reason),
         refmd_web_api::Status::SignedOut => Status::SignedOut,
+        refmd_web_api::Status::Revoked => Status::Revoked,
     }
 }
 

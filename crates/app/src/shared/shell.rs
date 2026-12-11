@@ -2005,7 +2005,9 @@ impl<B: Hooks> Workbench<B> {
             Status::Connecting => (IconName::LoaderCircle, tr("status.connecting").to_string()),
             Status::Online => (IconName::CircleCheck, tr("status.synced").to_string()),
             Status::Offline(_) => (IconName::TriangleAlert, tr("status.offline").to_string()),
-            Status::SignedOut => (IconName::CircleAlert, tr("status.signed_out").to_string()),
+            Status::SignedOut | Status::Revoked => {
+                (IconName::CircleAlert, tr("status.signed_out").to_string())
+            }
         };
         let counts = self.editor.as_ref().map(|editor| {
             let text = editor.read(cx).body().read(cx).value();

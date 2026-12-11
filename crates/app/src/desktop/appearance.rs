@@ -131,19 +131,47 @@ fn download(address: &str) -> Result<Vec<u8>, String> {
     Ok(response.body)
 }
 
-/// Reads the appearance from the data directory, uses the default theme when
-/// the client was started with [`DEFAULT_THEME_FLAG`], and follows the
-/// window's appearance.
-pub fn init(platform: &Platform, window: &mut Window, cx: &mut App) {
-    let storage: Rc<dyn AppearanceHost> = match &platform.options {
-        Some(options) => Rc::new(DataDirectory {
-            root: options.paths.root().to_path_buf(),
-        }),
-        None => Rc::new(NoStorage),
-    };
+/// Initializes the desktop client with the built-in default theme until an
+/// account is active, so no previous account's theme leaks onto the sign-in
+/// screen or across accounts.
+pub fn init(_platform: &Platform, window: &mut Window, cx: &mut App) {
     let safe = std::env::args().any(|argument| argument == DEFAULT_THEME_FLAG);
-    Appearance::init(storage, safe, cx);
+    Appearance::init(Rc::new(NoStorage), safe, cx);
     Appearance::follow(window, cx);
+}
+
+/// Loads `(server, account)`'s isolated appearance settings and theme packages.
+pub fn activate_account(
+    platform: &Platform,
+    server: &str,
+    account: &refmd_protocol::wire::Id,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let storage: Rc<dyn AppearanceHost> = match (
+        &platform.options,
+        refmd_engine::session::Server::parse(server).ok(),
+    ) {
+        (Some(options), Some(parsed)) => Rc::new(DataDirectory {
+            root: options.paths.account_directory(&parsed, account),
+        }),
+        _ => Rc::new(NoStorage),
+    };
+    Appearance::switch_host(storage, Some(window), cx);
+}
+
+/// Deletes `(server, account)`'s appearance record and installed theme
+/// packages from disk (used on explicit sign-out or device revocation).
+pub fn clear_account(platform: &Platform, server: &str, account: &refmd_protocol::wire::Id) {
+    let Some(options) = &platform.options else {
+        return;
+    };
+    if let Ok(parsed) = refmd_engine::session::Server::parse(server) {
+        let _ = std::fs::remove_dir_all(options.paths.account_directory(&parsed, account));
+    }
+    // Remove legacy unscoped appearance files if present.
+    let _ = std::fs::remove_file(options.paths.root().join("appearance.json"));
+    let _ = std::fs::remove_dir_all(options.paths.root().join("themes"));
 }
 
 #[cfg(test)]

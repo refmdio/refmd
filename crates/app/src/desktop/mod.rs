@@ -215,6 +215,12 @@ impl RefmdApp {
                         this.show_session(session, window, cx);
                     }
                 }
+                SignInEvent::Resume(profile) => {
+                    if let Some(options) = this.platform.options.clone() {
+                        let _ = options.paths.remember(profile);
+                        this.resume(options, profile.clone(), window, cx);
+                    }
+                }
                 SignInEvent::Incompatible(profile) => {
                     if let Some(options) = this.platform.options.clone() {
                         this.show_incompatible(options, profile.clone(), window, cx);
@@ -252,6 +258,12 @@ impl RefmdApp {
                     EnrollEvent::Enrolled => this.show_workbench(backend.clone(), window, cx),
                     EnrollEvent::Cancel => {
                         let server = backend.label().to_owned();
+                        let account = backend.account();
+                        attachments::clear_open_directory(cx);
+                        crate::shared::workbench::clear_session_globals(window, cx);
+                        if let Some(account) = account {
+                            appearance::clear_account(&this.platform, &server, &account);
+                        }
                         if let Some(session) = backend.take_session() {
                             let _ = session.sign_out();
                         }
@@ -324,6 +336,9 @@ impl RefmdApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(account) = backend.account() {
+            appearance::activate_account(&self.platform, backend.label(), &account, window, cx);
+        }
         let view = cx.new(|cx| {
             let mut workbench = Workbench::new(backend, window, cx);
             if let Some(doc) = initial_document {
@@ -336,8 +351,15 @@ impl RefmdApp {
             let server = backend.label().to_owned();
             match event {
                 WorkbenchEvent::SignedOut => {
+                    let account = backend.account();
                     let session = backend.take_session();
                     drop(backend);
+                    attachments::clear_open_directory(cx);
+                    crate::shared::workbench::clear_session_globals(window, cx);
+                    if let Some(account) = account {
+                        appearance::clear_account(&this.platform, &server, &account);
+                    }
+                    choose_language(&this.platform, None);
                     if let Some(session) = session
                         && let Err(error) = session.sign_out()
                     {
@@ -349,8 +371,16 @@ impl RefmdApp {
                     }
                     this.show_sign_in(Some(server), None, window, cx);
                 }
+                WorkbenchEvent::SwitchAccount => {
+                    drop(backend.take_session());
+                    attachments::clear_open_directory(cx);
+                    crate::shared::workbench::clear_session_globals(window, cx);
+                    this.show_sign_in(Some(server), None, window, cx);
+                }
                 WorkbenchEvent::SignInAgain => {
                     drop(backend.take_session());
+                    attachments::clear_open_directory(cx);
+                    crate::shared::workbench::clear_session_globals(window, cx);
                     this.show_sign_in(
                         Some(server),
                         Some(tr("app.sign_in_expired").to_string()),

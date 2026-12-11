@@ -133,7 +133,12 @@ pub enum Call {
     },
     /// Deletes this browser's data of the account (docs/storage.md, section
     /// 7).
+    /// Signs out and removes this browser's local database and keys for the
+    /// active account.
     SignOut,
+    /// Stops the active account's session while keeping its encrypted database
+    /// and keys on this browser so the user can switch back without re-enrolling.
+    SwitchAccount,
     /// Asks the tab that has the store open to release it, then starts.
     TakeOver,
 
@@ -1259,8 +1264,12 @@ pub struct Retention {
 pub enum Status {
     Connecting,
     Online,
-    Offline { reason: String },
+    Offline {
+        reason: String,
+    },
     SignedOut,
+    /// This device was revoked from another device and must wipe local data.
+    Revoked,
 }
 
 /// A message of the worker.

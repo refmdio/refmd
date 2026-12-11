@@ -77,8 +77,12 @@ impl AppRoute {
 }
 
 pub enum WorkbenchEvent {
-    /// The user signed out; the window returns to the sign-in screen.
+    /// The user signed out (or this device was revoked); local data and keys
+    /// are wiped and the window returns to the sign-in screen.
     SignedOut,
+    /// The user switches to another account while keeping this account's
+    /// encrypted local database and keys on the device.
+    SwitchAccount,
     /// The sign-in expired; the user must sign in again.
     SignInAgain,
     /// The active route changed; `replace` is true for initial normalization.
@@ -1049,7 +1053,9 @@ impl<B: Hooks> Workbench<B> {
         }
         match event {
             BackendEvent::Status(status) => {
-                if status == Status::SignedOut {
+                if status == Status::Revoked {
+                    cx.emit(WorkbenchEvent::SignedOut);
+                } else if status == Status::SignedOut {
                     cx.emit(WorkbenchEvent::SignInAgain);
                 }
                 self.status = status;
@@ -1194,7 +1200,7 @@ impl<B: Hooks> Workbench<B> {
             this.enrollment_prompt = None;
             window.close_dialog(cx);
             if let PromptEvent::SignedOutEverywhere = event {
-                cx.emit(WorkbenchEvent::SignInAgain);
+                cx.emit(WorkbenchEvent::SignedOut);
             } else if let Some(next) = this.deferred_enrollment_prompt.take() {
                 this.enrollment_prompts(vec![next], window, cx);
             }
@@ -3236,6 +3242,22 @@ pub fn notify(window: &mut Window, message: impl Into<SharedString>, cx: &mut Ap
     window.push_notification(message.clone(), cx);
     let shown = cx.try_global::<Announcement>().map_or(0, |last| last.1) + 1;
     cx.set_global(Announcement(message, shown));
+}
+
+/// Clears the last live-region announcement (on sign-out or account switch).
+pub fn clear_announcement(cx: &mut App) {
+    let shown = cx.try_global::<Announcement>().map_or(0, |last| last.1) + 1;
+    cx.set_global(Announcement(SharedString::default(), shown));
+}
+
+/// Clears all per-session GPUI global state (appearance, language sync
+/// callback, attachment/link handlers, and live-region announcement) on
+/// sign-out or account switch so nothing from the previous account leaks.
+pub fn clear_session_globals(window: &mut Window, cx: &mut App) {
+    super::appearance::Appearance::reset_to_default(Some(window), cx);
+    super::attachments::clear_handlers(window, cx);
+    super::links::clear_handlers(window, cx);
+    clear_announcement(cx);
 }
 
 /// The live region that announces the last notification; each one has its

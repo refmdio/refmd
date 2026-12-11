@@ -345,6 +345,7 @@ async fn answer(call: Call) -> Result<Reply, String> {
             Ok(Reply::Done)
         }
         Call::SignOut => sign_out().await.map(|()| Reply::Done),
+        Call::SwitchAccount => switch_account().await.map(|()| Reply::Done),
         Call::Setting { name } => with_engine(|engine| {
             Ok(Reply::Setting {
                 value: engine
@@ -813,6 +814,20 @@ async fn sign_out() -> Result<(), String> {
     };
     let account = stop_session(session).await;
     delete_account_files(account).await?;
+    post(&WorkerMessage::Status {
+        status: Status::SignedOut,
+    });
+    Ok(())
+}
+
+/// Stops synchronizing the active account without deleting its encrypted
+/// database or keys, so the user can switch to another account and later
+/// return without re-enrolling.
+async fn switch_account() -> Result<(), String> {
+    let Some(session) = SESSION.with(|session| session.borrow_mut().take()) else {
+        return Ok(());
+    };
+    let _account = stop_session(session).await;
     post(&WorkerMessage::Status {
         status: Status::SignedOut,
     });

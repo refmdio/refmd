@@ -757,7 +757,7 @@ impl Workbench {
             let subscription = cx.subscribe_in(&panel, window, |_, _, event, window, cx| {
                 let AccountEvent::SignedOutEverywhere = event;
                 window.close_dialog(cx);
-                cx.emit(WorkbenchEvent::SignInAgain);
+                cx.emit(WorkbenchEvent::SignedOut);
             });
             self.subscriptions.push(subscription);
             self.extra.account = Some(panel);

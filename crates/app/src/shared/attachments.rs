@@ -460,6 +460,14 @@ pub fn on_attachment_key(
         .insert(id, Rc::new(handle));
 }
 
+/// Removes the attachment request handlers registered for `window` (on sign-out
+/// or account switch so no previous account's backend stays reachable).
+pub fn clear_handlers(window: &Window, cx: &mut App) {
+    let id = window.window_handle().window_id();
+    cx.default_global::<Handlers>().0.remove(&id);
+    cx.default_global::<KeyHandlers>().0.remove(&id);
+}
+
 /// Asks for an attachment: of `workspace` if known, else of the open
 /// document's, named `name` if known, else as the open document names it.
 pub fn activate(

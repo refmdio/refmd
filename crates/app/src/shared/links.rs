@@ -172,6 +172,13 @@ pub fn on_document_hover(
         .insert(id, Rc::new(hover));
 }
 
+/// Removes the document link and hover handlers registered for `window`.
+pub fn clear_handlers(window: &Window, cx: &mut App) {
+    let id = window.window_handle().window_id();
+    cx.default_global::<DocumentLinks>().0.remove(&id);
+    cx.default_global::<DocumentHovers>().0.remove(&id);
+}
+
 /// What a text view shows while the pointer rests on a link: for a link to
 /// a document, nothing of its own, but it tells the window, whose preview
 /// card stays while the pointer is on the link or the card, unlike a
