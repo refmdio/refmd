@@ -19,7 +19,7 @@ these examples and the CLI scaffold never drift.
 `refmd-js-runtime.wasm` (Boa on Micro-WASI) is published on RefMD GitHub Releases alongside the official plugins, or can be built locally from this repository:
 
 ```sh
-cargo build --manifest-path plugins/js-runtime/Cargo.toml --target wasm32-wasip1 --release
+cargo build --manifest-path sdk/ts/runtime/Cargo.toml --target wasm32-wasip1 --release
 ```
 
 ## Validating & Inspecting Any Plugin

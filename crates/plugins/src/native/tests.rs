@@ -416,7 +416,7 @@ fn js_runtime_executes_embedded_refmd_script_and_captures_logs() {
     use crate::wasi::LogStream;
 
     let runtime_wasm_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../plugins/js-runtime/target/wasm32-wasip1/release/refmd_js_runtime.wasm");
+        .join("../../sdk/ts/runtime/target/wasm32-wasip1/release/refmd_js_runtime.wasm");
     let Ok(base_wasm) = std::fs::read(&runtime_wasm_path) else {
         return;
     };

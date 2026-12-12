@@ -52,3 +52,4 @@ erl_crash.dump
 /prebuilt-ctx/
 /sdk/ts/node_modules/
 /sdk/ts/dist/
+/sdk/ts/runtime/target/
