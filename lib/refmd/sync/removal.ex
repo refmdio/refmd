@@ -131,10 +131,10 @@ defmodule Refmd.Sync.Removal do
   end
 
   defp member?(view, account) do
-    view
-    |> Protocol.workspace_view_state()
-    |> Map.fetch!(:members)
-    |> Enum.any?(fn {member, _role, _permissions} -> member == account end)
+    state = Protocol.workspace_view_state(view)
+
+    not state.deleted and
+      Enum.any?(state.members, fn {member, _role, _permissions} -> member == account end)
   end
 
   defp answer(tail) do

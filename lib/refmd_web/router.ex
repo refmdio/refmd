@@ -49,6 +49,9 @@ defmodule RefmdWeb.Router do
     post "/login/continue", LoginController, :continue
     get "/login/password", LoginController, :password_form
     post "/login/password", LoginController, :password
+    post "/login/password/reset/request", LoginController, :request_password_reset
+    get "/login/password/reset", LoginController, :password_reset_form
+    post "/login/password/reset", LoginController, :password_reset
     get "/register", LoginController, :register_form
     post "/register", LoginController, :register
     post "/login/code/request", LoginController, :request_code
@@ -61,6 +64,7 @@ defmodule RefmdWeb.Router do
     post "/login/passkey", PasskeyController, :authenticate
     post "/account/passkeys/options", PasskeyController, :registration_options
     post "/account/passkeys", PasskeyController, :register
+    get "/account/link/:provider", AuthController, :link
 
     # OpenID Connect sign-in; the other strategies use LoginController.
     auth_routes(AuthController, Refmd.Accounts.User,
@@ -104,10 +108,27 @@ defmodule RefmdWeb.Router do
     post "/sign-out-everywhere", ApiController, :sign_out_everywhere
     get "/account/auth", ApiController, :auth_methods
     post "/account/password", ApiController, :set_password
+    post "/account/password/reset/code", ApiController, :request_password_reset_code
+    delete "/account/password", ApiController, :remove_password
+    get "/account/passkeys", ApiController, :list_passkeys
+    patch "/account/passkeys/:id", ApiController, :rename_passkey
+    delete "/account/passkeys/:id", ApiController, :delete_passkey
+    delete "/account/identities/:provider", ApiController, :unlink_identity
+    post "/account/email/request", ApiController, :request_email_change
+    post "/account/email/confirm", ApiController, :confirm_email_change
+    get "/account/usage", ApiController, :account_usage
+    get "/account/sessions", ApiController, :list_sessions
+    delete "/account/sessions/:kind/:id", ApiController, :revoke_session
+    get "/account/invitations", ApiController, :received_invitations
+    post "/account/invitations/:id/decline", ApiController, :decline_invitation
+    get "/account/deletion-preview", ApiController, :deletion_preview
+    post "/account/delete/code", ApiController, :delete_account_code
+    post "/account/delete", ApiController, :delete_account
 
     post "/publications", PublicationController, :publish
     post "/publications/withdraw", PublicationController, :withdraw
     post "/publications/status", PublicationController, :status
+    get "/workspaces/:workspace/publications", PublicationController, :list
 
     put "/workspaces/:workspace/attachments/:attachment/chunks/:index",
         AttachmentController,
@@ -120,6 +141,7 @@ defmodule RefmdWeb.Router do
     get "/accounts", ApiController, :lookup_account
     get "/invitations", ApiController, :invitations
     post "/invitations", ApiController, :invite
+    post "/invitations/resend", ApiController, :resend_invitation
   end
 
   # Enable LiveDashboard and Swoosh mailbox preview in development

@@ -130,11 +130,16 @@ defmodule RefmdWeb.AccountChannel do
     end
   end
 
-  # Binds the user to the account it created, and accepts the invitations of
-  # its email address.
+  # Binds the user to the account it created, cleans up any replaced account,
+  # and accepts the invitations of its email address.
   defp bind(user_id, account) do
     with {:ok, user} <- Accounts.get_user(user_id),
+         previous = user.account_id,
          {:ok, user} <- Accounts.bind_account(user, account) do
+      if is_binary(previous) and previous != account do
+        Refmd.Accounts.Deletion.cleanup_orphaned_account(previous)
+      end
+
       Invitations.accept(user.email, account)
       :ok
     else

@@ -182,4 +182,39 @@ defmodule Refmd.Sync.RetentionTest do
     Retention.run(DateTime.add(now, 31, :day))
     assert live.() == [6]
   end
+
+  test "cleanup_deleted_workspace frees content immediately and retention purges tombstone after 30 days",
+       %{owner: owner, workspace: workspace, resource: resource} do
+    now = DateTime.utc_now()
+    assert [25] = live_objects(workspace, resource)
+    usage_before = Refmd.Sync.Quotas.account_usage(owner)
+
+    assert :ok = Retention.cleanup_deleted_workspace(workspace, now)
+    assert [] = live_objects(workspace, resource)
+
+    # Deleted workspace is excluded from creator's account quota immediately.
+    assert Refmd.Sync.Quotas.account_usage(owner) < usage_before
+
+    # State objects (authorization log tombstone) remain during the 30-day grace window.
+    assert Repo.exists?(
+             from(s in "scopes", where: s.kind == "workspace" and s.scope_id == ^workspace)
+           )
+
+    Retention.run(DateTime.add(now, 29, :day))
+
+    assert Repo.exists?(
+             from(s in "scopes", where: s.kind == "workspace" and s.scope_id == ^workspace)
+           )
+
+    # After 30 days, tombstone and scope row are permanently purged.
+    Retention.run(DateTime.add(now, 31, :day))
+
+    refute Repo.exists?(
+             from(s in "scopes", where: s.kind == "workspace" and s.scope_id == ^workspace)
+           )
+
+    refute Repo.exists?(
+             from(o in "objects", where: o.scope_kind == "workspace" and o.scope_id == ^workspace)
+           )
+  end
 end

@@ -113,7 +113,9 @@ defmodule Refmd.Sync.ScopeServer do
       case transaction(state, submission, objects, creator, principal) do
         {:ok, {positions, state, admitted}} ->
           state = track_accounts(state, admitted)
+          post_store(state, admitted)
           broadcast(state, positions, objects, admitted)
+          cleanup_if_deleted(state, admitted)
           {{:ok, positions}, state}
 
         {:error, {:quota, state}} ->
@@ -602,6 +604,34 @@ defmodule Refmd.Sync.ScopeServer do
     Refmd.Accounts.SecurityNotice.schedule(account, kinds)
   end
 
+  @owner_role <<0::128>>
+
+  defp post_store(%{kind: :workspace, view: view, id: workspace}, admitted)
+       when view != nil do
+    if Enum.any?(admitted, &(&1.object_type == ObjectType.authorization_entry())) do
+      case Protocol.workspace_view_state(view) do
+        %{deleted: false, members: members} ->
+          owners = for {member, @owner_role, _permissions} <- members, do: member
+          Refmd.Sync.Quotas.sync_creator(workspace, owners)
+
+        _ ->
+          :ok
+      end
+    end
+  end
+
+  defp post_store(_state, _admitted), do: :ok
+
+  defp cleanup_if_deleted(%{kind: :workspace, view: view, id: workspace}, admitted)
+       when view != nil do
+    if Enum.any?(admitted, &(&1.object_type == ObjectType.authorization_entry())) and
+         Protocol.workspace_view_state(view).deleted do
+      Refmd.Sync.Retention.cleanup_deleted_workspace(workspace)
+    end
+  end
+
+  defp cleanup_if_deleted(_state, _admitted), do: :ok
+
   defp broadcast(state, positions, objects, admitted) do
     stored_at = System.system_time(:millisecond)
 
@@ -615,11 +645,22 @@ defmodule Refmd.Sync.ScopeServer do
     Phoenix.PubSub.broadcast(Refmd.PubSub, Scopes.topic(state.kind, state.id), {:stored, entries})
 
     if state.kind == :workspace do
-      admitted
-      |> Enum.filter(&(&1.object_type == ObjectType.authorization_entry()))
-      |> Enum.flat_map(& &1.accounts)
-      |> Enum.uniq()
-      |> Refmd.Sync.Memberships.changed()
+      auth_entries = Enum.filter(admitted, &(&1.object_type == ObjectType.authorization_entry()))
+
+      if auth_entries != [] do
+        affected =
+          case state.view && Protocol.workspace_view_state(state.view) do
+            %{deleted: true, members: members} ->
+              Enum.map(members, &elem(&1, 0))
+
+            _ ->
+              Enum.flat_map(auth_entries, & &1.accounts)
+          end
+
+        affected
+        |> Enum.uniq()
+        |> Refmd.Sync.Memberships.changed()
+      end
     end
 
     if state.kind == :account do

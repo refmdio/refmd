@@ -148,4 +148,54 @@ defmodule Refmd.Accounts.Invitations do
       )
     end)
   end
+
+  @doc "Lists invitations addressed to `email` that have not yet resulted in membership."
+  def received_for(email, account) do
+    Invitation
+    |> Ash.Query.filter(email == ^email)
+    |> Ash.Query.sort(inserted_at: :desc)
+    |> Ash.read!()
+    |> Enum.reject(fn inv ->
+      is_binary(account) and Memberships.member?(inv.workspace, account)
+    end)
+  end
+
+  @doc "Declines and removes a received invitation belonging to `email`."
+  def decline(id, email) when is_binary(id) do
+    case Ecto.UUID.cast(id) do
+      {:ok, uuid} ->
+        Invitation
+        |> Ash.Query.filter(id == ^uuid and email == ^email)
+        |> Ash.read_one()
+        |> case do
+          {:ok, %Invitation{} = inv} ->
+            forget(inv)
+            :ok
+
+          _ ->
+            {:error, :not_found}
+        end
+
+      :error ->
+        {:error, :not_found}
+    end
+  end
+
+  @doc "Finds a held unaccepted invitation for `workspace` and `email`."
+  def find_pending(workspace, email) do
+    Invitation
+    |> Ash.Query.filter(workspace == ^workspace and email == ^email and is_nil(accepted_account))
+    |> Ash.read_one()
+  end
+
+  @doc "Deletes every invitation held for a deleted workspace and notifies waiting invitees."
+  def delete_workspace(workspace) do
+    invitations =
+      Invitation
+      |> Ash.Query.filter(workspace == ^workspace)
+      |> Ash.read!()
+
+    Enum.each(invitations, &forget/1)
+    :ok
+  end
 end

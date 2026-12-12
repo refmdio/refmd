@@ -155,10 +155,34 @@ defmodule Refmd.Sync.Publications do
     end
   end
 
+  @doc "Lists every active publication in `workspace` for a member."
+  def list_workspace(workspace, account) do
+    if is_binary(account) and Refmd.Sync.Memberships.member?(workspace, account) do
+      publications =
+        Publication
+        |> Ash.Query.filter(workspace == ^workspace)
+        |> Ash.Query.sort(updated_at: :desc)
+        |> Ash.read!(authorize?: false)
+
+      {:ok, publications}
+    else
+      {:error, :forbidden}
+    end
+  end
+
   @doc "Deletes the publication of a resource that is purged."
   def delete_resource(workspace, resource) do
     Publication
     |> Ash.Query.filter(workspace == ^workspace and resource == ^resource)
+    |> Ash.bulk_destroy!(:destroy, %{}, authorize?: false, return_errors?: true)
+
+    :ok
+  end
+
+  @doc "Deletes every publication belonging to a deleted workspace."
+  def delete_workspace(workspace) do
+    Publication
+    |> Ash.Query.filter(workspace == ^workspace)
     |> Ash.bulk_destroy!(:destroy, %{}, authorize?: false, return_errors?: true)
 
     :ok

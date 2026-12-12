@@ -39,13 +39,85 @@ defmodule Refmd.Sync.Quotas do
   defp over?(nil, _usage), do: false
   defp over?(limit, usage), do: usage > limit
 
-  defp workspace_creator(workspace) do
+  @doc "Configured quota limits map (`workspace_bytes`, `account_bytes`)."
+  def limits do
+    %{
+      workspace_bytes: limit(:workspace_bytes),
+      account_bytes: limit(:account_bytes)
+    }
+  end
+
+  @doc "Detailed storage usage summary for `account` and its active workspaces."
+  def usage_summary(nil) do
+    %{
+      account_bytes_used: 0,
+      account_bytes_limit: limit(:account_bytes),
+      workspace_bytes_limit: limit(:workspace_bytes),
+      max_attachment_bytes: Refmd.Sync.Attachments.max_bytes(),
+      workspaces: []
+    }
+  end
+
+  def usage_summary(account) when is_binary(account) do
+    workspaces =
+      account
+      |> Refmd.Sync.Memberships.list()
+      |> Enum.map(fn workspace ->
+        %{
+          workspace: workspace,
+          bytes_used: workspace_usage(workspace),
+          attributed_to_you: workspace_creator(workspace) == account
+        }
+      end)
+
+    %{
+      account_bytes_used: account_usage(account),
+      account_bytes_limit: limit(:account_bytes),
+      workspace_bytes_limit: limit(:workspace_bytes),
+      max_attachment_bytes: Refmd.Sync.Attachments.max_bytes(),
+      workspaces: workspaces
+    }
+  end
+
+  @doc "The account to which `workspace`'s storage quota is currently attributed."
+  @spec workspace_creator(binary()) :: binary() | nil
+  def workspace_creator(workspace) do
     Repo.one(
       from(s in "scopes",
         where: s.kind == "workspace" and s.scope_id == ^workspace,
         select: s.creator
       )
     )
+  end
+
+  @doc """
+  Ensures `workspace`'s quota attribution (`scopes.creator`) belongs to one of
+  its active `owners`. When the previous creator leaves, is demoted, or
+  transfers ownership, quota attribution transfers deterministically to a
+  remaining owner.
+  """
+  @spec sync_creator(binary(), [binary()]) :: :ok
+  def sync_creator(_workspace, []), do: :ok
+
+  def sync_creator(workspace, owners) when is_list(owners) do
+    current = workspace_creator(workspace)
+
+    if current == nil or current not in owners do
+      reassign_creator(workspace, Enum.min(owners))
+    else
+      :ok
+    end
+  end
+
+  @doc "Explicitly sets the account to which `workspace`'s quota is attributed."
+  @spec reassign_creator(binary(), binary() | nil) :: :ok
+  def reassign_creator(workspace, new_creator) do
+    from(s in "scopes",
+      where: s.kind == "workspace" and s.scope_id == ^workspace
+    )
+    |> Repo.update_all(set: [creator: new_creator])
+
+    :ok
   end
 
   @doc "The bytes a workspace stores."
@@ -61,13 +133,13 @@ defmodule Refmd.Sync.Quotas do
     objects + chunk_bytes([workspace])
   end
 
-  @doc "The bytes an account stores in its account scope and its workspaces."
+  @doc "The bytes an account stores in its account scope and its active workspaces."
   def account_usage(account) do
     scopes =
       from(s in "scopes",
         where:
           (s.kind == "account" and s.scope_id == ^account) or
-            (s.kind == "workspace" and s.creator == ^account),
+            (s.kind == "workspace" and s.creator == ^account and is_nil(s.deleted_at)),
         select: {s.kind, s.scope_id, s.bytes}
       )
       |> Repo.all()
@@ -86,6 +158,22 @@ defmodule Refmd.Sync.Quotas do
       )
     ) ||
       0
+  end
+
+  @doc "Recounts the stored bytes of one scope."
+  def recount_scope(kind, scope_id) do
+    Repo.query!(
+      """
+      UPDATE scopes SET bytes = coalesce((
+        SELECT sum(octet_length(o.bytes)) FROM objects o
+        WHERE o.scope_kind = scopes.kind AND o.scope_id = scopes.scope_id
+      ), 0)
+      WHERE kind = $1 AND scope_id = $2
+      """,
+      [to_string(kind), scope_id]
+    )
+
+    :ok
   end
 
   @doc "Recounts the stored bytes of every scope, after deletions."

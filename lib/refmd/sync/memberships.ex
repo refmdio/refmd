@@ -15,6 +15,7 @@ defmodule Refmd.Sync.Memberships do
   require ObjectType
 
   @manage_members 9
+  @owner_role <<0::128>>
 
   @doc "The PubSub topic on which changes to an account's memberships are announced."
   def topic(account), do: "memberships:" <> Base.url_encode64(account, padding: false)
@@ -37,13 +38,31 @@ defmodule Refmd.Sync.Memberships do
   def member?(workspace, account) do
     case Scopes.view(:workspace, workspace) do
       {:ok, view} when view != nil ->
-        view
-        |> Protocol.workspace_view_state()
-        |> Map.fetch!(:members)
-        |> Enum.any?(fn {member, _role, _permissions} -> member == account end)
+        state = Protocol.workspace_view_state(view)
+
+        not state.deleted and
+          Enum.any?(state.members, fn {member, _role, _permissions} -> member == account end)
 
       _ ->
         false
+    end
+  end
+
+  @doc "The active owners of `workspace`, in its latest state."
+  @spec owners(binary()) :: [binary()]
+  def owners(workspace) do
+    case Scopes.view(:workspace, workspace) do
+      {:ok, view} when view != nil ->
+        case Protocol.workspace_view_state(view) do
+          %{deleted: false, members: members} ->
+            for {member, @owner_role, _permissions} <- members, do: member
+
+          _ ->
+            []
+        end
+
+      _ ->
+        []
     end
   end
 
@@ -52,9 +71,15 @@ defmodule Refmd.Sync.Memberships do
   def managers(workspace) do
     case Scopes.view(:workspace, workspace) do
       {:ok, view} when view != nil ->
-        for {member, _role, permissions} <- Protocol.workspace_view_state(view).members,
-            Bitwise.band(permissions, Bitwise.bsl(1, @manage_members)) != 0,
-            do: member
+        case Protocol.workspace_view_state(view) do
+          %{deleted: false, members: members} ->
+            for {member, _role, permissions} <- members,
+                Bitwise.band(permissions, Bitwise.bsl(1, @manage_members)) != 0,
+                do: member
+
+          _ ->
+            []
+        end
 
       _ ->
         []

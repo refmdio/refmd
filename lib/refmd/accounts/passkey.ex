@@ -23,11 +23,16 @@ defmodule Refmd.Accounts.Passkey do
 
     create :create do
       primary? true
-      accept [:user_id, :credential_id, :public_key, :sign_count]
+      accept [:user_id, :credential_id, :public_key, :sign_count, :label]
     end
 
     update :record_use do
       accept [:sign_count]
+      change set_attribute(:last_used_at, &DateTime.utc_now/0)
+    end
+
+    update :rename do
+      accept [:label]
     end
   end
 
@@ -36,6 +41,8 @@ defmodule Refmd.Accounts.Passkey do
     attribute :credential_id, :binary, allow_nil?: false, public?: true
     attribute :public_key, :binary, allow_nil?: false, public?: true
     attribute :sign_count, :integer, allow_nil?: false, default: 0, public?: true
+    attribute :label, :string, public?: true
+    attribute :last_used_at, :utc_datetime_usec, public?: true
     create_timestamp :inserted_at
   end
 

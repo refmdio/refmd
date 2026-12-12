@@ -22,6 +22,8 @@ defmodule Refmd.Accounts do
       define :get_user_by_account, action: :by_account, args: [:account_id]
       define :bind_account, action: :bind_account, args: [:account_id]
       define :set_password, action: :set_password, args: [:password, :password_confirmation]
+      define :clear_password, action: :clear_password
+      define :change_email, action: :change_email, args: [:email]
       define :register_without_password, action: :register_without_password, args: [:email]
     end
 

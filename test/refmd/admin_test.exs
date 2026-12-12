@@ -20,11 +20,15 @@ defmodule Refmd.AdminTest do
     assert capture_io(fn -> Admin.run(["users"]) end) =~ email <> "\tdisabled"
 
     capture_io(fn -> assert Admin.run(["enable", email]) == 0 end)
-    assert {:ok, _} = connect(RefmdWeb.UserSocket, %{}, connect_info: %{auth_token: token})
+    # Pre-disable tokens remain revoked after re-enabling; a freshly issued token works.
+    assert :error = connect(RefmdWeb.UserSocket, %{}, connect_info: %{auth_token: token})
+    Process.sleep(5)
+    fresh_token = RefmdWeb.SocketToken.issue(user)
+    assert {:ok, _} = connect(RefmdWeb.UserSocket, %{}, connect_info: %{auth_token: fresh_token})
 
     Process.sleep(5)
     capture_io(fn -> assert Admin.run(["sign-out", email]) == 0 end)
-    assert :error = connect(RefmdWeb.UserSocket, %{}, connect_info: %{auth_token: token})
+    assert :error = connect(RefmdWeb.UserSocket, %{}, connect_info: %{auth_token: fresh_token})
 
     assert capture_io(:stderr, fn -> assert Admin.run(["disable", "nobody@example.com"]) == 1 end) =~
              "No user"
@@ -48,5 +52,31 @@ defmodule Refmd.AdminTest do
 
     capture_io(fn -> assert Admin.run(["create-user", "new@example.com"]) == 0 end)
     assert {:ok, _} = Refmd.Accounts.get_user_by_email("new@example.com", authorize?: false)
+  end
+
+  test "operators change email, clear password, and delete users" do
+    user = Refmd.AccountsFixtures.user_fixture()
+
+    {:ok, user} =
+      Refmd.Accounts.set_password(
+        user,
+        "a-long-enough-password",
+        "a-long-enough-password",
+        authorize?: false
+      )
+
+    email = to_string(user.email)
+    assert is_binary(user.hashed_password)
+
+    capture_io(fn -> assert Admin.run(["clear-password", email]) == 0 end)
+    {:ok, cleared} = Refmd.Accounts.get_user(user.id, authorize?: false)
+    assert is_nil(cleared.hashed_password)
+
+    new_email = "renamed-#{System.unique_integer([:positive])}@example.com"
+    capture_io(fn -> assert Admin.run(["change-email", email, new_email]) == 0 end)
+    assert {:ok, _} = Refmd.Accounts.get_user_by_email(new_email, authorize?: false)
+
+    capture_io(fn -> assert Admin.run(["delete-user", new_email]) == 0 end)
+    assert {:error, _} = Refmd.Accounts.get_user_by_email(new_email, authorize?: false)
   end
 end

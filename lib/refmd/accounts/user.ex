@@ -258,6 +258,19 @@ defmodule Refmd.Accounts.User do
         end
       end
     end
+
+    update :clear_password do
+      description "Removes the user's password hash."
+      change set_attribute(:hashed_password, nil)
+    end
+
+    update :change_email do
+      description "Updates the user's confirmed email address."
+      argument :email, :ci_string, allow_nil?: false
+      require_atomic? false
+      change set_attribute(:email, arg(:email))
+      change set_attribute(:confirmed_at, &DateTime.utc_now/0)
+    end
   end
 
   attributes do

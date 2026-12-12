@@ -19,6 +19,7 @@ defmodule Refmd.Sync.Retention do
 
   @day_ms 24 * 60 * 60 * 1000
   @message_days 30
+  @deleted_workspace_days 30
 
   @default_bounds %{
     trash_days: %{min: 1, max: 365, default: 30},
@@ -53,9 +54,14 @@ defmodule Refmd.Sync.Retention do
   @doc "Applies every retention rule as of `now`."
   def run(now) do
     workspaces =
-      from(s in "scopes", where: s.kind == "workspace", select: s.scope_id) |> Repo.all()
+      from(s in "scopes",
+        where: s.kind == "workspace" and is_nil(s.deleted_at),
+        select: s.scope_id
+      )
+      |> Repo.all()
 
     Enum.each(workspaces, &run_workspace(&1, now))
+    delete_expired_deleted_workspaces(now)
     delete_unreferenced_chunks(now)
     delete_messages(now)
     delete_unconfirmed_users(now)
@@ -66,21 +72,26 @@ defmodule Refmd.Sync.Retention do
   defp run_workspace(workspace, now) do
     with {:ok, view} when view != nil <- Scopes.view(:workspace, workspace) do
       state = Protocol.workspace_view_state(view)
-      history_days = period(:history_days, state.history_retention_days)
-      trash_days = period(:trash_days, state.trash_retention_days)
-      history_cutoff = DateTime.add(now, -history_days * @day_ms, :millisecond)
-      trash_cutoff = DateTime.add(now, -trash_days * @day_ms, :millisecond)
 
-      for resource <- resources_with_snapshots(workspace) do
-        compact(view, workspace, resource, history_cutoff)
+      if state.deleted do
+        cleanup_deleted_workspace(workspace, now)
+      else
+        history_days = period(:history_days, state.history_retention_days)
+        trash_days = period(:trash_days, state.trash_retention_days)
+        history_cutoff = DateTime.add(now, -history_days * @day_ms, :millisecond)
+        trash_cutoff = DateTime.add(now, -trash_days * @day_ms, :millisecond)
+
+        for resource <- resources_with_snapshots(workspace) do
+          compact(view, workspace, resource, history_cutoff)
+        end
+
+        from(t in "trashed_resources",
+          where: t.workspace == ^workspace and t.trashed_at < ^trash_cutoff,
+          select: t.resource
+        )
+        |> Repo.all()
+        |> Enum.each(&delete_resource(workspace, &1))
       end
-
-      from(t in "trashed_resources",
-        where: t.workspace == ^workspace and t.trashed_at < ^trash_cutoff,
-        select: t.resource
-      )
-      |> Repo.all()
-      |> Enum.each(&delete_resource(workspace, &1))
     end
   end
 
@@ -211,6 +222,89 @@ defmodule Refmd.Sync.Retention do
     |> Repo.delete_all()
 
     :ok
+  end
+
+  @doc """
+  Frees content storage, attachments, publications, invitations, guests, and
+  trash markers for a workspace that has been deleted via `DeleteWorkspace`,
+  while keeping its authorization log tombstone for offline devices to verify
+  during the retention grace window. Safe to call from inside `ScopeServer`.
+  """
+  def cleanup_deleted_workspace(workspace, now \\ DateTime.utc_now()) do
+    delete_workspace_chunks(workspace)
+    Refmd.Sync.Publications.delete_workspace(workspace)
+    Refmd.Accounts.Invitations.delete_workspace(workspace)
+
+    from(g in "guests", where: g.workspace == ^workspace) |> Repo.delete_all()
+    from(t in "trashed_resources", where: t.workspace == ^workspace) |> Repo.delete_all()
+
+    state_types = ObjectType.workspace_state_types()
+
+    from(o in "objects",
+      where:
+        o.scope_kind == "workspace" and o.scope_id == ^workspace and
+          o.object_type not in ^state_types and is_nil(o.deleted_at),
+      select: o.id
+    )
+    |> Repo.all()
+    |> mark_deleted()
+
+    from(s in "scopes",
+      where: s.kind == "workspace" and s.scope_id == ^workspace and is_nil(s.deleted_at)
+    )
+    |> Repo.update_all(set: [deleted_at: now])
+
+    Refmd.Sync.Quotas.recount_scope(:workspace, workspace)
+    :ok
+  end
+
+  @doc """
+  Permanently purges a workspace's scope row, all stored objects, attachments,
+  publications, invitations, guests, and trash markers.
+  """
+  def purge_workspace(workspace) do
+    delete_workspace_chunks(workspace)
+    Refmd.Sync.Publications.delete_workspace(workspace)
+    Refmd.Accounts.Invitations.delete_workspace(workspace)
+
+    from(g in "guests", where: g.workspace == ^workspace) |> Repo.delete_all()
+    from(t in "trashed_resources", where: t.workspace == ^workspace) |> Repo.delete_all()
+
+    from(o in "objects", where: o.scope_kind == "workspace" and o.scope_id == ^workspace)
+    |> Repo.delete_all()
+
+    from(s in "scopes", where: s.kind == "workspace" and s.scope_id == ^workspace)
+    |> Repo.delete_all()
+
+    Scopes.stop(:workspace, workspace)
+    :ok
+  end
+
+  defp delete_expired_deleted_workspaces(now) do
+    cutoff = DateTime.add(now, -@deleted_workspace_days * @day_ms, :millisecond)
+
+    from(s in "scopes",
+      where: s.kind == "workspace" and not is_nil(s.deleted_at) and s.deleted_at < ^cutoff,
+      select: s.scope_id
+    )
+    |> Repo.all()
+    |> Enum.each(&purge_workspace/1)
+  end
+
+  defp delete_workspace_chunks(workspace) do
+    chunks =
+      from(c in "attachment_chunks",
+        where: c.workspace == ^workspace,
+        select: {c.id, c.attachment, c.index}
+      )
+      |> Repo.all()
+
+    Enum.each(chunks, fn {_, attachment, index} ->
+      Storage.delete(Storage.chunk_key(workspace, attachment, index))
+    end)
+
+    from(c in "attachment_chunks", where: c.workspace == ^workspace)
+    |> Repo.delete_all()
   end
 
   defp delete_chunks(workspace, attachment) do

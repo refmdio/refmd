@@ -22,6 +22,63 @@ defmodule Refmd.Accounts.Passkeys do
     |> Repo.one()
   end
 
+  @doc "Lists registered passkeys for `user`, oldest first."
+  def list_for_user(%User{} = user) do
+    Passkey
+    |> Ash.Query.filter(user_id == ^user.id)
+    |> Ash.Query.sort(:inserted_at)
+    |> Ash.read!(authorize?: false)
+    |> Enum.map(fn key ->
+      %{
+        id: key.id,
+        label: key.label,
+        inserted_at: DateTime.to_iso8601(key.inserted_at),
+        last_used_at: key.last_used_at && DateTime.to_iso8601(key.last_used_at)
+      }
+    end)
+  end
+
+  @doc "Updates the user-facing label of a passkey owned by `user`."
+  def rename(%User{id: user_id}, passkey_id, label) when is_binary(passkey_id) do
+    trimmed =
+      case label do
+        value when is_binary(value) ->
+          t = String.trim(value)
+          if t == "", do: nil, else: String.slice(t, 0, 80)
+
+        _ ->
+          nil
+      end
+
+    with {:ok, %Passkey{user_id: ^user_id} = key} <- find_by_id(passkey_id),
+         {:ok, updated} <-
+           key
+           |> Ash.Changeset.for_update(:rename, %{label: trimmed})
+           |> Ash.update(authorize?: false) do
+      {:ok,
+       %{
+         id: updated.id,
+         label: updated.label,
+         inserted_at: DateTime.to_iso8601(updated.inserted_at),
+         last_used_at: updated.last_used_at && DateTime.to_iso8601(updated.last_used_at)
+       }}
+    else
+      _ -> {:error, :not_found}
+    end
+  end
+
+  @doc "Deletes a passkey owned by `user`, preventing lockout if it is the last method."
+  def delete(%User{id: user_id} = user, passkey_id) when is_binary(passkey_id) do
+    with {:ok, %Passkey{user_id: ^user_id} = key} <- find_by_id(passkey_id),
+         :ok <- Refmd.Accounts.Methods.can_remove_method?(user, {:passkey, passkey_id}),
+         :ok <- Ash.destroy(key, authorize?: false) do
+      :ok
+    else
+      {:error, :last_method} -> {:error, :last_method}
+      _ -> {:error, :not_found}
+    end
+  end
+
   @doc "A registration challenge and the options for `navigator.credentials.create`."
   def registration_options(%User{} = user, origin) do
     challenge =
@@ -56,21 +113,36 @@ defmodule Refmd.Accounts.Passkeys do
   end
 
   @doc "Verifies a registration response and stores the passkey."
-  def register(%User{} = user, challenge, %{
-        "attestationObject" => attestation,
-        "clientDataJSON" => client_data
-      }) do
+  def register(
+        %User{} = user,
+        challenge,
+        %{
+          "attestationObject" => attestation,
+          "clientDataJSON" => client_data
+        } = params
+      ) do
     with {:ok, attestation} <- decode(attestation),
          {:ok, client_data} <- decode(client_data),
          {:ok, {auth_data, _attestation}} <- Wax.register(attestation, client_data, challenge) do
       credential = auth_data.attested_credential_data
+
+      label =
+        case Map.get(params, "label") do
+          value when is_binary(value) ->
+            t = String.trim(value)
+            if t == "", do: nil, else: String.slice(t, 0, 80)
+
+          _ ->
+            nil
+        end
 
       Passkey
       |> Ash.Changeset.for_create(:create, %{
         user_id: user.id,
         credential_id: credential.credential_id,
         public_key: CBOR.encode(credential.credential_public_key),
-        sign_count: auth_data.sign_count
+        sign_count: auth_data.sign_count,
+        label: label
       })
       |> Ash.create()
     else
@@ -132,6 +204,22 @@ defmodule Refmd.Accounts.Passkeys do
     |> case do
       {:ok, %Passkey{} = passkey} -> {:ok, passkey}
       _ -> :error
+    end
+  end
+
+  defp find_by_id(id) do
+    case Ecto.UUID.cast(id) do
+      {:ok, uuid} ->
+        Passkey
+        |> Ash.Query.filter(id == ^uuid)
+        |> Ash.read_one(authorize?: false)
+        |> case do
+          {:ok, %Passkey{} = passkey} -> {:ok, passkey}
+          _ -> {:error, :not_found}
+        end
+
+      :error ->
+        {:error, :not_found}
     end
   end
 

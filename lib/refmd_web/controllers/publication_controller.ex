@@ -59,6 +59,31 @@ defmodule RefmdWeb.PublicationController do
 
   def withdraw(conn, _params), do: failure(conn, :invalid)
 
+  @doc "Lists every active publication in `workspace` for a member."
+  def list(conn, %{"workspace" => encoded}) do
+    account = conn.assigns.current_user.account_id
+
+    with {:ok, <<_::128>> = workspace} <- Base.url_decode64(encoded, padding: false),
+         {:ok, publications} <- Publications.list_workspace(workspace, account) do
+      json(conn, %{
+        publications:
+          Enum.map(publications, fn pub ->
+            %{
+              resource: Base.url_encode64(pub.resource, padding: false),
+              slug: pub.slug,
+              url: public_url(pub.slug),
+              title: pub.title,
+              listed: pub.listed,
+              updated_at: DateTime.to_iso8601(pub.updated_at)
+            }
+          end)
+      })
+    else
+      {:error, :forbidden} -> failure(conn, {:error, :forbidden})
+      _ -> failure(conn, :invalid)
+    end
+  end
+
   def show(conn, %{"slug" => slug}) do
     with true <- publication_host?(conn),
          {:ok, %{} = publication} <- Publications.get(slug) do

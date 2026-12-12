@@ -42,6 +42,18 @@ defmodule Refmd.Sync.Scopes do
   @doc "The verified view of a scope."
   def view(kind, id), do: call(kind, id, :view)
 
+  @doc "Stops the scope server for `{kind, id}` if running, dropping its in-memory view."
+  def stop(kind, id) do
+    case Registry.lookup(@registry, {kind, id}) do
+      [{pid, _}] ->
+        DynamicSupervisor.terminate_child(@supervisor, pid)
+        :ok
+
+      [] ->
+        :ok
+    end
+  end
+
   defp call(kind, id, message) do
     pid =
       case DynamicSupervisor.start_child(@supervisor, {ScopeServer, {kind, id}}) do

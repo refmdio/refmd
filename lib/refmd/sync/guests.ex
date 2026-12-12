@@ -127,7 +127,8 @@ defmodule Refmd.Sync.Guests do
 
   defp find_link(workspace, link) do
     with {:ok, view} when view != nil <- Scopes.view(:workspace, workspace),
-         %{} = entry <- Enum.find(Protocol.workspace_view_state(view).links, &(&1.link == link)) do
+         %{deleted: false, links: links} <- Protocol.workspace_view_state(view),
+         %{} = entry <- Enum.find(links, &(&1.link == link)) do
       {:ok, entry}
     else
       _ -> {:error, :not_found}
@@ -187,10 +188,13 @@ defmodule Refmd.Sync.Guests do
   def link_active?(workspace, link) do
     case Scopes.view(:workspace, workspace) do
       {:ok, view} when view != nil ->
-        match?(
-          %{revoked: false},
-          Enum.find(Protocol.workspace_view_state(view).links, &(&1.link == link))
-        )
+        case Protocol.workspace_view_state(view) do
+          %{deleted: false, links: links} ->
+            match?(%{revoked: false}, Enum.find(links, &(&1.link == link)))
+
+          _ ->
+            false
+        end
 
       _ ->
         false

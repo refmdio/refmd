@@ -7,7 +7,7 @@ defmodule RefmdWeb.LoginController do
 
   use RefmdWeb, :controller
 
-  alias Refmd.Accounts.{LoginCodes, Methods, User}
+  alias Refmd.Accounts.{LoginCodes, Methods, Password, User}
   alias RefmdWeb.Session
 
   # Signing in asks for the email address first, then for a password or a
@@ -71,6 +71,76 @@ defmodule RefmdWeb.LoginController do
       redirect(conn, to: ~p"/login")
     end
   end
+
+  def request_password_reset(conn, %{"email" => email}) when is_binary(email) and email != "" do
+    if Methods.enabled?(:password) do
+      Password.request_reset_code(email)
+
+      conn
+      |> put_flash(
+        :info,
+        gettext("If an account exists for that address, a reset code is on its way.")
+      )
+      |> redirect(to: ~p"/login/password/reset?#{%{email: email}}")
+    else
+      redirect(conn, to: ~p"/login")
+    end
+  end
+
+  def request_password_reset(conn, _params), do: redirect(conn, to: ~p"/login")
+
+  def password_reset_form(conn, %{"email" => email}) when is_binary(email) and email != "" do
+    if Methods.enabled?(:password) do
+      render(conn, :reset_password,
+        email: email,
+        page_title: gettext("Reset your password")
+      )
+    else
+      redirect(conn, to: ~p"/login")
+    end
+  end
+
+  def password_reset_form(conn, _params), do: redirect(conn, to: ~p"/login")
+
+  def password_reset(
+        conn,
+        %{
+          "email" => email,
+          "code" => code,
+          "password" => password,
+          "password_confirmation" => confirmation
+        }
+      ) do
+    case Password.reset_with_code(email, code, password, confirmation) do
+      {:ok, user} ->
+        conn
+        |> put_flash(:info, gettext("Your password has been updated."))
+        |> signed_in(user)
+
+      {:error, :password_too_short} ->
+        failed(
+          conn,
+          gettext("The password must be at least 12 characters."),
+          ~p"/login/password/reset?#{%{email: email}}"
+        )
+
+      {:error, :password_mismatch} ->
+        failed(
+          conn,
+          gettext("The password confirmation does not match."),
+          ~p"/login/password/reset?#{%{email: email}}"
+        )
+
+      {:error, _} ->
+        failed(
+          conn,
+          gettext("The code is not correct or has expired."),
+          ~p"/login/password/reset?#{%{email: email}}"
+        )
+    end
+  end
+
+  def password_reset(conn, _params), do: redirect(conn, to: ~p"/login")
 
   def register_form(conn, params) do
     methods = Methods.enabled()

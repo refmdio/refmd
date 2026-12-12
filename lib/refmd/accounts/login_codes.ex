@@ -17,7 +17,10 @@ defmodule Refmd.Accounts.LoginCodes do
   Creates a code for `email` with `purpose` `:email` or `:operator`, replacing
   earlier codes of the same purpose, and returns it.
   """
-  @spec issue(String.t(), :email | :operator | :confirm) :: {:ok, String.t()} | {:error, term()}
+  @spec issue(
+          String.t(),
+          :email | :operator | :confirm | :delete_account | :password_reset | :email_change
+        ) :: {:ok, String.t()} | {:error, term()}
   def issue(email, purpose) do
     code = :crypto.strong_rand_bytes(5) |> :binary.decode_unsigned() |> rem(100_000_000)
     code = code |> Integer.to_string() |> String.pad_leading(8, "0")
@@ -55,6 +58,48 @@ defmodule Refmd.Accounts.LoginCodes do
   end
 
   @doc """
+  Verifies a code issued for a specific `purpose` (such as `:delete_account`,
+  `:password_reset`, or `:email_change`), consuming it on success.
+  """
+  @spec verify_purpose(
+          String.t(),
+          String.t(),
+          :delete_account | :password_reset | :email_change
+        ) :: :ok | :error
+  def verify_purpose(email, code, purpose)
+      when is_binary(email) and is_binary(code) and is_atom(purpose) do
+    expected = digest(email, String.trim(code))
+    purpose_str = Atom.to_string(purpose)
+
+    %{rows: rows} =
+      Refmd.Repo.query!(
+        """
+        UPDATE login_codes SET attempts = attempts + 1
+        WHERE lower(email::text) = lower($1)
+          AND purpose = $2
+          AND expires_at > now()
+          AND attempts < $3
+        RETURNING id, code_hash
+        """,
+        [to_string(email), purpose_str, @max_attempts]
+      )
+
+    case Enum.find(rows, fn [_id, hash] -> Plug.Crypto.secure_compare(hash, expected) end) do
+      nil ->
+        :error
+
+      [id, _hash] ->
+        {deleted, _} =
+          Refmd.Repo.query!("DELETE FROM login_codes WHERE id = $1", [id])
+          |> then(&{&1.num_rows, &1})
+
+        if deleted == 1, do: :ok, else: :error
+    end
+  end
+
+  def verify_purpose(_email, _code, _purpose), do: :error
+
+  @doc """
   Verifies a code and returns the user, registering one for an email code if
   registration allows it. Operator codes sign in existing users only.
   """
@@ -62,13 +107,16 @@ defmodule Refmd.Accounts.LoginCodes do
   def verify(email, code) when is_binary(email) and is_binary(code) do
     expected = digest(email, String.trim(code))
 
-    # Each guess first consumes an attempt of every live code of the address
-    # in one statement, so concurrent guesses cannot exceed the limit.
+    # Each guess first consumes an attempt of every live login code of the
+    # address in one statement, so concurrent guesses cannot exceed the limit.
     %{rows: rows} =
       Refmd.Repo.query!(
         """
         UPDATE login_codes SET attempts = attempts + 1
-        WHERE lower(email::text) = lower($1) AND expires_at > now() AND attempts < $2
+        WHERE lower(email::text) = lower($1)
+          AND purpose IN ('email', 'operator', 'confirm')
+          AND expires_at > now()
+          AND attempts < $2
         RETURNING id, code_hash, purpose
         """,
         [to_string(email), @max_attempts]

@@ -31,7 +31,15 @@ defmodule Refmd.Accounts.LoginCode do
     attribute :purpose, :atom do
       allow_nil? false
       public? true
-      constraints one_of: [:email, :operator, :confirm]
+
+      constraints one_of: [
+                    :email,
+                    :operator,
+                    :confirm,
+                    :delete_account,
+                    :password_reset,
+                    :email_change
+                  ]
     end
 
     attribute :expires_at, :utc_datetime_usec, allow_nil?: false, public?: true
