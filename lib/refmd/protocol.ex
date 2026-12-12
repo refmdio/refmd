@@ -152,6 +152,13 @@ defmodule Refmd.Protocol do
   def render_publication(_markdown), do: :erlang.nif_error(:nif_not_loaded)
 
   @doc """
+  Renders an SVG string to PNG bytes using bundled fonts in `fonts_dir` and
+  system fallback fonts.
+  """
+  @spec render_svg_to_png(String.t(), String.t()) :: {:ok, binary()} | {:error, String.t()}
+  def render_svg_to_png(_svg, _fonts_dir), do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc """
   The kind and sequence number of an encoded account record, or `nil`.
   """
   @spec account_record_kind(binary()) ::

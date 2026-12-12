@@ -7,6 +7,7 @@ defmodule RefmdWeb.PublicationHTML do
   use Gettext, backend: RefmdWeb.Gettext
 
   alias Refmd.Sync.Publications
+  alias RefmdWeb.PublicationOG
 
   @default_light %{
     "bg" => "#ffffff",
@@ -61,15 +62,45 @@ defmodule RefmdWeb.PublicationHTML do
         do: "",
         else: ~s(<meta name="robots" content="noindex, nofollow">\n)
 
-    description_meta =
+    {description_meta, twitter_description_meta} =
       case publication.description do
         desc when is_binary(desc) and desc != "" ->
           escaped = escape(desc)
 
-          """
-          <meta name="description" content="#{escaped}">
-          <meta property="og:description" content="#{escaped}">
-          """
+          {"""
+           <meta name="description" content="#{escaped}">
+           <meta property="og:description" content="#{escaped}">
+           """, ~s(<meta name="twitter:description" content="#{escaped}">\n)}
+
+        _ ->
+          {"", ""}
+      end
+
+    {og_width, og_height} = PublicationOG.dimensions()
+
+    og_image_url =
+      case publication.updated_at do
+        %DateTime{} = dt ->
+          "#{public_url}/og.png?v=#{DateTime.to_unix(dt)}"
+
+        %NaiveDateTime{} = dt ->
+          "#{public_url}/og.png?v=#{DateTime.from_naive!(dt, "Etc/UTC") |> DateTime.to_unix()}"
+
+        _ ->
+          "#{public_url}/og.png"
+      end
+      |> escape()
+
+    og_locale_meta =
+      case og_locale(Publications.language(publication.language)) do
+        nil -> ""
+        locale -> ~s(<meta property="og:locale" content="#{escape(locale)}">\n)
+      end
+
+    modified_time_meta =
+      case publication.updated_at do
+        %mod{} = dt when mod in [DateTime, NaiveDateTime] ->
+          ~s(<meta property="article:modified_time" content="#{escape(mod.to_iso8601(dt))}">\n)
 
         _ ->
           ""
@@ -137,10 +168,20 @@ defmodule RefmdWeb.PublicationHTML do
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     #{robots}<title>#{title}</title>
-    #{description_meta}<meta property="og:type" content="article">
+    <link rel="canonical" href="#{url}">
+    #{description_meta}<meta property="og:site_name" content="RefMD">
+    <meta property="og:type" content="article">
     <meta property="og:title" content="#{title}">
     <meta property="og:url" content="#{url}">
-    <meta name="twitter:card" content="summary">
+    #{og_locale_meta}#{modified_time_meta}<meta property="og:image" content="#{og_image_url}">
+    <meta property="og:image:type" content="image/png">
+    <meta property="og:image:width" content="#{og_width}">
+    <meta property="og:image:height" content="#{og_height}">
+    <meta property="og:image:alt" content="#{title}">
+    <meta name="twitter:card" content="summary_large_image">
+    <meta name="twitter:title" content="#{title}">
+    #{twitter_description_meta}<meta name="twitter:image" content="#{og_image_url}">
+    <meta name="twitter:image:alt" content="#{title}">
     <style>
     #{theme_css}
     #{base_css()}
@@ -163,6 +204,17 @@ defmodule RefmdWeb.PublicationHTML do
   end
 
   defp escape(value), do: value |> Phoenix.HTML.html_escape() |> Phoenix.HTML.safe_to_string()
+
+  defp og_locale(nil), do: nil
+  defp og_locale("ja"), do: "ja_JP"
+  defp og_locale("en"), do: "en_US"
+
+  defp og_locale(tag) when is_binary(tag) do
+    case String.split(tag, "-", parts: 2) do
+      [lang, region] -> "#{String.downcase(lang)}_#{String.upcase(region)}"
+      [lang] -> String.downcase(lang)
+    end
+  end
 
   defp normalize_toc(toc) when is_list(toc) do
     Enum.flat_map(toc, fn

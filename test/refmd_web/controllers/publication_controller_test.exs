@@ -97,6 +97,16 @@ defmodule RefmdWeb.PublicationControllerTest do
     assert page.resp_body =~ "Notes &lt;b&gt;"
     assert page.resp_body =~ ~s(<html lang="ja">)
     assert page.resp_body =~ ~s(property="og:title" content="Notes &lt;b&gt;")
+    assert page.resp_body =~ ~s(property="og:site_name" content="RefMD")
+    assert page.resp_body =~ ~s(property="og:locale" content="ja_JP")
+    assert page.resp_body =~ ~s(property="og:image" content="#{url}/og.png?v=)
+    assert page.resp_body =~ ~s(property="og:image:type" content="image/png")
+    assert page.resp_body =~ ~s(property="og:image:width" content="1200")
+    assert page.resp_body =~ ~s(property="og:image:height" content="630")
+    assert page.resp_body =~ ~s(name="twitter:card" content="summary_large_image")
+    assert page.resp_body =~ ~s(name="twitter:image" content="#{url}/og.png?v=)
+    assert page.resp_body =~ ~s(<link rel="canonical" href="#{url}">)
+    assert page.resp_body =~ ~s(property="article:modified_time")
     assert page.resp_body =~ "--bg: #1e1e2e;"
     assert page.resp_body =~ "--accent: #89b4fa;"
     assert page.resp_body =~ "color-scheme: dark;"
@@ -110,6 +120,24 @@ defmodule RefmdWeb.PublicationControllerTest do
     # The publisher allowed search engines to list it.
     assert Plug.Conn.get_resp_header(page, "x-robots-tag") == []
     refute page.resp_body =~ ~s(name="robots")
+
+    # The dynamically rendered 1200x630 Open Graph PNG card is served with ETag caching.
+    og = build_conn() |> get("/p/" <> slug <> "/og.png")
+    assert og.status == 200
+    assert Plug.Conn.get_resp_header(og, "content-type") == ["image/png"]
+    assert Plug.Conn.get_resp_header(og, "x-robots-tag") == []
+    assert [etag] = Plug.Conn.get_resp_header(og, "etag")
+
+    assert <<137, 80, 78, 71, 13, 10, 26, 10, _len::32, "IHDR", 1200::32, 630::32, _::binary>> =
+             og.resp_body
+
+    og_cached =
+      build_conn()
+      |> Plug.Conn.put_req_header("if-none-match", etag)
+      |> get("/p/" <> slug <> "/og.png")
+
+    assert og_cached.status == 304
+    assert og_cached.resp_body == ""
 
     # Members of the workspace see the publication; others get 404, as for
     # documents that aren't published.
@@ -145,6 +173,10 @@ defmodule RefmdWeb.PublicationControllerTest do
     assert page.resp_body =~ ~s(<meta name="robots" content="noindex, nofollow">)
     assert page.resp_body =~ ~s(<html lang="und">)
 
+    og_unlisted = build_conn() |> get("/p/" <> slug <> "/og.png")
+    assert og_unlisted.status == 200
+    assert Plug.Conn.get_resp_header(og_unlisted, "x-robots-tag") == ["noindex, nofollow"]
+
     assert %{"listed" => false} =
              authed(member) |> post("/api/publications/status", status) |> json_response(200)
 
@@ -153,10 +185,16 @@ defmodule RefmdWeb.PublicationControllerTest do
 
     try do
       assert build_conn() |> get("/p/" <> slug) |> response(404)
+      assert build_conn() |> get("/p/" <> slug <> "/og.png") |> response(404)
 
       assert build_conn()
              |> Map.put(:host, "pages.example.com")
              |> get("/p/" <> slug)
+             |> response(200)
+
+      assert build_conn()
+             |> Map.put(:host, "pages.example.com")
+             |> get("/p/" <> slug <> "/og.png")
              |> response(200)
     after
       Application.delete_env(:refmd, :publication_url)
@@ -170,6 +208,25 @@ defmodule RefmdWeb.PublicationControllerTest do
     assert missing.status == 404
     assert missing.resp_body =~ ~r/<html lang="[a-z]+">/
     assert missing.resp_body =~ "This page is not published."
+    assert build_conn() |> get("/p/" <> slug <> "/og.png") |> response(404)
+  end
+
+  test "OG card renders Japanese title and description into a valid 1200x630 PNG" do
+    publication = %{
+      slug: "jp-test",
+      title: "エンドツーエンド暗号化Markdownワークスペースの設計メモと運用ガイド",
+      description: "日本語のタイトルと本文抜粋が折り返されて綺麗にOGP画像へ描画されることを確認します。",
+      theme: %{"mode" => "light", "light" => %{"accent" => "#2563eb"}},
+      updated_at: ~U[2026-12-12 05:00:00Z]
+    }
+
+    assert {:ok, png} =
+             RefmdWeb.PublicationOG.render_png(publication, "https://pages.example.com/p/jp-test")
+
+    assert <<137, 80, 78, 71, 13, 10, 26, 10, _len::32, "IHDR", 1200::32, 630::32, _::binary>> =
+             png
+
+    assert byte_size(png) > 5_000
   end
 
   test "published Markdown keeps PNG images and drops SVG ones" do

@@ -77,6 +77,7 @@ defmodule RefmdWeb.Router do
   # section 8.4). Operators serve them from a separate origin.
   scope "/p", RefmdWeb do
     get "/:slug", PublicationController, :show
+    get "/:slug/og.png", PublicationController, :og_image
   end
 
   # Guests have no account; they authenticate with the share link's access

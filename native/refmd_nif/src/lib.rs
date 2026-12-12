@@ -619,6 +619,69 @@ fn render_publication(markdown: String) -> (String, Option<String>, Vec<(u8, Str
     (rendered.html, rendered.description, toc)
 }
 
+fn load_fonts_from_dir(db: &mut usvg::fontdb::Database, dir: &std::path::Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            load_fonts_from_dir(db, &path);
+        } else if let Some(ext) = path.extension().and_then(|e| e.to_str())
+            && (ext.eq_ignore_ascii_case("ttf") || ext.eq_ignore_ascii_case("otf"))
+            && let Ok(bytes) = std::fs::read(&path)
+        {
+            db.load_font_data(bytes);
+        }
+    }
+}
+
+fn og_font_resolver(fonts_dir: &str) -> &'static usvg::FontdbResolver {
+    static FONTS: std::sync::OnceLock<usvg::FontdbResolver> = std::sync::OnceLock::new();
+    FONTS.get_or_init(|| {
+        let dir = fonts_dir.to_owned();
+        usvg::FontdbResolver::new(move || {
+            let mut db = usvg::fontdb::Database::new();
+            if !dir.is_empty() {
+                load_fonts_from_dir(&mut db, std::path::Path::new(&dir));
+            }
+            db.set_sans_serif_family("IBM Plex Sans");
+            db
+        })
+    })
+}
+
+/// Renders an SVG document (such as an Open Graph card) to PNG bytes using the
+/// bundled fonts in `fonts_dir` plus system fonts.
+#[rustler::nif(schedule = "DirtyCpu")]
+fn render_svg_to_png<'a>(env: Env<'a>, svg: String, fonts_dir: String) -> Term<'a> {
+    let mut options = usvg::Options::default();
+    options.font_family = "IBM Plex Sans".to_owned();
+    let resolvers = usvg::Resolvers {
+        font: og_font_resolver(&fonts_dir),
+        ..Default::default()
+    };
+    let tree = match usvg::Tree::from_data(svg.as_bytes(), &options, &resolvers) {
+        Ok(tree) => tree,
+        Err(error) => return (atoms::error(), error.to_string()).encode(env),
+    };
+    let size = tree.size();
+    let width = size.width().ceil().clamp(1.0, 2400.0) as u32;
+    let height = size.height().ceil().clamp(1.0, 2400.0) as u32;
+    let Some(mut pixmap) = resvg::tiny_skia::Pixmap::new(width, height) else {
+        return (atoms::error(), "invalid dimensions").encode(env);
+    };
+    resvg::render(
+        &tree,
+        resvg::tiny_skia::Transform::identity(),
+        &mut pixmap.as_mut(),
+    );
+    match pixmap.encode_png() {
+        Ok(png) => (atoms::ok(), binary(env, &png)).encode(env),
+        Err(error) => (atoms::error(), error.to_string()).encode(env),
+    }
+}
+
 /// The kind and sequence number of an encoded account record:
 /// `{kind, sequence}` with `kind` one of `:authority`, `:device_certificate`,
 /// `:device_revocation`, `:account_encryption_key`, or `:recovery_key`, or

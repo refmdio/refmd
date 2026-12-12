@@ -8,7 +8,7 @@ defmodule RefmdWeb.PublicationController do
   use RefmdWeb, :controller
 
   alias Refmd.Sync.Publications
-  alias RefmdWeb.{PublicationHTML, ScopeStream}
+  alias RefmdWeb.{PublicationHTML, PublicationOG, ScopeStream}
 
   def publish(conn, %{"request" => request, "title" => title, "markdown" => markdown} = params)
       when is_binary(request) and is_binary(title) and is_binary(markdown) do
@@ -96,6 +96,50 @@ defmodule RefmdWeb.PublicationController do
     else
       _ -> not_published(conn)
     end
+  end
+
+  @doc "Serves the dynamically rendered 1200x630 Open Graph PNG card for a publication."
+  def og_image(conn, %{"slug" => slug}) do
+    with true <- publication_host?(conn),
+         {:ok, %{} = publication} <- Publications.get(slug) do
+      url = public_url(publication.slug)
+      etag = PublicationOG.etag(publication, url)
+
+      conn =
+        conn
+        |> put_resp_header("etag", etag)
+        |> put_resp_header("cache-control", "public, max-age=3600, stale-while-revalidate=86400")
+        |> put_resp_header("x-content-type-options", "nosniff")
+        |> put_resp_header("referrer-policy", "no-referrer")
+        |> robots(publication)
+
+      if etag_matches?(conn, etag) do
+        send_resp(conn, 304, "")
+      else
+        case PublicationOG.render_png(publication, url) do
+          {:ok, png} ->
+            conn
+            |> put_resp_content_type("image/png", nil)
+            |> send_resp(200, png)
+
+          {:error, _reason} ->
+            send_resp(conn, 500, "")
+        end
+      end
+    else
+      _ -> send_resp(conn, 404, "")
+    end
+  end
+
+  defp etag_matches?(conn, etag) do
+    conn
+    |> get_req_header("if-none-match")
+    |> Enum.any?(fn header ->
+      header
+      |> String.split(",")
+      |> Enum.map(&String.trim/1)
+      |> Enum.any?(&(&1 == etag or &1 == "W/" <> etag or &1 == "*"))
+    end)
   end
 
   # A complete page in the visitor's language, under the same policy as

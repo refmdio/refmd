@@ -8319,7 +8319,9 @@ version = "0.0.0"
 dependencies = [
  "refmd-markdown",
  "refmd-protocol",
+ "resvg 0.51.0",
  "rustler",
+ "usvg 0.51.0",
 ]
 
 [[package]]
