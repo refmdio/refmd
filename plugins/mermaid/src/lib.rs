@@ -7,9 +7,12 @@ use refmd_plugin_sdk::{Error, Plugin, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-refmd_plugin_sdk::manifest!(
-    r#"{"id":"org.refmd.mermaid","name":{"en":"Mermaid","ja":"Mermaid"},"version":"0.1.0","publisher":"RefMD","description":{"en":"Renders Mermaid diagrams.","ja":"Mermaid の図を描画します。"},"format":1,"contributes":{"renderers":[{"language":"mermaid"}]}}"#
-);
+refmd_plugin_sdk::manifest!(include_str!("../manifest.json"));
+
+refmd_plugin_sdk::locales! {
+    "en" => include_str!("../locales/en.json"),
+    "ja" => include_str!("../locales/ja.json"),
+}
 
 refmd_plugin_sdk::plugin!(crate::Mermaid);
 

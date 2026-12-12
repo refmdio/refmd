@@ -1,0 +1,14 @@
+{
+  "manifest.name": "キャンバス",
+  "manifest.description": "カード・グループ・矢印・手描き図形を無限キャンバス上に配置し、文書として E2EE 同期します。",
+  "type.canvas": "キャンバス",
+  "command.new-canvas": "新規キャンバス",
+  "card_placeholder": "新しいカードのテキスト…",
+  "add_card": "カード追加",
+  "add_group": "グループ追加",
+  "add_arrow": "矢印追加",
+  "clear": "すべて消去",
+  "items": "図形",
+  "default_card": "メモカード",
+  "default_group": "グループ"
+}

@@ -1,0 +1,20 @@
+{
+  "manifest.name": "Bases",
+  "manifest.description": "Property-driven database views (Table, Cards, Kanban) over your workspace's Markdown documents and front matter.",
+  "type.base": "Base",
+  "command.new-base": "New Base",
+  "table": "Table",
+  "cards": "Cards",
+  "kanban": "Kanban",
+  "search": "Filter documents…",
+  "group_by": "Group by",
+  "all_tags": "All",
+  "title": "Title",
+  "path": "Path",
+  "tags": "Tags",
+  "tasks": "Tasks",
+  "refresh": "Refresh",
+  "count": "items",
+  "empty": "No matching documents.",
+  "grant_hint": "Grant \"Read documents\" to Bases in Settings → Plugins to query workspace documents."
+}

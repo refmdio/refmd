@@ -12,9 +12,12 @@ use serde_json::{Value, json};
 
 use board::CanvasDoc;
 
-refmd_plugin_sdk::manifest!(
-    r#"{"id":"org.refmd.canvas","name":{"en":"Canvas","ja":"キャンバス"},"version":"0.1.0","publisher":"RefMD","description":{"en":"Infinite whiteboard with cards, groups, arrows, and freehand vector shapes synced inside a RefMD document.","ja":"カード・グループ・矢印・手描き図形を無限キャンバス上に配置し、文書として E2EE 同期します。"},"format":1,"capabilities":[],"messages":{"en":{"card_placeholder":"New card text…","add_card":"Add card","add_group":"Add group","add_arrow":"Add arrow","clear":"Clear","items":"shapes","default_card":"Note card","default_group":"Group"},"ja":{"card_placeholder":"新しいカードのテキスト…","add_card":"カード追加","add_group":"グループ追加","add_arrow":"矢印追加","clear":"すべて消去","items":"図形","default_card":"メモカード","default_group":"グループ"}},"contributes":{"document_types":[{"id":"canvas","name":{"en":"Canvas","ja":"キャンバス"},"icon":"palette"}],"commands":[{"id":"new-canvas","title":{"en":"New Canvas","ja":"新規キャンバス"},"icon":"palette","ribbon":true}]}}"#
-);
+refmd_plugin_sdk::manifest!(include_str!("../manifest.json"));
+
+refmd_plugin_sdk::locales! {
+    "en" => include_str!("../locales/en.json"),
+    "ja" => include_str!("../locales/ja.json"),
+}
 
 refmd_plugin_sdk::templates! {
     "canvas" => include_str!("../templates/canvas.html"),

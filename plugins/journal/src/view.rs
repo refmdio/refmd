@@ -277,7 +277,7 @@ fn calendar(
     today: i64,
     state: &State,
     counts: &BTreeMap<i64, usize>,
-    japanese: bool,
+    language: &str,
 ) -> (String, Vec<Vec<Value>>) {
     let (year, month) = month_of(today, state.month);
     let first = clock::days(&format!("{year:04}-{month:02}-01")).unwrap_or(today);
@@ -302,35 +302,27 @@ fn calendar(
                 "count": count,
                 "today": day == today,
                 "selected": state.day.as_deref() == Some(date.as_str()),
-                "label": if japanese {
-                    format!("{}、メモ {count} 件", date)
-                } else {
-                    format!("{date}, {count} entries")
-                },
+                "label": crate::locale::t_count_with(
+                    language,
+                    "day-label",
+                    count,
+                    &[("date", &date)],
+                ),
             }));
             day += 1;
         }
         weeks.push(week);
     }
-    const MONTHS: [&str; 12] = [
-        "January",
-        "February",
-        "March",
-        "April",
-        "May",
-        "June",
-        "July",
-        "August",
-        "September",
-        "October",
-        "November",
-        "December",
-    ];
-    let label = if japanese {
-        format!("{year}年{month}月")
-    } else {
-        format!("{} {year}", MONTHS[(month - 1) as usize])
-    };
+    let month_name = crate::locale::t(language, &format!("month-{month}"));
+    let label = crate::locale::t_with(
+        language,
+        "month-format",
+        &[
+            ("year", &year.to_string()),
+            ("month", &month.to_string()),
+            ("month_name", &month_name),
+        ],
+    );
     (label, weeks)
 }
 
@@ -349,7 +341,6 @@ pub fn data_with_meta(
     theme: &Value,
     language: &str,
 ) -> Value {
-    let japanese = language.starts_with("ja");
     let days = entries::parse(text);
     let timeline = entries::timeline(&days);
     let total = timeline.len();
@@ -408,11 +399,11 @@ pub fn data_with_meta(
                 "replying": state.editable && state.replying.as_deref() == Some(entry.id.as_str()),
                 "replies": replies,
                 "reply_count": reply_count,
-                "label": if japanese {
-                    format!("{} {} のメモ", entry.date, entry.time)
-                } else {
-                    format!("Entry of {} {}", entry.date, entry.time)
-                },
+                "label": crate::locale::t_with(
+                    language,
+                    "entry-label",
+                    &[("date", &entry.date), ("time", &entry.time)],
+                ),
             })
         })
         .collect();
@@ -424,12 +415,9 @@ pub fn data_with_meta(
         (None, None) => state.search.trim().to_owned(),
     };
     let more = matching.len().saturating_sub(state.limit).min(PAGE);
-    let (month_label, weeks) = calendar(today, state, &counts, japanese);
-    let weekdays: Vec<&str> = if japanese {
-        vec!["日", "月", "火", "水", "木", "金", "土"]
-    } else {
-        vec!["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"]
-    };
+    let (month_label, weeks) = calendar(today, state, &counts, language);
+    let weekdays_raw = crate::locale::t(language, "weekdays");
+    let weekdays: Vec<String> = weekdays_raw.split(',').map(str::to_owned).collect();
     json!({
         "draft": state.draft,
         "search": state.search,
@@ -451,11 +439,14 @@ pub fn data_with_meta(
             "today": counts.get(&today).copied().unwrap_or(0),
         },
         "activity": data_url(&activity(&counts, today, theme)),
-        "activity_label": if japanese {
-            format!("直近 {WEEKS} 週間のメモ：{recent} 件")
-        } else {
-            format!("Entries in the last {WEEKS} weeks: {recent}")
-        },
+        "activity_label": crate::locale::t_with(
+            language,
+            "activity-label",
+            &[
+                ("weeks", &WEEKS.to_string()),
+                ("recent", &recent.to_string()),
+            ],
+        ),
         "tags": tag_list
             .iter()
             .map(|(name, count)| json!({

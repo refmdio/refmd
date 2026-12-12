@@ -1,0 +1,27 @@
+{
+  "id": "org.refmd.converter",
+  "name": "$manifest.name",
+  "version": "0.1.0",
+  "publisher": "RefMD",
+  "description": "$manifest.description",
+  "format": 1,
+  "contributes": {
+    "processing": [
+      { "id": "export-html", "kind": "export", "extension": "html", "title": "$format.html" },
+      { "id": "export-pdf", "kind": "export", "extension": "pdf", "title": "$format.pdf" },
+      { "id": "export-docx", "kind": "export", "extension": "docx", "title": "$format.docx" },
+      { "id": "export-epub", "kind": "export", "extension": "epub", "title": "$format.epub" },
+      { "id": "export-latex", "kind": "export", "extension": "tex", "title": "$format.latex" },
+      { "id": "export-typst", "kind": "export", "extension": "typ", "title": "$format.typst" },
+      { "id": "export-odt", "kind": "export", "extension": "odt", "title": "$format.odt" },
+      { "id": "export-rst", "kind": "export", "extension": "rst", "title": "$format.rst" },
+      { "id": "export-txt", "kind": "export", "extension": "txt", "title": "$format.txt" },
+      {
+        "id": "import-document",
+        "kind": "import",
+        "extensions": ["docx", "epub", "html", "htm", "tex", "latex", "odt", "rst", "org", "rtf", "typ"],
+        "title": "$format.import"
+      }
+    ]
+  }
+}

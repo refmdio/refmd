@@ -1,0 +1,18 @@
+{
+  "id": "org.refmd.pdf",
+  "name": "$manifest.name",
+  "version": "0.2.0",
+  "publisher": "RefMD",
+  "description": "$manifest.description",
+  "format": 1,
+  "capabilities": [],
+  "contributes": {
+    "viewers": [
+      {
+        "id": "pdf",
+        "title": "$viewer.pdf",
+        "types": ["application/pdf"]
+      }
+    ]
+  }
+}

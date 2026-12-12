@@ -1,0 +1,7 @@
+{
+  "manifest.name": "PDF ビューア",
+  "manifest.description": "添付された PDF ファイルをページ画像として RefMD 内で表示します。",
+  "viewer.pdf": "PDF",
+  "no_text": "この PDF を描画できませんでした。",
+  "invalid": "有効な PDF ファイルではありません。"
+}

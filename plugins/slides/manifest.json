@@ -1,0 +1,34 @@
+{
+  "id": "org.refmd.slides",
+  "name": "$manifest.name",
+  "version": "0.1.0",
+  "publisher": "RefMD",
+  "description": "$manifest.description",
+  "format": 1,
+  "capabilities": [],
+  "contributes": {
+    "settings": true,
+    "previews": [
+      {
+        "id": "slides",
+        "title": "$preview.slides",
+        "when": {
+          "front_matter": {
+            "slides": true
+          }
+        },
+        "opens": true
+      },
+      {
+        "id": "marp",
+        "title": "$preview.slides",
+        "when": {
+          "front_matter": {
+            "marp": true
+          }
+        },
+        "opens": true
+      }
+    ]
+  }
+}

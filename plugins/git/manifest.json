@@ -1,0 +1,43 @@
+{
+  "id": "org.refmd.git",
+  "name": "$manifest.name",
+  "version": "0.1.0",
+  "publisher": "RefMD",
+  "description": "$manifest.description",
+  "format": 1,
+  "capabilities": [
+    "documents:read",
+    "documents:write",
+    "credentials",
+    "notifications",
+    "network:user"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "id": "git.sync",
+        "title": "$command.git.sync",
+        "icon": "rotate-ccw",
+        "ribbon": true
+      },
+      {
+        "id": "git.configure",
+        "title": "$command.git.configure"
+      }
+    ],
+    "views": [
+      {
+        "id": "git.panel",
+        "title": "$view.git.panel",
+        "icon": "git-branch",
+        "place": "sidebar"
+      }
+    ],
+    "tasks": [
+      {
+        "id": "sync",
+        "interval_minutes": 15
+      }
+    ]
+  }
+}

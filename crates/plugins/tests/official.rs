@@ -180,3 +180,88 @@ fn the_converter_plugin_exports_and_imports_documents() {
     assert_eq!(docs[0]["path"].as_str(), Some("Sample Note"));
     assert!(docs[0]["text"].as_str().unwrap().contains("Hello RefMD"));
 }
+
+#[test]
+fn every_official_plugin_locale_catalog_has_matching_keys() {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    fn collect_dollar_keys(value: &Value, out: &mut Vec<String>) {
+        match value {
+            Value::String(text) => {
+                if let Some(key) = text.strip_prefix('$')
+                    && !key.is_empty()
+                {
+                    out.push(key.to_owned());
+                }
+            }
+            Value::Array(items) => {
+                for item in items {
+                    collect_dollar_keys(item, out);
+                }
+            }
+            Value::Object(map) => {
+                for item in map.values() {
+                    collect_dollar_keys(item, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let plugins_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
+    let mut checked = 0usize;
+    for entry in std::fs::read_dir(&plugins_dir).expect("read plugins/") {
+        let plugin_dir = entry.expect("dir entry").path();
+        let locales_dir = plugin_dir.join("locales");
+        if !locales_dir.is_dir() {
+            continue;
+        }
+        let mut catalogs: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for file in std::fs::read_dir(&locales_dir).expect("read locales/") {
+            let path = file.expect("locale entry").path();
+            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+            let lang = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .expect("lang stem")
+                .to_owned();
+            let raw = std::fs::read_to_string(&path).expect("read locale json");
+            let map: BTreeMap<String, String> = serde_json::from_str(&raw)
+                .unwrap_or_else(|e| panic!("invalid JSON in {}: {e}", path.display()));
+            catalogs.insert(lang, map.into_keys().collect());
+        }
+        let en = catalogs
+            .get("en")
+            .unwrap_or_else(|| panic!("missing en.json in {}", locales_dir.display()));
+        for (lang, keys) in &catalogs {
+            assert_eq!(
+                keys,
+                en,
+                "locale keys mismatch in {} ({lang}.json vs en.json)",
+                locales_dir.display()
+            );
+        }
+        let manifest_path = plugin_dir.join("manifest.json");
+        if manifest_path.is_file() {
+            let manifest: Value =
+                serde_json::from_str(&std::fs::read_to_string(&manifest_path).expect("manifest"))
+                    .expect("valid manifest.json");
+            let mut refs = Vec::new();
+            collect_dollar_keys(&manifest, &mut refs);
+            for key in refs {
+                assert!(
+                    en.contains(&key),
+                    "manifest key ${key} in {} missing from locales/en.json",
+                    manifest_path.display()
+                );
+            }
+        }
+        checked += 1;
+    }
+    assert!(
+        checked >= 9,
+        "expected all 9 official plugins with locales/ catalogs, found {checked}"
+    );
+}

@@ -1,6 +1,7 @@
 //! The manifest in a plugin module's `refmd-plugin` custom section, with
-//! the templates and stylesheet of its views in `refmd-templates` and
-//! `refmd-style` (docs/plugins.md, sections 1 and 4).
+//! the templates, stylesheet, and message catalogs of its views in
+//! `refmd-templates`, `refmd-style`, and `refmd-locales` (docs/plugins.md,
+//! sections 1 and 4).
 
 use std::collections::BTreeMap;
 
@@ -19,6 +20,9 @@ pub const SECTION: &str = "refmd-plugin";
 pub const TEMPLATES_SECTION: &str = "refmd-templates";
 /// The custom section of the views' stylesheet.
 pub const STYLE_SECTION: &str = "refmd-style";
+/// The custom section of the plugin's message catalogs, a JSON object keyed by
+/// language tag (`{ "en": { ... }, "ja": { ... } }`).
+pub const LOCALES_SECTION: &str = "refmd-locales";
 /// The most bytes of templates and stylesheet together.
 pub const MAX_VIEW_SOURCES: usize = 4 * 1024 * 1024;
 /// The version of views and contributions this client knows (section 4).
@@ -120,7 +124,7 @@ impl Manifest {
         if module.len() > MAX_MODULE_SIZE {
             return Err(PluginError::limit("module larger than 32 MiB"));
         }
-        let (mut manifest, mut templates, mut style) = (None, None, None);
+        let (mut manifest, mut templates, mut style, mut locales) = (None, None, None, None);
         for payload in wasmparser::Parser::new(0).parse_all(module) {
             let payload = payload.map_err(|error| PluginError::invalid(error.to_string()))?;
             let wasmparser::Payload::CustomSection(section) = payload else {
@@ -130,6 +134,7 @@ impl Manifest {
                 SECTION => &mut manifest,
                 TEMPLATES_SECTION => &mut templates,
                 STYLE_SECTION => &mut style,
+                LOCALES_SECTION => &mut locales,
                 _ => continue,
             };
             if slot.replace(section.data()).is_some() {
@@ -143,6 +148,8 @@ impl Manifest {
         let mut manifest = serde_json::from_slice::<Self>(manifest)
             .map_err(|error| PluginError::invalid(error.to_string()))?;
         manifest.set_views(templates, style)?;
+        manifest.set_locales(locales)?;
+        manifest.expand_localized_keys();
         manifest.check()?;
         Ok(manifest)
     }
@@ -176,11 +183,84 @@ impl Manifest {
         Ok(())
     }
 
+    /// Merges message catalogs from a `refmd-locales` custom section into
+    /// `self.messages`.
+    pub fn set_locales(&mut self, locales: Option<&[u8]>) -> Result<(), PluginError> {
+        let Some(locales) = locales else {
+            return Ok(());
+        };
+        if locales.len() > MAX_VIEW_SOURCES {
+            return Err(PluginError::limit("locale catalogs larger than 4 MiB"));
+        }
+        let parsed: BTreeMap<String, BTreeMap<String, String>> = serde_json::from_slice(locales)
+            .map_err(|error| {
+                PluginError::invalid(format!(
+                    "the locales are not a JSON object of language catalogs: {error}"
+                ))
+            })?;
+        for (lang, texts) in parsed {
+            self.messages.entry(lang).or_default().extend(texts);
+        }
+        Ok(())
+    }
+
+    /// Expands `"$<key>"` string references in user-facing manifest fields
+    /// (`name`, `description`, and contribution `title` / `name` entries) into
+    /// language-keyed JSON objects populated from `self.messages`.
+    ///
+    /// A `"$<key>"` whose `key` is not present in any language catalog is left
+    /// untouched, keeping plain text and inline `{"en": ..., "ja": ...}` maps
+    /// fully backwards-compatible.
+    pub fn expand_localized_keys(&mut self) {
+        if self.messages.is_empty() {
+            return;
+        }
+        expand_value(&mut self.name, &self.messages);
+        expand_value(&mut self.description, &self.messages);
+        for item in &mut self.contributes.commands {
+            expand_field(item, "title", &self.messages);
+        }
+        for item in &mut self.contributes.inline {
+            expand_field(item, "title", &self.messages);
+        }
+        for item in &mut self.contributes.document_types {
+            expand_field(item, "name", &self.messages);
+        }
+        if let Some(editor) = &mut self.contributes.editor
+            && let Some(panes) = editor
+                .get_mut("panes")
+                .and_then(serde_json::Value::as_array_mut)
+        {
+            for pane in panes {
+                expand_field(pane, "title", &self.messages);
+            }
+        }
+        for item in &mut self.contributes.processing {
+            expand_field(item, "title", &self.messages);
+        }
+        for item in &mut self.contributes.views {
+            expand_field(item, "title", &self.messages);
+        }
+        for item in &mut self.contributes.previews {
+            expand_field(item, "title", &self.messages);
+        }
+        for item in &mut self.contributes.status_bar {
+            expand_field(item, "title", &self.messages);
+        }
+        for item in &mut self.contributes.headers {
+            expand_field(item, "title", &self.messages);
+        }
+        for item in &mut self.contributes.viewers {
+            expand_field(item, "title", &self.messages);
+        }
+    }
+
     /// Reads and checks a manifest given as JSON, such as one a client
     /// published beside its module.
     pub fn from_json(json: &[u8]) -> Result<Self, PluginError> {
-        let manifest = serde_json::from_slice::<Self>(json)
+        let mut manifest = serde_json::from_slice::<Self>(json)
             .map_err(|error| PluginError::invalid(error.to_string()))?;
+        manifest.expand_localized_keys();
         manifest.check()?;
         Ok(manifest)
     }
@@ -231,6 +311,37 @@ impl Manifest {
             ));
         }
         Ok(())
+    }
+}
+
+fn expand_field(
+    object: &mut serde_json::Value,
+    field: &str,
+    messages: &BTreeMap<String, BTreeMap<String, String>>,
+) {
+    if let Some(value) = object.get_mut(field) {
+        expand_value(value, messages);
+    }
+}
+
+fn expand_value(
+    value: &mut serde_json::Value,
+    messages: &BTreeMap<String, BTreeMap<String, String>>,
+) {
+    let Some(key) = value.as_str().and_then(|s| s.strip_prefix('$')) else {
+        return;
+    };
+    if key.is_empty() {
+        return;
+    }
+    let mut map = serde_json::Map::new();
+    for (lang, texts) in messages {
+        if let Some(text) = texts.get(key) {
+            map.insert(lang.clone(), serde_json::Value::String(text.clone()));
+        }
+    }
+    if !map.is_empty() {
+        *value = serde_json::Value::Object(map);
     }
 }
 
@@ -316,5 +427,82 @@ mod tests {
         let unformatted =
             br#"{"id":"org.example.x","name":"X","version":"1.0.0","publisher":"Example"}"#;
         assert!(Manifest::from_module(&module(&[(SECTION, unformatted)])).is_err());
+    }
+
+    #[test]
+    fn locales_section_merges_into_messages() {
+        let with_inline = br#"{"id":"org.example.x","name":"X","version":"1.0.0","publisher":"Example","format":1,"messages":{"en":{"inline":"Keep"}}}"#;
+        let manifest = Manifest::from_module(&module(&[
+            (SECTION, with_inline),
+            (
+                LOCALES_SECTION,
+                r#"{"en":{"add":"Add"},"ja":{"add":"追加"}}"#.as_bytes(),
+            ),
+        ]))
+        .unwrap();
+        assert_eq!(manifest.messages["en"]["inline"], "Keep");
+        assert_eq!(manifest.messages["en"]["add"], "Add");
+        assert_eq!(manifest.messages["ja"]["add"], "追加");
+
+        assert!(
+            Manifest::from_module(&module(&[(SECTION, MANIFEST), (LOCALES_SECTION, b"[]")]))
+                .is_err()
+        );
+        assert!(
+            Manifest::from_module(&module(&[
+                (SECTION, MANIFEST),
+                (LOCALES_SECTION, b"{}"),
+                (LOCALES_SECTION, b"{}")
+            ]))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn dollar_keys_in_manifest_expand_from_locales() {
+        let raw = br#"{
+            "id": "org.example.localized",
+            "name": "$manifest.name",
+            "description": "$manifest.description",
+            "version": "1.0.0",
+            "publisher": "Example",
+            "format": 1,
+            "contributes": {
+                "commands": [{ "id": "run", "title": "$command.run" }],
+                "document_types": [{ "id": "doc", "name": "$type.doc" }],
+                "views": [{ "id": "panel", "title": "$view.panel" }]
+            }
+        }"#;
+        let locales = r#"{
+            "en": {
+                "manifest.name": "Board",
+                "manifest.description": "A board.",
+                "command.run": "Open board",
+                "type.doc": "Board doc",
+                "view.panel": "Board panel"
+            },
+            "ja": {
+                "manifest.name": "ボード",
+                "manifest.description": "ボードです。",
+                "command.run": "ボードを開く",
+                "type.doc": "ボード文書",
+                "view.panel": "ボードパネル"
+            }
+        }"#
+        .as_bytes();
+        let manifest =
+            Manifest::from_module(&module(&[(SECTION, raw), (LOCALES_SECTION, locales)])).unwrap();
+        assert_eq!(manifest.name["en"], "Board");
+        assert_eq!(manifest.name["ja"], "ボード");
+        assert_eq!(manifest.description["ja"], "ボードです。");
+        assert_eq!(
+            manifest.contributes.commands[0]["title"]["ja"],
+            "ボードを開く"
+        );
+        assert_eq!(
+            manifest.contributes.document_types[0]["name"]["en"],
+            "Board doc"
+        );
+        assert_eq!(manifest.contributes.views[0]["title"]["ja"], "ボードパネル");
     }
 }

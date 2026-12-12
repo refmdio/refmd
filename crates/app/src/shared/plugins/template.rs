@@ -37,9 +37,12 @@ impl Templates {
         add_tests(&mut env);
         env.add_function("range", minijinja::functions::range);
         let messages = Arc::new(messages.clone());
-        env.add_function("t", move |state: &State, key: String| -> String {
-            message(&messages, &language(state), &key)
-        });
+        env.add_function(
+            "t",
+            move |state: &State, key: String, kwargs: Kwargs| -> String {
+                format_message(&messages, &language(state), &key, kwargs)
+            },
+        );
         let mut errors = Vec::new();
         for (name, source) in sources {
             if let Err(error) = env.add_template_owned(name.clone(), source.clone()) {
@@ -94,14 +97,40 @@ fn language(state: &State) -> String {
         .unwrap_or_else(|| "en".into())
 }
 
-/// A message in `language`, or its base language, or English, or the key.
-fn message(messages: &Messages, language: &str, key: &str) -> String {
-    let base = language.split('-').next().unwrap_or(language);
+/// Looks up `key` in `language`, its base language, or English.
+fn lookup<'a>(messages: &'a Messages, language: &str, key: &str) -> Option<&'a str> {
+    let base = language.split(['-', '_']).next().unwrap_or(language);
     [language, base, "en"]
         .iter()
         .find_map(|tag| messages.get(*tag).and_then(|texts| texts.get(key)))
-        .cloned()
-        .unwrap_or_else(|| key.to_owned())
+        .map(String::as_str)
+}
+
+/// Resolves `t(key, ...)` with optional CLDR plural selection (when `count` is
+/// supplied and `<key>.<category>` / `<key>.other` exists) and `%{name}`
+/// placeholder interpolation.
+fn format_message(messages: &Messages, language: &str, key: &str, kwargs: Kwargs) -> String {
+    let count_arg: Option<usize> = kwargs
+        .peek::<Value>("count")
+        .ok()
+        .and_then(|value| value.as_i64())
+        .and_then(|n| usize::try_from(n).ok());
+    let mut text = if let Some(count) = count_arg {
+        let category = crate::i18n::plural_category_for_tag(language, count);
+        lookup(messages, language, &format!("{key}.{category}"))
+            .or_else(|| lookup(messages, language, &format!("{key}.other")))
+            .or_else(|| lookup(messages, language, key))
+            .unwrap_or(key)
+            .to_owned()
+    } else {
+        lookup(messages, language, key).unwrap_or(key).to_owned()
+    };
+    for name in kwargs.args() {
+        if let Ok(value) = kwargs.get::<Value>(name) {
+            text = text.replace(&format!("%{{{name}}}"), &value.to_string());
+        }
+    }
+    text
 }
 
 fn add_filters(env: &mut Environment<'static>) {
@@ -353,5 +382,61 @@ mod tests {
             "2026/12/07 10:31:05 1 1 341 %"
         );
         assert_eq!(strftime(seconds, "%y %e %I %p"), "26  7 10 AM");
+    }
+
+    #[test]
+    fn t_supports_interpolation_and_cldr_plurals() {
+        let sources: BTreeMap<String, String> = [(
+            "card".to_owned(),
+            r#"{{ t("hello", name=user) }} | {{ t("items", count=n) }}"#.to_owned(),
+        )]
+        .into_iter()
+        .collect();
+        let messages: Messages = serde_json::from_value(json!({
+            "en": {
+                "hello": "Hello %{name}",
+                "items.one": "%{count} item",
+                "items.other": "%{count} items"
+            },
+            "ja": {
+                "hello": "こんにちは %{name}",
+                "items.other": "%{count} 件の項目"
+            }
+        }))
+        .unwrap();
+        let templates = Templates::new(&sources, &messages);
+        assert_eq!(
+            templates
+                .fill(
+                    "card",
+                    &json!({ "user": "Ada", "n": 1 }),
+                    "en",
+                    &json!(null)
+                )
+                .unwrap(),
+            "Hello Ada | 1 item"
+        );
+        assert_eq!(
+            templates
+                .fill(
+                    "card",
+                    &json!({ "user": "Ada", "n": 3 }),
+                    "en",
+                    &json!(null)
+                )
+                .unwrap(),
+            "Hello Ada | 3 items"
+        );
+        assert_eq!(
+            templates
+                .fill(
+                    "card",
+                    &json!({ "user": "Ada", "n": 3 }),
+                    "ja-JP",
+                    &json!(null)
+                )
+                .unwrap(),
+            "こんにちは Ada | 3 件の項目"
+        );
     }
 }

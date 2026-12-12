@@ -1,0 +1,26 @@
+{
+  "id": "org.refmd.bases",
+  "name": "$manifest.name",
+  "version": "0.1.0",
+  "publisher": "RefMD",
+  "description": "$manifest.description",
+  "format": 1,
+  "capabilities": ["documents:read"],
+  "contributes": {
+    "document_types": [
+      {
+        "id": "base",
+        "name": "$type.base",
+        "icon": "file-spreadsheet"
+      }
+    ],
+    "commands": [
+      {
+        "id": "new-base",
+        "title": "$command.new-base",
+        "icon": "file-spreadsheet",
+        "ribbon": true
+      }
+    ]
+  }
+}

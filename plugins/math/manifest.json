@@ -1,0 +1,14 @@
+{
+  "id": "org.refmd.math",
+  "name": "$manifest.name",
+  "version": "0.1.0",
+  "publisher": "RefMD",
+  "description": "$manifest.description",
+  "format": 1,
+  "contributes": {
+    "renderers": [
+      { "language": "math" },
+      { "language": "latex" }
+    ]
+  }
+}

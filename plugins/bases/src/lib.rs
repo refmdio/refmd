@@ -12,9 +12,12 @@ use serde_json::{Value, json};
 
 use model::{BaseConfig, DocRow, build_view_data};
 
-refmd_plugin_sdk::manifest!(
-    r#"{"id":"org.refmd.bases","name":{"en":"Bases","ja":"ベース (データベース)"},"version":"0.1.0","publisher":"RefMD","description":{"en":"Property-driven database views (Table, Cards, Kanban) over your workspace's Markdown documents and front matter.","ja":"ワークスペース内の文書のフロントマターやタグを集約し、テーブル・カード・カンバン形式で一覧・絞り込みできます。"},"format":1,"capabilities":["documents:read"],"messages":{"en":{"table":"Table","cards":"Cards","kanban":"Kanban","search":"Filter documents…","group_by":"Group by","all_tags":"All","title":"Title","path":"Path","tags":"Tags","tasks":"Tasks","refresh":"Refresh","count":"items","empty":"No matching documents.","grant_hint":"Grant \"Read documents\" to Bases in Settings → Plugins to query workspace documents."},"ja":{"table":"テーブル","cards":"カード","kanban":"カンバン","search":"文書を絞り込み…","group_by":"グループ軸","all_tags":"すべて","title":"タイトル","path":"パス","tags":"タグ","tasks":"タスク","refresh":"更新","count":"件","empty":"一致する文書がありません。","grant_hint":"ワークスペースの文書を集約するには、設定 → プラグインで「ベース」に文書の読み取り権限を許可してください。"}},"contributes":{"document_types":[{"id":"base","name":{"en":"Base","ja":"ベース"},"icon":"file-spreadsheet"}],"commands":[{"id":"new-base","title":{"en":"New Base","ja":"新規ベース"},"icon":"file-spreadsheet","ribbon":true}]}}"#
-);
+refmd_plugin_sdk::manifest!(include_str!("../manifest.json"));
+
+refmd_plugin_sdk::locales! {
+    "en" => include_str!("../locales/en.json"),
+    "ja" => include_str!("../locales/ja.json"),
+}
 
 refmd_plugin_sdk::templates! {
     "base" => include_str!("../templates/base.html"),

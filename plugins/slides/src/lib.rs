@@ -12,9 +12,12 @@ use serde_json::{Value, json};
 
 use deck::Deck;
 
-refmd_plugin_sdk::manifest!(
-    r#"{"id":"org.refmd.slides","name":{"en":"Slides","ja":"スライド"},"version":"0.1.0","publisher":"RefMD","description":{"en":"Presents Markdown documents with slides: true front matter as slide decks.","ja":"slides: true のフロントマターを持つ Markdown 文書をスライドとして表示します。"},"format":1,"capabilities":[],"messages":{"en":{"prev":"Previous slide","next":"Next slide","overview":"Overview","slide_view":"Slide view","notes":"Notes","follow":"Follow cursor","theme":"Theme","no_notes":"No presenter notes on this slide.","empty":"Add slides separated by ---","settings_hint":"Defaults applied when a slide deck does not specify them in front matter.","default_theme":"Default theme","default_size":"Default aspect ratio","default_paginate":"Show page numbers by default","default_follow":"Follow editor cursor by default","on":"On","off":"Off"},"ja":{"prev":"前のスライド","next":"次のスライド","overview":"一覧表示","slide_view":"スライド表示","notes":"発表者ノート","follow":"カーソル追従","theme":"テーマ","no_notes":"このスライドには発表者ノートがありません。","empty":"--- で区切ってスライドを追加してください","settings_hint":"フロントマターで指定されていないスライドに適用する既定設定です。","default_theme":"既定のテーマ","default_size":"既定の比率","default_paginate":"ページ番号を既定で表示","default_follow":"エディタのカーソル追従を既定で有効","on":"オン","off":"オフ"}},"contributes":{"settings":true,"previews":[{"id":"slides","title":{"en":"Slides","ja":"スライド"},"when":{"front_matter":{"slides":true}},"opens":true},{"id":"marp","title":{"en":"Slides","ja":"スライド"},"when":{"front_matter":{"marp":true}},"opens":true}]}}"#
-);
+refmd_plugin_sdk::manifest!(include_str!("../manifest.json"));
+
+refmd_plugin_sdk::locales! {
+    "en" => include_str!("../locales/en.json"),
+    "ja" => include_str!("../locales/ja.json"),
+}
 
 refmd_plugin_sdk::templates! {
     "slides" => include_str!("../templates/slides.html"),

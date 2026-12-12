@@ -1,0 +1,14 @@
+{
+  "manifest.name": "Document Converter",
+  "manifest.description": "Export documents to HTML, PDF, Word (DOCX), EPUB, LaTeX, Typst, ODT, reStructuredText, and plain text, and import those formats into Markdown.",
+  "format.html": "HTML (.html)",
+  "format.pdf": "PDF (.pdf)",
+  "format.docx": "Word (.docx)",
+  "format.epub": "EPUB (.epub)",
+  "format.latex": "LaTeX (.tex)",
+  "format.typst": "Typst (.typ)",
+  "format.odt": "OpenDocument (.odt)",
+  "format.rst": "reStructuredText (.rst)",
+  "format.txt": "Plain text (.txt)",
+  "format.import": "Convert to Markdown"
+}

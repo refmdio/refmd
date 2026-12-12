@@ -203,6 +203,23 @@ thread_local! {
     static NUMBERS: RefCell<HashMap<&'static str, Option<DecimalFormatter>>> = RefCell::default();
 }
 
+/// The CLDR plural category of a count in a BCP 47 language tag (used by
+/// plugin templates alongside the host's own catalogs).
+pub(crate) fn plural_category_for_tag(tag: &str, count: usize) -> &'static str {
+    let locale: Locale = tag.parse().unwrap_or_else(|_| "en".parse().unwrap());
+    match PluralRules::try_new_cardinal(locale.into())
+        .ok()
+        .map(|rules| rules.category_for(count))
+    {
+        Some(PluralCategory::Zero) => "zero",
+        Some(PluralCategory::One) => "one",
+        Some(PluralCategory::Two) => "two",
+        Some(PluralCategory::Few) => "few",
+        Some(PluralCategory::Many) => "many",
+        Some(PluralCategory::Other) | None => "other",
+    }
+}
+
 /// The CLDR plural category of a count in a language.
 fn plural_category(language: Language, count: usize) -> &'static str {
     RULES.with_borrow_mut(|rules| {

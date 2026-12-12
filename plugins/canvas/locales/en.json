@@ -1,0 +1,14 @@
+{
+  "manifest.name": "Canvas",
+  "manifest.description": "Infinite whiteboard with cards, groups, arrows, and freehand vector shapes synced inside a RefMD document.",
+  "type.canvas": "Canvas",
+  "command.new-canvas": "New Canvas",
+  "card_placeholder": "New card text…",
+  "add_card": "Add card",
+  "add_group": "Add group",
+  "add_arrow": "Add arrow",
+  "clear": "Clear",
+  "items": "shapes",
+  "default_card": "Note card",
+  "default_group": "Group"
+}

@@ -1,0 +1,14 @@
+{
+  "manifest.name": "ドキュメント変換",
+  "manifest.description": "ドキュメントを HTML・PDF・Word (DOCX)・EPUB・LaTeX・Typst・ODT・reStructuredText・プレーンテキストへ書き出し、これらの形式から Markdown へ取り込みます。",
+  "format.html": "HTML (.html)",
+  "format.pdf": "PDF (.pdf)",
+  "format.docx": "Word (.docx)",
+  "format.epub": "EPUB (.epub)",
+  "format.latex": "LaTeX (.tex)",
+  "format.typst": "Typst (.typ)",
+  "format.odt": "OpenDocument (.odt)",
+  "format.rst": "reStructuredText (.rst)",
+  "format.txt": "プレーンテキスト (.txt)",
+  "format.import": "Markdown に変換して取り込む"
+}

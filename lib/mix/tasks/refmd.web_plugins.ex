@@ -88,7 +88,9 @@ defmodule Mix.Tasks.Refmd.WebPlugins do
            {:ok, sections} <- sections_of(module),
            {:ok, json} <- Map.fetch(sections, "refmd-plugin") |> found(:no_manifest),
            {:ok, manifest} <- Jason.decode(json),
-           {:ok, templates} <- Jason.decode(Map.get(sections, "refmd-templates", "{}")) do
+           {:ok, templates} <- Jason.decode(Map.get(sections, "refmd-templates", "{}")),
+           {:ok, locales} <- Jason.decode(Map.get(sections, "refmd-locales", "{}")) do
+        manifest = merge_locales(manifest, locales)
         digest = :crypto.hash(:sha384, module)
         hex = Base.encode16(digest, case: :lower)
 
@@ -107,6 +109,23 @@ defmodule Mix.Tasks.Refmd.WebPlugins do
         {:error, reason} -> {:halt, {:error, "#{path}: #{inspect(reason)}"}}
       end
     end)
+  end
+
+  defp merge_locales(manifest, locales) when map_size(locales) == 0, do: manifest
+
+  defp merge_locales(manifest, locales) when is_map(locales) do
+    existing = Map.get(manifest, "messages", %{})
+
+    merged =
+      Enum.reduce(locales, existing, fn {lang, texts}, acc ->
+        if is_map(texts) do
+          Map.update(acc, lang, texts, &Map.merge(&1, texts))
+        else
+          acc
+        end
+      end)
+
+    Map.put(manifest, "messages", merged)
   end
 
   defp found(:error, reason), do: {:error, reason}

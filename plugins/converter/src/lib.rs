@@ -8,32 +8,6 @@ use refmd_plugin_sdk::{Error, Plugin};
 use serde_json::{Value, json};
 use weavon_wasm::api::{CODE_OK, convert};
 
-const MANIFEST: &str = r#"{
-  "id": "org.refmd.converter",
-  "name": {"en": "Document Converter", "ja": "ドキュメント変換"},
-  "version": "0.1.0",
-  "publisher": "RefMD",
-  "description": {
-    "en": "Export documents to HTML, PDF, Word (DOCX), EPUB, LaTeX, Typst, ODT, reStructuredText, and plain text, and import those formats into Markdown.",
-    "ja": "ドキュメントを HTML・PDF・Word (DOCX)・EPUB・LaTeX・Typst・ODT・reStructuredText・プレーンテキストへ書き出し、これらの形式から Markdown へ取り込みます。"
-  },
-  "format": 1,
-  "contributes": {
-    "processing": [
-      {"id": "export-html", "kind": "export", "extension": "html", "title": {"en": "HTML (.html)", "ja": "HTML (.html)"}},
-      {"id": "export-pdf", "kind": "export", "extension": "pdf", "title": {"en": "PDF (.pdf)", "ja": "PDF (.pdf)"}},
-      {"id": "export-docx", "kind": "export", "extension": "docx", "title": {"en": "Word (.docx)", "ja": "Word (.docx)"}},
-      {"id": "export-epub", "kind": "export", "extension": "epub", "title": {"en": "EPUB (.epub)", "ja": "EPUB (.epub)"}},
-      {"id": "export-latex", "kind": "export", "extension": "tex", "title": {"en": "LaTeX (.tex)", "ja": "LaTeX (.tex)"}},
-      {"id": "export-typst", "kind": "export", "extension": "typ", "title": {"en": "Typst (.typ)", "ja": "Typst (.typ)"}},
-      {"id": "export-odt", "kind": "export", "extension": "odt", "title": {"en": "OpenDocument (.odt)", "ja": "OpenDocument (.odt)"}},
-      {"id": "export-rst", "kind": "export", "extension": "rst", "title": {"en": "reStructuredText (.rst)", "ja": "reStructuredText (.rst)"}},
-      {"id": "export-txt", "kind": "export", "extension": "txt", "title": {"en": "Plain text (.txt)", "ja": "プレーンテキスト (.txt)"}},
-      {"id": "import-document", "kind": "import", "extensions": ["docx", "epub", "html", "htm", "tex", "latex", "odt", "rst", "org", "rtf", "typ"], "title": {"en": "Convert to Markdown", "ja": "Markdown に変換して取り込む"}}
-    ]
-  }
-}"#;
-
 #[derive(Default)]
 pub struct Converter;
 
@@ -174,7 +148,12 @@ fn extract_error(data: &[u8]) -> String {
         .unwrap_or_else(|| String::from_utf8_lossy(data).into_owned())
 }
 
-refmd_plugin_sdk::manifest!(MANIFEST);
+refmd_plugin_sdk::manifest!(include_str!("../manifest.json"));
+
+refmd_plugin_sdk::locales! {
+    "en" => include_str!("../locales/en.json"),
+    "ja" => include_str!("../locales/ja.json"),
+}
 refmd_plugin_sdk::plugin!(crate::Converter);
 
 #[cfg(test)]

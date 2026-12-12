@@ -2,9 +2,9 @@
 //!
 //! A plugin implements [`Plugin`] and registers it with [`plugin!`], which
 //! exports the memory interface of section 2. The manifest is attached with
-//! [`manifest!`], and the templates and stylesheet of its views with
-//! [`templates!`] and [`style!`]. Host functions are called through
-//! [`call`].
+//! [`manifest!`], the templates and stylesheet of its views with
+//! [`templates!`] and [`style!`], and the message catalogs with [`locales!`].
+//! Host functions are called through [`call`].
 //!
 //! The interface uses raw memory addresses, which are what WebAssembly
 //! exports exchange. The functions that dereference them are `unsafe` and are
@@ -303,6 +303,143 @@ macro_rules! templates {
     };
 }
 
+/// Attaches the plugin's message catalogs, the module's `refmd-locales`
+/// section (`docs/plugins.md`, section 4), each keyed by BCP 47 language tag
+/// and given as a JSON object of `key -> text` (typically loaded with
+/// `include_str!("../locales/<tag>.json")`):
+///
+/// ```ignore
+/// locales! {
+///     "en" => include_str!("../locales/en.json"),
+///     "ja" => include_str!("../locales/ja.json"),
+/// }
+/// ```
+///
+/// Also generates a `locale` module with `locale::t(lang, key)` and
+/// `locale::t_with(lang, key, &[("var", value)])` so plugin Rust code can look
+/// up the exact same catalogs without hardcoding per-language branches.
+#[macro_export]
+macro_rules! locales {
+    ($($lang:literal => $json:expr),* $(,)?) => {
+        const __REFMD_PLUGIN_LOCALES: &[(&str, &str)] = &[$(($lang, $json)),*];
+
+        #[unsafe(link_section = "refmd-locales")]
+        #[used]
+        static __REFMD_PLUGIN_LOCALES_SECTION:
+            [u8; $crate::locales_len(__REFMD_PLUGIN_LOCALES)] =
+            $crate::locales_json(__REFMD_PLUGIN_LOCALES);
+
+        #[allow(dead_code)]
+        pub(crate) mod locale {
+            static CATALOG: ::std::sync::OnceLock<$crate::Catalog> = ::std::sync::OnceLock::new();
+
+            fn catalog() -> &'static $crate::Catalog {
+                CATALOG.get_or_init(|| $crate::Catalog::from_entries(super::__REFMD_PLUGIN_LOCALES))
+            }
+
+            pub fn t(language: &str, key: &str) -> String {
+                catalog().t(language, key)
+            }
+
+            pub fn t_with(language: &str, key: &str, vars: &[(&str, &str)]) -> String {
+                catalog().t_with(language, key, vars)
+            }
+
+            pub fn t_count(language: &str, key: &str, count: usize) -> String {
+                catalog().t_count(language, key, count)
+            }
+
+            pub fn t_count_with(
+                language: &str,
+                key: &str,
+                count: usize,
+                vars: &[(&str, &str)],
+            ) -> String {
+                catalog().t_count_with(language, key, count, vars)
+            }
+        }
+    };
+}
+
+/// Runtime view of a plugin's message catalogs for looking up localized strings
+/// from Rust code (`language` -> base language -> `"en"` -> `key`).
+pub struct Catalog {
+    messages: std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>,
+}
+
+impl Catalog {
+    /// Parses `(language_tag, json_object)` entries into a catalog.
+    pub fn from_entries(entries: &[(&str, &str)]) -> Self {
+        let mut messages = std::collections::BTreeMap::new();
+        for &(lang, raw) in entries {
+            if let Ok(map) = serde_json::from_str::<std::collections::BTreeMap<String, String>>(raw)
+            {
+                messages.insert(lang.to_owned(), map);
+            }
+        }
+        Self { messages }
+    }
+
+    /// Looks up `key` in `language`, falling back to its base language,
+    /// English, and finally `key` itself.
+    pub fn t(&self, language: &str, key: &str) -> String {
+        let base = language.split(['-', '_']).next().unwrap_or(language);
+        [language, base, "en"]
+            .iter()
+            .find_map(|tag| self.messages.get(*tag).and_then(|texts| texts.get(key)))
+            .cloned()
+            .unwrap_or_else(|| key.to_owned())
+    }
+
+    /// Looks up `key` and replaces every `%{name}` placeholder with its value.
+    pub fn t_with(&self, language: &str, key: &str, vars: &[(&str, &str)]) -> String {
+        let mut text = self.t(language, key);
+        for &(name, value) in vars {
+            text = text.replace(&format!("%{{{name}}}"), value);
+        }
+        text
+    }
+
+    /// Looks up a pluralized message (`<key>.zero` / `<key>.one` / `<key>.other`
+    /// falling back to `<key>`) and fills `%{count}`.
+    pub fn t_count(&self, language: &str, key: &str, count: usize) -> String {
+        self.t_count_with(language, key, count, &[])
+    }
+
+    /// Like [`Self::t_count`], also filling extra `%{name}` placeholders.
+    pub fn t_count_with(
+        &self,
+        language: &str,
+        key: &str,
+        count: usize,
+        vars: &[(&str, &str)],
+    ) -> String {
+        let base = language.split(['-', '_']).next().unwrap_or(language);
+        let candidates: &[&str] = match count {
+            0 => &["zero", "other"],
+            1 => &["one", "other"],
+            _ => &["other"],
+        };
+        let resolved = [language, base, "en"]
+            .iter()
+            .find_map(|tag| {
+                let texts = self.messages.get(*tag)?;
+                candidates
+                    .iter()
+                    .find_map(|suffix| texts.get(&format!("{key}.{suffix}")))
+                    .or_else(|| texts.get(key))
+            })
+            .cloned()
+            .unwrap_or_else(|| key.to_owned());
+        let count_str = count.to_string();
+        let mut text = resolved.replace("%{count}", &count_str);
+        for &(name, value) in vars {
+            text = text.replace(&format!("%{{{name}}}"), value);
+        }
+        text
+    }
+}
+
 /// The bytes of a text, as a custom section holds them.
 #[doc(hidden)]
 pub const fn bytes<const N: usize>(text: &str) -> [u8; N] {
@@ -408,6 +545,49 @@ pub const fn templates_json<const N: usize>(templates: &[(&str, &str)]) -> [u8; 
     out
 }
 
+/// How many bytes the JSON object of locale catalogs takes (`{"en":{...},"ja":{...}}`).
+#[doc(hidden)]
+pub const fn locales_len(locales: &[(&str, &str)]) -> usize {
+    let mut length = 2;
+    let mut index = 0;
+    while index < locales.len() {
+        length += json_len(locales[index].0) + 1 + locales[index].1.len();
+        if index > 0 {
+            length += 1;
+        }
+        index += 1;
+    }
+    length
+}
+
+/// The JSON object of locale catalogs, each language mapped to its raw JSON object.
+#[doc(hidden)]
+pub const fn locales_json<const N: usize>(locales: &[(&str, &str)]) -> [u8; N] {
+    let mut out = [0u8; N];
+    out[0] = b'{';
+    let mut at = 1;
+    let mut index = 0;
+    while index < locales.len() {
+        if index > 0 {
+            out[at] = b',';
+            at += 1;
+        }
+        at = write_json(locales[index].0, &mut out, at);
+        out[at] = b':';
+        at += 1;
+        let raw = locales[index].1.as_bytes();
+        let mut pos = 0;
+        while pos < raw.len() {
+            out[at] = raw[pos];
+            at += 1;
+            pos += 1;
+        }
+        index += 1;
+    }
+    out[at] = b'}';
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -463,5 +643,47 @@ mod tests {
         assert_eq!(parsed["entry"], TEMPLATES[1].1);
         const NONE: [u8; templates_len(&[])] = templates_json(&[]);
         assert_eq!(&NONE, b"{}");
+    }
+
+    #[test]
+    fn locales_section_and_catalog_lookup_work() {
+        const LOCALES: &[(&str, &str)] = &[
+            ("en", r#"{"hello":"Hello %{name}","only_en":"Fallback"}"#),
+            ("ja", r#"{"hello":"こんにちは %{name}"}"#),
+        ];
+        const BYTES: [u8; locales_len(LOCALES)] = locales_json(LOCALES);
+        let parsed: std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>> =
+            serde_json::from_slice(&BYTES).unwrap();
+        assert_eq!(parsed["en"]["hello"], "Hello %{name}");
+        assert_eq!(parsed["ja"]["hello"], "こんにちは %{name}");
+
+        let catalog = Catalog::from_entries(LOCALES);
+        assert_eq!(
+            catalog.t_with("ja-JP", "hello", &[("name", "RefMD")]),
+            "こんにちは RefMD"
+        );
+        assert_eq!(catalog.t("ja", "only_en"), "Fallback");
+        assert_eq!(catalog.t("fr", "missing"), "missing");
+
+        const PLURALS: &[(&str, &str)] = &[
+            (
+                "en",
+                r#"{"n.one":"%{count} file in %{dir}","n.other":"%{count} files in %{dir}"}"#,
+            ),
+            ("ja", r#"{"n.other":"%{dir} に %{count} 件のファイル"}"#),
+        ];
+        let pcat = Catalog::from_entries(PLURALS);
+        assert_eq!(
+            pcat.t_count_with("en", "n", 1, &[("dir", "docs")]),
+            "1 file in docs"
+        );
+        assert_eq!(
+            pcat.t_count_with("en", "n", 3, &[("dir", "docs")]),
+            "3 files in docs"
+        );
+        assert_eq!(
+            pcat.t_count_with("ja", "n", 1, &[("dir", "docs")]),
+            "docs に 1 件のファイル"
+        );
     }
 }

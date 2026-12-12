@@ -12,9 +12,12 @@ use hayro::{PixmapSettings, RenderCache, RenderSettings};
 use refmd_plugin_sdk::{Error, Plugin};
 use serde_json::{Value, json};
 
-refmd_plugin_sdk::manifest!(
-    r#"{"id":"org.refmd.pdf","name":{"en":"PDF Viewer","ja":"PDF ビューア"},"version":"0.2.0","publisher":"RefMD","description":{"en":"Renders and views PDF attachments inside RefMD.","ja":"添付された PDF ファイルをページ画像として RefMD 内で表示します。"},"format":1,"capabilities":[],"messages":{"en":{"no_text":"This PDF could not be rendered.","invalid":"This file is not a valid PDF document."},"ja":{"no_text":"この PDF を描画できませんでした。","invalid":"有効な PDF ファイルではありません。"}},"contributes":{"viewers":[{"id":"pdf","title":{"en":"PDF","ja":"PDF"},"types":["application/pdf"]}]}}"#
-);
+refmd_plugin_sdk::manifest!(include_str!("../manifest.json"));
+
+refmd_plugin_sdk::locales! {
+    "en" => include_str!("../locales/en.json"),
+    "ja" => include_str!("../locales/ja.json"),
+}
 
 refmd_plugin_sdk::templates!(
     "viewer" => include_str!("../templates/viewer.html"),

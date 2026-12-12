@@ -1,0 +1,21 @@
+{
+  "manifest.name": "Slides",
+  "manifest.description": "Presents Markdown documents with slides: true front matter as slide decks.",
+  "preview.slides": "Slides",
+  "prev": "Previous slide",
+  "next": "Next slide",
+  "overview": "Overview",
+  "slide_view": "Slide view",
+  "notes": "Notes",
+  "follow": "Follow cursor",
+  "theme": "Theme",
+  "no_notes": "No presenter notes on this slide.",
+  "empty": "Add slides separated by ---",
+  "settings_hint": "Defaults applied when a slide deck does not specify them in front matter.",
+  "default_theme": "Default theme",
+  "default_size": "Default aspect ratio",
+  "default_paginate": "Show page numbers by default",
+  "default_follow": "Follow editor cursor by default",
+  "on": "On",
+  "off": "Off"
+}

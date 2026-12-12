@@ -1,0 +1,26 @@
+{
+  "id": "org.refmd.canvas",
+  "name": "$manifest.name",
+  "version": "0.1.0",
+  "publisher": "RefMD",
+  "description": "$manifest.description",
+  "format": 1,
+  "capabilities": [],
+  "contributes": {
+    "document_types": [
+      {
+        "id": "canvas",
+        "name": "$type.canvas",
+        "icon": "palette"
+      }
+    ],
+    "commands": [
+      {
+        "id": "new-canvas",
+        "title": "$command.new-canvas",
+        "icon": "palette",
+        "ribbon": true
+      }
+    ]
+  }
+}

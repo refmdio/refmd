@@ -160,7 +160,7 @@ impl Form {
 
     /// Tests connectivity to the configured remote repository without modifying
     /// any documents or pushing commits.
-    pub fn test_connection(&self, host: &mut dyn Host, japanese: bool) -> Result<String, String> {
+    pub fn test_connection(&self, host: &mut dyn Host, language: &str) -> Result<String, String> {
         let config = Config {
             url: self.url.clone(),
             branch: self.branch.clone(),
@@ -181,25 +181,17 @@ impl Form {
         Ok(match tip {
             Some(oid) => {
                 let short: String = oid.to_hex().chars().take(7).collect();
-                if japanese {
-                    format!("接続成功（ブランチ {} : {}）", config.branch, short)
-                } else {
-                    format!("Connected (branch {} at {}).", config.branch, short)
-                }
+                crate::locale::t_with(
+                    language,
+                    "status-connected-at",
+                    &[("branch", &config.branch), ("commit", &short)],
+                )
             }
-            None => {
-                if japanese {
-                    format!(
-                        "接続成功（ブランチ {} は初回同期時に作成されます）",
-                        config.branch
-                    )
-                } else {
-                    format!(
-                        "Connected (branch {} will be created on first sync).",
-                        config.branch
-                    )
-                }
-            }
+            None => crate::locale::t_with(
+                language,
+                "status-connected-new-branch",
+                &[("branch", &config.branch)],
+            ),
         })
     }
 

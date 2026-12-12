@@ -1,0 +1,7 @@
+{
+  "manifest.name": "PDF Viewer",
+  "manifest.description": "Renders and views PDF attachments inside RefMD.",
+  "viewer.pdf": "PDF",
+  "no_text": "This PDF could not be rendered.",
+  "invalid": "This file is not a valid PDF document."
+}

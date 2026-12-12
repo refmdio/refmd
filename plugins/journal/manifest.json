@@ -1,0 +1,25 @@
+{
+  "id": "org.refmd.journal",
+  "name": "$manifest.name",
+  "version": "0.1.0",
+  "publisher": "RefMD",
+  "description": "$manifest.description",
+  "format": 1,
+  "contributes": {
+    "document_types": [
+      {
+        "id": "journal",
+        "name": "$type.journal",
+        "icon": "notebook-pen"
+      }
+    ],
+    "commands": [
+      {
+        "id": "open-journal",
+        "title": "$command.open-journal",
+        "icon": "notebook-pen",
+        "ribbon": true
+      }
+    ]
+  }
+}

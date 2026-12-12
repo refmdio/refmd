@@ -22,6 +22,7 @@ A plugin is one WebAssembly module, which runs unchanged on every platform:
   | `refmd-plugin` | The manifest (section 4), a UTF-8 JSON document |
   | `refmd-templates` | The templates of the plugin's views (section 5.2), a UTF-8 JSON object of template names and template sources; optional |
   | `refmd-style` | The plugin's stylesheet (section 5.6), UTF-8; optional |
+  | `refmd-locales` | The plugin's message catalogs (section 4), a UTF-8 JSON object mapping language tags to `key -> text` objects (merged with `manifest.messages`); optional |
 
 - The module is at most 32 MiB, and its templates and stylesheet at most
   4 MiB together.
@@ -264,11 +265,80 @@ second of the two (threat model, N13).
 `network:user` stands for origins the user chooses (section 3). `format` is
 the version of this specification's views and contributions the plugin is
 written for; this document specifies format 1, and a client refuses to
-install a plugin of a format it does not know. `messages`, optional, holds
-the plugin's texts by language tag, which its templates show with `t`
-(section 5.2). `contributes` declares the contributions of section 6. Text
-shown to users in the manifest may be given as an object keyed by language
-tag, such as `{"en": "Board", "ja": "ボード"}`.
+install a plugin of a format it does not know. `contributes` declares the
+contributions of section 6.
+
+### 4.1 Internationalization (`locales/`)
+
+Keep all user-facing strings in per-language JSON catalogs under `locales/`
+so adding a new language only adds one file (no code changes and no editing
+the manifest):
+
+```text
+my-plugin/
+  manifest.json
+  locales/
+    en.json
+    ja.json
+  templates/
+    board.html
+  style.css
+  src/lib.rs
+```
+
+1. **Manifest fields (`"$<key>"`):** Any user-facing text field in
+   `manifest.json` (`name`, `description`, and contribution `title` / `name`
+   fields) can reference a key in `locales/` with a leading `$`:
+   ```json
+   {
+     "id": "org.example.kanban",
+     "name": "$manifest.name",
+     "description": "$manifest.description",
+     "version": "1.0.0",
+     "publisher": "Example",
+     "format": 1,
+     "contributes": {
+       "commands": [{ "id": "open", "title": "$command.open", "icon": "kanban" }]
+     }
+   }
+   ```
+   Plain strings (`"Kanban"`) and inline objects (`{"en": "Kanban", "ja": "カンバン"}`)
+   remain supported for small manifests, and `messages` in the manifest is
+   merged with `refmd-locales` (with `refmd-locales` taking precedence per key).
+
+2. **Locale catalogs (`locales/<tag>.json`):** Each file is a flat JSON object
+   keyed by BCP 47 language tag (always include `en.json` as fallback).
+   Placeholders use `%{name}`, and plural forms use CLDR suffixes (`.zero`,
+   `.one`, `.other`, …):
+   ```json
+   {
+     "manifest.name": "Kanban",
+     "manifest.description": "Boards made of Markdown lists.",
+     "command.open": "Open board",
+     "add-card": "Add a card",
+     "cards.one": "%{count} card",
+     "cards.other": "%{count} cards"
+   }
+   ```
+
+3. **Embedding in Rust (`refmd-plugin-sdk`):**
+   ```rust
+   refmd_plugin_sdk::manifest!(include_str!("../manifest.json"));
+   refmd_plugin_sdk::locales! {
+       "en" => include_str!("../locales/en.json"),
+       "ja" => include_str!("../locales/ja.json"),
+   }
+   ```
+   `locales!` embeds the `refmd-locales` custom section and generates a
+   `locale` module (`locale::t`, `locale::t_with`, `locale::t_count`,
+   `locale::t_count_with`) for dynamic strings inside Rust code. Plugins in
+   other languages emit a UTF-8 JSON object `{"en":{...},"ja":{...}}` as the
+   `refmd-locales` WebAssembly custom section.
+
+4. **Using in templates:** Call `{{ t("add-card") }}`,
+   `{{ t("hello", name=user) }}`, or `{{ t("cards", count=cards | length) }}`.
+   Every lookup resolves in order: exact language tag (`ja-JP`) → base
+   language (`ja`) → `"en"` → the key itself.
 
 A contribution with an icon, such as a document type, a view, or a command
 in the ribbon, gives it as `icon`: the name of a Lucide icon, such as
@@ -364,8 +434,10 @@ interface language tag, and `theme`, the theme in use (section 5.12):
 - The tests are `defined`, `undefined`, `none`, `true`, `false`, `number`,
   `string`, `sequence`, `mapping`, `even`, `odd`, `divisibleby`,
   `startingwith`, `endingwith`, `in`, and the comparisons.
-- `t(key)` writes the plugin's message `key` (section 4) in the interface
-  language, or in English when the message has no text in it, or `key`.
+- `t(key, ...)` writes the plugin's message `key` (section 4) in the interface
+  language, or its base language, or English, or `key`. Named arguments replace
+  `%{name}` placeholders, and when `count` is passed, CLDR plural keys
+  (`<key>.one`, `<key>.other`, …) are chosen automatically when defined.
 
 A template that fails, as with an unknown filter or a template that includes
 itself without end, leaves its view showing that the plugin's view could not
@@ -1212,9 +1284,10 @@ or the stylesheet at once.
 The crate `refmd-plugin-sdk` writes the interface of section 2 for plugins in
 Rust:
 
-- `manifest!` embeds the manifest, `templates!` the templates, each named
-  and given as text or read from a file, and `style!` the stylesheet, as
-  the module's custom sections;
+- `manifest!` embeds the manifest, `templates!` the templates, `locales!` the
+  per-language JSON message catalogs (plus a `locale::t` / `locale::t_with`
+  lookup helper for Rust code), and `style!` the stylesheet, as the module's
+  custom sections;
 - `plugin!` names the type that answers requests, whose `handle` receives
   each request, and the requests and their answers are Rust types, as are
   view answers, whose `data` is any value that `serde` serializes;

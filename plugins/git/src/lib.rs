@@ -31,9 +31,12 @@ use crate::config::{Data, Settings};
 use crate::host::{ClientHost, Host};
 use crate::view::{Form, PANEL_VIEW, VIEW};
 
-refmd_plugin_sdk::manifest!(
-    r#"{"id":"org.refmd.git","name":{"en":"Git","ja":"Git"},"version":"0.1.0","publisher":"RefMD","description":{"en":"Synchronizes the documents of a workspace with a Git repository over HTTPS.","ja":"ワークスペースの文書を HTTPS で Git リポジトリと同期します。"},"format":1,"capabilities":["documents:read","documents:write","credentials","notifications","network:user"],"contributes":{"commands":[{"id":"git.sync","title":{"en":"Git: Synchronize","ja":"Git: 同期"},"icon":"rotate-ccw","ribbon":true},{"id":"git.configure","title":{"en":"Git: Configure synchronization","ja":"Git: 同期を設定"}}],"views":[{"id":"git.panel","title":{"en":"Git","ja":"Git 同期"},"icon":"git-branch","place":"sidebar"}],"tasks":[{"id":"sync","interval_minutes":15}]},"messages":{"en":{"title":"Git Sync","intro":"Synchronize this workspace's Markdown notes with a Git branch over HTTPS.","state-connected":"Connected","state-configured":"Configured","state-unconfigured":"Not configured","tracked":"Tracked notes","excluded":"Excluded","sync-now":"Sync now","test-connection":"Test connection","section-repo":"Repository settings","section-files":"Synced files","url":"Repository URL","branch":"Branch","folder":"Folder in repository (optional)","username":"User name (empty for Bearer token)","secret":"Token or password","secret-kept":"Token or password (stored; leave empty to keep)","save":"Save","forget":"Forget secret","include":"Re-export excluded notes","grant":"Grant network access on this device to"},"ja":{"title":"Git 同期","intro":"このワークスペースの Markdown ノートを HTTPS 経由で Git ブランチと双方向同期します。","state-connected":"接続済み","state-configured":"設定済み","state-unconfigured":"未設定","tracked":"同期対象","excluded":"除外","sync-now":"今すぐ同期","test-connection":"接続テスト","section-repo":"リポジトリ設定","section-files":"同期中のファイル","url":"リポジトリ URL","branch":"ブランチ","folder":"リポジトリ内のフォルダ（任意）","username":"ユーザー名（空欄なら Bearer トークン送信）","secret":"トークンまたはパスワード","secret-kept":"トークンまたはパスワード（保存済み・空欄で維持）","save":"設定を保存","forget":"トークンを削除","include":"除外文書を再同期","grant":"この端末で接続許可が必要なオリジン:"}}}"#
-);
+refmd_plugin_sdk::manifest!(include_str!("../manifest.json"));
+
+refmd_plugin_sdk::locales! {
+    "en" => include_str!("../locales/en.json"),
+    "ja" => include_str!("../locales/ja.json"),
+}
 
 refmd_plugin_sdk::templates! {
     "configure" => include_str!("../templates/configure.html"),
@@ -72,6 +75,8 @@ struct ViewOpen {
     view: String,
     #[serde(default)]
     workspace: Option<String>,
+    #[serde(default)]
+    language: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -99,10 +104,6 @@ impl Plugin for GitPlugin {
 }
 
 impl GitPlugin {
-    fn is_japanese(&self) -> bool {
-        self.language.starts_with("ja")
-    }
-
     fn active_workspace(&self, host: &mut dyn Host, explicit: Option<&str>) -> Option<String> {
         if let Some(ws) = explicit.filter(|s| !s.is_empty()) {
             return Some(ws.to_owned());
@@ -156,16 +157,15 @@ impl GitPlugin {
             }
             "view.open" | "view.theme" => {
                 let open: ViewOpen = params(request)?;
+                if let Some(language) = open.language {
+                    self.language = language;
+                }
                 if open.view != PANEL_VIEW && open.view != VIEW {
                     return Err(Error::new("not_found", open.view));
                 }
                 let Some(workspace) = self.active_workspace(host, open.workspace.as_deref()) else {
-                    let msg = if self.is_japanese() {
-                        "ワークスペースを開くと Git 同期を設定できます。"
-                    } else {
-                        "Open a workspace to configure Git synchronization."
-                    };
-                    return Ok(self.message_view(msg));
+                    let msg = locale::t(&self.language, "open-workspace-hint");
+                    return Ok(self.message_view(&msg));
                 };
                 let form = Form::load(host, &self.settings, &workspace).map_err(failed)?;
                 let view = form.view();
@@ -186,7 +186,7 @@ impl GitPlugin {
                         Form::load(host, &self.settings, &workspace).map_err(failed)?
                     }
                 };
-                let ja = self.is_japanese();
+                let language = self.language.clone();
                 // The fields as the user left them, then what was pressed.
                 for (field, value) in &event.event.fields {
                     form.set(field, value);
@@ -197,18 +197,14 @@ impl GitPlugin {
                     // The form submitted, by Save or Enter in a field.
                     "save" | "git-form" => match form.save(host) {
                         Ok(_) => {
-                            form.status = Some(if ja {
-                                "設定を保存しました。".into()
-                            } else {
-                                "Saved.".into()
-                            });
+                            form.status = Some(locale::t(&language, "status-saved"));
                         }
                         Err(message) => {
                             form.status = Some(message);
                             form.status_error = true;
                         }
                     },
-                    "test" => match form.test_connection(host, ja) {
+                    "test" => match form.test_connection(host, &language) {
                         Ok(message) => form.status = Some(message),
                         Err(message) => {
                             form.status = Some(message);
@@ -233,11 +229,7 @@ impl GitPlugin {
                     },
                     "forget" => {
                         form.forget_secret(host).map_err(failed)?;
-                        form.status = Some(if ja {
-                            "この端末からトークンを削除しました。".into()
-                        } else {
-                            "The secret was deleted from this device.".into()
-                        });
+                        form.status = Some(locale::t(&language, "status-secret-deleted"));
                     }
                     "include" => {
                         let mut data: Data =
@@ -248,13 +240,7 @@ impl GitPlugin {
                         host.data_set(&form.workspace, &serde_json::to_value(&data).expect("JSON"))
                             .map_err(failed)?;
                         form.refresh_state(host);
-                        form.status = Some(if ja {
-                            format!("{count} 件の文書を次回の同期対象に戻しました。")
-                        } else {
-                            format!(
-                                "{count} documents will be exported again at the next synchronization."
-                            )
-                        });
+                        form.status = Some(locale::t_count(&language, "status-reexported", count));
                     }
                     // A field left, as `change`.
                     control => form.set(control, &event.value),

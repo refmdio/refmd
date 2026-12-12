@@ -399,13 +399,18 @@ pub fn theme_is_dark(theme: &Value) -> bool {
 pub fn localized(value: &Value) -> String {
     match value {
         Value::String(text) => text.clone(),
-        Value::Object(texts) => texts
-            .get(crate::i18n::current().tag())
-            .or_else(|| texts.get("en"))
-            .or_else(|| texts.values().next())
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned(),
+        Value::Object(texts) => {
+            let tag = crate::i18n::current().tag();
+            let base = tag.split(['-', '_']).next().unwrap_or(tag);
+            texts
+                .get(tag)
+                .or_else(|| texts.get(base))
+                .or_else(|| texts.get("en"))
+                .or_else(|| texts.values().next())
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned()
+        }
         _ => String::new(),
     }
 }
