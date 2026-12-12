@@ -13,7 +13,7 @@ impl Plugin for MyPlugin {
             }
             "command.run" => {
                 let cmd = params["command"].as_str().unwrap_or_default();
-                host::notify(&format!("Hello from Rust plugin ({cmd})!"))?;
+                host::notify("RefMD Rust Plugin", &format!("Hello from Rust plugin ({cmd})!"))?;
                 Ok(json!({ "ok": true }))
             }
             _ => Err(Error::new("not_found", format!("unknown method: {method}"))),

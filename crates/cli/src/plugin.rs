@@ -446,8 +446,7 @@ edition = "2024"
 crate-type = ["cdylib"]
 
 [dependencies]
-# Switch to `refmd-plugin-sdk = "0.1"` once published to crates.io.
-refmd-plugin-sdk = {{ git = "https://github.com/refmdio/refmd", package = "refmd-plugin-sdk" }}
+refmd-plugin-sdk = "0.1"
 serde_json = "1"
 "#
         ),

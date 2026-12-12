@@ -20,7 +20,7 @@ impl Plugin for MyPlugin {
             }
             "command.run" => {
                 let cmd = params["command"].as_str().unwrap_or_default();
-                host::notify(&format!("Hello ({cmd})!"))?;
+                host::notify("My Plugin", &format!("Hello ({cmd})!"))?;
                 Ok(json!({ "ok": true }))
             }
             _ => Err(Error::new("not_found", format!("unknown method: {method}"))),
