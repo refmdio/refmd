@@ -10,8 +10,19 @@ aliases = %{"BSD 2-Clause" => "BSD-2-Clause", "BSD 3-Clause" => "BSD-3-Clause"}
 # of the fetched revision.
 reviewed_git = %{}
 
+# Check only dependencies actually locked in mix.lock (ignoring stale directories
+# left over in `deps/` from restored CI caches or branch switches).
+locked_names =
+  ~r/^\s*"([^"]+)":/m
+  |> Regex.scan(File.read!("mix.lock"), capture: :all_but_first)
+  |> List.flatten()
+  |> MapSet.new()
+
 failures =
-  for dir <- File.ls!("deps"), File.dir?(Path.join("deps", dir)), reduce: [] do
+  for dir <- File.ls!("deps"),
+      MapSet.member?(locked_names, dir),
+      File.dir?(Path.join("deps", dir)),
+      reduce: [] do
     failures ->
       metadata = Path.join(["deps", dir, "hex_metadata.config"])
 
@@ -37,6 +48,10 @@ case failures do
     IO.puts("All Mix dependency licenses are allowed.")
 
   failures ->
-    IO.puts(:stderr, "Licenses that require review:\n  " <> Enum.join(Enum.sort(failures), "\n  "))
+    IO.puts(
+      :stderr,
+      "Licenses that require review:\n  " <> Enum.join(Enum.sort(failures), "\n  ")
+    )
+
     System.halt(1)
 end
