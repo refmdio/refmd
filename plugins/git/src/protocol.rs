@@ -7,7 +7,8 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 
 use crate::GitError;
-use crate::host::{Host, HttpRequest, HttpResponse, parse_http_date};
+use crate::config::{Config, RemoteTarget, SshTarget};
+use crate::host::{Host, HttpRequest, HttpResponse, SshExecRequest, parse_http_date};
 use crate::object::{Object, ObjectId, Store};
 use crate::pack;
 use crate::pkt::{self, Packet, Reader};
@@ -59,10 +60,22 @@ enum Advertisement {
     },
 }
 
-/// A repository on a smart HTTP server.
+/// Transport backend for a [`Remote`].
+enum RemoteBackend {
+    Https {
+        url: String,
+        auth: Auth,
+    },
+    Ssh {
+        target: SshTarget,
+        private_key: Option<String>,
+        host_key_fingerprint: Option<String>,
+    },
+}
+
+/// A repository on a smart HTTP or SSH Git server.
 pub struct Remote {
-    url: String,
-    auth: Auth,
+    backend: RemoteBackend,
     /// The latest `Date` header the server sent, in seconds since the Unix
     /// epoch, which dates new commits.
     pub server_time: Option<i64>,
@@ -71,9 +84,30 @@ pub struct Remote {
 impl Remote {
     pub fn new(url: &str, auth: Auth) -> Self {
         Self {
-            url: url.trim_end_matches('/').to_owned(),
-            auth,
+            backend: RemoteBackend::Https {
+                url: url.trim_end_matches('/').to_owned(),
+                auth,
+            },
             server_time: None,
+        }
+    }
+
+    /// Constructs a [`Remote`] for either HTTPS (PAT) or SSH (SSH key) from a
+    /// validated [`Config`] and device-stored secret.
+    pub fn from_config(config: &Config, secret: Option<String>) -> Result<Self, GitError> {
+        match config
+            .target()
+            .map_err(|msg| GitError::Host(format!("invalid repository configuration: {msg}")))?
+        {
+            RemoteTarget::Https(url) => Ok(Self::new(&url, config.auth(secret))),
+            RemoteTarget::Ssh(target) => Ok(Self {
+                backend: RemoteBackend::Ssh {
+                    target,
+                    private_key: secret,
+                    host_key_fingerprint: config.host_key_fingerprint.clone(),
+                },
+                server_time: None,
+            }),
         }
     }
 
@@ -85,14 +119,17 @@ impl Remote {
         headers: &[(&str, &str)],
         body: Option<Vec<u8>>,
     ) -> Result<HttpResponse, GitError> {
+        let RemoteBackend::Https { url, auth } = &self.backend else {
+            return Err(GitError::protocol("HTTP request on SSH remote"));
+        };
         let mut all: Vec<(String, String)> = headers
             .iter()
             .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
             .collect();
-        all.extend(self.auth.header());
+        all.extend(auth.header());
         all.push(("User-Agent".into(), "git/2.0 (refmd-git)".into()));
         let request = HttpRequest {
-            url: format!("{}/{path}", self.url),
+            url: format!("{url}/{path}"),
             method,
             headers: all,
             body,
@@ -106,6 +143,46 @@ impl Remote {
             401 | 403 => Err(GitError::Unauthorized),
             status => Err(GitError::Http(status)),
         }
+    }
+
+    fn ssh_exec(
+        &self,
+        host: &mut dyn Host,
+        service: &'static str,
+        protocol_v2: bool,
+        stdin: Vec<u8>,
+    ) -> Result<Vec<u8>, GitError> {
+        let RemoteBackend::Ssh {
+            target,
+            private_key,
+            host_key_fingerprint,
+        } = &self.backend
+        else {
+            return Err(GitError::protocol("SSH exec on HTTPS remote"));
+        };
+        let Some(private_key) = private_key.as_ref().filter(|k| !k.trim().is_empty()) else {
+            return Err(GitError::Unauthorized);
+        };
+        let resp = host.ssh_exec(&SshExecRequest {
+            host: target.host.clone(),
+            port: target.port,
+            username: target.username.clone(),
+            private_key: private_key.clone(),
+            expected_host_fingerprint: host_key_fingerprint.clone(),
+            service,
+            repo_path: target.repo_path.clone(),
+            protocol_v2,
+            stdin,
+        })?;
+        if resp.exit_status != 0 && resp.stdout.is_empty() {
+            let err = resp.stderr.trim();
+            return Err(GitError::remote(if err.is_empty() {
+                format!("{service} exited with status {}", resp.exit_status)
+            } else {
+                err.to_owned()
+            }));
+        }
+        Ok(resp.stdout)
     }
 
     fn advertisement(
@@ -170,6 +247,67 @@ impl Remote {
         branch: &str,
     ) -> Result<(Option<ObjectId>, UploadSession), GitError> {
         let name = format!("refs/heads/{branch}");
+        if matches!(self.backend, RemoteBackend::Ssh { .. }) {
+            let mut stdin = Vec::new();
+            pkt::line(&mut stdin, "command=ls-refs");
+            pkt::line(&mut stdin, AGENT);
+            pkt::delimiter(&mut stdin);
+            pkt::line(&mut stdin, &format!("ref-prefix {name}"));
+            pkt::flush(&mut stdin);
+            pkt::flush(&mut stdin);
+            let stdout = self.ssh_exec(host, "git-upload-pack", true, stdin)?;
+            let mut reader = Reader::new(&stdout);
+            let mut adv_lines = Vec::new();
+            while let Some(packet) = reader.next_packet()? {
+                match packet {
+                    Packet::Data(payload) => adv_lines.push(pkt::text(&payload).to_vec()),
+                    Packet::Flush => break,
+                    _ => return Err(GitError::protocol("unexpected packet in SSH advertisement")),
+                }
+            }
+            if adv_lines.first().map(Vec::as_slice) == Some(b"version 2") {
+                let capabilities: Vec<String> = adv_lines[1..]
+                    .iter()
+                    .map(|line| String::from_utf8_lossy(line).into_owned())
+                    .collect();
+                check_object_format(&capabilities)?;
+                let mut tip = None;
+                while let Some(packet) = reader.next_packet()? {
+                    match packet {
+                        Packet::Data(payload) => {
+                            let line = pkt::text(&payload);
+                            let mut parts = line.split(|byte| *byte == b' ');
+                            let (Some(id), Some(reference)) = (parts.next(), parts.next()) else {
+                                continue;
+                            };
+                            if reference == name.as_bytes() && id != b"unborn" {
+                                tip = Some(ObjectId::from_hex(id)?);
+                            }
+                        }
+                        Packet::Flush | Packet::ResponseEnd => break,
+                        Packet::Delimiter => {
+                            return Err(GitError::protocol("unexpected delimiter"));
+                        }
+                    }
+                }
+                return Ok((
+                    tip,
+                    UploadSession {
+                        version_two: true,
+                        capabilities,
+                    },
+                ));
+            }
+            let (refs, capabilities) = parse_v0_refs(&adv_lines)?;
+            check_object_format(&capabilities)?;
+            return Ok((
+                refs.get(&name).copied(),
+                UploadSession {
+                    version_two: false,
+                    capabilities,
+                },
+            ));
+        }
         match self.upload_advertisement(host)? {
             Advertisement::V0 { refs, capabilities } => Ok((
                 refs.get(&name).copied(),
@@ -280,8 +418,15 @@ impl Remote {
             pkt::line(&mut body, &format!("want {want}"));
             pkt::line(&mut body, "done");
             pkt::flush(&mut body);
-            let response = self.upload_request(host, body)?;
-            read(&read_v2_packfile(&response.body)?)
+            if matches!(self.backend, RemoteBackend::Ssh { .. }) {
+                pkt::flush(&mut body);
+                let stdout = self.ssh_exec(host, "git-upload-pack", true, body)?;
+                let after_adv = skip_first_flush(&stdout)?;
+                read(&read_v2_packfile(after_adv)?)
+            } else {
+                let response = self.upload_request(host, body)?;
+                read(&read_v2_packfile(&response.body)?)
+            }
         } else {
             let has = |name: &str| {
                 session
@@ -307,17 +452,23 @@ impl Remote {
             }
             pkt::flush(&mut body);
             pkt::line(&mut body, "done");
-            let response = self.request(
-                host,
-                "POST",
-                "git-upload-pack",
-                &[
-                    ("Content-Type", "application/x-git-upload-pack-request"),
-                    ("Accept", "application/x-git-upload-pack-result"),
-                ],
-                Some(body),
-            )?;
-            read(&read_v0_packfile(&response.body, has("side-band-64k"))?)
+            if matches!(self.backend, RemoteBackend::Ssh { .. }) {
+                let stdout = self.ssh_exec(host, "git-upload-pack", false, body)?;
+                let after_adv = skip_first_flush(&stdout)?;
+                read(&read_v0_packfile(after_adv, has("side-band-64k"))?)
+            } else {
+                let response = self.request(
+                    host,
+                    "POST",
+                    "git-upload-pack",
+                    &[
+                        ("Content-Type", "application/x-git-upload-pack-request"),
+                        ("Accept", "application/x-git-upload-pack-result"),
+                    ],
+                    Some(body),
+                )?;
+                read(&read_v0_packfile(&response.body, has("side-band-64k"))?)
+            }
         }
     }
 
@@ -331,9 +482,18 @@ impl Remote {
         new: ObjectId,
         objects: &[Object],
     ) -> Result<(), GitError> {
-        let body = self.advertisement(host, "git-receive-pack", false)?;
+        let is_ssh = matches!(self.backend, RemoteBackend::Ssh { .. });
+        let body = if is_ssh {
+            let mut flush = Vec::new();
+            pkt::flush(&mut flush);
+            self.ssh_exec(host, "git-receive-pack", false, flush)?
+        } else {
+            self.advertisement(host, "git-receive-pack", false)?
+        };
         let mut reader = Reader::new(&body);
-        skip_service_line(&mut reader)?;
+        if !is_ssh {
+            skip_service_line(&mut reader)?;
+        }
         let mut lines = Vec::new();
         while let Some(Packet::Data(payload)) = reader.next_packet()? {
             lines.push(pkt::text(&payload).to_vec());
@@ -360,23 +520,39 @@ impl Remote {
         pkt::data(&mut request, command.as_bytes());
         pkt::flush(&mut request);
         request.extend_from_slice(&pack::write(objects));
-        let response = self.request(
-            host,
-            "POST",
-            "git-receive-pack",
-            &[
-                ("Content-Type", "application/x-git-receive-pack-request"),
-                ("Accept", "application/x-git-receive-pack-result"),
-            ],
-            Some(request),
-        )?;
-        let report = if side_band {
-            pkt::demultiplex(&mut Reader::new(&response.body))?
+        let raw_report = if is_ssh {
+            let stdout = self.ssh_exec(host, "git-receive-pack", false, request)?;
+            skip_first_flush(&stdout)?.to_vec()
         } else {
+            let response = self.request(
+                host,
+                "POST",
+                "git-receive-pack",
+                &[
+                    ("Content-Type", "application/x-git-receive-pack-request"),
+                    ("Accept", "application/x-git-receive-pack-result"),
+                ],
+                Some(request),
+            )?;
             response.body
+        };
+        let report = if side_band {
+            pkt::demultiplex(&mut Reader::new(&raw_report))?
+        } else {
+            raw_report
         };
         check_report(&report, &name)
     }
+}
+
+fn skip_first_flush(bytes: &[u8]) -> Result<&[u8], GitError> {
+    let mut reader = Reader::new(bytes);
+    while let Some(packet) = reader.next_packet()? {
+        if matches!(packet, Packet::Flush) {
+            return Ok(reader.rest());
+        }
+    }
+    Err(GitError::protocol("missing flush after SSH advertisement"))
 }
 
 /// The capabilities of an upload-pack conversation.

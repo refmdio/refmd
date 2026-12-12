@@ -455,6 +455,100 @@ impl Services for Client {
         self.http_fetch(request)
     }
 
+    fn ssh_exec(&mut self, request: &Value) -> Result<Value, PluginError> {
+        use refmd_git_transport::ssh::{GitSshService, SshGitExecRequest, ssh_git_exec};
+        use refmd_git_transport::ssh_keys::SshKeyPair;
+        use refmd_git_transport::{TokioTcpByteStream, TransportError};
+
+        let host = request["host"].as_str().unwrap_or("127.0.0.1").to_owned();
+        let port = request["port"].as_u64().unwrap_or(22) as u16;
+        let username = request["username"].as_str().unwrap_or("git").to_owned();
+        let private_key = request["private_key"].as_str().unwrap_or_default();
+        let key = SshKeyPair::parse_openssh_private_key(private_key)
+            .map_err(|e| PluginError::invalid(e.to_string()))?;
+        let expected_fp = request["expected_host_fingerprint"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_owned);
+        let service = GitSshService::from_name(request["service"].as_str().unwrap_or_default())
+            .ok_or_else(|| PluginError::invalid("invalid service"))?;
+        let repo_path = request["repo_path"].as_str().unwrap_or_default().to_owned();
+        let protocol_v2 = request["protocol_v2"].as_bool().unwrap_or(true);
+        let stdin = request["stdin"].as_str().map(decode64).unwrap_or_default();
+
+        // Map test hostname `ssh.test` to loopback 127.0.0.1.
+        let connect_host = if host == "ssh.test" {
+            "127.0.0.1".to_owned()
+        } else {
+            host
+        };
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        match rt.block_on(async move {
+            let mut stream = TokioTcpByteStream::connect(&connect_host, port).await?;
+            ssh_git_exec(
+                &mut stream,
+                &SshGitExecRequest {
+                    username: &username,
+                    key: &key,
+                    expected_host_fingerprint: expected_fp.as_deref(),
+                    service,
+                    repo_path: &repo_path,
+                    protocol_v2,
+                    stdin: &stdin,
+                },
+            )
+            .await
+        }) {
+            Ok(resp) => Ok(json!({
+                "stdout": encode64(&resp.stdout),
+                "stderr": resp.stderr,
+                "exit_status": resp.exit_status,
+                "host_key_algorithm": resp.host_key_algorithm,
+                "host_key_fingerprint": resp.host_key_fingerprint,
+                "kex_algorithm": resp.kex_algorithm,
+            })),
+            Err(TransportError::UntrustedHostKey {
+                algorithm,
+                fingerprint,
+                well_known_host,
+            }) => Err(PluginError::new(
+                "untrusted_host_key",
+                json!({
+                    "algorithm": algorithm,
+                    "fingerprint": fingerprint,
+                    "well_known_host": well_known_host,
+                })
+                .to_string(),
+            )),
+            Err(TransportError::AuthFailed(msg)) => Err(PluginError::new("auth_failed", msg)),
+            Err(err) => Err(PluginError::failed(err.to_string())),
+        }
+    }
+
+    fn ssh_keygen(&mut self, request: &Value) -> Result<Value, PluginError> {
+        use refmd_git_transport::ssh_keys::{SshKeyKind, SshKeyPair};
+
+        let kind = request["algorithm"]
+            .as_str()
+            .and_then(SshKeyKind::from_name)
+            .unwrap_or(SshKeyKind::EcdsaP384);
+        let comment = request["comment"].as_str().unwrap_or("refmd");
+        let pair =
+            SshKeyPair::generate(kind, comment).map_err(|e| PluginError::failed(e.to_string()))?;
+        let generated = pair
+            .to_generated()
+            .map_err(|e| PluginError::failed(e.to_string()))?;
+        Ok(json!({
+            "algorithm": generated.algorithm,
+            "private_key": generated.private_key_openssh,
+            "public_key": generated.public_key_openssh,
+            "fingerprint": generated.fingerprint,
+        }))
+    }
+
     fn notify(&mut self, _plugin: &str, message: &Value) -> Result<Value, PluginError> {
         self.record_notification(message)
     }
@@ -881,6 +975,204 @@ fn the_git_plugin_declines_sha256_repositories() {
             "{version_two}"
         );
     }
+}
+
+#[test]
+fn the_git_plugin_synchronizes_over_pqc_ssh_with_p384_key_and_tofu_pinning() {
+    let Some(module) = available() else { return };
+    if !Path::new("/usr/bin/sshd").exists()
+        || Command::new("ssh-keygen").arg("-?").output().is_err()
+    {
+        return;
+    }
+
+    let directory = tempdir::Directory::new();
+    let work = repository(directory.path());
+    let repo_path = directory.path().join("repo.git");
+
+    // Generate P-384 SSH host key for local OpenSSH daemon.
+    let host_key_path = directory.path().join("ssh_host_ecdsa_key");
+    assert!(
+        Command::new("ssh-keygen")
+            .args([
+                "-t",
+                "ecdsa",
+                "-b",
+                "384",
+                "-N",
+                "",
+                "-f",
+                host_key_path.to_str().unwrap()
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    let probe = TcpListener::bind("127.0.0.1:0").unwrap();
+    let ssh_port = probe.local_addr().unwrap().port();
+    drop(probe);
+
+    let grants = Grants(
+        [
+            Capability::ReadDocuments,
+            Capability::WriteDocuments,
+            Capability::Credentials,
+            Capability::Notifications,
+            Capability::ssh_for("ssh.test", ssh_port).unwrap(),
+        ]
+        .into(),
+    );
+    let runtime = Box::leak(Box::new(Runtime::new().unwrap()));
+    let plugin = Box::leak(Box::new(runtime.load(&module).unwrap()));
+    let mut instance = Instance::new(runtime, plugin, grants, Client::default()).unwrap();
+    request(
+        &mut instance,
+        "plugin.activate",
+        json!({ "settings": { "author_name": "Ada", "author_email": "ada@example.com" } }),
+    );
+
+    // 1. Open Git config view and generate a P-384 SSH key via `ssh.keygen`!
+    request(
+        &mut instance,
+        "command.run",
+        json!({ "command": "git.configure", "workspace": WORKSPACE }),
+    );
+    let user = std::env::var("USER").unwrap_or_else(|_| "root".into());
+    let ssh_url = format!(
+        "ssh://{user}@ssh.test:{ssh_port}/{}",
+        repo_path.to_str().unwrap().trim_start_matches('/')
+    );
+    request(
+        &mut instance,
+        "view.event",
+        json!({ "view": "git.configure", "event": { "target": "url", "type": "change", "value": ssh_url } }),
+    );
+    let after_keygen = request(
+        &mut instance,
+        "view.event",
+        json!({ "view": "git.configure", "event": { "target": "keygen-p384", "type": "click" } }),
+    );
+    let pubkey = after_keygen["data"]["ssh_public_key"]
+        .as_str()
+        .expect("expected generated P-384 public key")
+        .to_owned();
+    assert!(pubkey.starts_with("ecdsa-sha2-nistp384 "));
+
+    // Register the generated P-384 public key in sshd's authorized_keys and launch sshd.
+    let auth_keys = directory.path().join("authorized_keys");
+    std::fs::write(&auth_keys, format!("{pubkey}\n")).unwrap();
+    let sshd_config = directory.path().join("sshd_config");
+    let pid_file = directory.path().join("sshd.pid");
+    std::fs::write(
+        &sshd_config,
+        format!(
+            "Port {ssh_port}\n\
+             ListenAddress 127.0.0.1\n\
+             HostKey {}\n\
+             AuthorizedKeysFile {}\n\
+             PidFile {}\n\
+             PubkeyAuthentication yes\n\
+             PasswordAuthentication no\n\
+             KbdInteractiveAuthentication no\n\
+             UsePAM no\n\
+             StrictModes no\n\
+             AcceptEnv GIT_PROTOCOL\n",
+            host_key_path.display(),
+            auth_keys.display(),
+            pid_file.display()
+        ),
+    )
+    .unwrap();
+    let mut sshd = Command::new("/usr/bin/sshd")
+        .args(["-D", "-e", "-f", sshd_config.to_str().unwrap()])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn sshd");
+    let mut listening = false;
+    for _ in 0..40 {
+        if TcpStream::connect(("127.0.0.1", ssh_port)).is_ok() {
+            listening = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(listening, "sshd did not start");
+
+    // 2. Save & Test connection -> MUST stop for TOFU host key verification first!
+    request(
+        &mut instance,
+        "view.event",
+        json!({ "view": "git.configure", "event": { "target": "save", "type": "click" } }),
+    );
+    let test_view = request(
+        &mut instance,
+        "view.event",
+        json!({ "view": "git.configure", "event": { "target": "test", "type": "click" } }),
+    );
+    let pending_fp = test_view["data"]["pending_host_fp"]
+        .as_str()
+        .expect("expected TOFU pending_host_fp on first SSH connect");
+    assert!(pending_fp.starts_with("SHA256:"));
+
+    // 3. Click "Trust and pin host key" -> pins fingerprint in workspace config!
+    let trusted_view = request(
+        &mut instance,
+        "view.event",
+        json!({ "view": "git.configure", "event": { "target": "trust-host", "type": "click" } }),
+    );
+    assert_eq!(
+        trusted_view["data"]["host_key_fingerprint"].as_str(),
+        Some(pending_fp)
+    );
+
+    // 4. Add a local note and synchronize -> MUST pull Existing.md AND push PQCNote.md over SSH!
+    instance
+        .services()
+        .add("PQCNote", "# Pushed over PQC SSH\n\nVerified with P-384.\n");
+    let summary = synchronize(&mut instance);
+    assert!(
+        summary.contains("committed and pushed"),
+        "expected SSH push summary, got: {summary}"
+    );
+    assert!(
+        instance
+            .services()
+            .documents
+            .values()
+            .any(|d| d.location == "Existing" && d.text.contains("From the repository.")),
+        "expected Existing.md pulled over SSH"
+    );
+
+    // Verify commit actually landed in the real bare git repo!
+    git(&work, &["pull", "-q"]);
+    assert_eq!(
+        std::fs::read_to_string(work.join("PQCNote.md")).unwrap(),
+        "# Pushed over PQC SSH\n\nVerified with P-384.\n"
+    );
+
+    // 5. Modify on the Git side and push to bare repo -> RefMD pulls the edit over SSH!
+    std::fs::write(work.join("PQCNote.md"), "# Updated from Git over SSH\n").unwrap();
+    git(&work, &["add", "PQCNote.md"]);
+    git(&work, &["commit", "-q", "-m", "remote edit"]);
+    git(&work, &["push", "-q"]);
+
+    let summary2 = synchronize(&mut instance);
+    assert!(
+        summary2.contains("updated from Git"),
+        "expected SSH pull summary, got: {summary2}"
+    );
+    assert!(
+        instance
+            .services()
+            .documents
+            .values()
+            .any(|d| d.location == "PQCNote" && d.text == "# Updated from Git over SSH\n")
+    );
+
+    let _ = sshd.kill();
+    let _ = sshd.wait();
 }
 
 mod tempdir {

@@ -15,6 +15,18 @@ pub enum GitError {
     Http(u16),
     /// The server requires credentials, or rejected the ones given.
     Unauthorized,
+    /// The SSH server presented a host key not yet pinned by the user.
+    UntrustedHostKey {
+        algorithm: String,
+        fingerprint: String,
+        well_known_host: Option<String>,
+    },
+    /// The SSH server's host key did not match the pinned fingerprint.
+    HostKeyMismatch {
+        expected: String,
+        actual: String,
+        algorithm: String,
+    },
     /// The repository uses something this plugin does not support, such as
     /// SHA-256 object identifiers.
     Unsupported(String),
@@ -54,6 +66,26 @@ impl fmt::Display for GitError {
                 "the Git server answered with HTTP status {status}"
             ),
             Self::Unauthorized => formatter.write_str("the Git server requires valid credentials"),
+            Self::UntrustedHostKey {
+                algorithm,
+                fingerprint,
+                well_known_host,
+            } => match well_known_host {
+                Some(host) => write!(
+                    formatter,
+                    "Verify SSH host key ({algorithm}, matches published {host} key): {fingerprint}"
+                ),
+                None => write!(
+                    formatter,
+                    "Verify SSH host key ({algorithm}): {fingerprint}"
+                ),
+            },
+            Self::HostKeyMismatch {
+                expected, actual, ..
+            } => write!(
+                formatter,
+                "SSH host key changed! Expected {expected}, got {actual}"
+            ),
             Self::Unsupported(message) => write!(formatter, "unsupported repository: {message}"),
             Self::Rejected(message) => {
                 write!(formatter, "the Git server rejected the push: {message}")
@@ -70,6 +102,38 @@ impl std::error::Error for GitError {}
 
 impl From<refmd_plugin_sdk::Error> for GitError {
     fn from(error: refmd_plugin_sdk::Error) -> Self {
-        Self::Host(format!("{}: {}", error.code, error.message))
+        match error.code.as_str() {
+            "auth_failed" => Self::Unauthorized,
+            "untrusted_host_key" => {
+                if let Ok(val) = serde_json::from_str::<serde_json::Value>(&error.message)
+                    && let (Some(algorithm), Some(fingerprint)) =
+                        (val["algorithm"].as_str(), val["fingerprint"].as_str())
+                {
+                    return Self::UntrustedHostKey {
+                        algorithm: algorithm.to_owned(),
+                        fingerprint: fingerprint.to_owned(),
+                        well_known_host: val["well_known_host"].as_str().map(str::to_owned),
+                    };
+                }
+                Self::Host(format!("{}: {}", error.code, error.message))
+            }
+            "host_key_mismatch" => {
+                if let Ok(val) = serde_json::from_str::<serde_json::Value>(&error.message)
+                    && let (Some(expected), Some(actual), Some(algorithm)) = (
+                        val["expected"].as_str(),
+                        val["actual"].as_str(),
+                        val["algorithm"].as_str(),
+                    )
+                {
+                    return Self::HostKeyMismatch {
+                        expected: expected.to_owned(),
+                        actual: actual.to_owned(),
+                        algorithm: algorithm.to_owned(),
+                    };
+                }
+                Self::Host(format!("{}: {}", error.code, error.message))
+            }
+            _ => Self::Host(format!("{}: {}", error.code, error.message)),
+        }
     }
 }

@@ -231,6 +231,131 @@ impl Services for HostServices {
         }))
     }
 
+    fn ssh_exec(&mut self, request: &Value) -> Result<Value, PluginError> {
+        use refmd_git_transport::ssh::{GitSshService, SshGitExecRequest, ssh_git_exec};
+        use refmd_git_transport::ssh_keys::SshKeyPair;
+        use refmd_git_transport::{TokioTcpByteStream, TransportError};
+
+        let host = request["host"]
+            .as_str()
+            .ok_or_else(|| PluginError::invalid("missing SSH host"))?
+            .to_owned();
+        let port = request["port"].as_u64().unwrap_or(22) as u16;
+        let username = request["username"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .unwrap_or("git")
+            .to_owned();
+        let private_key = request["private_key"]
+            .as_str()
+            .ok_or_else(|| PluginError::invalid("missing SSH private key"))?;
+        let key = SshKeyPair::parse_openssh_private_key(private_key)
+            .map_err(|e| PluginError::invalid(e.to_string()))?;
+        let expected_host_fingerprint = request["expected_host_fingerprint"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_owned);
+        let service = request["service"]
+            .as_str()
+            .and_then(GitSshService::from_name)
+            .ok_or_else(|| PluginError::invalid("invalid Git SSH service"))?;
+        let repo_path = request["repo_path"]
+            .as_str()
+            .ok_or_else(|| PluginError::invalid("missing repo_path"))?
+            .to_owned();
+        let protocol_v2 = request["protocol_v2"].as_bool().unwrap_or(true);
+        let stdin = match request["stdin"].as_str() {
+            Some(b64) if !b64.is_empty() => {
+                if b64.len() > MAX_BODY / 3 * 4 + 4 {
+                    return Err(PluginError::limit("SSH stdin is larger than 64 MiB"));
+                }
+                Base64::decode_vec(b64)
+                    .map_err(|_| PluginError::invalid("SSH stdin is not base64"))?
+            }
+            _ => Vec::new(),
+        };
+
+        let outcome = refmd_engine::session::run_blocking(async move {
+            let mut stream = TokioTcpByteStream::connect(&host, port).await?;
+            ssh_git_exec(
+                &mut stream,
+                &SshGitExecRequest {
+                    username: &username,
+                    key: &key,
+                    expected_host_fingerprint: expected_host_fingerprint.as_deref(),
+                    service,
+                    repo_path: &repo_path,
+                    protocol_v2,
+                    stdin: &stdin,
+                },
+            )
+            .await
+        })
+        .map_err(|e| PluginError::failed(e.to_string()))?;
+
+        match outcome {
+            Ok(resp) => Ok(json!({
+                "stdout": Base64::encode_string(&resp.stdout),
+                "stderr": resp.stderr,
+                "exit_status": resp.exit_status,
+                "host_key_algorithm": resp.host_key_algorithm,
+                "host_key_fingerprint": resp.host_key_fingerprint,
+                "kex_algorithm": resp.kex_algorithm,
+            })),
+            Err(TransportError::UntrustedHostKey {
+                algorithm,
+                fingerprint,
+                well_known_host,
+            }) => Err(PluginError::new(
+                "untrusted_host_key",
+                json!({
+                    "algorithm": algorithm,
+                    "fingerprint": fingerprint,
+                    "well_known_host": well_known_host,
+                })
+                .to_string(),
+            )),
+            Err(TransportError::HostKeyMismatch {
+                expected,
+                actual,
+                algorithm,
+            }) => Err(PluginError::new(
+                "host_key_mismatch",
+                json!({
+                    "expected": expected,
+                    "actual": actual,
+                    "algorithm": algorithm,
+                })
+                .to_string(),
+            )),
+            Err(TransportError::AuthFailed(msg)) => Err(PluginError::new("auth_failed", msg)),
+            Err(TransportError::InvalidInput(msg)) => Err(PluginError::invalid(msg)),
+            Err(TransportError::Limit(msg)) => Err(PluginError::limit(msg)),
+            Err(err) => Err(PluginError::failed(err.to_string())),
+        }
+    }
+
+    fn ssh_keygen(&mut self, request: &Value) -> Result<Value, PluginError> {
+        use refmd_git_transport::ssh_keys::{SshKeyKind, SshKeyPair};
+
+        let kind = request["algorithm"]
+            .as_str()
+            .and_then(SshKeyKind::from_name)
+            .unwrap_or(SshKeyKind::EcdsaP384);
+        let comment = request["comment"].as_str().unwrap_or("refmd");
+        let pair =
+            SshKeyPair::generate(kind, comment).map_err(|e| PluginError::failed(e.to_string()))?;
+        let generated = pair
+            .to_generated()
+            .map_err(|e| PluginError::failed(e.to_string()))?;
+        Ok(json!({
+            "algorithm": generated.algorithm,
+            "private_key": generated.private_key_openssh,
+            "public_key": generated.public_key_openssh,
+            "fingerprint": generated.fingerprint,
+        }))
+    }
+
     fn notify(&mut self, plugin: &str, message: &Value) -> Result<Value, PluginError> {
         let text = |name: &str| crate::shared::plugins::localized(&message[name]);
         let _ = self.notices.unbounded_send(Notice {

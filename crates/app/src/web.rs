@@ -9,6 +9,7 @@ pub(crate) mod appearance;
 mod bridge;
 mod enroll;
 mod fonts;
+mod git_relay;
 pub(crate) mod nvim;
 mod passkeys;
 mod plugins;

@@ -4,7 +4,9 @@
 use serde_json::{Value, json};
 
 use crate::GitError;
-use crate::config::{Config, Data, Settings, credential_name};
+use crate::config::{
+    Config, Data, Settings, credential_name, parse_remote_target, ssh_pubkey_credential_name,
+};
 use crate::host::Host;
 use crate::protocol::Remote;
 
@@ -15,6 +17,14 @@ pub const PANEL_VIEW: &str = "git.panel";
 
 const MAX_SHOWN_FILES: usize = 12;
 
+/// An SSH host key presented during connection that awaits user TOFU approval.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingHostKey {
+    pub algorithm: String,
+    pub fingerprint: String,
+    pub well_known_host: Option<String>,
+}
+
 /// The values and sync status shown in the Git panel / dialog.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Form {
@@ -23,9 +33,15 @@ pub struct Form {
     pub branch: String,
     pub folder: String,
     pub username: String,
-    /// A new secret; empty keeps the stored one.
+    /// A new secret (PAT or OpenSSH private key); empty keeps the stored one.
     pub secret: String,
     pub has_secret: bool,
+    /// Generated SSH public key stored on this device for copy-paste to GitHub/GitLab.
+    pub ssh_public_key: Option<String>,
+    /// Pinned SSH server host key fingerprint (`SHA256:...`).
+    pub host_key_fingerprint: String,
+    /// Pending untrusted SSH host key returned by the latest connection attempt.
+    pub pending_host_key: Option<PendingHostKey>,
     pub configured: bool,
     pub commit_short: Option<String>,
     pub tracked_count: usize,
@@ -65,6 +81,11 @@ impl Form {
             .take(MAX_SHOWN_FILES)
             .cloned()
             .collect();
+        let ssh_public_key = host
+            .credential(&ssh_pubkey_credential_name(workspace))
+            .ok()
+            .flatten()
+            .filter(|s| !s.trim().is_empty());
         Ok(Self {
             workspace: workspace.to_owned(),
             url: config.url,
@@ -73,6 +94,9 @@ impl Form {
             username: config.username.unwrap_or_default(),
             secret: String::new(),
             has_secret: host.credential(&credential_name(workspace))?.is_some(),
+            ssh_public_key,
+            host_key_fingerprint: config.host_key_fingerprint.unwrap_or_default(),
+            pending_host_key: None,
             configured,
             commit_short,
             tracked_count,
@@ -110,13 +134,28 @@ impl Form {
     pub fn set(&mut self, control: &str, value: &Value) {
         let text = value.as_str().unwrap_or_default().to_owned();
         match control {
-            "url" => self.url = text,
+            "url" => {
+                if self.url != text {
+                    self.pending_host_key = None;
+                }
+                self.url = text;
+            }
             "branch" => self.branch = text,
             "folder" => self.folder = text,
             "username" => self.username = text,
             "secret" => self.secret = text,
+            "host_key_fingerprint" => self.host_key_fingerprint = text,
             _ => {}
         }
+    }
+
+    /// Whether the currently entered URL uses SSH transport.
+    pub fn is_ssh(&self) -> bool {
+        matches!(
+            parse_remote_target(&self.url, Some(&self.username)),
+            Ok(crate::config::RemoteTarget::Ssh(_))
+        ) || self.url.trim_start().starts_with("ssh://")
+            || self.url.trim_start().starts_with("git@")
     }
 
     /// Saves the configuration in the workspace's plugin data and the secret
@@ -128,6 +167,7 @@ impl Form {
             branch: self.branch.clone(),
             folder: self.folder.clone(),
             username: Some(self.username.clone()),
+            host_key_fingerprint: Some(self.host_key_fingerprint.clone()),
         }
         .validated()?;
         let mut data: Data = host
@@ -147,25 +187,72 @@ impl Form {
         if !self.secret.is_empty() {
             host.set_credential(&credential_name(&self.workspace), Some(&self.secret))
                 .map_err(|error| error.to_string())?;
+            // Imported key replaces any previously generated public key preview.
+            let _ = host.set_credential(&ssh_pubkey_credential_name(&self.workspace), None);
+            self.ssh_public_key = None;
             self.secret.clear();
             self.has_secret = true;
         }
         self.url = config.url.clone();
         self.branch = config.branch.clone();
         self.folder = config.folder.clone();
+        self.host_key_fingerprint = config.host_key_fingerprint.clone().unwrap_or_default();
         self.configured = true;
         self.refresh_state(host);
         Ok(config)
     }
 
+    /// Generates a new SSH keypair on this device (`p384` default per OpenSSH
+    /// Dec 2026, or `ed25519` compatibility), saves the private key in the
+    /// device credential store, and stores the public key for display.
+    pub fn generate_ssh_key(
+        &mut self,
+        host: &mut dyn Host,
+        algorithm: &str,
+    ) -> Result<(String, String), String> {
+        let generated = host
+            .ssh_keygen(algorithm, "refmd")
+            .map_err(|e| e.to_string())?;
+        host.set_credential(
+            &credential_name(&self.workspace),
+            Some(&generated.private_key),
+        )
+        .map_err(|e| e.to_string())?;
+        host.set_credential(
+            &ssh_pubkey_credential_name(&self.workspace),
+            Some(&generated.public_key),
+        )
+        .map_err(|e| e.to_string())?;
+        self.secret.clear();
+        self.has_secret = true;
+        self.ssh_public_key = Some(generated.public_key);
+        Ok((generated.algorithm, generated.fingerprint))
+    }
+
+    /// Pins the pending SSH host key fingerprint into the workspace config.
+    pub fn trust_pending_host_key(&mut self, host: &mut dyn Host) -> Result<String, String> {
+        let pending = self
+            .pending_host_key
+            .take()
+            .ok_or_else(|| "No pending SSH host key to trust".to_owned())?;
+        self.host_key_fingerprint = pending.fingerprint.clone();
+        self.save(host)?;
+        Ok(pending.fingerprint)
+    }
+
     /// Tests connectivity to the configured remote repository without modifying
     /// any documents or pushing commits.
-    pub fn test_connection(&self, host: &mut dyn Host, language: &str) -> Result<String, String> {
+    pub fn test_connection(
+        &mut self,
+        host: &mut dyn Host,
+        language: &str,
+    ) -> Result<String, String> {
         let config = Config {
             url: self.url.clone(),
             branch: self.branch.clone(),
             folder: self.folder.clone(),
             username: Some(self.username.clone()),
+            host_key_fingerprint: Some(self.host_key_fingerprint.clone()),
         }
         .validated()?;
         let secret = if !self.secret.is_empty() {
@@ -174,31 +261,54 @@ impl Form {
             host.credential(&credential_name(&self.workspace))
                 .map_err(|e| e.to_string())?
         };
-        let mut remote = Remote::new(&config.url, config.auth(secret));
-        let (tip, _) = remote
-            .branch(host, &config.branch)
-            .map_err(|e| e.to_string())?;
-        Ok(match tip {
-            Some(oid) => {
-                let short: String = oid.to_hex().chars().take(7).collect();
-                crate::locale::t_with(
-                    language,
-                    "status-connected-at",
-                    &[("branch", &config.branch), ("commit", &short)],
-                )
+        let mut remote = Remote::from_config(&config, secret).map_err(|e| e.to_string())?;
+        match remote.branch(host, &config.branch) {
+            Ok((tip, _)) => {
+                self.pending_host_key = None;
+                Ok(match tip {
+                    Some(oid) => {
+                        let short: String = oid.to_hex().chars().take(7).collect();
+                        crate::locale::t_with(
+                            language,
+                            "status-connected-at",
+                            &[("branch", &config.branch), ("commit", &short)],
+                        )
+                    }
+                    None => crate::locale::t_with(
+                        language,
+                        "status-connected-new-branch",
+                        &[("branch", &config.branch)],
+                    ),
+                })
             }
-            None => crate::locale::t_with(
-                language,
-                "status-connected-new-branch",
-                &[("branch", &config.branch)],
-            ),
-        })
+            Err(GitError::UntrustedHostKey {
+                algorithm,
+                fingerprint,
+                well_known_host,
+            }) => {
+                let msg = GitError::UntrustedHostKey {
+                    algorithm: algorithm.clone(),
+                    fingerprint: fingerprint.clone(),
+                    well_known_host: well_known_host.clone(),
+                }
+                .to_string();
+                self.pending_host_key = Some(PendingHostKey {
+                    algorithm,
+                    fingerprint,
+                    well_known_host,
+                });
+                Err(msg)
+            }
+            Err(e) => Err(e.to_string()),
+        }
     }
 
-    /// Deletes the stored secret.
+    /// Deletes the stored secret (PAT or SSH private key) and cached public key.
     pub fn forget_secret(&mut self, host: &mut dyn Host) -> Result<(), GitError> {
         host.set_credential(&credential_name(&self.workspace), None)?;
+        let _ = host.set_credential(&ssh_pubkey_credential_name(&self.workspace), None);
         self.has_secret = false;
+        self.ssh_public_key = None;
         Ok(())
     }
 
@@ -208,17 +318,25 @@ impl Form {
             url: self.url.clone(),
             branch: self.branch.clone(),
             folder: self.folder.clone(),
-            username: None,
+            username: Some(self.username.clone()),
+            host_key_fingerprint: None,
         }
         .validated()
         .ok()
         .map(|config| config.origin());
+        let pending = self.pending_host_key.as_ref();
         json!({ "template": "configure", "data": {
             "url": self.url,
             "branch": self.branch,
             "folder": self.folder,
             "username": self.username,
+            "is_ssh": self.is_ssh(),
             "has_secret": self.has_secret,
+            "ssh_public_key": self.ssh_public_key,
+            "host_key_fingerprint": self.host_key_fingerprint,
+            "pending_host_fp": pending.map(|p| p.fingerprint.as_str()),
+            "pending_host_alg": pending.map(|p| p.algorithm.as_str()),
+            "pending_well_known": pending.and_then(|p| p.well_known_host.as_deref()),
             "configured": self.configured,
             "connected": self.configured && self.commit_short.is_some(),
             "commit_short": self.commit_short,

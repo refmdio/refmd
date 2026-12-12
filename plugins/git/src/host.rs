@@ -60,6 +60,37 @@ impl HttpResponse {
     }
 }
 
+/// A Git-over-SSH command invocation through `network.ssh_exec`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SshExecRequest {
+    pub host: String,
+    pub port: u16,
+    pub username: String,
+    pub private_key: String,
+    pub expected_host_fingerprint: Option<String>,
+    pub service: &'static str,
+    pub repo_path: String,
+    pub protocol_v2: bool,
+    pub stdin: Vec<u8>,
+}
+
+/// The result of `network.ssh_exec`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SshExecResponse {
+    pub stdout: Vec<u8>,
+    pub stderr: String,
+    pub exit_status: u32,
+}
+
+/// A freshly generated SSH keypair from `ssh.keygen`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SshKeygenResult {
+    pub algorithm: String,
+    pub private_key: String,
+    pub public_key: String,
+    pub fingerprint: String,
+}
+
 /// What the plugin asks of the client.
 pub trait Host {
     fn documents(&mut self, workspace: Option<&str>) -> Result<Vec<DocumentInfo>, GitError>;
@@ -95,6 +126,20 @@ pub trait Host {
     fn data_get(&mut self, workspace: &str) -> Result<Value, GitError>;
     fn data_set(&mut self, workspace: &str, value: &Value) -> Result<(), GitError>;
     fn fetch(&mut self, request: &HttpRequest) -> Result<HttpResponse, GitError>;
+    fn ssh_exec(&mut self, _request: &SshExecRequest) -> Result<SshExecResponse, GitError> {
+        Err(GitError::Unsupported(
+            "this client does not support Git over SSH".into(),
+        ))
+    }
+    fn ssh_keygen(
+        &mut self,
+        _algorithm: &str,
+        _comment: &str,
+    ) -> Result<SshKeygenResult, GitError> {
+        Err(GitError::Unsupported(
+            "this client does not support SSH key generation".into(),
+        ))
+    }
     fn credential(&mut self, name: &str) -> Result<Option<String>, GitError>;
     fn set_credential(&mut self, name: &str, value: Option<&str>) -> Result<(), GitError>;
     fn notify(&mut self, title: &str, body: &str) -> Result<(), GitError>;
@@ -202,6 +247,45 @@ impl Host for ClientHost {
             body: request.body.as_ref().map(|body| STANDARD.encode(body)),
         })?;
         decode_response(fetched)
+    }
+
+    fn ssh_exec(&mut self, request: &SshExecRequest) -> Result<SshExecResponse, GitError> {
+        let res = sdk_host::ssh_exec(&sdk_host::SshExecRequest {
+            host: request.host.clone(),
+            port: Some(request.port),
+            username: Some(request.username.clone()),
+            private_key: request.private_key.clone(),
+            expected_host_fingerprint: request.expected_host_fingerprint.clone(),
+            service: request.service.to_owned(),
+            repo_path: request.repo_path.clone(),
+            protocol_v2: request.protocol_v2,
+            stdin: (!request.stdin.is_empty()).then(|| STANDARD.encode(&request.stdin)),
+        })?;
+        let stdout = if res.stdout.is_empty() {
+            Vec::new()
+        } else {
+            STANDARD
+                .decode(&res.stdout)
+                .map_err(|_| GitError::Host("invalid SSH stdout base64".into()))?
+        };
+        Ok(SshExecResponse {
+            stdout,
+            stderr: res.stderr,
+            exit_status: res.exit_status,
+        })
+    }
+
+    fn ssh_keygen(&mut self, algorithm: &str, comment: &str) -> Result<SshKeygenResult, GitError> {
+        let res = sdk_host::ssh_keygen(&sdk_host::SshKeygenRequest {
+            algorithm: Some(algorithm.to_owned()),
+            comment: Some(comment.to_owned()),
+        })?;
+        Ok(SshKeygenResult {
+            algorithm: res.algorithm,
+            private_key: res.private_key,
+            public_key: res.public_key,
+            fingerprint: res.fingerprint,
+        })
     }
 
     fn credential(&mut self, name: &str) -> Result<Option<String>, GitError> {

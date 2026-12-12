@@ -149,6 +149,7 @@ pub struct WebPlugins {
     /// Where each official module is served.
     files: HashMap<String, String>,
     running: Shared<HashMap<String, Rc<Running>>>,
+    git_transport: RefCell<Option<Rc<super::git_relay::GitTransportClient>>>,
     bridge: Shared<Option<Rc<super::bridge::Bridge>>>,
     wrote: Cell<bool>,
     insertions: RefCell<Vec<Insertion>>,
@@ -173,6 +174,7 @@ impl WebPlugins {
             registry,
             files,
             running,
+            git_transport: RefCell::new(None),
             bridge,
             wrote: Cell::new(false),
             insertions: RefCell::default(),
@@ -393,6 +395,25 @@ impl WebPlugins {
         };
         if matches!(
             method.as_str(),
+            "network.fetch" | "network.ssh_exec" | "ssh.keygen"
+        ) {
+            let client = match self.ensure_git_transport().await {
+                Ok(client) => client,
+                Err(error) => return failed(error),
+            };
+            let result = match method.as_str() {
+                "network.fetch" => client.https_fetch(&call["params"]).await,
+                "network.ssh_exec" => client.ssh_exec(&call["params"]).await,
+                "ssh.keygen" => client.ssh_keygen(&call["params"]).await,
+                _ => unreachable!(),
+            };
+            return match result {
+                Ok(value) => json!({ "result": value }),
+                Err(error) => failed(error),
+            };
+        }
+        if matches!(
+            method.as_str(),
             "view.update"
                 | "workspace.tabs"
                 | "commands.list"
@@ -464,6 +485,16 @@ impl WebPlugins {
             Ok(_) => failed(PluginError::failed("the engine answered unexpectedly")),
             Err(error) => failed(PluginError::failed(error)),
         }
+    }
+    async fn ensure_git_transport(
+        &self,
+    ) -> Result<Rc<super::git_relay::GitTransportClient>, PluginError> {
+        if let Some(existing) = self.git_transport.borrow().clone() {
+            return Ok(existing);
+        }
+        let started = super::git_relay::GitTransportClient::start().await?;
+        *self.git_transport.borrow_mut() = Some(started.clone());
+        Ok(started)
     }
 }
 

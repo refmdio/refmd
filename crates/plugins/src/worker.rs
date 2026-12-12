@@ -41,18 +41,14 @@ use js_sys::{Array, BigInt, Function, Int32Array, Object, Reflect, Uint8Array, W
 use serde_json::{Value, json};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::{JsCast, JsValue};
-use web_sys::{
-    DedicatedWorkerGlobalScope, MessageEvent, XmlHttpRequest, XmlHttpRequestResponseType,
-};
+use web_sys::{DedicatedWorkerGlobalScope, MessageEvent};
 
 use crate::PluginError;
 use crate::capability::{Capability, Grants};
 use crate::dispatch::{Dispatcher, Services};
 
+use crate::browser::HostBudget;
 pub use crate::browser::{CHANNEL_DATA, CHANNEL_HEADER};
-use crate::browser::{FETCH_TIMEOUT, HostBudget};
-/// Request and response bodies of network requests (section 2.5).
-const MAX_BODY: usize = 64 << 20;
 
 struct Exports {
     memory: WebAssembly::Memory,
@@ -423,6 +419,9 @@ impl WorkerServices {
             Some("invalid") => "invalid",
             Some("not_found") => "not_found",
             Some("limit") => "limit",
+            Some("untrusted_host_key") => "untrusted_host_key",
+            Some("host_key_mismatch") => "host_key_mismatch",
+            Some("auth_failed") => "auth_failed",
             _ => "failed",
         };
         Err(PluginError::new(
@@ -457,118 +456,28 @@ impl Services for WorkerServices {
         Ok(Value::from(-(west as i64)))
     }
 
-    /// One HTTPS request by section 2.5, made synchronously, which a worker
-    /// may do. The browser sends no cookies to other origins, and only
-    /// reaches servers that allow it by CORS.
+    /// One HTTPS request by section 2.5, routed through the page's on-demand
+    /// zero-knowledge TLS 1.3 WebSocket relay worker so CORS-restricted Git
+    /// hosts work without exposing plaintext or PAT credentials to the relay.
     fn fetch(&mut self, request: &Value) -> Result<Value, PluginError> {
-        let origin = self.origin.clone();
-        self.paused(|_| fetch(request, &origin))
+        let url = request["url"]
+            .as_str()
+            .ok_or_else(|| PluginError::invalid("no url"))?;
+        let capability = Capability::network_for(url)
+            .ok_or_else(|| PluginError::invalid("not an HTTPS URL without user information"))?;
+        if String::from(capability).strip_prefix("network:") == Some(self.origin.as_str()) {
+            return Err(PluginError::denied(
+                "plugins cannot reach the client's server",
+            ));
+        }
+        self.page("network.fetch", request.clone())
     }
-}
 
-fn fetch(request: &Value, own_origin: &str) -> Result<Value, PluginError> {
-    use base64ct::{Base64, Encoding};
-    let url = request["url"]
-        .as_str()
-        .ok_or_else(|| PluginError::invalid("no url"))?;
-    let capability = Capability::network_for(url)
-        .ok_or_else(|| PluginError::invalid("not an HTTPS URL without user information"))?;
-    if String::from(capability).strip_prefix("network:") == Some(own_origin) {
-        return Err(PluginError::denied(
-            "plugins cannot reach the client's server",
-        ));
+    fn ssh_exec(&mut self, request: &Value) -> Result<Value, PluginError> {
+        self.page("network.ssh_exec", request.clone())
     }
-    let method = request["method"].as_str().unwrap_or("GET");
-    if !["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"].contains(&method) {
-        return Err(PluginError::invalid("unsupported method"));
+
+    fn ssh_keygen(&mut self, request: &Value) -> Result<Value, PluginError> {
+        self.page("ssh.keygen", request.clone())
     }
-    let body = match request["body"].as_str() {
-        Some(body) => {
-            Some(Base64::decode_vec(body).map_err(|_| PluginError::invalid("body is not base64"))?)
-        }
-        None => None,
-    };
-    if body.as_ref().is_some_and(|body| body.len() > MAX_BODY) {
-        return Err(PluginError::limit("request body larger than 64 MiB"));
-    }
-    let xhr = XmlHttpRequest::new().map_err(js_error)?;
-    xhr.open_with_async(method, url, false).map_err(js_error)?;
-    xhr.set_response_type(XmlHttpRequestResponseType::Arraybuffer);
-    // A worker's synchronous request may have a timeout, unlike a page's.
-    xhr.set_timeout(FETCH_TIMEOUT);
-    if let Some(headers) = request["headers"].as_object() {
-        for (name, value) in headers {
-            let lower = name.to_ascii_lowercase();
-            if ["host", "content-length", "connection", "cookie"].contains(&lower.as_str()) {
-                continue;
-            }
-            if let Some(value) = value.as_str() {
-                // Headers the browser forbids are refused by it; the
-                // request goes on without them.
-                let _ = xhr.set_request_header(name, value);
-            }
-        }
-    }
-    let sent = match &body {
-        Some(body) => xhr.send_with_opt_u8_array(Some(body)),
-        None => xhr.send(),
-    };
-    sent.map_err(|error| {
-        if describe(&error).to_ascii_lowercase().contains("timeout") {
-            PluginError::failed("the server did not answer within 30 seconds")
-        } else {
-            PluginError::failed(describe(&error))
-        }
-    })?;
-    let status = xhr.status().map_err(js_error)?;
-    if status == 0 {
-        return Err(PluginError::failed(
-            "the request failed, or the server does not allow it from a browser",
-        ));
-    }
-    // The browser follows redirects itself. One to another origin was made,
-    // but its answer is withheld: the plugin gets a redirect to it, as on
-    // the desktop, and needs a grant for that origin to follow it.
-    let final_url = xhr.response_url();
-    if crate::browser::redirected_away(url, &final_url) {
-        return Ok(json!({
-            "status": 302,
-            "headers": { "location": final_url },
-            "body": "",
-        }));
-    }
-    let mut headers = serde_json::Map::new();
-    for line in xhr
-        .get_all_response_headers()
-        .map_err(js_error)?
-        .split("\r\n")
-    {
-        if let Some((name, value)) = line.split_once(':') {
-            let name = name.trim().to_ascii_lowercase();
-            let value = value.trim();
-            match headers.get_mut(&name) {
-                Some(Value::String(existing)) => {
-                    existing.push_str(", ");
-                    existing.push_str(value);
-                }
-                _ => {
-                    headers.insert(name, value.into());
-                }
-            }
-        }
-    }
-    let response = xhr.response().map_err(js_error)?;
-    let body = if response.is_null() || response.is_undefined() {
-        Vec::new()
-    } else {
-        Uint8Array::new(&response).to_vec()
-    };
-    if body.len() > MAX_BODY {
-        return Err(PluginError::limit("response body larger than 64 MiB"));
-    }
-    Ok(json!({
-        "status": status,
-        "headers": headers,
-        "body": Base64::encode_string(&body),
-    }))
 }

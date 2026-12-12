@@ -38,6 +38,21 @@ pub trait Services {
     }
 
     fn fetch(&mut self, request: &Value) -> Result<Value, PluginError>;
+
+    fn ssh_exec(&mut self, _request: &Value) -> Result<Value, PluginError> {
+        Err(PluginError::new(
+            "not_found",
+            "this client does not support Git SSH transport",
+        ))
+    }
+
+    fn ssh_keygen(&mut self, _request: &Value) -> Result<Value, PluginError> {
+        Err(PluginError::new(
+            "not_found",
+            "this client does not support SSH key generation",
+        ))
+    }
+
     fn notify(&mut self, plugin: &str, message: &Value) -> Result<Value, PluginError>;
 
     /// The local time's offset from UTC now, in minutes east of UTC. The
@@ -258,10 +273,36 @@ impl Dispatcher {
             "data.get" | "data.set" => services.engine(method, &params),
             "network.fetch" => {
                 let url = text("url")?;
+                if !url.starts_with("https://") {
+                    return Err(PluginError::invalid("not an HTTPS URL"));
+                }
                 let capability = Capability::network_for(&url)
                     .ok_or_else(|| PluginError::invalid("not an HTTPS URL"))?;
                 self.require(&capability)?;
                 services.fetch(&params)
+            }
+            "network.ssh_exec" => {
+                let host = text("host")?;
+                let port = params
+                    .get("port")
+                    .and_then(Value::as_u64)
+                    .map(|p| u16::try_from(p).ok())
+                    .unwrap_or(Some(22))
+                    .ok_or_else(|| PluginError::invalid("invalid SSH port"))?;
+                let service = text("service")?;
+                if !matches!(service.as_str(), "git-upload-pack" | "git-receive-pack") {
+                    return Err(PluginError::denied(
+                        "only git-upload-pack and git-receive-pack are allowed over SSH",
+                    ));
+                }
+                let capability = Capability::ssh_for(&host, port)
+                    .ok_or_else(|| PluginError::invalid("invalid SSH host"))?;
+                self.require(&capability)?;
+                services.ssh_exec(&params)
+            }
+            "ssh.keygen" => {
+                self.require(&Capability::Credentials)?;
+                services.ssh_keygen(&params)
             }
             "credentials.get" | "credentials.set" => {
                 self.require(&Capability::Credentials)?;

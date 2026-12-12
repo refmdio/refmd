@@ -297,6 +297,62 @@ impl FetchResponse {
     }
 }
 
+/// Request to execute a Git service (`git-upload-pack` or `git-receive-pack`)
+/// over SSHv2 (with post-quantum hybrid `mlkem768x25519-sha256` key exchange).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SshExecRequest {
+    pub host: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+    pub private_key: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expected_host_fingerprint: Option<String>,
+    pub service: String,
+    pub repo_path: String,
+    #[serde(default)]
+    pub protocol_v2: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stdin: Option<String>,
+}
+
+/// Result of `network.ssh_exec`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SshExecResponse {
+    #[serde(default)]
+    pub stdout: String,
+    #[serde(default)]
+    pub stderr: String,
+    #[serde(default)]
+    pub exit_status: u32,
+    #[serde(default)]
+    pub host_key_algorithm: String,
+    #[serde(default)]
+    pub host_key_fingerprint: String,
+    #[serde(default)]
+    pub kex_algorithm: String,
+}
+
+/// Request to generate a fresh SSH keypair using the host's CSPRNG.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct SshKeygenRequest {
+    /// `"p384"` (default, OpenSSH Dec 2026) or `"ed25519"`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub algorithm: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub comment: Option<String>,
+}
+
+/// Result of `ssh.keygen`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SshKeygenResponse {
+    pub algorithm: String,
+    pub private_key: String,
+    pub public_key: String,
+    pub fingerprint: String,
+}
+
 /// A UTF-8 byte selection range inside a document for `workspace.open`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SelectionRange {
@@ -505,6 +561,14 @@ pub fn credential_set(name: &str, value: Option<&str>) -> Result<(), Error> {
 
 pub fn fetch(request: &FetchRequest) -> Result<FetchResponse, Error> {
     call("network.fetch", request)
+}
+
+pub fn ssh_exec(request: &SshExecRequest) -> Result<SshExecResponse, Error> {
+    call("network.ssh_exec", request)
+}
+
+pub fn ssh_keygen(request: &SshKeygenRequest) -> Result<SshKeygenResponse, Error> {
+    call("ssh.keygen", request)
 }
 
 pub fn notify(title: &str, body: &str) -> Result<(), Error> {

@@ -65,6 +65,9 @@ refmd-protocol = { path = "../protocol" }
 # official renderer plugins in Wasmtime.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 refmd-engine = { path = "../engine", features = ["platform-keys"] }
+# Desktop direct SSHv2 (PQC mlkem768x25519-sha256) + SSH keygen; Web uses the
+# on-demand `git-transport-worker` instead so `app.wasm` adds 0 KB.
+refmd-git-transport = { path = "../git-transport", default-features = false }
 # Local times in plugin views (src/shared/plugins/template.rs).
 jiff = "1.1.0"
 sys-locale = "0.3.2"
@@ -113,6 +116,7 @@ web-sys = { version = "0.3.107", features = [
     "Element",
     "File",
     "FileList",
+    "Headers",
     "HtmlElement",
     "History",
     "HtmlFormElement",

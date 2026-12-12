@@ -214,14 +214,74 @@ impl GitPlugin {
                     "sync" => match form.save(host) {
                         Ok(_) => match sync::synchronize(host, &self.settings, &form.workspace) {
                             Ok(outcome) => {
+                                form.pending_host_key = None;
                                 form.refresh_state(host);
                                 form.status = Some(outcome.summary());
+                            }
+                            Err(GitError::UntrustedHostKey {
+                                algorithm,
+                                fingerprint,
+                                well_known_host,
+                            }) => {
+                                form.status = Some(
+                                    GitError::UntrustedHostKey {
+                                        algorithm: algorithm.clone(),
+                                        fingerprint: fingerprint.clone(),
+                                        well_known_host: well_known_host.clone(),
+                                    }
+                                    .to_string(),
+                                );
+                                form.pending_host_key = Some(crate::view::PendingHostKey {
+                                    algorithm,
+                                    fingerprint,
+                                    well_known_host,
+                                });
+                                form.status_error = true;
                             }
                             Err(error) => {
                                 form.status = Some(error.to_string());
                                 form.status_error = true;
                             }
                         },
+                        Err(message) => {
+                            form.status = Some(message);
+                            form.status_error = true;
+                        }
+                    },
+                    "keygen-p384" => match form.generate_ssh_key(host, "p384") {
+                        Ok((alg, fp)) => {
+                            form.status = Some(locale::t_with(
+                                &language,
+                                "status-ssh-key-generated",
+                                &[("algorithm", &alg), ("fingerprint", &fp)],
+                            ));
+                        }
+                        Err(message) => {
+                            form.status = Some(message);
+                            form.status_error = true;
+                        }
+                    },
+                    "keygen-ed25519" => match form.generate_ssh_key(host, "ed25519") {
+                        Ok((alg, fp)) => {
+                            form.status = Some(locale::t_with(
+                                &language,
+                                "status-ssh-key-generated",
+                                &[("algorithm", &alg), ("fingerprint", &fp)],
+                            ));
+                        }
+                        Err(message) => {
+                            form.status = Some(message);
+                            form.status_error = true;
+                        }
+                    },
+                    "trust-host" => match form.trust_pending_host_key(host) {
+                        Ok(fp) => {
+                            form.status = Some(locale::t_with(
+                                &language,
+                                "status-host-trusted",
+                                &[("fingerprint", &fp)],
+                            ));
+                        }
                         Err(message) => {
                             form.status = Some(message);
                             form.status_error = true;

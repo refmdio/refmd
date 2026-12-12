@@ -25,18 +25,51 @@
 
   {% if status %}<p id="status" class="status{% if status_error %} failed{% endif %}" role="status">{{ status }}</p>{% endif %}
 
+  {% if pending_host_fp %}
+  <div class="host-verify-card">
+    <p class="section-title">{{ t("host-verify-title") }}</p>
+    <p class="muted">{{ pending_host_alg }}</p>
+    <p class="mono">{{ pending_host_fp }}</p>
+    {% if pending_well_known %}
+    <span class="badge ok">{{ t("host-well-known") }}: {{ pending_well_known }}</span>
+    {% endif %}
+    <div class="actions">
+      <button id="trust-host" class="primary">{{ t("trust-host") }}</button>
+    </div>
+  </div>
+  {% endif %}
+
   <div class="section">
     <p class="section-title">{{ t("section-repo") }}</p>
     <label for="url">{{ t("url") }}</label>
-    <input id="url" value="{{ url }}" placeholder="https://github.com/team/notes.git">
+    <input id="url" value="{{ url }}" placeholder="https://github.com/team/notes.git or git@github.com:team/notes.git">
     <label for="branch">{{ t("branch") }}</label>
     <input id="branch" value="{{ branch }}" placeholder="main">
     <label for="folder">{{ t("folder") }}</label>
     <input id="folder" value="{{ folder }}" placeholder="docs/notes">
+
+    {% if is_ssh %}
+    <label for="username">{{ t("ssh-username") }}</label>
+    <input id="username" value="{{ username }}" placeholder="git">
+    <div class="actions">
+      <button id="keygen-p384">{{ t("ssh-keygen-p384") }}</button>
+      <button id="keygen-ed25519">{{ t("ssh-keygen-ed25519") }}</button>
+    </div>
+    {% if ssh_public_key %}
+    <p class="section-title">{{ t("ssh-pubkey-title") }}</p>
+    <p class="pubkey-box mono">{{ ssh_public_key }}</p>
+    {% endif %}
+    <label for="secret">{% if has_secret %}{{ t("ssh-key-kept") }}{% else %}{{ t("ssh-key") }}{% endif %}</label>
+    <input id="secret" type="password" value="" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----">
+    <label for="host_key_fingerprint">{{ t("host-key-fp") }}</label>
+    <input id="host_key_fingerprint" value="{{ host_key_fingerprint }}" placeholder="SHA256:...">
+    {% else %}
     <label for="username">{{ t("username") }}</label>
     <input id="username" value="{{ username }}">
     <label for="secret">{% if has_secret %}{{ t("secret-kept") }}{% else %}{{ t("secret") }}{% endif %}</label>
     <input id="secret" type="password" value="">
+    {% endif %}
+
     <div class="actions">
       <button id="save" type="submit">{{ t("save") }}</button>
       {% if has_secret %}<button id="forget" class="danger">{{ t("forget") }}</button>{% endif %}

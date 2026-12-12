@@ -133,7 +133,7 @@ fn run(host: &mut dyn Host, settings: &Settings, workspace: &str) -> Result<Outc
     let (data, config) = config(host, settings, workspace)?;
     let state = data.state.clone();
     let secret = host.credential(&credential_name(workspace))?;
-    let mut remote = Remote::new(&config.url, config.auth(secret));
+    let mut remote = Remote::from_config(&config, secret)?;
     let (head, session) = remote.branch(host, &config.branch)?;
 
     // The workspace's Markdown documents.
