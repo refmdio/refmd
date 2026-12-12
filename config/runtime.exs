@@ -35,6 +35,37 @@ config :refmd,
        :web_client_enabled,
        System.get_env("REFMD_WEB_CLIENT") not in ~w(false 0 off)
 
+git_relay_ports =
+  case System.get_env("REFMD_GIT_RELAY_ALLOWED_PORTS") do
+    nil ->
+      [443, 22]
+
+    value ->
+      value
+      |> String.split(",", trim: true)
+      |> Enum.map(&(&1 |> String.trim() |> String.to_integer()))
+  end
+
+git_relay_hosts =
+  case System.get_env("REFMD_GIT_RELAY_ALLOWED_HOSTS") do
+    nil ->
+      :any
+
+    "" ->
+      :any
+
+    value ->
+      value
+      |> String.split(",", trim: true)
+      |> Enum.map(&(&1 |> String.trim() |> String.downcase()))
+  end
+
+config :refmd, :git_relay,
+  enabled: System.get_env("REFMD_GIT_RELAY_ENABLED") not in ~w(false 0 off),
+  url: System.get_env("REFMD_GIT_RELAY_URL"),
+  allowed_ports: git_relay_ports,
+  allowed_hosts: git_relay_hosts
+
 config :refmd, RefmdWeb.Endpoint, http: [port: String.to_integer(System.get_env("PORT", "4000"))]
 
 if config_env() == :dev do

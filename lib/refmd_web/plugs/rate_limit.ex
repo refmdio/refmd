@@ -28,7 +28,8 @@ defmodule RefmdWeb.Plugs.RateLimit do
     {"POST", "/oauth/token"} => :token,
     {"POST", "/api/guests"} => :guest,
     {"POST", "/api/guests/link"} => :guest,
-    {"GET", "/api/accounts"} => :lookup
+    {"GET", "/api/accounts"} => :lookup,
+    {"POST", "/api/git-relay/token"} => :git_relay
   }
 
   # {scale in milliseconds, limit} per address, and per email address.
@@ -40,7 +41,8 @@ defmodule RefmdWeb.Plugs.RateLimit do
     # Members who may add members invite and look up many addresses at once;
     # each invited address receives at most five emails an hour.
     invitation: {{@minute, 100}, nil},
-    lookup: {{@minute, 100}, nil}
+    lookup: {{@minute, 100}, nil},
+    git_relay: {{@minute, 30}, nil}
   }
 
   @impl true

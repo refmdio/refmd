@@ -102,10 +102,17 @@ defmodule RefmdWeb.Router do
         :guest_get_chunk
   end
 
+  # Raw WebSocket upgrade for the zero-knowledge Git relay (authenticated via
+  # single-use token issued by POST /api/git-relay/token).
+  scope "/api", RefmdWeb do
+    get "/git-relay/connect", GitRelayController, :connect
+  end
+
   scope "/api", RefmdWeb do
     pipe_through :api
 
     post "/socket-token", ApiController, :socket_token
+    post "/git-relay/token", GitRelayController, :token
     post "/sign-out-everywhere", ApiController, :sign_out_everywhere
     get "/account/auth", ApiController, :auth_methods
     post "/account/password", ApiController, :set_password

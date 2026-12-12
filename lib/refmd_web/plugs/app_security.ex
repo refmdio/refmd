@@ -26,6 +26,23 @@ defmodule RefmdWeb.Plugs.AppSecurity do
         do: "wss://#{origin}",
         else: "ws://#{origin} wss://#{origin}"
 
+    relay_connect =
+      case RefmdWeb.GitRelay.Policy.external_url() do
+        url when is_binary(url) ->
+          case URI.parse(url) do
+            %URI{scheme: scheme, host: host, port: port}
+            when scheme in ["ws", "wss"] and is_binary(host) ->
+              port_part = if port in [nil, 80, 443], do: "", else: ":#{port}"
+              " #{scheme}://#{host}#{port_part}"
+
+            _ ->
+              ""
+          end
+
+        _ ->
+          ""
+      end
+
     development? = RefmdWeb.Endpoint.config(:code_reloader) == true
 
     policy =
@@ -34,7 +51,7 @@ defmodule RefmdWeb.Plugs.AppSecurity do
           "default-src 'none'",
           "script-src 'self' 'wasm-unsafe-eval'",
           "worker-src 'self'",
-          "connect-src 'self' #{sockets}",
+          "connect-src 'self' #{sockets}#{relay_connect}",
           if(development?, do: "style-src 'self' 'unsafe-inline'", else: "style-src 'self'"),
           "img-src 'self' data: blob:",
           "font-src 'self' data:",

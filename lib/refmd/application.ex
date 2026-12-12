@@ -30,6 +30,7 @@ defmodule Refmd.Application do
         Refmd.Sync.Enrollments,
         Refmd.Sync.Scopes,
         RefmdWeb.ChannelLimits,
+        RefmdWeb.GitRelay.Limits,
         {Refmd.RateLimit, clean_period: :timer.minutes(10)},
         {Oban, Application.fetch_env!(:refmd, Oban)},
         {AshAuthentication.Supervisor, otp_app: :refmd},
