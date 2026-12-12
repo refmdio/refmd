@@ -1,6 +1,7 @@
 //! Neovim (`nvim-wasm`) integration layer: MessagePack-RPC framing,
 //! shared editor bridge state, and workbench action mapping.
 
+pub mod display_motion;
 pub mod msgpack;
 pub mod protocol;
 
@@ -98,6 +99,8 @@ pub struct NvimState {
     pub line: usize,
     pub col: usize,
     pub selection: Option<NvimSelection>,
+    /// Active `hlsearch` / `incsearch` matches as `(0-based line, start_byte, end_byte)`.
+    pub search_matches: Vec<(usize, usize, usize)>,
     pub cmdline: NvimCmdline,
     pub message: Option<String>,
     pub showcmd: String,
@@ -107,6 +110,7 @@ pub struct NvimState {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NvimWorkbenchAction {
     Save,
+    SaveAndClose,
     Vsplit,
     Hsplit,
     ClosePane,
@@ -126,6 +130,7 @@ impl NvimWorkbenchAction {
     pub fn from_name(name: &str) -> Option<Self> {
         match name {
             "save" => Some(Self::Save),
+            "save_and_close" => Some(Self::SaveAndClose),
             "vsplit" => Some(Self::Vsplit),
             "hsplit" => Some(Self::Hsplit),
             "close_pane" => Some(Self::ClosePane),
@@ -144,6 +149,85 @@ impl NvimWorkbenchAction {
     }
 }
 
+/// Editor-local action requested by Neovim (`zz`/`zt`/`zb`, `<C-e>`/`<C-y>`,
+/// `za`/`zo`/`zc`/`zR`/`zM`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NvimEditorAction {
+    ScrollCenter,
+    ScrollTop,
+    ScrollBottom,
+    ScrollDownLines(usize),
+    ScrollUpLines(usize),
+    FoldToggle,
+    FoldOpen,
+    FoldClose,
+    FoldOpenAll,
+    FoldCloseAll,
+}
+
+impl NvimEditorAction {
+    pub fn from_name(name: &str, count: usize) -> Option<Self> {
+        let count = count.max(1);
+        match name {
+            "scroll_center" => Some(Self::ScrollCenter),
+            "scroll_top" => Some(Self::ScrollTop),
+            "scroll_bottom" => Some(Self::ScrollBottom),
+            "scroll_down_lines" => Some(Self::ScrollDownLines(count)),
+            "scroll_up_lines" => Some(Self::ScrollUpLines(count)),
+            "fold_toggle" => Some(Self::FoldToggle),
+            "fold_open" => Some(Self::FoldOpen),
+            "fold_close" => Some(Self::FoldClose),
+            "fold_open_all" => Some(Self::FoldOpenAll),
+            "fold_close_all" => Some(Self::FoldCloseAll),
+            _ => None,
+        }
+    }
+}
+
+/// Visual/display-line motion requested by Neovim (`gj`, `gk`, `g0`, `g^`, `g$`,
+/// `gm`, `H`, `M`, `L`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DisplayMotion {
+    Down,
+    Up,
+    Home,
+    FirstNonBlank,
+    End,
+    Middle,
+    ViewportTop,
+    ViewportMiddle,
+    ViewportBottom,
+}
+
+impl DisplayMotion {
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "down" => Some(Self::Down),
+            "up" => Some(Self::Up),
+            "home" => Some(Self::Home),
+            "first_non_blank" => Some(Self::FirstNonBlank),
+            "end" => Some(Self::End),
+            "middle" => Some(Self::Middle),
+            "viewport_top" => Some(Self::ViewportTop),
+            "viewport_middle" => Some(Self::ViewportMiddle),
+            "viewport_bottom" => Some(Self::ViewportBottom),
+            _ => None,
+        }
+    }
+}
+
+/// Synchronous RPC request from Neovim asking RefMD for the target
+/// `(0-based line, 0-based UTF-8 byte column)` of a wrapped display-line motion.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DisplayMotionRequest {
+    pub msgid: u64,
+    pub motion: DisplayMotion,
+    pub count: usize,
+    pub mode: NvimMode,
+    pub line: usize,
+    pub col: usize,
+}
+
 /// Events produced by the Neovim bridge for the RefMD editor/workbench.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NvimEvent {
@@ -151,7 +235,9 @@ pub enum NvimEvent {
     StateChanged(NvimState),
     BufferTextChanged(String),
     WorkbenchAction(NvimWorkbenchAction),
+    EditorAction(NvimEditorAction),
     ClipboardWrite(String),
+    DisplayMotionRequest(DisplayMotionRequest),
     Error(String),
 }
 
@@ -313,6 +399,12 @@ pub trait NvimRuntime {
     fn send_input(&self, keys: &str);
     /// Synchronizes RefMD document text into Neovim using minimal line diffs.
     fn sync_text(&self, text: &str, cursor: Option<(usize, usize)>);
+    /// Switches Neovim to the per-document buffer for `doc_key` (preserving
+    /// each document's undo tree, marks, and jumplist) and applies minimal line
+    /// diffs only if `text` changed externally.
+    fn switch_document(&self, _doc_key: &str, text: &str, cursor: Option<(usize, usize)>) {
+        self.sync_text(text, cursor);
+    }
 
     /// Atomically synchronizes RefMD document text into Neovim and queues
     /// `keys` strictly after the buffer diff finishes inside the same Lua RPC.
@@ -325,6 +417,13 @@ pub trait NvimRuntime {
     /// Syncs the host system clipboard into Neovim's unnamed, `+`, and `*`
     /// registers, optionally executing `keys` right after `setreg` completes.
     fn set_clipboard(&self, text: &str, keys: Option<&str>);
+    /// Replies to a synchronous [`NvimEvent::DisplayMotionRequest`] with the
+    /// target `(0-based line, 0-based UTF-8 byte column)`, or `None` to fall
+    /// back to Neovim's built-in display motion.
+    fn respond_display_motion(&self, _msgid: u64, _target: Option<(usize, usize)>) {}
+    /// Updates Neovim's UI viewport `(cols, rows)` and whether the host editor
+    /// resolves wrapped display-line motions (`gj`, `gk`, `g0`, `g^`, `g$`, `gm`).
+    fn set_viewport(&self, _cols: u64, _rows: u64, _has_display_lines: bool) {}
     /// Drains all pending events without blocking.
     fn drain_events(&self) -> Vec<NvimEvent>;
     /// Returns a channel signaled immediately whenever new events arrive so
@@ -342,6 +441,10 @@ pub trait NvimRuntime {
 #[derive(Default)]
 pub struct NvimBridge {
     lines: Vec<String>,
+    /// Per-document line snapshots keyed by document ID so switching tabs
+    /// preserves each buffer's undo history, marks, and jumplist in Neovim.
+    doc_lines: std::collections::BTreeMap<String, Vec<String>>,
+    active_doc: Option<String>,
     state: NvimState,
     /// `changedtick` values generated by our own `_G.__refmd_apply_diff`
     /// pushes; matching `nvim_buf_lines_event` notifications are not echoed
@@ -352,6 +455,9 @@ pub struct NvimBridge {
     /// True while a multi-chunk `nvim_buf_lines_event` (`more == true`) is in
     /// progress and has at least one non-ignored edit.
     pending_emit: bool,
+    /// Last viewport `(cols, rows, has_display_lines)` pushed to Neovim, for
+    /// deduplicating resize/capability RPCs.
+    last_viewport: Option<(u64, u64, bool)>,
     next_msgid: u64,
 }
 
@@ -359,10 +465,13 @@ impl NvimBridge {
     pub fn new() -> Self {
         Self {
             lines: vec![String::new()],
+            doc_lines: std::collections::BTreeMap::new(),
+            active_doc: None,
             state: NvimState::default(),
             ignored_ticks: std::collections::BTreeSet::new(),
             pending_sync_requests: std::collections::BTreeSet::new(),
             pending_emit: false,
+            last_viewport: None,
             next_msgid: 1,
         }
     }
@@ -444,6 +553,68 @@ impl NvimBridge {
             after_input,
         );
         self.lines = new_lines;
+        if let Some(doc) = &self.active_doc {
+            self.doc_lines.insert(doc.clone(), self.lines.clone());
+        }
+        Some(frame)
+    }
+
+    /// Switches Neovim to the per-document buffer for `doc_key`, applying a
+    /// minimal line diff only if `text` differs from the buffer's last known
+    /// content. When returning to an unchanged buffer, Neovim preserves its
+    /// undo tree, marks, jumplist, and cursor position intact.
+    pub fn push_switch_document(
+        &mut self,
+        doc_key: &str,
+        text: &str,
+        cursor: Option<(usize, usize)>,
+    ) -> Option<Vec<u8>> {
+        let new_lines: Vec<String> = if text.is_empty() {
+            vec![String::new()]
+        } else {
+            text.split('\n').map(str::to_owned).collect()
+        };
+        if self.active_doc.as_deref() == Some(doc_key) {
+            return self.push_document_text(text, cursor);
+        }
+        let existed = self.doc_lines.contains_key(doc_key);
+        let prev_lines = self
+            .doc_lines
+            .get(doc_key)
+            .cloned()
+            .unwrap_or_else(|| vec![String::new()]);
+        let id = self.next_id();
+        self.pending_sync_requests.insert(id);
+        let frame = if existed && prev_lines == new_lines {
+            // Buffer already exists with identical content: switch without
+            // mutating text or overwriting Neovim's saved cursor/marks/undo.
+            protocol::encode_switch_buffer(id, doc_key, None, None)
+        } else {
+            let mut prefix = 0usize;
+            let min_len = prev_lines.len().min(new_lines.len());
+            while prefix < min_len && prev_lines[prefix] == new_lines[prefix] {
+                prefix += 1;
+            }
+            let mut old_end = prev_lines.len();
+            let mut new_end = new_lines.len();
+            while old_end > prefix
+                && new_end > prefix
+                && prev_lines[old_end - 1] == new_lines[new_end - 1]
+            {
+                old_end -= 1;
+                new_end -= 1;
+            }
+            let replacement = &new_lines[prefix..new_end];
+            protocol::encode_switch_buffer(
+                id,
+                doc_key,
+                Some((prefix, old_end, replacement)),
+                cursor,
+            )
+        };
+        self.active_doc = Some(doc_key.to_owned());
+        self.lines = new_lines.clone();
+        self.doc_lines.insert(doc_key.to_owned(), new_lines);
         Some(frame)
     }
 
@@ -457,6 +628,45 @@ impl NvimBridge {
     pub fn push_clipboard(&mut self, text: &str, keys: Option<&str>) -> Vec<u8> {
         let id = self.next_id();
         protocol::encode_set_clipboard(id, text, keys)
+    }
+
+    /// Encodes `nvim_ui_try_resize` and `_G.__refmd_set_display_lines` when
+    /// the editor viewport or display-line support changed.
+    pub fn push_viewport(
+        &mut self,
+        cols: u64,
+        rows: u64,
+        has_display_lines: bool,
+    ) -> Option<Vec<u8>> {
+        let cols = cols.clamp(20, 400);
+        let rows = rows.clamp(5, 200);
+        let next = (cols, rows, has_display_lines);
+        if self.last_viewport == Some(next) {
+            return None;
+        }
+        let mut frame = Vec::new();
+        let prev = self.last_viewport;
+        if prev.is_none_or(|(c, r, _)| c != cols || r != rows) {
+            let id = self.next_id();
+            frame.extend_from_slice(&protocol::encode_ui_try_resize(id, cols, rows));
+        }
+        if prev.is_none_or(|(_, _, d)| d != has_display_lines) {
+            let id = self.next_id();
+            frame.extend_from_slice(&protocol::encode_set_display_lines(id, has_display_lines));
+        }
+        self.last_viewport = Some(next);
+        (!frame.is_empty()).then_some(frame)
+    }
+
+    /// Encodes the RPC response to a [`DisplayMotionRequest`].
+    pub fn encode_display_motion_response(msgid: u64, target: Option<(usize, usize)>) -> Vec<u8> {
+        let result = match target {
+            Some((line, col)) => {
+                Value::Array(vec![Value::Uint(line as u64), Value::Uint(col as u64)])
+            }
+            None => Value::Nil,
+        };
+        protocol::encode_response(msgid, Value::Nil, result)
     }
 
     /// Handles one decoded RPC message from Neovim and returns any UI events.
@@ -478,7 +688,42 @@ impl NvimBridge {
                 }
                 return events;
             }
-            RpcMessage::Request { .. } => return events,
+            RpcMessage::Request {
+                msgid,
+                method,
+                params,
+            } => {
+                if method == "refmd_display_motion"
+                    && let Some(map) = params.first()
+                    && let Some(motion_name) = map.get("motion").and_then(Value::as_str)
+                    && let Some(motion) = DisplayMotion::from_name(motion_name)
+                {
+                    let count =
+                        map.get("count").and_then(Value::as_u64).unwrap_or(1).max(1) as usize;
+                    let mode = map
+                        .get("mode")
+                        .and_then(Value::as_str)
+                        .map(NvimMode::from_nvim_code)
+                        .unwrap_or(self.state.mode);
+                    let line = map
+                        .get("line")
+                        .and_then(Value::as_u64)
+                        .map_or(self.state.line, |v| v as usize);
+                    let col = map
+                        .get("col")
+                        .and_then(Value::as_u64)
+                        .map_or(self.state.col, |v| v as usize);
+                    events.push(NvimEvent::DisplayMotionRequest(DisplayMotionRequest {
+                        msgid,
+                        motion,
+                        count,
+                        mode,
+                        line,
+                        col,
+                    }));
+                }
+                return events;
+            }
             RpcMessage::Notification { method, params } => match method.as_str() {
                 "refmd_lines" => {
                     // [firstline, lastline, linedata] emitted only for genuine
@@ -504,6 +749,9 @@ impl NvimBridge {
                         };
                         let end = end.max(start);
                         self.lines.splice(start..end, replacement);
+                        if let Some(doc) = &self.active_doc {
+                            self.doc_lines.insert(doc.clone(), self.lines.clone());
+                        }
                         events.push(NvimEvent::BufferTextChanged(self.text()));
                     }
                 }
@@ -589,6 +837,27 @@ impl NvimBridge {
                                     head_col: arr[3].as_u64()? as usize,
                                 })
                             });
+                        self.state.search_matches = map
+                            .get("search")
+                            .and_then(Value::as_array)
+                            .map(|items| {
+                                items
+                                    .iter()
+                                    .filter_map(|item| {
+                                        let arr = item.as_array()?;
+                                        if arr.len() >= 3 {
+                                            Some((
+                                                arr[0].as_u64()? as usize,
+                                                arr[1].as_u64()? as usize,
+                                                arr[2].as_u64()? as usize,
+                                            ))
+                                        } else {
+                                            None
+                                        }
+                                    })
+                                    .collect()
+                            })
+                            .unwrap_or_default();
                         events.push(NvimEvent::StateChanged(self.state.clone()));
                     }
                 }
@@ -600,6 +869,27 @@ impl NvimBridge {
                         && let Some(action) = NvimWorkbenchAction::from_name(name)
                     {
                         events.push(NvimEvent::WorkbenchAction(action));
+                    }
+                }
+                "refmd_editor_action" => {
+                    if let Some(map) = params.first()
+                        && let Some(name) = map.get("action").and_then(Value::as_str)
+                    {
+                        let count = map.get("count").and_then(Value::as_u64).unwrap_or(1) as usize;
+                        if let Some(action) = NvimEditorAction::from_name(name, count) {
+                            events.push(NvimEvent::EditorAction(action));
+                        }
+                    }
+                }
+                "refmd_notify" => {
+                    if let Some(msg) = params
+                        .first()
+                        .and_then(|map| map.get("message"))
+                        .and_then(Value::as_str)
+                        && !msg.trim().is_empty()
+                    {
+                        self.state.message = Some(msg.to_owned());
+                        events.push(NvimEvent::StateChanged(self.state.clone()));
                     }
                 }
                 "refmd_clipboard_write" => {
@@ -817,27 +1107,121 @@ pub fn visual_byte_ranges(
                 sel.anchor_line.min(sel.head_line),
                 sel.anchor_line.max(sel.head_line),
             );
-            let (min_col, max_col) = (
-                sel.anchor_col.min(sel.head_col),
-                sel.anchor_col.max(sel.head_col),
-            );
+            let lines: Vec<&str> = text.split('\n').collect();
+            let anchor_vcol = lines.get(sel.anchor_line).map_or(sel.anchor_col, |l| {
+                byte_col_to_display_col(l, sel.anchor_col)
+            });
+            let head_vcol = lines
+                .get(sel.head_line)
+                .map_or(sel.head_col, |l| byte_col_to_display_col(l, sel.head_col));
+            let (min_vcol, max_vcol) = (anchor_vcol.min(head_vcol), anchor_vcol.max(head_vcol));
             let mut ranges = Vec::new();
             for line in min_line..=max_line {
-                let start = nvim_pos_to_byte_offset(text, line, min_col);
-                let mut end = nvim_pos_to_byte_offset(text, line, max_col);
-                if let Some(ch) = text.get(end..).and_then(|s| s.chars().next())
-                    && ch != '\n'
-                {
-                    end += ch.len_utf8();
+                let Some(line_text) = lines.get(line) else {
+                    continue;
+                };
+                let line_clean = line_text.trim_end_matches('\r');
+                if line_clean.is_empty() {
+                    continue;
                 }
-                if start < end {
-                    ranges.push(start..end);
+                let Some((start_rel, end_rel)) =
+                    display_col_range_to_bytes(line_clean, min_vcol, max_vcol)
+                else {
+                    continue;
+                };
+                let line_start = nvim_pos_to_byte_offset(text, line, 0);
+                if start_rel < end_rel {
+                    ranges.push((line_start + start_rel)..(line_start + end_rel));
                 }
             }
             ranges
         }
         _ => Vec::new(),
     }
+}
+
+/// Converts Neovim `hlsearch` / `incsearch` match tuples `(0-based line, start_col, end_col)`
+/// into document UTF-8 byte ranges for decoration rendering.
+pub fn search_match_byte_ranges(
+    text: &str,
+    matches: &[(usize, usize, usize)],
+) -> Vec<std::ops::Range<usize>> {
+    if matches.is_empty() {
+        return Vec::new();
+    }
+    let mut line_starts = Vec::new();
+    let mut offset = 0usize;
+    for seg in text.split('\n') {
+        line_starts.push((offset, seg.len()));
+        offset += seg.len() + 1;
+    }
+    let mut out = Vec::with_capacity(matches.len());
+    for &(line, s_col, e_col) in matches {
+        let Some(&(base, len)) = line_starts.get(line) else {
+            continue;
+        };
+        let s = text.floor_char_boundary((base + s_col.min(len)).min(text.len()));
+        let e = text.floor_char_boundary((base + e_col.min(len)).min(text.len()));
+        if s < e {
+            out.push(s..e);
+        }
+    }
+    out
+}
+
+fn char_display_width(ch: char) -> usize {
+    let cp = ch as u32;
+    if ch == '\t' {
+        return 4;
+    }
+    if cp < 0x20 || cp == 0x7F {
+        return 0;
+    }
+    if (0x1100..=0x115F).contains(&cp)
+        || (0x2E80..=0xA4CF).contains(&cp)
+        || (0xAC00..=0xD7A3).contains(&cp)
+        || (0xF900..=0xFAFF).contains(&cp)
+        || (0xFE10..=0xFE19).contains(&cp)
+        || (0xFE30..=0xFE6F).contains(&cp)
+        || (0xFF00..=0xFF60).contains(&cp)
+        || (0xFFE0..=0xFFE6).contains(&cp)
+        || (0x1F300..=0x1FAFF).contains(&cp)
+        || (0x20000..=0x2FFFD).contains(&cp)
+    {
+        2
+    } else {
+        1
+    }
+}
+
+fn byte_col_to_display_col(line: &str, byte_col: usize) -> usize {
+    let clamped = line.floor_char_boundary(byte_col.min(line.len()));
+    line[..clamped].chars().map(char_display_width).sum()
+}
+
+fn display_col_range_to_bytes(
+    line: &str,
+    min_vcol: usize,
+    max_vcol: usize,
+) -> Option<(usize, usize)> {
+    let mut vcol = 0usize;
+    let mut start_byte: Option<usize> = None;
+    let mut end_byte: Option<usize> = None;
+    for (idx, ch) in line.char_indices() {
+        let w = char_display_width(ch).max(1);
+        let char_end_vcol = vcol + w - 1;
+        if char_end_vcol >= min_vcol && vcol <= max_vcol {
+            if start_byte.is_none() {
+                start_byte = Some(idx);
+            }
+            end_byte = Some(idx + ch.len_utf8());
+        }
+        vcol += w;
+        if vcol > max_vcol {
+            break;
+        }
+    }
+    Some((start_byte?, end_byte?))
 }
 
 #[cfg(test)]
@@ -968,6 +1352,33 @@ mod tests {
         assert_eq!(
             visual_byte_ranges(text, NvimMode::VisualLine, sel),
             vec![0..12]
+        );
+        // CJK display-width alignment in VisualBlock:
+        // line 0: "abあいcd" (vcols: a=0, b=1, あ=2..3, い=4..5, c=6, d=7)
+        // line 1: "01234567" (vcols: 0=0..7)
+        // Selecting from line 0 byte 2 ('あ', vcol 2) to line 1 byte 5 ('5', vcol 5)
+        // covers "あい" on line 0 and "2345" on line 1.
+        let cjk_text = "abあいcd\n01234567";
+        let cjk_sel = NvimSelection {
+            anchor_line: 0,
+            anchor_col: 2,
+            head_line: 1,
+            head_col: 5,
+        };
+        let ranges = visual_byte_ranges(cjk_text, NvimMode::VisualBlock, cjk_sel);
+        assert_eq!(
+            ranges
+                .iter()
+                .map(|r| &cjk_text[r.clone()])
+                .collect::<Vec<_>>(),
+            vec!["あい", "2345"]
+        );
+        assert_eq!(
+            search_match_byte_ranges(
+                "foo 日本語 foo\nbar foo",
+                &[(0, 0, 3), (0, 14, 17), (1, 4, 7)]
+            ),
+            vec![0..3, 14..17, 22..25]
         );
     }
 }

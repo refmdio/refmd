@@ -169,6 +169,10 @@ impl NvimRuntime for TestNvimRuntime {
         self.inner.sync_text(text, cursor);
     }
 
+    fn switch_document(&self, doc_key: &str, text: &str, cursor: Option<(usize, usize)>) {
+        self.inner.switch_document(doc_key, text, cursor);
+    }
+
     fn sync_text_and_input(&self, text: &str, cursor: Option<(usize, usize)>, keys: &str) {
         <DesktopNvim as NvimRuntime>::sync_text_and_input(self.inner.as_ref(), text, cursor, keys);
     }
@@ -179,6 +183,14 @@ impl NvimRuntime for TestNvimRuntime {
 
     fn set_clipboard(&self, text: &str, keys: Option<&str>) {
         self.inner.set_clipboard(text, keys);
+    }
+
+    fn respond_display_motion(&self, msgid: u64, target: Option<(usize, usize)>) {
+        self.inner.respond_display_motion(msgid, target);
+    }
+
+    fn set_viewport(&self, cols: u64, rows: u64, has_display_lines: bool) {
+        self.inner.set_viewport(cols, rows, has_display_lines);
     }
 
     fn drain_events(&self) -> Vec<crate::shared::nvim::NvimEvent> {
@@ -366,6 +378,16 @@ impl DualModeHarness {
         self.runtime.wake();
         cx.run_until_parked();
         cx.read(|cx| pred(self.editor.read(cx), cx))
+    }
+
+    fn editor_state(&self, cx: &TestAppContext) -> crate::shared::nvim::NvimState {
+        cx.read(|cx| self.editor.read(cx).nvim_state().clone())
+    }
+
+    fn press_seq(&self, cx: &mut TestAppContext, keys: &[&'static str]) {
+        for &key in keys {
+            self.press(cx, key);
+        }
     }
 
     fn wait_mode(&self, cx: &mut TestAppContext, want: NvimMode) {
@@ -597,4 +619,134 @@ fn rendered_nvim_normal_visual_undo_redo_and_multibyte(cx: &mut TestAppContext) 
     h.press(cx, "d");
     h.wait_mode(cx, NvimMode::Normal);
     assert_eq!(h.text(cx), "こんにちは\n世界");
+}
+
+#[gpui_kit::test]
+fn rendered_nvim_display_line_motions_follow_wrapped_paragraph(cx: &mut TestAppContext) {
+    let long_para = (0..32)
+        .map(|i| format!("token{i:02}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let initial = format!("{long_para}\n\nSecond paragraph");
+    let Some(h) = DualModeHarness::start(cx, &initial) else {
+        return;
+    };
+
+    // Wait for RenderedEditor's active block input to sync & lay out.
+    h.press(cx, "l");
+    assert!(h.wait_until(cx, Duration::from_secs(3), |ed, _| {
+        ed.nvim_state().line == 0 && ed.nvim_state().col == 1
+    }));
+    cx.update_window(h.window, |_, window, cx| window.render_frame(cx))
+        .unwrap();
+
+    // `gj` moves onto visual line 2 within logical line 0 of the rendered paragraph.
+    h.press(cx, "g");
+    h.press(cx, "j");
+    assert!(
+        h.wait_until(cx, Duration::from_secs(3), |ed, _| {
+            ed.nvim_state().line == 0 && ed.nvim_state().col > 10
+        }),
+        "expected `gj` in RenderedEditor to advance onto wrapped visual line 2, got {:?}",
+        h.editor_state(cx)
+    );
+    let col_vis2 = h.editor_state(cx).col;
+
+    // `g0` lands on the start of visual line 2 (strictly > 0).
+    h.press(cx, "g");
+    h.press(cx, "0");
+    assert!(
+        h.wait_until(cx, Duration::from_secs(3), |ed, _| {
+            ed.nvim_state().line == 0 && ed.nvim_state().col > 0 && ed.nvim_state().col <= col_vis2
+        }),
+        "expected `g0` in RenderedEditor to land on start of visual line 2, got {:?}",
+        h.editor_state(cx)
+    );
+    let vis2_start = h.editor_state(cx).col;
+
+    // `gk` returns to visual line 1 (`col < vis2_start`).
+    h.press(cx, "g");
+    h.press(cx, "k");
+    assert!(
+        h.wait_until(cx, Duration::from_secs(3), |ed, _| {
+            ed.nvim_state().line == 0 && ed.nvim_state().col < vis2_start
+        }),
+        "expected `gk` in RenderedEditor to return to visual line 1, got {:?}",
+        h.editor_state(cx)
+    );
+
+    // `dg$` deletes only the first visual line of the rendered paragraph.
+    h.press(cx, "g");
+    h.press(cx, "0");
+    assert!(h.wait_until(cx, Duration::from_secs(3), |ed, _| {
+        ed.nvim_state().line == 0 && ed.nvim_state().col == 0
+    }));
+    h.press(cx, "d");
+    h.press(cx, "g");
+    h.press(cx, "$");
+    assert!(
+        h.wait_until(cx, Duration::from_secs(3), |ed, cx| {
+            ed.body().read(cx).value().as_ref() != initial.as_str()
+        }),
+        "expected `dg$` in RenderedEditor to delete visual line 1"
+    );
+    let after = h.text(cx);
+    assert!(
+        after.starts_with(&long_para[vis2_start..]),
+        "expected `dg$` to delete exactly visual line 1 (0..{vis2_start}), got {after:?}"
+    );
+    assert!(after.ends_with("\n\nSecond paragraph"));
+}
+
+#[gpui_kit::test]
+fn rendered_nvim_folding_za_zm_zr_and_search_highlights(cx: &mut TestAppContext) {
+    let initial = "# Section One\nBody one alpha\n\n# Section Two\nBody two alpha";
+    let Some(h) = DualModeHarness::start(cx, initial) else {
+        return;
+    };
+
+    // Wait for Neovim state sync, then `za` folds `# Section One`.
+    h.press(cx, "0");
+    h.pump(cx, Duration::from_millis(120));
+    h.press_seq(cx, &["z", "a"]);
+    assert!(
+        h.wait_until(cx, Duration::from_secs(3), |_, cx| {
+            !h.rendered.read(cx).folded_starts_is_empty()
+        }),
+        "expected `za` to fold heading in RenderedEditor"
+    );
+
+    // `zR` unfolds all headings.
+    h.press_seq(cx, &["z", "R"]);
+    assert!(
+        h.wait_until(cx, Duration::from_secs(3), |_, cx| {
+            h.rendered.read(cx).folded_starts_is_empty()
+        }),
+        "expected `zR` to unfold all headings in RenderedEditor"
+    );
+
+    // `zM` folds all headings (both Section One and Section Two).
+    h.press_seq(cx, &["z", "M"]);
+    assert!(
+        h.wait_until(cx, Duration::from_secs(3), |_, cx| {
+            h.rendered.read(cx).folded_count() == 2
+        }),
+        "expected `zM` to fold both headings in RenderedEditor"
+    );
+    h.press_seq(cx, &["z", "R"]);
+
+    // `/alpha<CR>` populates `search_matches` for both occurrences; `:noh<CR>` clears.
+    h.press(cx, "/");
+    h.wait_mode(cx, NvimMode::Command);
+    for ch in ["a", "l", "p", "h", "a", "enter"] {
+        h.press(cx, ch);
+    }
+    h.wait_mode(cx, NvimMode::Normal);
+    assert!(
+        h.wait_until(cx, Duration::from_secs(3), |ed, _| {
+            ed.nvim_state().search_matches.len() == 2
+        }),
+        "expected `/alpha` to populate 2 search matches in RenderedEditor, got {:?}",
+        h.editor_state(cx).search_matches
+    );
 }

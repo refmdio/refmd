@@ -37,6 +37,8 @@ pub enum EditorEvent {
     Failed(SharedString),
     /// A workbench-level action triggered from Neovim (`:w`, `<C-w>v`, `gt`, etc.).
     NvimAction(super::nvim::NvimWorkbenchAction),
+    /// An editor-local action triggered from Neovim (`zz`, `<C-e>`, `za`, etc.).
+    NvimEditorAction(super::nvim::NvimEditorAction),
     /// Neovim mode, cursor, or readiness changed (refreshes the workbench status bar).
     NvimStateChanged,
     /// The user clicked in the plain Markdown body without dragging a selection.
@@ -63,6 +65,16 @@ pub type MenuCommands = Rc<dyn Fn(&App) -> Vec<(String, String, SharedString, &'
 /// Intercepts clipboard paste in the plain Markdown editor for plugins
 /// declaring `editor.paste` (docs/plugins.md, section 6.5).
 pub type PasteHandler = Rc<dyn Fn(&ClipboardItem, &mut Window, &mut App) -> bool>;
+
+/// Resolves a Neovim display-line motion (`gj`, `gk`, `g0`, `g^`, `g$`, `gm`)
+/// against an attached external editor surface (such as `RenderedEditor`).
+pub type DisplayMotionResolver = Rc<
+    dyn Fn(
+        &super::nvim::DisplayMotionRequest,
+        &mut Option<super::nvim::display_motion::DisplayColAnchor>,
+        &App,
+    ) -> Option<(usize, usize)>,
+>;
 
 use super::lists::Key as ListKey;
 
@@ -133,10 +145,18 @@ pub struct DocumentEditor<B: Backend> {
     /// arrives so GPUI never flashes partial text or triggers CRDT churn.
     nvim_flushing_insert: bool,
     nvim_pending_flush_text: Option<String>,
+    /// Number of upcoming keystrokes in Insert mode that must be forwarded
+    /// straight to Neovim instead of typed into GPUI (e.g. register name after
+    /// `<C-r>`, or 2 digraph characters after `<C-k>`).
+    nvim_insert_pending_keys: u8,
     nvim_last_clipboard: Option<String>,
     /// Focus handles of an attached rendered editor view (`outer`, `input`) so
     /// Neovim stays active and polls while the tab is in Rendered mode.
     nvim_external_focus: Option<(FocusHandle, FocusHandle)>,
+    /// Display-line motion resolver for an attached rendered editor view.
+    nvim_external_display_motion: Option<DisplayMotionResolver>,
+    /// Persistent pixel-X anchor across consecutive `gj` / `gk` / `g$` motions.
+    nvim_display_col_anchor: Option<super::nvim::display_motion::DisplayColAnchor>,
     _nvim_poll: Option<Task<()>>,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
@@ -169,13 +189,15 @@ impl<B: Backend> DocumentEditor<B> {
         self.nvim_insert_base = None;
         self.nvim_flushing_insert = false;
         self.nvim_pending_flush_text = None;
+        self.nvim_insert_pending_keys = 0;
         self.nvim_last_clipboard = None;
+        self.nvim_display_col_anchor = None;
         self._nvim_poll = None;
         if let Some(rt) = &self.nvim {
             if self.nvim_ready && !self.pending {
                 let text = self.body.read(cx).value().to_string();
                 let pos = super::nvim::byte_offset_to_nvim_pos(&text, self.body.read(cx).cursor());
-                rt.sync_text(&text, Some(pos));
+                rt.switch_document(&self.resource.encode(), &text, Some(pos));
             }
             let mut wake = rt.subscribe_wake();
             self._nvim_poll = Some(cx.spawn_in(window, async move |this, cx| {
@@ -207,6 +229,50 @@ impl<B: Backend> DocumentEditor<B> {
         self.nvim_external_focus = focus;
     }
 
+    /// Registers a display-line motion resolver for an attached rendered editor
+    /// so `gj`, `gk`, `g0`, `g^`, `g$`, and `gm` follow rendered visual wraps.
+    pub fn set_nvim_external_display_motion(&mut self, resolver: Option<DisplayMotionResolver>) {
+        self.nvim_external_display_motion = resolver;
+    }
+
+    /// Updates Neovim's UI viewport `(cols, rows)` and enables host-resolved
+    /// display-line motions when the editor is laid out.
+    pub fn set_nvim_viewport(&self, cols: u64, rows: u64) {
+        if let Some(rt) = &self.nvim
+            && self.nvim_ready
+        {
+            rt.set_viewport(cols, rows, true);
+        }
+    }
+
+    fn sync_nvim_viewport(&self, window: &Window, cx: &App) {
+        let Some(rt) = &self.nvim else {
+            return;
+        };
+        if !self.nvim_ready {
+            return;
+        }
+        let body = self.body.read(cx);
+        let (cols, rows) = if let Some(row_bounds) = body
+            .row_bounds(self.nvim_state.line)
+            .or_else(|| body.row_bounds(0))
+        {
+            let gutter = body.text_origin_offset().unwrap_or(px(0.));
+            let text_w = (row_bounds.size.width - gutter).max(px(120.));
+            let line_h = body
+                .range_to_bounds(&(0..0))
+                .map_or(px(22.), |b| b.size.height);
+            super::nvim::display_motion::estimate_viewport_cells(
+                text_w,
+                window.viewport_size().height,
+                line_h,
+            )
+        } else {
+            (120, 40)
+        };
+        rt.set_viewport(cols, rows, true);
+    }
+
     pub fn nvim_active(&self) -> bool {
         self.nvim.is_some()
     }
@@ -222,10 +288,7 @@ impl<B: Backend> DocumentEditor<B> {
     pub fn nvim_is_insert(&self) -> bool {
         self.nvim.is_some()
             && self.nvim_ready
-            && matches!(
-                self.nvim_state.mode,
-                super::nvim::NvimMode::Insert | super::nvim::NvimMode::Replace
-            )
+            && matches!(self.nvim_state.mode, super::nvim::NvimMode::Insert)
     }
 
     /// Updates the hidden source editor's caret byte offset to match edits
@@ -283,10 +346,7 @@ impl<B: Backend> DocumentEditor<B> {
         if !self.nvim_ready {
             return Some((false, self.nvim_state.mode, 0, 0, ""));
         }
-        let (line, col) = if matches!(
-            self.nvim_state.mode,
-            super::nvim::NvimMode::Insert | super::nvim::NvimMode::Replace
-        ) {
+        let (line, col) = if matches!(self.nvim_state.mode, super::nvim::NvimMode::Insert) {
             let body = self.body.read(cx);
             super::nvim::byte_offset_to_nvim_pos(body.value().as_ref(), body.cursor())
         } else {
@@ -392,10 +452,7 @@ impl<B: Backend> DocumentEditor<B> {
     fn nvim_is_non_insert(&self) -> bool {
         self.nvim.is_some()
             && self.nvim_ready
-            && !matches!(
-                self.nvim_state.mode,
-                super::nvim::NvimMode::Insert | super::nvim::NvimMode::Replace
-            )
+            && !matches!(self.nvim_state.mode, super::nvim::NvimMode::Insert)
     }
 
     fn update_nvim_marks(&mut self, cx: &mut Context<Self>) {
@@ -404,6 +461,30 @@ impl<B: Backend> DocumentEditor<B> {
             let text = self.body.read(cx).value().to_string();
             let mode = self.nvim_state.mode;
             let primary = cx.theme().primary;
+            let warning = cx.theme().warning;
+            if !self.nvim_state.search_matches.is_empty() {
+                let cursor_off = super::nvim::nvim_pos_to_byte_offset(
+                    &text,
+                    self.nvim_state.line,
+                    self.nvim_state.col,
+                );
+                for range in
+                    super::nvim::search_match_byte_ranges(&text, &self.nvim_state.search_matches)
+                {
+                    let active = cursor_off >= range.start && cursor_off < range.end;
+                    decorations.push(TextDecoration::new(
+                        range,
+                        gpui_kit::HighlightStyle {
+                            background_color: Some(warning.opacity(if active {
+                                0.52
+                            } else {
+                                0.28
+                            })),
+                            ..Default::default()
+                        },
+                    ));
+                }
+            }
             if let Some(sel) = self.nvim_state.selection {
                 for range in super::nvim::visual_byte_ranges(&text, mode, sel) {
                     decorations.push(TextDecoration::new(
@@ -438,7 +519,89 @@ impl<B: Backend> DocumentEditor<B> {
         {
             let text = self.body.read(cx).value().to_string();
             let pos = super::nvim::byte_offset_to_nvim_pos(&text, self.body.read(cx).cursor());
-            rt.sync_text(&text, Some(pos));
+            rt.switch_document(&self.resource.encode(), &text, Some(pos));
+        }
+    }
+
+    fn apply_nvim_editor_action(
+        &mut self,
+        action: super::nvim::NvimEditorAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use super::nvim::NvimEditorAction;
+        let line = self.nvim_state.line;
+        let col = self.nvim_state.col;
+        match action {
+            NvimEditorAction::ScrollDownLines(n) => {
+                self.body.update(cx, |body, cx| {
+                    let lh = f64::from(f32::from(body.line_height().unwrap_or(px(22.))));
+                    body.scroll_by_y_f64(-(n as f64) * lh, cx);
+                });
+            }
+            NvimEditorAction::ScrollUpLines(n) => {
+                self.body.update(cx, |body, cx| {
+                    let lh = f64::from(f32::from(body.line_height().unwrap_or(px(22.))));
+                    body.scroll_by_y_f64((n as f64) * lh, cx);
+                });
+            }
+            NvimEditorAction::ScrollCenter
+            | NvimEditorAction::ScrollTop
+            | NvimEditorAction::ScrollBottom => {
+                let text = self.body.read(cx).value().to_string();
+                let off = super::nvim::nvim_pos_to_byte_offset(&text, line, col);
+                let vp_h = f64::from(f32::from(window.viewport_size().height));
+                self.body.update(cx, |body, cx| {
+                    if let Some(b) = body.range_to_bounds(&(off..off)) {
+                        let cur_y = f64::from(f32::from(b.origin.y));
+                        let cur_h = f64::from(f32::from(b.size.height));
+                        let target_y = match action {
+                            NvimEditorAction::ScrollCenter => vp_h * 0.5 - cur_h * 0.5,
+                            NvimEditorAction::ScrollTop => 100.0,
+                            NvimEditorAction::ScrollBottom => (vp_h - 100.0 - cur_h).max(100.0),
+                            _ => cur_y,
+                        };
+                        let delta = target_y - cur_y;
+                        if delta.abs() > 1.0 {
+                            body.scroll_by_y_f64(delta, cx);
+                        }
+                    }
+                });
+            }
+            NvimEditorAction::FoldOpenAll => {
+                self.body.update(cx, |body, cx| body.unfold_all(cx));
+            }
+            NvimEditorAction::FoldCloseAll => {
+                self.body.update(cx, |body, cx| body.fold_all(cx));
+            }
+            NvimEditorAction::FoldToggle
+            | NvimEditorAction::FoldOpen
+            | NvimEditorAction::FoldClose => {
+                self.body.update(cx, |body, cx| {
+                    let start = body
+                        .fold_candidates()
+                        .iter()
+                        .rev()
+                        .find(|cand| cand.start_line <= line && line <= cand.end_line)
+                        .map(|cand| cand.start_line);
+                    if let Some(start_line) = start {
+                        match action {
+                            NvimEditorAction::FoldOpen => {
+                                body.set_folded(start_line, false, cx);
+                            }
+                            NvimEditorAction::FoldClose => {
+                                body.set_folded(start_line, true, cx);
+                            }
+                            NvimEditorAction::FoldToggle => {
+                                if !body.set_folded(start_line, true, cx) {
+                                    body.set_folded(start_line, false, cx);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                });
+            }
         }
     }
 
@@ -459,6 +622,7 @@ impl<B: Backend> DocumentEditor<B> {
             self.nvim_ready = true;
             if focused {
                 self.sync_nvim_buffer(cx);
+                self.sync_nvim_viewport(window, cx);
                 self.nvim_was_focused = true;
                 if source_focused
                     && self.nvim_is_non_insert()
@@ -474,6 +638,7 @@ impl<B: Backend> DocumentEditor<B> {
         } else if self.nvim_ready && focused && !self.nvim_was_focused {
             self.nvim_was_focused = true;
             self.sync_nvim_buffer(cx);
+            self.sync_nvim_viewport(window, cx);
             if source_focused
                 && self.nvim_is_non_insert()
                 && self.body.focus_handle(cx).is_focused(window)
@@ -489,6 +654,7 @@ impl<B: Backend> DocumentEditor<B> {
                     self.nvim_ready = true;
                     if focused {
                         self.sync_nvim_buffer(cx);
+                        self.sync_nvim_viewport(window, cx);
                         self.nvim_was_focused = true;
                         if source_focused
                             && self.nvim_is_non_insert()
@@ -518,6 +684,7 @@ impl<B: Backend> DocumentEditor<B> {
                         // Clear `nvim_insert_base` so the accompanying `StateChanged`
                         // applies Neovim's updated cursor and re-snapshots the base.
                         self.nvim_insert_base = None;
+                        self.nvim_display_col_anchor = None;
                         self.schedule_save(cx);
                         changed = true;
                     }
@@ -526,14 +693,11 @@ impl<B: Backend> DocumentEditor<B> {
                     let prev_mode = self.nvim_state.mode;
                     let (line, col) = (state.line, state.col);
                     self.nvim_state = state;
-                    let was_insert = matches!(
-                        prev_mode,
-                        super::nvim::NvimMode::Insert | super::nvim::NvimMode::Replace
-                    );
-                    let is_insert = matches!(
-                        self.nvim_state.mode,
-                        super::nvim::NvimMode::Insert | super::nvim::NvimMode::Replace
-                    );
+                    let was_insert = matches!(prev_mode, super::nvim::NvimMode::Insert);
+                    let is_insert = matches!(self.nvim_state.mode, super::nvim::NvimMode::Insert);
+                    if !is_insert {
+                        self.nvim_insert_pending_keys = 0;
+                    }
                     if !is_insert && self.nvim_flushing_insert {
                         self.nvim_flushing_insert = false;
                         if let Some(final_text) = self.nvim_pending_flush_text.take()
@@ -562,14 +726,46 @@ impl<B: Backend> DocumentEditor<B> {
                     changed = true;
                 }
                 super::nvim::NvimEvent::WorkbenchAction(action) => {
-                    if matches!(action, super::nvim::NvimWorkbenchAction::Save) {
+                    if matches!(
+                        action,
+                        super::nvim::NvimWorkbenchAction::Save
+                            | super::nvim::NvimWorkbenchAction::SaveAndClose
+                    ) {
                         self.save_now(cx);
                     }
                     cx.emit(EditorEvent::NvimAction(action));
                 }
+                super::nvim::NvimEvent::EditorAction(action) => {
+                    if external_focused {
+                        cx.emit(EditorEvent::NvimEditorAction(action));
+                    } else {
+                        self.apply_nvim_editor_action(action, window, cx);
+                    }
+                }
                 super::nvim::NvimEvent::ClipboardWrite(text) => {
                     cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text.clone()));
                     self.nvim_last_clipboard = Some(text);
+                }
+                super::nvim::NvimEvent::DisplayMotionRequest(req) => {
+                    let target = if external_focused {
+                        self.nvim_external_display_motion
+                            .as_ref()
+                            .and_then(|resolve| {
+                                resolve(&req, &mut self.nvim_display_col_anchor, cx)
+                            })
+                    } else {
+                        let body = self.body.read(cx);
+                        let text = body.value();
+                        super::nvim::display_motion::resolve_display_motion(
+                            body,
+                            text.as_ref(),
+                            text.as_ref(),
+                            0,
+                            &req,
+                            &mut self.nvim_display_col_anchor,
+                        )
+                    };
+                    rt.respond_display_motion(req.msgid, target);
                 }
                 super::nvim::NvimEvent::Error(msg) => {
                     cx.emit(EditorEvent::Failed(msg.into()));
@@ -580,10 +776,7 @@ impl<B: Backend> DocumentEditor<B> {
             // Reconcile focus AFTER any `body.set_value` / `set_cursor_position`
             // calls (which focus `body` internally).
             if self.nvim_ready && source_focused {
-                let is_insert = matches!(
-                    self.nvim_state.mode,
-                    super::nvim::NvimMode::Insert | super::nvim::NvimMode::Replace
-                );
+                let is_insert = matches!(self.nvim_state.mode, super::nvim::NvimMode::Insert);
                 if is_insert && !self.body.focus_handle(cx).is_focused(window) {
                     self.body.update(cx, |body, cx| body.focus(window, cx));
                 } else if !is_insert && self.body.focus_handle(cx).is_focused(window) {
@@ -593,10 +786,7 @@ impl<B: Backend> DocumentEditor<B> {
                 && external_focused
                 && let Some((outer, input)) = self.nvim_external_focus.clone()
             {
-                let is_insert = matches!(
-                    self.nvim_state.mode,
-                    super::nvim::NvimMode::Insert | super::nvim::NvimMode::Replace
-                );
+                let is_insert = matches!(self.nvim_state.mode, super::nvim::NvimMode::Insert);
                 if is_insert && !input.is_focused(window) {
                     window.focus(&input, cx);
                 } else if !is_insert && !outer.is_focused(window) {
@@ -633,19 +823,44 @@ impl<B: Backend> DocumentEditor<B> {
             return;
         }
         let ks = &event.keystroke;
-        let is_insert = matches!(
-            self.nvim_state.mode,
-            super::nvim::NvimMode::Insert | super::nvim::NvimMode::Replace
-        );
+        let is_insert = matches!(self.nvim_state.mode, super::nvim::NvimMode::Insert);
         if is_insert {
             let is_escape =
                 ks.key == "escape" || (ks.modifiers.control && (ks.key == "[" || ks.key == "c"));
             if is_escape {
                 self.poll_nvim(window, cx);
                 self.nvim_state.message = None;
+                self.nvim_insert_pending_keys = 0;
                 self.flush_insert_to_nvim(rt.as_ref(), "<Esc>", cx);
                 window.prevent_default();
                 cx.stop_propagation();
+                return;
+            }
+            if self.nvim_insert_pending_keys > 0 {
+                if let Some(keys) = super::nvim::protocol::keystroke_to_nvim(
+                    &ks.key,
+                    ks.key_char.as_deref(),
+                    ks.modifiers.control,
+                    ks.modifiers.alt,
+                    ks.modifiers.platform,
+                    ks.modifiers.shift,
+                ) {
+                    if keys == "=" {
+                        // `<C-r>=` enters Neovim's expression command-line mode;
+                        // switch optimistically so fast typing goes to Neovim
+                        // before its async ModeChanged arrives.
+                        self.nvim_insert_pending_keys = 0;
+                        self.nvim_state.mode = super::nvim::NvimMode::Command;
+                    } else {
+                        self.nvim_insert_pending_keys =
+                            self.nvim_insert_pending_keys.saturating_sub(1);
+                    }
+                    self.nvim_insert_base = None;
+                    rt.send_input(&keys);
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    self.poll_nvim(window, cx);
+                }
                 return;
             }
             let is_insert_ctrl = ks.modifiers.control
@@ -653,15 +868,25 @@ impl<B: Backend> DocumentEditor<B> {
                 && !ks.modifiers.platform
                 && matches!(
                     ks.key.as_str(),
-                    "w" | "u" | "r" | "o" | "t" | "d" | "n" | "p" | "h"
+                    "w" | "u" | "r" | "o" | "t" | "d" | "n" | "p" | "h" | "a" | "e" | "y" | "k"
                 );
             if is_insert_ctrl {
                 self.poll_nvim(window, cx);
                 if ks.key == "r" {
                     let _ = self.sync_host_clipboard_to_nvim(None, cx);
+                    self.nvim_insert_pending_keys = 1;
+                } else if ks.key == "k" {
+                    self.nvim_insert_pending_keys = 2;
                 }
                 let ctrl_key = format!("<C-{}>", ks.key);
                 self.flush_insert_to_nvim(rt.as_ref(), &ctrl_key, cx);
+                if ks.key == "o" {
+                    // `<C-o>` runs one Normal-mode command (`niI`); switch
+                    // optimistically so immediately following keys (e.g. `<C-o>dw`)
+                    // route to Neovim instead of leaking into GPUI.
+                    self.nvim_state.mode = super::nvim::NvimMode::Normal;
+                    self.nvim_insert_base = None;
+                }
                 window.prevent_default();
                 cx.stop_propagation();
                 return;
@@ -1029,8 +1254,11 @@ impl<B: Backend> DocumentEditor<B> {
             nvim_insert_base: None,
             nvim_flushing_insert: false,
             nvim_pending_flush_text: None,
+            nvim_insert_pending_keys: 0,
             nvim_last_clipboard: None,
             nvim_external_focus: None,
+            nvim_external_display_motion: None,
+            nvim_display_col_anchor: None,
             _nvim_poll: None,
             language: None,
             focus: cx.focus_handle(),
@@ -1732,10 +1960,7 @@ impl<B: Backend> DocumentEditor<B> {
         self.synced_text = text;
         let in_nvim_insert = self.nvim.is_some()
             && self.nvim_ready
-            && matches!(
-                self.nvim_state.mode,
-                super::nvim::NvimMode::Insert | super::nvim::NvimMode::Replace
-            );
+            && matches!(self.nvim_state.mode, super::nvim::NvimMode::Insert);
         // Never let unfocused panes push to the shared NvimRuntime, and never
         // push the user's own auto-save echo mid-Insert (`flush_insert_to_nvim`
         // owns syncing Insert-mode edits so `nvim_insert_base` stays accurate).
@@ -1869,6 +2094,11 @@ impl<B: Backend> DocumentEditor<B> {
 impl<B: Backend> Render for DocumentEditor<B> {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.follow_language(window, cx);
+        if self.nvim_ready
+            && (self.body.focus_handle(cx).is_focused(window) || self.focus.is_focused(window))
+        {
+            self.sync_nvim_viewport(window, cx);
+        }
         if self.applied_line_numbers != self.show_line_numbers {
             let show = self.show_line_numbers;
             self.applied_line_numbers = show;

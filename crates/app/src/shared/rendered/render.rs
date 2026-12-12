@@ -50,6 +50,20 @@ impl<B: Hooks> Render for RenderedEditor<B> {
                 ed.nvim_state().line.max(1),
             )
         };
+        if self.editor.read(cx).nvim_ready() && self.is_focused(window, cx) {
+            let input = self.input.read(cx);
+            if let Some(row_bounds) = input.row_bounds(0) {
+                let line_h = input
+                    .range_to_bounds(&(0..0))
+                    .map_or(px(22.), |b| b.size.height);
+                let (cols, rows) = crate::shared::nvim::display_motion::estimate_viewport_cells(
+                    row_bounds.size.width.max(px(120.)),
+                    window.viewport_size().height,
+                    line_h,
+                );
+                self.editor.read(cx).set_nvim_viewport(cols, rows);
+            }
+        }
         let active_start_line = active
             .as_ref()
             .map(|r| line_number_at(&self.text, r.start))

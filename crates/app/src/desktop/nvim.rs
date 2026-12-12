@@ -268,6 +268,14 @@ impl crate::shared::nvim::NvimRuntime for DesktopNvim {
         DesktopNvim::sync_text(self, text, cursor);
     }
 
+    fn switch_document(&self, doc_key: &str, text: &str, cursor: Option<(usize, usize)>) {
+        if let Ok(mut bridge) = self.bridge.lock()
+            && let Some(frame) = bridge.push_switch_document(doc_key, text, cursor)
+        {
+            self.stdin.push(&frame);
+        }
+    }
+
     fn sync_text_and_input(&self, text: &str, cursor: Option<(usize, usize)>, keys: &str) {
         if let Ok(mut bridge) = self.bridge.lock()
             && let Some(frame) = bridge.push_document_text_with_input(text, cursor, Some(keys))
@@ -286,6 +294,19 @@ impl crate::shared::nvim::NvimRuntime for DesktopNvim {
     fn set_clipboard(&self, text: &str, keys: Option<&str>) {
         if let Ok(mut bridge) = self.bridge.lock() {
             let frame = bridge.push_clipboard(text, keys);
+            self.stdin.push(&frame);
+        }
+    }
+
+    fn respond_display_motion(&self, msgid: u64, target: Option<(usize, usize)>) {
+        let frame = NvimBridge::encode_display_motion_response(msgid, target);
+        self.stdin.push(&frame);
+    }
+
+    fn set_viewport(&self, cols: u64, rows: u64, has_display_lines: bool) {
+        if let Ok(mut bridge) = self.bridge.lock()
+            && let Some(frame) = bridge.push_viewport(cols, rows, has_display_lines)
+        {
             self.stdin.push(&frame);
         }
     }

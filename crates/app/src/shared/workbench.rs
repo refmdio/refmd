@@ -2406,14 +2406,14 @@ impl<B: Hooks> Workbench<B> {
         use super::nvim::NvimWorkbenchAction;
         match action {
             NvimWorkbenchAction::Save => {}
+            NvimWorkbenchAction::SaveAndClose | NvimWorkbenchAction::ClosePane => {
+                self.run_command(super::commands::Command::ClosePane, window, cx)
+            }
             NvimWorkbenchAction::Vsplit => {
                 self.run_command(super::commands::Command::SplitRight, window, cx)
             }
             NvimWorkbenchAction::Hsplit => {
                 self.run_command(super::commands::Command::SplitDown, window, cx)
-            }
-            NvimWorkbenchAction::ClosePane => {
-                self.run_command(super::commands::Command::ClosePane, window, cx)
             }
             NvimWorkbenchAction::NextPane
             | NvimWorkbenchAction::FocusRight

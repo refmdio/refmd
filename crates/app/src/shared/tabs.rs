@@ -426,6 +426,7 @@ impl<B: Hooks> Workbench<B> {
                         EditorEvent::NvimAction(action) => {
                             this.handle_nvim_action(action, window, cx);
                         }
+                        EditorEvent::NvimEditorAction(_) => {}
                         EditorEvent::NvimStateChanged => {
                             cx.notify();
                         }
@@ -1364,36 +1365,12 @@ impl<B: Hooks> Workbench<B> {
         if !self.focus.contains_focused(window, cx) {
             return false;
         }
-        // When Neovim mode is active and the document editor (Source or
-        // Rendered) is focused, yield standard Vim Ctrl-* keys to Neovim
+        // When Neovim mode is active and the document editor (Source, Split, or
+        // Rendered) is focused, yield standard Vim Ctrl-* / Alt-* keys to Neovim
         // instead of triggering workbench shortcuts such as CloseTab (ctrl-w)
         // or GoToDocument (ctrl-o).
-        let nvim_claims_ctrl = self.nvim_enabled
+        let nvim_editor_focused = self.nvim_enabled
             && matches!(self.mode(), Some(Mode::Source | Mode::Rendered))
-            && keystroke.modifiers.control
-            && !keystroke.modifiers.shift
-            && !keystroke.modifiers.alt
-            && !keystroke.modifiers.platform
-            && matches!(
-                keystroke.key.as_str(),
-                "w" | "o"
-                    | "n"
-                    | "p"
-                    | "r"
-                    | "u"
-                    | "d"
-                    | "f"
-                    | "b"
-                    | "e"
-                    | "y"
-                    | "v"
-                    | "a"
-                    | "x"
-                    | "c"
-                    | "h"
-                    | "t"
-                    | "["
-            )
             && self.active_tab().is_some_and(|open| match self.mode() {
                 Some(Mode::Source) => open.editor.read(cx).is_body_focused(window, cx),
                 Some(Mode::Rendered) => open
@@ -1402,6 +1379,41 @@ impl<B: Hooks> Workbench<B> {
                     .is_some_and(|r| r.read(cx).is_focused(window, cx)),
                 _ => false,
             });
+        let nvim_claims_ctrl = nvim_editor_focused
+            && !keystroke.modifiers.platform
+            && (keystroke.modifiers.alt
+                || (keystroke.modifiers.control
+                    && matches!(
+                        keystroke.key.as_str(),
+                        "w" | "o"
+                            | "i"
+                            | "n"
+                            | "p"
+                            | "r"
+                            | "u"
+                            | "d"
+                            | "f"
+                            | "b"
+                            | "e"
+                            | "y"
+                            | "v"
+                            | "q"
+                            | "a"
+                            | "x"
+                            | "c"
+                            | "g"
+                            | "h"
+                            | "j"
+                            | "k"
+                            | "l"
+                            | "m"
+                            | "t"
+                            | "["
+                            | "]"
+                            | "\\"
+                            | "6"
+                            | "^"
+                    )));
         if !nvim_claims_ctrl && let Some(command) = self.editing.keymap.command_for(&shortcut) {
             self.run_command(command, window, cx);
             return true;

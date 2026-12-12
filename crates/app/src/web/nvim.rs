@@ -86,6 +86,8 @@ impl WebNvim {
         let sab_for_boot = sab.clone();
         let worker_for_boot = worker.clone();
         let state = shared.clone();
+        let ring_ctrl_cb = ring_ctrl.clone();
+        let ring_data_cb = ring_data.clone();
         let on_message = Closure::<dyn FnMut(MessageEvent)>::new(move |event: MessageEvent| {
             let data = event.data();
             let kind = Reflect::get(&data, &"type".into())
@@ -123,6 +125,22 @@ impl WebNvim {
                                     );
                                     let events = st.bridge.handle_rpc(rpc);
                                     for ev in events {
+                                        if let NvimEvent::DisplayMotionRequest(ref req) = ev {
+                                            st.wakers.retain(|tx| !tx.is_closed());
+                                            if st.wakers.is_empty() {
+                                                let frame =
+                                                    NvimBridge::encode_display_motion_response(
+                                                        req.msgid, None,
+                                                    );
+                                                write_stdin_ring(
+                                                    &ring_ctrl_cb,
+                                                    &ring_data_cb,
+                                                    RING_SIZE,
+                                                    &frame,
+                                                );
+                                                continue;
+                                            }
+                                        }
                                         st.events.push_back(ev);
                                     }
                                     if is_bootstrap_done && !st.ready_sent {
@@ -183,25 +201,27 @@ impl WebNvim {
     }
 
     fn write_stdin(&self, bytes: &[u8]) {
-        if bytes.is_empty() || self.ring_cap == 0 {
-            return;
-        }
-        let tail = Atomics::load(&self.ring_ctrl, 1).unwrap_or(0) as usize;
-        let first = bytes.len().min(self.ring_cap - tail);
-        self.ring_data
-            .subarray(tail as u32, (tail + first) as u32)
-            .copy_from(&bytes[..first]);
-        if bytes.len() > first {
-            let rem = bytes.len() - first;
-            self.ring_data
-                .subarray(0, rem as u32)
-                .copy_from(&bytes[first..]);
-        }
-        let new_tail = (tail + bytes.len()) % self.ring_cap;
-        let _ = Atomics::store(&self.ring_ctrl, 1, new_tail as i32);
-        let _ = Atomics::add(&self.ring_ctrl, 3, 1);
-        let _ = Atomics::notify(&self.ring_ctrl, 3);
+        write_stdin_ring(&self.ring_ctrl, &self.ring_data, self.ring_cap, bytes);
     }
+}
+
+fn write_stdin_ring(ring_ctrl: &Int32Array, ring_data: &Uint8Array, ring_cap: usize, bytes: &[u8]) {
+    if bytes.is_empty() || ring_cap == 0 {
+        return;
+    }
+    let tail = Atomics::load(ring_ctrl, 1).unwrap_or(0) as usize;
+    let first = bytes.len().min(ring_cap - tail);
+    ring_data
+        .subarray(tail as u32, (tail + first) as u32)
+        .copy_from(&bytes[..first]);
+    if bytes.len() > first {
+        let rem = bytes.len() - first;
+        ring_data.subarray(0, rem as u32).copy_from(&bytes[first..]);
+    }
+    let new_tail = (tail + bytes.len()) % ring_cap;
+    let _ = Atomics::store(ring_ctrl, 1, new_tail as i32);
+    let _ = Atomics::add(ring_ctrl, 3, 1);
+    let _ = Atomics::notify(ring_ctrl, 3);
 }
 
 impl NvimRuntime for WebNvim {
@@ -219,6 +239,17 @@ impl NvimRuntime for WebNvim {
             .borrow_mut()
             .bridge
             .push_document_text(text, cursor)
+        {
+            self.write_stdin(&frame);
+        }
+    }
+
+    fn switch_document(&self, doc_key: &str, text: &str, cursor: Option<(usize, usize)>) {
+        if let Some(frame) = self
+            .shared
+            .borrow_mut()
+            .bridge
+            .push_switch_document(doc_key, text, cursor)
         {
             self.write_stdin(&frame);
         }
@@ -243,6 +274,22 @@ impl NvimRuntime for WebNvim {
     fn set_clipboard(&self, text: &str, keys: Option<&str>) {
         let frame = self.shared.borrow_mut().bridge.push_clipboard(text, keys);
         self.write_stdin(&frame);
+    }
+
+    fn respond_display_motion(&self, msgid: u64, target: Option<(usize, usize)>) {
+        let frame = NvimBridge::encode_display_motion_response(msgid, target);
+        self.write_stdin(&frame);
+    }
+
+    fn set_viewport(&self, cols: u64, rows: u64, has_display_lines: bool) {
+        let frame = self
+            .shared
+            .borrow_mut()
+            .bridge
+            .push_viewport(cols, rows, has_display_lines);
+        if let Some(frame) = frame {
+            self.write_stdin(&frame);
+        }
     }
 
     fn drain_events(&self) -> Vec<NvimEvent> {

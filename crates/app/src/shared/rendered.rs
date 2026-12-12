@@ -228,8 +228,13 @@ impl<B: Hooks> RenderedEditor<B> {
         });
         let focus = cx.focus_handle();
         let input_focus = input.focus_handle(cx);
+        let weak = cx.weak_entity();
         editor.update(cx, |editor, _| {
             editor.set_nvim_external_focus(Some((focus.clone(), input_focus)));
+            editor.set_nvim_external_display_motion(Some(Rc::new(move |req, anchor, cx| {
+                let view = weak.upgrade()?;
+                view.read(cx).resolve_nvim_display_motion(req, anchor, cx)
+            })));
         });
         let subscriptions = vec![
             cx.subscribe_in(&input, window, |this, _, event, window, cx| {
@@ -246,10 +251,12 @@ impl<B: Hooks> RenderedEditor<B> {
             cx.subscribe_in(
                 &editor,
                 window,
-                |this, _, event: &EditorEvent, window, cx| {
-                    if matches!(event, EditorEvent::NvimStateChanged) {
-                        this.sync_nvim_state(window, cx);
+                |this, _, event: &EditorEvent, window, cx| match event {
+                    EditorEvent::NvimStateChanged => this.sync_nvim_state(window, cx),
+                    EditorEvent::NvimEditorAction(action) => {
+                        this.apply_nvim_editor_action(*action, window, cx);
                     }
+                    _ => {}
                 },
             ),
             // The caret moves without changing the text.
@@ -1512,6 +1519,115 @@ impl<B: Hooks> RenderedEditor<B> {
         });
     }
 
+    #[cfg(test)]
+    pub(crate) fn folded_starts_is_empty(&self) -> bool {
+        self.folded_starts.is_empty()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn folded_count(&self) -> usize {
+        self.folded_starts.len()
+    }
+
+    /// Resolves a Neovim display-line motion (`gj`, `gk`, `g0`, `g^`, `g$`, `gm`)
+    /// against the currently active rendered block's soft-wrapped layout.
+    fn resolve_nvim_display_motion(
+        &self,
+        req: &super::nvim::DisplayMotionRequest,
+        anchor: &mut Option<super::nvim::display_motion::DisplayColAnchor>,
+        cx: &App,
+    ) -> Option<(usize, usize)> {
+        let active = self.active.as_ref()?;
+        if active.end > self.text.len() {
+            return None;
+        }
+        let input = self.input.read(cx);
+        let slice = input.value();
+        super::nvim::display_motion::resolve_display_motion(
+            input,
+            &self.text,
+            slice.as_ref(),
+            active.start,
+            req,
+            anchor,
+        )
+    }
+
+    fn apply_nvim_editor_action(
+        &mut self,
+        action: super::nvim::NvimEditorAction,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use super::nvim::NvimEditorAction;
+        match action {
+            NvimEditorAction::ScrollCenter
+            | NvimEditorAction::ScrollTop
+            | NvimEditorAction::ScrollBottom => {
+                self.scroll_to_caret.set(true);
+                cx.notify();
+            }
+            NvimEditorAction::ScrollDownLines(n) => {
+                let mut offset = self.scroll.offset();
+                offset.y -= px(n as f32 * 26.0);
+                self.scroll.set_offset(offset);
+                cx.notify();
+            }
+            NvimEditorAction::ScrollUpLines(n) => {
+                let mut offset = self.scroll.offset();
+                offset.y = (offset.y + px(n as f32 * 26.0)).min(px(0.));
+                self.scroll.set_offset(offset);
+                cx.notify();
+            }
+            NvimEditorAction::FoldOpenAll => {
+                self.folded_starts.clear();
+                cx.notify();
+            }
+            NvimEditorAction::FoldCloseAll => {
+                for unit in &self.units {
+                    if matches!(unit.kind, LiveUnitKind::Heading { .. }) {
+                        self.folded_starts.insert(unit.range.start);
+                    }
+                }
+                cx.notify();
+            }
+            NvimEditorAction::FoldToggle
+            | NvimEditorAction::FoldOpen
+            | NvimEditorAction::FoldClose => {
+                let (line, col) = {
+                    let st = self.editor.read(cx).nvim_state();
+                    (st.line, st.col)
+                };
+                let cur_off = super::nvim::nvim_pos_to_byte_offset(&self.text, line, col);
+                let heading_start = self
+                    .units
+                    .iter()
+                    .rev()
+                    .find(|u| {
+                        matches!(u.kind, LiveUnitKind::Heading { .. }) && u.range.start <= cur_off
+                    })
+                    .map(|u| u.range.start);
+                if let Some(start) = heading_start {
+                    match action {
+                        NvimEditorAction::FoldOpen => {
+                            self.folded_starts.remove(&start);
+                        }
+                        NvimEditorAction::FoldClose => {
+                            self.folded_starts.insert(start);
+                        }
+                        NvimEditorAction::FoldToggle => {
+                            if !self.folded_starts.remove(&start) {
+                                self.folded_starts.insert(start);
+                            }
+                        }
+                        _ => {}
+                    }
+                    cx.notify();
+                }
+            }
+        }
+    }
+
     /// Synchronizes the active block, caret, focus, and Visual/block-cursor
     /// decorations with Neovim's latest state.
     fn sync_nvim_state(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1577,10 +1693,7 @@ impl<B: Hooks> RenderedEditor<B> {
             .unwrap_or(doc_offset..doc_offset);
         let local_caret = doc_offset.saturating_sub(target_range.start);
         let source = self.text[target_range.clone()].to_owned();
-        let is_insert = matches!(
-            mode,
-            super::nvim::NvimMode::Insert | super::nvim::NvimMode::Replace
-        );
+        let is_insert = matches!(mode, super::nvim::NvimMode::Insert);
         let source_focused = self
             .editor
             .read(cx)
@@ -1592,7 +1705,7 @@ impl<B: Hooks> RenderedEditor<B> {
 
         let range_changed = self.active.as_ref() != Some(&target_range);
         self.active = Some(target_range);
-        if range_changed {
+        if range_changed || !is_insert {
             self.scroll_to_caret.set(true);
         }
         if !self.input.read(cx).is_composing() {
@@ -3438,13 +3551,45 @@ impl<B: Hooks> RenderedEditor<B> {
                         ));
                     }
                 }
-                // Neovim Visual selection and block cursor inside the active block.
+                // Neovim search highlights (`hlsearch`/`incsearch`), Visual
+                // selection, and block cursor inside the active block.
                 if self.editor.read(cx).nvim_ready() {
-                    let (mode, line, col, selection) = {
+                    let (mode, line, col, selection, search_matches) = {
                         let st = self.editor.read(cx).nvim_state();
-                        (st.mode, st.line, st.col, st.selection)
+                        (
+                            st.mode,
+                            st.line,
+                            st.col,
+                            st.selection,
+                            st.search_matches.clone(),
+                        )
                     };
                     let primary = cx.theme().primary;
+                    if !search_matches.is_empty() {
+                        let cursor_off =
+                            super::nvim::nvim_pos_to_byte_offset(&self.text, line, col);
+                        for doc_range in
+                            super::nvim::search_match_byte_ranges(&self.text, &search_matches)
+                        {
+                            let s = doc_range.start.max(active.start);
+                            let e = doc_range.end.min(active.end);
+                            if s < e {
+                                let is_cur =
+                                    cursor_off >= doc_range.start && cursor_off < doc_range.end;
+                                decorations.push(gpui_kit::component::input::TextDecoration::new(
+                                    (s - active.start)..(e - active.start),
+                                    gpui_kit::HighlightStyle {
+                                        background_color: Some(warning.opacity(if is_cur {
+                                            0.52
+                                        } else {
+                                            0.28
+                                        })),
+                                        ..Default::default()
+                                    },
+                                ));
+                            }
+                        }
+                    }
                     if let Some(sel) = selection {
                         for doc_range in super::nvim::visual_byte_ranges(&self.text, mode, sel) {
                             let s = doc_range.start.max(active.start);

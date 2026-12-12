@@ -92,6 +92,16 @@ pub fn encode_request(msgid: u64, method: &str, params: Vec<Value>) -> Vec<u8> {
     out
 }
 
+/// Encodes a MessagePack-RPC response `[1, msgid, error, result]`.
+pub fn encode_response(msgid: u64, error: Value, result: Value) -> Vec<u8> {
+    let mut out = Vec::new();
+    encode(
+        &Value::Array(vec![Value::Uint(1), Value::Uint(msgid), error, result]),
+        &mut out,
+    );
+    out
+}
+
 /// Encodes a MessagePack-RPC notification `[2, method, params]`.
 pub fn encode_notification(method: &str, params: Vec<Value>) -> Vec<u8> {
     let mut out = Vec::new();
@@ -120,6 +130,26 @@ pub fn encode_ui_attach(msgid: u64, cols: u64, rows: u64) -> Vec<u8> {
                 (Value::from("ext_linegrid"), Value::Bool(true)),
             ]),
         ],
+    )
+}
+
+/// Encodes `nvim_ui_try_resize(cols, rows)`.
+pub fn encode_ui_try_resize(msgid: u64, cols: u64, rows: u64) -> Vec<u8> {
+    encode_request(
+        msgid,
+        "nvim_ui_try_resize",
+        vec![Value::Uint(cols), Value::Uint(rows)],
+    )
+}
+
+/// Encodes `_G.__refmd_set_display_lines(enabled)` to tell Neovim whether the
+/// host editor resolves wrapped display-line motions (`gj`, `gk`, `g0`, `g^`,
+/// `g$`, `gm`) via `rpcrequest`.
+pub fn encode_set_display_lines(msgid: u64, enabled: bool) -> Vec<u8> {
+    encode_exec_lua(
+        msgid,
+        "_G.__refmd_set_display_lines(...)",
+        vec![Value::Bool(enabled)],
     )
 }
 
@@ -274,6 +304,39 @@ pub fn encode_apply_diff_with_input(
     )
 }
 
+/// Encodes `_G.__refmd_switch_buffer(doc_key, start, end, lines, cursor)` so
+/// each open document keeps its own Neovim buffer (undo tree, marks, jumplist).
+pub fn encode_switch_buffer(
+    msgid: u64,
+    doc_key: &str,
+    diff: Option<(usize, usize, &[String])>,
+    cursor: Option<(usize, usize)>,
+) -> Vec<u8> {
+    let (start_val, end_val, lines_val) = match diff {
+        Some((start, end, lines)) => (
+            Value::Uint(start as u64),
+            Value::Uint(end as u64),
+            Value::Array(lines.iter().map(|s| Value::from(s.as_str())).collect()),
+        ),
+        None => (Value::Nil, Value::Nil, Value::Nil),
+    };
+    let cursor_val = match cursor {
+        Some((row, col)) => Value::Array(vec![Value::Uint(row as u64), Value::Uint(col as u64)]),
+        None => Value::Nil,
+    };
+    encode_exec_lua(
+        msgid,
+        "return _G.__refmd_switch_buffer(...)",
+        vec![
+            Value::from(doc_key),
+            start_val,
+            end_val,
+            lines_val,
+            cursor_val,
+        ],
+    )
+}
+
 /// Bootstrap Lua installed once after Neovim starts.
 ///
 /// Reports cursor, mode, and visual selection via `refmd_state` notifications,
@@ -282,6 +345,11 @@ pub fn encode_apply_diff_with_input(
 pub const BOOTSTRAP_LUA: &str = r#"
 vim.opt.ignorecase = true
 vim.opt.smartcase = true
+vim.opt.hlsearch = true
+vim.opt.incsearch = true
+vim.opt.inccommand = "nosplit"
+vim.opt.wrap = true
+vim.opt.linebreak = true
 vim.opt.swapfile = false
 vim.opt.backup = false
 vim.opt.writebackup = false
@@ -292,6 +360,53 @@ vim.bo.filetype = "markdown"
 pcall(vim.api.nvim_buf_set_name, 0, "refmd://document.md")
 vim.g.mapleader = " "
 
+local function collect_search_matches(cur_row)
+  local cmdtype = vim.fn.getcmdtype()
+  local pat = nil
+  if cmdtype == "/" or cmdtype == "?" then
+    pat = vim.fn.getcmdline()
+  elseif vim.v.hlsearch == 1 then
+    pat = vim.fn.getreg("/")
+  end
+  if not pat or pat == "" then
+    return nil
+  end
+  local total = vim.api.nvim_buf_line_count(0)
+  local first_row = math.max(1, cur_row - 120)
+  local last_row = math.min(total, cur_row + 120)
+  local lines = vim.api.nvim_buf_get_lines(0, first_row - 1, last_row, false)
+  local matches = {}
+  for idx, text in ipairs(lines) do
+    local col = 0
+    local guard = 0
+    while col < #text and guard < 64 and #matches < 200 do
+      guard = guard + 1
+      local ok, res = pcall(vim.fn.matchstrpos, text, pat, col)
+      if not ok or type(res) ~= "table" then
+        break
+      end
+      local s, e = res[2], res[3]
+      if not s or s < 0 then
+        break
+      end
+      if e > s then
+        table.insert(matches, { first_row + idx - 2, s, e })
+        col = e
+      else
+        local nxt = vim.fn.byteidx(text, vim.fn.charidx(text, s) + 1)
+        if nxt <= s then
+          break
+        end
+        col = nxt
+      end
+    end
+    if #matches >= 200 then
+      break
+    end
+  end
+  return matches
+end
+
 local function notify_state()
   local mode = vim.api.nvim_get_mode().mode
   local pos = vim.api.nvim_win_get_cursor(0)
@@ -300,25 +415,66 @@ local function notify_state()
     local v = vim.fn.getpos("v")
     sel = { v[2], v[3] - 1, pos[1], pos[2] }
   end
+  local search = collect_search_matches(pos[1])
   vim.rpcnotify(0, "refmd_state", {
     mode = mode,
     line = pos[1] - 1,
     col = pos[2],
     selection = sel,
+    search = search,
   })
 end
 
 _G.__refmd_applying = false
+_G.__refmd_buffers = {}
+_G.__refmd_active_doc = nil
 
-vim.api.nvim_buf_attach(0, false, {
-  on_lines = function(_, buf, _, first, last, new_last)
-    if _G.__refmd_applying then
-      return
+local function attach_buf(buf)
+  vim.bo[buf].buftype = "acwrite"
+  vim.bo[buf].filetype = "markdown"
+  vim.bo[buf].swapfile = false
+  vim.api.nvim_buf_attach(buf, false, {
+    on_lines = function(_, b, _, first, last, new_last)
+      if _G.__refmd_applying or b ~= vim.api.nvim_get_current_buf() then
+        return
+      end
+      local lines = vim.api.nvim_buf_get_lines(b, first, new_last, false)
+      vim.rpcnotify(0, "refmd_lines", { first, last, lines })
+    end,
+  })
+end
+
+attach_buf(vim.api.nvim_get_current_buf())
+
+_G.__refmd_switch_buffer = function(doc_key, start_line, end_line, replacement, cursor)
+  local buf = _G.__refmd_buffers[doc_key]
+  if not buf or not vim.api.nvim_buf_is_valid(buf) then
+    if _G.__refmd_active_doc == nil then
+      buf = vim.api.nvim_get_current_buf()
+    else
+      buf = vim.api.nvim_create_buf(true, false)
+      attach_buf(buf)
     end
-    local lines = vim.api.nvim_buf_get_lines(buf, first, new_last, false)
-    vim.rpcnotify(0, "refmd_lines", { first, last, lines })
-  end,
-})
+    pcall(vim.api.nvim_buf_set_name, buf, "refmd://" .. tostring(doc_key) .. ".md")
+    _G.__refmd_buffers[doc_key] = buf
+  end
+  _G.__refmd_active_doc = doc_key
+  if vim.api.nvim_get_current_buf() ~= buf then
+    vim.api.nvim_set_current_buf(buf)
+  end
+  if replacement ~= nil and replacement ~= vim.NIL then
+    return _G.__refmd_apply_diff(start_line, end_line, replacement, cursor, nil)
+  end
+  if cursor ~= nil and cursor ~= vim.NIL then
+    local total = vim.api.nvim_buf_line_count(0)
+    local row = math.max(1, math.min(cursor[1] + 1, total))
+    local line_text = vim.api.nvim_buf_get_lines(0, row - 1, row, false)[1] or ""
+    local col = math.max(0, math.min(cursor[2], #line_text))
+    pcall(vim.api.nvim_win_set_cursor, 0, { row, col })
+  end
+  notify_state()
+  return vim.api.nvim_buf_get_changedtick(0)
+end
 
 _G.__refmd_apply_diff = function(start_line, end_line, replacement, cursor, after_input)
   local was_empty = (
@@ -435,9 +591,15 @@ vim.api.nvim_create_autocmd("TextYankPost", {
   end,
 })
 vim.api.nvim_create_autocmd(
-  { "CursorMoved", "CursorMovedI", "ModeChanged", "TextChanged", "TextChangedI" },
+  { "CursorMoved", "CursorMovedI", "ModeChanged", "TextChanged", "TextChangedI", "CmdlineChanged" },
   { group = grp, callback = notify_state }
 )
+vim.api.nvim_create_autocmd("CmdlineLeave", {
+  group = grp,
+  callback = function()
+    vim.schedule(notify_state)
+  end,
+})
 vim.on_key(function()
   vim.schedule(function()
     local m = vim.api.nvim_get_mode().mode
@@ -476,6 +638,118 @@ vim.keymap.set("n", "<leader>ff", function() vim.rpcnotify(0, "refmd_action", { 
 vim.keymap.set("n", "<leader>fg", function() vim.rpcnotify(0, "refmd_action", { action = "search_all" }) end)
 vim.keymap.set("n", "<leader>e", function() vim.rpcnotify(0, "refmd_action", { action = "toggle_sidebar" }) end)
 
+_G.__refmd_has_display_lines = false
+_G.__refmd_set_display_lines = function(enabled)
+  _G.__refmd_has_display_lines = enabled == true
+end
+
+local function refmd_stdio_chan()
+  for _, ch in ipairs(vim.api.nvim_list_chans()) do
+    if ch.stream == "stdio" then
+      return ch.id
+    end
+  end
+  return 1
+end
+
+_G.__refmd_display_motion = function(motion, motion_kind, fallback_keys)
+  local count = vim.v.count1
+  local mode = vim.api.nvim_get_mode().mode
+  if _G.__refmd_has_display_lines then
+    local pos = vim.api.nvim_win_get_cursor(0)
+    local ok, res = pcall(vim.rpcrequest, refmd_stdio_chan(), "refmd_display_motion", {
+      motion = motion,
+      count = count,
+      mode = mode,
+      line = pos[1] - 1,
+      col = pos[2],
+    })
+    if ok and type(res) == "table" and type(res[1]) == "number" and type(res[2]) == "number" then
+      local total = vim.api.nvim_buf_line_count(0)
+      local target_row = math.max(1, math.min(res[1] + 1, total))
+      local line_text = vim.api.nvim_buf_get_lines(0, target_row - 1, target_row, false)[1] or ""
+      local target_col = math.max(0, math.min(res[2], #line_text))
+      if mode == "no" then
+        if motion_kind == "inclusive" and #line_text > 0 then
+          vim.cmd("normal! v")
+        elseif motion_kind == "linewise" then
+          vim.cmd("normal! V")
+        end
+      end
+      pcall(vim.api.nvim_win_set_cursor, 0, { target_row, target_col })
+      notify_state()
+      return
+    end
+  end
+  local prefix = count > 1 and tostring(count) or ""
+  if mode == "no" and motion_kind == "inclusive" then
+    vim.cmd("normal! v" .. prefix .. fallback_keys)
+  elseif mode == "no" and motion_kind == "linewise" then
+    vim.cmd("normal! V" .. prefix .. fallback_keys)
+  else
+    vim.cmd("normal! " .. prefix .. fallback_keys)
+  end
+  notify_state()
+end
+
+local display_motions = {
+  { { "gj", "g<Down>", "<Plug>(refmd-gj)" }, "down", "exclusive", "gj" },
+  { { "gk", "g<Up>", "<Plug>(refmd-gk)" }, "up", "exclusive", "gk" },
+  { { "g0", "g<Home>", "<Plug>(refmd-g0)" }, "home", "exclusive", "g0" },
+  { { "g^", "<Plug>(refmd-g^)" }, "first_non_blank", "exclusive", "g^" },
+  { { "g$", "g<End>", "<Plug>(refmd-g$)" }, "end", "inclusive", "g$" },
+  { { "gm", "<Plug>(refmd-gm)" }, "middle", "exclusive", "gm" },
+  { { "H", "<Plug>(refmd-H)" }, "viewport_top", "linewise", "H" },
+  { { "M", "<Plug>(refmd-M)" }, "viewport_middle", "linewise", "M" },
+  { { "L", "<Plug>(refmd-L)" }, "viewport_bottom", "linewise", "L" },
+}
+for _, spec in ipairs(display_motions) do
+  local keys, motion, motion_kind, fallback = spec[1], spec[2], spec[3], spec[4]
+  for _, lhs in ipairs(keys) do
+    vim.keymap.set({ "n", "x", "o" }, lhs, function()
+      _G.__refmd_display_motion(motion, motion_kind, fallback)
+    end, { silent = true })
+  end
+end
+
+local function editor_action(name, count)
+  vim.rpcnotify(0, "refmd_editor_action", { action = name, count = count or 1 })
+end
+
+vim.keymap.set({ "n", "x" }, "zz", function()
+  pcall(vim.cmd, "normal! zz")
+  editor_action("scroll_center", 1)
+end, { silent = true })
+vim.keymap.set({ "n", "x" }, "zt", function()
+  pcall(vim.cmd, "normal! zt")
+  editor_action("scroll_top", 1)
+end, { silent = true })
+vim.keymap.set({ "n", "x" }, "zb", function()
+  pcall(vim.cmd, "normal! zb")
+  editor_action("scroll_bottom", 1)
+end, { silent = true })
+vim.keymap.set({ "n", "x" }, "<C-e>", function()
+  local c = vim.v.count1
+  pcall(vim.cmd, "normal! " .. tostring(c) .. "\5")
+  editor_action("scroll_down_lines", c)
+end, { silent = true })
+vim.keymap.set({ "n", "x" }, "<C-y>", function()
+  local c = vim.v.count1
+  pcall(vim.cmd, "normal! " .. tostring(c) .. "\25")
+  editor_action("scroll_up_lines", c)
+end, { silent = true })
+vim.keymap.set("n", "za", function() editor_action("fold_toggle", 1) end, { silent = true })
+vim.keymap.set("n", "zo", function() editor_action("fold_open", 1) end, { silent = true })
+vim.keymap.set("n", "zc", function() editor_action("fold_close", 1) end, { silent = true })
+vim.keymap.set("n", "zR", function() editor_action("fold_open_all", 1) end, { silent = true })
+vim.keymap.set("n", "zM", function() editor_action("fold_close_all", 1) end, { silent = true })
+
+vim.notify = function(msg, _level, _opts)
+  if msg ~= nil then
+    vim.rpcnotify(0, "refmd_notify", { message = tostring(msg) })
+  end
+end
+
 _G.__refmd_load_user_config = function(init_lua, plugins)
   local compile = loadstring or load
   if type(plugins) == "table" then
@@ -509,6 +783,41 @@ _G.__refmd_load_user_config = function(init_lua, plugins)
 end
 
 action_cmd("RefmdSave", "save")
+action_cmd("RefmdClose", "close_pane")
+action_cmd("RefmdSaveClose", "save_and_close")
+action_cmd("RefmdVsplit", "vsplit")
+action_cmd("RefmdHsplit", "hsplit")
+action_cmd("RefmdNextTab", "next_tab")
+action_cmd("RefmdPrevTab", "prev_tab")
+
+local cmd_aliases = {
+  q = "RefmdClose",
+  quit = "RefmdClose",
+  qa = "RefmdClose",
+  qall = "RefmdClose",
+  bd = "RefmdClose",
+  bdelete = "RefmdClose",
+  wq = "RefmdSaveClose",
+  x = "RefmdSaveClose",
+  xit = "RefmdSaveClose",
+  vsp = "RefmdVsplit",
+  vsplit = "RefmdVsplit",
+  sp = "RefmdHsplit",
+  split = "RefmdHsplit",
+  bn = "RefmdNextTab",
+  bnext = "RefmdNextTab",
+  bp = "RefmdPrevTab",
+  bprevious = "RefmdPrevTab",
+  bprev = "RefmdPrevTab",
+}
+for lhs, rhs in pairs(cmd_aliases) do
+  vim.keymap.set("ca", lhs, function()
+    if vim.fn.getcmdtype() == ":" and vim.fn.getcmdline() == lhs then
+      return rhs
+    end
+    return lhs
+  end, { expr = true })
+end
 notify_state()
 "#;
 
@@ -531,6 +840,7 @@ pub fn keystroke_to_nvim(
         "enter" => Some("CR"),
         "backspace" => Some("BS"),
         "delete" => Some("Del"),
+        "insert" => Some("Insert"),
         "tab" => Some("Tab"),
         "space" => Some("Space"),
         "up" => Some("Up"),
@@ -541,6 +851,18 @@ pub fn keystroke_to_nvim(
         "end" => Some("End"),
         "pageup" => Some("PageUp"),
         "pagedown" => Some("PageDown"),
+        "f1" => Some("F1"),
+        "f2" => Some("F2"),
+        "f3" => Some("F3"),
+        "f4" => Some("F4"),
+        "f5" => Some("F5"),
+        "f6" => Some("F6"),
+        "f7" => Some("F7"),
+        "f8" => Some("F8"),
+        "f9" => Some("F9"),
+        "f10" => Some("F10"),
+        "f11" => Some("F11"),
+        "f12" => Some("F12"),
         _ => None,
     };
     if let Some(name) = special {
@@ -557,11 +879,23 @@ pub fn keystroke_to_nvim(
         return Some(format!("<{mods}{name}>"));
     }
     if control || alt {
-        let base = if key.len() == 1 {
-            key
+        // Prefer shifted symbol `key_char` when available (e.g. `^`, `_`, `]`),
+        // otherwise use the base key and preserve explicit `S-` for letters.
+        let (base, include_shift) = if shift
+            && let Some(ch) = key_char.filter(|s| s.len() == 1)
+            && !ch.chars().next().unwrap().is_ascii_alphabetic()
+        {
+            (ch, false)
+        } else if key.len() == 1 {
+            (key, shift)
         } else {
-            key_char.filter(|s| s.len() == 1)?
+            let ch = key_char.filter(|s| s.len() == 1)?;
+            (
+                ch,
+                shift && ch.chars().next().unwrap().is_ascii_alphabetic(),
+            )
         };
+        let base_str = if base == "<" { "LT" } else { base };
         let mut mods = String::new();
         if control {
             mods.push_str("C-");
@@ -569,7 +903,10 @@ pub fn keystroke_to_nvim(
         if alt {
             mods.push_str("M-");
         }
-        return Some(format!("<{mods}{base}>"));
+        if include_shift {
+            mods.push_str("S-");
+        }
+        return Some(format!("<{mods}{base_str}>"));
     }
     if let Some(text) = key_char
         && !text.is_empty()
@@ -639,6 +976,18 @@ mod tests {
         assert_eq!(
             keystroke_to_nvim("c", None, false, false, true, false),
             None
+        );
+        assert_eq!(
+            keystroke_to_nvim("f5", None, false, false, false, false).as_deref(),
+            Some("<F5>")
+        );
+        assert_eq!(
+            keystroke_to_nvim("j", None, false, true, false, true).as_deref(),
+            Some("<M-S-j>")
+        );
+        assert_eq!(
+            keystroke_to_nvim("6", Some("^"), true, false, false, true).as_deref(),
+            Some("<C-^>")
         );
     }
 

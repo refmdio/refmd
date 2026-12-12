@@ -165,6 +165,10 @@ impl NvimRuntime for TestNvimRuntime {
         self.inner.sync_text(text, cursor);
     }
 
+    fn switch_document(&self, doc_key: &str, text: &str, cursor: Option<(usize, usize)>) {
+        self.inner.switch_document(doc_key, text, cursor);
+    }
+
     fn sync_text_and_input(&self, text: &str, cursor: Option<(usize, usize)>, keys: &str) {
         <DesktopNvim as NvimRuntime>::sync_text_and_input(self.inner.as_ref(), text, cursor, keys);
     }
@@ -175,6 +179,14 @@ impl NvimRuntime for TestNvimRuntime {
 
     fn set_clipboard(&self, text: &str, keys: Option<&str>) {
         self.inner.set_clipboard(text, keys);
+    }
+
+    fn respond_display_motion(&self, msgid: u64, target: Option<(usize, usize)>) {
+        self.inner.respond_display_motion(msgid, target);
+    }
+
+    fn set_viewport(&self, cols: u64, rows: u64, has_display_lines: bool) {
+        self.inner.set_viewport(cols, rows, has_display_lines);
     }
 
     fn drain_events(&self) -> Vec<crate::shared::nvim::NvimEvent> {
@@ -199,6 +211,14 @@ struct NvimEditorHarness {
 
 impl NvimEditorHarness {
     fn start(cx: &mut TestAppContext, initial_text: &str) -> Option<Self> {
+        Self::start_with_config(cx, initial_text, crate::shared::nvim::NvimConfig::default())
+    }
+
+    fn start_with_config(
+        cx: &mut TestAppContext,
+        initial_text: &str,
+        config: crate::shared::nvim::NvimConfig,
+    ) -> Option<Self> {
         let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let nvim_dir = manifest_dir.join("../../priv/static/nvim");
         let wasm = nvim_dir.join("nvim-opt.wasm");
@@ -208,7 +228,8 @@ impl NvimEditorHarness {
         }
         let runtime_dir = tempfile::tempdir().unwrap();
         extract_runtime(&runtime_tar, runtime_dir.path()).unwrap();
-        let nvim = Rc::new(DesktopNvim::start(&wasm, runtime_dir.path()).unwrap());
+        let nvim =
+            Rc::new(DesktopNvim::start_with_config(&wasm, runtime_dir.path(), config).unwrap());
         let runtime = TestNvimRuntime::new(nvim);
 
         cx.update(|cx| {
@@ -382,6 +403,10 @@ impl NvimEditorHarness {
         cx.read(|cx| self.editor.read(cx).body().read(cx).value().to_string())
     }
 
+    fn state(&self, cx: &TestAppContext) -> crate::shared::nvim::NvimState {
+        cx.read(|cx| self.editor.read(cx).nvim_state().clone())
+    }
+
     fn body_cursor_pos(&self, cx: &TestAppContext) -> (usize, usize) {
         cx.read(|cx| {
             let body = self.editor.read(cx).body().read(cx);
@@ -452,7 +477,7 @@ impl NvimEditorHarness {
         let editor_focused = self.is_editor_focused(cx);
         assert!(editor_focused, "editor lost focus completely");
         match expected_mode {
-            NvimMode::Insert | NvimMode::Replace => {
+            NvimMode::Insert => {
                 assert!(
                     body_focused,
                     "Insert/Replace mode MUST focus GPUI body so the Insert cursor is visible (status={actual_status:?})"
@@ -897,4 +922,657 @@ fn editor_nvim_external_change_during_normal_and_insert(cx: &mut TestAppContext)
     .unwrap();
     h.pump(cx, Duration::from_millis(120));
     h.assert_state(cx, "one\ntwo\nthree", NvimMode::Normal, Some((0, 0)));
+}
+
+#[gpui_kit::test]
+fn editor_nvim_display_line_motions_follow_gpui_soft_wrap(cx: &mut TestAppContext) {
+    // A single logical line long enough to wrap onto multiple visual lines
+    // inside the 900px editor column (far narrower than Neovim's old 120-col
+    // hardcoded grid), followed by a second logical line.
+    let long_line = (0..30)
+        .map(|i| format!("word{i:02}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let initial = format!("{long_line}\nsecond line");
+    let Some(h) = NvimEditorHarness::start(cx, &initial) else {
+        return;
+    };
+    h.assert_state(cx, &initial, NvimMode::Normal, Some((0, 0)));
+
+    // Verify GPUI actually soft-wrapped logical line 0 onto >= 2 visual lines.
+    let (y0, y_end_of_line0, line_h) = cx.read(|cx| {
+        let body = h.editor.read(cx).body().read(cx);
+        let b0 = body.range_to_bounds(&(0..0)).expect("row 0 start bounds");
+        let end = long_line.len().saturating_sub(1);
+        let be = body.range_to_bounds(&(end..end)).expect("row 0 end bounds");
+        (b0.origin.y, be.origin.y, b0.size.height)
+    });
+    assert!(
+        y_end_of_line0 > y0 + line_h * 0.5,
+        "expected logical line 0 to soft-wrap across multiple visual lines (y0={y0:?}, y_end={y_end_of_line0:?})"
+    );
+
+    // Move right 4 chars, then press `gj`: must stay on logical line 0 and land
+    // on visual line 2 (y == y0 + line_h), NOT jump to logical line 1 or col 120.
+    h.press(cx, "4");
+    h.press(cx, "l");
+    assert!(h.wait_until(cx, Duration::from_secs(3), |ed, _| {
+        ed.nvim_state().line == 0 && ed.nvim_state().col == 4
+    }));
+
+    h.press(cx, "g");
+    h.press(cx, "j");
+    assert!(
+        h.wait_until(cx, Duration::from_secs(3), |ed, _| {
+            ed.nvim_state().line == 0 && ed.nvim_state().col > 4
+        }),
+        "expected `gj` to advance within wrapped logical line 0, got {:?}",
+        h.state(cx)
+    );
+    let col_after_gj = h.state(cx).col;
+    let y_after_gj = cx.read(|cx| {
+        let body = h.editor.read(cx).body().read(cx);
+        body.range_to_bounds(&(col_after_gj..col_after_gj))
+            .unwrap()
+            .origin
+            .y
+    });
+    assert!(
+        (f32::from(y_after_gj) - f32::from(y0 + line_h)).abs() < f32::from(line_h) * 0.4,
+        "expected `gj` to land on visual line 2 (y0={y0:?}, line_h={line_h:?}, y_after_gj={y_after_gj:?})"
+    );
+
+    // `g0` moves to the start of visual line 2 (strictly > 0, still on y_after_gj).
+    h.press(cx, "g");
+    h.press(cx, "0");
+    assert!(
+        h.wait_until(cx, Duration::from_secs(3), |ed, _| {
+            ed.nvim_state().line == 0
+                && ed.nvim_state().col > 0
+                && ed.nvim_state().col < col_after_gj
+        }),
+        "expected `g0` to land on start of visual line 2, got {:?}",
+        h.state(cx)
+    );
+    let vis2_start = h.state(cx).col;
+    let y_vis2_start = cx.read(|cx| {
+        h.editor
+            .read(cx)
+            .body()
+            .read(cx)
+            .range_to_bounds(&(vis2_start..vis2_start))
+            .unwrap()
+            .origin
+            .y
+    });
+    assert!(
+        (f32::from(y_vis2_start) - f32::from(y_after_gj)).abs() < 2.0,
+        "expected `g0` to stay on visual line 2"
+    );
+
+    // `g$` moves to the last character of visual line 2 without spilling to visual line 3.
+    h.press(cx, "g");
+    h.press(cx, "$");
+    assert!(
+        h.wait_until(cx, Duration::from_secs(3), |ed, _| {
+            ed.nvim_state().line == 0 && ed.nvim_state().col > vis2_start
+        }),
+        "expected `g$` to land on end of visual line 2, got {:?}",
+        h.state(cx)
+    );
+    let vis2_end = h.state(cx).col;
+    let y_vis2_end = cx.read(|cx| {
+        h.editor
+            .read(cx)
+            .body()
+            .read(cx)
+            .range_to_bounds(&(vis2_end..vis2_end))
+            .unwrap()
+            .origin
+            .y
+    });
+    assert!(
+        (f32::from(y_vis2_end) - f32::from(y_after_gj)).abs() < 2.0,
+        "expected `g$` to stay on visual line 2 (y={y_vis2_end:?} vs {y_after_gj:?})"
+    );
+
+    // `gk` moves back up to visual line 1 (still pinned near the right edge after `g$`).
+    h.press(cx, "g");
+    h.press(cx, "k");
+    assert!(
+        h.wait_until(cx, Duration::from_secs(3), |ed, _| {
+            ed.nvim_state().line == 0 && ed.nvim_state().col < vis2_start
+        }),
+        "expected `gk` to move back to visual line 1, got {:?}",
+        h.state(cx)
+    );
+    let vis1_col = h.state(cx).col;
+    let y_vis1 = cx.read(|cx| {
+        h.editor
+            .read(cx)
+            .body()
+            .read(cx)
+            .range_to_bounds(&(vis1_col..vis1_col))
+            .unwrap()
+            .origin
+            .y
+    });
+    assert!(
+        (f32::from(y_vis1) - f32::from(y0)).abs() < 2.0,
+        "expected `gk` to land on visual line 1 (y={y_vis1:?} vs y0={y0:?})"
+    );
+
+    // Operator-pending `dg$` from col 0 deletes ONLY visual line 1 inclusively,
+    // leaving visual line 2+ and logical line 1 intact!
+    h.press(cx, "g");
+    h.press(cx, "0");
+    assert!(h.wait_until(cx, Duration::from_secs(3), |ed, _| {
+        ed.nvim_state().line == 0 && ed.nvim_state().col == 0
+    }));
+    h.press(cx, "d");
+    h.press(cx, "g");
+    h.press(cx, "$");
+    assert!(
+        h.wait_until(cx, Duration::from_secs(3), |ed, cx| {
+            ed.body().read(cx).value().as_ref() != initial.as_str()
+        }),
+        "expected `dg$` to delete visual line 1"
+    );
+    let after_dg_dollar = h.body_text(cx);
+    assert!(
+        after_dg_dollar.starts_with(&long_line[vis2_start..]),
+        "expected `dg$` to delete exactly visual line 1 (0..{vis2_start}), got {after_dg_dollar:?}"
+    );
+    assert!(
+        after_dg_dollar.ends_with("\nsecond line"),
+        "expected second logical line to stay intact"
+    );
+}
+
+#[gpui_kit::test]
+fn editor_nvim_display_line_motions_japanese_multibyte(cx: &mut TestAppContext) {
+    let jp = "あいうえおかきくけこさしすせそたちつてとなにぬねのはひふへほまみむめもやゆよらりるれろわをん".repeat(3);
+    let Some(h) = NvimEditorHarness::start(cx, &jp) else {
+        return;
+    };
+    h.assert_state(cx, &jp, NvimMode::Normal, Some((0, 0)));
+
+    let (y0, line_h) = cx.read(|cx| {
+        let b = h
+            .editor
+            .read(cx)
+            .body()
+            .read(cx)
+            .range_to_bounds(&(0..0))
+            .unwrap();
+        (b.origin.y, b.size.height)
+    });
+
+    // `gj` on wrapped Japanese text lands on visual line 2 at a valid UTF-8 boundary.
+    h.press(cx, "g");
+    h.press(cx, "j");
+    assert!(
+        h.wait_until(cx, Duration::from_secs(3), |ed, _| {
+            ed.nvim_state().line == 0 && ed.nvim_state().col > 0
+        }),
+        "expected `gj` to advance on wrapped Japanese line, got {:?}",
+        h.state(cx)
+    );
+    let col2 = h.state(cx).col;
+    assert!(jp.is_char_boundary(col2));
+    let y2 = cx.read(|cx| {
+        h.editor
+            .read(cx)
+            .body()
+            .read(cx)
+            .range_to_bounds(&(col2..col2))
+            .unwrap()
+            .origin
+            .y
+    });
+    assert!(
+        y2 > y0 + line_h * 0.5,
+        "expected `gj` on Japanese text to move down a visual line (y0={y0:?}, y2={y2:?})"
+    );
+
+    // `g$` stays on visual line 2 at a valid UTF-8 boundary.
+    h.press(cx, "g");
+    h.press(cx, "$");
+    assert!(
+        h.wait_until(cx, Duration::from_secs(3), |ed, _| {
+            ed.nvim_state().line == 0 && ed.nvim_state().col > col2
+        }),
+        "expected `g$` to move to end of Japanese visual line 2"
+    );
+    let end2 = h.state(cx).col;
+    assert!(jp.is_char_boundary(end2));
+    let y_end2 = cx.read(|cx| {
+        h.editor
+            .read(cx)
+            .body()
+            .read(cx)
+            .range_to_bounds(&(end2..end2))
+            .unwrap()
+            .origin
+            .y
+    });
+    assert!((f32::from(y_end2) - f32::from(y2)).abs() < 2.0);
+}
+
+#[gpui_kit::test]
+fn editor_nvim_replace_mode_overwrites_and_backspace_restores(cx: &mut TestAppContext) {
+    let Some(h) = NvimEditorHarness::start(cx, "hello world") else {
+        return;
+    };
+    h.assert_state(cx, "hello world", NvimMode::Normal, Some((0, 0)));
+
+    h.press(cx, "R");
+    h.wait_mode(cx, NvimMode::Replace);
+    for ch in ["H", "E", "L", "L", "O"] {
+        h.press(cx, ch);
+    }
+    assert!(
+        h.wait_until(cx, Duration::from_secs(3), |ed, cx| {
+            ed.body().read(cx).value().as_ref() == "HELLO world"
+        }),
+        "expected `R` to overwrite live, got {:?}",
+        h.body_text(cx)
+    );
+    // Backspace in Replace mode restores overwritten original characters.
+    h.press(cx, "backspace");
+    h.press(cx, "backspace");
+    assert!(
+        h.wait_until(cx, Duration::from_secs(3), |ed, cx| {
+            ed.body().read(cx).value().as_ref() == "HELlo world"
+        }),
+        "expected `<BS>` in Replace mode to restore original chars, got {:?}",
+        h.body_text(cx)
+    );
+    h.press(cx, "escape");
+    h.wait_mode(cx, NvimMode::Normal);
+    assert_eq!(h.body_text(cx), "HELlo world");
+}
+
+#[gpui_kit::test]
+fn editor_nvim_insert_ctrl_r_registers_expression_and_ctrl_o(cx: &mut TestAppContext) {
+    let Some(h) = NvimEditorHarness::start(cx, "alpha beta gamma") else {
+        return;
+    };
+    // Yank "alpha" into named register `a` (`"ayiw`).
+    h.press_seq(cx, &["\"", "a", "y", "i", "w"]);
+    h.pump(cx, Duration::from_millis(120));
+
+    // Enter Insert at end (`A`), type space, then `<C-r>a` to paste register `a`.
+    h.press(cx, "A");
+    h.wait_mode(cx, NvimMode::Insert);
+    h.type_insert(cx, " ");
+    h.press(cx, "ctrl-r");
+    h.press(cx, "a");
+    assert!(
+        h.wait_until(cx, Duration::from_secs(3), |ed, cx| {
+            ed.body().read(cx).value().as_ref() == "alpha beta gamma alpha"
+        }),
+        "expected `<C-r>a` in Insert mode to insert register `a`, got {:?}",
+        h.body_text(cx)
+    );
+
+    // Expression register `<C-r>=2+3<CR>` in Insert mode.
+    h.press(cx, "ctrl-r");
+    h.press(cx, "=");
+    h.wait_mode(cx, NvimMode::Command);
+    h.press_seq(cx, &["2", "+", "3", "enter"]);
+    h.wait_mode(cx, NvimMode::Insert);
+    assert!(
+        h.wait_until(cx, Duration::from_secs(3), |ed, cx| {
+            ed.body().read(cx).value().as_ref() == "alpha beta gamma alpha5"
+        }),
+        "expected `<C-r>=2+3<CR>` to insert `5`, got {:?}",
+        h.body_text(cx)
+    );
+
+    // `<C-o>0` jumps to column 0 while staying in Insert mode, then `<C-o>dw` deletes `alpha `.
+    h.press(cx, "ctrl-o");
+    h.press(cx, "0");
+    h.pump(cx, Duration::from_millis(100));
+    h.press(cx, "ctrl-o");
+    h.press(cx, "d");
+    h.press(cx, "w");
+    assert!(
+        h.wait_until(cx, Duration::from_secs(3), |ed, cx| {
+            ed.body().read(cx).value().as_ref() == "beta gamma alpha5"
+        }),
+        "expected `<C-o>dw` to delete first word while staying in Insert, got {:?}",
+        h.body_text(cx)
+    );
+    h.press(cx, "escape");
+    h.wait_mode(cx, NvimMode::Normal);
+    assert_eq!(h.body_text(cx), "beta gamma alpha5");
+}
+
+#[gpui_kit::test]
+fn editor_nvim_hlsearch_incsearch_substitute_and_confirm(cx: &mut TestAppContext) {
+    let Some(h) = NvimEditorHarness::start(cx, "foo one foo\ntwo foo\nthree") else {
+        return;
+    };
+    // `/foo<CR>` highlights all 3 occurrences in `NvimState.search_matches`.
+    h.press(cx, "/");
+    h.wait_mode(cx, NvimMode::Command);
+    h.press_seq(cx, &["f", "o", "o"]);
+    // Live incsearch populates search_matches BEFORE pressing Enter!
+    assert!(
+        h.wait_until(cx, Duration::from_secs(3), |ed, _| {
+            ed.nvim_state().search_matches.len() == 3
+        }),
+        "expected live incsearch to populate 3 search matches, got {:?}",
+        h.state(cx).search_matches
+    );
+    h.press(cx, "enter");
+    h.wait_mode(cx, NvimMode::Normal);
+    assert_eq!(h.state(cx).search_matches.len(), 3);
+
+    // `:noh<CR>` clears search_matches.
+    h.press(cx, ":");
+    h.wait_mode(cx, NvimMode::Command);
+    h.press_seq(cx, &["n", "o", "h", "enter"]);
+    h.wait_mode(cx, NvimMode::Normal);
+    assert!(
+        h.wait_until(cx, Duration::from_secs(3), |ed, _| {
+            ed.nvim_state().search_matches.is_empty()
+        }),
+        "expected `:noh` to clear search_matches, got {:?}",
+        h.state(cx).search_matches
+    );
+
+    // `:%s/foo/bar/gc<CR>` interactive confirmation: y, n, y.
+    h.press(cx, ":");
+    h.wait_mode(cx, NvimMode::Command);
+    for ch in [
+        "%", "s", "/", "f", "o", "o", "/", "b", "a", "r", "/", "g", "c", "enter",
+    ] {
+        h.press(cx, ch);
+    }
+    h.pump(cx, Duration::from_millis(120));
+    h.press(cx, "y");
+    h.pump(cx, Duration::from_millis(80));
+    h.press(cx, "n");
+    h.pump(cx, Duration::from_millis(80));
+    h.press(cx, "y");
+    assert!(
+        h.wait_until(cx, Duration::from_secs(3), |ed, cx| {
+            ed.body().read(cx).value().as_ref() == "bar one foo\ntwo bar\nthree"
+        }),
+        "expected `:%s/foo/bar/gc` with y/n/y to replace 1st and 3rd, got {:?}",
+        h.body_text(cx)
+    );
+}
+
+#[gpui_kit::test]
+fn editor_nvim_text_objects_operators_macros_and_visual_block(cx: &mut TestAppContext) {
+    let Some(h) = NvimEditorHarness::start(cx, "say \"hello\" (keep)\n日本語A\n日本語B")
+    else {
+        return;
+    };
+    // `f"` -> `ci"` -> type `world` -> `<Esc>`.
+    h.press_seq(cx, &["f", "\"", "c", "i", "\""]);
+    h.wait_mode(cx, NvimMode::Insert);
+    h.type_insert(cx, "world");
+    h.press(cx, "escape");
+    h.wait_mode(cx, NvimMode::Normal);
+    assert_eq!(h.body_text(cx), "say \"world\" (keep)\n日本語A\n日本語B");
+
+    // `f(` -> `da(` removes `(keep)`.
+    h.press_seq(cx, &["f", "(", "d", "a", "("]);
+    assert!(
+        h.wait_until(cx, Duration::from_secs(3), |ed, cx| {
+            ed.body().read(cx).value().as_ref() == "say \"world\" \n日本語A\n日本語B"
+        }),
+        "expected `da(` to delete `(keep)`, got {:?}",
+        h.body_text(cx)
+    );
+
+    // `0` -> `gUiw` uppercases `say` -> `SAY`.
+    h.press_seq(cx, &["0", "g", "U", "i", "w"]);
+    assert!(
+        h.wait_until(cx, Duration::from_secs(3), |ed, cx| {
+            ed.body().read(cx).value().as_ref() == "SAY \"world\" \n日本語A\n日本語B"
+        }),
+        "expected `gUiw` to uppercase word, got {:?}",
+        h.body_text(cx)
+    );
+
+    // Visual Block `<C-v>` across Japanese lines 1 and 2 + `I> <Esc>` prefixes both lines!
+    h.press_seq(cx, &["j", "0"]);
+    assert!(h.wait_until(cx, Duration::from_secs(3), |ed, _| {
+        ed.nvim_state().line == 1 && ed.nvim_state().col == 0
+    }));
+    h.press(cx, "ctrl-v");
+    h.wait_mode(cx, NvimMode::VisualBlock);
+    h.press(cx, "j");
+    h.press(cx, "I");
+    h.wait_mode(cx, NvimMode::Insert);
+    h.type_insert(cx, "> ");
+    h.press(cx, "escape");
+    h.wait_mode(cx, NvimMode::Normal);
+    assert!(
+        h.wait_until(cx, Duration::from_secs(3), |ed, cx| {
+            ed.body().read(cx).value().as_ref() == "SAY \"world\" \n> 日本語A\n> 日本語B"
+        }),
+        "expected `<C-v>jI> <Esc>` to prefix both Japanese lines, got {:?}",
+        h.body_text(cx)
+    );
+
+    // Macro `qaA!<Esc>q` on line 1, then `j@a` replays on line 2!
+    h.press_seq(cx, &["q", "a", "A"]);
+    h.wait_mode(cx, NvimMode::Insert);
+    h.type_insert(cx, "!");
+    h.press(cx, "escape");
+    h.wait_mode(cx, NvimMode::Normal);
+    h.press(cx, "q");
+    h.press_seq(cx, &["j", "@", "a"]);
+    assert!(
+        h.wait_until(cx, Duration::from_secs(3), |ed, cx| {
+            ed.body().read(cx).value().as_ref() == "SAY \"world\" \n> 日本語A!\n> 日本語B!"
+        }),
+        "expected macro replay `@a` to append `!` to line 2, got {:?}",
+        h.body_text(cx)
+    );
+}
+
+#[gpui_kit::test]
+fn editor_nvim_ex_commands_emit_actions_without_killing_nvim(cx: &mut TestAppContext) {
+    use crate::shared::editor::EditorEvent;
+    use crate::shared::nvim::NvimWorkbenchAction;
+
+    let Some(h) = NvimEditorHarness::start(cx, "stay alive") else {
+        return;
+    };
+    let actions: Rc<RefCell<Vec<NvimWorkbenchAction>>> = Rc::new(RefCell::new(Vec::new()));
+    let actions_sub = actions.clone();
+    let _sub = cx.update_window(h.window, |_, _, cx| {
+        cx.subscribe(&h.editor, move |_, event: &EditorEvent, _| {
+            if let EditorEvent::NvimAction(act) = event {
+                actions_sub.borrow_mut().push(act.clone());
+            }
+        })
+    });
+
+    for (cmd, expected) in [
+        ("q", NvimWorkbenchAction::ClosePane),
+        ("wq", NvimWorkbenchAction::SaveAndClose),
+        ("vsp", NvimWorkbenchAction::Vsplit),
+        ("sp", NvimWorkbenchAction::Hsplit),
+        ("bn", NvimWorkbenchAction::NextTab),
+        ("bp", NvimWorkbenchAction::PrevTab),
+    ] {
+        let before = actions.borrow().len();
+        h.press(cx, ":");
+        h.wait_mode(cx, NvimMode::Command);
+        for ch in cmd.chars() {
+            h.press(cx, &ch.to_string());
+        }
+        h.press(cx, "enter");
+        assert!(
+            h.wait_until(cx, Duration::from_secs(3), |_, _| {
+                actions.borrow().len() > before
+            }),
+            "expected `:{cmd}` to emit {expected:?}"
+        );
+        assert_eq!(actions.borrow().last(), Some(&expected));
+    }
+
+    // Neovim must STILL be alive and editable after `:q` / `:wq`!
+    h.press(cx, "x");
+    assert!(
+        h.wait_until(cx, Duration::from_secs(3), |ed, cx| {
+            ed.body().read(cx).value().as_ref() == "tay alive"
+        }),
+        "expected Neovim to remain alive after `:q`/`:wq`, got {:?}",
+        h.body_text(cx)
+    );
+}
+
+#[gpui_kit::test]
+fn editor_nvim_per_document_buffers_preserve_undo_and_marks(cx: &mut TestAppContext) {
+    let Some(h) = NvimEditorHarness::start(cx, "docA line0\ndocA line1\ndocA line2") else {
+        return;
+    };
+    // Edit Doc A (delete line 0 -> undo history entry 1) and set mark `a` on line 1 ("docA line2").
+    h.press_seq(cx, &["d", "d"]);
+    assert!(h.wait_until(cx, Duration::from_secs(3), |ed, cx| {
+        ed.body().read(cx).value().as_ref() == "docA line1\ndocA line2"
+    }));
+    h.press_seq(cx, &["j", "m", "a"]);
+    h.pump(cx, Duration::from_millis(120));
+    assert_eq!(h.state(cx).line, 1);
+
+    // Blur DOC_A (as happens when switching tabs), switch the shared Neovim
+    // runtime to a second document buffer ("doc-b"), edit it, and then re-focus
+    // DOC_A so DocumentEditor calls `switch_document` back to DOC_A's buffer.
+    cx.update_window(h.window, |_, window, cx| {
+        window.blur(cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    h.pump(cx, Duration::from_millis(60));
+    h.runtime
+        .switch_document("doc-b", "docB alpha\ndocB beta", Some((0, 0)));
+    std::thread::sleep(Duration::from_millis(120));
+    h.runtime.send_input("dd");
+    std::thread::sleep(Duration::from_millis(150));
+    let _ = h.runtime.drain_events();
+
+    // Re-focus DOC_A — DocumentEditor automatically switches Neovim back to
+    // DOC_A's preserved buffer!
+    cx.update_window(h.window, |_, window, cx| {
+        h.editor.update(cx, |ed, cx| {
+            ed.body().update(cx, |body, cx| body.focus(window, cx));
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+    h.pump(cx, Duration::from_millis(200));
+
+    // Jump to line 0, then `'a` MUST jump back to mark `a` (line 1), AND `u` MUST
+    // undo DOC_A's `dd` (restoring "docA line0")!
+    h.press_seq(cx, &["g", "g"]);
+    assert!(h.wait_until(cx, Duration::from_secs(3), |ed, _| {
+        ed.nvim_state().line == 0
+    }));
+    h.press_seq(cx, &["'", "a"]);
+    assert!(
+        h.wait_until(cx, Duration::from_secs(3), |ed, _| {
+            ed.nvim_state().line == 1
+        }),
+        "expected mark `'a` on Doc A to survive switching to Doc B and back, got {:?}",
+        h.state(cx)
+    );
+    h.press(cx, "u");
+    assert!(
+        h.wait_until(cx, Duration::from_secs(3), |ed, cx| {
+            ed.body().read(cx).value().as_ref() == "docA line0\ndocA line1\ndocA line2"
+        }),
+        "expected Doc A undo history to survive switching to Doc B and back, got {:?}",
+        h.body_text(cx)
+    );
+}
+
+#[gpui_kit::test]
+fn editor_nvim_init_lua_operatorfunc_plug_gj_and_vim_notify(cx: &mut TestAppContext) {
+    use crate::shared::nvim::NvimConfig;
+
+    // Realistic core-user `init.lua`:
+    // 1) Comment.nvim-style `operatorfunc` + `g@` (`gc`)
+    // 2) `j` mapped to `<Plug>(refmd-gj)` when count == 0
+    // 3) `vim.notify` message surfaced to RefMD
+    let init_lua = r##"
+_G.my_comment = function()
+  local s = vim.fn.line("'[") - 1
+  local e = vim.fn.line("']")
+  local lines = vim.api.nvim_buf_get_lines(0, s, e, false)
+  for i, l in ipairs(lines) do
+    lines[i] = "# " .. l
+  end
+  vim.api.nvim_buf_set_lines(0, s, e, false, lines)
+end
+vim.keymap.set("n", "gc", function()
+  vim.o.operatorfunc = "v:lua.my_comment"
+  return "g@"
+end, { expr = true })
+vim.keymap.set({ "n", "x" }, "j", function()
+  return vim.v.count == 0 and "<Plug>(refmd-gj)" or "j"
+end, { expr = true, remap = true })
+vim.notify("init.lua loaded!")
+"##;
+    let config = NvimConfig {
+        init_lua: init_lua.to_owned(),
+        plugins: Vec::new(),
+    };
+    let long_line = (0..26)
+        .map(|i| format!("item{i:02}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let initial = format!("{long_line}\nsecond\nthird");
+    let Some(h) = NvimEditorHarness::start_with_config(cx, &initial, config) else {
+        return;
+    };
+    cx.update_window(h.window, |_, window, cx| window.render_frame(cx))
+        .unwrap();
+    h.pump(cx, Duration::from_millis(120));
+
+    // 1) `vim.notify` surfaced in `nvim_state().message`.
+    assert_eq!(
+        h.state(cx).message.as_deref(),
+        Some("init.lua loaded!"),
+        "expected vim.notify from init.lua to surface in NvimState.message"
+    );
+
+    // 2) Bare `j` (count == 0) invokes `<Plug>(refmd-gj)` -> moves onto visual line 2 of line 0!
+    h.press(cx, "j");
+    assert!(
+        h.wait_until(cx, Duration::from_secs(3), |ed, _| {
+            ed.nvim_state().line == 0 && ed.nvim_state().col > 10
+        }),
+        "expected expr-mapped `j` -> `<Plug>(refmd-gj)` to move onto visual line 2, got {:?}",
+        h.state(cx)
+    );
+
+    // 3) Counted `2j` jumps 2 logical lines down to line 2 ("third").
+    h.press_seq(cx, &["2", "j"]);
+    assert!(
+        h.wait_until(cx, Duration::from_secs(3), |ed, _| {
+            ed.nvim_state().line == 2
+        }),
+        "expected counted `2j` to jump 2 logical lines to line 2, got {:?}",
+        h.state(cx)
+    );
+
+    // 4) `g@` / `operatorfunc` (`gck`) comments lines 1 and 2 (`# second`, `# third`)!
+    h.press_seq(cx, &["g", "c", "k"]);
+    assert!(
+        h.wait_until(cx, Duration::from_secs(3), |ed, cx| {
+            ed.body().read(cx).value().ends_with("\n# second\n# third")
+        }),
+        "expected `operatorfunc` + `g@` (`gck`) to comment lines 1..=2, got {:?}",
+        h.body_text(cx)
+    );
 }
