@@ -592,10 +592,10 @@ impl<B: Backend> DocumentEditor<B> {
                             NvimEditorAction::FoldClose => {
                                 body.set_folded(start_line, true, cx);
                             }
-                            NvimEditorAction::FoldToggle => {
-                                if !body.set_folded(start_line, true, cx) {
-                                    body.set_folded(start_line, false, cx);
-                                }
+                            NvimEditorAction::FoldToggle
+                                if !body.set_folded(start_line, true, cx) =>
+                            {
+                                body.set_folded(start_line, false, cx);
                             }
                             _ => {}
                         }

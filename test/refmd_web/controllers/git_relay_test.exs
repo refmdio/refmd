@@ -139,7 +139,9 @@ defmodule RefmdWeb.GitRelayTest do
 
   describe "Socket relay framing over loopback TCP" do
     test "enforces TLS ClientHello+SNI before forwarding bytes to upstream" do
-      {:ok, listen} = :gen_tcp.listen(0, [:binary, active: false, reuseaddr: true, ip: {127, 0, 0, 1}])
+      {:ok, listen} =
+        :gen_tcp.listen(0, [:binary, active: false, reuseaddr: true, ip: {127, 0, 0, 1}])
+
       {:ok, port} = :inet.port(listen)
 
       server_task =
@@ -179,7 +181,9 @@ defmodule RefmdWeb.GitRelayTest do
     end
 
     test "enforces SSH-2.0 banners on both server and client" do
-      {:ok, listen} = :gen_tcp.listen(0, [:binary, active: false, reuseaddr: true, ip: {127, 0, 0, 1}])
+      {:ok, listen} =
+        :gen_tcp.listen(0, [:binary, active: false, reuseaddr: true, ip: {127, 0, 0, 1}])
+
       {:ok, port} = :inet.port(listen)
 
       server_task =

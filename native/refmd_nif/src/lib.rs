@@ -655,8 +655,10 @@ fn og_font_resolver(fonts_dir: &str) -> &'static usvg::FontdbResolver {
 /// bundled fonts in `fonts_dir` plus system fonts.
 #[rustler::nif(schedule = "DirtyCpu")]
 fn render_svg_to_png<'a>(env: Env<'a>, svg: String, fonts_dir: String) -> Term<'a> {
-    let mut options = usvg::Options::default();
-    options.font_family = "IBM Plex Sans".to_owned();
+    let options = usvg::Options {
+        font_family: "IBM Plex Sans".to_owned(),
+        ..Default::default()
+    };
     let resolvers = usvg::Resolvers {
         font: og_font_resolver(&fonts_dir),
         ..Default::default()

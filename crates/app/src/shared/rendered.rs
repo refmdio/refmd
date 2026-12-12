@@ -1615,10 +1615,8 @@ impl<B: Hooks> RenderedEditor<B> {
                         NvimEditorAction::FoldClose => {
                             self.folded_starts.insert(start);
                         }
-                        NvimEditorAction::FoldToggle => {
-                            if !self.folded_starts.remove(&start) {
-                                self.folded_starts.insert(start);
-                            }
+                        NvimEditorAction::FoldToggle if !self.folded_starts.remove(&start) => {
+                            self.folded_starts.insert(start);
                         }
                         _ => {}
                     }

@@ -264,9 +264,9 @@ defmodule RefmdWeb.GitRelay.Policy do
          <<1::8, hs_len::24, hs_body::binary-size(hs_len), _::binary>>,
          expected_host
        ) do
-    with <<_ver::16, _rand::binary-size(32), sid_len::8, _sid::binary-size(sid_len),
-           cs_len::16, _cs::binary-size(cs_len), comp_len::8, _comp::binary-size(comp_len),
-           ext_len::16, exts::binary-size(ext_len)>> <- hs_body do
+    with <<_ver::16, _rand::binary-size(32), sid_len::8, _sid::binary-size(sid_len), cs_len::16,
+           _cs::binary-size(cs_len), comp_len::8, _comp::binary-size(comp_len), ext_len::16,
+           exts::binary-size(ext_len)>> <- hs_body do
       case extract_sni(exts) do
         {:ok, sni} ->
           if String.downcase(sni) == expected_host do
