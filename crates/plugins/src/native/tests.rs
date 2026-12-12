@@ -336,6 +336,7 @@ fn micro_wasi_supports_reactor_init_random_clock_stderr_and_blocks_fs_sockets() 
             templates: Default::default(),
             style: None,
             locales: Default::default(),
+            script: None,
         },
     )
     .unwrap();
@@ -391,6 +392,7 @@ fn micro_wasi_proc_exit_traps_cleanly_without_exiting_host() {
             templates: Default::default(),
             style: None,
             locales: Default::default(),
+            script: None,
         },
     )
     .unwrap();
@@ -405,5 +407,85 @@ fn micro_wasi_proc_exit_traps_cleanly_without_exiting_host() {
         err.message.contains("exited with status 42"),
         "got: {}",
         err.message
+    );
+}
+
+#[test]
+fn js_runtime_executes_embedded_refmd_script_and_captures_logs() {
+    use crate::pack::{PackInput, pack_module};
+    use crate::wasi::LogStream;
+
+    let runtime_wasm_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../plugins/js-runtime/target/wasm32-wasip1/release/refmd_js_runtime.wasm");
+    let Ok(base_wasm) = std::fs::read(&runtime_wasm_path) else {
+        return;
+    };
+    let script = r#"
+        globalThis.__refmd_handle = (method, params) => {
+            if (method === "plugin.activate") {
+                console.log("JS runtime ready!");
+                return { activated: true };
+            }
+            if (method === "command.run") {
+                const now = RefMD.call("time.now");
+                RefMD.log("command ran:", params.command);
+                return { ok: true, command: params.command, hasTime: typeof now === "number" };
+            }
+            throw new Error("unknown method: " + method);
+        };
+    "#;
+    let packed = pack_module(
+        &base_wasm,
+        &PackInput {
+            manifest_json: json!({
+                "id": "com.example.js-smoke",
+                "name": "JS Smoke",
+                "version": "0.1.0",
+                "publisher": "Example",
+                "description": "Runs embedded JS on Boa + Micro-WASI",
+                "format": 1
+            })
+            .to_string(),
+            templates: Default::default(),
+            style: None,
+            locales: Default::default(),
+            script: Some(script.to_owned()),
+        },
+    )
+    .unwrap();
+
+    let runtime = Runtime::new().unwrap();
+    let plugin = runtime.load(&packed).unwrap();
+    let mut instance =
+        Instance::new(&runtime, &plugin, Grants::default(), Recorder::default()).unwrap();
+
+    let act = instance
+        .request("plugin.activate", json!({}), vec![], Duration::from_secs(5))
+        .unwrap();
+    assert_eq!(act, json!({ "activated": true }));
+
+    let cmd = instance
+        .request(
+            "command.run",
+            json!({ "command": "hello" }),
+            vec![],
+            Duration::from_secs(5),
+        )
+        .unwrap();
+    assert_eq!(
+        cmd,
+        json!({ "ok": true, "command": "hello", "hasTime": true })
+    );
+
+    let logs = instance.drain_logs();
+    assert!(
+        logs.iter()
+            .any(|l| l.stream == LogStream::Stderr && l.message.contains("JS runtime ready!")),
+        "expected JS startup log, got: {logs:?}"
+    );
+    assert!(
+        logs.iter()
+            .any(|l| l.stream == LogStream::Stderr && l.message.contains("command ran: hello")),
+        "expected JS command log, got: {logs:?}"
     );
 }

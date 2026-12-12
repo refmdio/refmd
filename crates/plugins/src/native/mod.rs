@@ -135,7 +135,8 @@ impl<S: Services + 'static> Instance<S> {
         let now = Instant::now();
         let state = State {
             services,
-            dispatcher: Dispatcher::new(plugin.manifest.id.clone(), grants),
+            dispatcher: Dispatcher::new(plugin.manifest.id.clone(), grants)
+                .with_script(plugin.manifest.script.clone()),
             limits,
             budget: Duration::MAX,
             resumed: now,

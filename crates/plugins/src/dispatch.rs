@@ -115,6 +115,9 @@ pub struct Dispatcher {
     /// open things and run the client's commands.
     answers_user: bool,
     calls: u32,
+    /// Optional embedded script source from the plugin's own `refmd-script`
+    /// custom section.
+    script: Option<String>,
 }
 
 impl Dispatcher {
@@ -125,7 +128,15 @@ impl Dispatcher {
             context: BTreeSet::new(),
             answers_user: false,
             calls: 0,
+            script: None,
         }
+    }
+
+    /// Attaches the plugin's own embedded `refmd-script` source so script-engine
+    /// runtimes (e.g. TypeScript / JavaScript) can read it via `runtime.script`.
+    pub fn with_script(mut self, script: Option<String>) -> Self {
+        self.script = script;
+        self
     }
 
     /// Starts a request of `method` with `params` that gives the plugin
@@ -184,6 +195,7 @@ impl Dispatcher {
         let reads = self.grants.allows(&Capability::ReadDocuments);
         let writes = self.grants.allows(&Capability::WriteDocuments);
         match method {
+            "runtime.script" => Ok(json!({ "source": self.script })),
             "time.now" => services.time_now(),
             "time.offset" => services.time_offset(),
             // Without `documents:read`, the engine lists and queries the

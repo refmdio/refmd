@@ -13,11 +13,12 @@ use wasmparser::{Parser, Payload};
 use crate::PluginError;
 use crate::manifest::Manifest;
 
-const REFMD_SECTIONS: [&str; 4] = [
+const REFMD_SECTIONS: [&str; 5] = [
     "refmd-plugin",
     "refmd-templates",
     "refmd-style",
     "refmd-locales",
+    "refmd-script",
 ];
 
 /// Inputs packed into a WebAssembly core module as RefMD custom sections.
@@ -31,6 +32,8 @@ pub struct PackInput {
     pub style: Option<String>,
     /// Optional map of BCP-47 language tag -> JSON object of message key -> text.
     pub locales: BTreeMap<String, serde_json::Value>,
+    /// Optional embedded script source (`refmd-script`) for script-engine runtimes.
+    pub script: Option<String>,
 }
 
 /// Packs `input` into `wasm_bytes` as standard WebAssembly custom sections and
@@ -86,6 +89,11 @@ pub fn pack_module(wasm_bytes: &[u8], input: &PackInput) -> Result<Vec<u8>, Plug
             .map_err(|e| PluginError::invalid(format!("locales JSON error: {e}")))?;
         append_custom_section(&mut out, "refmd-locales", &json);
     }
+    if let Some(script) = &input.script
+        && !script.is_empty()
+    {
+        append_custom_section(&mut out, "refmd-script", script.as_bytes());
+    }
 
     // Validate the packed module through the exact same parser RefMD clients use.
     let _ = Manifest::from_module(&out)?;
@@ -98,15 +106,22 @@ pub struct ModuleInspection {
     pub import_modules: Vec<String>,
     pub uses_micro_wasi: bool,
     pub has_reactor_initialize: bool,
+    pub has_script: bool,
 }
 
 /// Inspects a WebAssembly core module's import modules and reactor exports.
 pub fn inspect_module(wasm_bytes: &[u8]) -> Result<ModuleInspection, PluginError> {
     let mut import_modules = std::collections::BTreeSet::new();
     let mut has_reactor_initialize = false;
+    let mut has_script = false;
     for payload in Parser::new(0).parse_all(wasm_bytes) {
         let payload = payload.map_err(|e| PluginError::invalid(format!("invalid wasm: {e}")))?;
         match payload {
+            Payload::CustomSection(section) => {
+                if section.name() == "refmd-script" {
+                    has_script = true;
+                }
+            }
             Payload::ImportSection(reader) => {
                 for group in reader {
                     let group =
@@ -135,6 +150,7 @@ pub fn inspect_module(wasm_bytes: &[u8]) -> Result<ModuleInspection, PluginError
         import_modules: import_modules.into_iter().collect(),
         uses_micro_wasi,
         has_reactor_initialize,
+        has_script,
     })
 }
 
@@ -242,6 +258,7 @@ mod tests {
             templates,
             style: Some(".box { color: red; }".into()),
             locales,
+            script: Some("globalThis.__refmd_handle = () => null;".into()),
         };
         let packed1 = pack_module(&bare, &input).expect("pack 1");
         let manifest1 = Manifest::from_module(&packed1).expect("parse 1");
@@ -251,6 +268,11 @@ mod tests {
             Some("<div>{{title}}</div>")
         );
         assert_eq!(manifest1.style.as_deref(), Some(".box { color: red; }"));
+        assert_eq!(
+            manifest1.script.as_deref(),
+            Some("globalThis.__refmd_handle = () => null;")
+        );
+        assert!(inspect_module(&packed1).expect("inspect").has_script);
 
         // Repacking with updated version replaces the old custom section cleanly.
         let mut input2 = input;

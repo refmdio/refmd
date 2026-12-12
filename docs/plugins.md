@@ -27,12 +27,20 @@ A plugin is one WebAssembly module, which runs unchanged on every platform:
     Documents, attachments, secrets, and network traffic remain exclusively
     behind `refmd::call` capability checks.
   - Reactor modules exporting `_initialize()` (such as Go `GOOS=wasip1
-    -buildmode=c-shared` with `//go:wasmexport`, TinyGo, C/C++ `wasi-sdk`, or
-    Rust `wasm32-wasip1`) are initialized once immediately after instantiation.
+    -buildmode=c-shared` with `//go:wasmexport`, TinyGo, Zig, C/C++ `wasi-sdk`
+    / `zig cc`, or Rust `wasm32-wasip1`) are initialized once immediately after
+    instantiation.
 - Language-agnostic packing & JSON Schema: authors in any language can use
-  `refmd plugin init --lang rust|go|ts`, `refmd plugin pack`, `refmd plugin
-  inspect`, or standard language build scripts (`cargo`, `go generate`,
-  `npm run build`) against `docs/plugins/manifest.schema.json`.
+  `refmd plugin init --lang rust|go|ts|as|zig|c`, `refmd plugin pack`, `refmd
+  plugin inspect`, or standard language build scripts (`cargo`, `go generate`,
+  `npm run build`, `make`) against `docs/plugins/manifest.schema.json`.
+  - **Rust**: `cargo build --target wasm32-wasip1 --release` (or `wasm32-unknown-unknown`) with `refmd-plugin-sdk`.
+  - **Go (standard)**: `GOOS=wasip1 GOARCH=wasm go build -buildmode=c-shared` + `//go:wasmexport` (~4.5 MB, full Go standard library).
+  - **TinyGo (lightweight Go)**: `tinygo build -target=wasip1 -buildmode=c-shared -no-debug -o dist/raw.wasm .` followed by `go run ./cmd/pack` or `refmd plugin pack` (~150–300 KB; best for Web distribution when heavy `reflect` packages are not needed).
+  - **TypeScript / JavaScript**: bundle with `esbuild` (`npm run build`) and embed `dist/bundle.js` into the `refmd-script` custom section of `refmd-js-runtime.wasm` (`plugins/js-runtime`, pure-Rust Boa on Micro-WASI). Inside JS, `RefMD.call(method, params)` invokes host functions and `console.log`/`RefMD.log` stream to RefMD's diagnostic log viewer.
+  - **AssemblyScript**: `asc` compiles TypeScript syntax directly to tiny native WebAssembly (~15–50 KB) with zero JS engine overhead.
+  - **Zig**: `zig build-exe src/main.zig -target wasm32-wasi -fno-entry -rdynamic -O ReleaseSmall` (~3–40 KB).
+  - **C / C++**: `zig cc` or `wasi-sdk` `clang --target=wasm32-wasi -mexec-model=reactor -Os` (~20–100 KB).
 - It carries these custom sections:
 
   | Section | Content |
@@ -41,6 +49,7 @@ A plugin is one WebAssembly module, which runs unchanged on every platform:
   | `refmd-templates` | The templates of the plugin's views (section 5.2), a UTF-8 JSON object of template names and template sources; optional |
   | `refmd-style` | The plugin's stylesheet (section 5.6), UTF-8; optional |
   | `refmd-locales` | The plugin's message catalogs (section 4), a UTF-8 JSON object mapping language tags to `key -> text` objects (merged with `manifest.messages`); optional |
+  | `refmd-script` | Embedded UTF-8 script source (at most 4 MiB) for script-engine runtimes such as `refmd-js-runtime.wasm`, readable by the plugin itself via `runtime.script`; optional |
 
 - The module is at most 32 MiB, and its templates and stylesheet at most
   4 MiB together.

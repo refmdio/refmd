@@ -125,11 +125,14 @@ async fn instantiate(data: &JsValue) -> Result<(), PluginError> {
             .collect(),
     );
     let module = Uint8Array::new(&field(data, "module")).to_vec();
+    let script = crate::manifest::Manifest::from_module(&module)
+        .ok()
+        .and_then(|manifest| manifest.script);
     let channel = Channel::new(&field(data, "channel"))?;
     let origin = scope().location().origin();
     STATE.with(|state| {
         *state.borrow_mut() = Some(State {
-            dispatcher: Dispatcher::new(plugin, grants),
+            dispatcher: Dispatcher::new(plugin, grants).with_script(script),
             services: WorkerServices {
                 channel,
                 origin,

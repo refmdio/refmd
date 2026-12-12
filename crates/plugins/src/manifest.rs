@@ -23,8 +23,13 @@ pub const STYLE_SECTION: &str = "refmd-style";
 /// The custom section of the plugin's message catalogs, a JSON object keyed by
 /// language tag (`{ "en": { ... }, "ja": { ... } }`).
 pub const LOCALES_SECTION: &str = "refmd-locales";
+/// Optional UTF-8 script source embedded for script-runtime plugins (e.g.,
+/// JavaScript / TypeScript running inside `refmd-js-runtime`).
+pub const SCRIPT_SECTION: &str = "refmd-script";
 /// The most bytes of templates and stylesheet together.
 pub const MAX_VIEW_SOURCES: usize = 4 * 1024 * 1024;
+/// The most bytes of an embedded `refmd-script` source.
+pub const MAX_SCRIPT_SIZE: usize = 4 * 1024 * 1024;
 /// The version of views and contributions this client knows (section 4).
 pub const FORMAT: u32 = 1;
 
@@ -58,6 +63,10 @@ pub struct Manifest {
     /// from `refmd-style`, which themes override.
     #[serde(skip)]
     pub style: Option<String>,
+    /// Optional script source from `refmd-script` (for embedded script-engine
+    /// runtimes such as TypeScript / JavaScript).
+    #[serde(skip)]
+    pub script: Option<String>,
 }
 
 /// The contributions a plugin declares (docs/plugins.md, section 6).
@@ -127,7 +136,8 @@ impl Manifest {
         if module.len() > MAX_MODULE_SIZE {
             return Err(PluginError::limit("module larger than 32 MiB"));
         }
-        let (mut manifest, mut templates, mut style, mut locales) = (None, None, None, None);
+        let (mut manifest, mut templates, mut style, mut locales, mut script) =
+            (None, None, None, None, None);
         for payload in wasmparser::Parser::new(0).parse_all(module) {
             let payload = payload.map_err(|error| PluginError::invalid(error.to_string()))?;
             let wasmparser::Payload::CustomSection(section) = payload else {
@@ -138,6 +148,7 @@ impl Manifest {
                 TEMPLATES_SECTION => &mut templates,
                 STYLE_SECTION => &mut style,
                 LOCALES_SECTION => &mut locales,
+                SCRIPT_SECTION => &mut script,
                 _ => continue,
             };
             if slot.replace(section.data()).is_some() {
@@ -152,9 +163,24 @@ impl Manifest {
             .map_err(|error| PluginError::invalid(error.to_string()))?;
         manifest.set_views(templates, style)?;
         manifest.set_locales(locales)?;
+        manifest.set_script(script)?;
         manifest.expand_localized_keys();
         manifest.check()?;
         Ok(manifest)
+    }
+
+    /// Sets the optional script source from `refmd-script`.
+    pub fn set_script(&mut self, script: Option<&[u8]>) -> Result<(), PluginError> {
+        let Some(script) = script else {
+            return Ok(());
+        };
+        if script.len() > MAX_SCRIPT_SIZE {
+            return Err(PluginError::limit("embedded script larger than 4 MiB"));
+        }
+        let text = String::from_utf8(script.to_vec())
+            .map_err(|_| PluginError::invalid("the embedded script is not UTF-8"))?;
+        self.script = Some(text);
+        Ok(())
     }
 
     /// Sets the templates and stylesheet of the plugin's views from the

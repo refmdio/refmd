@@ -51,6 +51,7 @@ npm-debug.log
 /priv/native/
 /priv/storage/
 /plugins/target/
+/plugins/js-runtime/target/
 /deploy/refmd.env
 /dist/
 
