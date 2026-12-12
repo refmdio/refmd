@@ -1,0 +1,82 @@
+[package]
+name = "refmd-git-transport"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+default = ["tls-http"]
+tls-http = [
+    "dep:rustls",
+    "dep:rustls-pki-types",
+    "dep:rustls-pq-rustcrypto",
+    "dep:webpki-roots",
+]
+web-worker = [
+    "tls-http",
+    "dep:futures",
+    "dep:js-sys",
+    "dep:serde_json",
+    "dep:wasm-bindgen",
+    "dep:wasm-bindgen-futures",
+    "dep:web-sys",
+]
+
+[dependencies]
+aes-gcm = { version = "0.11.1", default-features = false, features = ["aes", "alloc"] }
+base64ct = { version = "1.8.3", features = ["alloc"] }
+ecdsa = { version = "0.17.1", default-features = false, features = ["alloc"] }
+ed25519-dalek = { version = "3.0.0", default-features = false, features = ["fast", "zeroize", "rand_core", "alloc"] }
+getrandom = { version = "0.4.4", features = ["sys_rng"] }
+ml-kem = { version = "0.3.7", default-features = false, features = ["alloc", "getrandom", "zeroize"] }
+p256 = { version = "0.14.0", default-features = false, features = ["ecdsa"] }
+p384 = { version = "0.14.0", default-features = false, features = ["ecdsa", "alloc"] }
+rsa = { version = "0.10.0", default-features = false, features = ["std", "pkcs1v15"] }
+sha2 = { version = "0.11.3", default-features = false, features = ["oid"] }
+signature = { version = "3.0.0", default-features = false, features = ["rand_core"] }
+x25519-dalek = { version = "3.0.0", default-features = false, features = ["static_secrets", "zeroize"] }
+zeroize = { version = "1.9.2", features = ["derive"] }
+
+# Optional TLS 1.3 (X25519MLKEM768) + WebPKI stack, enabled ONLY for Web's
+# on-demand `git-transport-worker` (and unit tests), never linked into the
+# desktop binary or main web app bundle.
+rustls = { version = "0.23.49", default-features = false, features = ["tls12"], optional = true }
+rustls-pki-types = { version = "1.16.0", default-features = false, features = ["alloc"], optional = true }
+rustls-pq-rustcrypto = { version = "0.1.10", default-features = false, features = ["alloc", "tls12", "zeroize"], optional = true }
+webpki-roots = { version = "1.0.12", optional = true }
+
+# Optional Web Worker runtime deps (used only by `git-transport-worker`).
+futures = { version = "0.3.34", default-features = false, features = ["std"], optional = true }
+serde_json = { version = "1.0.154", optional = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+tokio = { version = "1", features = ["net", "io-util", "time"] }
+
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+getrandom = { version = "0.4.4", features = ["wasm_js", "sys_rng"] }
+js-sys = { version = "0.3.107", optional = true }
+wasm-bindgen = { version = "=0.2.130", optional = true }
+wasm-bindgen-futures = { version = "0.4.80", optional = true }
+web-sys = { version = "0.3.107", optional = true, features = [
+    "BinaryType",
+    "CloseEvent",
+    "DedicatedWorkerGlobalScope",
+    "ErrorEvent",
+    "MessageEvent",
+    "WebSocket",
+    "WorkerGlobalScope",
+] }
+
+[[bin]]
+name = "git-transport-worker"
+path = "src/git_transport_worker.rs"
+required-features = ["web-worker"]
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+rustls = { version = "0.23.49", default-features = false, features = ["std"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "io-util", "time"] }
+
+[lints]
+workspace = true

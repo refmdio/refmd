@@ -57,7 +57,12 @@ config :refmd, Rekindle,
       workers: [
         store: [package: "refmd-engine", binary: "web-worker", features: ["web-worker"]],
         plugin: [package: "refmd-plugins", binary: "plugin-worker", features: ["plugin-worker"]],
-        nvim: [package: "refmd-nvim-worker", binary: "nvim-worker", features: ["nvim-worker"]]
+        nvim: [package: "refmd-nvim-worker", binary: "nvim-worker", features: ["nvim-worker"]],
+        git_transport: [
+          package: "refmd-git-transport",
+          binary: "git-transport-worker",
+          features: ["web-worker"]
+        ]
       ]
     ],
     desktop: []
