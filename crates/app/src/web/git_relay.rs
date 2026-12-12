@@ -21,7 +21,7 @@ use web_sys::{
     WorkerType,
 };
 
-const WORKER: &str = "git_transport";
+const WORKER: &str = "git";
 
 /// Lazily started handle to the on-demand `git-transport-worker`.
 pub struct GitTransportClient {
