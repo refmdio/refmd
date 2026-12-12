@@ -219,16 +219,19 @@ jobs:
       - name: Install Rust toolchain
         run: |
           rustup toolchain install
-          rustup target add wasm32-unknown-unknown
+          rustup target add wasm32-unknown-unknown wasm32-wasip1
 
       - name: Cache Rust build artifacts
         uses: Swatinem/rust-cache@v2
         with:
           key: prerelease-plugins
-          workspaces: plugins -> plugins/target
+          workspaces: |
+            plugins -> plugins/target
+            plugins/js-runtime -> plugins/js-runtime/target
+            plugins/py-runtime -> plugins/py-runtime/target
           cache-on-failure: false
 
-      - name: Build official WASM plugins
+      - name: Build official WASM plugins and script runtimes
         working-directory: plugins
         run: |
           cargo build --workspace --exclude refmd-plugin-sample --release --locked --target wasm32-unknown-unknown
@@ -237,6 +240,10 @@ jobs:
             [ "$(basename "$wasm")" = "refmd_plugin_sample.wasm" ] && continue
             cp "$wasm" ../dist/plugins/
           done
+          cargo build --manifest-path js-runtime/Cargo.toml --release --locked --target wasm32-wasip1
+          cp js-runtime/target/wasm32-wasip1/release/refmd_js_runtime.wasm ../dist/plugins/refmd-js-runtime.wasm
+          cargo build --manifest-path py-runtime/Cargo.toml --release --locked --target wasm32-wasip1
+          cp py-runtime/target/wasm32-wasip1/release/refmd_py_runtime.wasm ../dist/plugins/refmd-py-runtime.wasm
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

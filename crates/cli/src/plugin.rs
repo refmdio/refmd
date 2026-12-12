@@ -26,11 +26,15 @@ pub enum PluginLanguage {
     Zig,
     #[value(alias = "cpp")]
     C,
+    #[value(name = "py", alias = "python")]
+    Python,
+    #[value(name = "moonbit", alias = "mbt")]
+    MoonBit,
 }
 
 #[derive(Subcommand)]
 pub enum PluginCommand {
-    /// Scaffolds a starter RefMD plugin project (Rust, Go, TypeScript, AssemblyScript, Zig, or C/C++).
+    /// Scaffolds a starter RefMD plugin project (Rust, Go, TypeScript, AssemblyScript, Zig, C/C++, Python, or MoonBit).
     Init {
         /// Directory to create the starter plugin in.
         dir: PathBuf,
@@ -387,6 +391,14 @@ fn init_plugin(
         }
         PluginLanguage::C => {
             scaffold_c(dir, &slug)?;
+            "make"
+        }
+        PluginLanguage::Python => {
+            scaffold_python(dir, &slug)?;
+            "python3 tools/pack.py"
+        }
+        PluginLanguage::MoonBit => {
+            scaffold_moonbit(dir, &slug)?;
             "make"
         }
     };
@@ -1264,6 +1276,283 @@ if __name__ == "__main__":
     Ok(())
 }
 
+fn scaffold_python(dir: &Path, slug: &str) -> Result<(), CliError> {
+    fs::create_dir_all(dir.join("src")).map_err(|e| CliError::usage(e.to_string()))?;
+    fs::create_dir_all(dir.join("tools")).map_err(|e| CliError::usage(e.to_string()))?;
+    fs::write(
+        dir.join("src/plugin.py"),
+        r#"""RefMD Python plugin entry point (runs inside RustPython on Micro-WASI)."""
+
+import refmd
+
+
+def handle(method, params):
+    if method == "plugin.activate":
+        refmd.log("Python Micro-WASI plugin activated!")
+        return None
+    if method == "command.run":
+        cmd = (params or {}).get("command", "")
+        refmd.call(
+            "notifications.show",
+            {"text": f"Hello from Python plugin ({cmd})!"},
+        )
+        return {"ok": True}
+    raise ValueError(f"unknown method: {method}")
+"#,
+    )
+    .map_err(|e| CliError::usage(e.to_string()))?;
+    fs::write(
+        dir.join("tools/pack.py"),
+        format!(
+            r#"#!/usr/bin/env python3
+"""Zero-CLI RefMD Python plugin packer (embeds src/plugin.py into refmd-py-runtime.wasm)."""
+import json
+import os
+import pathlib
+import sys
+
+
+def encode_leb128(value: int) -> bytes:
+    out = bytearray()
+    while True:
+        byte = value & 0x7F
+        value >>= 7
+        if value:
+            byte |= 0x80
+        out.append(byte)
+        if not value:
+            break
+    return bytes(out)
+
+
+def custom_section(name: str, data: bytes) -> bytes:
+    name_bytes = name.encode("utf-8")
+    name_len = encode_leb128(len(name_bytes))
+    payload_len = encode_leb128(len(name_len) + len(name_bytes) + len(data))
+    return b"\x00" + payload_len + name_len + name_bytes + data
+
+
+def main() -> None:
+    candidates = [
+        os.environ.get("REFMD_PY_RUNTIME"),
+        "runtime/refmd-py-runtime.wasm",
+        "dist/raw.wasm",
+    ]
+    runtime_path = next((pathlib.Path(p) for p in candidates if p and pathlib.Path(p).is_file()), None)
+    if runtime_path is None:
+        print(
+            "Place `refmd-py-runtime.wasm` at `runtime/refmd-py-runtime.wasm` "
+            "(or set REFMD_PY_RUNTIME=/path/to/refmd-py-runtime.wasm),\n"
+            "then re-run `python3 tools/pack.py` "
+            "(or `refmd plugin pack <runtime.wasm> --script src/plugin.py --locales-dir locales -o dist/{slug}.wasm`)."
+        )
+        sys.exit(0)
+
+    parts = [runtime_path.read_bytes()]
+    parts.append(custom_section("refmd-plugin", pathlib.Path("manifest.json").read_bytes()))
+    parts.append(custom_section("refmd-script", pathlib.Path("src/plugin.py").read_bytes()))
+
+    locales_dir = pathlib.Path("locales")
+    if locales_dir.is_dir():
+        locales = {{f.stem: json.loads(f.read_text("utf-8")) for f in sorted(locales_dir.glob("*.json"))}}
+        if locales:
+            parts.append(custom_section("refmd-locales", json.dumps(locales).encode("utf-8")))
+
+    templates_dir = pathlib.Path("templates")
+    if templates_dir.is_dir():
+        templates = {{f.stem: f.read_text("utf-8") for f in sorted(templates_dir.iterdir()) if f.is_file()}}
+        if templates:
+            parts.append(custom_section("refmd-templates", json.dumps(templates).encode("utf-8")))
+
+    style = pathlib.Path("style.css")
+    if style.is_file():
+        parts.append(custom_section("refmd-style", style.read_bytes()))
+
+    out_path = pathlib.Path("dist/{slug}.wasm")
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    data = b"".join(parts)
+    out_path.write_bytes(data)
+    print(f"Packed {{out_path}} ({{len(data)}} bytes)")
+
+
+if __name__ == "__main__":
+    main()
+"#
+        ),
+    )
+    .map_err(|e| CliError::usage(e.to_string()))?;
+    fs::write(
+        dir.join("README.md"),
+        format!(
+            r#"# {slug} (Python RefMD Plugin)
+
+This project embeds `src/plugin.py` into the `refmd-script` custom section of
+`refmd-py-runtime.wasm` (RefMD's sandboxed RustPython Micro-WASI runtime).
+
+## Build
+
+1. Download `refmd-py-runtime.wasm` from RefMD GitHub Releases (or build it
+   from the RefMD repository with
+   `cargo build --manifest-path plugins/py-runtime/Cargo.toml --target wasm32-wasip1 --release`).
+2. Save it at `runtime/refmd-py-runtime.wasm` (or set `REFMD_PY_RUNTIME`).
+3. Run:
+
+```sh
+python3 tools/pack.py
+```
+
+Output: `dist/{slug}.wasm` (single self-contained plugin for Desktop & Web; pure Python only, no native C extensions).
+"#
+        ),
+    )
+    .map_err(|e| CliError::usage(e.to_string()))?;
+    Ok(())
+}
+
+fn scaffold_moonbit(dir: &Path, slug: &str) -> Result<(), CliError> {
+    fs::create_dir_all(dir.join("src")).map_err(|e| CliError::usage(e.to_string()))?;
+    fs::create_dir_all(dir.join("tools")).map_err(|e| CliError::usage(e.to_string()))?;
+    let pkg_name = slug.replace('-', "_");
+    fs::write(
+        dir.join("moon.mod.json"),
+        serde_json::to_string_pretty(&json!({
+            "name": format!("example/{pkg_name}"),
+            "version": "0.1.0",
+            "source": "src"
+        }))
+        .unwrap()
+            + "\n",
+    )
+    .map_err(|e| CliError::usage(e.to_string()))?;
+    fs::write(
+        dir.join("src/moon.pkg.json"),
+        serde_json::to_string_pretty(&json!({
+            "link": {
+                "wasm": {
+                    "exports": ["refmd_alloc", "refmd_dealloc", "refmd_handle"],
+                    "export-memory-name": "memory",
+                    "heap-start-address": 65536
+                }
+            }
+        }))
+        .unwrap()
+            + "\n",
+    )
+    .map_err(|e| CliError::usage(e.to_string()))?;
+    fs::write(
+        dir.join("src/lib.mbt"),
+        r#"// RefMD Micro-WASI plugin written in MoonBit (`moon build --target wasm`).
+
+fn refmd_call(ptr : Int, len : Int) -> Int64 = "refmd" "call"
+
+fn wasi_fd_write(fd : Int, iovs : Int, iovs_len : Int, nwritten : Int) -> Int = "wasi_snapshot_preview1" "fd_write"
+
+extern "wasm" fn load8(pos : Int) -> Int =
+  #|(func (param $p i32) (result i32) (i32.load8_u (local.get $p)))
+
+extern "wasm" fn store8(pos : Int, val : Int) -> Unit =
+  #|(func (param $p i32) (param $v i32) (i32.store8 (local.get $p) (local.get $v)))
+
+extern "wasm" fn store32(pos : Int, val : Int) -> Unit =
+  #|(func (param $p i32) (param $v i32) (i32.store (local.get $p) (local.get $v)))
+
+// Scratch arena in [1024, 65536), safely below MoonBit's heap-start-address (65536).
+let arena_head : Ref[Int] = { val: 1024 }
+
+pub fn refmd_alloc(size : Int) -> Int {
+  if size <= 0 {
+    return 0
+  }
+  if arena_head.val + size > 65000 {
+    arena_head.val = 1024
+  }
+  let ptr = arena_head.val
+  arena_head.val = ptr + ((size + 7) & -8)
+  ptr
+}
+
+pub fn refmd_dealloc(_ptr : Int, _size : Int) -> Unit {
+  // Arena resets automatically between allocations.
+}
+
+fn write_ascii(text : String) -> (Int, Int) {
+  let len = text.length()
+  let ptr = refmd_alloc(len)
+  for i = 0; i < len; i = i + 1 {
+    store8(ptr + i, text.code_unit_at(i).to_int() & 0x7f)
+  }
+  (ptr, len)
+}
+
+fn read_ascii(ptr : Int, len : Int) -> String {
+  let buf = StringBuilder::new()
+  for i = 0; i < len; i = i + 1 {
+    buf.write_char(Int::unsafe_to_char(load8(ptr + i)))
+  }
+  buf.to_string()
+}
+
+fn log_stderr(msg : String) -> Unit {
+  let (ptr, len) = write_ascii(msg)
+  // Place ciovec at address 512 and nwritten at 520 (below arena start 1024).
+  store32(512, ptr)
+  store32(516, len)
+  let _ = wasi_fd_write(2, 512, 1, 520)
+}
+
+fn return_json(json_text : String) -> Int64 {
+  let (ptr, len) = write_ascii(json_text)
+  (ptr.to_int64() << 32) | (len.to_int64() & 0xffffffffL)
+}
+
+fn host_call(payload : String) -> Unit {
+  let (ptr, len) = write_ascii(payload)
+  let _ = refmd_call(ptr, len)
+}
+
+pub fn refmd_handle(ptr : Int, len : Int) -> Int64 {
+  let req = read_ascii(ptr, len)
+  if req.contains("\"plugin.activate\"") {
+    log_stderr("MoonBit Micro-WASI plugin activated!\n")
+    return return_json("{\"result\":null}")
+  }
+  if req.contains("\"command.run\"") {
+    host_call("{\"method\":\"notifications.show\",\"params\":{\"text\":\"Hello from MoonBit plugin!\"}}")
+    return return_json("{\"result\":{\"ok\":true}}")
+  }
+  return_json("{\"error\":{\"code\":\"not_found\",\"message\":\"unknown method\"}}")
+}
+"#,
+    )
+    .map_err(|e| CliError::usage(e.to_string()))?;
+    fs::write(
+        dir.join("Makefile"),
+        format!(
+            r#"MOON ?= moon
+PYTHON ?= python3
+OUT ?= dist/{slug}.wasm
+RAW ?= target/wasm/release/build/{pkg_name}.wasm
+
+.PHONY: all clean
+
+all: $(OUT)
+
+$(RAW): src/lib.mbt src/moon.pkg.json
+	$(MOON) build --target wasm --release
+
+$(OUT): $(RAW) manifest.json
+	$(PYTHON) tools/pack.py $(RAW) $(OUT)
+
+clean:
+	rm -rf dist target
+"#
+        ),
+    )
+    .map_err(|e| CliError::usage(e.to_string()))?;
+    write_python_packer(&dir.join("tools/pack.py"))?;
+    Ok(())
+}
+
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -1282,6 +1571,8 @@ mod tests {
             (PluginLanguage::AssemblyScript, "assembly/index.ts"),
             (PluginLanguage::Zig, "src/main.zig"),
             (PluginLanguage::C, "src/plugin.c"),
+            (PluginLanguage::Python, "src/plugin.py"),
+            (PluginLanguage::MoonBit, "src/lib.mbt"),
         ] {
             let dir = tmp.path().join(format!("{lang:?}").to_ascii_lowercase());
             let report = run(PluginCommand::Init {

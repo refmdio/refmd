@@ -489,3 +489,87 @@ fn js_runtime_executes_embedded_refmd_script_and_captures_logs() {
         "expected JS command log, got: {logs:?}"
     );
 }
+
+#[test]
+fn py_runtime_executes_embedded_refmd_script_and_captures_logs() {
+    use crate::pack::{PackInput, pack_module};
+    use crate::wasi::LogStream;
+
+    let runtime_wasm_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../plugins/py-runtime/target/wasm32-wasip1/release/refmd_py_runtime.wasm");
+    let Ok(base_wasm) = std::fs::read(&runtime_wasm_path) else {
+        return;
+    };
+    let script = r#"
+import refmd
+
+def handle(method, params):
+    if method == "plugin.activate":
+        refmd.log("Python runtime ready!")
+        return {"activated": True}
+    if method == "command.run":
+        now = refmd.call("time.now")
+        refmd.log("py command:", params.get("command"))
+        return {"ok": True, "command": params.get("command"), "hasTime": isinstance(now, int)}
+    raise ValueError(f"unknown method: {method}")
+"#;
+    let packed = pack_module(
+        &base_wasm,
+        &PackInput {
+            manifest_json: json!({
+                "id": "com.example.py-smoke",
+                "name": "Python Smoke",
+                "version": "0.1.0",
+                "publisher": "Example",
+                "description": "Runs embedded Python on RustPython + Micro-WASI",
+                "format": 1
+            })
+            .to_string(),
+            templates: Default::default(),
+            style: None,
+            locales: Default::default(),
+            script: Some(script.to_owned()),
+        },
+    )
+    .unwrap();
+
+    let runtime = Runtime::new().unwrap();
+    let plugin = runtime.load(&packed).unwrap();
+    let mut instance =
+        Instance::new(&runtime, &plugin, Grants::default(), Recorder::default()).unwrap();
+
+    let act = instance
+        .request(
+            "plugin.activate",
+            json!({}),
+            vec![],
+            Duration::from_secs(10),
+        )
+        .unwrap();
+    assert_eq!(act, json!({ "activated": true }));
+
+    let cmd = instance
+        .request(
+            "command.run",
+            json!({ "command": "hello" }),
+            vec![],
+            Duration::from_secs(10),
+        )
+        .unwrap();
+    assert_eq!(
+        cmd,
+        json!({ "ok": true, "command": "hello", "hasTime": true })
+    );
+
+    let logs = instance.drain_logs();
+    assert!(
+        logs.iter()
+            .any(|l| l.stream == LogStream::Stderr && l.message.contains("Python runtime ready!")),
+        "expected Python startup log, got: {logs:?}"
+    );
+    assert!(
+        logs.iter()
+            .any(|l| l.stream == LogStream::Stderr && l.message.contains("py command: hello")),
+        "expected Python command log, got: {logs:?}"
+    );
+}

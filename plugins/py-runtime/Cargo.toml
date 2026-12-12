@@ -1,0 +1,35 @@
+[workspace]
+resolver = "3"
+
+[package]
+name = "refmd-py-runtime"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "Sandboxed Python runtime (RustPython on Micro-WASI) that executes scripts embedded in a plugin's refmd-script custom section."
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+refmd-plugin-sdk = { path = "../../crates/plugin-sdk" }
+rustpython-vm = { version = "0.6.0", default-features = false, features = ["compiler", "gc", "stdio", "serde"] }
+# Pin ruff_python_* to 0.16.5 (the AST API rustpython-codegen 0.6.0 targets; 0.16.10 broke ExprCompare/FString).
+rustpython-ruff_python_ast = "=0.16.5"
+rustpython-ruff_python_parser = "=0.16.5"
+rustpython-ruff_python_trivia = "=0.16.5"
+rustpython-ruff_source_file = "=0.16.5"
+rustpython-ruff_text_size = "=0.16.5"
+serde_json = "1.0.154"
+
+[lints.rust]
+unsafe_code = "deny"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

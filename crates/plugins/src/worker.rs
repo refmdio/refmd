@@ -776,6 +776,7 @@ fn build_wasi_imports() -> Result<Object, PluginError> {
         ("fd_filestat_get", errno::BADF),
         ("fd_fdstat_set_flags", errno::NOSYS),
         ("fd_sync", errno::SUCCESS),
+        ("fd_readdir", errno::BADF),
         ("path_open", errno::ACCES),
         ("path_filestat_get", errno::ACCES),
         ("path_create_directory", errno::ACCES),

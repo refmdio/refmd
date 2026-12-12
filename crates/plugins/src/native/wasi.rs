@@ -366,6 +366,19 @@ pub(super) fn add_to_linker<S: 'static>(linker: &mut Linker<State<S>>) -> Result
     linker
         .func_wrap(
             MODULE,
+            "fd_readdir",
+            |_c: Caller<'_, State<S>>,
+             _fd: i32,
+             _buf: i32,
+             _buf_len: i32,
+             _cookie: i64,
+             _bufused: i32|
+             -> i32 { errno::BADF },
+        )
+        .map_err(err)?;
+    linker
+        .func_wrap(
+            MODULE,
             "path_open",
             |_c: Caller<'_, State<S>>,
              _fd: i32,
