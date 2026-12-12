@@ -11,7 +11,7 @@ description = "The official slide deck preview plugin for RefMD."
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-refmd-plugin-sdk = { path = "../../crates/plugin-sdk" }
+refmd-plugin-sdk = { path = "../../sdk/rust" }
 serde_json = "1.0.154"
 
 [lints]

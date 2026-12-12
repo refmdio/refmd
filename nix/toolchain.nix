@@ -96,8 +96,8 @@
           (
             rel == "Cargo.toml"
             || lib.hasPrefix "plugins" rel
-            || lib.hasPrefix "crates/plugin-sdk" rel
-            || rel == "crates"
+            || lib.hasPrefix "sdk/rust" rel
+            || rel == "sdk"
           )
           && ((craneLib.filterCargoSources path type) || (extraAssetFilter path type));
       };

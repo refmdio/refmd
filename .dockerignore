@@ -50,3 +50,5 @@ erl_crash.dump
 /plugins/target/
 /priv/storage/
 /prebuilt-ctx/
+/sdk/ts/node_modules/
+/sdk/ts/dist/

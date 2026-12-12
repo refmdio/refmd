@@ -35,14 +35,14 @@ A plugin is one WebAssembly module, which runs unchanged on every platform:
   `refmd plugin inspect`, or standard language build scripts (`cargo`,
   `go generate`, `npm run build`, `make`) against
   `docs/plugins/manifest.schema.json`.
-  - **Rust**: `cargo build --target wasm32-wasip1 --release` (or `wasm32-unknown-unknown`) with `refmd-plugin-sdk` (`crates.io/crates/refmd-plugin-sdk`).
+  - **Rust**: `cargo build --target wasm32-wasip1 --release` (or `wasm32-unknown-unknown`) with `refmd-plugin-sdk` (`sdk/rust`, published on `crates.io/crates/refmd-plugin-sdk`).
   - **Go (standard)**: `GOOS=wasip1 GOARCH=wasm go build -buildmode=c-shared` + `//go:wasmexport` with `github.com/refmdio/refmd/sdk/go` (~4.5 MB, full Go standard library).
   - **TinyGo (lightweight Go)**: `tinygo build -target=wasip1 -buildmode=c-shared -no-debug -o dist/raw.wasm .` followed by `go run ./cmd/pack` or `refmd plugin pack` (~150–300 KB; best for Web distribution when heavy `reflect` packages are not needed).
   - **TypeScript / JavaScript**: install `@refmdio/plugin-sdk` from npm, bundle with `esbuild` (`npm run build`), and embed `dist/bundle.js` into the `refmd-script` custom section of `refmd-js-runtime.wasm` (`plugins/js-runtime`, pure-Rust Boa on Micro-WASI; published on GitHub Releases). Inside JS, `RefMD.call(method, params)` invokes host functions and `console.log`/`RefMD.log` stream to RefMD's diagnostic log viewer.
   - **AssemblyScript**: install `@refmdio/plugin-sdk` (`@refmdio/plugin-sdk/assembly`) and compile TypeScript syntax directly to tiny native WebAssembly (~15–50 KB) with `asc`.
   - **Zig**: fetch `sdk/zig` (`build.zig.zon`) or build standalone with `zig build-exe src/main.zig -target wasm32-wasi -fno-entry -rdynamic -O ReleaseSmall` (~3–40 KB).
   - **C / C++**: drop in the single-header `sdk/c/refmd_plugin.h` and compile with `zig cc` or `wasi-sdk` `clang --target=wasm32-wasi -mexec-model=reactor -Os` (~5–100 KB).
-  - **MoonBit**: `moon build --target wasm --release` with linear-memory exports (`refmd_alloc`, `refmd_dealloc`, `refmd_handle`, `memory`) and `tools/pack.py`.
+  - **MoonBit**: use `sdk/moonbit` (`refmdio/plugin_sdk`) and `moon build --target wasm --release` with linear-memory exports (`refmd_alloc`, `refmd_dealloc`, `refmd_handle`, `memory`) and `refmd plugin pack`.
 - It carries these custom sections:
 
   | Section | Content |

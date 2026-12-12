@@ -1,0 +1,9 @@
+{
+  "name": "refmdio/plugin_sdk",
+  "version": "0.1.0",
+  "license": "MIT OR Apache-2.0",
+  "repository": "https://github.com/refmdio/refmd",
+  "keywords": ["refmd", "plugin", "wasm", "wasi", "markdown"],
+  "description": "RefMD Micro-WASI plugin SDK for MoonBit.",
+  "source": "src"
+}
