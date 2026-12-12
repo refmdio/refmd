@@ -2,6 +2,8 @@
 //! and devices sheets, the trash, and the open document's comments, history,
 //! and attachments.
 
+use std::rc::Rc;
+
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
@@ -17,6 +19,7 @@ use super::{Transport, WebBackend};
 use crate::i18n::{tr, tr_with};
 use crate::shared::history::{HistoryEvent, HistoryPanel};
 use crate::shared::panels::devices::{AccountEvent, AccountPanel};
+use crate::shared::panels::general::{WorkspaceGeneralEvent, WorkspaceGeneralPanel};
 use crate::shared::panels::members::{MembersEvent, MembersPanel};
 use crate::shared::panels::sharing::SharingPanel;
 use crate::shared::panels::trash::{TrashEvent, TrashView};
@@ -24,6 +27,7 @@ use crate::shared::workbench::Workbench;
 
 /// The panels the web client keeps open.
 pub struct WebPanels<T: Transport> {
+    pub general: Option<Entity<WorkspaceGeneralPanel<WebBackend<T>>>>,
     pub members: Option<Entity<MembersPanel<WebBackend<T>>>>,
     pub sharing: Option<Entity<SharingPanel<WebBackend<T>>>>,
     pub devices: Option<Entity<AccountPanel<WebBackend<T>>>>,
@@ -37,6 +41,7 @@ pub struct WebPanels<T: Transport> {
 impl<T: Transport> Default for WebPanels<T> {
     fn default() -> Self {
         Self {
+            general: None,
             members: None,
             sharing: None,
             devices: None,
@@ -105,6 +110,27 @@ use crate::shared::settings_view::SettingsPage;
 
 type Bench<T> = Workbench<WebBackend<T>>;
 
+/// The general settings panel of a workspace.
+fn general_entity<T: Transport>(
+    this: &mut Bench<T>,
+    workspace: crate::shared::ItemId,
+    window: &mut Window,
+    cx: &mut Context<Bench<T>>,
+) -> Entity<WorkspaceGeneralPanel<WebBackend<T>>> {
+    let backend = this.backend.clone();
+    let panel = cx.new(|cx| WorkspaceGeneralPanel::new(backend, workspace, window, cx));
+    let subscription = cx.subscribe_in(&panel, window, |this, _, event, window, cx| {
+        let WorkspaceGeneralEvent::Deleted = event;
+        window.close_dialog(cx);
+        this.extra.general = None;
+        this.extra.members = None;
+        this.refresh_lists(cx);
+    });
+    this.subscriptions.push(subscription);
+    this.extra.general = Some(panel.clone());
+    panel
+}
+
 /// The members panel of a workspace.
 fn members_entity<T: Transport>(
     this: &mut Bench<T>,
@@ -125,6 +151,111 @@ fn members_entity<T: Transport>(
     panel
 }
 
+/// Opens the selected folder's view on the web client (for sharing, moving, or trashing).
+pub fn show_folder<T: Transport>(
+    this: &mut Bench<T>,
+    folder: crate::shared::ItemId,
+    _window: &mut Window,
+    cx: &mut Context<Bench<T>>,
+) {
+    this.save_editor(cx);
+    this.editor = None;
+    this.folder = Some(folder);
+    this.place = crate::shared::workbench::Place::Folder(folder);
+    cx.notify();
+}
+
+/// Renders the selected folder's overview, including folder-level sharing.
+pub fn render_folder<T: Transport>(
+    this: &Bench<T>,
+    folder: crate::shared::ItemId,
+    cx: &mut Context<Bench<T>>,
+) -> AnyElement {
+    use gpui_kit::component::ActiveTheme as _;
+    use gpui_kit::component::button::{Button, ButtonVariants as _};
+    use gpui_kit::component::label::Label;
+    use gpui_kit::component::{h_flex, v_flex};
+    use gpui_kit::prelude::FluentBuilder as _;
+
+    let count = this
+        .documents
+        .iter()
+        .filter(|document| document.parent == Some(folder))
+        .count();
+    let title = this
+        .documents
+        .iter()
+        .find(|document| document.resource == folder)
+        .map(|document| crate::shared::text::display_title(&document.title))
+        .unwrap_or_default();
+    v_flex()
+        .size_full()
+        .p_6()
+        .gap_5()
+        .child(
+            v_flex()
+                .gap_1()
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .child(
+                            gpui_kit::component::Icon::new(gpui_kit::assets::IconName::Folder)
+                                .text_color(cx.theme().muted_foreground),
+                        )
+                        .child(
+                            crate::shared::workbench::section_heading(
+                                "heading-folder",
+                                title.into(),
+                            )
+                            .text_xl(),
+                        ),
+                )
+                .child(
+                    Label::new(match count {
+                        0 => tr("tree.folder_empty").to_string(),
+                        n => crate::i18n::count("count.items", n),
+                    })
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground),
+                ),
+        )
+        .child(
+            h_flex()
+                .gap_2()
+                .flex_wrap()
+                .child(
+                    Button::new("folder-new-document")
+                        .label(tr("tree.new_document_here"))
+                        .on_click(cx.listener(|this, _, window, cx| this.new_document(window, cx))),
+                )
+                .when_some(this.workspace, |el, workspace| {
+                    el.child(this.share_popover(
+                        (workspace, folder),
+                        Button::new("share-document").label(tr("tree.share")),
+                        gpui_kit::Anchor::TopLeft,
+                        cx,
+                    ))
+                })
+                .child(
+                    Button::new("move-document")
+                        .label(tr("tree.move"))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            crate::shared::moving::choose_move_target(this, window, cx)
+                        })),
+                )
+                .child(
+                    Button::new("trash-document")
+                        .danger()
+                        .label(tr("tree.move_to_trash"))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            crate::shared::moving::trash_target(this, window, cx)
+                        })),
+                ),
+        )
+        .into_any_element()
+}
+
 /// Opens the selected workspace's dialog at its members.
 pub fn open_members<T: Transport>(
     this: &mut Bench<T>,
@@ -132,6 +263,249 @@ pub fn open_members<T: Transport>(
     cx: &mut Context<Bench<T>>,
 ) {
     this.open_workspace_dialog(Some("members"), window, cx);
+}
+
+/// Notifications panel for the web client (matching Desktop's `NotificationsPanel`).
+pub struct WebNotificationsPanel<T: Transport> {
+    backend: Rc<WebBackend<T>>,
+    items: Vec<refmd_web_api::NotificationItem>,
+}
+
+pub enum WebNotificationsEvent {
+    Open(refmd_web_api::NotificationItem),
+}
+
+impl<T: Transport> EventEmitter<WebNotificationsEvent> for WebNotificationsPanel<T> {}
+
+impl<T: Transport> WebNotificationsPanel<T> {
+    pub fn new(backend: Rc<WebBackend<T>>, cx: &mut Context<Self>) -> Self {
+        let mut panel = Self {
+            backend,
+            items: Vec::new(),
+        };
+        panel.refresh(cx);
+        panel
+    }
+
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        let reply = self.backend.notifications();
+        crate::shared::backend::settle(self, cx, reply, |this, result, cx| {
+            if let Ok(items) = result {
+                this.items = items;
+                cx.notify();
+            }
+        });
+    }
+
+    fn mark_all_read(&mut self, cx: &mut Context<Self>) {
+        let ids: Vec<String> = self
+            .items
+            .iter()
+            .filter(|i| !i.read)
+            .map(|i| i.id.clone())
+            .collect();
+        if ids.is_empty() {
+            return;
+        }
+        let reply = self.backend.mark_notifications_read(ids);
+        crate::shared::backend::settle(self, cx, reply, |this, _, cx| {
+            this.refresh(cx);
+        });
+    }
+
+    fn open(&mut self, item: refmd_web_api::NotificationItem, cx: &mut Context<Self>) {
+        let reply = self.backend.mark_notifications_read(vec![item.id.clone()]);
+        crate::shared::backend::settle(self, cx, reply, |this, _, cx| {
+            this.refresh(cx);
+        });
+        cx.emit(WebNotificationsEvent::Open(item));
+    }
+
+    fn describe(item: &refmd_web_api::NotificationItem) -> String {
+        let who = if item.is_own {
+            tr("common.you").to_string()
+        } else {
+            item.who
+                .clone()
+                .unwrap_or_else(|| tr("notifications.a_guest").to_string())
+        };
+        let subject = if item.subject.trim().is_empty() {
+            tr("notifications.a_document").to_string()
+        } else {
+            item.subject.clone()
+        };
+        match item.kind.as_str() {
+            "mention" => tr_with(
+                "notifications.mention",
+                &[("who", &who), ("subject", &subject)],
+            )
+            .to_string(),
+            "reply" => tr_with(
+                "notifications.reply",
+                &[("who", &who), ("subject", &subject)],
+            )
+            .to_string(),
+            "share" => tr_with(
+                "notifications.share",
+                &[("who", &who), ("subject", &subject)],
+            )
+            .to_string(),
+            "device_added" => tr("notifications.device_added").to_string(),
+            "device_removed" => tr("notifications.device_removed").to_string(),
+            "keys_replaced" if item.is_own => tr("notifications.own_keys_replaced").to_string(),
+            "keys_replaced" => tr_with("notifications.keys_replaced", &[("who", &who)]).to_string(),
+            "removed_from_workspace" if item.excerpt.is_empty() => {
+                tr("notifications.removed_from_unnamed").to_string()
+            }
+            "removed_from_workspace" => tr_with(
+                "notifications.removed_from_workspace",
+                &[("name", &item.excerpt)],
+            )
+            .to_string(),
+            "workspace_deleted" if item.excerpt.is_empty() => {
+                tr("notifications.workspace_deleted_unnamed").to_string()
+            }
+            "workspace_deleted" => tr_with(
+                "notifications.workspace_deleted",
+                &[("name", &item.excerpt)],
+            )
+            .to_string(),
+            _ => item.excerpt.clone(),
+        }
+    }
+}
+
+impl<T: Transport> Render for WebNotificationsPanel<T> {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use crate::shared::theme_parts::{Themed as _, panel_chain};
+        use gpui_kit::base::TestSupportExt as _;
+        use gpui_kit::component::ActiveTheme as _;
+        use gpui_kit::component::button::{Button, ButtonVariants as _};
+        use gpui_kit::component::label::Label;
+        use gpui_kit::component::{Sizable as _, h_flex, v_flex};
+        use gpui_kit::prelude::FluentBuilder as _;
+
+        let muted = cx.theme().muted_foreground;
+        let unread = self.items.iter().filter(|i| !i.read).count();
+        let items = self.items.clone();
+        v_flex()
+            .id("notifications-panel")
+            .themed(&panel_chain(false), cx)
+            .test_support()
+            .w_full()
+            .min_w_0()
+            .gap_3()
+            .when(unread > 0, |this| {
+                this.child(
+                    h_flex().justify_end().child(
+                        Button::new("mark-all-notifications-read")
+                            .ghost()
+                            .small()
+                            .label(tr("notifications.mark_all"))
+                            .on_click(cx.listener(|this, _, _, cx| this.mark_all_read(cx))),
+                    ),
+                )
+            })
+            .when(items.is_empty(), |this| {
+                this.child(
+                    Label::new(tr("notifications.empty"))
+                        .text_sm()
+                        .text_color(muted),
+                )
+            })
+            .children(items.into_iter().enumerate().map(|(index, item)| {
+                let sentence = Self::describe(&item);
+                let when = crate::shared::text::format_time(item.at);
+                let unread_item = !item.read;
+                let clicked = item.clone();
+                Button::new(("notification", index))
+                    .ghost()
+                    .w_full()
+                    .h_auto()
+                    .py_2()
+                    .px_3()
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .gap_1()
+                            .items_start()
+                            .child(
+                                Label::new(sentence)
+                                    .text_sm()
+                                    .when(unread_item, |l| l.font_weight(FontWeight::SEMIBOLD)),
+                            )
+                            .child(Label::new(when).text_xs().text_color(muted)),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.open(clicked.clone(), cx);
+                    }))
+            }))
+    }
+}
+
+/// Opens the notifications dialog on the web client.
+pub fn open_notifications<T: Transport>(
+    this: &mut Bench<T>,
+    window: &mut Window,
+    cx: &mut Context<Bench<T>>,
+) {
+    use gpui_kit::component::WindowExt as _;
+
+    let panel = cx.new(|cx| WebNotificationsPanel::new(this.backend.clone(), cx));
+    let sub = cx.subscribe_in(&panel, window, |this, _, event, window, cx| {
+        let WebNotificationsEvent::Open(item) = event;
+        window.close_dialog(cx);
+        let ws = item
+            .workspace
+            .as_deref()
+            .and_then(refmd_web_api::decode_id)
+            .map(crate::shared::ItemId);
+        let res = item
+            .resource
+            .as_deref()
+            .and_then(refmd_web_api::decode_id)
+            .map(crate::shared::ItemId);
+        match item.kind.as_str() {
+            "mention" | "reply" | "share" => {
+                if let Some(workspace) = ws {
+                    this.select_workspace(workspace, cx);
+                    if let Some(resource) = res
+                        && resource != workspace
+                    {
+                        this.open_document(resource, window, cx);
+                    }
+                }
+            }
+            "removed_from_workspace" | "workspace_deleted" => {}
+            _ => open_devices(this, window, cx),
+        }
+    });
+    this.subscriptions.push(sub);
+    crate::shared::theme_parts::open_panel_dialog(
+        tr("notifications.title"),
+        panel.into(),
+        window,
+        cx,
+    );
+}
+
+/// Bell button in the web client's status bar.
+pub fn status_actions<T: Transport>(
+    _workbench: &Bench<T>,
+    cx: &mut Context<Bench<T>>,
+) -> Vec<AnyElement> {
+    use gpui_kit::component::Sizable as _;
+    use gpui_kit::component::button::{Button, ButtonVariants as _};
+
+    vec![
+        Button::new("open-notifications")
+            .ghost()
+            .small()
+            .icon(gpui_kit::component::IconName::Bell)
+            .label(tr("notifications.title"))
+            .on_click(cx.listener(|this, _, window, cx| open_notifications(this, window, cx)))
+            .into_any_element(),
+    ]
 }
 
 /// The web client's pages of a workspace's dialog.
@@ -143,13 +517,28 @@ pub fn workspace_pages<T: Transport>(
 ) -> Vec<SettingsPage> {
     use gpui_kit::assets::IconName as Lucide;
     use gpui_kit::component::Icon;
+    let general = general_entity(this, workspace, window, cx);
     let members = members_entity(this, workspace, window, cx);
     let roles = cx.new(|cx| {
         crate::shared::panels::roles::RolesPanel::new(this.backend.clone(), workspace, window, cx)
     });
+    let sharing = cx.new(|cx| {
+        crate::shared::panels::workspace_sharing::WorkspaceSharingPanel::new(
+            this.backend.clone(),
+            workspace,
+            cx,
+        )
+    });
     let trash = trash_entity(this, workspace, cx);
     let weak = cx.entity().downgrade();
     vec![
+        SettingsPage::view(
+            "general",
+            Icon::new(Lucide::Settings),
+            tr("workspace_general.page"),
+            general,
+        )
+        .protected(),
         // The members' safety numbers make the page a protected part
         // (themes section 8).
         SettingsPage::view(
@@ -160,6 +549,13 @@ pub fn workspace_pages<T: Transport>(
         )
         .protected(),
         SettingsPage::view("roles", Icon::new(Lucide::Shield), tr("roles.page"), roles).protected(),
+        SettingsPage::view(
+            "sharing",
+            Icon::new(Lucide::Globe),
+            tr("workspace_sharing.page"),
+            sharing,
+        )
+        .protected(),
         crate::shared::audit::audit_page(this.backend.clone(), workspace, window, cx),
         SettingsPage::view("trash", Icon::new(Lucide::Trash), tr("tree.trash"), trash),
         crate::shared::transfer::transfer_page(&weak),
@@ -208,9 +604,15 @@ fn devices_entity<T: Transport>(
         let backend = this.backend.clone();
         let panel = cx.new(|cx| AccountPanel::new(backend, window, cx));
         let subscription = cx.subscribe_in(&panel, window, |_, _, event, window, cx| {
-            let AccountEvent::SignedOutEverywhere = event;
             window.close_dialog(cx);
-            cx.emit(crate::shared::workbench::WorkbenchEvent::SignedOut);
+            match event {
+                AccountEvent::SignedOutEverywhere => {
+                    cx.emit(crate::shared::workbench::WorkbenchEvent::SignedOut)
+                }
+                AccountEvent::ResetAccount(name) => cx.emit(
+                    crate::shared::workbench::WorkbenchEvent::ResetAccount(name.clone()),
+                ),
+            }
         });
         this.subscriptions.push(subscription);
         this.extra.devices = Some(panel);

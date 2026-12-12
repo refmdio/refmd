@@ -183,6 +183,17 @@ impl<T: Transport> WebBackend<T> {
 
     /// Refuses a change that needs the server while it can't be reached:
     /// membership, roles, share links, and devices (requirement 2.4).
+    pub fn notifications(&self) -> Reply<Vec<refmd_web_api::NotificationItem>> {
+        self.ask(Call::Notifications, |answer| match answer {
+            Answer::Notifications { items } => Some(items),
+            _ => None,
+        })
+    }
+
+    pub fn mark_notifications_read(&self, ids: Vec<String>) -> Reply<()> {
+        self.done(Call::MarkNotificationsRead { ids })
+    }
+
     fn offline<R: 'static>(&self) -> Option<Reply<R>> {
         (!self.connected.get()).then(|| {
             Box::pin(futures::future::ready(Err(crate::i18n::tr(
@@ -744,6 +755,9 @@ impl<T: Transport> Manage for WebBackend<T> {
                 can_manage,
                 can_manage_roles,
                 can_configure,
+                is_owner,
+                can_delete_workspace,
+                is_last_owner,
             } => Some(Members {
                 members: members
                     .into_iter()
@@ -775,6 +789,9 @@ impl<T: Transport> Manage for WebBackend<T> {
                 can_manage,
                 can_manage_roles,
                 can_configure,
+                is_owner,
+                can_delete_workspace,
+                is_last_owner,
             }),
             _ => None,
         })
@@ -862,6 +879,41 @@ impl<T: Transport> Manage for WebBackend<T> {
         self.done(Call::RemoveMember {
             workspace: workspace.encode(),
             account: account.encode(),
+        })
+    }
+
+    fn delete_workspace(&self, workspace: ItemId) -> Reply<()> {
+        if let Some(refused) = self.offline() {
+            return refused;
+        }
+        self.done(Call::DeleteWorkspace {
+            workspace: workspace.encode(),
+        })
+    }
+
+    fn promote_to_owner(&self, workspace: ItemId, account: ItemId) -> Reply<()> {
+        if let Some(refused) = self.offline() {
+            return refused;
+        }
+        self.done(Call::PromoteToOwner {
+            workspace: workspace.encode(),
+            account: account.encode(),
+        })
+    }
+
+    fn transfer_ownership(
+        &self,
+        workspace: ItemId,
+        account: ItemId,
+        demote_to: ItemId,
+    ) -> Reply<()> {
+        if let Some(refused) = self.offline() {
+            return refused;
+        }
+        self.done(Call::TransferOwnership {
+            workspace: workspace.encode(),
+            account: account.encode(),
+            demote_to: demote_to.encode(),
         })
     }
 
@@ -1120,6 +1172,7 @@ impl<T: Transport> Manage for WebBackend<T> {
     fn set_password(
         &self,
         current_password: Option<String>,
+        reset_code: Option<String>,
         password: String,
         password_confirmation: String,
     ) -> Reply<()> {
@@ -1128,9 +1181,188 @@ impl<T: Transport> Manage for WebBackend<T> {
         }
         self.done(Call::SetPassword {
             current_password,
+            reset_code,
             password,
             password_confirmation,
         })
+    }
+
+    fn request_password_reset_code(&self) -> Reply<()> {
+        if let Some(refused) = self.offline() {
+            return refused;
+        }
+        self.done(Call::RequestPasswordResetCode)
+    }
+
+    fn remove_password(&self) -> Reply<()> {
+        if let Some(refused) = self.offline() {
+            return refused;
+        }
+        self.done(Call::RemovePassword)
+    }
+
+    fn rename_passkey(&self, id: String, label: String) -> Reply<()> {
+        if let Some(refused) = self.offline() {
+            return refused;
+        }
+        self.done(Call::RenamePasskey { id, label })
+    }
+
+    fn delete_passkey(&self, id: String) -> Reply<()> {
+        if let Some(refused) = self.offline() {
+            return refused;
+        }
+        self.done(Call::DeletePasskey { id })
+    }
+
+    fn unlink_provider(&self, provider: String) -> Reply<()> {
+        if let Some(refused) = self.offline() {
+            return refused;
+        }
+        self.done(Call::UnlinkProvider { provider })
+    }
+
+    fn link_provider_url(&self, provider: &str) -> Option<String> {
+        let origin = self.label.as_ref().trim_end_matches('/');
+        if origin.starts_with("http://") || origin.starts_with("https://") {
+            Some(format!("{origin}/account/link/{provider}"))
+        } else {
+            Some(format!("/account/link/{provider}"))
+        }
+    }
+
+    fn request_email_change(&self, email: String) -> Reply<()> {
+        if let Some(refused) = self.offline() {
+            return refused;
+        }
+        self.done(Call::RequestEmailChange { email })
+    }
+
+    fn confirm_email_change(
+        &self,
+        email: String,
+        code: String,
+        current_password: Option<String>,
+    ) -> Reply<()> {
+        if let Some(refused) = self.offline() {
+            return refused;
+        }
+        self.done(Call::ConfirmEmailChange {
+            email,
+            code,
+            current_password,
+        })
+    }
+
+    fn account_deletion_preview(&self) -> Reply<crate::shared::manage::AccountDeletionPreview> {
+        if let Some(refused) = self.offline() {
+            return refused;
+        }
+        self.ask(Call::AccountDeletionPreview, |answer| match answer {
+            Answer::AccountDeletionPreview { preview } => Some(preview),
+            _ => None,
+        })
+    }
+
+    fn send_delete_account_code(&self) -> Reply<()> {
+        if let Some(refused) = self.offline() {
+            return refused;
+        }
+        self.done(Call::SendDeleteAccountCode)
+    }
+
+    fn delete_account(&self, password: Option<String>, code: Option<String>) -> Reply<()> {
+        if let Some(refused) = self.offline() {
+            return refused;
+        }
+        self.done(Call::DeleteAccount { password, code })
+    }
+
+    fn account_usage(&self) -> Reply<Option<crate::shared::manage::AccountUsage>> {
+        if !self.connected() {
+            return Box::pin(futures::future::ready(Ok(None)));
+        }
+        self.ask(Call::AccountUsage, |answer| match answer {
+            Answer::AccountUsage { usage } => Some(Some(usage)),
+            _ => None,
+        })
+    }
+
+    fn sessions(&self) -> Reply<Vec<crate::shared::manage::SessionItem>> {
+        if !self.connected() {
+            return Box::pin(futures::future::ready(Ok(Vec::new())));
+        }
+        self.ask(Call::Sessions, |answer| match answer {
+            Answer::Sessions { sessions } => Some(sessions),
+            _ => None,
+        })
+    }
+
+    fn revoke_session(&self, kind: String, id: String) -> Reply<()> {
+        if let Some(refused) = self.offline() {
+            return refused;
+        }
+        self.done(Call::RevokeSession { kind, id })
+    }
+
+    fn received_invitations(&self) -> Reply<Vec<crate::shared::manage::ReceivedInvitationItem>> {
+        if !self.connected() {
+            return Box::pin(futures::future::ready(Ok(Vec::new())));
+        }
+        self.ask(Call::ReceivedInvitations, |answer| match answer {
+            Answer::ReceivedInvitations { invitations } => Some(invitations),
+            _ => None,
+        })
+    }
+
+    fn decline_invitation(&self, id: String) -> Reply<()> {
+        if let Some(refused) = self.offline() {
+            return refused;
+        }
+        self.done(Call::DeclineInvitation { id })
+    }
+
+    fn resend_invitation(&self, workspace: ItemId, email: String) -> Reply<()> {
+        if let Some(refused) = self.offline() {
+            return refused;
+        }
+        self.done(Call::ResendInvitation {
+            workspace: workspace.encode(),
+            email,
+        })
+    }
+
+    fn workspace_publications(
+        &self,
+        workspace: ItemId,
+    ) -> Reply<Vec<crate::shared::manage::WorkspacePublicationItem>> {
+        if !self.connected() {
+            return Box::pin(futures::future::ready(Ok(Vec::new())));
+        }
+        self.ask(
+            Call::WorkspacePublications {
+                workspace: workspace.encode(),
+            },
+            |answer| match answer {
+                Answer::WorkspacePublications { publications } => Some(publications),
+                _ => None,
+            },
+        )
+    }
+
+    fn workspace_attachments(
+        &self,
+        workspace: ItemId,
+    ) -> Reply<Vec<crate::shared::manage::WorkspaceAttachmentItem>> {
+        self.ask(
+            Call::WorkspaceAttachments {
+                workspace: workspace.encode(),
+            },
+            |answer| match answer {
+                Answer::WorkspaceAttachments { attachments } => Some(attachments),
+                _ => None,
+            },
+        )
     }
 
     fn share_links(&self, workspace: ItemId) -> Reply<Links> {
@@ -1222,6 +1454,24 @@ impl<T: Transport> Manage for WebBackend<T> {
         })
     }
 
+    fn change_share_link(
+        &self,
+        workspace: ItemId,
+        link: ItemId,
+        expires: Option<u64>,
+        guest_limit: Option<u32>,
+    ) -> Reply<()> {
+        if let Some(refused) = self.offline() {
+            return refused;
+        }
+        self.done(Call::ChangeShareLink {
+            workspace: workspace.encode(),
+            link: link.encode(),
+            expires,
+            guest_limit,
+        })
+    }
+
     fn devices(&self) -> Reply<Vec<DeviceItem>> {
         self.ask(Call::Devices, |answer| match answer {
             Answer::Devices { devices } => Some(
@@ -1284,10 +1534,16 @@ impl<T: Transport> Manage for WebBackend<T> {
         })
     }
 
-    // The engine refuses a purge the account's role does not permit, with
-    // a message the trash shows.
-    fn can_purge(&self, _workspace: ItemId) -> Reply<bool> {
-        Box::pin(futures::future::ready(Ok(true)))
+    fn can_purge(&self, workspace: ItemId) -> Reply<bool> {
+        self.ask(
+            Call::CanPurge {
+                workspace: workspace.encode(),
+            },
+            |answer| match answer {
+                Answer::Allowed { allowed } => Some(allowed),
+                _ => None,
+            },
+        )
     }
 
     fn purge(&self, workspace: ItemId, resource: ItemId) -> Reply<()> {
@@ -1460,6 +1716,16 @@ impl<T: Transport> Hooks for WebBackend<T> {
         palette::commands(workbench, cx)
     }
 
+    fn status_actions(
+        workbench: &Workbench<Self>,
+        cx: &mut gpui_kit::Context<Workbench<Self>>,
+    ) -> Vec<gpui_kit::AnyElement> {
+        if workbench.is_guest() {
+            return Vec::new();
+        }
+        panels::status_actions(workbench, cx)
+    }
+
     fn ribbon_actions(
         workbench: &Workbench<Self>,
         cx: &mut gpui_kit::Context<Workbench<Self>>,
@@ -1530,6 +1796,35 @@ impl<T: Transport> Hooks for WebBackend<T> {
             return;
         }
         crate::shared::tags::side_details(workbench, window, cx);
+    }
+
+    fn folder_selected(
+        workbench: &mut Workbench<Self>,
+        folder: ItemId,
+        window: &mut gpui_kit::Window,
+        cx: &mut gpui_kit::Context<Workbench<Self>>,
+    ) {
+        if workbench.is_guest() {
+            return;
+        }
+        panels::show_folder(workbench, folder, window, cx);
+    }
+
+    fn place_view(
+        workbench: &Workbench<Self>,
+        cx: &mut gpui_kit::Context<Workbench<Self>>,
+    ) -> Option<gpui_kit::AnyElement> {
+        if workbench.is_guest() {
+            return None;
+        }
+        match workbench.place {
+            crate::shared::workbench::Place::Folder(folder)
+                if workbench.documents.iter().any(|d| d.resource == folder) =>
+            {
+                Some(panels::render_folder(workbench, folder, cx))
+            }
+            _ => None,
+        }
     }
 
     fn workspace_pages(

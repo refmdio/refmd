@@ -141,6 +141,14 @@ impl Backend {
         self.session.borrow().as_ref().map(Session::api)
     }
 
+    /// The server's HTTP origin, for opening browser sign-in/linking flows.
+    pub fn server_origin(&self) -> Option<String> {
+        self.session
+            .borrow()
+            .as_ref()
+            .map(|session| session.server().origin())
+    }
+
     /// How to reach the server for invitations.
     pub fn inviter(&self) -> Inviter {
         match self.session.borrow().as_ref() {

@@ -31,6 +31,7 @@ pub struct Panels {
     pub history: Option<Entity<crate::shared::history::HistoryPanel<Backend>>>,
     /// The comments beside the open document, while they are shown.
     pub account: Option<Entity<AccountPanel<Backend>>>,
+    pub general: Option<Entity<crate::shared::panels::general::WorkspaceGeneralPanel<Backend>>>,
     pub members: Option<Entity<MembersPanel<Backend>>>,
     /// The trash of the selected workspace, while it is shown.
     pub trash: Option<Entity<TrashView<Backend>>>,
@@ -172,6 +173,7 @@ impl Hooks for Backend {
             share: None,
             history: None,
             account: None,
+            general: None,
             members: None,
             trash: None,
             plugins: None,
@@ -425,6 +427,7 @@ impl Hooks for Backend {
     ) -> Vec<crate::shared::settings_view::SettingsPage> {
         use crate::shared::settings_view::SettingsPage;
         use gpui_kit::assets::IconName as Lucide;
+        let general = workbench.general_entity(workspace, window, cx);
         let members = workbench.members_entity(workspace, window, cx);
         let roles = cx.new(|cx| {
             crate::shared::panels::roles::RolesPanel::new(
@@ -434,9 +437,23 @@ impl Hooks for Backend {
                 cx,
             )
         });
+        let sharing = cx.new(|cx| {
+            crate::shared::panels::workspace_sharing::WorkspaceSharingPanel::new(
+                workbench.backend.clone(),
+                workspace,
+                cx,
+            )
+        });
         let trash = workbench.trash_entity(workspace, cx);
         let this = cx.entity().downgrade();
         vec![
+            SettingsPage::view(
+                "general",
+                gpui_kit::component::Icon::new(Lucide::Settings),
+                tr("workspace_general.page"),
+                general,
+            )
+            .protected(),
             // The members' safety numbers make the page a protected part
             // (themes section 8).
             SettingsPage::view(
@@ -451,6 +468,13 @@ impl Hooks for Backend {
                 gpui_kit::component::Icon::new(Lucide::Shield),
                 tr("roles.page"),
                 roles,
+            )
+            .protected(),
+            SettingsPage::view(
+                "sharing",
+                gpui_kit::component::Icon::new(Lucide::Globe),
+                tr("workspace_sharing.page"),
+                sharing,
             )
             .protected(),
             crate::shared::audit::audit_page(workbench.backend.clone(), workspace, window, cx),
@@ -733,6 +757,47 @@ impl Workbench {
 
     /// The members panel, once opened.
     #[cfg(test)]
+    pub fn general_panel(
+        &self,
+    ) -> Option<&Entity<crate::shared::panels::general::WorkspaceGeneralPanel<Backend>>> {
+        self.extra.general.as_ref()
+    }
+
+    fn general_entity(
+        &mut self,
+        workspace: ItemId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<crate::shared::panels::general::WorkspaceGeneralPanel<Backend>> {
+        use crate::shared::panels::general::{WorkspaceGeneralEvent, WorkspaceGeneralPanel};
+        let reuse = self
+            .extra
+            .general
+            .as_ref()
+            .filter(|panel| panel.read(cx).workspace() == workspace)
+            .cloned();
+        let panel = match reuse {
+            Some(panel) => panel,
+            None => {
+                let backend = self.backend.clone();
+                let panel = cx.new(|cx| WorkspaceGeneralPanel::new(backend, workspace, window, cx));
+                let subscription = cx.subscribe_in(&panel, window, |this, _, event, window, cx| {
+                    let WorkspaceGeneralEvent::Deleted = event;
+                    window.close_dialog(cx);
+                    this.extra.general = None;
+                    this.extra.members = None;
+                    this.refresh_lists(cx);
+                });
+                self.subscriptions.push(subscription);
+                self.extra.general = Some(panel.clone());
+                panel
+            }
+        };
+        panel.update(cx, |panel, cx| panel.refresh(window, cx));
+        panel
+    }
+
+    #[cfg(test)]
     pub fn members_panel(&self) -> Option<&Entity<MembersPanel<Backend>>> {
         self.extra.members.as_ref()
     }
@@ -790,9 +855,13 @@ impl Workbench {
             let backend = self.backend.clone();
             let panel = cx.new(|cx| AccountPanel::new(backend, window, cx));
             let subscription = cx.subscribe_in(&panel, window, |_, _, event, window, cx| {
-                let AccountEvent::SignedOutEverywhere = event;
                 window.close_dialog(cx);
-                cx.emit(WorkbenchEvent::SignedOut);
+                match event {
+                    AccountEvent::SignedOutEverywhere => cx.emit(WorkbenchEvent::SignedOut),
+                    AccountEvent::ResetAccount(name) => {
+                        cx.emit(WorkbenchEvent::ResetAccount(name.clone()))
+                    }
+                }
             });
             self.subscriptions.push(subscription);
             self.extra.account = Some(panel);

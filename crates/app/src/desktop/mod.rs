@@ -222,6 +222,12 @@ impl RefmdApp {
                         this.resume(options, profile.clone(), window, cx);
                     }
                 }
+                SignInEvent::RemoveProfile(profile) => {
+                    if let Some(options) = this.platform.options.clone() {
+                        let _ = refmd_engine::session::remove_local_data(&options, profile);
+                        this.show_sign_in(None, None, window, cx);
+                    }
+                }
                 SignInEvent::Incompatible(profile) => {
                     if let Some(options) = this.platform.options.clone() {
                         this.show_incompatible(options, profile.clone(), window, cx);
@@ -236,6 +242,18 @@ impl RefmdApp {
     fn show_session(&mut self, session: Session, window: &mut Window, cx: &mut Context<Self>) {
         let welcome = session.welcome_document().map(crate::shared::ItemId::from);
         let backend = Rc::new(Backend::from_session(session));
+        // Cache display name on the saved profile so the sign-in screen shows a
+        // recognizable label instead of only an 8-char account ID.
+        if let (Some(options), Some(account)) = (self.platform.options.as_ref(), backend.account())
+        {
+            let profile = refmd_engine::session::Profile {
+                server: backend.label().to_owned(),
+                account,
+            };
+            if let Ok(Some(name)) = backend.engine().own_display_name() {
+                let _ = options.paths.set_profile_label(&profile, &name);
+            }
+        }
         if backend.is_full_device() || backend.is_restricted_device() {
             self.show_workbench_with_initial(backend, welcome, window, cx);
         } else {
@@ -396,6 +414,50 @@ impl RefmdApp {
                         window,
                         cx,
                     );
+                }
+                WorkbenchEvent::ResetAccount(display_name) => {
+                    let display_name = display_name.clone();
+                    let account = backend.account();
+                    let session = backend.take_session();
+                    drop(backend);
+                    attachments::clear_open_directory(cx);
+                    preview::Renderers::clear_global(cx);
+                    workbench::clear_nvim_home();
+                    crate::shared::workbench::clear_session_globals(window, cx);
+                    if let Some(account) = account {
+                        appearance::clear_account(&this.platform, &server, &account);
+                    }
+                    let Some(session) = session else {
+                        this.show_sign_in(Some(server), None, window, cx);
+                        return;
+                    };
+                    let created = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |elapsed| elapsed.as_millis() as u64);
+                    match session.reset_enrolled_account(
+                        &display_name,
+                        &tr("sign_in.default_workspace"),
+                        Some(crate::i18n::current().tag()),
+                        created,
+                    ) {
+                        Ok((session, key)) => {
+                            this.show_sign_in(Some(server), None, window, cx);
+                            if let Screen::SignIn(view) = &this.screen {
+                                view.update(cx, |view, cx| {
+                                    view.show_recovery_key(key, session, cx)
+                                });
+                            }
+                        }
+                        Err(error) => this.show_sign_in(
+                            Some(server),
+                            Some(
+                                tr_with("sign_in.create_failed", &[("error", &error.to_string())])
+                                    .to_string(),
+                            ),
+                            window,
+                            cx,
+                        ),
+                    }
                 }
                 WorkbenchEvent::RouteChanged { .. } => {}
             }

@@ -148,6 +148,14 @@ impl NotificationsPanel {
                 &[("name", &item.excerpt)],
             )
             .to_string(),
+            NotificationKind::WorkspaceDeleted if item.excerpt.is_empty() => {
+                tr("notifications.workspace_deleted_unnamed").to_string()
+            }
+            NotificationKind::WorkspaceDeleted => tr_with(
+                "notifications.workspace_deleted",
+                &[("name", &item.excerpt)],
+            )
+            .to_string(),
         }
     }
 }
@@ -313,7 +321,10 @@ impl Workbench {
                     }
                 }
                 // The workspace is gone; the notice is all there is.
-                _ if item.kind == NotificationKind::RemovedFromWorkspace => {}
+                _ if matches!(
+                    item.kind,
+                    NotificationKind::RemovedFromWorkspace | NotificationKind::WorkspaceDeleted
+                ) => {}
                 _ => this.open_account(window, cx),
             }
         });

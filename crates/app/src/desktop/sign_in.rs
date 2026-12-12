@@ -29,6 +29,8 @@ pub enum SignInEvent {
     Ready(ReadySession),
     /// Opens an existing account profile already stored on this device.
     Resume(refmd_engine::session::Profile),
+    /// Removes a saved local profile's encrypted database and key from this device.
+    RemoveProfile(refmd_engine::session::Profile),
     /// The account's data on this device was written by an incompatible
     /// version of RefMD; it must be removed before signing in again.
     Incompatible(refmd_engine::session::Profile),
@@ -427,8 +429,20 @@ impl SignInView {
                             let host = crate::shared::workbench::server_host(&profile.server);
                             let short = crate::shared::ItemId::from(profile.account).encode();
                             let short = &short[..short.len().min(8)];
-                            let label: SharedString = format!("{host} ({short})").into();
+                            let host_short = format!("{host} ({short})");
+                            let saved_label = self
+                                .platform
+                                .options
+                                .as_ref()
+                                .and_then(|o| o.paths.profile_label(&profile));
+                            let primary_label: SharedString = saved_label
+                                .clone()
+                                .unwrap_or_else(|| host_short.clone())
+                                .into();
+                            let secondary_label = saved_label.map(|_| SharedString::from(host_short));
                             let resume_profile = profile.clone();
+                            let remove_profile = profile.clone();
+                            let remove_label = primary_label.clone();
                             h_flex()
                                 .px_3()
                                 .py_2()
@@ -438,14 +452,80 @@ impl SignInView {
                                 .justify_between()
                                 .items_center()
                                 .gap_2()
-                                .child(div().text_sm().child(label))
                                 .child(
-                                    Button::new(("resume-profile", index))
-                                        .small()
-                                        .label(tr("sign_in.open_account"))
-                                        .on_click(cx.listener(move |_, _, _, cx| {
-                                            cx.emit(SignInEvent::Resume(resume_profile.clone()));
-                                        })),
+                                    v_flex()
+                                        .min_w_0()
+                                        .child(div().text_sm().child(primary_label))
+                                        .when_some(secondary_label, |this, sub| {
+                                            this.child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(cx.theme().muted_foreground)
+                                                    .child(sub),
+                                            )
+                                        }),
+                                )
+                                .child(
+                                    h_flex()
+                                        .gap_1()
+                                        .child(
+                                            Button::new(("resume-profile", index))
+                                                .small()
+                                                .label(tr("sign_in.open_account"))
+                                                .on_click(cx.listener(move |_, _, _, cx| {
+                                                    cx.emit(SignInEvent::Resume(
+                                                        resume_profile.clone(),
+                                                    ));
+                                                })),
+                                        )
+                                        .child(
+                                            Button::new(("remove-profile", index))
+                                                .ghost()
+                                                .small()
+                                                .label(tr("common.remove"))
+                                                .on_click(cx.listener(
+                                                    move |_, _, window, cx| {
+                                                        use gpui_kit::component::WindowExt as _;
+                                                        use gpui_kit::component::button::ButtonVariant;
+                                                        let profile = remove_profile.clone();
+                                                        let name = remove_label.clone();
+                                                        let this = cx.entity().downgrade();
+                                                        window.open_alert_dialog(
+                                                            cx,
+                                                            crate::shared::theme_parts::alert_part(
+                                                                move |alert, _, _| {
+                                                                    let profile = profile.clone();
+                                                                    let this = this.clone();
+                                                                    alert
+                                                                        .title(tr_with(
+                                                                            "sign_in.remove_profile_title",
+                                                                            &[("name", &name)],
+                                                                        ))
+                                                                        .description(tr(
+                                                                            "sign_in.remove_profile_hint",
+                                                                        ))
+                                                                        .confirm()
+                                                                        .ok_text(tr("common.remove"))
+                                                                        .ok_variant(
+                                                                            ButtonVariant::Danger,
+                                                                        )
+                                                                        .on_ok(move |_, _, cx| {
+                                                                            let profile =
+                                                                                profile.clone();
+                                                                            let _ = this.update(
+                                                                                cx,
+                                                                                |_, cx| {
+                                                                                    cx.emit(SignInEvent::RemoveProfile(profile));
+                                                                                },
+                                                                            );
+                                                                            true
+                                                                        })
+                                                                },
+                                                            ),
+                                                        );
+                                                    },
+                                                )),
+                                        ),
                                 )
                         })),
                 )

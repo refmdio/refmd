@@ -49,6 +49,9 @@ pub enum WorkbenchEvent {
     SwitchAccount,
     /// The sign-in expired; the user must sign in again.
     SignInAgain,
+    /// The user requested resetting their cryptographic identity from Account
+    /// settings on an enrolled full device, with a new display name.
+    ResetAccount(String),
     /// The active route changed; `replace` is true for initial normalization.
     RouteChanged { route: AppRoute, replace: bool },
 }

@@ -182,7 +182,7 @@ pub(crate) fn open_workspace_page(
 
 /// Shows the page labelled `label` of the dialog of pages open.
 #[cfg(all(test, not(target_arch = "wasm32")))]
-fn choose_page(window: &mut gpui_kit::Window, label: &str, cx: &mut gpui_kit::App) {
+pub(crate) fn choose_page(window: &mut gpui_kit::Window, label: &str, cx: &mut gpui_kit::App) {
     use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
     let page = window
         .find_all_by_role(gpui_kit::Role::Tab)

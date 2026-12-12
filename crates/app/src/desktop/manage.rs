@@ -155,6 +155,9 @@ impl Manage for Backend {
             can_manage: has(Permission::ManageMembers),
             can_manage_roles: has(Permission::ManageRoles),
             can_configure: has(Permission::ManageWorkspace),
+            is_owner: engine.is_owner(workspace),
+            can_delete_workspace: engine.can_delete_workspace(workspace),
+            is_last_owner: engine.is_last_owner(workspace),
         }))
     }
 
@@ -279,6 +282,34 @@ impl Manage for Backend {
             account: account.into(),
         };
         self.change(|engine| engine.change_members(workspace.into(), intent, now()))
+    }
+
+    fn delete_workspace(&self, workspace: ItemId) -> Reply<()> {
+        if let Err(error) = self.require_connection() {
+            return answer(Err(error));
+        }
+        self.change(|engine| engine.delete_workspace(workspace.into(), now()))
+    }
+
+    fn promote_to_owner(&self, workspace: ItemId, account: ItemId) -> Reply<()> {
+        if let Err(error) = self.require_connection() {
+            return answer(Err(error));
+        }
+        self.change(|engine| engine.promote_to_owner(workspace.into(), account.into(), now()))
+    }
+
+    fn transfer_ownership(
+        &self,
+        workspace: ItemId,
+        account: ItemId,
+        demote_to: ItemId,
+    ) -> Reply<()> {
+        if let Err(error) = self.require_connection() {
+            return answer(Err(error));
+        }
+        self.change(|engine| {
+            engine.transfer_ownership(workspace.into(), account.into(), demote_to.into(), now())
+        })
     }
 
     fn define_role(&self, workspace: ItemId, name: String, permissions: u16) -> Reply<ItemId> {
@@ -444,6 +475,21 @@ impl Manage for Backend {
             return answer(Err(error));
         }
         self.change(|engine| engine.revoke_share_link(workspace.into(), link.into(), now()))
+    }
+
+    fn change_share_link(
+        &self,
+        workspace: ItemId,
+        link: ItemId,
+        expires: Option<u64>,
+        guest_limit: Option<u32>,
+    ) -> Reply<()> {
+        if let Err(error) = self.require_connection() {
+            return answer(Err(error));
+        }
+        self.change(|engine| {
+            engine.change_share_link(workspace.into(), link.into(), expires, guest_limit, now())
+        })
     }
 
     fn can_publish(&self, workspace: ItemId, resource: ItemId) -> Reply<bool> {
@@ -672,15 +718,7 @@ impl Manage for Backend {
         in_background(move || {
             refmd_engine::session::run_blocking(api.auth_methods())
                 .and_then(|result| result)
-                .map(|info| {
-                    Some(crate::shared::manage::AuthMethods {
-                        email: info.email,
-                        has_password: info.has_password,
-                        passkey_count: info.passkey_count,
-                        methods: info.methods,
-                        oidc_provider: info.oidc_provider,
-                    })
-                })
+                .map(Some)
                 .map_err(|error| error.to_string())
         })
     }
@@ -688,6 +726,7 @@ impl Manage for Backend {
     fn set_password(
         &self,
         current_password: Option<String>,
+        reset_code: Option<String>,
         password: String,
         password_confirmation: String,
     ) -> Reply<()> {
@@ -700,12 +739,298 @@ impl Manage for Backend {
         in_background(move || {
             refmd_engine::session::run_blocking(api.set_password(
                 current_password.as_deref(),
+                reset_code.as_deref(),
                 &password,
                 &password_confirmation,
             ))
             .map_err(|error| error.to_string())
             .and_then(|result| result)
         })
+    }
+
+    fn request_password_reset_code(&self) -> Reply<()> {
+        if let Err(error) = self.require_connection() {
+            return answer(Err(error));
+        }
+        let Some(api) = self.api() else {
+            return answer(Err("Sign in first.".to_owned()));
+        };
+        in_background(move || {
+            refmd_engine::session::run_blocking(api.request_password_reset_code())
+                .map_err(|error| error.to_string())
+                .and_then(|result| result)
+        })
+    }
+
+    fn remove_password(&self) -> Reply<()> {
+        if let Err(error) = self.require_connection() {
+            return answer(Err(error));
+        }
+        let Some(api) = self.api() else {
+            return answer(Err("Sign in first.".to_owned()));
+        };
+        in_background(move || {
+            refmd_engine::session::run_blocking(api.remove_password())
+                .map_err(|error| error.to_string())
+                .and_then(|result| result)
+        })
+    }
+
+    fn rename_passkey(&self, id: String, label: String) -> Reply<()> {
+        if let Err(error) = self.require_connection() {
+            return answer(Err(error));
+        }
+        let Some(api) = self.api() else {
+            return answer(Err("Sign in first.".to_owned()));
+        };
+        in_background(move || {
+            refmd_engine::session::run_blocking(api.rename_passkey(&id, &label))
+                .map_err(|error| error.to_string())
+                .and_then(|result| result)
+        })
+    }
+
+    fn delete_passkey(&self, id: String) -> Reply<()> {
+        if let Err(error) = self.require_connection() {
+            return answer(Err(error));
+        }
+        let Some(api) = self.api() else {
+            return answer(Err("Sign in first.".to_owned()));
+        };
+        in_background(move || {
+            refmd_engine::session::run_blocking(api.delete_passkey(&id))
+                .map_err(|error| error.to_string())
+                .and_then(|result| result)
+        })
+    }
+
+    fn unlink_provider(&self, provider: String) -> Reply<()> {
+        if let Err(error) = self.require_connection() {
+            return answer(Err(error));
+        }
+        let Some(api) = self.api() else {
+            return answer(Err("Sign in first.".to_owned()));
+        };
+        in_background(move || {
+            refmd_engine::session::run_blocking(api.unlink_provider(&provider))
+                .map_err(|error| error.to_string())
+                .and_then(|result| result)
+        })
+    }
+
+    fn link_provider_url(&self, provider: &str) -> Option<String> {
+        let origin = self.server_origin()?;
+        Some(format!(
+            "{}/account/link/{provider}",
+            origin.trim_end_matches('/')
+        ))
+    }
+
+    fn request_email_change(&self, email: String) -> Reply<()> {
+        if let Err(error) = self.require_connection() {
+            return answer(Err(error));
+        }
+        let Some(api) = self.api() else {
+            return answer(Err("Sign in first.".to_owned()));
+        };
+        in_background(move || {
+            refmd_engine::session::run_blocking(api.request_email_change(&email))
+                .map_err(|error| error.to_string())
+                .and_then(|result| result)
+        })
+    }
+
+    fn confirm_email_change(
+        &self,
+        email: String,
+        code: String,
+        current_password: Option<String>,
+    ) -> Reply<()> {
+        if let Err(error) = self.require_connection() {
+            return answer(Err(error));
+        }
+        let Some(api) = self.api() else {
+            return answer(Err("Sign in first.".to_owned()));
+        };
+        in_background(move || {
+            refmd_engine::session::run_blocking(api.confirm_email_change(
+                &email,
+                &code,
+                current_password.as_deref(),
+            ))
+            .map_err(|error| error.to_string())
+            .and_then(|result| result)
+        })
+    }
+
+    fn account_deletion_preview(&self) -> Reply<crate::shared::manage::AccountDeletionPreview> {
+        if let Err(error) = self.require_connection() {
+            return answer(Err(error));
+        }
+        let Some(api) = self.api() else {
+            return answer(Err("Sign in first.".to_owned()));
+        };
+        in_background(move || {
+            refmd_engine::session::run_blocking(api.deletion_preview())
+                .map_err(|error| error.to_string())
+                .and_then(|result| result)
+        })
+    }
+
+    fn send_delete_account_code(&self) -> Reply<()> {
+        if let Err(error) = self.require_connection() {
+            return answer(Err(error));
+        }
+        let Some(api) = self.api() else {
+            return answer(Err("Sign in first.".to_owned()));
+        };
+        in_background(move || {
+            refmd_engine::session::run_blocking(api.send_delete_account_code())
+                .map_err(|error| error.to_string())
+                .and_then(|result| result)
+        })
+    }
+
+    fn delete_account(&self, password: Option<String>, code: Option<String>) -> Reply<()> {
+        if let Err(error) = self.require_connection() {
+            return answer(Err(error));
+        }
+        let Some(api) = self.api() else {
+            return answer(Err("Sign in first.".to_owned()));
+        };
+        in_background(move || {
+            refmd_engine::session::run_blocking(
+                api.delete_account(password.as_deref(), code.as_deref()),
+            )
+            .map_err(|error| error.to_string())
+            .and_then(|result| result)
+        })
+    }
+
+    fn account_usage(&self) -> Reply<Option<crate::shared::manage::AccountUsage>> {
+        let Some(api) = self.api() else {
+            return answer(Ok(None));
+        };
+        if self.require_connection().is_err() {
+            return answer(Ok(None));
+        }
+        in_background(move || {
+            refmd_engine::session::run_blocking(api.account_usage())
+                .map_err(|error| error.to_string())
+                .and_then(|result| result)
+                .map(Some)
+        })
+    }
+
+    fn sessions(&self) -> Reply<Vec<crate::shared::manage::SessionItem>> {
+        let Some(api) = self.api() else {
+            return answer(Ok(Vec::new()));
+        };
+        if self.require_connection().is_err() {
+            return answer(Ok(Vec::new()));
+        }
+        in_background(move || {
+            refmd_engine::session::run_blocking(api.sessions())
+                .map_err(|error| error.to_string())
+                .and_then(|result| result)
+        })
+    }
+
+    fn revoke_session(&self, kind: String, id: String) -> Reply<()> {
+        if let Err(error) = self.require_connection() {
+            return answer(Err(error));
+        }
+        let Some(api) = self.api() else {
+            return answer(Err("Sign in first.".to_owned()));
+        };
+        in_background(move || {
+            refmd_engine::session::run_blocking(api.revoke_session(&kind, &id))
+                .map_err(|error| error.to_string())
+                .and_then(|result| result)
+        })
+    }
+
+    fn received_invitations(&self) -> Reply<Vec<crate::shared::manage::ReceivedInvitationItem>> {
+        let Some(api) = self.api() else {
+            return answer(Ok(Vec::new()));
+        };
+        if self.require_connection().is_err() {
+            return answer(Ok(Vec::new()));
+        }
+        in_background(move || {
+            refmd_engine::session::run_blocking(api.received_invitations())
+                .map_err(|error| error.to_string())
+                .and_then(|result| result)
+        })
+    }
+
+    fn decline_invitation(&self, id: String) -> Reply<()> {
+        if let Err(error) = self.require_connection() {
+            return answer(Err(error));
+        }
+        let Some(api) = self.api() else {
+            return answer(Err("Sign in first.".to_owned()));
+        };
+        in_background(move || {
+            refmd_engine::session::run_blocking(api.decline_invitation(&id))
+                .map_err(|error| error.to_string())
+                .and_then(|result| result)
+        })
+    }
+
+    fn resend_invitation(&self, workspace: ItemId, email: String) -> Reply<()> {
+        if let Err(error) = self.require_connection() {
+            return answer(Err(error));
+        }
+        let Some(api) = self.api() else {
+            return answer(Err("Sign in first.".to_owned()));
+        };
+        in_background(move || {
+            refmd_engine::session::run_blocking(api.resend_invitation(workspace.into(), &email))
+                .map_err(|error| error.to_string())
+                .and_then(|result| result)
+        })
+    }
+
+    fn workspace_publications(
+        &self,
+        workspace: ItemId,
+    ) -> Reply<Vec<crate::shared::manage::WorkspacePublicationItem>> {
+        let Some(api) = self.api() else {
+            return answer(Ok(Vec::new()));
+        };
+        if self.require_connection().is_err() {
+            return answer(Ok(Vec::new()));
+        }
+        in_background(move || {
+            refmd_engine::session::run_blocking(api.workspace_publications(workspace.into()))
+                .map_err(|error| error.to_string())
+                .and_then(|result| result)
+        })
+    }
+
+    fn workspace_attachments(
+        &self,
+        workspace: ItemId,
+    ) -> Reply<Vec<crate::shared::manage::WorkspaceAttachmentItem>> {
+        let result = self
+            .engine()
+            .workspace_attachments(workspace.into())
+            .map(|items| {
+                items
+                    .into_iter()
+                    .map(|item| crate::shared::manage::WorkspaceAttachmentItem {
+                        resource: refmd_web_api::encode_id(&item.resource.0),
+                        document_title: item.document_title,
+                        attachment: refmd_web_api::encode_id(&item.attachment.0),
+                        path: item.path,
+                        chunks: item.chunks,
+                        size: item.size,
+                    })
+                    .collect()
+            })
+            .map_err(|error| describe(&error));
+        answer(result)
     }
 
     fn trashed(&self, workspace: ItemId) -> Reply<Vec<DocumentItem>> {

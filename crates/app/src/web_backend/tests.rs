@@ -192,7 +192,13 @@ impl Worker {
                 can_manage: true,
                 can_manage_roles: true,
                 can_configure: true,
+                is_owner: true,
+                can_delete_workspace: true,
+                is_last_owner: true,
             },
+            Call::DeleteWorkspace { .. }
+            | Call::PromoteToOwner { .. }
+            | Call::TransferOwnership { .. } => Answer::Done,
             Call::WorkspaceSettings { .. } => Answer::WorkspaceSettings {
                 settings: Some(refmd_web_api::WorkspaceSettings {
                     name: "Team".into(),
@@ -254,6 +260,7 @@ impl Worker {
                     .cloned()
                     .collect(),
             },
+            Call::CanPurge { .. } => Answer::Allowed { allowed: true },
             Call::Setting { name } => Answer::Setting {
                 value: self.settings.get(&name).cloned(),
             },
@@ -863,15 +870,11 @@ fn members_and_the_trash_open_from_the_workbench(cx: &mut TestAppContext) {
         ]
     );
 
-    // Members who may configure the workspace change its settings there, at
-    // the end of the sheet.
+    // Members who may configure the workspace change its settings on the
+    // General page.
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        window.scroll(
-            "members-panel",
-            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(-4000.))),
-            cx,
-        );
+        crate::shared::choose_page(window, &crate::i18n::tr("workspace_general.page"), cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -889,10 +892,17 @@ fn members_and_the_trash_open_from_the_workbench(cx: &mut TestAppContext) {
             .iter()
             .any(|call| matches!(call, Call::SaveWorkspaceSettings { settings, .. } if settings.trash_days == 30))
     );
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        crate::shared::choose_page(window, &crate::i18n::tr("members.page"), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
 
     // The invitation the server holds is listed, and is cancelled from there.
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
+        crate::shared::reveal(window, ("pending-invitation", 0usize), cx);
         assert!(window.find(("pending-invitation", 0usize)).visible());
         window.click(("cancel-invitation", 0usize), cx);
     })
@@ -907,12 +917,14 @@ fn members_and_the_trash_open_from_the_workbench(cx: &mut TestAppContext) {
     // number and marks her as verified.
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
+        crate::shared::reveal(window, ("member", 1usize), cx);
         window.click(("member", 1usize), cx);
     })
     .unwrap();
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
+        crate::shared::reveal(window, "verify-identity", cx);
         window.click("verify-identity", cx);
     })
     .unwrap();

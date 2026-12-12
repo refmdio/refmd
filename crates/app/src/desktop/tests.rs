@@ -1541,11 +1541,11 @@ fn changes_workspace_settings_within_the_servers_limits(cx: &mut TestAppContext)
     };
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        crate::shared::open_workspace_page(window, &crate::i18n::tr("members.page"), cx);
+        crate::shared::open_workspace_page(window, &crate::i18n::tr("workspace_general.page"), cx);
     })
     .unwrap();
     cx.run_until_parked();
-    let panel = cx.read(|cx| workbench.read(cx).members_panel().unwrap().clone());
+    let panel = cx.read(|cx| workbench.read(cx).general_panel().unwrap().clone());
     // Beyond the server's limit of 365 days of trash.
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
@@ -1593,6 +1593,33 @@ fn changes_workspace_settings_within_the_servers_limits(cx: &mut TestAppContext)
         (settings.name.as_str(), settings.trash_days),
         ("Team notes", 60)
     );
+
+    // The owner can delete the workspace from General settings after typing
+    // its name to confirm.
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        crate::shared::reveal(window, "delete-workspace", cx);
+        window.click("delete-workspace", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        crate::shared::reveal(window, "delete-workspace-confirm", cx);
+        window.click("delete-workspace-confirm", cx);
+        window.input("Team notes", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        crate::shared::reveal(window, "confirm-delete-workspace", cx);
+        window.click("confirm-delete-workspace", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(engine.lock().unwrap().workspace(&workspace).is_none());
+    assert!(engine.lock().unwrap().workspaces().unwrap().is_empty());
 }
 
 /// Clicks the item `label` of the menu a button opens.

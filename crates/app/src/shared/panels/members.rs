@@ -12,20 +12,19 @@ use std::rc::Rc;
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::radio::{Radio, RadioGroup};
 use gpui_kit::component::{
-    ActiveTheme as _, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, WindowExt as _, h_flex,
+    v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::i18n::{tr, tr_with};
 use crate::shared::backend::settle;
-use crate::shared::manage::{
-    Invited, Manage, MemberItem, PendingInvitationItem, Retention, RoleItem, WorkspaceSettings,
-};
+use crate::shared::manage::{Invited, Manage, MemberItem, PendingInvitationItem, RoleItem};
 use crate::shared::model::ItemId;
 
 pub enum MembersEvent {
@@ -68,14 +67,11 @@ pub struct MembersPanel<B: Manage> {
     /// Assignable roles, from most to least access.
     roles: Vec<RoleItem>,
     can_manage: bool,
-    can_configure: bool,
+    can_delete_workspace: bool,
+    is_last_owner: bool,
     selected: Option<ItemId>,
     /// The addresses to invite, one or many.
     email: Entity<TextareaState>,
-    settings_name: Entity<InputState>,
-    trash_days: Entity<InputState>,
-    history_days: Entity<InputState>,
-    retention: Retention,
     invite_role: usize,
     message: Option<(SharedString, bool)>,
     /// What happened to each address of the last invitation, and whether it
@@ -107,9 +103,6 @@ impl<B: Manage> MembersPanel<B> {
                 .submit_on_enter(true)
                 .placeholder("name@example.com, other@example.com")
         });
-        let settings_name = cx.new(|cx| InputState::new(window, cx));
-        let trash_days = cx.new(|cx| InputState::new(window, cx));
-        let history_days = cx.new(|cx| InputState::new(window, cx));
         let subscription = cx.subscribe_in(&email, window, |this, _, event, window, cx| {
             if let InputEvent::PressEnter { shift: false, .. } = event {
                 this.invite(window, cx);
@@ -121,13 +114,10 @@ impl<B: Manage> MembersPanel<B> {
             members: Vec::new(),
             roles: Vec::new(),
             can_manage: false,
-            can_configure: false,
+            can_delete_workspace: false,
+            is_last_owner: false,
             selected: None,
             email,
-            settings_name,
-            trash_days,
-            history_days,
-            retention: Retention::default(),
             invite_role: 0,
             message: None,
             results: Vec::new(),
@@ -137,7 +127,6 @@ impl<B: Manage> MembersPanel<B> {
             _subscriptions: vec![subscription],
         };
         panel.refresh(cx);
-        panel.load_settings(window, cx);
         panel
     }
 
@@ -196,7 +185,8 @@ impl<B: Manage> MembersPanel<B> {
             this.roles = roles;
             this.members = members.members;
             this.can_manage = members.can_manage;
-            this.can_configure = members.can_configure;
+            this.can_delete_workspace = members.can_delete_workspace;
+            this.is_last_owner = members.is_last_owner;
             if this
                 .selected
                 .is_some_and(|selected| !this.members.iter().any(|m| m.account == selected))
@@ -204,31 +194,6 @@ impl<B: Manage> MembersPanel<B> {
                 this.selected = None;
             }
             cx.notify();
-        });
-    }
-
-    /// Fills the settings fields with the workspace's settings.
-    fn load_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let reply = self.backend.retention();
-        settle(self, cx, reply, |this, result, cx| {
-            if let Ok(retention) = result {
-                this.retention = retention;
-                cx.notify();
-            }
-        });
-        let reply = self.backend.workspace_settings(self.workspace);
-        crate::shared::backend::settle_in(self, window, cx, reply, |this, result, window, cx| {
-            let Ok(Some(settings)) = result else {
-                return;
-            };
-            this.settings_name
-                .update(cx, |input, cx| input.set_value(settings.name, window, cx));
-            this.trash_days.update(cx, |input, cx| {
-                input.set_value(settings.trash_days.to_string(), window, cx)
-            });
-            this.history_days.update(cx, |input, cx| {
-                input.set_value(settings.history_days.to_string(), window, cx)
-            });
         });
     }
 
@@ -409,17 +374,46 @@ impl<B: Manage> MembersPanel<B> {
                     ),
             )
             .when(self.can_manage, |this| {
+                let resend_email = email.clone();
+                let unaccepted = !invitation.accepted;
                 this.child(
-                    Button::new(("cancel-invitation", index))
-                        .small()
-                        .ghost()
-                        .label(tr("members.cancel_invitation"))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.cancel_invitation(email.clone(), cx)
-                        })),
+                    h_flex()
+                        .gap_1()
+                        .when(unaccepted, |this| {
+                            this.child(
+                                Button::new(("resend-invitation", index))
+                                    .small()
+                                    .ghost()
+                                    .label(tr("members.resend_invitation"))
+                                    .disabled(!self.backend.connected())
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.resend_invitation(resend_email.clone(), cx)
+                                    })),
+                            )
+                        })
+                        .child(
+                            Button::new(("cancel-invitation", index))
+                                .small()
+                                .ghost()
+                                .label(tr("members.cancel_invitation"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.cancel_invitation(email.clone(), cx)
+                                })),
+                        ),
                 )
             })
             .into_any_element()
+    }
+
+    fn resend_invitation(&mut self, email: String, cx: &mut Context<Self>) {
+        let reply = self.backend.resend_invitation(self.workspace, email);
+        settle(self, cx, reply, |this, result, cx| {
+            this.message = Some(match result {
+                Ok(()) => (tr("members.invitation_resent"), false),
+                Err(error) => (error.into(), true),
+            });
+            cx.notify();
+        });
     }
 
     /// Marks a member as verified on this device, or removes the mark.
@@ -517,142 +511,107 @@ impl<B: Manage> MembersPanel<B> {
         );
     }
 
-    /// Saves the workspace's name and retention periods.
-    fn save_settings(&mut self, cx: &mut Context<Self>) {
-        let number = |input: &Entity<InputState>, cx: &App| {
-            input.read(cx).value().trim().parse::<u32>().ok()
-        };
-        let retention = self.retention;
-        let (Some(trash), Some(history)) =
-            (number(&self.trash_days, cx), number(&self.history_days, cx))
-        else {
-            self.message = Some((tr("members.enter_retention"), true));
-            cx.notify();
-            return;
-        };
-        if !retention.trash_days.contains(trash) || !retention.history_days.contains(history) {
-            self.message = Some((
-                tr_with(
-                    "members.retention_limits",
-                    &[
-                        ("trash_min", &retention.trash_days.min.to_string()),
-                        ("trash_max", &retention.trash_days.max.to_string()),
-                        ("history_min", &retention.history_days.min.to_string()),
-                        ("history_max", &retention.history_days.max.to_string()),
-                    ],
-                ),
-                true,
-            ));
-            cx.notify();
-            return;
-        }
-        let settings = WorkspaceSettings {
-            name: self.settings_name.read(cx).value().trim().to_owned(),
-            trash_days: trash,
-            history_days: history,
-        };
-        let reply = self
-            .backend
-            .save_workspace_settings(self.workspace, settings);
+    fn default_demote_role(&self) -> Option<&RoleItem> {
+        self.roles
+            .iter()
+            .find(|role| role.name == "Admin")
+            .or_else(|| {
+                self.roles
+                    .iter()
+                    .max_by_key(|role| role.permissions.count_ones())
+            })
+    }
+
+    fn promote_to_owner(&mut self, account: ItemId, cx: &mut Context<Self>) {
+        let reply = self.backend.promote_to_owner(self.workspace, account);
         settle(self, cx, reply, |this, result, cx| {
             this.message = Some(match result {
-                Ok(()) => (tr("members.settings_saved"), false),
+                Ok(()) => (tr("members.owner_promoted"), false),
                 Err(error) => (error.into(), true),
             });
             this.refresh(cx);
         });
     }
 
-    fn render_settings(&self, cx: &mut Context<Self>) -> AnyElement {
-        let retention = self.retention;
-        let theme = cx.theme();
-        let field =
-            |label: SharedString, hint: String, input: &Entity<InputState>, id: &'static str| {
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap_1()
-                    .child(
-                        Label::new(label.clone())
-                            .text_xs()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.muted_foreground),
-                    )
-                    .child(Input::new(input).id(id).aria_label(label))
-                    .child(
-                        Label::new(hint)
-                            .text_xs()
-                            .text_color(theme.muted_foreground),
-                    )
-            };
-        v_flex()
-            .w_full()
-            .p_4()
-            .gap_3()
-            .rounded_lg()
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.secondary.opacity(0.2))
-            .child(crate::shared::workbench::section_heading(
-                "heading-members-settings",
-                tr("members.settings"),
-            ))
-            .child(
-                v_flex()
-                    .gap_1()
-                    .child(
-                        Label::new(tr("members.name"))
-                            .text_xs()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.muted_foreground),
-                    )
-                    .child(
-                        Input::new(&self.settings_name)
-                            .id("workspace-name")
-                            .aria_label(tr("members.name")),
-                    ),
-            )
-            .child(
-                h_flex()
-                    .w_full()
-                    .gap_3()
-                    .items_start()
-                    .child(field(
-                        tr("members.trash_days"),
-                        tr_with(
-                            "members.day_range",
-                            &[
-                                ("min", &retention.trash_days.min.to_string()),
-                                ("max", &retention.trash_days.max.to_string()),
-                            ],
-                        )
-                        .to_string(),
-                        &self.trash_days,
-                        "trash-days",
+    fn confirm_promote_owner(
+        &mut self,
+        member: MemberItem,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let name = self.display_name(&member);
+        let account = member.account;
+        let this = cx.entity().downgrade();
+        window.open_alert_dialog(
+            cx,
+            alert_part(move |alert, _, _| {
+                let this = this.clone();
+                alert
+                    .title(tr_with("members.promote_owner_title", &[("name", &name)]))
+                    .description(tr("members.promote_owner_hint"))
+                    .confirm()
+                    .ok_text(tr("members.make_co_owner"))
+                    .on_ok(move |_, _, cx| {
+                        this.update(cx, |this, cx| this.promote_to_owner(account, cx))
+                            .ok();
+                        true
+                    })
+            }),
+        );
+    }
+
+    fn transfer_ownership(&mut self, account: ItemId, demote_to: ItemId, cx: &mut Context<Self>) {
+        let reply = self
+            .backend
+            .transfer_ownership(self.workspace, account, demote_to);
+        settle(self, cx, reply, |this, result, cx| {
+            this.message = Some(match result {
+                Ok(()) => (tr("members.ownership_transferred"), false),
+                Err(error) => (error.into(), true),
+            });
+            this.refresh(cx);
+        });
+    }
+
+    fn confirm_transfer_ownership(
+        &mut self,
+        member: MemberItem,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(demote) = self.default_demote_role().cloned() else {
+            return;
+        };
+        let name = self.display_name(&member);
+        let role_name = role_label(&demote.name).to_string();
+        let account = member.account;
+        let demote_role = demote.role;
+        let this = cx.entity().downgrade();
+        window.open_alert_dialog(
+            cx,
+            alert_part(move |alert, _, _| {
+                let this = this.clone();
+                alert
+                    .title(tr_with(
+                        "members.transfer_ownership_title",
+                        &[("name", &name)],
                     ))
-                    .child(field(
-                        tr("members.history_days"),
-                        tr_with(
-                            "members.day_range",
-                            &[
-                                ("min", &retention.history_days.min.to_string()),
-                                ("max", &retention.history_days.max.to_string()),
-                            ],
-                        )
-                        .to_string(),
-                        &self.history_days,
-                        "history-days",
-                    )),
-            )
-            .child(
-                h_flex().pt_1().justify_end().child(
-                    Button::new("save-settings")
-                        .primary()
-                        .label(tr("members.save_settings"))
-                        .on_click(cx.listener(|this, _, _, cx| this.save_settings(cx))),
-                ),
-            )
-            .into_any_element()
+                    .description(tr_with(
+                        "members.transfer_ownership_hint",
+                        &[("name", &name), ("role", &role_name)],
+                    ))
+                    .confirm()
+                    .ok_text(tr("members.transfer_ownership"))
+                    .ok_variant(ButtonVariant::Danger)
+                    .on_ok(move |_, _, cx| {
+                        this.update(cx, |this, cx| {
+                            this.transfer_ownership(account, demote_role, cx)
+                        })
+                        .ok();
+                        true
+                    })
+            }),
+        );
     }
 
     fn change_role(&mut self, account: ItemId, role: ItemId, cx: &mut Context<Self>) {
@@ -719,10 +678,18 @@ impl<B: Manage> MembersPanel<B> {
 
     fn render_selected(&self, member: &MemberItem, cx: &mut Context<Self>) -> AnyElement {
         let current = self.roles.iter().position(|role| role.role == member.role);
-        let editable = self.can_manage && !member.owner && !member.you;
+        let editable = !member.you
+            && ((self.can_manage && !member.owner) || (self.can_delete_workspace && member.owner));
+        let can_owner_actions = self.can_delete_workspace && !member.owner && !member.you;
+        let can_transfer = can_owner_actions && self.default_demote_role().is_some();
         let account = member.account;
-        let removable = member.you || (self.can_manage && !member.owner);
+        let blocked_leave = member.you && self.is_last_owner;
+        let removable = member.you
+            || (self.can_manage && !member.owner)
+            || (self.can_delete_workspace && member.owner);
         let target = member.clone();
+        let promote_target = member.clone();
+        let transfer_target = member.clone();
         v_flex()
             .gap_2()
             .p_3()
@@ -756,7 +723,7 @@ impl<B: Manage> MembersPanel<B> {
                 )
             })
             .when(editable, |this| {
-                this.child(h_flex().id("member-role").gap_1().children(
+                this.child(h_flex().id("member-role").gap_1().flex_wrap().children(
                     self.roles.iter().enumerate().map(|(index, role)| {
                         let role = role.clone();
                         Button::new(("member-role-option", index))
@@ -777,6 +744,46 @@ impl<B: Manage> MembersPanel<B> {
                         .text_color(cx.theme().muted_foreground),
                 )
             })
+            .when(can_owner_actions, |this| {
+                this.child(
+                    h_flex()
+                        .gap_2()
+                        .flex_wrap()
+                        .child(
+                            Button::new("promote-owner")
+                                .small()
+                                .outline()
+                                .label(tr("members.make_co_owner"))
+                                .disabled(!self.backend.connected())
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.confirm_promote_owner(promote_target.clone(), window, cx)
+                                })),
+                        )
+                        .when(can_transfer, |this| {
+                            this.child(
+                                Button::new("transfer-ownership")
+                                    .small()
+                                    .outline()
+                                    .label(tr("members.transfer_ownership"))
+                                    .disabled(!self.backend.connected())
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.confirm_transfer_ownership(
+                                            transfer_target.clone(),
+                                            window,
+                                            cx,
+                                        )
+                                    })),
+                            )
+                        }),
+                )
+            })
+            .when(blocked_leave, |this| {
+                this.child(
+                    Label::new(tr("members.last_owner_leave_hint"))
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground),
+                )
+            })
             .when(removable, |this| {
                 this.child(
                     h_flex().justify_end().child(
@@ -787,6 +794,7 @@ impl<B: Manage> MembersPanel<B> {
                             } else {
                                 tr("members.remove_from")
                             })
+                            .disabled(blocked_leave || !self.backend.connected())
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.confirm_remove(target.clone(), window, cx)
                             })),
@@ -993,10 +1001,6 @@ impl<B: Manage> Render for MembersPanel<B> {
             })
             .when_some(selected, |this, member| {
                 this.child(self.render_selected(&member, cx))
-            })
-            // Settings change rarely, so they follow the members.
-            .when(self.can_configure, |this| {
-                this.child(self.render_settings(cx))
             })
     }
 }

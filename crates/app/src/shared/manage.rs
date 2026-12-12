@@ -5,7 +5,10 @@
 use super::backend::{Backend, Reply};
 use super::model::{DocumentItem, ItemId};
 
-pub use refmd_web_api::{AuthMethods, ShareLevel};
+pub use refmd_web_api::{
+    AccountDeletionPreview, AccountUsage, AuthMethods, PasskeyInfo, ReceivedInvitationItem,
+    SessionItem, ShareLevel, WorkspaceAttachmentItem, WorkspacePublicationItem, WorkspaceUsageItem,
+};
 
 /// A member of a workspace.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -51,6 +54,12 @@ pub struct Members {
     pub can_manage_roles: bool,
     /// Whether this account may change the workspace's settings.
     pub can_configure: bool,
+    /// Whether this account holds the Owner role in the workspace.
+    pub is_owner: bool,
+    /// Whether this device may delete the workspace or assign/transfer Owner.
+    pub can_delete_workspace: bool,
+    /// Whether this account is the sole owner of the workspace.
+    pub is_last_owner: bool,
 }
 
 /// The settings of a workspace that its members change.
@@ -253,6 +262,24 @@ pub trait Manage: Backend {
     fn remove_member(&self, _workspace: ItemId, _account: ItemId) -> Reply<()> {
         unsupported()
     }
+    /// Permanently deletes the workspace (owner on a full device only).
+    fn delete_workspace(&self, _workspace: ItemId) -> Reply<()> {
+        unsupported()
+    }
+    /// Promotes another member to the Owner role (making them a co-owner).
+    fn promote_to_owner(&self, _workspace: ItemId, _account: ItemId) -> Reply<()> {
+        unsupported()
+    }
+    /// Atomically promotes `account` to Owner and demotes this account to
+    /// `demote_to`.
+    fn transfer_ownership(
+        &self,
+        _workspace: ItemId,
+        _account: ItemId,
+        _demote_to: ItemId,
+    ) -> Reply<()> {
+        unsupported()
+    }
     /// Defines a new custom role in the workspace.
     fn define_role(&self, _workspace: ItemId, _name: String, _permissions: u16) -> Reply<ItemId> {
         unsupported()
@@ -321,6 +348,16 @@ pub trait Manage: Backend {
         unsupported()
     }
     fn revoke_share_link(&self, _workspace: ItemId, _link: ItemId) -> Reply<()> {
+        unsupported()
+    }
+    /// Updates an active share link's expiry and guest limit.
+    fn change_share_link(
+        &self,
+        _workspace: ItemId,
+        _link: ItemId,
+        _expires: Option<u64>,
+        _guest_limit: Option<u32>,
+    ) -> Reply<()> {
         unsupported()
     }
     /// Whether this account may publish the document as a web page.
@@ -422,14 +459,108 @@ pub trait Manage: Backend {
         Box::pin(futures::future::ready(Ok(None)))
     }
 
-    /// Sets a password for a passwordless user, or changes an existing password.
+    /// Sets a password for a passwordless user, or changes an existing password
+    /// using `current_password` or an emailed `reset_code`.
     fn set_password(
         &self,
         _current_password: Option<String>,
+        _reset_code: Option<String>,
         _password: String,
         _password_confirmation: String,
     ) -> Reply<()> {
         unsupported()
+    }
+
+    /// Emails a password reset code to the signed-in user.
+    fn request_password_reset_code(&self) -> Reply<()> {
+        unsupported()
+    }
+
+    /// Removes the signed-in user's password when another method remains.
+    fn remove_password(&self) -> Reply<()> {
+        unsupported()
+    }
+
+    /// Renames a registered passkey.
+    fn rename_passkey(&self, _id: String, _label: String) -> Reply<()> {
+        unsupported()
+    }
+
+    /// Deletes a registered passkey (unless it is the last method).
+    fn delete_passkey(&self, _id: String) -> Reply<()> {
+        unsupported()
+    }
+
+    /// Unlinks an external OIDC or GitHub provider from the user's account.
+    fn unlink_provider(&self, _provider: String) -> Reply<()> {
+        unsupported()
+    }
+
+    /// URL to open in a browser to link an external OIDC or GitHub provider.
+    fn link_provider_url(&self, _provider: &str) -> Option<String> {
+        None
+    }
+
+    /// Requests an email change confirmation code to `email`.
+    fn request_email_change(&self, _email: String) -> Reply<()> {
+        unsupported()
+    }
+
+    /// Confirms changing the user's email address to `email`.
+    fn confirm_email_change(
+        &self,
+        _email: String,
+        _code: String,
+        _current_password: Option<String>,
+    ) -> Reply<()> {
+        unsupported()
+    }
+
+    /// Previews personal and blocking shared workspaces before deleting the account.
+    fn account_deletion_preview(&self) -> Reply<AccountDeletionPreview> {
+        unsupported()
+    }
+
+    /// Emails a one-time verification code for deleting the account.
+    fn send_delete_account_code(&self) -> Reply<()> {
+        unsupported()
+    }
+
+    /// Permanently deletes the signed-in user's account after re-authentication.
+    fn delete_account(&self, _password: Option<String>, _code: Option<String>) -> Reply<()> {
+        unsupported()
+    }
+
+    fn account_usage(&self) -> Reply<Option<AccountUsage>> {
+        Box::pin(futures::future::ready(Ok(None)))
+    }
+
+    fn sessions(&self) -> Reply<Vec<SessionItem>> {
+        Box::pin(futures::future::ready(Ok(Vec::new())))
+    }
+
+    fn revoke_session(&self, _kind: String, _id: String) -> Reply<()> {
+        unsupported()
+    }
+
+    fn received_invitations(&self) -> Reply<Vec<ReceivedInvitationItem>> {
+        Box::pin(futures::future::ready(Ok(Vec::new())))
+    }
+
+    fn decline_invitation(&self, _id: String) -> Reply<()> {
+        unsupported()
+    }
+
+    fn resend_invitation(&self, _workspace: ItemId, _email: String) -> Reply<()> {
+        unsupported()
+    }
+
+    fn workspace_publications(&self, _workspace: ItemId) -> Reply<Vec<WorkspacePublicationItem>> {
+        Box::pin(futures::future::ready(Ok(Vec::new())))
+    }
+
+    fn workspace_attachments(&self, _workspace: ItemId) -> Reply<Vec<WorkspaceAttachmentItem>> {
+        Box::pin(futures::future::ready(Ok(Vec::new())))
     }
 
     /// The documents and folders in the trash.

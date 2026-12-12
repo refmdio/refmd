@@ -41,5 +41,9 @@ pub fn commands<T: Transport>(workbench: &Bench<T>, cx: &App) -> Vec<ClientComma
     if workbench.backend.language.get().is_some() {
         commands.push(command(tr("language.menu"), panels::open_language));
     }
+    commands.push(command(
+        tr("notifications.title"),
+        panels::open_notifications,
+    ));
     commands
 }

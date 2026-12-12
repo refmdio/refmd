@@ -141,9 +141,14 @@ impl Workbench {
     /// The frequent commands for the open document, in its pane's header:
     /// sharing it, when the account may, and its comments.
     pub(super) fn document_commands(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let can_share = self
-            .workspace
-            .is_some_and(|workspace| self.backend.engine().can_share(Id::from(workspace)));
+        let can_share_or_publish = self.workspace.is_some_and(|workspace| {
+            let engine = self.backend.engine();
+            let ws = Id::from(workspace);
+            engine.can_share(ws)
+                || engine
+                    .permissions(ws)
+                    .is_some_and(|p| p.contains(refmd_engine::Permission::Publish))
+        });
         let comments = self.comments_shown();
         let mut commands = Vec::new();
         let document = self
@@ -151,7 +156,7 @@ impl Workbench {
             .layout
             .active_tab()
             .and_then(crate::shared::layout::Tab::document);
-        if can_share && let Some(document) = document {
+        if can_share_or_publish && let Some(document) = document {
             commands.push(
                 self.share_popover(
                     document,

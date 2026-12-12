@@ -114,6 +114,7 @@ pub struct WebShell {
     /// per-account appearance storage and wipe it on sign-out.
     active_account: Option<String>,
     screen: Screen,
+    recovery_saved: bool,
     /// The latest connection state, which the workbench shows when it opens.
     status: Status,
     persistence_requested: bool,
@@ -183,6 +184,7 @@ impl WebShell {
             bridge: None,
             active_account: None,
             screen: Screen::Starting,
+            recovery_saved: false,
             status: Status::Connecting,
             persistence_requested: false,
             fonts_ready: false,
@@ -495,14 +497,51 @@ impl WebShell {
     /// Starts over with a new account for the signed-in user, who lost every
     /// device and the recovery key, then shows its recovery key once.
     fn reset_account(&mut self, display_name: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.reset_account_with(display_name, false, window, cx);
+    }
+
+    /// Starts over with a new cryptographic identity from an enrolled full
+    /// browser, then shows its recovery key once.
+    fn reset_enrolled_account(
+        &mut self,
+        display_name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self._subscriptions.clear();
+        self._plugin_tasks = None;
+        self.plugins = None;
+        crate::web_backend::set_rendered_languages(Vec::new());
+        crate::shared::workbench::clear_session_globals(window, cx);
+        self.reset_account_with(display_name, true, window, cx);
+    }
+
+    fn reset_account_with(
+        &mut self,
+        display_name: String,
+        enrolled: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(bridge) = self.bridge() else {
             return;
         };
-        let request = bridge.call(Call::ResetAccount {
-            display_name,
-            default_workspace: tr("sign_in.default_workspace").to_string(),
-            language: Some(crate::i18n::current().tag().to_owned()),
-        });
+        let default_workspace = tr("sign_in.default_workspace").to_string();
+        let language = Some(crate::i18n::current().tag().to_owned());
+        let call = if enrolled {
+            Call::ResetEnrolledAccount {
+                display_name,
+                default_workspace,
+                language,
+            }
+        } else {
+            Call::ResetAccount {
+                display_name,
+                default_workspace,
+                language,
+            }
+        };
+        let request = bridge.call(call);
         self._tasks.push(cx.spawn_in(window, async move |this, cx| {
             let result = request.await;
             this.update_in(cx, |this, window, cx| {
@@ -686,6 +725,9 @@ impl WebShell {
                     this.screen = Screen::SignedOut;
                     bridge::sign_in();
                     cx.notify();
+                }
+                WorkbenchEvent::ResetAccount(display_name) => {
+                    this.reset_enrolled_account(display_name.clone(), window, cx);
                 }
                 WorkbenchEvent::RouteChanged { route, replace } => {
                     bridge::set_url_path(&route.to_path(), *replace);
@@ -1471,6 +1513,7 @@ impl Render for WebShell {
                     .into_any_element()
             }
             Screen::RecoveryKey(key) => {
+                let confirmed = self.recovery_saved;
                 panel(&tr("sign_in.recovery_title"), &tr("web.recovery_hint"), cx)
                     .child(
                         // The recovery key: a protected part (themes section 8).
@@ -1491,12 +1534,23 @@ impl Render for WebShell {
                             .child(Clipboard::new("copy-recovery-key").value(key.clone())),
                     )
                     .child(
+                        gpui_kit::component::checkbox::Checkbox::new("recovery-key-confirm")
+                            .checked(confirmed)
+                            .label(tr("sign_in.recovery_stored"))
+                            .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                this.recovery_saved = *checked;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
                         Button::new("recovery-key-saved")
                             .primary()
                             .label(tr("web.saved_it"))
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.show_workbench(window, cx)),
-                            ),
+                            .disabled(!confirmed)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.recovery_saved = false;
+                                this.show_workbench(window, cx);
+                            })),
                     )
                     .into_any_element()
             }
