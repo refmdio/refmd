@@ -74,11 +74,20 @@ automation and AI tools ([Model Context Protocol Server](mcp.md)).
 | `refmd logout [--force]` | Signs out and deletes this device's data and key. Refuses while changes wait to be sent, unless `--force`. |
 | `refmd status` | Shows the accounts on this device, the device's access, their workspaces, and what waits to be sent. Does not connect. |
 | `refmd account create [--no-browser]` | Signs in and creates the account. |
+| `refmd account usage` | Shows storage usage and quota limits for the account and its workspaces. |
+| `refmd account sign-out-everywhere [--yes]` | Signs out every device, revokes all active tokens, and deletes this device's local data and key. |
+| `refmd account delete [--send-code] [--password PW \| --code CODE] [--yes]` | Permanently deletes the account and its personal workspaces after re-authentication. Refuses while shared workspaces still need ownership transfer or deletion. With `--send-code`, emails a one-time deletion code and exits. |
 | `refmd device list` | Lists the account's devices. |
 | `refmd device add [--emoji NAMES] [--restricted --workspace WORKSPACE... [--edit]]` | Waits for a new device to ask to join the account, shows its description and its seven emoji by name, and approves it if they match, or denies it. With `--emoji`, approves without asking if the new device shows those emoji, named in order, such as `"dog cat lion turtle flower moon cake"`. With `--restricted`, adds it with limited access to the given workspaces: reading and commenting, and changing documents with `--edit`. |
+| `refmd device revoke DEVICE [--recovery-key KEY]` | Revokes another device of the account. Revoking a full device requires `--recovery-key`. |
 | `refmd sync` | Sends waiting changes and receives the server's. |
 | `refmd workspace list` | Lists the workspaces. |
 | `refmd workspace create NAME` | Creates a workspace. |
+| `refmd workspace delete WORKSPACE [--yes]` | Permanently deletes a workspace for every member (owner on a full device only). |
+| `refmd workspace leave WORKSPACE [--yes]` | Leaves a workspace and deletes its local copy (cannot be used by the sole remaining owner). |
+| `refmd workspace members WORKSPACE` | Lists the members and roles of a workspace. |
+| `refmd workspace promote-owner WORKSPACE ACCOUNT` | Promotes another workspace member to co-owner. |
+| `refmd workspace transfer-owner WORKSPACE ACCOUNT [--demote-role ROLE]` | Atomically promotes another member to owner and demotes yourself (defaults to Admin). |
 | `refmd ls [PATH] [-l] [-R]` | Lists the workspaces, or the contents of a workspace or folder. `-l` adds kinds and identifiers, and `-R` lists folders' contents too. |
 | `refmd cat PATH` | Prints a document's text. |
 | `refmd edit PATH` | Opens a document in `$VISUAL` or `$EDITOR`, and stores the text if it changed. |
@@ -126,7 +135,7 @@ Quote paths that contain spaces or characters the shell interprets.
 
 ## 4. Synchronization
 
-- **Reads** (`ls`, `cat`, `search`, `export`, `workspace list`, `trash list`)
+- **Reads** (`ls`, `cat`, `search`, `export`, `workspace list`, `workspace members`, `trash list`)
   use the copy on this device and do not connect. With `--sync`, they
   synchronize first.
 - **Changes** (`workspace create`, `write`, `edit`, `mkdir`, `mv`, `rename`,

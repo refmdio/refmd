@@ -314,6 +314,29 @@ enum AccountCommand {
     /// Signs in and creates the account, with this client as its first
     /// device.
     Create(Browser),
+    /// Shows storage usage and quota limits for this account and its workspaces.
+    Usage,
+    /// Signs out every device and revokes all active tokens.
+    SignOutEverywhere {
+        /// Confirms signing out everywhere without prompting.
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Permanently deletes this account and its personal workspaces.
+    Delete {
+        /// Sends a one-time email verification code for account deletion and exits.
+        #[arg(long)]
+        send_code: bool,
+        /// Current account password for re-authentication.
+        #[arg(long)]
+        password: Option<String>,
+        /// 8-digit emailed verification code for re-authentication.
+        #[arg(long)]
+        code: Option<String>,
+        /// Confirms permanent account deletion.
+        #[arg(long)]
+        yes: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -368,6 +391,15 @@ enum DeviceCommand {
         #[arg(long, requires = "restricted")]
         edit: bool,
     },
+    /// Revokes another device of this account (revoking a full device requires
+    /// --recovery-key).
+    Revoke {
+        /// Device identifier (base64url, with or without leading `@`).
+        device: String,
+        /// Account recovery key (required when revoking a full device).
+        #[arg(long)]
+        recovery_key: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -382,6 +414,36 @@ enum WorkspaceCommand {
         name: String,
         #[command(flatten)]
         change: Change,
+    },
+    /// Permanently deletes a workspace (owner on a full device only).
+    Delete {
+        workspace: String,
+        /// Confirms permanent deletion of the workspace.
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Leaves a workspace (cannot be used by the sole owner).
+    Leave {
+        workspace: String,
+        /// Confirms leaving the workspace.
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Lists the members of a workspace.
+    Members {
+        workspace: String,
+        #[command(flatten)]
+        read: Read_,
+    },
+    /// Promotes another workspace member to co-owner.
+    PromoteOwner { workspace: String, account: String },
+    /// Atomically transfers ownership to another member and demotes yourself.
+    TransferOwner {
+        workspace: String,
+        account: String,
+        /// Role to assign to yourself (defaults to Admin).
+        #[arg(long)]
+        demote_role: Option<String>,
     },
 }
 
@@ -581,6 +643,22 @@ fn run(cli: Cli) -> Result<Report, CliError> {
             restricted,
         } => login(&context, &browser, recovery_key, restricted),
         Command::Account(AccountCommand::Create(browser)) => create_account(&context, &browser),
+        Command::Account(AccountCommand::Usage) => account_usage(&context),
+        Command::Account(AccountCommand::SignOutEverywhere { yes }) => {
+            account_sign_out_everywhere(&context, yes)
+        }
+        Command::Account(AccountCommand::Delete {
+            send_code,
+            password,
+            code,
+            yes,
+        }) => account_delete(
+            &context,
+            send_code,
+            password.as_deref(),
+            code.as_deref(),
+            yes,
+        ),
         Command::Logout { force } => logout(&context, force),
         Command::Device(DeviceCommand::List) => device_list(&context),
         Command::Device(DeviceCommand::Add {
@@ -592,6 +670,10 @@ fn run(cli: Cli) -> Result<Report, CliError> {
             let scope = restricted.then_some(RestrictedScope { workspaces, edit });
             device_add(&context, emoji.as_deref(), scope.as_ref())
         }
+        Command::Device(DeviceCommand::Revoke {
+            device,
+            recovery_key,
+        }) => device_revoke(&context, &device, recovery_key.as_deref()),
         Command::Status => status(&context),
         Command::Sync => {
             let mut online = context.open_online(&context.profile()?)?;
@@ -613,6 +695,41 @@ fn run(cli: Cli) -> Result<Report, CliError> {
             change: options,
         }) => change(&context, &options, |remote| {
             commands::workspace_create(remote, &name)
+        }),
+        Command::Workspace(WorkspaceCommand::Delete { workspace, yes }) => {
+            if !yes {
+                return Err(CliError::usage(
+                    "pass --yes to confirm permanent workspace deletion",
+                ));
+            }
+            change(&context, &Change { offline: false }, |remote| {
+                commands::workspace_delete(remote, &workspace)
+            })
+        }
+        Command::Workspace(WorkspaceCommand::Leave { workspace, yes }) => {
+            if !yes {
+                return Err(CliError::usage(
+                    "pass --yes to confirm leaving the workspace",
+                ));
+            }
+            change(&context, &Change { offline: false }, |remote| {
+                commands::workspace_leave(remote, &workspace)
+            })
+        }
+        Command::Workspace(WorkspaceCommand::Members { workspace, read }) => {
+            commands::workspace_members(&*context.reader(&read)?, &workspace)
+        }
+        Command::Workspace(WorkspaceCommand::PromoteOwner { workspace, account }) => {
+            change(&context, &Change { offline: false }, |remote| {
+                commands::workspace_promote_owner(remote, &workspace, &account)
+            })
+        }
+        Command::Workspace(WorkspaceCommand::TransferOwner {
+            workspace,
+            account,
+            demote_role,
+        }) => change(&context, &Change { offline: false }, |remote| {
+            commands::workspace_transfer_owner(remote, &workspace, &account, demote_role.as_deref())
         }),
         Command::Ls {
             path,
@@ -1105,6 +1222,115 @@ fn create_account(context: &Context, browser: &Browser) -> Result<Report, CliErr
     };
     report.warnings = warnings;
     Ok(report)
+}
+
+/// `device revoke DEVICE [--recovery-key KEY]`.
+fn device_revoke(
+    context: &Context,
+    device_str: &str,
+    recovery_key: Option<&str>,
+) -> Result<Report, CliError> {
+    use base64ct::{Base64UrlUnpadded, Encoding as _};
+    let raw = device_str.strip_prefix('@').unwrap_or(device_str);
+    let device_id = Base64UrlUnpadded::decode_vec(raw)
+        .ok()
+        .and_then(|bytes| <[u8; 16]>::try_from(bytes).ok())
+        .map(refmd_protocol::wire::Id)
+        .ok_or_else(|| CliError::usage(format!("invalid device id: {device_str}")))?;
+    let mut online = context.open_online(&context.profile()?)?;
+    let mut warnings = online.sync()?;
+    online
+        .lock()?
+        .revoke_device(device_id, recovery_key, now())?;
+    warnings.extend(online.sync()?);
+    let mut report = Report::new(
+        format!("Revoked device @{}", encode_id(&device_id)),
+        json!({ "device": encode_id(&device_id), "revoked": true }),
+    );
+    report.warnings = warnings;
+    Ok(report)
+}
+
+/// `account usage`.
+fn account_usage(context: &Context) -> Result<Report, CliError> {
+    let online = context.open_online(&context.profile()?)?;
+    let api = online.api();
+    let usage = run_blocking(api.account_usage())
+        .map_err(|e| CliError::failure(e.to_string()))?
+        .map_err(CliError::failure)?;
+    let mut lines = vec![match usage.account_bytes_limit {
+        Some(limit) => format!("Account: {} / {} bytes", usage.account_bytes_used, limit),
+        None => format!("Account: {} bytes", usage.account_bytes_used),
+    }];
+    for ws in &usage.workspaces {
+        lines.push(format!("  @{}\t{} bytes", ws.workspace, ws.bytes_used));
+    }
+    Ok(Report::new(
+        lines.join("\n"),
+        serde_json::to_value(&usage).unwrap_or_default(),
+    ))
+}
+
+/// `account sign-out-everywhere --yes`.
+fn account_sign_out_everywhere(context: &Context, yes: bool) -> Result<Report, CliError> {
+    if !yes {
+        return Err(CliError::usage(
+            "pass --yes to sign out every device and delete local data",
+        ));
+    }
+    let profile = context.profile()?;
+    let online = context.open_online(&profile)?;
+    let api = online.api();
+    run_blocking(api.sign_out_everywhere())
+        .map_err(|e| CliError::failure(e.to_string()))?
+        .map_err(|e| CliError::failure(e.to_string()))?;
+    drop(online);
+    let _ = refmd_engine::session::remove_local_data(&context.options, &profile);
+    Ok(Report::new(
+        "Signed out everywhere and removed local data.",
+        json!({ "signed_out_everywhere": true }),
+    ))
+}
+
+/// `account delete`.
+fn account_delete(
+    context: &Context,
+    send_code: bool,
+    password: Option<&str>,
+    code: Option<&str>,
+    yes: bool,
+) -> Result<Report, CliError> {
+    let profile = context.profile()?;
+    let online = context.open_online(&profile)?;
+    let api = online.api();
+    if send_code {
+        run_blocking(api.send_delete_account_code())
+            .map_err(|e| CliError::failure(e.to_string()))?
+            .map_err(CliError::failure)?;
+        return Ok(Report::new(
+            "Verification code sent to your email address.",
+            json!({ "code_sent": true }),
+        ));
+    }
+    if !yes {
+        return Err(CliError::usage(
+            "pass --yes together with --password or --code to permanently delete your account",
+        ));
+    }
+    if password.is_none() && code.is_none() {
+        return Err(CliError::usage(
+            "give --password or --code (use --send-code first to email a verification code)",
+        ));
+    }
+    run_blocking(api.delete_account(password, code))
+        .map_err(|e| CliError::failure(e.to_string()))?
+        .map_err(CliError::failure)?;
+    drop(online);
+    let _ = refmd_engine::session::remove_local_data(&context.options, &profile);
+    Ok(Report::new(
+        "Account permanently deleted and local data removed.",
+        json!({ "deleted": true }),
+    ))
 }
 
 /// `logout`.

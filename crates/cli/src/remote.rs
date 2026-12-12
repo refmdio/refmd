@@ -96,6 +96,10 @@ impl Online {
         &self.session
     }
 
+    pub fn api(&self) -> refmd_engine::session::api::Api {
+        self.session.api()
+    }
+
     /// Waits until another device of the account has added this one, calling
     /// `progress` with each step, such as the code to compare.
     pub fn wait_for_enrollment(
