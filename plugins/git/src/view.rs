@@ -5,10 +5,12 @@ use serde_json::{Value, json};
 
 use crate::GitError;
 use crate::config::{
-    Config, Data, Settings, credential_name, parse_remote_target, ssh_pubkey_credential_name,
+    Config, Data, HistoryEntry, Settings, credential_name, parse_remote_target,
+    ssh_pubkey_credential_name,
 };
 use crate::host::Host;
 use crate::protocol::Remote;
+use crate::sync::{ConflictDoc, PendingChange, inspect_workspace};
 
 /// The identifier of the configuration dialog view.
 pub const VIEW: &str = "git.configure";
@@ -16,6 +18,8 @@ pub const VIEW: &str = "git.configure";
 pub const PANEL_VIEW: &str = "git.panel";
 
 const MAX_SHOWN_FILES: usize = 12;
+const MAX_SHOWN_CHANGES: usize = 20;
+const MAX_SHOWN_HISTORY: usize = 10;
 
 /// An SSH host key presented during connection that awaits user TOFU approval.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -35,6 +39,8 @@ pub struct Form {
     pub username: String,
     /// A new secret (PAT or OpenSSH private key); empty keeps the stored one.
     pub secret: String,
+    /// Optional custom commit message for the next Sync / Push.
+    pub commit_message: String,
     pub has_secret: bool,
     /// Generated SSH public key stored on this device for copy-paste to GitHub/GitLab.
     pub ssh_public_key: Option<String>,
@@ -44,9 +50,14 @@ pub struct Form {
     pub pending_host_key: Option<PendingHostKey>,
     pub configured: bool,
     pub commit_short: Option<String>,
+    pub last_synced_label: Option<String>,
     pub tracked_count: usize,
     pub excluded_count: usize,
     pub tracked_files: Vec<String>,
+    pub pending_changes: Vec<PendingChange>,
+    pub conflicts: Vec<ConflictDoc>,
+    pub history: Vec<HistoryEntry>,
+    pub tz_offset_minutes: i64,
     pub status: Option<String>,
     pub status_error: bool,
 }
@@ -62,16 +73,24 @@ impl Form {
         let configured = data.config.is_some() || settings.workspaces.contains_key(workspace);
         let config = data
             .config
+            .clone()
             .or_else(|| settings.workspaces.get(workspace).cloned())
             .unwrap_or_else(|| Config {
                 branch: "main".into(),
                 ..Config::default()
             });
+        let tz_offset_minutes = host.time_offset_minutes();
+        let inspection = inspect_workspace(host, &data.state, workspace);
         let commit_short = data
             .state
             .commit
             .as_deref()
             .map(|c| c.chars().take(7).collect());
+        let last_synced_label = data
+            .state
+            .synced_at
+            .or((data.state.time > 0).then_some(data.state.time))
+            .map(|ts| format_timestamp(ts, tz_offset_minutes));
         let tracked_count = data.state.files.len();
         let excluded_count = data.state.excluded.len();
         let tracked_files = data
@@ -93,31 +112,44 @@ impl Form {
             folder: config.folder,
             username: config.username.unwrap_or_default(),
             secret: String::new(),
+            commit_message: String::new(),
             has_secret: host.credential(&credential_name(workspace))?.is_some(),
             ssh_public_key,
             host_key_fingerprint: config.host_key_fingerprint.unwrap_or_default(),
             pending_host_key: None,
             configured,
             commit_short,
+            last_synced_label,
             tracked_count,
             excluded_count,
             tracked_files,
+            pending_changes: inspection.changes,
+            conflicts: inspection.conflicts,
+            history: data.state.history,
+            tz_offset_minutes,
             status: None,
             status_error: false,
         })
     }
 
-    /// Refreshes sync state summary (HEAD commit, tracked/excluded counts) from storage.
+    /// Refreshes sync state summary, pending local changes, conflicts, and history.
     pub fn refresh_state(&mut self, host: &mut dyn Host) {
         if let Ok(raw) = host.data_get(&self.workspace)
             && let Ok(data) = serde_json::from_value::<Data>(raw)
         {
+            self.tz_offset_minutes = host.time_offset_minutes();
+            let inspection = inspect_workspace(host, &data.state, &self.workspace);
             self.configured = data.config.is_some();
             self.commit_short = data
                 .state
                 .commit
                 .as_deref()
                 .map(|c| c.chars().take(7).collect());
+            self.last_synced_label = data
+                .state
+                .synced_at
+                .or((data.state.time > 0).then_some(data.state.time))
+                .map(|ts| format_timestamp(ts, self.tz_offset_minutes));
             self.tracked_count = data.state.files.len();
             self.excluded_count = data.state.excluded.len();
             self.tracked_files = data
@@ -127,6 +159,9 @@ impl Form {
                 .take(MAX_SHOWN_FILES)
                 .cloned()
                 .collect();
+            self.pending_changes = inspection.changes;
+            self.conflicts = inspection.conflicts;
+            self.history = data.state.history;
         }
     }
 
@@ -145,6 +180,7 @@ impl Form {
             "username" => self.username = text,
             "secret" => self.secret = text,
             "host_key_fingerprint" => self.host_key_fingerprint = text,
+            "commit_message" => self.commit_message = text,
             _ => {}
         }
     }
@@ -187,7 +223,6 @@ impl Form {
         if !self.secret.is_empty() {
             host.set_credential(&credential_name(&self.workspace), Some(&self.secret))
                 .map_err(|error| error.to_string())?;
-            // Imported key replaces any previously generated public key preview.
             let _ = host.set_credential(&ssh_pubkey_credential_name(&self.workspace), None);
             self.ssh_public_key = None;
             self.secret.clear();
@@ -325,11 +360,61 @@ impl Form {
         .ok()
         .map(|config| config.origin());
         let pending = self.pending_host_key.as_ref();
+        let conflicts_view: Vec<Value> = self
+            .conflicts
+            .iter()
+            .enumerate()
+            .map(|(i, c)| {
+                json!({
+                    "index": i,
+                    "title": c.title,
+                    "path": c.path,
+                    "ours_id": format!("resolve-ours-{i}"),
+                    "theirs_id": format!("resolve-theirs-{i}"),
+                    "open_id": format!("open-conflict-{i}"),
+                })
+            })
+            .collect();
+        let changes_view: Vec<Value> = self
+            .pending_changes
+            .iter()
+            .take(MAX_SHOWN_CHANGES)
+            .enumerate()
+            .map(|(i, ch)| {
+                json!({
+                    "kind": ch.kind,
+                    "path": ch.path,
+                    "title": ch.title,
+                    "open_id": ch.document.as_ref().map(|_| format!("open-change-{i}")),
+                })
+            })
+            .collect();
+        let history_view: Vec<Value> = self
+            .history
+            .iter()
+            .take(MAX_SHOWN_HISTORY)
+            .map(|entry| {
+                let short: String = entry.commit.chars().take(7).collect();
+                let when = if entry.time > 0 {
+                    format_timestamp(entry.time, self.tz_offset_minutes)
+                } else {
+                    String::new()
+                };
+                json!({
+                    "short": short,
+                    "subject": entry.subject,
+                    "author": entry.author,
+                    "when": when,
+                })
+            })
+            .collect();
+
         json!({ "template": "configure", "data": {
             "url": self.url,
             "branch": self.branch,
             "folder": self.folder,
             "username": self.username,
+            "commit_message": self.commit_message,
             "is_ssh": self.is_ssh(),
             "has_secret": self.has_secret,
             "ssh_public_key": self.ssh_public_key,
@@ -340,12 +425,40 @@ impl Form {
             "configured": self.configured,
             "connected": self.configured && self.commit_short.is_some(),
             "commit_short": self.commit_short,
+            "last_synced": self.last_synced_label,
             "tracked_count": self.tracked_count,
+            "pending_count": self.pending_changes.len(),
+            "conflict_count": self.conflicts.len(),
             "excluded_count": self.excluded_count,
+            "conflicts": conflicts_view,
+            "pending_changes": changes_view,
+            "history": history_view,
             "tracked_files": self.tracked_files,
             "origin": origin,
             "status": self.status,
             "status_error": self.status_error,
         } })
     }
+}
+
+/// Formats a Unix timestamp (seconds) as `YYYY-MM-DD HH:MM` in the client's
+/// local offset (Howard Hinnant's civil-from-days algorithm, zero deps).
+fn format_timestamp(unix_secs: i64, tz_offset_minutes: i64) -> String {
+    let local = unix_secs.saturating_add(tz_offset_minutes.saturating_mul(60));
+    let days = local.div_euclid(86_400);
+    let secs_of_day = local.rem_euclid(86_400);
+    let hour = secs_of_day / 3_600;
+    let minute = (secs_of_day % 3_600) / 60;
+
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + if m <= 2 { 1 } else { 0 };
+    format!("{year:04}-{m:02}-{d:02} {hour:02}:{minute:02}")
 }

@@ -146,6 +146,14 @@ pub trait Host {
     /// The current time in seconds since the Unix epoch, if the client
     /// provides a clock.
     fn now(&mut self) -> Option<i64>;
+    /// Local timezone offset east of UTC in minutes (default 0).
+    fn time_offset_minutes(&mut self) -> i64 {
+        0
+    }
+    /// Opens a document in the workspace editor, if supported.
+    fn open_document(&mut self, _document: &str) -> Result<(), GitError> {
+        Ok(())
+    }
 }
 
 /// The client's host functions, called through the SDK.
@@ -305,6 +313,18 @@ impl Host for ClientHost {
     fn now(&mut self) -> Option<i64> {
         let milliseconds = sdk_host::time_now().ok()? as i64;
         Some(milliseconds / 1000)
+    }
+
+    fn time_offset_minutes(&mut self) -> i64 {
+        sdk_host::time_offset().unwrap_or(0)
+    }
+
+    fn open_document(&mut self, document: &str) -> Result<(), GitError> {
+        sdk_host::workspace_open(&sdk_host::OpenTarget {
+            document: Some(document.to_owned()),
+            ..Default::default()
+        })?;
+        Ok(())
     }
 }
 

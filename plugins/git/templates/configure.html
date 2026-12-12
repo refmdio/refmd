@@ -1,7 +1,9 @@
 <form id="git-form" class="git">
   <div class="git-head">
     <h2>{{ t("title") }}</h2>
-    {% if connected %}
+    {% if conflict_count %}
+    <span class="badge danger">{{ t("state-conflicts") }}: {{ conflict_count }}</span>
+    {% elif connected %}
     <span class="badge ok">{{ t("state-connected") }}</span>
     {% elif configured %}
     <span class="badge">{{ t("state-configured") }}</span>
@@ -14,16 +16,54 @@
   <div class="summary-card">
     <div class="stats">
       {% if commit_short %}<span>HEAD <span class="mono">{{ commit_short }}</span></span>{% endif %}
+      {% if last_synced %}<span>{{ t("last-synced") }}: <span class="mono">{{ last_synced }}</span></span>{% endif %}
       <span>{{ t("tracked") }}: {{ tracked_count }}</span>
+      {% if pending_count %}<span>{{ t("pending") }}: {{ pending_count }}</span>{% endif %}
       {% if excluded_count %}<span>{{ t("excluded") }}: {{ excluded_count }}</span>{% endif %}
     </div>
+    <label for="commit_message">{{ t("commit-message") }}</label>
+    <input id="commit_message" value="{{ commit_message }}" placeholder="{{ t('commit-message-placeholder') }}">
     <div class="actions">
       <button id="sync" class="primary">{{ t("sync-now") }}</button>
+      <button id="pull">{{ t("pull-only") }}</button>
+      <button id="push">{{ t("push-only") }}</button>
       <button id="test">{{ t("test-connection") }}</button>
     </div>
   </div>
 
   {% if status %}<p id="status" class="status{% if status_error %} failed{% endif %}" role="status">{{ status }}</p>{% endif %}
+
+  {% if conflicts %}
+  <div class="conflict-card">
+    <p class="section-title">{{ t("section-conflicts") }}</p>
+    <p class="muted">{{ t("conflicts-hint") }}</p>
+    {% for item in conflicts %}
+    <div class="conflict-row">
+      <span class="mono">{{ item.path }}</span>
+      <div class="actions">
+        <button id="{{ item.ours_id }}">{{ t("keep-refmd") }}</button>
+        <button id="{{ item.theirs_id }}">{{ t("keep-git") }}</button>
+        <button id="{{ item.open_id }}">{{ t("open-note") }}</button>
+      </div>
+    </div>
+    {% endfor %}
+  </div>
+  {% endif %}
+
+  {% if pending_changes %}
+  <div class="section">
+    <p class="section-title">{{ t("section-changes") }} ({{ pending_count }})</p>
+    <div class="file-list">
+      {% for ch in pending_changes %}
+      <div class="change-row">
+        <span class="change-tag tag-{{ ch.kind }}">{{ ch.kind }}</span>
+        <span class="mono">{{ ch.path }}</span>
+        {% if ch.open_id %}<button id="{{ ch.open_id }}" class="mini">{{ t("open-note") }}</button>{% endif %}
+      </div>
+      {% endfor %}
+    </div>
+  </div>
+  {% endif %}
 
   {% if pending_host_fp %}
   <div class="host-verify-card">
@@ -78,6 +118,21 @@
   </div>
 
   {% if origin %}<p class="muted">{{ t("grant") }} <span class="mono">{{ origin }}</span></p>{% endif %}
+
+  {% if history %}
+  <div class="section">
+    <p class="section-title">{{ t("section-history") }}</p>
+    <div class="file-list">
+      {% for item in history %}
+      <div class="history-row">
+        <span class="mono">{{ item.short }}</span>
+        <span class="history-subject">{{ item.subject }}</span>
+        {% if item.when %}<span class="muted mono">{{ item.when }}</span>{% endif %}
+      </div>
+      {% endfor %}
+    </div>
+  </div>
+  {% endif %}
 
   {% if tracked_files %}
   <div class="section">

@@ -201,30 +201,58 @@ pub struct Commit {
     pub parents: Vec<ObjectId>,
     /// The committer time, in seconds since the Unix epoch.
     pub time: i64,
+    /// Author display name.
+    pub author: String,
+    /// First line of the commit message.
+    pub subject: String,
 }
 
-/// Parses the headers of a commit object.
+/// Parses the headers and subject line of a commit object.
 pub fn parse_commit(data: &[u8]) -> Result<Commit, GitError> {
     let mut tree = None;
     let mut parents = Vec::new();
     let mut time = 0;
+    let mut author = String::new();
+    let mut subject = String::new();
+    let mut in_body = false;
     for line in data.split(|byte| *byte == b'\n') {
+        if in_body {
+            let text = String::from_utf8_lossy(line).trim().to_owned();
+            if !text.is_empty() {
+                subject = text;
+                break;
+            }
+            continue;
+        }
         if line.is_empty() {
-            break;
+            in_body = true;
+            continue;
         }
         if let Some(id) = line.strip_prefix(b"tree ") {
             tree = Some(ObjectId::from_hex(id)?);
         } else if let Some(id) = line.strip_prefix(b"parent ") {
             parents.push(ObjectId::from_hex(id)?);
+        } else if let Some(signature) = line.strip_prefix(b"author ") {
+            author = signature_name(signature);
         } else if let Some(signature) = line.strip_prefix(b"committer ") {
             time = signature_time(signature).unwrap_or(0);
+            if author.is_empty() {
+                author = signature_name(signature);
+            }
         }
     }
     Ok(Commit {
         tree: tree.ok_or_else(|| GitError::corrupt("commit without tree"))?,
         parents,
         time,
+        author,
+        subject,
     })
+}
+
+fn signature_name(signature: &[u8]) -> String {
+    let text = String::from_utf8_lossy(signature);
+    text.split('<').next().unwrap_or("").trim().to_owned()
 }
 
 /// The time of a signature `Name <email> 1700000000 +0900`.
@@ -346,7 +374,9 @@ mod tests {
             Commit {
                 tree,
                 parents: vec![parent],
-                time: 1_700_000_000
+                time: 1_700_000_000,
+                author: "Ada x".into(),
+                subject: "Sync".into(),
             }
         );
     }

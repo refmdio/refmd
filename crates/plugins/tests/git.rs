@@ -817,11 +817,57 @@ fn the_git_plugin_synchronizes_a_workspace_with_a_repository() {
             .iter()
             .any(|(title, body)| title == "Git conflicts" && body.contains("Welcome"))
     );
+    // Conflict safety guard: unresolved conflict markers MUST NOT be pushed to remote!
     git(&work, &["pull", "-q"]);
     assert_eq!(
         std::fs::read_to_string(work.join("Welcome.md")).unwrap(),
-        text
+        "# Welcome\n\nline one\nline two in Git\nline three\nline four from Git\n"
     );
+
+    // Resolve the conflict via the Git panel's one-click "Keep RefMD" button,
+    // set a custom commit message, and sync -> resolved text is cleanly pushed!
+    let panel = request(
+        &mut instance,
+        "view.open",
+        json!({ "view": "git.panel", "workspace": WORKSPACE }),
+    );
+    assert_eq!(panel["data"]["conflict_count"], json!(1), "{panel}");
+    let resolved_view = request(
+        &mut instance,
+        "view.event",
+        json!({ "view": "git.panel", "event": { "target": "resolve-ours-0", "type": "click" } }),
+    );
+    assert_eq!(
+        resolved_view["data"]["conflict_count"],
+        json!(0),
+        "{resolved_view}"
+    );
+    assert_eq!(
+        instance.services().text("Welcome"),
+        "# Welcome\n\nline one\nline two in RefMD\nline three\nline four from Git\n"
+    );
+    request(
+        &mut instance,
+        "view.event",
+        json!({ "view": "git.panel", "event": { "target": "commit_message", "type": "change", "value": "Resolve Welcome conflict" } }),
+    );
+    let pushed_view = request(
+        &mut instance,
+        "view.event",
+        json!({ "view": "git.panel", "event": { "target": "push", "type": "click" } }),
+    );
+    assert_eq!(
+        pushed_view["data"]["status_error"],
+        json!(false),
+        "{pushed_view}"
+    );
+    git(&work, &["pull", "-q"]);
+    assert_eq!(
+        std::fs::read_to_string(work.join("Welcome.md")).unwrap(),
+        "# Welcome\n\nline one\nline two in RefMD\nline three\nline four from Git\n"
+    );
+    let last_subject = git(&work, &["log", "-1", "--pretty=%s"]);
+    assert_eq!(last_subject.trim(), "Resolve Welcome conflict");
 
     // A file deleted in Git stops the document's synchronization.
     git(&work, &["rm", "-q", "New note.md"]);

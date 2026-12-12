@@ -6,13 +6,61 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::Value;
 
 use crate::GitError;
-use crate::config::{Config, Data, FileState, Settings, State, credential_name};
+use crate::config::{Config, Data, FileState, HistoryEntry, Settings, State, credential_name};
 use crate::host::{DocumentInfo, Host};
-use crate::merge::merge;
+use crate::merge::{ConflictSide, has_conflict_markers, merge, resolve_conflicts};
 use crate::object::{self, Kind, MODE_FILE, Object, ObjectId, Signature, Store};
 use crate::paths::{Claimed, document_path, document_title};
 use crate::protocol::{Depth, Remote, UploadSession};
 use crate::tree::{self, File};
+
+const MAX_HISTORY_ENTRIES: usize = 15;
+
+/// Direction of a synchronization run.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SyncMode {
+    /// Bidirectional sync: fetch, 3-way merge, commit & push if needed.
+    #[default]
+    Both,
+    /// Fetch and merge remote changes into RefMD without pushing.
+    PullOnly,
+    /// Commit and push local changes (still fetches/merges if remote moved,
+    /// and holds push if conflicts occur).
+    PushOnly,
+}
+
+/// Options controlling one synchronization run.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SyncOptions {
+    pub mode: SyncMode,
+    /// Optional custom commit message; falls back to `Synchronize from RefMD`.
+    pub commit_message: Option<String>,
+}
+
+/// A local workspace change not yet pushed to Git.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingChange {
+    /// `"A"` (added), `"M"` (modified), or `"D"` (deleted).
+    pub kind: &'static str,
+    pub path: String,
+    pub title: String,
+    pub document: Option<String>,
+}
+
+/// A local note currently containing unresolved Git conflict markers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConflictDoc {
+    pub document: String,
+    pub title: String,
+    pub path: String,
+}
+
+/// Zero-network inspection of local pending changes and unresolved conflicts.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WorkspaceInspection {
+    pub changes: Vec<PendingChange>,
+    pub conflicts: Vec<ConflictDoc>,
+}
 
 /// What a synchronization did.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -25,6 +73,8 @@ pub struct Outcome {
     pub exported: usize,
     /// Documents whose concurrent changes overlapped.
     pub conflicts: Vec<String>,
+    /// Whether pushing was held back because conflicts remain unresolved.
+    pub push_held_for_conflicts: bool,
     /// Documents whose files were deleted in the repository.
     pub removed: Vec<String>,
     /// The commit pushed, if any.
@@ -45,7 +95,12 @@ impl Outcome {
             parts.push(format!("{} files committed and pushed", self.exported));
         }
         if !self.conflicts.is_empty() {
-            parts.push(format!("{} conflicts to resolve", self.conflicts.len()));
+            parts.push(format!(
+                "{} conflicts to resolve (push paused)",
+                self.conflicts.len()
+            ));
+        } else if self.push_held_for_conflicts {
+            parts.push("push paused until conflicts are resolved".into());
         }
         if !self.removed.is_empty() {
             parts.push(format!("{} documents no longer in Git", self.removed.len()));
@@ -56,6 +111,106 @@ impl Outcome {
             format!("{}.", parts.join(", "))
         }
     }
+}
+
+/// Inspects local documents against the last synchronized state without making
+/// any network requests.
+pub fn inspect_workspace(
+    host: &mut dyn Host,
+    state: &State,
+    workspace: &str,
+) -> WorkspaceInspection {
+    let Ok(docs) = host.documents(Some(workspace)) else {
+        return WorkspaceInspection::default();
+    };
+    let mut locals: BTreeMap<String, Local> = BTreeMap::new();
+    for info in docs {
+        if info.workspace != workspace || info.kind.is_some() {
+            continue;
+        }
+        if let Ok(text) = host.document_text(&info.document) {
+            let blob = blob_id(&text);
+            locals.insert(info.document.clone(), Local { info, text, blob });
+        }
+    }
+
+    let mut tracked_by_doc: BTreeMap<&str, (&str, &FileState)> = BTreeMap::new();
+    for (path, file) in &state.files {
+        tracked_by_doc.insert(file.document.as_str(), (path.as_str(), file));
+    }
+
+    let mut changes = Vec::new();
+    let mut conflicts = Vec::new();
+
+    for (doc_id, local) in &locals {
+        if has_conflict_markers(&local.text) {
+            let path = tracked_by_doc
+                .get(doc_id.as_str())
+                .map(|(p, _)| (*p).to_owned())
+                .unwrap_or_else(|| format!("{}.md", local.info.path));
+            conflicts.push(ConflictDoc {
+                document: doc_id.clone(),
+                title: local.info.title.clone(),
+                path,
+            });
+        }
+        if state.excluded.contains(doc_id) {
+            continue;
+        }
+        match tracked_by_doc.get(doc_id.as_str()) {
+            Some((path, file)) => {
+                if local.blob.to_hex() != file.blob || local.info.path != file.location {
+                    changes.push(PendingChange {
+                        kind: "M",
+                        path: (*path).to_owned(),
+                        title: local.info.title.clone(),
+                        document: Some(doc_id.clone()),
+                    });
+                }
+            }
+            None => {
+                changes.push(PendingChange {
+                    kind: "A",
+                    path: format!("{}.md", local.info.path),
+                    title: local.info.title.clone(),
+                    document: Some(doc_id.clone()),
+                });
+            }
+        }
+    }
+
+    for (path, file) in &state.files {
+        if !locals.contains_key(&file.document) {
+            changes.push(PendingChange {
+                kind: "D",
+                path: path.clone(),
+                title: document_title(path).unwrap_or_else(|| file.location.clone()),
+                document: None,
+            });
+        }
+    }
+
+    changes.sort_by(|a, b| a.path.cmp(&b.path));
+    conflicts.sort_by(|a, b| a.path.cmp(&b.path));
+    WorkspaceInspection { changes, conflicts }
+}
+
+/// Resolves all conflict markers in `document` by keeping `side` (`Ours` = RefMD
+/// or `Theirs` = Git).
+pub fn resolve_document_conflict(
+    host: &mut dyn Host,
+    document: &str,
+    side: ConflictSide,
+) -> Result<bool, GitError> {
+    let text = host.document_text(document)?;
+    if !has_conflict_markers(&text) {
+        return Ok(false);
+    }
+    let resolved = resolve_conflicts(&text, side);
+    if resolved != text {
+        edit(host, document, &text, &resolved)?;
+    }
+    Ok(true)
 }
 
 /// The effective configuration of a workspace.
@@ -84,10 +239,21 @@ pub fn synchronize(
     settings: &Settings,
     workspace: &str,
 ) -> Result<Outcome, GitError> {
+    synchronize_with(host, settings, workspace, SyncOptions::default())
+}
+
+/// Synchronizes `workspace` with explicit [`SyncOptions`] (`Both`, `PullOnly`,
+/// `PushOnly`, and optional custom commit message).
+pub fn synchronize_with(
+    host: &mut dyn Host,
+    settings: &Settings,
+    workspace: &str,
+    options: SyncOptions,
+) -> Result<Outcome, GitError> {
     let mut attempts = 0;
     loop {
         attempts += 1;
-        match run(host, settings, workspace) {
+        match run(host, settings, workspace, &options) {
             Err(GitError::Rejected(_)) if attempts < 3 => continue,
             result => return result,
         }
@@ -129,7 +295,12 @@ fn blob_id(text: &str) -> ObjectId {
     object::hash(Kind::Blob, text.as_bytes())
 }
 
-fn run(host: &mut dyn Host, settings: &Settings, workspace: &str) -> Result<Outcome, GitError> {
+fn run(
+    host: &mut dyn Host,
+    settings: &Settings,
+    workspace: &str,
+    options: &SyncOptions,
+) -> Result<Outcome, GitError> {
     let (data, config) = config(host, settings, workspace)?;
     let state = data.state.clone();
     let secret = host.credential(&credential_name(workspace))?;
@@ -154,7 +325,21 @@ fn run(host: &mut dyn Host, settings: &Settings, workspace: &str) -> Result<Outc
         .transpose()?;
     let remote_moved = head != base_commit;
     let local_moved = local_changes(&state, &locals);
+    let existing_conflict_docs: Vec<String> = locals
+        .values()
+        .filter(|l| has_conflict_markers(&l.text))
+        .map(|l| l.info.title.clone())
+        .collect();
+    if options.mode == SyncMode::PullOnly && !remote_moved {
+        return Ok(Outcome::default());
+    }
     if !remote_moved && !local_moved {
+        if !existing_conflict_docs.is_empty() {
+            return Ok(Outcome {
+                push_held_for_conflicts: true,
+                ..Outcome::default()
+            });
+        }
         return Ok(Outcome::default());
     }
 
@@ -162,6 +347,7 @@ fn run(host: &mut dyn Host, settings: &Settings, workspace: &str) -> Result<Outc
     let mut store = Store::new();
     let mut head_tree = None;
     let mut head_time = 0;
+    let mut pulled_commits = Vec::new();
     if let Some(head) = head {
         let depth = match base_commit {
             Some(_) if remote_moved => Depth::Since(state.time.saturating_sub(1)),
@@ -174,6 +360,7 @@ fn run(host: &mut dyn Host, settings: &Settings, workspace: &str) -> Result<Outc
         let commit = object::parse_commit(&commit.data)?;
         head_tree = Some(commit.tree);
         head_time = commit.time;
+        pulled_commits = collect_commit_history(&store, head, 10);
     }
     let remote_files = match head_tree {
         Some(tree) => tree::files(&store, tree, &config.folder)?,
@@ -197,6 +384,13 @@ fn run(host: &mut dyn Host, settings: &Settings, workspace: &str) -> Result<Outc
         &mut outcome,
     )?;
 
+    // Check for any unresolved conflict markers (newly generated or pre-existing).
+    let any_unresolved_conflicts = !outcome.conflicts.is_empty()
+        || plan
+            .files
+            .values()
+            .any(|planned| has_conflict_markers(&planned.text));
+
     // The files of the new tree: everything that is not a document, and the
     // documents as planned.
     let mut files: BTreeMap<String, File> = remote_files
@@ -217,7 +411,7 @@ fn run(host: &mut dyn Host, settings: &Settings, workspace: &str) -> Result<Outc
         }
         files.insert(path.clone(), (mode, id));
     }
-    outcome.exported = plan
+    let pending_exports = plan
         .files
         .iter()
         .filter(|(path, planned)| {
@@ -229,10 +423,15 @@ fn run(host: &mut dyn Host, settings: &Settings, workspace: &str) -> Result<Outc
         .filter(|path| document_title(path).is_some() && !plan.files.contains_key(*path))
         .count();
 
-    // Commit and push when the repository needs to change.
+    // Commit and push when allowed, needed, and no conflicts are unresolved.
     let mut commit_id = head;
     let mut commit_time = head_time;
-    if outcome.exported > 0 || removed_files > 0 || head.is_none() && !plan.files.is_empty() {
+    let mut pushed_entry: Option<HistoryEntry> = None;
+    let want_push = options.mode != SyncMode::PullOnly
+        && (pending_exports > 0 || removed_files > 0 || (head.is_none() && !plan.files.is_empty()));
+    if want_push && any_unresolved_conflicts {
+        outcome.push_held_for_conflicts = true;
+    } else if want_push {
         let root = tree::write(&store, head_tree, &config.folder, &files, &mut created)?;
         if Some(root) != head_tree {
             let (name, email) = settings.author();
@@ -242,10 +441,25 @@ fn run(host: &mut dyn Host, settings: &Settings, workspace: &str) -> Result<Outc
                 .unwrap_or(head_time + 1)
                 .max(head_time);
             let parents: Vec<ObjectId> = head.into_iter().collect();
-            let message = "Synchronize from RefMD\n";
+            let subject = options
+                .commit_message
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Synchronize from RefMD");
+            let message = format!("{subject}\n");
             let commit = Object::new(
                 Kind::Commit,
-                object::encode_commit(root, &parents, &Signature { name, email, time }, message),
+                object::encode_commit(
+                    root,
+                    &parents,
+                    &Signature {
+                        name: name.clone(),
+                        email,
+                        time,
+                    },
+                    &message,
+                ),
             );
             let id = commit.id();
             created.push(commit);
@@ -259,12 +473,20 @@ fn run(host: &mut dyn Host, settings: &Settings, workspace: &str) -> Result<Outc
             )?;
             commit_id = Some(id);
             commit_time = time;
+            outcome.exported = pending_exports;
             outcome.pushed = Some(id.to_hex());
+            pushed_entry = Some(HistoryEntry {
+                commit: id.to_hex(),
+                subject: subject.to_owned(),
+                author: name,
+                time,
+            });
         }
     }
 
-    // Apply the repository's changes to the documents, now that the commit
-    // that records them is on the server.
+    let pushed_to_remote = outcome.pushed.is_some();
+
+    // Apply the repository's changes to the documents.
     let mut new_files = BTreeMap::new();
     let mut created_documents = Vec::new();
     let mut folders = Folders::default();
@@ -291,14 +513,28 @@ fn run(host: &mut dyn Host, settings: &Settings, workspace: &str) -> Result<Outc
                 document
             }
         };
-        new_files.insert(
-            path,
-            FileState {
-                blob: blob_id(&planned.text).to_hex(),
-                document,
-                location: planned.location,
-            },
-        );
+        if pushed_to_remote {
+            new_files.insert(
+                path,
+                FileState {
+                    blob: blob_id(&planned.text).to_hex(),
+                    document,
+                    location: planned.location,
+                },
+            );
+        } else if let Some((_, remote_id)) = remote_files.get(&path) {
+            // When Push was skipped (PullOnly or held for conflicts), record
+            // the remote blob so unresolved/unpushed local edits remain marked
+            // as pending changes for the next Push/Sync.
+            new_files.insert(
+                path,
+                FileState {
+                    blob: remote_id.to_hex(),
+                    document,
+                    location: planned.location,
+                },
+            );
+        }
     }
     if !created_documents.is_empty() {
         // Record where the client put the new documents.
@@ -316,11 +552,30 @@ fn run(host: &mut dyn Host, settings: &Settings, workspace: &str) -> Result<Outc
         }
     }
 
+    let mut history = Vec::new();
+    if let Some(entry) = pushed_entry {
+        history.push(entry);
+    }
+    for entry in pulled_commits {
+        if !history.iter().any(|h| h.commit == entry.commit) {
+            history.push(entry);
+        }
+    }
+    for entry in state.history {
+        if !history.iter().any(|h| h.commit == entry.commit) {
+            history.push(entry);
+        }
+    }
+    history.truncate(MAX_HISTORY_ENTRIES);
+
+    let synced_at = host.now().or(remote.server_time).or(Some(commit_time));
     let state = State {
         commit: commit_id.map(|id| id.to_hex()),
         time: commit_time,
+        synced_at,
         files: new_files,
         excluded: plan.excluded,
+        history,
     };
     host.data_set(
         workspace,
@@ -333,7 +588,7 @@ fn run(host: &mut dyn Host, settings: &Settings, workspace: &str) -> Result<Outc
 
     if !outcome.conflicts.is_empty() {
         let body = format!(
-            "Changes made in RefMD and in Git overlap in: {}. Both versions are kept between conflict markers.",
+            "Changes made in RefMD and in Git overlap in: {}. Both versions are kept between conflict markers and pushing is paused until resolved.",
             outcome.conflicts.join(", ")
         );
         host.notify("Git conflicts", &body)?;
@@ -346,6 +601,34 @@ fn run(host: &mut dyn Host, settings: &Settings, workspace: &str) -> Result<Outc
         host.notify("Documents removed from Git", &body)?;
     }
     Ok(outcome)
+}
+
+fn collect_commit_history(store: &Store, tip: ObjectId, max: usize) -> Vec<HistoryEntry> {
+    let mut entries = Vec::new();
+    let mut cursor = Some(tip);
+    while let Some(id) = cursor {
+        if entries.len() >= max {
+            break;
+        }
+        let Some(obj) = store.get(&id) else {
+            break;
+        };
+        let Ok(commit) = object::parse_commit(&obj.data) else {
+            break;
+        };
+        entries.push(HistoryEntry {
+            commit: id.to_hex(),
+            subject: if commit.subject.is_empty() {
+                "(no message)".into()
+            } else {
+                commit.subject
+            },
+            author: commit.author,
+            time: commit.time,
+        });
+        cursor = commit.parents.first().copied();
+    }
+    entries
 }
 
 /// The workspace's folders by path, read when a document is first created in

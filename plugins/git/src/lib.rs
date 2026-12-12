@@ -211,43 +211,67 @@ impl GitPlugin {
                             form.status_error = true;
                         }
                     },
-                    "sync" => match form.save(host) {
-                        Ok(_) => match sync::synchronize(host, &self.settings, &form.workspace) {
-                            Ok(outcome) => {
-                                form.pending_host_key = None;
-                                form.refresh_state(host);
-                                form.status = Some(outcome.summary());
-                            }
-                            Err(GitError::UntrustedHostKey {
-                                algorithm,
-                                fingerprint,
-                                well_known_host,
-                            }) => {
-                                form.status = Some(
-                                    GitError::UntrustedHostKey {
-                                        algorithm: algorithm.clone(),
-                                        fingerprint: fingerprint.clone(),
-                                        well_known_host: well_known_host.clone(),
+                    "sync" | "pull" | "push" => {
+                        let mode = match event.target.as_str() {
+                            "pull" => sync::SyncMode::PullOnly,
+                            "push" => sync::SyncMode::PushOnly,
+                            _ => sync::SyncMode::Both,
+                        };
+                        match form.save(host) {
+                            Ok(_) => {
+                                let opts = sync::SyncOptions {
+                                    mode,
+                                    commit_message: (!form.commit_message.trim().is_empty())
+                                        .then(|| form.commit_message.trim().to_owned()),
+                                };
+                                match sync::synchronize_with(
+                                    host,
+                                    &self.settings,
+                                    &form.workspace,
+                                    opts,
+                                ) {
+                                    Ok(outcome) => {
+                                        form.pending_host_key = None;
+                                        if outcome.pushed.is_some() {
+                                            form.commit_message.clear();
+                                        }
+                                        form.refresh_state(host);
+                                        form.status = Some(outcome.summary());
+                                        form.status_error = !outcome.conflicts.is_empty()
+                                            || outcome.push_held_for_conflicts;
                                     }
-                                    .to_string(),
-                                );
-                                form.pending_host_key = Some(crate::view::PendingHostKey {
-                                    algorithm,
-                                    fingerprint,
-                                    well_known_host,
-                                });
+                                    Err(GitError::UntrustedHostKey {
+                                        algorithm,
+                                        fingerprint,
+                                        well_known_host,
+                                    }) => {
+                                        form.status = Some(
+                                            GitError::UntrustedHostKey {
+                                                algorithm: algorithm.clone(),
+                                                fingerprint: fingerprint.clone(),
+                                                well_known_host: well_known_host.clone(),
+                                            }
+                                            .to_string(),
+                                        );
+                                        form.pending_host_key = Some(crate::view::PendingHostKey {
+                                            algorithm,
+                                            fingerprint,
+                                            well_known_host,
+                                        });
+                                        form.status_error = true;
+                                    }
+                                    Err(error) => {
+                                        form.status = Some(error.to_string());
+                                        form.status_error = true;
+                                    }
+                                }
+                            }
+                            Err(message) => {
+                                form.status = Some(message);
                                 form.status_error = true;
                             }
-                            Err(error) => {
-                                form.status = Some(error.to_string());
-                                form.status_error = true;
-                            }
-                        },
-                        Err(message) => {
-                            form.status = Some(message);
-                            form.status_error = true;
                         }
-                    },
+                    }
                     "keygen-p384" => match form.generate_ssh_key(host, "p384") {
                         Ok((alg, fp)) => {
                             form.status = Some(locale::t_with(
@@ -287,6 +311,61 @@ impl GitPlugin {
                             form.status_error = true;
                         }
                     },
+                    target
+                        if target.starts_with("resolve-ours-")
+                            || target.starts_with("resolve-theirs-") =>
+                    {
+                        let (side, idx_str) = if let Some(s) = target.strip_prefix("resolve-ours-")
+                        {
+                            (merge::ConflictSide::Ours, s)
+                        } else {
+                            (
+                                merge::ConflictSide::Theirs,
+                                target.strip_prefix("resolve-theirs-").unwrap_or(""),
+                            )
+                        };
+                        if let Ok(idx) = idx_str.parse::<usize>()
+                            && let Some(conflict) = form.conflicts.get(idx).cloned()
+                        {
+                            match sync::resolve_document_conflict(host, &conflict.document, side) {
+                                Ok(_) => {
+                                    form.refresh_state(host);
+                                    let chosen = match side {
+                                        merge::ConflictSide::Ours => "RefMD",
+                                        merge::ConflictSide::Theirs => "Git",
+                                    };
+                                    form.status = Some(locale::t_with(
+                                        &language,
+                                        "status-conflict-resolved",
+                                        &[("title", &conflict.title), ("side", chosen)],
+                                    ));
+                                }
+                                Err(err) => {
+                                    form.status = Some(err.to_string());
+                                    form.status_error = true;
+                                }
+                            }
+                        }
+                    }
+                    target if target.starts_with("open-conflict-") => {
+                        if let Some(idx) = target
+                            .strip_prefix("open-conflict-")
+                            .and_then(|s| s.parse::<usize>().ok())
+                            && let Some(conflict) = form.conflicts.get(idx)
+                        {
+                            let _ = host.open_document(&conflict.document);
+                        }
+                    }
+                    target if target.starts_with("open-change-") => {
+                        if let Some(idx) = target
+                            .strip_prefix("open-change-")
+                            .and_then(|s| s.parse::<usize>().ok())
+                            && let Some(change) = form.pending_changes.get(idx)
+                            && let Some(doc_id) = &change.document
+                        {
+                            let _ = host.open_document(doc_id);
+                        }
+                    }
                     "forget" => {
                         form.forget_secret(host).map_err(failed)?;
                         form.status = Some(locale::t(&language, "status-secret-deleted"));

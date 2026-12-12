@@ -1,4 +1,14 @@
-//! Line-based three-way merge against the last synchronized version.
+//! Line-based three-way merge against the last synchronized version, plus
+//! conflict marker detection and one-click resolution.
+
+/// Which side to keep when resolving a conflict block.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConflictSide {
+    /// Keep the `RefMD` (`ours`) side.
+    Ours,
+    /// Keep the `Git` (`theirs`) side.
+    Theirs,
+}
 
 /// The result of merging two changed versions of a file.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -33,6 +43,61 @@ pub fn merge(base: &str, local: &str, remote: &str) -> Merged {
     }
 }
 
+/// Returns `true` if `text` contains an unresolved RefMD/Git conflict block.
+pub fn has_conflict_markers(text: &str) -> bool {
+    let mut state = 0u8;
+    for raw in text.lines() {
+        let line = raw.trim_end_matches('\r');
+        match state {
+            0 if line == "<<<<<<< RefMD" => state = 1,
+            1 if line == "=======" => state = 2,
+            2 if line == ">>>>>>> Git" => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Resolves every `<<<<<<< RefMD` / `=======` / `>>>>>>> Git` block in `text`
+/// by keeping `side` (`Ours` = RefMD, `Theirs` = Git).
+pub fn resolve_conflicts(text: &str, side: ConflictSide) -> String {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Mode {
+        Normal,
+        Ours,
+        Theirs,
+    }
+
+    let mut out = String::with_capacity(text.len());
+    let mut mode = Mode::Normal;
+    for line in text.split_inclusive('\n') {
+        let trimmed = line.trim_end_matches(['\r', '\n']);
+        match (mode, trimmed) {
+            (Mode::Normal, "<<<<<<< RefMD") => {
+                mode = Mode::Ours;
+            }
+            (Mode::Ours, "=======") => {
+                mode = Mode::Theirs;
+            }
+            (Mode::Theirs, ">>>>>>> Git") => {
+                mode = Mode::Normal;
+            }
+            (Mode::Normal, _) => out.push_str(line),
+            (Mode::Ours, _) => {
+                if side == ConflictSide::Ours {
+                    out.push_str(line);
+                }
+            }
+            (Mode::Theirs, _) => {
+                if side == ConflictSide::Theirs {
+                    out.push_str(line);
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Names the two sides of each conflict.
 fn relabel(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
@@ -62,6 +127,7 @@ mod tests {
         let remote = "# Title\n\nfirst\nsecond\nthird, edited there\n";
         let merged = merge(base, local, remote);
         assert!(!merged.conflict);
+        assert!(!has_conflict_markers(&merged.text));
         assert_eq!(
             merged.text,
             "# Title\n\nfirst, edited here\nsecond\nthird, edited there\n"
@@ -69,12 +135,21 @@ mod tests {
     }
 
     #[test]
-    fn overlapping_changes_keep_both_versions() {
+    fn overlapping_changes_keep_both_versions_and_resolve_cleanly() {
         let merged = merge("a\nb\nc\n", "a\nlocal\nc\n", "a\nremote\nc\n");
         assert!(merged.conflict);
+        assert!(has_conflict_markers(&merged.text));
         assert_eq!(
             merged.text,
             "a\n<<<<<<< RefMD\nlocal\n=======\nremote\n>>>>>>> Git\nc\n"
+        );
+        assert_eq!(
+            resolve_conflicts(&merged.text, ConflictSide::Ours),
+            "a\nlocal\nc\n"
+        );
+        assert_eq!(
+            resolve_conflicts(&merged.text, ConflictSide::Theirs),
+            "a\nremote\nc\n"
         );
     }
 

@@ -259,6 +259,17 @@ pub struct FileState {
     pub location: String,
 }
 
+/// One entry in the recent commit history shown in the Git panel.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryEntry {
+    pub commit: String,
+    pub subject: String,
+    #[serde(default)]
+    pub author: String,
+    #[serde(default)]
+    pub time: i64,
+}
+
 /// What the last synchronization recorded.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
@@ -268,6 +279,9 @@ pub struct State {
     /// The committer time of that commit.
     #[serde(default)]
     pub time: i64,
+    /// When synchronization last ran (Unix seconds).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub synced_at: Option<i64>,
     /// Document files by path inside the folder.
     #[serde(default)]
     pub files: BTreeMap<String, FileState>,
@@ -275,6 +289,9 @@ pub struct State {
     /// longer exported.
     #[serde(default)]
     pub excluded: BTreeSet<String>,
+    /// Recent commit history (most recent first, capped at 15).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub history: Vec<HistoryEntry>,
 }
 
 /// The workspace's plugin data.
