@@ -1,11 +1,17 @@
 [package]
 name = "refmd-plugin-sdk"
-version.workspace = true
+version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-publish.workspace = true
-description = "Writes RefMD plugins in Rust: the exports and host calls of docs/plugins.md"
+publish = true
+description = "Rust SDK for writing RefMD Micro-WASI WebAssembly plugins"
+readme = "README.md"
+homepage = "https://refmd.io"
+repository = "https://github.com/refmdio/refmd"
+documentation = "https://docs.rs/refmd-plugin-sdk"
+keywords = ["refmd", "plugin", "wasm", "wasi", "markdown"]
+categories = ["wasm", "api-bindings"]
 
 [dependencies]
 serde = { version = "1.0.229", features = ["derive"] }

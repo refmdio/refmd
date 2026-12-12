@@ -3,7 +3,7 @@
 //! server, with an in-memory workspace.
 //!
 //! Build the plugin first: `cargo build --release --target
-//! wasm32-unknown-unknown` in `plugins/`. The test is skipped when the module
+//! wasm32-wasip1` in `plugins/`. The test is skipped when the module
 //! or `git` is missing.
 
 use std::collections::BTreeMap;
@@ -595,7 +595,7 @@ fn repository(root: &Path) -> PathBuf {
 
 fn module() -> Option<Vec<u8>> {
     let path = format!(
-        "{}/../../plugins/target/wasm32-unknown-unknown/release/refmd_plugin_git.wasm",
+        "{}/../../plugins/target/wasm32-wasip1/release/refmd_plugin_git.wasm",
         env!("CARGO_MANIFEST_DIR")
     );
     std::fs::read(path).ok()

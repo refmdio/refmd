@@ -1,0 +1,14 @@
+{
+  "options": {
+    "runtime": "stub"
+  },
+  "targets": {
+    "release": {
+      "converge": false,
+      "noAssert": true,
+      "optimizeLevel": 3,
+      "outFile": "dist/raw.wasm",
+      "shrinkLevel": 2
+    }
+  }
+}

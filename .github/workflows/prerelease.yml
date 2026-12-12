@@ -98,7 +98,7 @@ jobs:
             export PATH="/c/Strawberry/perl/bin:$PATH"
             export PERL="C:/Strawberry/perl/bin/perl.exe"
           fi
-          (cd plugins && cargo build --release --locked --target wasm32-unknown-unknown)
+          (cd plugins && cargo build --release --locked --target wasm32-wasip1)
           cargo build --release --locked -p app --features desktop --bin desktop
           cargo build --release --locked -p refmd-cli --bin refmd
           mkdir -p target/package-stage
@@ -234,9 +234,9 @@ jobs:
       - name: Build official WASM plugins and script runtimes
         working-directory: plugins
         run: |
-          cargo build --workspace --exclude refmd-plugin-sample --release --locked --target wasm32-unknown-unknown
+          cargo build --workspace --exclude refmd-plugin-sample --release --locked --target wasm32-wasip1
           mkdir -p ../dist/plugins
-          for wasm in target/wasm32-unknown-unknown/release/refmd_plugin_*.wasm; do
+          for wasm in target/wasm32-wasip1/release/refmd_plugin_*.wasm; do
             [ "$(basename "$wasm")" = "refmd_plugin_sample.wasm" ] && continue
             cp "$wasm" ../dist/plugins/
           done

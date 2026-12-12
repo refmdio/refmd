@@ -1357,7 +1357,7 @@ fn previews_documents_with_rendered_math(cx: &mut TestAppContext) {
     };
     let built = std::path::Path::new(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../plugins/target/wasm32-unknown-unknown/release/refmd_plugin_math.wasm"
+        "/../../plugins/target/wasm32-wasip1/release/refmd_plugin_math.wasm"
     ))
     .exists();
     match outcome {

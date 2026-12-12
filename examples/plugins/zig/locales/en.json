@@ -1,0 +1,5 @@
+{
+  "command.hello": "Run Hello Zig",
+  "manifest.description": "Hello Zig plugin for RefMD",
+  "manifest.name": "Hello Zig"
+}

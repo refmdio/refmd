@@ -1,0 +1,5 @@
+{
+  "command.hello": "Run Hello MoonBit",
+  "manifest.description": "Hello MoonBit plugin for RefMD",
+  "manifest.name": "Hello MoonBit"
+}

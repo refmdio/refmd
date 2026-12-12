@@ -1,4 +1,4 @@
-# Official plugins, built for wasm32-unknown-unknown and bundled with the
+# Official plugins, built for wasm32-wasip1 (Micro-WASI) and bundled with the
 # clients (docs/plugins.md, section 7).
 [workspace]
 resolver = "3"

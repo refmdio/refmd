@@ -1,6 +1,6 @@
 //! Embeds the official plugins in the desktop client when they have been
 //! built (docs/plugins.md, section 8): `cargo build --release --target
-//! wasm32-unknown-unknown` in `plugins/`. Without them the client still
+//! wasm32-wasip1` in `plugins/`. Without them the client still
 //! builds, and looks for the modules at run time instead.
 //!
 //! Also embeds the manifest of the web client's font subsets when they have
@@ -26,7 +26,7 @@ const PLUGINS: [&str; 9] = [
 
 fn main() {
     let root = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("manifest directory"))
-        .join("../../plugins/target/wasm32-unknown-unknown/release");
+        .join("../../plugins/target/wasm32-wasip1/release");
     let out = PathBuf::from(std::env::var("OUT_DIR").expect("output directory"));
     let mut code = String::from("pub const EMBEDDED: &[(&str, &[u8])] = &[\n");
     for name in PLUGINS {

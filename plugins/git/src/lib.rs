@@ -99,7 +99,11 @@ struct Event {
 
 impl Plugin for GitPlugin {
     fn handle(&mut self, method: &str, request: Value) -> Result<Value, Error> {
-        self.handle_with(&mut ClientHost, method, request)
+        let result = self.handle_with(&mut ClientHost, method, request);
+        if let Err(err) = &result {
+            refmd_plugin_sdk::log!("[git] {method} failed ({}): {}", err.code, err.message);
+        }
+        result
     }
 }
 

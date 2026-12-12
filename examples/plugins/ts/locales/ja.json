@@ -1,0 +1,5 @@
+{
+  "command.hello": "Hello TypeScript を実行",
+  "manifest.description": "RefMD 用 Hello TypeScript プラグイン",
+  "manifest.name": "Hello TypeScript"
+}

@@ -1,0 +1,12 @@
+[package]
+name = "rust"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+# Switch to `refmd-plugin-sdk = "0.1"` once published to crates.io.
+refmd-plugin-sdk = { git = "https://github.com/refmdio/refmd", package = "refmd-plugin-sdk" }
+serde_json = "1"

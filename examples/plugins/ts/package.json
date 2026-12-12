@@ -1,0 +1,13 @@
+{
+  "devDependencies": {
+    "esbuild": "^0.25.0",
+    "typescript": "^5.8.0"
+  },
+  "name": "ts",
+  "private": true,
+  "scripts": {
+    "build": "esbuild src/index.ts --bundle --format=iife --target=es2022 --outfile=dist/bundle.js && node scripts/pack.mjs"
+  },
+  "type": "module",
+  "version": "0.1.0"
+}

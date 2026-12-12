@@ -1,0 +1,21 @@
+{
+  "$schema": "https://refmd.io/schemas/plugin-manifest-v1.json",
+  "capabilities": [
+    "notifications"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "id": "hello",
+        "scope": "global",
+        "title": "$command.hello"
+      }
+    ]
+  },
+  "description": "$manifest.description",
+  "format": 1,
+  "id": "org.refmd.example.zig",
+  "name": "$manifest.name",
+  "publisher": "Example",
+  "version": "0.1.0"
+}

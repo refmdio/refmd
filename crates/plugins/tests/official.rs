@@ -1,5 +1,5 @@
 //! Runs the official plugins, when they have been built, in the native
-//! runtime: `cargo build --release --target wasm32-unknown-unknown` in
+//! runtime: `cargo build --release --target wasm32-wasip1` in
 //! `plugins/`.
 
 use std::time::Duration;
@@ -31,7 +31,7 @@ impl Services for NoServices {
 
 fn module(name: &str) -> Option<Vec<u8>> {
     let path = format!(
-        "{}/../../plugins/target/wasm32-unknown-unknown/release/{name}.wasm",
+        "{}/../../plugins/target/wasm32-wasip1/release/{name}.wasm",
         env!("CARGO_MANIFEST_DIR")
     );
     std::fs::read(path).ok()
@@ -263,5 +263,41 @@ fn every_official_plugin_locale_catalog_has_matching_keys() {
     assert!(
         checked >= 9,
         "expected all 9 official plugins with locales/ catalogs, found {checked}"
+    );
+}
+
+#[test]
+fn every_official_plugin_manifest_declares_schema_and_static_schema_matches() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let docs_schema = std::fs::read_to_string(root.join("docs/plugins/manifest.schema.json"))
+        .expect("docs schema");
+    let static_schema =
+        std::fs::read_to_string(root.join("priv/static/schemas/plugin-manifest-v1.json"))
+            .expect("static schema");
+    assert_eq!(
+        docs_schema, static_schema,
+        "priv/static/schemas/plugin-manifest-v1.json must match docs/plugins/manifest.schema.json"
+    );
+
+    let mut checked = 0usize;
+    for entry in std::fs::read_dir(root.join("plugins")).expect("read plugins/") {
+        let manifest_path = entry.expect("dir entry").path().join("manifest.json");
+        if !manifest_path.is_file() {
+            continue;
+        }
+        let raw = std::fs::read_to_string(&manifest_path).expect("read manifest.json");
+        let parsed: refmd_plugins::manifest::Manifest = serde_json::from_str(&raw)
+            .unwrap_or_else(|e| panic!("{} failed Manifest parse: {e}", manifest_path.display()));
+        assert_eq!(
+            parsed.schema.as_deref(),
+            Some("https://refmd.io/schemas/plugin-manifest-v1.json"),
+            "{} must declare $schema",
+            manifest_path.display()
+        );
+        checked += 1;
+    }
+    assert!(
+        checked >= 9,
+        "expected all 9 official plugin manifests, found {checked}"
     );
 }

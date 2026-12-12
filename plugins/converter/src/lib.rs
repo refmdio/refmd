@@ -44,12 +44,21 @@ pub struct Converter;
 
 impl Plugin for Converter {
     fn handle(&mut self, method: &str, params: Value) -> Result<Value, Error> {
-        match method {
+        let result = match method {
             "plugin.activate" | "plugin.deactivate" => Ok(Value::Null),
             "process.export" => handle_export(&params),
             "process.import" => handle_import(&params),
             _ => Err(Error::new("not_found", format!("unknown method: {method}"))),
+        };
+        if let Err(err) = &result {
+            let processor = params["processor"].as_str().unwrap_or("-");
+            refmd_plugin_sdk::log!(
+                "[converter] {method} ({processor}) failed ({}): {}",
+                err.code,
+                err.message
+            );
         }
+        result
     }
 }
 

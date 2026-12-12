@@ -7,7 +7,7 @@ defmodule Mix.Tasks.Refmd.WebPlugins do
 
       mix refmd.web_plugins [--require]
 
-  Builds them from `plugins/` for wasm32-unknown-unknown, names each module
+  Builds them from `plugins/` for wasm32-wasip1 (Micro-WASI), names each module
   by the first half of its SHA-384 hash beside a gzip copy, and writes
   `manifest.json` with each plugin's identifier, file, hash, size, the
   manifest from the module's `refmd-plugin` section, and the templates and
@@ -30,7 +30,7 @@ defmodule Mix.Tasks.Refmd.WebPlugins do
     "refmd-plugin-canvas",
     "refmd-plugin-git"
   ]
-  @built "plugins/target/wasm32-unknown-unknown/release"
+  @built "plugins/target/wasm32-wasip1/release"
   @out "priv/static/plugins/web"
 
   @impl true
@@ -69,7 +69,7 @@ defmodule Mix.Tasks.Refmd.WebPlugins do
 
   defp build do
     args =
-      ~w(build --release --quiet --target wasm32-unknown-unknown) ++
+      ~w(build --release --quiet --target wasm32-wasip1) ++
         Enum.flat_map(@packages, &["-p", &1])
 
     case System.cmd("cargo", args, cd: "plugins", stderr_to_stdout: true, into: IO.stream()) do

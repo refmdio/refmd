@@ -15,6 +15,16 @@ use crate::commands::Report;
 use crate::error::CliError;
 
 const MANIFEST_SCHEMA: &str = include_str!("../../../docs/plugins/manifest.schema.json");
+const EXAMPLE_RUST_LIB: &str = include_str!("../../../examples/plugins/rust/src/lib.rs");
+const EXAMPLE_GO_MAIN: &str = include_str!("../../../examples/plugins/go/main.go");
+const EXAMPLE_GO_PACK: &str = include_str!("../../../examples/plugins/go/cmd/pack/main.go");
+const EXAMPLE_TS_INDEX: &str = include_str!("../../../examples/plugins/ts/src/index.ts");
+const EXAMPLE_AS_INDEX: &str = include_str!("../../../examples/plugins/as/assembly/index.ts");
+const EXAMPLE_ZIG_MAIN: &str = include_str!("../../../examples/plugins/zig/src/main.zig");
+const EXAMPLE_C_PLUGIN: &str = include_str!("../../../examples/plugins/c/src/plugin.c");
+const EXAMPLE_PY_PLUGIN: &str = include_str!("../../../examples/plugins/py/src/plugin.py");
+const EXAMPLE_MOONBIT_LIB: &str = include_str!("../../../examples/plugins/moonbit/src/lib.mbt");
+const EXAMPLE_PYTHON_PACKER: &str = include_str!("../../../examples/plugins/zig/tools/pack.py");
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
 pub enum PluginLanguage {
@@ -436,46 +446,15 @@ edition = "2024"
 crate-type = ["cdylib"]
 
 [dependencies]
-refmd-plugin-sdk = "0.1"
+# Switch to `refmd-plugin-sdk = "0.1"` once published to crates.io.
+refmd-plugin-sdk = {{ git = "https://github.com/refmdio/refmd", package = "refmd-plugin-sdk" }}
 serde_json = "1"
 "#
         ),
     )
     .map_err(|e| CliError::usage(e.to_string()))?;
-    fs::write(
-        dir.join("src/lib.rs"),
-        r#"use refmd_plugin_sdk::{Error, Plugin, host};
-use serde_json::{Value, json};
-
-#[derive(Default)]
-pub struct MyPlugin;
-
-impl Plugin for MyPlugin {
-    fn handle(&mut self, method: &str, params: Value) -> Result<Value, Error> {
-        match method {
-            "plugin.activate" => {
-                eprintln!("plugin activated (captured in RefMD diagnostic logs)");
-                Ok(Value::Null)
-            }
-            "command.run" => {
-                let cmd = params["command"].as_str().unwrap_or_default();
-                host::notify(&format!("Hello from Rust plugin ({cmd})!"))?;
-                Ok(json!({ "ok": true }))
-            }
-            _ => Err(Error::new("not_found", format!("unknown method: {method}"))),
-        }
-    }
-}
-
-refmd_plugin_sdk::manifest!(include_str!("../manifest.json"));
-refmd_plugin_sdk::locales! {
-    "en" => include_str!("../locales/en.json"),
-    "ja" => include_str!("../locales/ja.json"),
-}
-refmd_plugin_sdk::plugin!(crate::MyPlugin);
-"#,
-    )
-    .map_err(|e| CliError::usage(e.to_string()))?;
+    fs::write(dir.join("src/lib.rs"), EXAMPLE_RUST_LIB)
+        .map_err(|e| CliError::usage(e.to_string()))?;
     Ok(())
 }
 
@@ -488,165 +467,12 @@ fn scaffold_go(dir: &Path, slug: &str) -> Result<(), CliError> {
     .map_err(|e| CliError::usage(e.to_string()))?;
     fs::write(
         dir.join("main.go"),
-        format!(
-            r#"//go:generate sh -c "GOOS=wasip1 GOARCH=wasm go build -buildmode=c-shared -o dist/raw.wasm . && go run ./cmd/pack -in dist/raw.wasm -out dist/{slug}.wasm"
-
-package main
-
-import (
-	"encoding/json"
-	"fmt"
-	"os"
-	"unsafe"
-)
-
-//go:wasmimport refmd call
-func refmdCall(ptr uint32, length uint32) uint64
-
-var allocations = map[uint32][]byte{{}}
-
-//go:wasmexport refmd_alloc
-func refmdAlloc(size uint32) uint32 {{
-	buf := make([]byte, size)
-	if size == 0 {{
-		return 0
-	}}
-	ptr := uint32(uintptr(unsafe.Pointer(&buf[0])))
-	allocations[ptr] = buf
-	return ptr
-}}
-
-//go:wasmexport refmd_dealloc
-func refmdDealloc(ptr uint32, _ uint32) {{
-	delete(allocations, ptr)
-}}
-
-//go:wasmexport refmd_handle
-func refmdHandle(ptr uint32, length uint32) uint64 {{
-	reqBytes := unsafe.Slice((*byte)(unsafe.Pointer(uintptr(ptr))), length)
-	var req struct {{
-		Method string         `json:"method"`
-		Params map[string]any `json:"params"`
-	}}
-	_ = json.Unmarshal(reqBytes, &req)
-	resp := handle(req.Method, req.Params)
-	out, _ := json.Marshal(resp)
-	outPtr := refmdAlloc(uint32(len(out)))
-	copy(allocations[outPtr], out)
-	return (uint64(outPtr) << 32) | uint64(len(out))
-}}
-
-func hostCall(method string, params any) (map[string]any, error) {{
-	raw, err := json.Marshal(map[string]any{{"method": method, "params": params}})
-	if err != nil {{
-		return nil, err
-	}}
-	ptr := refmdAlloc(uint32(len(raw)))
-	copy(allocations[ptr], raw)
-	packed := refmdCall(ptr, uint32(len(raw)))
-	refmdDealloc(ptr, uint32(len(raw)))
-	rPtr := uint32(packed >> 32)
-	rLen := uint32(packed)
-	respBytes := unsafe.Slice((*byte)(unsafe.Pointer(uintptr(rPtr))), rLen)
-	var out map[string]any
-	err = json.Unmarshal(respBytes, &out)
-	refmdDealloc(rPtr, rLen)
-	return out, err
-}}
-
-func handle(method string, params map[string]any) map[string]any {{
-	switch method {{
-	case "plugin.activate":
-		fmt.Fprintln(os.Stderr, "Go Micro-WASI plugin activated!")
-		return map[string]any{{"result": nil}}
-	case "command.run":
-		_, _ = hostCall("notifications.show", map[string]any{{"text": "Hello from Go Micro-WASI plugin!"}})
-		return map[string]any{{"result": map[string]any{{"ok": true}}}}
-	default:
-		return map[string]any{{"error": map[string]any{{"code": "not_found", "message": "unknown method: " + method}}}}
-	}}
-}}
-
-func main() {{}}
-"#
-        ),
+        EXAMPLE_GO_MAIN.replace("dist/go.wasm", &format!("dist/{slug}.wasm")),
     )
     .map_err(|e| CliError::usage(e.to_string()))?;
     // Pure-Go zero-CLI custom section packer so Go authors need only `go generate ./...`.
-    fs::write(
-        dir.join("cmd/pack/main.go"),
-        r#"package main
-
-import (
-	"encoding/json"
-	"flag"
-	"os"
-	"path/filepath"
-	"strings"
-)
-
-func appendLEB(dst []byte, v uint32) []byte {
-	for {
-		b := byte(v & 0x7f)
-		v >>= 7
-		if v != 0 {
-			b |= 0x80
-		}
-		dst = append(dst, b)
-		if v == 0 {
-			return dst
-		}
-	}
-}
-
-func appendCustomSection(wasm []byte, name string, data []byte) []byte {
-	nameLen := appendLEB(nil, uint32(len(name)))
-	payloadLen := uint32(len(nameLen) + len(name) + len(data))
-	wasm = append(wasm, 0x00)
-	wasm = appendLEB(wasm, payloadLen)
-	wasm = append(wasm, nameLen...)
-	wasm = append(wasm, name...)
-	wasm = append(wasm, data...)
-	return wasm
-}
-
-func main() {
-	inPath := flag.String("in", "dist/raw.wasm", "input wasm")
-	outPath := flag.String("out", "dist/plugin.wasm", "output wasm")
-	flag.Parse()
-
-	wasm, err := os.ReadFile(*inPath)
-	if err != nil {
-		panic(err)
-	}
-	manifest, err := os.ReadFile("manifest.json")
-	if err != nil {
-		panic(err)
-	}
-	wasm = appendCustomSection(wasm, "refmd-plugin", manifest)
-
-	if entries, err := os.ReadDir("locales"); err == nil {
-		locales := map[string]json.RawMessage{}
-		for _, e := range entries {
-			if strings.HasSuffix(e.Name(), ".json") {
-				raw, err := os.ReadFile(filepath.Join("locales", e.Name()))
-				if err == nil {
-					locales[strings.TrimSuffix(e.Name(), ".json")] = raw
-				}
-			}
-		}
-		if len(locales) > 0 {
-			encoded, _ := json.Marshal(locales)
-			wasm = appendCustomSection(wasm, "refmd-locales", encoded)
-		}
-	}
-	if err := os.WriteFile(*outPath, wasm, 0o644); err != nil {
-		panic(err)
-	}
-}
-"#,
-    )
-    .map_err(|e| CliError::usage(e.to_string()))?;
+    fs::write(dir.join("cmd/pack/main.go"), EXAMPLE_GO_PACK)
+        .map_err(|e| CliError::usage(e.to_string()))?;
     fs::write(
         dir.join("README.md"),
         format!(
@@ -715,34 +541,8 @@ fn scaffold_ts(dir: &Path, slug: &str) -> Result<(), CliError> {
             + "\n",
     )
     .map_err(|e| CliError::usage(e.to_string()))?;
-    fs::write(
-        dir.join("src/index.ts"),
-        r#"// RefMD TypeScript plugin entry point (runs inside RefMD's Boa Micro-WASI JS runtime).
-// Both `RefMD.*` and standard `console.log/warn/error` are provided by `refmd-js-runtime.wasm`.
-declare const RefMD: {
-  call(method: string, params?: Record<string, unknown>): unknown;
-  log(...args: unknown[]): void;
-};
-
-export function handle(method: string, params: Record<string, unknown>): unknown {
-  switch (method) {
-    case "plugin.activate":
-      console.log("TypeScript plugin activated!");
-      return null;
-    case "command.run":
-      RefMD.call("notifications.show", {
-        text: `Hello from TypeScript plugin (${String(params.command ?? "")})!`,
-      });
-      return { ok: true };
-    default:
-      throw new Error(`unknown method: ${method}`);
-  }
-}
-
-(globalThis as Record<string, unknown>).__refmd_handle = handle;
-"#,
-    )
-    .map_err(|e| CliError::usage(e.to_string()))?;
+    fs::write(dir.join("src/index.ts"), EXAMPLE_TS_INDEX)
+        .map_err(|e| CliError::usage(e.to_string()))?;
     // Zero-CLI Node packer script that embeds `dist/bundle.js` into `refmd-script`
     // alongside `refmd-plugin`, `refmd-locales`, `refmd-style`, and `refmd-templates`.
     fs::write(
@@ -895,58 +695,8 @@ fn scaffold_assemblyscript(dir: &Path, slug: &str) -> Result<(), CliError> {
             + "\n",
     )
     .map_err(|e| CliError::usage(e.to_string()))?;
-    fs::write(
-        dir.join("assembly/index.ts"),
-        r#"// RefMD AssemblyScript plugin: compiles TypeScript syntax directly to tiny native WebAssembly.
-
-@external("refmd", "call")
-declare function refmdCall(ptr: usize, len: usize): u64;
-
-export function refmd_alloc(size: usize): usize {
-  if (size == 0) return 0;
-  return heap.alloc(size);
-}
-
-export function refmd_dealloc(ptr: usize, _size: usize): void {
-  if (ptr != 0) heap.free(ptr);
-}
-
-function packString(text: string): u64 {
-  const encoded = String.UTF8.encode(text, false);
-  const len = encoded.byteLength;
-  const ptr = refmd_alloc(len);
-  memory.copy(ptr, changetype<usize>(encoded), len);
-  return ((<u64>ptr) << 32) | (<u64>len);
-}
-
-function hostCall(jsonPayload: string): string {
-  const encoded = String.UTF8.encode(jsonPayload, false);
-  const len = encoded.byteLength;
-  const ptr = refmd_alloc(len);
-  memory.copy(ptr, changetype<usize>(encoded), len);
-  const packed = refmdCall(ptr, len);
-  refmd_dealloc(ptr, len);
-  const rPtr = <usize>(packed >> 32);
-  const rLen = <usize>(packed & 0xffffffff);
-  const reply = String.UTF8.decodeUnsafe(rPtr, rLen, false);
-  refmd_dealloc(rPtr, rLen);
-  return reply;
-}
-
-export function refmd_handle(ptr: usize, len: usize): u64 {
-  const req = String.UTF8.decodeUnsafe(ptr, len, false);
-  if (req.includes('"plugin.activate"')) {
-    return packString('{"result":null}');
-  }
-  if (req.includes('"command.run"')) {
-    hostCall('{"method":"notifications.show","params":{"text":"Hello from AssemblyScript plugin!"}}');
-    return packString('{"result":{"ok":true}}');
-  }
-  return packString('{"error":{"code":"not_found","message":"unknown method"}}');
-}
-"#,
-    )
-    .map_err(|e| CliError::usage(e.to_string()))?;
+    fs::write(dir.join("assembly/index.ts"), EXAMPLE_AS_INDEX)
+        .map_err(|e| CliError::usage(e.to_string()))?;
     fs::write(
         dir.join("scripts/pack.mjs"),
         format!(
@@ -1003,83 +753,8 @@ console.log(`Packed ${{outPath}} (${{fs.statSync(outPath).size}} bytes)`);
 fn scaffold_zig(dir: &Path, slug: &str) -> Result<(), CliError> {
     fs::create_dir_all(dir.join("src")).map_err(|e| CliError::usage(e.to_string()))?;
     fs::create_dir_all(dir.join("tools")).map_err(|e| CliError::usage(e.to_string()))?;
-    fs::write(
-        dir.join("src/main.zig"),
-        r#"//! RefMD Micro-WASI plugin written in Zig.
-//! Compiles to a tiny (~20 KiB) wasm32-wasi reactor module.
-
-const std = @import("std");
-const allocator = std.heap.wasm_allocator;
-
-extern "refmd" fn call(ptr: u32, len: u32) u64;
-
-const Ciovec = extern struct {
-    buf: [*]const u8,
-    len: usize,
-};
-
-extern "wasi_snapshot_preview1" fn fd_write(
-    fd: u32,
-    iovs: [*]const Ciovec,
-    iovs_len: usize,
-    nwritten: *usize,
-) u32;
-
-fn logStderr(msg: []const u8) void {
-    const iov = [1]Ciovec{.{ .buf = msg.ptr, .len = msg.len }};
-    var written: usize = 0;
-    _ = fd_write(2, &iov, 1, &written);
-}
-
-export fn refmd_alloc(size: u32) u32 {
-    if (size == 0) return 0;
-    const slice = allocator.alloc(u8, size) catch return 0;
-    return @intCast(@intFromPtr(slice.ptr));
-}
-
-export fn refmd_dealloc(ptr: u32, size: u32) void {
-    if (ptr == 0 or size == 0) return;
-    const slice: [*]u8 = @ptrFromInt(ptr);
-    allocator.free(slice[0..size]);
-}
-
-fn returnJson(json_bytes: []const u8) u64 {
-    const out_ptr = refmd_alloc(@intCast(json_bytes.len));
-    if (out_ptr == 0) return 0;
-    const dst: [*]u8 = @ptrFromInt(out_ptr);
-    @memcpy(dst[0..json_bytes.len], json_bytes);
-    return (@as(u64, out_ptr) << 32) | @as(u64, json_bytes.len);
-}
-
-fn hostCall(payload: []const u8) void {
-    const req_ptr = refmd_alloc(@intCast(payload.len));
-    if (req_ptr == 0) return;
-    const dst: [*]u8 = @ptrFromInt(req_ptr);
-    @memcpy(dst[0..payload.len], payload);
-    const packed_reply = call(req_ptr, @intCast(payload.len));
-    refmd_dealloc(req_ptr, @intCast(payload.len));
-    const reply_ptr: u32 = @truncate(packed_reply >> 32);
-    const reply_len: u32 = @truncate(packed_reply);
-    refmd_dealloc(reply_ptr, reply_len);
-}
-
-export fn refmd_handle(ptr: u32, len: u32) u64 {
-    const raw: [*]const u8 = @ptrFromInt(ptr);
-    const req = raw[0..len];
-
-    if (std.mem.indexOf(u8, req, "\"plugin.activate\"") != null) {
-        logStderr("Zig Micro-WASI plugin activated!\n");
-        return returnJson("{\"result\":null}");
-    }
-    if (std.mem.indexOf(u8, req, "\"command.run\"") != null) {
-        hostCall("{\"method\":\"notifications.show\",\"params\":{\"text\":\"Hello from Zig Micro-WASI plugin!\"}}");
-        return returnJson("{\"result\":{\"ok\":true}}");
-    }
-    return returnJson("{\"error\":{\"code\":\"not_found\",\"message\":\"unknown method\"}}");
-}
-"#,
-    )
-    .map_err(|e| CliError::usage(e.to_string()))?;
+    fs::write(dir.join("src/main.zig"), EXAMPLE_ZIG_MAIN)
+        .map_err(|e| CliError::usage(e.to_string()))?;
     fs::write(
         dir.join("Makefile"),
         format!(
@@ -1111,72 +786,8 @@ clean:
 fn scaffold_c(dir: &Path, slug: &str) -> Result<(), CliError> {
     fs::create_dir_all(dir.join("src")).map_err(|e| CliError::usage(e.to_string()))?;
     fs::create_dir_all(dir.join("tools")).map_err(|e| CliError::usage(e.to_string()))?;
-    fs::write(
-        dir.join("src/plugin.c"),
-        r#"/* RefMD Micro-WASI plugin written in C11 (compatible with wasi-sdk clang and zig cc). */
-#include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-
-__attribute__((import_module("refmd"), import_name("call")))
-extern uint64_t refmd_call(uint32_t ptr, uint32_t len);
-
-__attribute__((export_name("refmd_alloc")))
-uint32_t refmd_alloc(uint32_t size) {
-    if (size == 0) return 0;
-    return (uint32_t)(uintptr_t)malloc((size_t)size);
-}
-
-__attribute__((export_name("refmd_dealloc")))
-void refmd_dealloc(uint32_t ptr, uint32_t size) {
-    (void)size;
-    if (ptr != 0) free((void *)(uintptr_t)ptr);
-}
-
-static uint64_t return_json(const char *json) {
-    size_t len = strlen(json);
-    uint32_t ptr = refmd_alloc((uint32_t)len);
-    if (ptr == 0) return 0;
-    memcpy((void *)(uintptr_t)ptr, json, len);
-    return (((uint64_t)ptr) << 32) | (uint64_t)len;
-}
-
-static void host_call(const char *payload) {
-    size_t len = strlen(payload);
-    uint32_t ptr = refmd_alloc((uint32_t)len);
-    if (ptr == 0) return;
-    memcpy((void *)(uintptr_t)ptr, payload, len);
-    uint64_t reply = refmd_call(ptr, (uint32_t)len);
-    refmd_dealloc(ptr, (uint32_t)len);
-    refmd_dealloc((uint32_t)(reply >> 32), (uint32_t)(reply & 0xffffffffu));
-}
-
-__attribute__((export_name("refmd_handle")))
-uint64_t refmd_handle(uint32_t ptr, uint32_t len) {
-    char *req = (char *)malloc((size_t)len + 1);
-    if (!req) return return_json("{\"error\":{\"code\":\"failed\",\"message\":\"oom\"}}");
-    memcpy(req, (const void *)(uintptr_t)ptr, (size_t)len);
-    req[len] = '\0';
-
-    uint64_t out;
-    if (strstr(req, "\"plugin.activate\"") != NULL) {
-        fprintf(stderr, "C Micro-WASI plugin activated!\n");
-        fflush(stderr);
-        out = return_json("{\"result\":null}");
-    } else if (strstr(req, "\"command.run\"") != NULL) {
-        host_call("{\"method\":\"notifications.show\",\"params\":{\"text\":\"Hello from C Micro-WASI plugin!\"}}");
-        out = return_json("{\"result\":{\"ok\":true}}");
-    } else {
-        out = return_json("{\"error\":{\"code\":\"not_found\",\"message\":\"unknown method\"}}");
-    }
-
-    free(req);
-    return out;
-}
-"#,
-    )
-    .map_err(|e| CliError::usage(e.to_string()))?;
+    fs::write(dir.join("src/plugin.c"), EXAMPLE_C_PLUGIN)
+        .map_err(|e| CliError::usage(e.to_string()))?;
     fs::write(
         dir.join("Makefile"),
         format!(
@@ -1208,99 +819,15 @@ clean:
 }
 
 fn write_python_packer(path: &Path) -> Result<(), CliError> {
-    fs::write(
-        path,
-        r#"#!/usr/bin/env python3
-"""Zero-CLI RefMD WebAssembly custom-section packer (Python 3 stdlib only)."""
-import json
-import pathlib
-import sys
-
-
-def encode_leb128(value: int) -> bytes:
-    out = bytearray()
-    while True:
-        byte = value & 0x7F
-        value >>= 7
-        if value:
-            byte |= 0x80
-        out.append(byte)
-        if not value:
-            break
-    return bytes(out)
-
-
-def custom_section(name: str, data: bytes) -> bytes:
-    name_bytes = name.encode("utf-8")
-    name_len = encode_leb128(len(name_bytes))
-    payload_len = encode_leb128(len(name_len) + len(name_bytes) + len(data))
-    return b"\x00" + payload_len + name_len + name_bytes + data
-
-
-def main() -> None:
-    if len(sys.argv) != 3:
-        sys.exit(f"usage: {sys.argv[0]} <raw.wasm> <out.wasm>")
-    raw_path, out_path = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
-    parts = [raw_path.read_bytes()]
-    parts.append(custom_section("refmd-plugin", pathlib.Path("manifest.json").read_bytes()))
-
-    locales_dir = pathlib.Path("locales")
-    if locales_dir.is_dir():
-        locales = {}
-        for f in sorted(locales_dir.glob("*.json")):
-            locales[f.stem] = json.loads(f.read_text("utf-8"))
-        if locales:
-            parts.append(custom_section("refmd-locales", json.dumps(locales).encode("utf-8")))
-
-    templates_dir = pathlib.Path("templates")
-    if templates_dir.is_dir():
-        templates = {f.stem: f.read_text("utf-8") for f in sorted(templates_dir.iterdir()) if f.is_file()}
-        if templates:
-            parts.append(custom_section("refmd-templates", json.dumps(templates).encode("utf-8")))
-
-    style = pathlib.Path("style.css")
-    if style.is_file():
-        parts.append(custom_section("refmd-style", style.read_bytes()))
-
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    data = b"".join(parts)
-    out_path.write_bytes(data)
-    print(f"Packed {out_path} ({len(data)} bytes)")
-
-
-if __name__ == "__main__":
-    main()
-"#,
-    )
-    .map_err(|e| CliError::usage(e.to_string()))?;
+    fs::write(path, EXAMPLE_PYTHON_PACKER).map_err(|e| CliError::usage(e.to_string()))?;
     Ok(())
 }
 
 fn scaffold_python(dir: &Path, slug: &str) -> Result<(), CliError> {
     fs::create_dir_all(dir.join("src")).map_err(|e| CliError::usage(e.to_string()))?;
     fs::create_dir_all(dir.join("tools")).map_err(|e| CliError::usage(e.to_string()))?;
-    fs::write(
-        dir.join("src/plugin.py"),
-        r#"""RefMD Python plugin entry point (runs inside RustPython on Micro-WASI)."""
-
-import refmd
-
-
-def handle(method, params):
-    if method == "plugin.activate":
-        refmd.log("Python Micro-WASI plugin activated!")
-        return None
-    if method == "command.run":
-        cmd = (params or {}).get("command", "")
-        refmd.call(
-            "notifications.show",
-            {"text": f"Hello from Python plugin ({cmd})!"},
-        )
-        return {"ok": True}
-    raise ValueError(f"unknown method: {method}")
-"#,
-    )
-    .map_err(|e| CliError::usage(e.to_string()))?;
+    fs::write(dir.join("src/plugin.py"), EXAMPLE_PY_PLUGIN)
+        .map_err(|e| CliError::usage(e.to_string()))?;
     fs::write(
         dir.join("tools/pack.py"),
         format!(
@@ -1439,92 +966,8 @@ fn scaffold_moonbit(dir: &Path, slug: &str) -> Result<(), CliError> {
             + "\n",
     )
     .map_err(|e| CliError::usage(e.to_string()))?;
-    fs::write(
-        dir.join("src/lib.mbt"),
-        r#"// RefMD Micro-WASI plugin written in MoonBit (`moon build --target wasm`).
-
-fn refmd_call(ptr : Int, len : Int) -> Int64 = "refmd" "call"
-
-fn wasi_fd_write(fd : Int, iovs : Int, iovs_len : Int, nwritten : Int) -> Int = "wasi_snapshot_preview1" "fd_write"
-
-extern "wasm" fn load8(pos : Int) -> Int =
-  #|(func (param $p i32) (result i32) (i32.load8_u (local.get $p)))
-
-extern "wasm" fn store8(pos : Int, val : Int) -> Unit =
-  #|(func (param $p i32) (param $v i32) (i32.store8 (local.get $p) (local.get $v)))
-
-extern "wasm" fn store32(pos : Int, val : Int) -> Unit =
-  #|(func (param $p i32) (param $v i32) (i32.store (local.get $p) (local.get $v)))
-
-// Scratch arena in [1024, 65536), safely below MoonBit's heap-start-address (65536).
-let arena_head : Ref[Int] = { val: 1024 }
-
-pub fn refmd_alloc(size : Int) -> Int {
-  if size <= 0 {
-    return 0
-  }
-  if arena_head.val + size > 65000 {
-    arena_head.val = 1024
-  }
-  let ptr = arena_head.val
-  arena_head.val = ptr + ((size + 7) & -8)
-  ptr
-}
-
-pub fn refmd_dealloc(_ptr : Int, _size : Int) -> Unit {
-  // Arena resets automatically between allocations.
-}
-
-fn write_ascii(text : String) -> (Int, Int) {
-  let len = text.length()
-  let ptr = refmd_alloc(len)
-  for i = 0; i < len; i = i + 1 {
-    store8(ptr + i, text.code_unit_at(i).to_int() & 0x7f)
-  }
-  (ptr, len)
-}
-
-fn read_ascii(ptr : Int, len : Int) -> String {
-  let buf = StringBuilder::new()
-  for i = 0; i < len; i = i + 1 {
-    buf.write_char(Int::unsafe_to_char(load8(ptr + i)))
-  }
-  buf.to_string()
-}
-
-fn log_stderr(msg : String) -> Unit {
-  let (ptr, len) = write_ascii(msg)
-  // Place ciovec at address 512 and nwritten at 520 (below arena start 1024).
-  store32(512, ptr)
-  store32(516, len)
-  let _ = wasi_fd_write(2, 512, 1, 520)
-}
-
-fn return_json(json_text : String) -> Int64 {
-  let (ptr, len) = write_ascii(json_text)
-  (ptr.to_int64() << 32) | (len.to_int64() & 0xffffffffL)
-}
-
-fn host_call(payload : String) -> Unit {
-  let (ptr, len) = write_ascii(payload)
-  let _ = refmd_call(ptr, len)
-}
-
-pub fn refmd_handle(ptr : Int, len : Int) -> Int64 {
-  let req = read_ascii(ptr, len)
-  if req.contains("\"plugin.activate\"") {
-    log_stderr("MoonBit Micro-WASI plugin activated!\n")
-    return return_json("{\"result\":null}")
-  }
-  if req.contains("\"command.run\"") {
-    host_call("{\"method\":\"notifications.show\",\"params\":{\"text\":\"Hello from MoonBit plugin!\"}}")
-    return return_json("{\"result\":{\"ok\":true}}")
-  }
-  return_json("{\"error\":{\"code\":\"not_found\",\"message\":\"unknown method\"}}")
-}
-"#,
-    )
-    .map_err(|e| CliError::usage(e.to_string()))?;
+    fs::write(dir.join("src/lib.mbt"), EXAMPLE_MOONBIT_LIB)
+        .map_err(|e| CliError::usage(e.to_string()))?;
     fs::write(
         dir.join("Makefile"),
         format!(

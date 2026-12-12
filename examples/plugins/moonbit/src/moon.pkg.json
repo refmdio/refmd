@@ -1,0 +1,13 @@
+{
+  "link": {
+    "wasm": {
+      "export-memory-name": "memory",
+      "exports": [
+        "refmd_alloc",
+        "refmd_dealloc",
+        "refmd_handle"
+      ],
+      "heap-start-address": 65536
+    }
+  }
+}

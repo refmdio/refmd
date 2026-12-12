@@ -1,0 +1,5 @@
+{
+  "command.hello": "Run Hello Python",
+  "manifest.description": "Hello Python plugin for RefMD",
+  "manifest.name": "Hello Python"
+}

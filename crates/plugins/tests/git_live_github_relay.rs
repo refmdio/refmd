@@ -414,7 +414,7 @@ fn live_github_push_and_pull_over_dev_phoenix_relay_https_and_ssh() {
     assert!(!pat.is_empty(), "gh auth token returned empty");
 
     let wasm_path = format!(
-        "{}/../../plugins/target/wasm32-unknown-unknown/release/refmd_plugin_git.wasm",
+        "{}/../../plugins/target/wasm32-wasip1/release/refmd_plugin_git.wasm",
         env!("CARGO_MANIFEST_DIR")
     );
     let module = std::fs::read(&wasm_path).expect("build refmd-plugin-git.wasm first");

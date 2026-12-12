@@ -53,6 +53,9 @@ npm-debug.log
 /plugins/target/
 /plugins/js-runtime/target/
 /plugins/py-runtime/target/
+/examples/plugins/*/dist/
+/examples/plugins/*/target/
+/examples/plugins/*/node_modules/
 /deploy/refmd.env
 /dist/
 

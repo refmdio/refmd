@@ -48,7 +48,7 @@ pub(crate) fn module(name: &str) -> Option<Vec<u8>> {
         return Some(bytes.to_vec());
     }
     std::fs::read(format!(
-        "{}/../../plugins/target/wasm32-unknown-unknown/release/{name}.wasm",
+        "{}/../../plugins/target/wasm32-wasip1/release/{name}.wasm",
         env!("CARGO_MANIFEST_DIR")
     ))
     .ok()
@@ -228,7 +228,7 @@ fn render(
     let instance = plugins.entry(name).or_insert_with(|| {
         let module = module(name).ok_or_else(|| {
             "this build doesn't include the renderer; build the official plugins in plugins/ \
-             with `cargo build --release --target wasm32-unknown-unknown`"
+             with `cargo build --release --target wasm32-wasip1`"
                 .to_owned()
         })?;
         let plugin: LoadedPlugin = runtime.load(&module).map_err(|error| error.to_string())?;

@@ -99,7 +99,7 @@ jobs:
         run: |
           (cd plugins && cargo clippy --workspace --all-targets --locked -- -D warnings)
           (cd plugins && cargo test --workspace --locked)
-          (cd plugins && cargo build --workspace --exclude refmd-plugin-sample --release --target wasm32-unknown-unknown --locked)
+          (cd plugins && cargo build --workspace --exclude refmd-plugin-sample --release --target wasm32-wasip1 --locked)
           cargo test -p refmd-plugins --test official --locked
 
   # Desktop & Web GPUI client crate (`crates/app`): clippy for both targets,
@@ -151,7 +151,7 @@ jobs:
 
       - name: Build WASM plugins, lint desktop/web targets, and run app tests
         run: |
-          (cd plugins && cargo build --workspace --release --target wasm32-unknown-unknown --locked)
+          (cd plugins && cargo build --workspace --release --target wasm32-wasip1 --locked)
 
           cargo clippy -p app --features desktop --bin desktop --locked -- -D warnings
           cargo clippy -p app --features web --target wasm32-unknown-unknown --bin web --locked -- -D warnings

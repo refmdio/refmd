@@ -1,0 +1,12 @@
+{
+  "devDependencies": {
+    "assemblyscript": "^0.27.32"
+  },
+  "name": "as",
+  "private": true,
+  "scripts": {
+    "build": "asc assembly/index.ts --config asconfig.json --target release && node scripts/pack.mjs"
+  },
+  "type": "module",
+  "version": "0.1.0"
+}

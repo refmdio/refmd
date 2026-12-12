@@ -1,0 +1,5 @@
+{
+  "command.hello": "Run Hello Rust",
+  "manifest.description": "Hello Rust plugin for RefMD",
+  "manifest.name": "Hello Rust"
+}

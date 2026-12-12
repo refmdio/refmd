@@ -2,7 +2,7 @@
 //! formats (plugins/sample): a picked CSV file is read by its import format
 //! beside Markdown files, and a document goes out in its export format or as
 //! Markdown files. Build the plugins first: `cargo build --release --target
-//! wasm32-unknown-unknown` in `plugins/`; the test is skipped without them.
+//! wasm32-wasip1` in `plugins/`; the test is skipped without them.
 
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -22,7 +22,7 @@ const SAMPLE: &str = "org.example.sample";
 fn sample_module() -> Option<Vec<u8>> {
     std::fs::read(
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../plugins/target/wasm32-unknown-unknown/release/refmd_plugin_sample.wasm"),
+            .join("../../plugins/target/wasm32-wasip1/release/refmd_plugin_sample.wasm"),
     )
     .ok()
 }
@@ -50,7 +50,7 @@ fn plugin_formats_import_and_export_beside_markdown(cx: &mut TestAppContext) {
         assert!(
             std::env::var_os("CI").is_none()
                 && std::env::var_os("REFMD_REQUIRE_PLUGIN_TESTS").is_none(),
-            "the sample plugin isn't built; run `(cd plugins && cargo build --target wasm32-unknown-unknown -p refmd-plugin-sample)`"
+            "the sample plugin isn't built; run `(cd plugins && cargo build --release --target wasm32-wasip1 -p refmd-plugin-sample)`"
         );
         eprintln!("the sample plugin isn't built; build plugins/ to run this test");
         return;

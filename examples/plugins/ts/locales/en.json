@@ -1,0 +1,5 @@
+{
+  "command.hello": "Run Hello TypeScript",
+  "manifest.description": "Hello TypeScript plugin for RefMD",
+  "manifest.name": "Hello TypeScript"
+}

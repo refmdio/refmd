@@ -158,6 +158,25 @@ unsafe extern "C" {
     fn host_call(pointer: *const u8, length: usize) -> u64;
 }
 
+/// Writes a diagnostic line to Micro-WASI `stderr`, which RefMD clients capture
+/// in a bounded in-memory ring buffer and display in the Plugins settings card.
+///
+/// On `wasm32-wasip1` targets this uses `eprintln!` (`wasi_snapshot_preview1::fd_write(2)`).
+pub fn log_stderr(message: &str) {
+    eprintln!("{message}");
+}
+
+/// Formats and writes a diagnostic log line to Micro-WASI `stderr`.
+///
+/// Captured automatically by RefMD Desktop & Web clients and shown inside the
+/// expanded plugin card in Settings -> Plugins.
+#[macro_export]
+macro_rules! log {
+    ($($arg:tt)*) => {{
+        $crate::log_stderr(&format!($($arg)*));
+    }};
+}
+
 /// Calls a host function, such as `document.get` or `data.set`.
 pub fn call<P: Serialize, R: DeserializeOwned>(method: &str, params: &P) -> Result<R, Error> {
     let request = serde_json::to_vec(&json!({ "method": method, "params": params })).expect("JSON");
