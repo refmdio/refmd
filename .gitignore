@@ -60,6 +60,8 @@ npm-debug.log
 /sdk/ts/dist/
 /sdk/py/dist/
 /sdk/py/src/*.egg-info/
+__pycache__/
+*.pyc
 /deploy/refmd.env
 /dist/
 
