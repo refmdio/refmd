@@ -338,7 +338,7 @@ fn init_plugin(
     fs::create_dir_all(dir.join("locales")).map_err(|e| CliError::usage(e.to_string()))?;
 
     let manifest = serde_json::to_string_pretty(&json!({
-        "$schema": "https://refmd.io/schemas/plugin-manifest-v1.json",
+        "$schema": "https://app.refmd.io/schemas/plugin-manifest-v1.json",
         "id": id,
         "name": "$manifest.name",
         "version": "0.1.0",

@@ -484,19 +484,30 @@ jobs:
   publish-sdk:
     needs: [publish]
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install Rust toolchain
         run: rustup toolchain install
 
-      - name: Publish refmd-plugin-sdk to crates.io (when CARGO_REGISTRY_TOKEN is configured)
+      - name: Authenticate with crates.io via OIDC (Trusted Publishing)
+        if: ${{ secrets.CARGO_REGISTRY_TOKEN == '' }}
+        id: crates_auth
+        uses: rust-lang/crates-io-auth-action@v1
+        continue-on-error: true
+
+      - name: Publish refmd-plugin-sdk to crates.io
         env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+          FALLBACK_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+          OIDC_TOKEN: ${{ steps.crates_auth.outputs.token }}
         run: |
-          if [ -z "$CARGO_REGISTRY_TOKEN" ]; then
-            echo "CARGO_REGISTRY_TOKEN not configured; skipping crates.io publish (running dry-run verification only)."
+          TOKEN="${FALLBACK_TOKEN:-$OIDC_TOKEN}"
+          if [ -z "$TOKEN" ]; then
+            echo "Neither CARGO_REGISTRY_TOKEN nor OIDC token available; running dry-run verification only."
             cargo publish -p refmd-plugin-sdk --dry-run --locked
             exit 0
           fi
-          cargo publish -p refmd-plugin-sdk --locked
+          CARGO_REGISTRY_TOKEN="$TOKEN" cargo publish -p refmd-plugin-sdk --locked

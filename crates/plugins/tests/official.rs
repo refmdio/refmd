@@ -290,7 +290,7 @@ fn every_official_plugin_manifest_declares_schema_and_static_schema_matches() {
             .unwrap_or_else(|e| panic!("{} failed Manifest parse: {e}", manifest_path.display()));
         assert_eq!(
             parsed.schema.as_deref(),
-            Some("https://refmd.io/schemas/plugin-manifest-v1.json"),
+            Some("https://app.refmd.io/schemas/plugin-manifest-v1.json"),
             "{} must declare $schema",
             manifest_path.display()
         );
