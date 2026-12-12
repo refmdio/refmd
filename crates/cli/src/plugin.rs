@@ -1,5 +1,6 @@
 //! Offline developer tooling for authoring, packing, and inspecting RefMD
-//! WebAssembly plugins in any language (Rust, Go, TypeScript, Zig, C, Lua).
+//! WebAssembly plugins in any language (Rust, Go, TypeScript, AssemblyScript,
+//! Zig, C/C++, and MoonBit).
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -15,15 +16,28 @@ use crate::commands::Report;
 use crate::error::CliError;
 
 const MANIFEST_SCHEMA: &str = include_str!("../../../docs/plugins/manifest.schema.json");
+const EXAMPLE_RUST_CARGO: &str = include_str!("../../../examples/plugins/rust/Cargo.toml");
 const EXAMPLE_RUST_LIB: &str = include_str!("../../../examples/plugins/rust/src/lib.rs");
+const EXAMPLE_GO_MOD: &str = include_str!("../../../examples/plugins/go/go.mod");
 const EXAMPLE_GO_MAIN: &str = include_str!("../../../examples/plugins/go/main.go");
 const EXAMPLE_GO_PACK: &str = include_str!("../../../examples/plugins/go/cmd/pack/main.go");
+const EXAMPLE_GO_README: &str = include_str!("../../../examples/plugins/go/README.md");
+const EXAMPLE_TS_PACKAGE: &str = include_str!("../../../examples/plugins/ts/package.json");
+const EXAMPLE_TS_CONFIG: &str = include_str!("../../../examples/plugins/ts/tsconfig.json");
 const EXAMPLE_TS_INDEX: &str = include_str!("../../../examples/plugins/ts/src/index.ts");
+const EXAMPLE_TS_README: &str = include_str!("../../../examples/plugins/ts/README.md");
+const EXAMPLE_AS_PACKAGE: &str = include_str!("../../../examples/plugins/as/package.json");
+const EXAMPLE_AS_CONFIG: &str = include_str!("../../../examples/plugins/as/asconfig.json");
 const EXAMPLE_AS_INDEX: &str = include_str!("../../../examples/plugins/as/assembly/index.ts");
 const EXAMPLE_ZIG_MAIN: &str = include_str!("../../../examples/plugins/zig/src/main.zig");
+const EXAMPLE_ZIG_MAKEFILE: &str = include_str!("../../../examples/plugins/zig/Makefile");
 const EXAMPLE_C_PLUGIN: &str = include_str!("../../../examples/plugins/c/src/plugin.c");
+const EXAMPLE_C_MAKEFILE: &str = include_str!("../../../examples/plugins/c/Makefile");
+const EXAMPLE_MOONBIT_MOD: &str = include_str!("../../../examples/plugins/moonbit/moon.mod.json");
+const EXAMPLE_MOONBIT_PKG: &str =
+    include_str!("../../../examples/plugins/moonbit/src/moon.pkg.json");
 const EXAMPLE_MOONBIT_LIB: &str = include_str!("../../../examples/plugins/moonbit/src/lib.mbt");
-const EXAMPLE_PYTHON_PACKER: &str = include_str!("../../../examples/plugins/zig/tools/pack.py");
+const EXAMPLE_MOONBIT_MAKEFILE: &str = include_str!("../../../examples/plugins/moonbit/Makefile");
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
 pub enum PluginLanguage {
@@ -382,7 +396,7 @@ fn init_plugin(
         }
         PluginLanguage::Go => {
             scaffold_go(dir, &slug)?;
-            "go generate ./..."
+            "go mod tidy && go generate ./..."
         }
         PluginLanguage::Ts => {
             scaffold_ts(dir, &slug)?;
@@ -424,455 +438,103 @@ fn init_plugin(
     })
 }
 
+fn write_file(path: &Path, content: &str) -> Result<(), CliError> {
+    fs::write(path, content).map_err(|e| CliError::usage(e.to_string()))
+}
+
 fn scaffold_rust(dir: &Path, slug: &str) -> Result<(), CliError> {
     fs::create_dir_all(dir.join("src")).map_err(|e| CliError::usage(e.to_string()))?;
     let crate_name = slug.replace('-', "_");
-    fs::write(
-        dir.join("Cargo.toml"),
-        format!(
-            r#"[package]
-name = "{crate_name}"
-version = "0.1.0"
-edition = "2024"
-
-[lib]
-crate-type = ["cdylib"]
-
-[dependencies]
-refmd-plugin-sdk = "0.1"
-serde_json = "1"
-"#
-        ),
-    )
-    .map_err(|e| CliError::usage(e.to_string()))?;
-    fs::write(dir.join("src/lib.rs"), EXAMPLE_RUST_LIB)
-        .map_err(|e| CliError::usage(e.to_string()))?;
-    Ok(())
+    write_file(
+        &dir.join("Cargo.toml"),
+        &EXAMPLE_RUST_CARGO.replace("name = \"rust\"", &format!("name = \"{crate_name}\"")),
+    )?;
+    write_file(&dir.join("src/lib.rs"), EXAMPLE_RUST_LIB)
 }
 
 fn scaffold_go(dir: &Path, slug: &str) -> Result<(), CliError> {
     fs::create_dir_all(dir.join("cmd/pack")).map_err(|e| CliError::usage(e.to_string()))?;
-    fs::write(
-        dir.join("go.mod"),
-        format!("module example.com/{slug}\n\ngo 1.24\n"),
+    write_file(
+        &dir.join("go.mod"),
+        &EXAMPLE_GO_MOD.replace("example.com/go", &format!("example.com/{slug}")),
+    )?;
+    write_file(
+        &dir.join("main.go"),
+        &EXAMPLE_GO_MAIN.replace("dist/go.wasm", &format!("dist/{slug}.wasm")),
+    )?;
+    write_file(
+        &dir.join("cmd/pack/main.go"),
+        &EXAMPLE_GO_PACK.replace("dist/go.wasm", &format!("dist/{slug}.wasm")),
+    )?;
+    write_file(
+        &dir.join("README.md"),
+        &EXAMPLE_GO_README
+            .replace("# go ", &format!("# {slug} "))
+            .replace("dist/go.wasm", &format!("dist/{slug}.wasm")),
     )
-    .map_err(|e| CliError::usage(e.to_string()))?;
-    fs::write(
-        dir.join("main.go"),
-        EXAMPLE_GO_MAIN.replace("dist/go.wasm", &format!("dist/{slug}.wasm")),
-    )
-    .map_err(|e| CliError::usage(e.to_string()))?;
-    // Pure-Go zero-CLI custom section packer so Go authors need only `go generate ./...`.
-    fs::write(dir.join("cmd/pack/main.go"), EXAMPLE_GO_PACK)
-        .map_err(|e| CliError::usage(e.to_string()))?;
-    fs::write(
-        dir.join("README.md"),
-        format!(
-            r#"# {slug} (Go Micro-WASI RefMD Plugin)
-
-## Build with standard Go (Go 1.24+, ~4.5 MB, full standard library)
-
-```sh
-go generate ./...
-```
-
-## Build with TinyGo (~150–300 KB, smaller binary)
-
-If you want a much smaller `.wasm` for Web distribution and do not rely on heavy
-reflection (`reflect`), build the same source with [TinyGo](https://tinygo.org/):
-
-```sh
-tinygo build -target=wasip1 -buildmode=c-shared -no-debug -o dist/raw.wasm .
-go run ./cmd/pack -in dist/raw.wasm -out dist/{slug}.wasm
-```
-
-> Note: TinyGo's `encoding/json` covers common structs/maps; if you need full
-> reflection or large standard-library packages, prefer standard Go `GOOS=wasip1`.
-"#
-        ),
-    )
-    .map_err(|e| CliError::usage(e.to_string()))?;
-    Ok(())
 }
 
 fn scaffold_ts(dir: &Path, slug: &str) -> Result<(), CliError> {
     fs::create_dir_all(dir.join("src")).map_err(|e| CliError::usage(e.to_string()))?;
-    fs::create_dir_all(dir.join("scripts")).map_err(|e| CliError::usage(e.to_string()))?;
-    fs::write(
-        dir.join("package.json"),
-        serde_json::to_string_pretty(&json!({
-            "name": slug,
-            "version": "0.1.0",
-            "private": true,
-            "type": "module",
-            "scripts": {
-                "build": "esbuild src/index.ts --bundle --format=iife --target=es2022 --outfile=dist/bundle.js && node scripts/pack.mjs"
-            },
-            "devDependencies": {
-                "esbuild": "^0.25.0",
-                "typescript": "^5.8.0"
-            }
-        }))
-        .unwrap()
-            + "\n",
+    write_file(
+        &dir.join("package.json"),
+        &EXAMPLE_TS_PACKAGE
+            .replace("\"name\": \"ts\"", &format!("\"name\": \"{slug}\""))
+            .replace("dist/ts.wasm", &format!("dist/{slug}.wasm")),
+    )?;
+    write_file(&dir.join("tsconfig.json"), EXAMPLE_TS_CONFIG)?;
+    write_file(&dir.join("src/index.ts"), EXAMPLE_TS_INDEX)?;
+    write_file(
+        &dir.join("README.md"),
+        &EXAMPLE_TS_README.replace("dist/ts.wasm", &format!("dist/{slug}.wasm")),
     )
-    .map_err(|e| CliError::usage(e.to_string()))?;
-    fs::write(
-        dir.join("tsconfig.json"),
-        serde_json::to_string_pretty(&json!({
-            "compilerOptions": {
-                "target": "ES2022",
-                "module": "ESNext",
-                "moduleResolution": "Bundler",
-                "strict": true,
-                "noEmit": true
-            },
-            "include": ["src"]
-        }))
-        .unwrap()
-            + "\n",
-    )
-    .map_err(|e| CliError::usage(e.to_string()))?;
-    fs::write(dir.join("src/index.ts"), EXAMPLE_TS_INDEX)
-        .map_err(|e| CliError::usage(e.to_string()))?;
-    // Zero-CLI Node packer script that embeds `dist/bundle.js` into `refmd-script`
-    // alongside `refmd-plugin`, `refmd-locales`, `refmd-style`, and `refmd-templates`.
-    fs::write(
-        dir.join("scripts/pack.mjs"),
-        format!(
-            r#"import fs from "node:fs";
-import path from "node:path";
-
-function encodeLEB128(value) {{
-  const out = [];
-  do {{
-    let byte = value & 0x7f;
-    value >>>= 7;
-    if (value !== 0) byte |= 0x80;
-    out.push(byte);
-  }} while (value !== 0);
-  return Buffer.from(out);
-}}
-
-function customSection(name, data) {{
-  const nameBuf = Buffer.from(name, "utf8");
-  const nameLen = encodeLEB128(nameBuf.length);
-  const payloadLen = encodeLEB128(nameLen.length + nameBuf.length + data.length);
-  return Buffer.concat([Buffer.from([0x00]), payloadLen, nameLen, nameBuf, data]);
-}}
-
-const runtimeCandidates = [
-  process.env.REFMD_JS_RUNTIME,
-  "runtime/refmd-js-runtime.wasm",
-  "dist/raw.wasm",
-].filter(Boolean);
-
-const runtimePath = runtimeCandidates.find((p) => fs.existsSync(p));
-if (!runtimePath) {{
-  console.log(
-    "Bundled JS at dist/bundle.js.\n" +
-      "Place `refmd-js-runtime.wasm` at `runtime/refmd-js-runtime.wasm` (or set REFMD_JS_RUNTIME=/path/to/refmd_js_runtime.wasm),\n" +
-      "then re-run `node scripts/pack.mjs` (or `refmd plugin pack <runtime.wasm> --script dist/bundle.js --locales-dir locales -o dist/{slug}.wasm`)."
-  );
-  process.exit(0);
-}}
-
-const parts = [fs.readFileSync(runtimePath)];
-parts.push(customSection("refmd-plugin", fs.readFileSync("manifest.json")));
-parts.push(customSection("refmd-script", fs.readFileSync("dist/bundle.js")));
-
-if (fs.existsSync("locales")) {{
-  const locales = {{}};
-  for (const file of fs.readdirSync("locales")) {{
-    if (file.endsWith(".json")) {{
-      locales[file.slice(0, -5)] = JSON.parse(fs.readFileSync(path.join("locales", file), "utf8"));
-    }}
-  }}
-  if (Object.keys(locales).length > 0) {{
-    parts.push(customSection("refmd-locales", Buffer.from(JSON.stringify(locales), "utf8")));
-  }}
-}}
-
-if (fs.existsSync("templates")) {{
-  const templates = {{}};
-  for (const file of fs.readdirSync("templates")) {{
-    const full = path.join("templates", file);
-    if (fs.statSync(full).isFile()) {{
-      templates[path.parse(file).name] = fs.readFileSync(full, "utf8");
-    }}
-  }}
-  if (Object.keys(templates).length > 0) {{
-    parts.push(customSection("refmd-templates", Buffer.from(JSON.stringify(templates), "utf8")));
-  }}
-}}
-
-if (fs.existsSync("style.css")) {{
-  parts.push(customSection("refmd-style", fs.readFileSync("style.css")));
-}}
-
-const outPath = "dist/{slug}.wasm";
-fs.writeFileSync(outPath, Buffer.concat(parts));
-console.log(`Packed ${{outPath}} (${{fs.statSync(outPath).size}} bytes)`);
-"#
-        ),
-    )
-    .map_err(|e| CliError::usage(e.to_string()))?;
-    fs::write(
-        dir.join("README.md"),
-        format!(
-            r#"# {slug} (TypeScript RefMD Plugin)
-
-This project bundles TypeScript with `esbuild` and embeds `dist/bundle.js` into
-the `refmd-script` custom section of `refmd-js-runtime.wasm` (RefMD's sandboxed
-Boa Micro-WASI JavaScript runtime).
-
-## Build
-
-1. Obtain `refmd-js-runtime.wasm` (from RefMD releases, or build it from the
-   RefMD repository with `cargo build --manifest-path sdk/ts/runtime/Cargo.toml --target wasm32-wasip1 --release`).
-2. Save it as `runtime/refmd-js-runtime.wasm` (or set `REFMD_JS_RUNTIME`).
-3. Run:
-
-```sh
-npm install
-npm run build
-```
-
-Output: `dist/{slug}.wasm` (single self-contained plugin for Desktop & Web).
-"#
-        ),
-    )
-    .map_err(|e| CliError::usage(e.to_string()))?;
-    Ok(())
 }
 
 fn scaffold_assemblyscript(dir: &Path, slug: &str) -> Result<(), CliError> {
     fs::create_dir_all(dir.join("assembly")).map_err(|e| CliError::usage(e.to_string()))?;
-    fs::create_dir_all(dir.join("scripts")).map_err(|e| CliError::usage(e.to_string()))?;
-    fs::write(
-        dir.join("package.json"),
-        serde_json::to_string_pretty(&json!({
-            "name": slug,
-            "version": "0.1.0",
-            "private": true,
-            "type": "module",
-            "scripts": {
-                "build": "asc assembly/index.ts --config asconfig.json --target release && node scripts/pack.mjs"
-            },
-            "devDependencies": {
-                "assemblyscript": "^0.27.32"
-            }
-        }))
-        .unwrap()
-            + "\n",
-    )
-    .map_err(|e| CliError::usage(e.to_string()))?;
-    fs::write(
-        dir.join("asconfig.json"),
-        serde_json::to_string_pretty(&json!({
-            "targets": {
-                "release": {
-                    "outFile": "dist/raw.wasm",
-                    "optimizeLevel": 3,
-                    "shrinkLevel": 2,
-                    "converge": false,
-                    "noAssert": true
-                }
-            },
-            "options": {
-                "runtime": "stub"
-            }
-        }))
-        .unwrap()
-            + "\n",
-    )
-    .map_err(|e| CliError::usage(e.to_string()))?;
-    fs::write(dir.join("assembly/index.ts"), EXAMPLE_AS_INDEX)
-        .map_err(|e| CliError::usage(e.to_string()))?;
-    fs::write(
-        dir.join("scripts/pack.mjs"),
-        format!(
-            r#"import fs from "node:fs";
-import path from "node:path";
-
-function encodeLEB128(value) {{
-  const out = [];
-  do {{
-    let byte = value & 0x7f;
-    value >>>= 7;
-    if (value !== 0) byte |= 0x80;
-    out.push(byte);
-  }} while (value !== 0);
-  return Buffer.from(out);
-}}
-
-function customSection(name, data) {{
-  const nameBuf = Buffer.from(name, "utf8");
-  const nameLen = encodeLEB128(nameBuf.length);
-  const payloadLen = encodeLEB128(nameLen.length + nameBuf.length + data.length);
-  return Buffer.concat([Buffer.from([0x00]), payloadLen, nameLen, nameBuf, data]);
-}}
-
-const parts = [fs.readFileSync("dist/raw.wasm")];
-parts.push(customSection("refmd-plugin", fs.readFileSync("manifest.json")));
-
-if (fs.existsSync("locales")) {{
-  const locales = {{}};
-  for (const file of fs.readdirSync("locales")) {{
-    if (file.endsWith(".json")) {{
-      locales[file.slice(0, -5)] = JSON.parse(fs.readFileSync(path.join("locales", file), "utf8"));
-    }}
-  }}
-  if (Object.keys(locales).length > 0) {{
-    parts.push(customSection("refmd-locales", Buffer.from(JSON.stringify(locales), "utf8")));
-  }}
-}}
-
-if (fs.existsSync("style.css")) {{
-  parts.push(customSection("refmd-style", fs.readFileSync("style.css")));
-}}
-
-const outPath = "dist/{slug}.wasm";
-fs.writeFileSync(outPath, Buffer.concat(parts));
-console.log(`Packed ${{outPath}} (${{fs.statSync(outPath).size}} bytes)`);
-"#
-        ),
-    )
-    .map_err(|e| CliError::usage(e.to_string()))?;
-    Ok(())
+    write_file(
+        &dir.join("package.json"),
+        &EXAMPLE_AS_PACKAGE
+            .replace("\"name\": \"as\"", &format!("\"name\": \"{slug}\""))
+            .replace("dist/as.wasm", &format!("dist/{slug}.wasm")),
+    )?;
+    write_file(&dir.join("asconfig.json"), EXAMPLE_AS_CONFIG)?;
+    write_file(&dir.join("assembly/index.ts"), EXAMPLE_AS_INDEX)
 }
 
 fn scaffold_zig(dir: &Path, slug: &str) -> Result<(), CliError> {
     fs::create_dir_all(dir.join("src")).map_err(|e| CliError::usage(e.to_string()))?;
-    fs::create_dir_all(dir.join("tools")).map_err(|e| CliError::usage(e.to_string()))?;
-    fs::write(dir.join("src/main.zig"), EXAMPLE_ZIG_MAIN)
-        .map_err(|e| CliError::usage(e.to_string()))?;
-    fs::write(
-        dir.join("Makefile"),
-        format!(
-            r#"ZIG ?= zig
-PYTHON ?= python3
-OUT ?= dist/{slug}.wasm
-
-.PHONY: all clean
-
-all: $(OUT)
-
-dist/raw.wasm: src/main.zig
-	mkdir -p dist
-	$(ZIG) build-exe src/main.zig -target wasm32-wasi -fno-entry -rdynamic -O ReleaseSmall -femit-bin=dist/raw.wasm
-
-$(OUT): dist/raw.wasm manifest.json
-	$(PYTHON) tools/pack.py dist/raw.wasm $(OUT)
-
-clean:
-	rm -rf dist
-"#
-        ),
+    write_file(&dir.join("src/main.zig"), EXAMPLE_ZIG_MAIN)?;
+    write_file(
+        &dir.join("Makefile"),
+        &EXAMPLE_ZIG_MAKEFILE.replace("dist/zig.wasm", &format!("dist/{slug}.wasm")),
     )
-    .map_err(|e| CliError::usage(e.to_string()))?;
-    write_python_packer(&dir.join("tools/pack.py"))?;
-    Ok(())
 }
 
 fn scaffold_c(dir: &Path, slug: &str) -> Result<(), CliError> {
     fs::create_dir_all(dir.join("src")).map_err(|e| CliError::usage(e.to_string()))?;
-    fs::create_dir_all(dir.join("tools")).map_err(|e| CliError::usage(e.to_string()))?;
-    fs::write(dir.join("src/plugin.c"), EXAMPLE_C_PLUGIN)
-        .map_err(|e| CliError::usage(e.to_string()))?;
-    fs::write(
-        dir.join("Makefile"),
-        format!(
-            r#"# Works with either `zig cc` (bundled WASI libc) or wasi-sdk (`WASM_CC=/opt/wasi-sdk/bin/clang`).
-WASM_CC ?= zig cc
-PYTHON ?= python3
-OUT ?= dist/{slug}.wasm
-CFLAGS ?= --target=wasm32-wasi -mexec-model=reactor -Os
-
-.PHONY: all clean
-
-all: $(OUT)
-
-dist/raw.wasm: src/plugin.c
-	mkdir -p dist
-	$(WASM_CC) $(CFLAGS) src/plugin.c -o dist/raw.wasm
-
-$(OUT): dist/raw.wasm manifest.json
-	$(PYTHON) tools/pack.py dist/raw.wasm $(OUT)
-
-clean:
-	rm -rf dist
-"#
-        ),
+    write_file(&dir.join("src/plugin.c"), EXAMPLE_C_PLUGIN)?;
+    write_file(
+        &dir.join("Makefile"),
+        &EXAMPLE_C_MAKEFILE.replace("dist/c.wasm", &format!("dist/{slug}.wasm")),
     )
-    .map_err(|e| CliError::usage(e.to_string()))?;
-    write_python_packer(&dir.join("tools/pack.py"))?;
-    Ok(())
-}
-
-fn write_python_packer(path: &Path) -> Result<(), CliError> {
-    fs::write(path, EXAMPLE_PYTHON_PACKER).map_err(|e| CliError::usage(e.to_string()))?;
-    Ok(())
 }
 
 fn scaffold_moonbit(dir: &Path, slug: &str) -> Result<(), CliError> {
     fs::create_dir_all(dir.join("src")).map_err(|e| CliError::usage(e.to_string()))?;
-    fs::create_dir_all(dir.join("tools")).map_err(|e| CliError::usage(e.to_string()))?;
     let pkg_name = slug.replace('-', "_");
-    fs::write(
-        dir.join("moon.mod.json"),
-        serde_json::to_string_pretty(&json!({
-            "name": format!("example/{pkg_name}"),
-            "version": "0.1.0",
-            "source": "src"
-        }))
-        .unwrap()
-            + "\n",
+    write_file(
+        &dir.join("moon.mod.json"),
+        &EXAMPLE_MOONBIT_MOD.replace("example/moonbit", &format!("example/{pkg_name}")),
+    )?;
+    write_file(&dir.join("src/moon.pkg.json"), EXAMPLE_MOONBIT_PKG)?;
+    write_file(&dir.join("src/lib.mbt"), EXAMPLE_MOONBIT_LIB)?;
+    write_file(
+        &dir.join("Makefile"),
+        &EXAMPLE_MOONBIT_MAKEFILE
+            .replace("dist/moonbit.wasm", &format!("dist/{slug}.wasm"))
+            .replace("build/moonbit.wasm", &format!("build/{pkg_name}.wasm")),
     )
-    .map_err(|e| CliError::usage(e.to_string()))?;
-    fs::write(
-        dir.join("src/moon.pkg.json"),
-        serde_json::to_string_pretty(&json!({
-            "link": {
-                "wasm": {
-                    "exports": ["refmd_alloc", "refmd_dealloc", "refmd_handle"],
-                    "export-memory-name": "memory",
-                    "heap-start-address": 65536
-                }
-            }
-        }))
-        .unwrap()
-            + "\n",
-    )
-    .map_err(|e| CliError::usage(e.to_string()))?;
-    fs::write(dir.join("src/lib.mbt"), EXAMPLE_MOONBIT_LIB)
-        .map_err(|e| CliError::usage(e.to_string()))?;
-    fs::write(
-        dir.join("Makefile"),
-        format!(
-            r#"MOON ?= moon
-PYTHON ?= python3
-OUT ?= dist/{slug}.wasm
-RAW ?= target/wasm/release/build/{pkg_name}.wasm
-
-.PHONY: all clean
-
-all: $(OUT)
-
-$(RAW): src/lib.mbt src/moon.pkg.json
-	$(MOON) build --target wasm --release
-
-$(OUT): $(RAW) manifest.json
-	$(PYTHON) tools/pack.py $(RAW) $(OUT)
-
-clean:
-	rm -rf dist target
-"#
-        ),
-    )
-    .map_err(|e| CliError::usage(e.to_string()))?;
-    write_python_packer(&dir.join("tools/pack.py"))?;
-    Ok(())
 }
 
 fn hex(bytes: &[u8]) -> String {

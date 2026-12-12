@@ -79,7 +79,8 @@
       extraAssetFilter =
         path: _type:
         (builtins.match ".*\\.(css|json|svg|ttf|otf|woff2|yml|yaml|md|html|txt|pv|sql)$" path != null)
-        || (builtins.match ".*/crates/app/(assets|locales)/.*" path != null);
+        || (builtins.match ".*/crates/app/(assets|locales)/.*" path != null)
+        || (builtins.match ".*/examples/plugins/(rust|go|ts|as|zig|c|moonbit)/.*" path != null);
 
       workspaceSrc = lib.cleanSourceWith {
         src = ../.;

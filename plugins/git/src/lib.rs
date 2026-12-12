@@ -2,7 +2,7 @@
 //! the Markdown documents of a workspace with a branch of a Git repository over
 //! the smart HTTP protocol (docs/plugins/git.md).
 //!
-//! Git is implemented here in Rust that compiles to `wasm32-unknown-unknown`:
+//! Git is implemented here in Rust that compiles to `wasm32-wasip1`:
 //! reference discovery and fetch over protocol version 2 or the original
 //! protocol, packfiles with offset and reference deltas, SHA-1 objects, and
 //! push with status reports. HTTP goes through the client's `network.fetch`.

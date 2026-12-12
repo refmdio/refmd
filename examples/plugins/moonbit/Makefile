@@ -1,5 +1,5 @@
 MOON ?= moon
-PYTHON ?= python3
+REFMD ?= refmd
 OUT ?= dist/moonbit.wasm
 RAW ?= target/wasm/release/build/moonbit.wasm
 
@@ -11,7 +11,8 @@ $(RAW): src/lib.mbt src/moon.pkg.json
 	$(MOON) build --target wasm --release
 
 $(OUT): $(RAW) manifest.json
-	$(PYTHON) tools/pack.py $(RAW) $(OUT)
+	mkdir -p dist
+	$(REFMD) plugin pack $(RAW) -o $(OUT) --manifest manifest.json --locales-dir locales
 
 clean:
 	rm -rf dist target

@@ -14,7 +14,7 @@ base64 = { version = "0.23.1", default-features = false, features = ["alloc"] }
 # Line-based three-way merge with conflict markers, without the coloring
 # features.
 diffy = { version = "0.5.2", default-features = false, features = ["std"] }
-# Pure-Rust zlib for packfiles, which compiles to wasm32-unknown-unknown.
+# Pure-Rust zlib for packfiles, which compiles to wasm32-wasip1.
 miniz_oxide = { version = "0.9.1", default-features = false, features = ["with-alloc"] }
 refmd-plugin-sdk = { path = "../../sdk/rust" }
 serde = { version = "1.0.229", features = ["derive"] }

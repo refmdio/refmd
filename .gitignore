@@ -57,8 +57,6 @@ npm-debug.log
 /examples/plugins/*/node_modules/
 /sdk/ts/node_modules/
 /sdk/ts/dist/
-__pycache__/
-*.pyc
 /deploy/refmd.env
 /dist/
 

@@ -12,7 +12,7 @@
       ...
     }:
     let
-      # Official WASM plugins (plugins/Cargo.toml -> wasm32-unknown-unknown release).
+      # Official WASM plugins (plugins/Cargo.toml -> wasm32-wasip1 release).
       pluginsCommonArgs = {
         src = pluginsSrc;
         strictDeps = true;
@@ -95,8 +95,8 @@
         // {
           cargoArtifacts = desktopCargoArtifacts;
           preBuild = ''
-            mkdir -p plugins/target/wasm32-unknown-unknown/release
-            cp -f ${refmd-plugins}/lib/refmd/plugins/*.wasm plugins/target/wasm32-unknown-unknown/release/
+            mkdir -p plugins/target/wasm32-wasip1/release
+            cp -f ${refmd-plugins}/lib/refmd/plugins/*.wasm plugins/target/wasm32-wasip1/release/
           '';
           postInstall = lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
             wrapProgram "$out/bin/desktop" \

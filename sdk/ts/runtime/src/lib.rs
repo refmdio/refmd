@@ -5,7 +5,7 @@
 //! TypeScript/JavaScript into `dist/bundle.js` (e.g., via `esbuild`) and pack
 //! `manifest.json`, `locales/`, and `dist/bundle.js` (as the `refmd-script`
 //! custom section) into a single `.wasm` using `refmd plugin pack --script` or
-//! the zero-CLI `scripts/pack.mjs`.
+//! `@refmdio/plugin-sdk`'s `refmd-pack`.
 //!
 //! At runtime (both Desktop Wasmtime and Web Worker), the runtime loads the
 //! plugin's own verified `refmd-script` source via the `runtime.script` host

@@ -3,6 +3,7 @@
 ## Build with standard Go (Go 1.24+, ~4.5 MB, full standard library)
 
 ```sh
+go mod tidy
 go generate ./...
 ```
 

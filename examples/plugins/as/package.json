@@ -1,12 +1,15 @@
 {
+  "name": "as",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@refmdio/plugin-sdk": "^0.2.0"
+  },
   "devDependencies": {
     "assemblyscript": "^0.27.32"
   },
-  "name": "as",
-  "private": true,
   "scripts": {
-    "build": "asc assembly/index.ts --config asconfig.json --target release && node scripts/pack.mjs"
-  },
-  "type": "module",
-  "version": "0.1.0"
+    "build": "asc assembly/index.ts --config asconfig.json --target release && refmd-pack dist/raw.wasm -o dist/as.wasm --manifest manifest.json --locales-dir locales"
+  }
 }

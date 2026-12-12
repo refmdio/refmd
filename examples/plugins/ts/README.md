@@ -1,19 +1,19 @@
-# ts (TypeScript RefMD Plugin)
+# TypeScript / JavaScript RefMD Plugin
 
-This project bundles TypeScript with `esbuild` and embeds `dist/bundle.js` into
+This plugin bundles TypeScript with `esbuild` and packs the bundle into
 the `refmd-script` custom section of `refmd-js-runtime.wasm` (RefMD's sandboxed
-Boa Micro-WASI JavaScript runtime).
+Boa Micro-WASI JavaScript runtime) using `@refmdio/plugin-sdk`'s `refmd-pack`.
 
-## Build
+## Setup
 
 1. Obtain `refmd-js-runtime.wasm` (from RefMD releases, or build it from the
    RefMD repository with `cargo build --manifest-path sdk/ts/runtime/Cargo.toml --target wasm32-wasip1 --release`).
-2. Save it as `runtime/refmd-js-runtime.wasm` (or set `REFMD_JS_RUNTIME`).
-3. Run:
+2. Save it as `runtime/refmd-js-runtime.wasm`.
+3. Install dependencies and build:
 
 ```sh
 npm install
 npm run build
 ```
 
-Output: `dist/ts.wasm` (single self-contained plugin for Desktop & Web).
+This produces `dist/ts.wasm`, which runs on both RefMD Desktop and Web.

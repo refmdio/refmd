@@ -1,5 +1,5 @@
 ZIG ?= zig
-PYTHON ?= python3
+REFMD ?= refmd
 OUT ?= dist/zig.wasm
 
 .PHONY: all clean
@@ -11,7 +11,7 @@ dist/raw.wasm: src/main.zig
 	$(ZIG) build-exe src/main.zig -target wasm32-wasi -fno-entry -rdynamic -O ReleaseSmall -femit-bin=dist/raw.wasm
 
 $(OUT): dist/raw.wasm manifest.json
-	$(PYTHON) tools/pack.py dist/raw.wasm $(OUT)
+	$(REFMD) plugin pack dist/raw.wasm -o $(OUT) --manifest manifest.json --locales-dir locales
 
 clean:
 	rm -rf dist
