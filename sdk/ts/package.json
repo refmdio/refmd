@@ -36,7 +36,7 @@
     "./assembly": "./assembly/index.ts"
   },
   "bin": {
-    "refmd-pack": "./dist/cli.js"
+    "refmd-pack": "dist/cli.js"
   },
   "files": [
     "dist",
