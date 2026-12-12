@@ -1,0 +1,57 @@
+{
+  "name": "@refmdio/plugin-sdk",
+  "version": "0.2.0",
+  "description": "TypeScript, JavaScript, and AssemblyScript SDK + custom-section packer for RefMD Micro-WASI plugins.",
+  "type": "module",
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/refmdio/refmd.git",
+    "directory": "sdk/ts"
+  },
+  "homepage": "https://refmd.io",
+  "bugs": {
+    "url": "https://github.com/refmdio/refmd/issues"
+  },
+  "keywords": [
+    "refmd",
+    "plugin",
+    "sdk",
+    "wasm",
+    "wasi",
+    "assemblyscript",
+    "markdown"
+  ],
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./pack": {
+      "types": "./dist/pack.d.ts",
+      "import": "./dist/pack.js"
+    },
+    "./assembly": "./assembly/index.ts"
+  },
+  "bin": {
+    "refmd-pack": "./dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "assembly",
+    "README.md"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "npm run build && node --test test/*.test.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.8.0"
+  }
+}

@@ -56,6 +56,10 @@ npm-debug.log
 /examples/plugins/*/dist/
 /examples/plugins/*/target/
 /examples/plugins/*/node_modules/
+/sdk/ts/node_modules/
+/sdk/ts/dist/
+/sdk/py/dist/
+/sdk/py/src/*.egg-info/
 /deploy/refmd.env
 /dist/
 

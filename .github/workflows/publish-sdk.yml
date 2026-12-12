@@ -3,8 +3,17 @@ name: Publish Plugin SDK
 on:
   workflow_dispatch:
     inputs:
+      target:
+        description: "Which SDK to publish (all, rust, npm, pypi)"
+        type: choice
+        options:
+          - all
+          - rust
+          - npm
+          - pypi
+        default: all
       dry_run:
-        description: "Run cargo publish --dry-run instead of publishing"
+        description: "Build, test, and dry-run package without uploading"
         type: boolean
         default: false
   release:
@@ -16,7 +25,8 @@ permissions:
 
 jobs:
   publish-crates-io:
-    name: Publish refmd-plugin-sdk to crates.io
+    name: Publish refmd-plugin-sdk (crates.io)
+    if: ${{ github.event_name == 'release' || inputs.target == 'all' || inputs.target == 'rust' }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -43,8 +53,69 @@ jobs:
 
           TOKEN="${FALLBACK_TOKEN:-$OIDC_TOKEN}"
           if [ -z "$TOKEN" ]; then
-            echo "::error::Neither CARGO_REGISTRY_TOKEN nor crates.io OIDC Trusted Publishing token is available. Note: crates.io requires a one-time API token for the very first 0.1.0 publish before Trusted Publishing can be enabled."
+            echo "::error::Neither CARGO_REGISTRY_TOKEN nor crates.io OIDC Trusted Publishing token is available."
             exit 1
           fi
 
           CARGO_REGISTRY_TOKEN="$TOKEN" cargo publish -p refmd-plugin-sdk --locked
+
+  publish-npm:
+    name: Publish @refmdio/plugin-sdk (npm)
+    if: ${{ github.event_name == 'release' || inputs.target == 'all' || inputs.target == 'npm' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          registry-url: "https://registry.npmjs.org"
+
+      - name: Build and test @refmdio/plugin-sdk
+        working-directory: sdk/ts
+        run: |
+          npm ci
+          npm test
+
+      - name: Publish @refmdio/plugin-sdk
+        working-directory: sdk/ts
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          if [ "$DRY_RUN" = "true" ]; then
+            npm publish --access public --dry-run
+            exit 0
+          fi
+          if [ -n "$NODE_AUTH_TOKEN" ]; then
+            npm publish --access public --provenance
+          else
+            # npm Trusted Publishing (OIDC) on npm >= 11.5 (bundled with Node 24)
+            unset NODE_AUTH_TOKEN
+            npm publish --access public --provenance
+          fi
+
+  publish-pypi:
+    name: Publish refmd-plugin-sdk (PyPI)
+    if: ${{ github.event_name == 'release' || inputs.target == 'all' || inputs.target == 'pypi' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Test and build Python wheel & sdist
+        working-directory: sdk/py
+        run: |
+          PYTHONPATH=src python3 -m unittest discover -s tests -v
+          python3 -m pip install --upgrade build
+          python3 -m build
+
+      - name: Publish refmd-plugin-sdk to PyPI (OIDC Trusted Publishing)
+        if: ${{ !inputs.dry_run }}
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: sdk/py/dist/
+          password: ${{ secrets.PYPI_API_TOKEN }}
