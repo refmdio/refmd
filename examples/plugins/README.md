@@ -13,6 +13,7 @@ these examples and the CLI scaffold never drift.
 | [`zig/`](zig/) | Zig | `make` | ~3–40 KB | Tiny zero-dependency `wasm32-wasi` binary |
 | [`c/`](c/) | C / C++ (`zig cc` / `wasi-sdk`) | `make` | ~5–100 KB | C11 reactor module with `fprintf(stderr, ...)` diagnostic logs |
 | [`moonbit/`](moonbit/) | MoonBit | `make` | ~15–60 KB | Linear-memory `--target wasm` with dedicated scratch arena |
+| [`sample/`](sample/) | Rust (full showcase) | `cargo build --release --target wasm32-wasip1` | ~200 KB | Exercises every contribution type (views, panes, decorations, commands, import/export); also used by `crates/app` desktop tests |
 
 ## Prebuilt Script Runtime (TypeScript / JavaScript)
 

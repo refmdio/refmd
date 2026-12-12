@@ -283,12 +283,9 @@ jobs:
       - name: Build the official plugins and script runtimes
         working-directory: plugins
         run: |
-          cargo build --workspace --exclude refmd-plugin-sample --release --locked --target wasm32-wasip1
+          cargo build --workspace --release --locked --target wasm32-wasip1
           mkdir -p ../dist/plugins
-          for wasm in target/wasm32-wasip1/release/refmd_plugin_*.wasm; do
-            [ "$(basename "$wasm")" = "refmd_plugin_sample.wasm" ] && continue
-            cp "$wasm" ../dist/plugins/
-          done
+          cp target/wasm32-wasip1/release/refmd_plugin_*.wasm ../dist/plugins/
           cargo build --manifest-path ../sdk/ts/runtime/Cargo.toml --release --locked --target wasm32-wasip1
           cp ../sdk/ts/runtime/target/wasm32-wasip1/release/refmd_js_runtime.wasm ../dist/plugins/refmd-js-runtime.wasm
           cp ../sdk/c/refmd_plugin.h ../dist/plugins/refmd_plugin.h

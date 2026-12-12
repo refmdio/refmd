@@ -1,8 +1,8 @@
-//! The sample plugin (plugins/sample) in the desktop workbench: a document
+//! The sample plugin (examples/plugins/sample) in the desktop workbench: a document
 //! of its type, its pane, decorations, insertion at the caret, and its
 //! conversion, import, and export formats (docs/plugins.md, section 6).
 //! Build it first: `cargo build --release --target wasm32-wasip1`
-//! in `plugins/`; the test is skipped without it.
+//! in `examples/plugins/sample/`; the test is skipped without it.
 
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -22,10 +22,9 @@ use crate::shared::plugins::ui::PluginAction;
 const SAMPLE: &str = "org.example.sample";
 
 fn sample_module() -> Option<Vec<u8>> {
-    std::fs::read(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../plugins/target/wasm32-wasip1/release/refmd_plugin_sample.wasm"),
-    )
+    std::fs::read(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(
+        "../../examples/plugins/sample/target/wasm32-wasip1/release/refmd_plugin_sample.wasm",
+    ))
     .ok()
 }
 
@@ -51,7 +50,7 @@ fn plugins_contribute_document_types_panes_decorations_and_processing(cx: &mut T
         assert!(
             std::env::var_os("CI").is_none()
                 && std::env::var_os("REFMD_REQUIRE_PLUGIN_TESTS").is_none(),
-            "the sample plugin isn't built; run `(cd plugins && cargo build --release --target wasm32-wasip1 -p refmd-plugin-sample)`"
+            "the sample plugin isn't built; run `(cd examples/plugins/sample && cargo build --release --target wasm32-wasip1)`"
         );
         eprintln!("the sample plugin isn't built; build plugins/ to run this test");
         return;
@@ -793,7 +792,7 @@ fn plugins_open_views_of_their_own_and_their_documents(cx: &mut TestAppContext) 
         assert!(
             std::env::var_os("CI").is_none()
                 && std::env::var_os("REFMD_REQUIRE_PLUGIN_TESTS").is_none(),
-            "the sample plugin isn't built; run `(cd plugins && cargo build --release --target wasm32-wasip1 -p refmd-plugin-sample)`"
+            "the sample plugin isn't built; run `(cd examples/plugins/sample && cargo build --release --target wasm32-wasip1)`"
         );
         eprintln!("the sample plugin isn't built; build plugins/ to run this test");
         return;
@@ -962,7 +961,7 @@ fn plugins_put_commands_in_the_ribbon_and_menus(cx: &mut TestAppContext) {
         assert!(
             std::env::var_os("CI").is_none()
                 && std::env::var_os("REFMD_REQUIRE_PLUGIN_TESTS").is_none(),
-            "the sample plugin isn't built; run `(cd plugins && cargo build --release --target wasm32-wasip1 -p refmd-plugin-sample)`"
+            "the sample plugin isn't built; run `(cd examples/plugins/sample && cargo build --release --target wasm32-wasip1)`"
         );
         eprintln!("the sample plugin isn't built; build plugins/ to run this test");
         return;
@@ -1107,7 +1106,7 @@ fn plugins_are_told_of_documents_opened_saved_and_changed(cx: &mut TestAppContex
         assert!(
             std::env::var_os("CI").is_none()
                 && std::env::var_os("REFMD_REQUIRE_PLUGIN_TESTS").is_none(),
-            "the sample plugin isn't built; run `(cd plugins && cargo build --release --target wasm32-wasip1 -p refmd-plugin-sample)`"
+            "the sample plugin isn't built; run `(cd examples/plugins/sample && cargo build --release --target wasm32-wasip1)`"
         );
         eprintln!("the sample plugin isn't built; build plugins/ to run this test");
         return;

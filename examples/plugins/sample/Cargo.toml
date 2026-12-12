@@ -1,10 +1,13 @@
+[workspace]
+resolver = "3"
+
 [package]
 name = "refmd-plugin-sample"
-version.workspace = true
-edition.workspace = true
-rust-version.workspace = true
-license.workspace = true
-publish.workspace = true
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT OR Apache-2.0"
+publish = false
 description = "A small plugin that exercises every kind of contribution, for the clients' tests; not bundled."
 
 [lib]
@@ -12,8 +15,15 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 base64 = { version = "0.23.1", default-features = false, features = ["alloc"] }
-refmd-plugin-sdk = { path = "../../sdk/rust" }
+refmd-plugin-sdk = { path = "../../../sdk/rust" }
 serde_json = "1.0.154"
 
-[lints]
-workspace = true
+[lints.rust]
+unsafe_code = "deny"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

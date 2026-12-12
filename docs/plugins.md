@@ -1286,7 +1286,7 @@ What both clients do with contributions, apart from running plugins, is in
 documents of plugin-defined types, panes, decorations, insertions, and
 processing. A client provides a `PluginHost`, which lists the installed
 plugins and sends requests, through its backend; the web client's runtime
-provides one in the browser. `plugins/sample` is a plugin with one
+provides one in the browser. `examples/plugins/sample` is a plugin with one
 contribution of each kind, which the clients' tests run and which is not
 bundled.
 

@@ -20,8 +20,8 @@
         version = "0.1.0";
         cargoToml = ../plugins/Cargo.toml;
         cargoLock = ../plugins/Cargo.lock;
-        cargoExtraArgs = "--manifest-path plugins/Cargo.toml --target wasm32-unknown-unknown";
-        CARGO_BUILD_TARGET = "wasm32-unknown-unknown";
+        cargoExtraArgs = "--manifest-path plugins/Cargo.toml --target wasm32-wasip1";
+        CARGO_BUILD_TARGET = "wasm32-wasip1";
         doCheck = false;
       };
 
@@ -33,16 +33,11 @@
           cargoArtifacts = pluginsCargoArtifacts;
           doNotPostBuildInstallCargoBinaries = true;
           buildPhaseCargoCommand = ''
-            cargo build --manifest-path plugins/Cargo.toml --workspace --exclude refmd-plugin-sample --release --target wasm32-unknown-unknown --locked
+            cargo build --manifest-path plugins/Cargo.toml --workspace --release --target wasm32-wasip1 --locked
           '';
           installPhaseCommand = ''
             mkdir -p "$out/lib/refmd/plugins"
-            for wasm in plugins/target/wasm32-unknown-unknown/release/refmd_plugin_*.wasm; do
-              case "$(basename "$wasm")" in
-                refmd_plugin_sample.wasm) continue ;;
-              esac
-              cp "$wasm" "$out/lib/refmd/plugins/"
-            done
+            cp plugins/target/wasm32-wasip1/release/refmd_plugin_*.wasm "$out/lib/refmd/plugins/"
           '';
         }
       );
