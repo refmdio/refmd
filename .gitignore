@@ -52,14 +52,11 @@ npm-debug.log
 /priv/storage/
 /plugins/target/
 /plugins/js-runtime/target/
-/plugins/py-runtime/target/
 /examples/plugins/*/dist/
 /examples/plugins/*/target/
 /examples/plugins/*/node_modules/
 /sdk/ts/node_modules/
 /sdk/ts/dist/
-/sdk/py/dist/
-/sdk/py/src/*.egg-info/
 __pycache__/
 *.pyc
 /deploy/refmd.env

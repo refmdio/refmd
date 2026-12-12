@@ -1,6 +1,0 @@
-"""Type stubs for the built-in `refmd` module provided inside `refmd-py-runtime.wasm`."""
-
-from typing import Any
-
-def call(method: str, params: dict[str, Any] | None = None) -> Any: ...
-def log(*args: Any) -> None: ...

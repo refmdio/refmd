@@ -12,18 +12,14 @@ these examples and the CLI scaffold never drift.
 | [`as/`](as/) | AssemblyScript | `npm install && npm run build` | ~10–50 KB | TypeScript syntax compiled directly to tiny native Wasm |
 | [`zig/`](zig/) | Zig | `make` | ~3–40 KB | Tiny zero-dependency `wasm32-wasi` binary |
 | [`c/`](c/) | C / C++ (`zig cc` / `wasi-sdk`) | `make` | ~5–100 KB | C11 reactor module with `fprintf(stderr, ...)` diagnostic logs |
-| [`py/`](py/) | Python 3 (pure Python) | `python3 tools/pack.py` | ~10.9 MB | Embeds `src/plugin.py` into `refmd-py-runtime.wasm` (`refmd-script` section) |
 | [`moonbit/`](moonbit/) | MoonBit | `make` | ~15–60 KB | Linear-memory `--target wasm` with dedicated scratch arena |
 
-## Prebuilt Script Runtimes (TypeScript & Python)
+## Prebuilt Script Runtime (TypeScript / JavaScript)
 
-`refmd-js-runtime.wasm` (Boa on Micro-WASI) and `refmd-py-runtime.wasm`
-(RustPython on Micro-WASI) are published on RefMD GitHub Releases alongside the
-official plugins, or can be built locally from this repository:
+`refmd-js-runtime.wasm` (Boa on Micro-WASI) is published on RefMD GitHub Releases alongside the official plugins, or can be built locally from this repository:
 
 ```sh
 cargo build --manifest-path plugins/js-runtime/Cargo.toml --target wasm32-wasip1 --release
-cargo build --manifest-path plugins/py-runtime/Cargo.toml --target wasm32-wasip1 --release
 ```
 
 ## Validating & Inspecting Any Plugin

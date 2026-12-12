@@ -4,13 +4,12 @@ on:
   workflow_dispatch:
     inputs:
       target:
-        description: "Which SDK to publish (all, rust, npm, pypi)"
+        description: "Which SDK to publish (all, rust, npm)"
         type: choice
         options:
           - all
           - rust
           - npm
-          - pypi
         default: all
       dry_run:
         description: "Build, test, and dry-run package without uploading"
@@ -94,28 +93,3 @@ jobs:
             unset NODE_AUTH_TOKEN
             npm publish --access public --provenance
           fi
-
-  publish-pypi:
-    name: Publish refmd-plugin-sdk (PyPI)
-    if: ${{ github.event_name == 'release' || inputs.target == 'all' || inputs.target == 'pypi' }}
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.13"
-
-      - name: Test and build Python wheel & sdist
-        working-directory: sdk/py
-        run: |
-          PYTHONPATH=src python3 -m unittest discover -s tests -v
-          python3 -m pip install --upgrade build
-          python3 -m build
-
-      - name: Publish refmd-plugin-sdk to PyPI (OIDC Trusted Publishing)
-        if: ${{ !inputs.dry_run }}
-        uses: pypa/gh-action-pypi-publish@release/v1
-        with:
-          packages-dir: sdk/py/dist/
-          password: ${{ secrets.PYPI_API_TOKEN }}

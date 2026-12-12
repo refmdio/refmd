@@ -1,5 +1,0 @@
-{
-  "command.hello": "Hello Python を実行",
-  "manifest.description": "RefMD 用 Hello Python プラグイン",
-  "manifest.name": "Hello Python"
-}

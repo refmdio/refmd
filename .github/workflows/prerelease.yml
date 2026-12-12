@@ -228,7 +228,6 @@ jobs:
           workspaces: |
             plugins -> plugins/target
             plugins/js-runtime -> plugins/js-runtime/target
-            plugins/py-runtime -> plugins/py-runtime/target
           cache-on-failure: false
 
       - name: Build official WASM plugins and script runtimes
@@ -242,8 +241,6 @@ jobs:
           done
           cargo build --manifest-path js-runtime/Cargo.toml --release --locked --target wasm32-wasip1
           cp js-runtime/target/wasm32-wasip1/release/refmd_js_runtime.wasm ../dist/plugins/refmd-js-runtime.wasm
-          cargo build --manifest-path py-runtime/Cargo.toml --release --locked --target wasm32-wasip1
-          cp py-runtime/target/wasm32-wasip1/release/refmd_py_runtime.wasm ../dist/plugins/refmd-py-runtime.wasm
           cp ../sdk/c/refmd_plugin.h ../dist/plugins/refmd_plugin.h
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
