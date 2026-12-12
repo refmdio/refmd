@@ -232,6 +232,10 @@ pub struct Appearance {
     /// so the workbench can persist them to synced account preferences.
     sync_callback: Option<Rc<dyn Fn(String)>>,
     package_sync_callback: Option<Rc<dyn Fn(String)>>,
+    /// Hash of the active `.refmd-theme` package last pushed (or `""` for a
+    /// built-in theme), so unrelated appearance tweaks don't re-upload the
+    /// entire archive.
+    last_synced_package: Option<String>,
 }
 
 /// Optional callback invoked when the interface language changes, so the
@@ -277,6 +281,7 @@ impl Default for Appearance {
             host: Rc::new(NoStorage),
             sync_callback: None,
             package_sync_callback: None,
+            last_synced_package: None,
         }
     }
 }
@@ -301,6 +306,7 @@ impl Appearance {
             host,
             sync_callback: None,
             package_sync_callback: None,
+            last_synced_package: None,
         });
         // Computed styles of parts depend on the theme, including its font
         // size, which the user's zoom changes.
@@ -331,6 +337,7 @@ impl Appearance {
             host,
             sync_callback: None,
             package_sync_callback: None,
+            last_synced_package: None,
         });
         super::theme_parts::invalidate(cx);
         Self::apply(window, cx);
@@ -624,51 +631,74 @@ impl Appearance {
         window: AnyWindowHandle,
         cx: &mut AsyncApp,
     ) {
-        if let Some(b64) = package_b64.filter(|s| !s.trim().is_empty())
-            && let Ok(bytes) = <base64ct::Base64 as base64ct::Encoding>::decode_vec(b64.trim())
-            && bytes.len() <= MAX_SYNCED_THEME_BYTES
-        {
-            let (package, bytes) = parse_in_background(bytes, cx).await;
-            if let Ok(package) = package {
-                let (plan, host) = cx.update(|cx| {
-                    (
-                        theme_store::plan(&Self::installed(cx), &package, &Source::File),
-                        Self::host(cx),
-                    )
+        let mut package_updated = false;
+        if let Some(raw_b64) = package_b64.as_deref() {
+            let trimmed = raw_b64.trim();
+            if trimmed.is_empty() {
+                cx.update(|cx| {
+                    cx.default_global::<Self>().last_synced_package = Some(String::new());
                 });
-                let package_rc = Rc::new(package);
-                if !matches!(plan, Plan::Unchanged)
-                    && host
-                        .write_package(&theme_store::package_name(&package_rc.hash), bytes)
-                        .await
-                        .is_ok()
-                {
-                    cx.update(|cx| {
-                        let appearance = cx.default_global::<Self>();
-                        let unused = theme_store::apply_plan(
-                            &mut appearance.installed,
-                            &package_rc,
-                            Source::File,
-                            &plan,
-                        );
-                        if let Some(unused) = unused {
-                            appearance
-                                .host
-                                .remove_package(&theme_store::package_name(&unused));
+            } else if let Ok(bytes) = <base64ct::Base64 as base64ct::Encoding>::decode_vec(trimmed)
+                && bytes.len() <= MAX_SYNCED_THEME_BYTES
+            {
+                let (package, bytes) = parse_in_background(bytes, cx).await;
+                if let Ok(package) = package {
+                    let (plan, host) = cx.update(|cx| {
+                        (
+                            theme_store::plan(&Self::installed(cx), &package, &Source::File),
+                            Self::host(cx),
+                        )
+                    });
+                    let package_hash = package.hash.clone();
+                    if !matches!(plan, Plan::Unchanged) {
+                        if host
+                            .write_package(&theme_store::package_name(&package_hash), bytes)
+                            .await
+                            .is_ok()
+                        {
+                            cx.update(|cx| {
+                                let appearance = cx.default_global::<Self>();
+                                let unused = theme_store::apply_plan(
+                                    &mut appearance.installed,
+                                    &package,
+                                    Source::File,
+                                    &plan,
+                                );
+                                if let Some(unused) = unused {
+                                    appearance
+                                        .host
+                                        .remove_package(&theme_store::package_name(&unused));
+                                }
+                                appearance.last_synced_package = Some(package_hash);
+                                Self::set_loaded(Some(package), cx);
+                                Self::save_local(cx);
+                            });
+                            package_updated = true;
                         }
-                        appearance.loaded = Some(package_rc);
-                        Self::save_local(cx);
-                    });
-                } else {
-                    cx.update(|cx| {
-                        cx.default_global::<Self>().loaded = Some(package_rc);
-                    });
+                    } else {
+                        cx.update(|cx| {
+                            let needs_load = cx.try_global::<Self>().is_none_or(|a| {
+                                a.loaded.as_ref().map(|loaded| loaded.hash.as_str())
+                                    != Some(package_hash.as_str())
+                                    || a.stylesheet.is_none()
+                            });
+                            cx.default_global::<Self>().last_synced_package = Some(package_hash);
+                            if needs_load {
+                                Self::set_loaded(Some(package), cx);
+                                package_updated = true;
+                            }
+                        });
+                    }
                 }
             }
         }
         if let Some(json) = appearance_json {
             let _ = cx.update_window(window, |_, window, cx| {
-                Self::apply_synced_json(&json, Some(window), cx);
+                Self::apply_synced_json_inner(&json, package_updated, Some(window), cx);
+            });
+        } else if package_updated {
+            let _ = cx.update_window(window, |_, window, cx| {
+                Self::apply(Some(window), cx);
             });
         }
     }
@@ -676,7 +706,19 @@ impl Appearance {
     /// Applies appearance preferences synchronized from another device without
     /// re-triggering the outbound sync callback.
     pub fn apply_synced_json(json: &str, window: Option<&mut Window>, cx: &mut App) {
+        Self::apply_synced_json_inner(json, false, window, cx);
+    }
+
+    fn apply_synced_json_inner(
+        json: &str,
+        force_apply: bool,
+        window: Option<&mut Window>,
+        cx: &mut App,
+    ) {
         let Ok(value) = serde_json::from_str::<Value>(json) else {
+            if force_apply {
+                Self::apply(window, cx);
+            }
             return;
         };
         let appearance = cx.default_global::<Self>();
@@ -700,6 +742,14 @@ impl Appearance {
                 changed = true;
             }
         }
+        if let ThemeChoice::Installed(id) = &appearance.theme
+            && let Some(settings @ Value::Object(_)) = value.get("theme_settings")
+            && let Some(installed) = appearance.installed.iter_mut().find(|t| &t.id == id)
+            && installed.settings != *settings
+        {
+            installed.settings = settings.clone();
+            changed = true;
+        }
         if let Some(contrast) = value["enforce_contrast"].as_bool()
             && appearance.enforce_contrast != contrast
         {
@@ -714,6 +764,8 @@ impl Appearance {
         }
         if changed {
             Self::save_local(cx);
+        }
+        if changed || force_apply {
             Self::apply(window, cx);
         }
     }
@@ -736,39 +788,65 @@ impl Appearance {
         let _ = appearance.host.write(RECORD, record.to_string().as_bytes());
     }
 
-    fn save(cx: &App) {
+    fn save(cx: &mut App) {
         Self::save_local(cx);
-        let Some(appearance) = cx.try_global::<Self>() else {
+        if !cx.has_global::<Self>() {
             return;
-        };
-        if let Some(callback) = appearance.sync_callback.as_ref() {
-            let synced = json!({
-                "mode": appearance.mode.tag(),
-                "theme": appearance.theme.tag(),
-                "enforce_contrast": appearance.enforce_contrast,
-                "show_ribbon": appearance.show_ribbon,
-            });
-            callback(synced.to_string());
         }
-        if let Some(pkg_cb) = appearance.package_sync_callback.clone() {
-            match &appearance.theme {
-                ThemeChoice::Installed(id) => {
-                    if let Some(installed) = appearance.installed.iter().find(|t| &t.id == id) {
-                        let file = theme_store::package_name(&installed.hash);
-                        let host = appearance.host.clone();
-                        cx.spawn(async move |_| {
-                            if let Some(bytes) = host.read_package(&file).await
-                                && bytes.len() <= MAX_SYNCED_THEME_BYTES
-                            {
-                                pkg_cb(<base64ct::Base64 as base64ct::Encoding>::encode_string(
-                                    &bytes,
-                                ));
-                            }
-                        })
-                        .detach();
-                    }
+        let (sync_callback, synced_json, pkg_sync) = {
+            let appearance = cx.global_mut::<Self>();
+            let synced_json = appearance.sync_callback.as_ref().map(|_| {
+                let mut synced = json!({
+                    "mode": appearance.mode.tag(),
+                    "theme": appearance.theme.tag(),
+                    "enforce_contrast": appearance.enforce_contrast,
+                    "show_ribbon": appearance.show_ribbon,
+                });
+                if let ThemeChoice::Installed(id) = &appearance.theme
+                    && let Some(installed) = appearance.installed.iter().find(|t| &t.id == id)
+                {
+                    synced["theme_settings"] = installed.settings.clone();
                 }
-                _ => {
+                synced.to_string()
+            });
+            let sync_callback = appearance.sync_callback.clone();
+            let pkg_sync = appearance.package_sync_callback.clone().and_then(|pkg_cb| {
+                let (key, file) = match &appearance.theme {
+                    ThemeChoice::Installed(id) => {
+                        let installed = appearance.installed.iter().find(|t| &t.id == id)?;
+                        (
+                            installed.hash.clone(),
+                            Some(theme_store::package_name(&installed.hash)),
+                        )
+                    }
+                    _ => (String::new(), None),
+                };
+                if appearance.last_synced_package.as_deref() == Some(key.as_str()) {
+                    return None;
+                }
+                appearance.last_synced_package = Some(key);
+                Some((pkg_cb, file, appearance.host.clone()))
+            });
+            (sync_callback, synced_json, pkg_sync)
+        };
+        if let (Some(callback), Some(json)) = (sync_callback, synced_json) {
+            callback(json);
+        }
+        if let Some((pkg_cb, file, host)) = pkg_sync {
+            match file {
+                Some(file) => {
+                    cx.spawn(async move |_| {
+                        if let Some(bytes) = host.read_package(&file).await
+                            && bytes.len() <= MAX_SYNCED_THEME_BYTES
+                        {
+                            pkg_cb(<base64ct::Base64 as base64ct::Encoding>::encode_string(
+                                &bytes,
+                            ));
+                        }
+                    })
+                    .detach();
+                }
+                None => {
                     pkg_cb(String::new());
                 }
             }
@@ -1534,6 +1612,95 @@ mod tests {
                 .filter(|name| name.starts_with("themes/"))
                 .count(),
             0
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn synced_theme_package_and_settings_load_stylesheet_and_avoid_reupload(
+        cx: &mut TestAppContext,
+    ) {
+        let host = Rc::new(MemoryHost::default());
+        let handle = cx.add_window(|_, cx| {
+            gpui_kit::init(cx);
+            Appearance::init(host.clone(), false, cx);
+            gpui_kit::Empty
+        });
+        let synced_jsons = Rc::new(RefCell::new(Vec::<String>::new()));
+        let synced_pkgs = Rc::new(RefCell::new(Vec::<String>::new()));
+        {
+            let jsons = synced_jsons.clone();
+            let pkgs = synced_pkgs.clone();
+            cx.update(|cx| {
+                Appearance::set_sync_callback(
+                    Rc::new(move |json| jsons.borrow_mut().push(json)),
+                    cx,
+                );
+                Appearance::set_package_sync_callback(
+                    Rc::new(move |pkg| pkgs.borrow_mut().push(pkg)),
+                    cx,
+                );
+            });
+        }
+
+        let archive_bytes = package("org.example.nord", "synced");
+        let b64 = <base64ct::Base64 as base64ct::Encoding>::encode_string(&archive_bytes);
+        let appearance_json = serde_json::json!({
+            "mode": "dark",
+            "theme": "org.example.nord",
+            "enforce_contrast": true,
+            "show_ribbon": false,
+            "theme_settings": { "accent": "#88c0d0" }
+        })
+        .to_string();
+
+        let mut async_cx = cx.to_async();
+        Appearance::apply_synced_package_and_json(
+            Some(b64),
+            Some(appearance_json),
+            handle.into(),
+            &mut async_cx,
+        )
+        .await;
+        cx.run_until_parked();
+
+        cx.update(|cx| {
+            assert_eq!(Appearance::mode(cx), Mode::Dark);
+            assert_eq!(
+                Appearance::theme(cx),
+                ThemeChoice::Installed("org.example.nord".into())
+            );
+            assert!(Appearance::enforce_contrast(cx));
+            assert!(!Appearance::show_ribbon(cx));
+            assert_eq!(Theme::global(cx).theme_name().as_ref(), "Nord Dark");
+            assert!(
+                Appearance::stylesheet(cx).is_some(),
+                "synced custom theme must parse and expose its stylesheet immediately"
+            );
+            assert_eq!(
+                Appearance::installed(cx)[0].settings,
+                serde_json::json!({ "accent": "#88c0d0" })
+            );
+        });
+        // Applying synced data must not echo back to outbound sync callbacks.
+        assert!(synced_jsons.borrow().is_empty());
+        assert!(synced_pkgs.borrow().is_empty());
+
+        // Tweaking a theme setting locally syncs theme_settings without re-uploading the package.
+        cx.update(|cx| {
+            Appearance::set_setting(
+                "org.example.nord",
+                "accent",
+                Some(SettingValue::Color("#bf616a".into())),
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        assert_eq!(synced_jsons.borrow().len(), 1);
+        let emitted: serde_json::Value = serde_json::from_str(&synced_jsons.borrow()[0]).unwrap();
+        assert_eq!(emitted["theme_settings"]["accent"], "#bf616a");
+        assert!(
+            synced_pkgs.borrow().is_empty(),
+            "same installed theme package should not be re-uploaded on setting tweak"
         );
     }
 }

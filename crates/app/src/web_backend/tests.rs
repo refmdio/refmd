@@ -444,6 +444,7 @@ fn the_shared_workbench_runs_on_the_engine_worker(cx: &mut TestAppContext) {
         workspaces: vec![key.0.clone()],
         documents: vec![key.clone()],
         accounts: Vec::new(),
+        account_messages: false,
     });
     backend.report(WorkerMessage::Status {
         status: refmd_web_api::Status::Online,
@@ -506,9 +507,23 @@ fn worker_reports_become_interface_events() {
             workspaces: vec![workspace.clone(), "not an id".into()],
             documents: Vec::new(),
             accounts: vec![account],
+            account_messages: false,
         }),
         Some(BackendEvent::Changed {
             workspaces: vec![ItemId([4; 16])],
+            documents: Vec::new(),
+            account: true,
+        })
+    );
+    assert_eq!(
+        event(WorkerMessage::Changed {
+            workspaces: Vec::new(),
+            documents: Vec::new(),
+            accounts: Vec::new(),
+            account_messages: true,
+        }),
+        Some(BackendEvent::Changed {
+            workspaces: Vec::new(),
             documents: Vec::new(),
             account: true,
         })
@@ -714,6 +729,7 @@ fn a_preview_shows_text_that_arrives_after_it_opens(cx: &mut TestAppContext) {
         workspaces: vec![workspace],
         documents: vec![key],
         accounts: Vec::new(),
+        account_messages: false,
     });
     cx.run_until_parked();
     assert_eq!(shown(cx).as_deref(), Some("# Plan\n\nShip it.\n"));
@@ -802,6 +818,7 @@ fn members_and_the_trash_open_from_the_workbench(cx: &mut TestAppContext) {
     backend.set_language_store(super::LanguageStore {
         chosen: || CHOSEN.with(std::cell::Cell::get),
         choose: |choice, _| CHOSEN.with(|chosen| chosen.set(choice)),
+        apply_synced: |choice, _| CHOSEN.with(|chosen| chosen.set(choice)),
     });
     let (handle, workbench) = {
         let backend = backend.clone();
@@ -1827,6 +1844,7 @@ fn live_remote_document_change_updates_rendered_and_preview_workbench(cx: &mut T
         workspaces: Vec::new(),
         documents: vec![(workspace.clone(), resource.clone())],
         accounts: Vec::new(),
+        account_messages: false,
     });
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
@@ -1944,5 +1962,143 @@ fn pasting_clipboard_image_attaches_and_inserts_link_in_rendered_editor(cx: &mut
             .iter()
             .any(|call| matches!(call, Call::Attach { .. })),
         "clipboard image paste must call Call::Attach"
+    );
+}
+
+#[gpui_kit::test]
+fn account_messages_syncs_appearance_open_mode_keymap_language_and_nvim_live(
+    cx: &mut TestAppContext,
+) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::shared::appearance::Appearance::init(
+            Rc::new(crate::shared::appearance::NoStorage),
+            false,
+            cx,
+        );
+    });
+    let worker = Rc::new(Memory(RefCell::default()));
+    let backend = Rc::new(WebBackend::new(
+        worker.clone(),
+        "https://refmd.example",
+        Status::Online,
+    ));
+    thread_local! {
+        static SYNCED_LANG: std::cell::Cell<Option<Option<crate::i18n::Language>>> =
+            const { std::cell::Cell::new(None) };
+    }
+    SYNCED_LANG.with(|slot| slot.set(None));
+    backend.set_language_store(super::LanguageStore {
+        chosen: || SYNCED_LANG.with(std::cell::Cell::get).flatten(),
+        choose: |choice, _| SYNCED_LANG.with(|slot| slot.set(Some(choice))),
+        apply_synced: |choice, _| SYNCED_LANG.with(|slot| slot.set(Some(choice))),
+    });
+    let (_handle, workbench) = {
+        let backend = backend.clone();
+        crate::shared::open_test_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| Workbench::new(backend, window, cx))
+        })
+        .expect("open test window")
+    };
+    cx.run_until_parked();
+    worker.0.borrow_mut().requests.clear();
+
+    // Simulate incoming AccountPreferences from another device:
+    // engine sets `account_messages = true` with an empty `accounts` list.
+    let mut custom_keymap = crate::shared::commands::Keymap::default();
+    let shortcut = crate::shared::commands::parse("alt-shift-w").unwrap();
+    custom_keymap.assign(
+        crate::shared::commands::Command::ClosePane,
+        Some(shortcut.clone()),
+    );
+    {
+        let mut state = worker.0.borrow_mut();
+        state.settings.insert(
+            "appearance".into(),
+            serde_json::json!({
+                "mode": "dark",
+                "theme": "high-contrast",
+                "enforce_contrast": true,
+                "show_ribbon": false
+            })
+            .to_string(),
+        );
+        state.settings.insert("open_mode".into(), "plain".into());
+        state
+            .settings
+            .insert("keymap".into(), custom_keymap.to_json());
+        state.settings.insert("language".into(), "ja".into());
+        state
+            .settings
+            .insert("nvim_relative_line_numbers".into(), "true".into());
+    }
+    backend.report(WorkerMessage::Changed {
+        workspaces: Vec::new(),
+        documents: Vec::new(),
+        accounts: Vec::new(),
+        account_messages: true,
+    });
+    cx.run_until_parked();
+
+    cx.read(|cx| {
+        assert_eq!(
+            crate::shared::appearance::Appearance::mode(cx),
+            crate::shared::appearance::Mode::Dark
+        );
+        assert_eq!(
+            crate::shared::appearance::Appearance::theme(cx),
+            crate::shared::appearance::ThemeChoice::HighContrast
+        );
+        assert!(crate::shared::appearance::Appearance::enforce_contrast(cx));
+        assert!(!crate::shared::appearance::Appearance::show_ribbon(cx));
+        let wb = workbench.read(cx);
+        assert_eq!(wb.editing.open_mode, crate::shared::layout::OpenMode::Plain);
+        assert_eq!(
+            wb.editing.keymap.command_for(&shortcut),
+            Some(crate::shared::commands::Command::ClosePane)
+        );
+        assert!(wb.nvim_relative_line_numbers);
+    });
+    assert_eq!(
+        SYNCED_LANG.with(std::cell::Cell::get),
+        Some(Some(crate::i18n::Language::from_tag("ja").unwrap()))
+    );
+    assert!(
+        !worker
+            .0
+            .borrow()
+            .requests
+            .iter()
+            .any(|call| matches!(call, Call::SetSetting { .. })),
+        "applying synced settings must not echo back Call::SetSetting"
+    );
+
+    // Switching language back to "auto" and nvim_relative_line_numbers to "false"
+    // must also apply live without echoing back.
+    {
+        let mut state = worker.0.borrow_mut();
+        state.settings.insert("language".into(), "auto".into());
+        state
+            .settings
+            .insert("nvim_relative_line_numbers".into(), "false".into());
+    }
+    backend.report(WorkerMessage::Changed {
+        workspaces: Vec::new(),
+        documents: Vec::new(),
+        accounts: Vec::new(),
+        account_messages: true,
+    });
+    cx.run_until_parked();
+
+    assert_eq!(SYNCED_LANG.with(std::cell::Cell::get), Some(None));
+    assert!(!cx.read(|cx| workbench.read(cx).nvim_relative_line_numbers));
+    assert!(
+        !worker
+            .0
+            .borrow()
+            .requests
+            .iter()
+            .any(|call| matches!(call, Call::SetSetting { .. })),
+        "disabling synced settings must not echo back Call::SetSetting"
     );
 }

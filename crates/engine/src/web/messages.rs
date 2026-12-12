@@ -26,5 +26,6 @@ pub fn changed(changes: &Changes) -> WorkerMessage {
             .map(|(workspace, resource)| (encode_id(workspace), encode_id(resource)))
             .collect(),
         accounts: changes.accounts.iter().map(encode_id).collect(),
+        account_messages: changes.account_messages,
     }
 }

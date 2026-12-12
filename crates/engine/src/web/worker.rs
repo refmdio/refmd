@@ -398,6 +398,7 @@ fn notify_other_tabs(
             workspaces,
             documents,
             accounts,
+            account_messages: account,
         },
     );
 }

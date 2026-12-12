@@ -22,7 +22,7 @@ use crate::{Error, Scope};
 
 /// All UI setting keys (without the `"ui."` prefix) synchronized across an
 /// account's full devices, in alphabetical order.
-pub const SYNCED_UI_SETTING_KEYS: [&str; 10] = [
+pub const SYNCED_UI_SETTING_KEYS: [&str; 11] = [
     "appearance",
     "bookmarks",
     "core_plugins",
@@ -31,6 +31,7 @@ pub const SYNCED_UI_SETTING_KEYS: [&str; 10] = [
     "nvim_init_lua",
     "nvim_mode",
     "nvim_plugins",
+    "nvim_relative_line_numbers",
     "open_mode",
     "theme_package",
 ];
@@ -230,6 +231,10 @@ mod tests {
         // Synced settings queue outbound objects; local-only settings do not.
         assert!(pc.set_ui_setting("bookmarks", r#"["doc-1"]"#, 100).unwrap());
         assert!(pc.set_ui_setting("open_mode", "rendered", 100).unwrap());
+        assert!(
+            pc.set_ui_setting("nvim_relative_line_numbers", "true", 100)
+                .unwrap()
+        );
         assert!(!pc.set_ui_setting("layout", "split", 100).unwrap());
         server.sync(&mut pc).unwrap();
 
@@ -250,6 +255,11 @@ mod tests {
         assert_eq!(
             ipad.device_setting("ui.open_mode").unwrap(),
             Some(b"rendered".to_vec())
+        );
+        assert_eq!(
+            ipad.device_setting("ui.nvim_relative_line_numbers")
+                .unwrap(),
+            Some(b"true".to_vec())
         );
         assert_eq!(ipad.device_setting("ui.layout").unwrap(), None);
 

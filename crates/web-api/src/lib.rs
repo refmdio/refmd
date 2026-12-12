@@ -1355,6 +1355,8 @@ pub enum WorkerMessage {
         workspaces: Vec<String>,
         documents: Vec<(String, String)>,
         accounts: Vec<String>,
+        #[serde(default)]
+        account_messages: bool,
     },
     /// The server refused a local change with this reason.
     Rejected {

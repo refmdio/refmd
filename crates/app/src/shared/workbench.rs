@@ -207,6 +207,16 @@ pub trait Hooks: Backend + super::manage::Manage + super::comments::Comments + S
         )))
     }
 
+    /// Applies a language choice synchronized from another device (`None`
+    /// meaning follow the system/browser) without re-triggering outbound sync.
+    fn apply_synced_language(&self, choice: Option<crate::i18n::Language>, _cx: &mut App) {
+        #[cfg(not(target_arch = "wasm32"))]
+        let system = crate::i18n::system_language();
+        #[cfg(target_arch = "wasm32")]
+        let system: Option<String> = None;
+        crate::i18n::apply(choice, system.as_deref());
+    }
+
     /// A document was opened in the editor.
     fn document_opened(_: &mut Workbench<Self>, _: &mut Window, _: &mut Context<Workbench<Self>>) {}
 
@@ -579,8 +589,8 @@ impl<B: Hooks> Workbench<B> {
                 cx,
             );
         }
-        workbench.load_nvim_setting(window, cx);
-        workbench.load_core_plugins_setting(window, cx);
+        workbench.load_workspace_presets_setting(window, cx);
+        workbench.load_synced_settings(window, cx);
         window.focus(&workbench.focus, cx);
         workbench.start_editing(window, cx);
         let this = cx.entity().downgrade();
@@ -1073,9 +1083,7 @@ impl<B: Hooks> Workbench<B> {
                     self.documents_changed(documents, true, window, cx);
                     self.close_tabs_of_lost_workspaces(workspaces, window, cx);
                     if account {
-                        self.load_core_plugins_setting(window, cx);
-                        self.load_nvim_setting(window, cx);
-                        self.load_appearance_setting(window, cx);
+                        self.load_synced_settings(window, cx);
                     }
                 }
                 B::changed(self, &event, window, cx);
@@ -1219,9 +1227,30 @@ impl<B: Hooks> Workbench<B> {
         }
     }
 
-    /// Loads the saved core plugin enablement toggles, bookmarks, and layout
-    /// presets for this device.
-    fn load_core_plugins_setting(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Loads device-local saved workspace tab layout presets.
+    fn load_workspace_presets_setting(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let presets_reply = self.backend.setting("workspace_presets");
+        super::backend::settle_in(
+            self,
+            window,
+            cx,
+            presets_reply,
+            |this, result, _window, cx| {
+                if let Ok(Some(json)) = result
+                    && let Ok(parsed) = serde_json::from_str::<
+                        Vec<super::core_plugins::WorkspaceLayoutPreset>,
+                    >(&json)
+                {
+                    this.workspace_presets = parsed;
+                    cx.notify();
+                }
+            },
+        );
+    }
+
+    /// Loads all account-synchronized UI settings (core plugins, bookmarks,
+    /// appearance, language, open mode, keymap, and Neovim configuration).
+    fn load_synced_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let reply = self.backend.setting("core_plugins");
         super::backend::settle_in(self, window, cx, reply, |this, result, _window, cx| {
             if let Ok(Some(json)) = result
@@ -1247,24 +1276,40 @@ impl<B: Hooks> Workbench<B> {
                 }
             },
         );
-        let presets_reply = self.backend.setting("workspace_presets");
+        let keymap_reply = self.backend.setting(super::commands::SETTING);
         super::backend::settle_in(
             self,
             window,
             cx,
-            presets_reply,
+            keymap_reply,
             |this, result, _window, cx| {
-                if let Ok(Some(json)) = result
-                    && let Ok(parsed) = serde_json::from_str::<
-                        Vec<super::core_plugins::WorkspaceLayoutPreset>,
-                    >(&json)
+                if let Ok(Some(text)) = result
+                    && let Some(keymap) = super::commands::Keymap::from_json(&text)
+                    && this.editing.keymap != keymap
                 {
-                    this.workspace_presets = parsed;
+                    this.editing.keymap = keymap;
                     cx.notify();
                 }
             },
         );
+        self.load_nvim_setting(window, cx);
         if !self.is_guest() {
+            let open_mode_reply = self.backend.setting(super::layout::OPEN_MODE_SETTING);
+            super::backend::settle_in(
+                self,
+                window,
+                cx,
+                open_mode_reply,
+                |this, result, _window, cx| {
+                    if let Ok(Some(tag)) = result
+                        && let Some(mode) = super::layout::OpenMode::from_tag(&tag)
+                        && this.editing.open_mode != mode
+                    {
+                        this.editing.open_mode = mode;
+                        cx.notify();
+                    }
+                },
+            );
             self.load_appearance_setting(window, cx);
             let language_reply = self.backend.setting("language");
             super::backend::settle_in(
@@ -1272,18 +1317,19 @@ impl<B: Hooks> Workbench<B> {
                 window,
                 cx,
                 language_reply,
-                |_this, result, _window, cx| {
+                |this, result, _window, cx| {
                     if let Ok(Some(tag)) = result {
                         let choice = if tag == "auto" {
-                            None
+                            Some(None)
                         } else {
-                            crate::i18n::Language::from_tag(&tag)
+                            crate::i18n::Language::from_tag(&tag).map(Some)
                         };
-                        if let Some(lang) = choice
-                            && crate::i18n::current() != lang
-                        {
-                            crate::i18n::apply(Some(lang), None);
-                            cx.refresh_windows();
+                        if let Some(choice) = choice {
+                            let before = crate::i18n::current();
+                            this.backend.apply_synced_language(choice, cx);
+                            if crate::i18n::current() != before {
+                                cx.refresh_windows();
+                            }
                         }
                     }
                 },
@@ -2002,8 +2048,12 @@ impl<B: Hooks> Workbench<B> {
     fn load_nvim_setting(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let init_reply = self.backend.setting("nvim_init_lua");
         super::backend::settle_in(self, window, cx, init_reply, |this, result, window, cx| {
-            if let Ok(Some(code)) = result {
+            let mut config_changed = false;
+            if let Ok(Some(code)) = result
+                && this.nvim_init_lua != code
+            {
                 this.nvim_init_lua = code;
+                config_changed = true;
             }
             let plugins_reply = this.backend.setting("nvim_plugins");
             super::backend::settle_in(
@@ -2011,12 +2061,15 @@ impl<B: Hooks> Workbench<B> {
                 window,
                 cx,
                 plugins_reply,
-                |this, result, window, cx| {
+                move |this, result, window, cx| {
+                    let mut config_changed = config_changed;
                     if let Ok(Some(json)) = result
                         && let Ok(plugins) =
                             serde_json::from_str::<Vec<super::nvim::NvimPlugin>>(&json)
+                        && this.nvim_plugins != plugins
                     {
                         this.nvim_plugins = plugins;
+                        config_changed = true;
                     }
                     let rel_reply = this.backend.setting("nvim_relative_line_numbers");
                     super::backend::settle_in(
@@ -2024,9 +2077,12 @@ impl<B: Hooks> Workbench<B> {
                         window,
                         cx,
                         rel_reply,
-                        |this, result, window, cx| {
-                            if matches!(result, Ok(Some(ref val)) if val == "true") {
-                                this.set_nvim_relative_line_numbers(true, cx);
+                        move |this, result, window, cx| {
+                            if let Ok(Some(val)) = result {
+                                let enabled = val == "true";
+                                if this.nvim_relative_line_numbers != enabled {
+                                    this.apply_nvim_relative_line_numbers(enabled, cx);
+                                }
                             }
                             let mode_reply = this.backend.setting("nvim_mode");
                             super::backend::settle_in(
@@ -2034,9 +2090,16 @@ impl<B: Hooks> Workbench<B> {
                                 window,
                                 cx,
                                 mode_reply,
-                                |this, result, window, cx| {
-                                    if matches!(result, Ok(Some(ref val)) if val == "true") {
-                                        this.set_nvim_mode(true, window, cx);
+                                move |this, result, window, cx| {
+                                    if let Ok(Some(val)) = result {
+                                        let enabled = val == "true";
+                                        if this.nvim_enabled != enabled {
+                                            this.apply_nvim_mode(enabled, window, cx);
+                                        } else if enabled && config_changed {
+                                            this.restart_nvim(window, cx);
+                                        }
+                                    } else if this.nvim_enabled && config_changed {
+                                        this.restart_nvim(window, cx);
                                     }
                                 },
                             );
@@ -2287,12 +2350,8 @@ impl<B: Hooks> Workbench<B> {
 
     /// Enables or disables Neovim mode, starting or stopping the WASI runtime
     /// and updating all open document editors.
-    pub fn set_nvim_mode(&mut self, enabled: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn apply_nvim_mode(&mut self, enabled: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.nvim_enabled = enabled;
-        let reply = self
-            .backend
-            .set_setting("nvim_mode", if enabled { "true" } else { "false" }.into());
-        super::backend::settle(self, cx, reply, |_, _, _| {});
         if enabled {
             if self.nvim_runtime.is_none() {
                 self.launch_nvim(window, cx);
@@ -2305,21 +2364,33 @@ impl<B: Hooks> Workbench<B> {
         }
     }
 
-    /// Enables or disables relative line numbers in rendered editing for Neovim
-    /// mode, persisting the setting on this device.
-    pub fn set_nvim_relative_line_numbers(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        self.nvim_relative_line_numbers = enabled;
-        let reply = self.backend.set_setting(
-            "nvim_relative_line_numbers",
-            if enabled { "true" } else { "false" }.into(),
-        );
+    pub fn set_nvim_mode(&mut self, enabled: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let reply = self
+            .backend
+            .set_setting("nvim_mode", if enabled { "true" } else { "false" }.into());
         super::backend::settle(self, cx, reply, |_, _, _| {});
+        self.apply_nvim_mode(enabled, window, cx);
+    }
+
+    fn apply_nvim_relative_line_numbers(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.nvim_relative_line_numbers = enabled;
         for view in self.editing.open.values() {
             view.editor.update(cx, |editor, cx| {
                 editor.set_relative_line_numbers(enabled, cx);
             });
         }
         cx.notify();
+    }
+
+    /// Enables or disables relative line numbers in rendered editing for Neovim
+    /// mode, persisting the setting on this device.
+    pub fn set_nvim_relative_line_numbers(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        let reply = self.backend.set_setting(
+            "nvim_relative_line_numbers",
+            if enabled { "true" } else { "false" }.into(),
+        );
+        super::backend::settle(self, cx, reply, |_, _, _| {});
+        self.apply_nvim_relative_line_numbers(enabled, cx);
     }
 
     /// Handles workbench-level actions emitted from Neovim (`:w`, `<C-w>v`, `gt`, etc.).

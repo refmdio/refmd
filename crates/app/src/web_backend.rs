@@ -72,8 +72,11 @@ thread_local! {
 pub struct LanguageStore {
     /// The language the user chose, if any.
     pub chosen: fn() -> Option<crate::i18n::Language>,
-    /// Records and applies a choice, `None` following the browser.
+    /// Records and applies a choice made locally, `None` following the browser.
     pub choose: fn(Option<crate::i18n::Language>, &mut gpui_kit::App),
+    /// Records and applies a choice synchronized from another device without
+    /// re-triggering outbound sync.
+    pub apply_synced: fn(Option<crate::i18n::Language>, &mut gpui_kit::App),
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -293,6 +296,7 @@ pub fn event(message: WorkerMessage) -> Option<BackendEvent> {
             workspaces,
             documents,
             accounts,
+            account_messages,
         } => BackendEvent::Changed {
             workspaces: ids(workspaces),
             documents: documents
@@ -301,7 +305,7 @@ pub fn event(message: WorkerMessage) -> Option<BackendEvent> {
                     Some((ItemId::decode(workspace)?, ItemId::decode(resource)?))
                 })
                 .collect(),
-            account: !accounts.is_empty(),
+            account: account_messages || !accounts.is_empty(),
         },
         WorkerMessage::Rejected { reason } => BackendEvent::Rejected(reason),
         WorkerMessage::EnrollmentPrompts { prompts } => BackendEvent::EnrollmentPrompts(
@@ -1295,6 +1299,18 @@ impl<T: Transport> Manage for WebBackend<T> {
 }
 
 impl<T: Transport> Hooks for WebBackend<T> {
+    fn apply_synced_language(&self, choice: Option<crate::i18n::Language>, cx: &mut gpui_kit::App) {
+        if let Some(store) = self.language.get() {
+            (store.apply_synced)(choice, cx);
+        } else {
+            #[cfg(not(target_arch = "wasm32"))]
+            let system = crate::i18n::system_language();
+            #[cfg(target_arch = "wasm32")]
+            let system: Option<String> = None;
+            crate::i18n::apply(choice, system.as_deref());
+        }
+    }
+
     #[cfg(target_arch = "wasm32")]
     fn start_nvim(
         &self,

@@ -49,6 +49,18 @@ pub struct Panels {
 impl Hooks for Backend {
     type Extra = Panels;
 
+    fn apply_synced_language(&self, choice: Option<crate::i18n::Language>, cx: &mut App) {
+        match cx
+            .try_global::<super::preferences::PlatformGlobal>()
+            .cloned()
+        {
+            Some(platform) => super::choose_language(&platform.0, choice),
+            None => {
+                crate::i18n::apply(choice, crate::i18n::system_language().as_deref());
+            }
+        }
+    }
+
     fn extra(window: &mut Window, cx: &mut Context<Workbench>) -> Panels {
         // Copies opened in other applications don't outlive an hour.
         super::attachments::start_cleanup(cx);

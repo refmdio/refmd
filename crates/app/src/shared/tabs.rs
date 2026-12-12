@@ -152,23 +152,6 @@ impl<B: Hooks> Workbench<B> {
                 cx.refresh_windows();
             }
         });
-        let reply = self.backend.setting(layout::OPEN_MODE_SETTING);
-        settle_in(self, window, cx, reply, |this, result, _, _| {
-            if let Ok(Some(tag)) = result
-                && let Some(mode) = OpenMode::from_tag(&tag)
-            {
-                this.editing.open_mode = mode;
-            }
-        });
-        let reply = self.backend.setting(commands::SETTING);
-        settle_in(self, window, cx, reply, |this, result, _, cx| {
-            if let Ok(Some(text)) = result
-                && let Some(keymap) = Keymap::from_json(&text)
-            {
-                this.editing.keymap = keymap;
-                cx.notify();
-            }
-        });
         let reply = self.backend.setting(layout::SETTING);
         settle_in(self, window, cx, reply, |this, result, window, cx| {
             if let Ok(Some(text)) = result

@@ -1235,9 +1235,9 @@ pub fn apply_language() {
     }
 }
 
-/// Records the language the user chose, or `None` to follow the browser,
-/// and applies it.
-fn choose_language(choice: Option<Language>, cx: &mut App) {
+/// Records `choice` in local storage (or clears it for `None` to follow the
+/// browser) and applies it without triggering outbound account sync.
+fn apply_language_choice(choice: Option<Language>, cx: &mut App) {
     if let Some(storage) = local_storage() {
         let _ = match choice {
             Some(language) => storage.set_item(LANGUAGE_KEY, language.tag()),
@@ -1246,6 +1246,12 @@ fn choose_language(choice: Option<Language>, cx: &mut App) {
     }
     apply_language();
     fonts::interface_language_changed(crate::i18n::current(), cx);
+}
+
+/// Records the language the user chose, or `None` to follow the browser,
+/// applies it, and notifies account sync.
+fn choose_language(choice: Option<Language>, cx: &mut App) {
+    apply_language_choice(choice, cx);
     crate::shared::appearance::LanguageSync::notify(choice, cx);
 }
 
@@ -1253,6 +1259,7 @@ fn choose_language(choice: Option<Language>, cx: &mut App) {
 pub const LANGUAGE_STORE: web_backend::LanguageStore = web_backend::LanguageStore {
     chosen: chosen_language,
     choose: choose_language,
+    apply_synced: apply_language_choice,
 };
 
 /// The choice of the interface's language.

@@ -107,12 +107,14 @@ fn changes_are_reported_with_encoded_identifiers() {
     let changes = refmd_engine::Changes {
         workspaces: [workspace].into(),
         documents: [(workspace, resource)].into(),
+        account_messages: true,
         ..Default::default()
     };
     let WorkerMessage::Changed {
         workspaces,
         documents,
         accounts,
+        account_messages,
     } = refmd_engine::web::messages::changed(&changes)
     else {
         panic!("not a change report");
@@ -123,6 +125,7 @@ fn changes_are_reported_with_encoded_identifiers() {
         vec![(encode_id(&workspace), encode_id(&resource))]
     );
     assert!(accounts.is_empty());
+    assert!(account_messages);
     assert_eq!(decode_id(&encode_id(&workspace)), Some(workspace));
 }
 
