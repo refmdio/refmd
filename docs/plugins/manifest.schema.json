@@ -1,0 +1,137 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://refmd.io/schemas/plugin-manifest-v1.json",
+  "title": "RefMD Plugin Manifest",
+  "description": "Manifest embedded in the `refmd-plugin` custom section of a RefMD WebAssembly plugin (docs/plugins.md, section 4).",
+  "type": "object",
+  "required": ["id", "name", "version", "publisher", "description", "format"],
+  "properties": {
+    "$schema": { "type": "string" },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9-]+(\\.[a-z0-9-]+)+$",
+      "description": "Reverse-domain plugin identifier, e.g. `com.example.my-plugin`."
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Display name or `$key` referencing the locales catalog."
+    },
+    "version": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Semantic version string, e.g. `0.1.0`."
+    },
+    "publisher": {
+      "type": "string",
+      "minLength": 1
+    },
+    "description": {
+      "type": "string",
+      "description": "Short description or `$key` referencing the locales catalog."
+    },
+    "format": {
+      "const": 1,
+      "description": "Plugin ABI format version (must be 1)."
+    },
+    "icon": {
+      "type": "string",
+      "description": "Optional inline SVG icon for the plugin."
+    },
+    "capabilities": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "description": "Capability grant: `documents:read`, `documents:write`, `credentials`, `notifications`, `network:user`, or `network:https://host`."
+      },
+      "default": []
+    },
+    "settings": {
+      "type": "object",
+      "description": "Optional settings schema or view reference."
+    },
+    "contributes": {
+      "type": "object",
+      "properties": {
+        "commands": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "title"],
+            "properties": {
+              "id": { "type": "string" },
+              "title": { "type": "string" },
+              "scope": { "type": "string", "enum": ["document", "workspace", "global"] },
+              "icon": { "type": "string" }
+            }
+          }
+        },
+        "views": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "title", "place"],
+            "properties": {
+              "id": { "type": "string" },
+              "title": { "type": "string" },
+              "place": { "type": "string", "enum": ["sidebar", "left", "tab", "dialog", "settings"] },
+              "icon": { "type": "string" }
+            }
+          }
+        },
+        "renderers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["language"],
+            "properties": {
+              "language": { "type": "string" },
+              "inline": { "type": "boolean" }
+            }
+          }
+        },
+        "processing": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "kind", "title"],
+            "properties": {
+              "id": { "type": "string" },
+              "kind": { "type": "string", "enum": ["convert", "import", "export"] },
+              "title": { "type": "string" },
+              "extension": { "type": "string" },
+              "extensions": { "type": "array", "items": { "type": "string" } }
+            }
+          }
+        },
+        "tasks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "interval"],
+            "properties": {
+              "id": { "type": "string" },
+              "interval": { "type": "integer", "minimum": 60 }
+            }
+          }
+        },
+        "document_types": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "title"],
+            "properties": {
+              "id": { "type": "string" },
+              "title": { "type": "string" },
+              "view": { "type": "string" }
+            }
+          }
+        }
+      }
+    },
+    "messages": {
+      "type": "object",
+      "description": "Inline fallback message catalog (`key -> text`)."
+    }
+  }
+}

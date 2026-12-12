@@ -416,6 +416,8 @@ plugins.exposes: "It can send the text of documents in the chosen workspaces to 
 plugins.settings_json: "Settings (JSON)"
 plugins.check_update: "Check for update"
 plugins.uninstall_ellipsis: "Uninstall…"
+plugins.logs_title: "Diagnostic logs (%{count})"
+plugins.logs_clear: "Clear logs"
 plugins.hint: "Plugins run on this device with only what you grant them."
 plugins.official_count: "Built-in plugins (%{count})"
 plugins.third_party_count: "Third-party plugins (%{count})"

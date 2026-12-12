@@ -414,6 +414,8 @@ plugins.exposes: "選んだワークスペースの文書のテキストを、�
 plugins.settings_json: "設定 (JSON)"
 plugins.check_update: "アップデートを確認"
 plugins.uninstall_ellipsis: "アンインストール…"
+plugins.logs_title: "診断ログ (%{count})"
+plugins.logs_clear: "ログを消去"
 plugins.hint: "プラグインはこのデバイスで、許可した範囲だけで動作します。"
 plugins.official_count: "組み込みプラグイン（%{count}）"
 plugins.third_party_count: "サードパーティプラグイン（%{count}）"

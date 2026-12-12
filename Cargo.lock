@@ -8405,8 +8405,10 @@ dependencies = [
  "clap",
  "dirs 7.0.0",
  "refmd-engine",
+ "refmd-plugins",
  "refmd-protocol",
  "serde_json",
+ "sha2 0.11.3",
  "tempfile",
  "tokio",
 ]
@@ -8521,6 +8523,7 @@ version = "0.0.0"
 dependencies = [
  "base64ct",
  "futures",
+ "getrandom 0.4.4",
  "jiff 1.1.1",
  "js-sys",
  "quick-xml 0.42.0",

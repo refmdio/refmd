@@ -32,6 +32,9 @@ pub const FORMAT: u32 = 1;
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
+    /// Optional JSON Schema URI for editor validation and autocompletion.
+    #[serde(rename = "$schema", default)]
+    pub schema: Option<String>,
     pub id: String,
     pub name: serde_json::Value,
     pub version: String,
@@ -504,5 +507,22 @@ mod tests {
             "Board doc"
         );
         assert_eq!(manifest.contributes.views[0]["title"]["ja"], "ボードパネル");
+    }
+
+    #[test]
+    fn schema_field_is_accepted() {
+        let raw = br#"{
+            "$schema": "https://refmd.io/schemas/plugin-manifest.v1.json",
+            "id": "example.schema-ok",
+            "name": "Schema OK",
+            "version": "1.0.0",
+            "publisher": "Example",
+            "format": 1
+        }"#;
+        let manifest = Manifest::from_module(&module(&[(SECTION, raw)])).unwrap();
+        assert_eq!(
+            manifest.schema.as_deref(),
+            Some("https://refmd.io/schemas/plugin-manifest.v1.json")
+        );
     }
 }

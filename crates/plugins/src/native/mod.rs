@@ -11,10 +11,13 @@ use wasmtime::{
     StoreLimitsBuilder, TypedFunc,
 };
 
+mod wasi;
+
 use crate::PluginError;
 use crate::capability::Grants;
 use crate::dispatch::{Dispatcher, Services};
 use crate::manifest::Manifest;
+use crate::wasi::{LogBuffer, LogEntry};
 
 /// The memory limit of an instance.
 pub const MEMORY_LIMIT: usize = 256 * 1024 * 1024;
@@ -95,6 +98,10 @@ struct State<S> {
     budget: Duration,
     /// When the plugin last started or resumed running.
     resumed: Instant,
+    /// Monotonic origin for Micro-WASI `clock_time_get(MONOTONIC)`.
+    started: Instant,
+    /// Bounded in-memory ring buffer capturing plugin stdout/stderr logs.
+    logs: LogBuffer,
 }
 
 /// The epoch ticks that cover `time`, at least one.
@@ -125,12 +132,15 @@ impl<S: Services + 'static> Instance<S> {
             .tables(4)
             .memories(1)
             .build();
+        let now = Instant::now();
         let state = State {
             services,
             dispatcher: Dispatcher::new(plugin.manifest.id.clone(), grants),
             limits,
             budget: Duration::MAX,
-            resumed: Instant::now(),
+            resumed: now,
+            started: now,
+            logs: LogBuffer::new(),
         };
         let mut store = Store::new(&runtime.engine, state);
         store.limiter(|state| &mut state.limits);
@@ -138,6 +148,7 @@ impl<S: Services + 'static> Instance<S> {
         store.epoch_deadline_trap();
 
         let mut linker = Linker::new(&runtime.engine);
+        wasi::add_to_linker(&mut linker)?;
         linker
             .func_wrap(
                 "refmd",
@@ -174,6 +185,23 @@ impl<S: Services + 'static> Instance<S> {
         let instance = linker
             .instantiate(&mut store, &plugin.module)
             .map_err(|error| PluginError::invalid(error.to_string()))?;
+        // WASI Preview 1 reactor modules (Go `GOOS=wasip1 -buildmode=c-shared`,
+        // TinyGo, C/C++ `-mexec-model=reactor`, Rust `wasm32-wasip1`) export
+        // `_initialize` to initialize runtime state before any exported calls.
+        if let Ok(init) = instance.get_typed_func::<(), ()>(&mut store, "_initialize") {
+            let init_limit = Duration::from_secs(5);
+            let state = store.data_mut();
+            state.budget = init_limit;
+            state.resumed = Instant::now();
+            state.logs.begin_request();
+            store.set_epoch_deadline(ticks(init_limit));
+            let res = init.call(&mut store, ()).map_err(trap);
+            let state = store.data_mut();
+            state.budget = Duration::MAX;
+            state.logs.flush();
+            store.set_epoch_deadline(u64::MAX / 2);
+            res?;
+        }
         let export = |name: &str| PluginError::invalid(format!("missing export {name}"));
         let memory = instance
             .get_memory(&mut store, "memory")
@@ -214,10 +242,12 @@ impl<S: Services + 'static> Instance<S> {
         let state = self.store.data_mut();
         state.budget = time_limit;
         state.resumed = Instant::now();
+        state.logs.begin_request();
         self.store.set_epoch_deadline(ticks(time_limit));
         let result = self.call(&request);
         let state = self.store.data_mut();
         state.budget = Duration::MAX;
+        state.logs.flush();
         self.store.set_epoch_deadline(u64::MAX / 2);
         let response = result?;
         let response: Value = serde_json::from_slice(&response)
@@ -262,12 +292,22 @@ impl<S: Services + 'static> Instance<S> {
     pub fn services(&mut self) -> &mut S {
         &mut self.store.data_mut().services
     }
+
+    /// Returns a snapshot of captured stdout/stderr diagnostic log lines.
+    pub fn logs(&self) -> Vec<LogEntry> {
+        self.store.data().logs.entries()
+    }
+
+    /// Drains and returns captured stdout/stderr diagnostic log lines.
+    pub fn drain_logs(&mut self) -> Vec<LogEntry> {
+        self.store.data_mut().logs.drain()
+    }
 }
 
 fn trap(error: wasmtime::Error) -> PluginError {
     match error.downcast_ref::<wasmtime::Trap>() {
         Some(wasmtime::Trap::Interrupt) => PluginError::limit("CPU time limit"),
-        _ => PluginError::failed(error.to_string()),
+        _ => PluginError::failed(format!("{error:#}")),
     }
 }
 

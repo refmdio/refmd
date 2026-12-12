@@ -16,6 +16,7 @@ wasmparser = { version = "0.264.0", default-features = false, features = ["std"]
 # Desktop clients run plugins in Wasmtime; the web client uses the browser's
 # WebAssembly engine (docs/plugins.md, section 6).
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+getrandom = "0.4.4"
 wasmtime = { version = "51.0.1", default-features = false, features = ["cache", "cranelift", "parallel-compilation", "runtime", "std"] }
 # The local time zone a plugin asks for (`time.offset`).
 jiff = "1.1.0"
@@ -27,6 +28,7 @@ js-sys = { version = "0.3.107", optional = true }
 wasm-bindgen = { version = "=0.2.130", optional = true }
 wasm-bindgen-futures = { version = "0.4.80", optional = true }
 web-sys = { version = "0.3.107", optional = true, features = [
+    "Crypto",
     "DedicatedWorkerGlobalScope",
     "MessageEvent",
     "WorkerGlobalScope",

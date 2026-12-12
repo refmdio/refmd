@@ -13,8 +13,26 @@ N13 and N20.
 A plugin is one WebAssembly module, which runs unchanged on every platform:
 
 - It is a core module that uses the WebAssembly 2.0 instruction set, built for
-  `wasm32-unknown-unknown`. It imports nothing but the host functions of
-  section 2, and in particular no WASI interfaces.
+  `wasm32-unknown-unknown` or `wasm32-wasip1`. It imports `refmd::call` (section
+  2) and optionally RefMD's **Micro-WASI** (`wasi_snapshot_preview1`) safe
+  subset:
+  - Allowed: `random_get` (OS / Web Crypto CSPRNG), `clock_time_get` /
+    `clock_res_get` (`REALTIME` and `MONOTONIC`, quantized to 1 ms),
+    `fd_write` / `fd_fdstat_get` on stdout/stderr (`fd 1`/`2`, captured into an
+    in-memory diagnostic log ring buffer shown in Plugin settings),
+    `sched_yield`, clock-only bounded `poll_oneoff`, empty `args_*` /
+    `environ_*` (zero host env leakage), and `proc_exit` (cleanly trapped).
+  - Denied: all host filesystem (`path_*`, `fd_prestat_*`, `fd_read`, etc.) and
+    network socket (`sock_*`) calls always return `EACCES` / `EBADF` / `ENOSYS`.
+    Documents, attachments, secrets, and network traffic remain exclusively
+    behind `refmd::call` capability checks.
+  - Reactor modules exporting `_initialize()` (such as Go `GOOS=wasip1
+    -buildmode=c-shared` with `//go:wasmexport`, TinyGo, C/C++ `wasi-sdk`, or
+    Rust `wasm32-wasip1`) are initialized once immediately after instantiation.
+- Language-agnostic packing & JSON Schema: authors in any language can use
+  `refmd plugin init --lang rust|go|ts`, `refmd plugin pack`, `refmd plugin
+  inspect`, or standard language build scripts (`cargo`, `go generate`,
+  `npm run build`) against `docs/plugins/manifest.schema.json`.
 - It carries these custom sections:
 
   | Section | Content |

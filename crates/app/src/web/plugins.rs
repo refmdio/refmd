@@ -157,6 +157,7 @@ pub struct WebPlugins {
     notices: mpsc::UnboundedSender<Notice>,
     notice_receiver: RefCell<Option<mpsc::UnboundedReceiver<Notice>>>,
     client_calls: crate::shared::plugins::client::ClientCalls,
+    logs: RefCell<HashMap<String, std::collections::VecDeque<refmd_plugins::wasi::LogEntry>>>,
 }
 
 impl WebPlugins {
@@ -182,12 +183,39 @@ impl WebPlugins {
             notices,
             notice_receiver: RefCell::new(Some(notice_receiver)),
             client_calls: Default::default(),
+            logs: RefCell::default(),
         })
     }
 
     /// The device's installed plugins.
     pub fn registry(&self) -> &Registry {
         &self.registry
+    }
+
+    pub fn push_logs(&self, plugin: &str, entries: Vec<refmd_plugins::wasi::LogEntry>) {
+        if entries.is_empty() {
+            return;
+        }
+        let mut map = self.logs.borrow_mut();
+        let buf = map.entry(plugin.to_owned()).or_default();
+        for entry in entries {
+            if buf.len() >= refmd_plugins::wasi::MAX_LOG_LINES {
+                buf.pop_front();
+            }
+            buf.push_back(entry);
+        }
+    }
+
+    pub fn logs(&self, plugin: &str) -> Vec<refmd_plugins::wasi::LogEntry> {
+        self.logs
+            .borrow()
+            .get(plugin)
+            .map(|buf| buf.iter().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    pub fn clear_logs(&self, plugin: &str) {
+        self.logs.borrow_mut().remove(plugin);
     }
 
     /// Lets plugins reach the engine worker, and reads the plugins this
@@ -850,6 +878,28 @@ fn handle(
             }
         }
         Some("paused") => disarm(state),
+        Some("logs") => {
+            let Some(plugins) = plugins.upgrade() else {
+                return;
+            };
+            if let Some(raw) = field(data, "entries").as_string()
+                && let Ok(items) = serde_json::from_str::<Vec<Value>>(&raw)
+            {
+                let entries: Vec<refmd_plugins::wasi::LogEntry> = items
+                    .into_iter()
+                    .filter_map(|item| {
+                        let stream = match item["stream"].as_str() {
+                            Some("stdout") => refmd_plugins::wasi::LogStream::Stdout,
+                            Some("stderr") => refmd_plugins::wasi::LogStream::Stderr,
+                            _ => return None,
+                        };
+                        let message = item["message"].as_str()?.to_owned();
+                        Some(refmd_plugins::wasi::LogEntry { stream, message })
+                    })
+                    .collect();
+                plugins.push_logs(plugin, entries);
+            }
+        }
         Some("resumed") => {
             if state.borrow().pending.is_some() {
                 arm(state, dead, worker);
@@ -1182,6 +1232,14 @@ impl crate::shared::plugins::panel::PluginAdmin for WebAdmin {
     fn enabled_changed(&self, _: &Installed, _: bool, _: &mut App) {
         self.renderers.follow(&self.plugins);
         crate::web_backend::set_rendered_languages(self.renderers.languages());
+    }
+
+    fn logs(&self, plugin: &str) -> Vec<refmd_plugins::wasi::LogEntry> {
+        self.plugins.logs(plugin)
+    }
+
+    fn clear_logs(&self, plugin: &str) {
+        self.plugins.clear_logs(plugin);
     }
 }
 

@@ -253,3 +253,157 @@ fn the_time_and_folders_are_available_to_plugins() {
         .unwrap_err();
     assert!(invalid.message.contains("no title"));
 }
+
+#[test]
+fn micro_wasi_supports_reactor_init_random_clock_stderr_and_blocks_fs_sockets() {
+    use crate::pack::{PackInput, pack_module};
+    use crate::wasi::{LogEntry, LogStream};
+
+    // Reactor module importing Micro-WASI functions:
+    // - `_initialize` writes "init-ok\n" to stderr (fd 2)
+    // - `refmd_handle` checks `random_get`, `clock_time_get`, `environ_sizes_get`,
+    //   `path_open` (must return EACCES=2), `sock_accept` (must return ENOSYS=52),
+    //   writes "handled\n" to stderr, and returns `{"result": "wasi-ok"}`.
+    let wat = r#"(module
+        (import "wasi_snapshot_preview1" "random_get" (func $random_get (param i32 i32) (result i32)))
+        (import "wasi_snapshot_preview1" "clock_time_get" (func $clock_time_get (param i32 i64 i32) (result i32)))
+        (import "wasi_snapshot_preview1" "environ_sizes_get" (func $env_sizes (param i32 i32) (result i32)))
+        (import "wasi_snapshot_preview1" "fd_write" (func $fd_write (param i32 i32 i32 i32) (result i32)))
+        (import "wasi_snapshot_preview1" "path_open" (func $path_open (param i32 i32 i32 i32 i32 i64 i64 i32 i32) (result i32)))
+        (import "wasi_snapshot_preview1" "sock_accept" (func $sock_accept (param i32 i32 i32) (result i32)))
+        (memory (export "memory") 2)
+        (data (i32.const 1024) "init-ok\n")
+        (data (i32.const 1040) "handled\n")
+        (data (i32.const 1056) "{\"result\":\"wasi-ok\"}")
+        (data (i32.const 1088) "{\"error\":{\"message\":\"check-failed\"}}")
+        (func (export "_initialize")
+            ;; iov at 2048: ptr=1024, len=8
+            (i32.store (i32.const 2048) (i32.const 1024))
+            (i32.store (i32.const 2052) (i32.const 8))
+            (drop (call $fd_write (i32.const 2) (i32.const 2048) (i32.const 1) (i32.const 2060)))
+        )
+        (func (export "refmd_alloc") (param i32) (result i32)
+            (i32.const 4096)
+        )
+        (func (export "refmd_dealloc") (param i32 i32))
+        (func (export "refmd_handle") (param i32 i32) (result i64)
+            ;; 1. random_get(3000, 16) == 0
+            (if (i32.ne (call $random_get (i32.const 3000) (i32.const 16)) (i32.const 0))
+                (then (return (i64.or (i64.shl (i64.const 1088) (i64.const 32)) (i64.const 36))))
+            )
+            ;; 2. clock_time_get(REALTIME=0, 0, 3024) == 0 and quantized to 1_000_000 ns
+            (if (i32.ne (call $clock_time_get (i32.const 0) (i64.const 0) (i32.const 3024)) (i32.const 0))
+                (then (return (i64.or (i64.shl (i64.const 1088) (i64.const 32)) (i64.const 36))))
+            )
+            (if (i64.ne (i64.rem_u (i64.load (i32.const 3024)) (i64.const 1000000)) (i64.const 0))
+                (then (return (i64.or (i64.shl (i64.const 1088) (i64.const 32)) (i64.const 36))))
+            )
+            ;; 3. environ_sizes_get(3040, 3044) == 0 and count == 0
+            (if (i32.ne (call $env_sizes (i32.const 3040) (i32.const 3044)) (i32.const 0))
+                (then (return (i64.or (i64.shl (i64.const 1088) (i64.const 32)) (i64.const 36))))
+            )
+            (if (i32.ne (i32.load (i32.const 3040)) (i32.const 0))
+                (then (return (i64.or (i64.shl (i64.const 1088) (i64.const 32)) (i64.const 36))))
+            )
+            ;; 4. path_open must be denied with EACCES (2)
+            (if (i32.ne (call $path_open (i32.const 3) (i32.const 0) (i32.const 1024) (i32.const 4) (i32.const 0) (i64.const 0) (i64.const 0) (i32.const 0) (i32.const 3056)) (i32.const 2))
+                (then (return (i64.or (i64.shl (i64.const 1088) (i64.const 32)) (i64.const 36))))
+            )
+            ;; 5. sock_accept must be denied with ENOSYS (52)
+            (if (i32.ne (call $sock_accept (i32.const 3) (i32.const 0) (i32.const 3060)) (i32.const 52))
+                (then (return (i64.or (i64.shl (i64.const 1088) (i64.const 32)) (i64.const 36))))
+            )
+            ;; 6. Write "handled\n" to stderr
+            (i32.store (i32.const 2048) (i32.const 1040))
+            (i32.store (i32.const 2052) (i32.const 8))
+            (drop (call $fd_write (i32.const 2) (i32.const 2048) (i32.const 1) (i32.const 2060)))
+            (i64.or (i64.shl (i64.const 1056) (i64.const 32)) (i64.const 20))
+        )
+    )"#;
+    let bare = wat::parse_str(wat).unwrap();
+    let packed = pack_module(
+        &bare,
+        &PackInput {
+            manifest_json: json!({
+                "id": "com.example.wasi",
+                "name": "WASI Test",
+                "version": "0.1.0",
+                "publisher": "Example",
+                "description": "Tests Micro-WASI",
+                "format": 1
+            })
+            .to_string(),
+            templates: Default::default(),
+            style: None,
+            locales: Default::default(),
+        },
+    )
+    .unwrap();
+    let runtime = Runtime::new().unwrap();
+    let plugin = runtime.load(&packed).unwrap();
+    let mut instance =
+        Instance::new(&runtime, &plugin, Grants::default(), Recorder::default()).unwrap();
+    let res = instance
+        .request("plugin.activate", json!({}), vec![], Duration::from_secs(2))
+        .unwrap();
+    assert_eq!(res, json!("wasi-ok"));
+    assert_eq!(
+        instance.drain_logs(),
+        vec![
+            LogEntry {
+                stream: LogStream::Stderr,
+                message: "init-ok".into(),
+            },
+            LogEntry {
+                stream: LogStream::Stderr,
+                message: "handled".into(),
+            },
+        ]
+    );
+}
+
+#[test]
+fn micro_wasi_proc_exit_traps_cleanly_without_exiting_host() {
+    use crate::pack::{PackInput, pack_module};
+
+    let wat = r#"(module
+        (import "wasi_snapshot_preview1" "proc_exit" (func $exit (param i32)))
+        (memory (export "memory") 1)
+        (func (export "refmd_alloc") (param i32) (result i32) (i32.const 1024))
+        (func (export "refmd_dealloc") (param i32 i32))
+        (func (export "refmd_handle") (param i32 i32) (result i64)
+            (call $exit (i32.const 42))
+            (i64.const 0)
+        )
+    )"#;
+    let packed = pack_module(
+        &wat::parse_str(wat).unwrap(),
+        &PackInput {
+            manifest_json: json!({
+                "id": "com.example.exit",
+                "name": "Exit Test",
+                "version": "0.1.0",
+                "publisher": "Example",
+                "description": "Tests proc_exit trap",
+                "format": 1
+            })
+            .to_string(),
+            templates: Default::default(),
+            style: None,
+            locales: Default::default(),
+        },
+    )
+    .unwrap();
+    let runtime = Runtime::new().unwrap();
+    let plugin = runtime.load(&packed).unwrap();
+    let mut instance =
+        Instance::new(&runtime, &plugin, Grants::default(), Recorder::default()).unwrap();
+    let err = instance
+        .request("plugin.activate", json!({}), vec![], Duration::from_secs(2))
+        .unwrap_err();
+    assert!(
+        err.message.contains("exited with status 42"),
+        "got: {}",
+        err.message
+    );
+}

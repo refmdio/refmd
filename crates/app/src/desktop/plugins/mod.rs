@@ -134,6 +134,8 @@ pub struct PluginManager {
     openings: Arc<Mutex<Vec<crate::shared::plugins::Opened>>>,
     /// What the interface shares with plugins' host functions.
     client_calls: crate::shared::plugins::client::ClientCalls,
+    /// Captured Micro-WASI stdout/stderr diagnostic logs per plugin.
+    logs: Arc<Mutex<HashMap<String, std::collections::VecDeque<refmd_plugins::wasi::LogEntry>>>>,
 }
 
 impl std::ops::Deref for PluginManager {
@@ -198,6 +200,7 @@ impl PluginManager {
             insertions: Arc::default(),
             openings: Arc::default(),
             client_calls,
+            logs: Arc::default(),
         }
     }
 
@@ -209,6 +212,24 @@ impl PluginManager {
     /// Whether plugins changed anything since the last call.
     pub fn take_wrote(&self) -> bool {
         self.wrote.swap(false, Ordering::Relaxed)
+    }
+
+    /// Returns captured stdout/stderr diagnostic logs for `plugin`.
+    pub fn logs(&self, plugin: &str) -> Vec<refmd_plugins::wasi::LogEntry> {
+        self.logs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(plugin)
+            .map(|entries| entries.iter().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    /// Clears captured stdout/stderr diagnostic logs for `plugin`.
+    pub fn clear_logs(&self, plugin: &str) {
+        self.logs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(plugin);
     }
 
     fn runtime(&self) -> Result<Arc<Runtime>, PluginError> {
@@ -275,6 +296,7 @@ impl PluginManager {
         let insertions = self.insertions.clone();
         let openings = self.openings.clone();
         let client_calls = self.client_calls.clone();
+        let logs = self.logs.clone();
         let id = plugin.manifest.id.clone();
         let types = plugin.document_types();
         let module = plugin.module.clone().unwrap_or_default();
@@ -312,7 +334,22 @@ impl PluginManager {
                             ),
                         );
                         match started {
-                            Ok(started) => instance = Some(started),
+                            Ok(mut started) => {
+                                let new_logs = started.drain_logs();
+                                if !new_logs.is_empty() {
+                                    let mut map = logs
+                                        .lock()
+                                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                                    let buf = map.entry(id.clone()).or_default();
+                                    for entry in new_logs {
+                                        if buf.len() >= refmd_plugins::wasi::MAX_LOG_LINES {
+                                            buf.pop_front();
+                                        }
+                                        buf.push_back(entry);
+                                    }
+                                }
+                                instance = Some(started);
+                            }
                             Err(error) => {
                                 let _ = job.reply.send(Err(error));
                                 continue;
@@ -324,6 +361,17 @@ impl PluginManager {
                     };
                     running.services().context = job.documents.iter().cloned().collect();
                     let result = running.request(&job.method, job.params, job.documents, job.limit);
+                    let new_logs = running.drain_logs();
+                    if !new_logs.is_empty() {
+                        let mut map = logs.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                        let buf = map.entry(id.clone()).or_default();
+                        for entry in new_logs {
+                            if buf.len() >= refmd_plugins::wasi::MAX_LOG_LINES {
+                                buf.pop_front();
+                            }
+                            buf.push_back(entry);
+                        }
+                    }
                     // An instance that trapped or ran out of time is
                     // discarded (docs/plugins.md, section 2.7).
                     if let Err(error) = &result
@@ -407,6 +455,14 @@ impl crate::shared::plugins::panel::PluginAdmin for DesktopAdmin {
         for renderer in &plugin.manifest.contributes.renderers {
             renderers.set_enabled(&renderer.language, enabled);
         }
+    }
+
+    fn logs(&self, plugin: &str) -> Vec<refmd_plugins::wasi::LogEntry> {
+        self.manager.logs(plugin)
+    }
+
+    fn clear_logs(&self, plugin: &str) {
+        self.manager.clear_logs(plugin);
     }
 }
 

@@ -46,6 +46,10 @@ use web_sys::{DedicatedWorkerGlobalScope, MessageEvent};
 use crate::PluginError;
 use crate::capability::{Capability, Grants};
 use crate::dispatch::{Dispatcher, Services};
+use crate::wasi::{
+    CLOCK_QUANTUM_NS, LogBuffer, LogStream, MAX_IOVS, MAX_RANDOM_BYTES, clock, errno, quantize_ns,
+    stdio_fdstat_bytes,
+};
 
 use crate::browser::HostBudget;
 pub use crate::browser::{CHANNEL_DATA, CHANNEL_HEADER};
@@ -61,6 +65,8 @@ struct State {
     dispatcher: Dispatcher,
     services: WorkerServices,
     exports: Option<Exports>,
+    started_ms: f64,
+    logs: LogBuffer,
 }
 
 thread_local! {
@@ -131,6 +137,8 @@ async fn instantiate(data: &JsValue) -> Result<(), PluginError> {
                 exhausted: None,
             },
             exports: None,
+            started_ms: js_sys::Date::now(),
+            logs: LogBuffer::new(),
         });
     });
 
@@ -139,6 +147,8 @@ async fn instantiate(data: &JsValue) -> Result<(), PluginError> {
     Reflect::set(&host, &"call".into(), call.as_ref()).map_err(js_error)?;
     let imports = Object::new();
     Reflect::set(&imports, &"refmd".into(), &host).map_err(js_error)?;
+    let wasi = build_wasi_imports()?;
+    Reflect::set(&imports, &"wasi_snapshot_preview1".into(), &wasi).map_err(js_error)?;
     // The closure lives as long as the worker, which runs one instance.
     call.forget();
     let result =
@@ -152,6 +162,7 @@ async fn instantiate(data: &JsValue) -> Result<(), PluginError> {
             .dyn_into::<Function>()
             .map_err(|_| PluginError::invalid(format!("missing export {name}")))
     };
+    let init_fn = field(&exports, "_initialize").dyn_into::<Function>().ok();
     let exports = Exports {
         memory: field(&exports, "memory")
             .dyn_into()
@@ -163,8 +174,14 @@ async fn instantiate(data: &JsValue) -> Result<(), PluginError> {
     STATE.with(|state| {
         if let Some(state) = state.borrow_mut().as_mut() {
             state.exports = Some(exports);
+            state.logs.begin_request();
         }
     });
+    // Call WASI Preview 1 reactor `_initialize()` once if exported.
+    if let Some(init) = init_fn {
+        init.call0(&JsValue::NULL).map_err(js_error)?;
+        flush_logs_to_page();
+    }
     Ok(())
 }
 
@@ -199,9 +216,12 @@ fn request(data: &JsValue) {
                 .begin(method, &request["params"], documents);
             state.services.budget = HostBudget::begin(js_sys::Date::now());
             state.services.exhausted = None;
+            state.logs.begin_request();
         }
     });
-    match send(request.as_bytes()) {
+    let outcome = send(request.as_bytes());
+    flush_logs_to_page();
+    match outcome {
         Ok(response) => post(&[
             ("kind", "response".into()),
             ("id", id),
@@ -480,4 +500,293 @@ impl Services for WorkerServices {
     fn ssh_keygen(&mut self, request: &Value) -> Result<Value, PluginError> {
         self.page("ssh.keygen", request.clone())
     }
+}
+
+fn flush_logs_to_page() {
+    let entries = STATE.with(|state| {
+        state
+            .borrow_mut()
+            .as_mut()
+            .map(|s| s.logs.drain())
+            .unwrap_or_default()
+    });
+    if entries.is_empty() {
+        return;
+    }
+    let payload: Vec<Value> = entries
+        .into_iter()
+        .map(|entry| {
+            json!({
+                "stream": entry.stream.as_str(),
+                "message": entry.message,
+            })
+        })
+        .collect();
+    if let Ok(encoded) = serde_json::to_string(&payload) {
+        post(&[("kind", "logs".into()), ("entries", encoded.into())]);
+    }
+}
+
+fn worker_memory() -> Option<WebAssembly::Memory> {
+    STATE.with(|state| Some(state.borrow().as_ref()?.exports.as_ref()?.memory.clone()))
+}
+
+fn wasi_write_u32(ptr: i32, value: u32) -> i32 {
+    let Some(memory) = worker_memory() else {
+        return errno::FAULT;
+    };
+    if write(&memory, ptr as u32, &value.to_le_bytes()).is_err() {
+        return errno::FAULT;
+    }
+    errno::SUCCESS
+}
+
+fn wasi_write_u64(ptr: i32, value: u64) -> i32 {
+    let Some(memory) = worker_memory() else {
+        return errno::FAULT;
+    };
+    if write(&memory, ptr as u32, &value.to_le_bytes()).is_err() {
+        return errno::FAULT;
+    }
+    errno::SUCCESS
+}
+
+/// Builds the browser-side `wasi_snapshot_preview1` import object mirroring
+/// `native::wasi` (CSPRNG, 1 ms quantized clocks, stdout/stderr log capture,
+/// empty argv/env, and explicit denial of host filesystem & sockets).
+fn build_wasi_imports() -> Result<Object, PluginError> {
+    let wasi = Object::new();
+
+    macro_rules! bind {
+        ($name:expr, $closure:expr) => {{
+            let c = $closure;
+            Reflect::set(&wasi, &JsValue::from_str($name), c.as_ref()).map_err(js_error)?;
+            c.forget();
+        }};
+    }
+
+    // 1. Web Crypto CSPRNG (`random_get`), chunked to 65536 bytes per spec.
+    bind!(
+        "random_get",
+        Closure::<dyn FnMut(i32, i32) -> i32>::new(|buf_ptr: i32, buf_len: i32| {
+            let len = buf_len as u32 as usize;
+            if len > MAX_RANDOM_BYTES {
+                return errno::INVAL;
+            }
+            let Some(memory) = worker_memory() else {
+                return errno::FAULT;
+            };
+            let Ok(crypto) = scope().crypto() else {
+                return errno::NOSYS;
+            };
+            let mut buf = vec![0u8; len];
+            for chunk in buf.chunks_mut(65_536) {
+                if crypto.get_random_values_with_u8_array(chunk).is_err() {
+                    return errno::NOSYS;
+                }
+            }
+            if write(&memory, buf_ptr as u32, &buf).is_err() {
+                return errno::FAULT;
+            }
+            errno::SUCCESS
+        })
+    );
+
+    // 2. Quantized clocks (`clock_time_get`, `clock_res_get`).
+    bind!(
+        "clock_time_get",
+        Closure::<dyn FnMut(i32, i64, i32) -> i32>::new(
+            |clock_id: i32, _precision: i64, time_out: i32| {
+                let ns = match clock_id {
+                    clock::REALTIME => (js_sys::Date::now().max(0.0) * 1_000_000.0) as u64,
+                    clock::MONOTONIC => {
+                        let started = STATE.with(|s| {
+                            s.borrow()
+                                .as_ref()
+                                .map(|st| st.started_ms)
+                                .unwrap_or_else(js_sys::Date::now)
+                        });
+                        ((js_sys::Date::now() - started).max(0.0) * 1_000_000.0) as u64
+                    }
+                    _ => return errno::INVAL,
+                };
+                wasi_write_u64(time_out, quantize_ns(ns))
+            }
+        )
+    );
+    bind!(
+        "clock_res_get",
+        Closure::<dyn FnMut(i32, i32) -> i32>::new(|clock_id: i32, res_out: i32| {
+            if !matches!(clock_id, clock::REALTIME | clock::MONOTONIC) {
+                return errno::INVAL;
+            }
+            wasi_write_u64(res_out, CLOCK_QUANTUM_NS)
+        })
+    );
+
+    // 3. Stdout/stderr diagnostic logging (`fd_write`, `fd_fdstat_get`).
+    bind!(
+        "fd_write",
+        Closure::<dyn FnMut(i32, i32, i32, i32) -> i32>::new(
+            |fd: i32, iovs_ptr: i32, iovs_len: i32, nwritten_out: i32| {
+                let stream = match fd {
+                    1 => LogStream::Stdout,
+                    2 => LogStream::Stderr,
+                    _ => return errno::BADF,
+                };
+                let count = (iovs_len as u32 as usize).min(MAX_IOVS);
+                let Some(memory) = worker_memory() else {
+                    return errno::FAULT;
+                };
+                let Ok(iov_bytes) = read(&memory, iovs_ptr as u32, (count * 8) as u32) else {
+                    return errno::FAULT;
+                };
+                let mut total_written: u32 = 0;
+                let mut collected = Vec::new();
+                for chunk in iov_bytes.as_chunks::<8>().0 {
+                    let ptr = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+                    let len = u32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]);
+                    if len == 0 {
+                        continue;
+                    }
+                    let safe_len = len.min(64 * 1024);
+                    let Ok(slice) = read(&memory, ptr, safe_len) else {
+                        return errno::FAULT;
+                    };
+                    collected.extend_from_slice(&slice);
+                    total_written = total_written.saturating_add(len);
+                }
+                STATE.with(|state| {
+                    if let Some(st) = state.borrow_mut().as_mut() {
+                        st.logs.push_bytes(stream, &collected);
+                    }
+                });
+                wasi_write_u32(nwritten_out, total_written)
+            }
+        )
+    );
+    bind!(
+        "fd_fdstat_get",
+        Closure::<dyn FnMut(i32, i32) -> i32>::new(|fd: i32, stat_out: i32| {
+            if !matches!(fd, 1 | 2) {
+                return errno::BADF;
+            }
+            let Some(memory) = worker_memory() else {
+                return errno::FAULT;
+            };
+            if write(&memory, stat_out as u32, &stdio_fdstat_bytes()).is_err() {
+                return errno::FAULT;
+            }
+            errno::SUCCESS
+        })
+    );
+
+    // 4. Empty argv & env (zero host leakage).
+    bind!(
+        "args_sizes_get",
+        Closure::<dyn FnMut(i32, i32) -> i32>::new(|argc_out: i32, buf_size_out: i32| {
+            let rc = wasi_write_u32(argc_out, 0);
+            if rc != errno::SUCCESS {
+                return rc;
+            }
+            wasi_write_u32(buf_size_out, 0)
+        })
+    );
+    bind!(
+        "args_get",
+        Closure::<dyn FnMut(i32, i32) -> i32>::new(|_: i32, _: i32| errno::SUCCESS)
+    );
+    bind!(
+        "environ_sizes_get",
+        Closure::<dyn FnMut(i32, i32) -> i32>::new(|count_out: i32, buf_size_out: i32| {
+            let rc = wasi_write_u32(count_out, 0);
+            if rc != errno::SUCCESS {
+                return rc;
+            }
+            wasi_write_u32(buf_size_out, 0)
+        })
+    );
+    bind!(
+        "environ_get",
+        Closure::<dyn FnMut(i32, i32) -> i32>::new(|_: i32, _: i32| errno::SUCCESS)
+    );
+
+    // 5. Process exit -> JS throw (caught as clean plugin error).
+    bind!(
+        "proc_exit",
+        Closure::<dyn FnMut(i32) -> Result<(), JsValue>>::new(|code: i32| {
+            Err(JsValue::from_str(&format!(
+                "plugin exited with status {code}"
+            )))
+        })
+    );
+
+    // 6. Scheduler helpers (`sched_yield`, clock-only `poll_oneoff`).
+    bind!(
+        "sched_yield",
+        Closure::<dyn FnMut() -> i32>::new(|| errno::SUCCESS)
+    );
+    bind!(
+        "poll_oneoff",
+        Closure::<dyn FnMut(i32, i32, i32, i32) -> i32>::new(
+            |in_ptr: i32, out_ptr: i32, nsubscriptions: i32, nevents_out: i32| {
+                let count = nsubscriptions as u32 as usize;
+                if count == 0 || count > 16 {
+                    return errno::INVAL;
+                }
+                let Some(memory) = worker_memory() else {
+                    return errno::FAULT;
+                };
+                let Ok(subs) = read(&memory, in_ptr as u32, (count * 48) as u32) else {
+                    return errno::FAULT;
+                };
+                let mut events = vec![0u8; count * 32];
+                for (idx, sub) in subs.as_chunks::<48>().0.iter().enumerate() {
+                    if sub[8] != 0 {
+                        return errno::NOSYS;
+                    }
+                    events[idx * 32..idx * 32 + 8].copy_from_slice(&sub[0..8]);
+                }
+                if write(&memory, out_ptr as u32, &events).is_err() {
+                    return errno::FAULT;
+                }
+                wasi_write_u32(nevents_out, count as u32)
+            }
+        )
+    );
+
+    // 7. Explicit deny stubs for filesystem & sockets. In JavaScript, a 0-arg
+    // function ignores extra arguments passed by WebAssembly, keeping arity-9
+    // imports like `path_open` clean within wasm-bindgen's closure trait bounds.
+    let bind_const = |name: &str, code: i32| -> Result<(), PluginError> {
+        let c = Closure::<dyn FnMut() -> i32>::new(move || code);
+        Reflect::set(&wasi, &JsValue::from_str(name), c.as_ref()).map_err(js_error)?;
+        c.forget();
+        Ok(())
+    };
+    for (name, code) in [
+        ("fd_prestat_get", errno::BADF),
+        ("fd_prestat_dir_name", errno::BADF),
+        ("fd_close", errno::BADF),
+        ("fd_read", errno::BADF),
+        ("fd_seek", errno::SPIPE),
+        ("fd_filestat_get", errno::BADF),
+        ("fd_fdstat_set_flags", errno::NOSYS),
+        ("fd_sync", errno::SUCCESS),
+        ("path_open", errno::ACCES),
+        ("path_filestat_get", errno::ACCES),
+        ("path_create_directory", errno::ACCES),
+        ("path_unlink_file", errno::ACCES),
+        ("path_remove_directory", errno::ACCES),
+        ("path_rename", errno::ACCES),
+        ("path_readlink", errno::ACCES),
+        ("sock_accept", errno::NOSYS),
+        ("sock_recv", errno::NOSYS),
+        ("sock_send", errno::NOSYS),
+        ("sock_shutdown", errno::NOSYS),
+    ] {
+        bind_const(name, code)?;
+    }
+
+    Ok(wasi)
 }

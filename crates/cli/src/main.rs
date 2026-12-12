@@ -10,6 +10,7 @@ mod editor;
 mod error;
 mod mcp;
 mod path;
+mod plugin;
 mod remote;
 mod settings;
 mod share;
@@ -283,6 +284,9 @@ enum Command {
     /// Installs or prints the built-in AI agent skill (`SKILL.md`).
     #[command(subcommand)]
     Skill(skill::SkillCommand),
+    /// Scaffolds, packs, and inspects RefMD WebAssembly plugins (Rust, Go, TypeScript).
+    #[command(subcommand)]
+    Plugin(plugin::PluginCommand),
 }
 
 #[derive(Args)]
@@ -634,9 +638,12 @@ fn run(cli: Cli) -> Result<Report, CliError> {
     if let Command::Skill(command) = cli.command {
         return skill::run(command);
     }
+    if let Command::Plugin(command) = cli.command {
+        return plugin::run(command);
+    }
     let context = Context::new(&cli.global)?;
     match cli.command {
-        Command::Skill(_) => unreachable!(),
+        Command::Skill(_) | Command::Plugin(_) => unreachable!(),
         Command::Login {
             browser,
             recovery_key,

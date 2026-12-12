@@ -17,6 +17,7 @@ use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::component::label::Label;
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
@@ -43,6 +44,12 @@ pub trait PluginAdmin {
     fn pick_module(&self, window: &mut Window, cx: &mut App) -> Reply<Option<Vec<u8>>>;
     /// A plugin was turned on or off, which the previews' renderers follow.
     fn enabled_changed(&self, plugin: &Installed, enabled: bool, cx: &mut App);
+    /// Recent stdout/stderr diagnostic logs captured from a Micro-WASI plugin.
+    fn logs(&self, _plugin: &str) -> Vec<refmd_plugins::wasi::LogEntry> {
+        Vec::new()
+    }
+    /// Clears captured diagnostic logs for `plugin`.
+    fn clear_logs(&self, _plugin: &str) {}
 }
 
 pub enum PluginsEvent {
@@ -1080,6 +1087,69 @@ impl PluginsPanel {
             .when(
                 self.uninstalling.as_deref() == Some(plugin.manifest.id.as_str()),
                 |this| this.child(self.render_uninstall(index, plugin, cx)),
+            )
+            .when_some(
+                {
+                    let entries = self.admin.logs(&plugin.manifest.id);
+                    (!entries.is_empty()).then_some(entries)
+                },
+                |this, entries| {
+                    let clear_id = plugin.manifest.id.clone();
+                    let text: String = entries
+                        .iter()
+                        .map(|e| format!("[{}] {}", e.stream.as_str(), e.message))
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    this.child(
+                        v_flex()
+                            .w_full()
+                            .gap_1()
+                            .pt_2()
+                            .border_t_1()
+                            .border_color(cx.theme().border)
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        Label::new(tr_with(
+                                            "plugins.logs_title",
+                                            &[("count", &entries.len().to_string())],
+                                        ))
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD),
+                                    )
+                                    .child(
+                                        Button::new(SharedString::from(format!(
+                                            "clear-plugin-logs-{index}"
+                                        )))
+                                        .ghost()
+                                        .xsmall()
+                                        .label(tr("plugins.logs_clear"))
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.admin.clear_logs(&clear_id);
+                                                cx.notify();
+                                            }),
+                                        ),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .w_full()
+                                    .max_h(px(160.))
+                                    .overflow_y_scrollbar()
+                                    .p_2()
+                                    .rounded(cx.theme().radius)
+                                    .bg(cx.theme().secondary)
+                                    .text_xs()
+                                    .font_family(cx.theme().mono_font_family.clone())
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(text),
+                            ),
+                    )
+                },
             )
             .into_any_element()
     }
