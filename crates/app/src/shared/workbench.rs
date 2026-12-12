@@ -273,6 +273,15 @@ pub trait Hooks: Backend + super::manage::Manage + super::comments::Comments + S
         None
     }
 
+    /// The client's plugin block renderer (`mermaid`, `math`, and any enabled
+    /// `render` plugins), used when exporting documents with rendered blocks.
+    fn block_renderer(
+        _backend: &Rc<Self>,
+        _cx: &mut App,
+    ) -> Option<std::sync::Arc<dyn super::preview::BlockRenderer>> {
+        None
+    }
+
     /// Saves an attachment's contents, which the user agreed to write
     /// without encryption, where the user chooses.
     fn save_attachment(

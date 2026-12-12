@@ -225,6 +225,13 @@ impl Hooks for Backend {
         ))
     }
 
+    fn block_renderer(
+        _backend: &std::rc::Rc<Self>,
+        cx: &mut App,
+    ) -> Option<std::sync::Arc<dyn crate::shared::preview::BlockRenderer>> {
+        Some(std::sync::Arc::new(super::preview::Renderers::global(cx)))
+    }
+
     /// Saves an attachment where the user chooses.
     fn save_attachment(
         _: &mut Workbench,

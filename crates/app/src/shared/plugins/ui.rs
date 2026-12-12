@@ -1313,26 +1313,57 @@ impl<B: Hooks> Workbench<B> {
                 editor.body().read(cx).value().to_string(),
             )
         };
-        let is_pdf = processor.id == "export-pdf"
-            || matches!(&processor.kind, ProcessorKind::Export { extension } if extension.eq_ignore_ascii_case("pdf"));
+        let ext = match &processor.kind {
+            ProcessorKind::Export { extension } => extension.to_ascii_lowercase(),
+            _ => String::new(),
+        };
+        let is_pdf = processor.id == "export-pdf" || ext == "pdf";
+        let is_html = processor.id == "export-html" || ext == "html" || ext == "htm";
+        let is_text_only = matches!(processor.id.as_str(), "export-txt" | "export-rst")
+            || matches!(ext.as_str(), "txt" | "rst");
+        let skip_math_raster = matches!(processor.id.as_str(), "export-latex" | "export-typst")
+            || matches!(ext.as_str(), "tex" | "typ");
+        let prefer_svg = is_html;
+
         let theme_json = crate::shared::export_context::capture_theme_json(cx);
         let options_json = export_options.to_json(crate::i18n::current().tag());
+        let diagram_bg =
+            crate::shared::export_context::diagram_bg_rgb(export_options.theme_mode, cx);
+        let plugin_theme =
+            crate::shared::export_context::plugin_render_theme(export_options.theme_mode, cx);
         let fonts_fut =
             is_pdf.then(|| crate::shared::export_context::collect_pdf_fonts(&title, &text, cx));
         let backend = self.backend.clone();
         let attachment_source = B::attachment_source(&self.backend);
+        let block_renderer = (!is_text_only)
+            .then(|| B::block_renderer(&self.backend, cx))
+            .flatten();
         let name = processor.title.clone();
         cx.spawn_in(window, async move |this, cx| {
             let fonts = match fonts_fut {
                 Some(fut) => Some(fut.await),
                 None => None,
             };
-            let (rewritten_text, media) = crate::shared::export_context::prepare_export_media(
+            let (rewritten_text, mut media) = crate::shared::export_context::prepare_export_media(
                 workspace,
                 resource,
                 &text,
                 &backend,
                 attachment_source,
+                prefer_svg,
+                diagram_bg,
+                cx,
+            )
+            .await;
+            let rewritten_text = crate::shared::export_context::render_plugin_blocks_for_export(
+                rewritten_text,
+                block_renderer,
+                plugin_theme,
+                diagram_bg,
+                prefer_svg,
+                skip_math_raster,
+                &mut media,
+                cx,
             )
             .await;
             let result = processing::export_with_context(

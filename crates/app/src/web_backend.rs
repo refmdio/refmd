@@ -1639,6 +1639,13 @@ impl<T: Transport> Hooks for WebBackend<T> {
         Some(Rc::new(attachments::WebAttachments::new(backend)))
     }
 
+    fn block_renderer(
+        backend: &Rc<Self>,
+        _cx: &mut gpui_kit::App,
+    ) -> Option<std::sync::Arc<dyn crate::shared::preview::BlockRenderer>> {
+        backend.renderer.borrow().clone()
+    }
+
     /// Offers an attachment as a download.
     fn save_attachment(
         _: &mut Workbench<Self>,

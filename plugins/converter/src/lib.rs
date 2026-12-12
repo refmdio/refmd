@@ -13,13 +13,15 @@ use std::io;
 use base64ct::{Base64, Encoding as _};
 use refmd_plugin_sdk::{Error, Plugin};
 use serde_json::{Value, json};
+use weavon::charts::{ChartOptions, expand_charts};
+use weavon::diagrams::{DiagramOptions, DiagramOutput, expand_diagrams};
 use weavon::formats;
 use weavon::templates::Template;
 use weavon_ast::{MetaValue, drop_deep};
 use weavon_core::{
-    CompatMode, Context, HighlightMethod, Host, Limits, LoadedFile, MediaItem, Output, Reader,
-    ReaderOptions, Source, SourceMap, Sources, Text, WriterOptions, is_safe_media_segment,
-    templates::Val,
+    CompatMode, Context, Extension, HighlightMethod, Host, HtmlMathMethod, Limits, LoadedFile,
+    MediaItem, Output, Reader, ReaderOptions, Source, SourceMap, Sources, Text, WriterOptions,
+    is_safe_media_segment, templates::Val,
 };
 use weavon_wasm::api::{CODE_OK, convert};
 
@@ -318,13 +320,16 @@ fn run_export(
     }
 
     // For HTML standalone output, inline attached images as data URIs so the
-    // downloaded single `.html` file renders images completely offline.
+    // downloaded single `.html` file renders images completely offline. Also
+    // normalize any unrendered ```math fenced blocks to `$$...$$` display math
+    // so TeX math renders across PDF, HTML, EPUB, DOCX, LaTeX, and Typst.
+    let normalized_math = normalize_math_code_blocks(text);
     let prepared_text: String;
     let source_text = if is_html && !media.is_empty() {
-        prepared_text = inline_media_data_uris(text, media);
+        prepared_text = inline_media_data_uris(&normalized_math, media);
         prepared_text.as_str()
     } else {
-        text
+        normalized_math.as_str()
     };
 
     let from_spec = formats::format_spec_with_mode("gfm", mode);
@@ -332,6 +337,8 @@ fn run_export(
     reader_options.extensions = from_spec
         .extensions_with_mode(mode)
         .map_err(|e| Error::invalid(e.to_string()))?;
+    reader_options.extensions.enable(Extension::TexMathDollars);
+    reader_options.extensions.enable(Extension::TexMathGfm);
     reader_options.standalone = standalone || is_pdf || is_epub;
     reader_options.native_features = true;
 
@@ -372,11 +379,29 @@ fn run_export(
     let mut writer_options = WriterOptions::default();
     writer_options.native_features = true;
     writer_options.table_of_contents = options.toc;
+    writer_options.html_math_method = HtmlMathMethod::MathSvg;
     if !is_pdf {
         let to_spec = formats::format_spec_with_mode(to, mode);
         writer_options.extensions = to_spec
             .extensions_with_mode(mode)
             .map_err(|e| Error::invalid(e.to_string()))?;
+    }
+
+    // Expand any remaining Mermaid diagrams or charts natively via `weavon`
+    // when the client's plugin renderer did not already replace them.
+    if (is_pdf || is_html || is_epub || matches!(to, "docx" | "odt"))
+        && let Some(output) = DiagramOutput::for_writer(to)
+    {
+        let diagrams = DiagramOptions {
+            output,
+            ..DiagramOptions::default()
+        };
+        let _ = expand_diagrams(&mut doc, &diagrams, &mut context);
+        let charts = ChartOptions {
+            output,
+            ..ChartOptions::default()
+        };
+        let _ = expand_charts(&mut doc, &charts, &mut context);
     }
 
     if is_pdf || is_html || is_epub {
@@ -559,6 +584,60 @@ fn default_template(writer: &str, mode: CompatMode) -> Result<Option<Template>, 
     let compiled = Template::compile(writer, source, 128, &mut load)
         .map_err(|e| Error::invalid(format!("failed to compile template: {e}")))?;
     Ok(Some(compiled))
+}
+
+/// Converts unfenced/unrendered ` ```math ` code blocks into `$$ ... $$`
+/// display math so Pandoc/Weavon renders them natively in PDF, HTML, EPUB,
+/// DOCX, LaTeX, and Typst even when no math plugin ran ahead of export.
+fn normalize_math_code_blocks(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut lines = text.split_inclusive('\n').peekable();
+    while let Some(line) = lines.next() {
+        let trimmed = line.trim_start();
+        let fence_char = if trimmed.starts_with("```") {
+            Some('`')
+        } else if trimmed.starts_with("~~~") {
+            Some('~')
+        } else {
+            None
+        };
+        if let Some(fc) = fence_char {
+            let fence_len = trimmed.chars().take_while(|&c| c == fc).count();
+            let info = trimmed[fence_len..].trim();
+            if info.eq_ignore_ascii_case("math") {
+                let indent_len = line.len() - trimmed.len();
+                let indent = &line[..indent_len];
+                let mut body = String::new();
+                let mut closed = false;
+                for next_line in lines.by_ref() {
+                    let nt = next_line.trim_start();
+                    let close_len = nt.chars().take_while(|&c| c == fc).count();
+                    if close_len >= fence_len && nt[close_len..].trim().is_empty() {
+                        closed = true;
+                        break;
+                    }
+                    body.push_str(next_line);
+                }
+                if closed {
+                    out.push_str(indent);
+                    out.push_str("$$\n");
+                    out.push_str(&body);
+                    if !body.ends_with('\n') {
+                        out.push('\n');
+                    }
+                    out.push_str(indent);
+                    out.push_str("$$\n");
+                    continue;
+                } else {
+                    out.push_str(line);
+                    out.push_str(&body);
+                    continue;
+                }
+            }
+        }
+        out.push_str(line);
+    }
+    out
 }
 
 /// Replaces media paths in Markdown image links (`![](path)`) with inline
@@ -845,6 +924,76 @@ mod tests {
                 "expected Japanese text to survive PDF round-trip, got: {extracted}"
             );
         }
+    }
+
+    #[test]
+    fn exports_math_svg_diagrams_and_embedded_images_in_html_and_pdf() {
+        let mut plugin = Converter;
+        // Minimal valid 1x1 red PNG.
+        let png_1x1: &[u8] = &[
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48,
+            0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00,
+            0x00, 0x90, 0x77, 0x53, 0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41, 0x54, 0x08,
+            0xD7, 0x63, 0xF8, 0xCF, 0xC0, 0x00, 0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D,
+            0xB0, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+        ];
+        let sample = "# Math & Media\n\n\
+            Inline math: $E = mc^2$.\n\n\
+            ```math\n\\int_0^\\infty e^{-x^2}\\,dx = \\frac{\\sqrt{\\pi}}{2}\n```\n\n\
+            ```mermaid\nflowchart LR\n  A[Start] --> B[Done]\n```\n\n\
+            ![Pixel](attachments/pixel.png)\n";
+
+        let media = json!({
+            "attachments/pixel.png": Base64::encode_string(png_1x1),
+        });
+
+        let html_res = plugin
+            .handle(
+                "process.export",
+                json!({
+                    "processor": "export-html",
+                    "document": "doc-media",
+                    "title": "Math & Media",
+                    "text": sample,
+                    "options": { "theme_mode": "app" },
+                    "theme": sample_dark_theme(),
+                    "media": media,
+                }),
+            )
+            .expect("html with math/mermaid/image");
+        let html =
+            String::from_utf8(Base64::decode_vec(html_res["content"].as_str().unwrap()).unwrap())
+                .unwrap();
+        assert!(
+            html.contains("<svg"),
+            "expected MathSvg / Mermaid SVG in HTML"
+        );
+        assert!(
+            html.contains("data:image/png;base64,"),
+            "expected inlined PNG data URI in standalone HTML"
+        );
+
+        let pdf_res = plugin
+            .handle(
+                "process.export",
+                json!({
+                    "processor": "export-pdf",
+                    "document": "doc-media",
+                    "title": "Math & Media",
+                    "text": sample,
+                    "options": { "theme_mode": "print", "page_size": "a4" },
+                    "theme": sample_dark_theme(),
+                    "media": media,
+                }),
+            )
+            .expect("pdf with math/mermaid/image");
+        let pdf_bytes = Base64::decode_vec(pdf_res["content"].as_str().unwrap()).unwrap();
+        assert!(pdf_bytes.starts_with(b"%PDF-1.7"));
+        let pdf_lossy = String::from_utf8_lossy(&pdf_bytes);
+        assert!(
+            pdf_lossy.contains("/Subtype /Image"),
+            "expected embedded PNG image XObject in PDF"
+        );
     }
 
     #[test]

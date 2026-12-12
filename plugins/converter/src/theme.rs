@@ -617,6 +617,8 @@ pub fn build_web_css(theme: &ExportTheme, mode: ThemeMode) -> String {
          thead th {{ background: var(--refmd-surface); font-weight: 600; }}\n\
          hr {{ border: none; border-top: 1px solid var(--refmd-border); margin: 2em 0; }}\n\
          img {{ max-width: 100%; height: auto; border-radius: 6px; }}\n\
+         span.math svg, div.math svg {{ max-width: 100%; height: auto; fill: currentColor; color: var(--refmd-fg); }}\n\
+         div.math {{ overflow-x: auto; padding: 0.4rem 0; text-align: center; }}\n\
          nav#TOC {{\n\
          \x20 background: var(--refmd-surface);\n\
          \x20 border: 1px solid var(--refmd-border);\n\

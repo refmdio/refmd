@@ -4,20 +4,27 @@
 
 use std::collections::BTreeMap;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
 
 use base64ct::{Base64, Encoding as _};
 use futures::future::LocalBoxFuture;
 use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::{App, Hsla, Rgba};
+use gpui_kit::{App, AppContext as _, AsyncApp, Hsla, ImageFormat, Rgba};
 use serde_json::{Value, json};
 
 use super::attachments::{AttachmentKind, AttachmentSource};
 use super::backend::Backend;
 use super::model::ItemId;
-use super::preview::attachment_key;
+use super::preview::{BlockRenderer, Rendered, attachment_key};
+use super::publish;
 
 /// Maximum total decoded bytes of attached images embedded into a single export (24 MiB).
 const MAX_EXPORT_MEDIA_BYTES: usize = 24 * 1024 * 1024;
+/// Polling interval while waiting for plugin block renderers during export.
+const EXPORT_RENDER_STEP: Duration = Duration::from_millis(100);
+/// Maximum polling steps (15 seconds) while waiting for plugin block renderers.
+const EXPORT_RENDER_STEPS: usize = 150;
 /// Maximum single system font file read on Desktop for PDF fallback embedding (24 MiB).
 #[cfg(not(target_arch = "wasm32"))]
 const MAX_DESKTOP_FONT_BYTES: u64 = 24 * 1024 * 1024;
@@ -101,14 +108,32 @@ impl DocumentExportOptions {
 
 /// Converts a GPUI `Hsla` color to a 6-digit `#rrggbb` hex string.
 fn hex_rgb(color: Hsla) -> String {
+    let [r, g, b] = rgb_u8(color);
+    format!("#{r:02x}{g:02x}{b:02x}")
+}
+
+fn rgb_u8(color: Hsla) -> [u8; 3] {
     let rgba = Rgba::from(color);
     let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-    format!(
-        "#{:02x}{:02x}{:02x}",
-        byte(rgba.r),
-        byte(rgba.g),
-        byte(rgba.b)
-    )
+    [byte(rgba.r), byte(rgba.g), byte(rgba.b)]
+}
+
+/// Returns the background RGB `[r, g, b]` to paint behind rasterized diagrams
+/// and SVG attachments for `mode`.
+pub fn diagram_bg_rgb(mode: ExportThemeMode, cx: &App) -> [u8; 3] {
+    match mode {
+        ExportThemeMode::App => rgb_u8(cx.theme().background),
+        ExportThemeMode::Print | ExportThemeMode::Plain => [255, 255, 255],
+    }
+}
+
+/// Returns the JSON theme descriptor passed to plugin block renderers
+/// (`mermaid`, `math`, etc.) so rendered diagrams match `mode`.
+pub fn plugin_render_theme(mode: ExportThemeMode, cx: &App) -> String {
+    match mode {
+        ExportThemeMode::App => super::plugins::view_theme(cx).to_string(),
+        ExportThemeMode::Print | ExportThemeMode::Plain => r#"{"mode":"light"}"#.to_owned(),
+    }
 }
 
 /// Extracts the active RefMD theme palette (UI + syntax colors + fonts) as JSON
@@ -211,15 +236,130 @@ pub fn collect_pdf_fonts(title: &str, text: &str, cx: &mut App) -> LocalBoxFutur
     }
 }
 
-/// Resolves attached image references in `text` (`![...](./attachments/...)` or
-/// `![...](attachments/...)`), normalizing their Markdown paths to
-/// `attachments/<name>` and returning the base64-encoded image map for `media`.
+/// Renders fenced code blocks handled by enabled `render` plugins (`mermaid`,
+/// `math`, `canvas`, `bases`, or any third-party block renderer) into `media`
+/// entries and replaces each rendered block with a Markdown image link.
+///
+/// For HTML exports (`prefer_svg == true`), crisp vector SVGs are preserved;
+/// for PDF / DOCX / EPUB / ODT (`prefer_svg == false`), SVGs are rasterized to
+/// 2x HiDPI PNGs on `diagram_bg` so CJK labels and complex filters render
+/// reliably across all viewers. When `skip_math` is true (e.g. LaTeX / Typst),
+/// `math` blocks are left as text so the exporter turns them into native math.
+#[allow(clippy::too_many_arguments)]
+pub async fn render_plugin_blocks_for_export(
+    text: String,
+    renderer: Option<Arc<dyn BlockRenderer>>,
+    theme_str: String,
+    diagram_bg: [u8; 3],
+    prefer_svg: bool,
+    skip_math: bool,
+    media: &mut BTreeMap<String, String>,
+    cx: &AsyncApp,
+) -> String {
+    let Some(renderer) = renderer else {
+        return text;
+    };
+    let blocks: Vec<publish::CodeBlock> = publish::code_blocks(&text)
+        .into_iter()
+        .filter(|block| {
+            if skip_math && block.language.eq_ignore_ascii_case("math") {
+                return false;
+            }
+            renderer.renders(&block.language)
+        })
+        .collect();
+    if blocks.is_empty() {
+        return text;
+    }
+
+    enum RenderedAsset {
+        Svg(Vec<u8>),
+        Png(Vec<u8>),
+    }
+
+    let mut drawn: Vec<Option<Result<RenderedAsset, String>>> =
+        (0..blocks.len()).map(|_| None).collect();
+    for step in 0..=EXPORT_RENDER_STEPS {
+        let mut waiting = false;
+        for (block, slot) in blocks.iter().zip(drawn.iter_mut()) {
+            if slot.is_some() {
+                continue;
+            }
+            match renderer.get(&block.language, &block.source, &theme_str) {
+                Rendered::Pending if step < EXPORT_RENDER_STEPS => waiting = true,
+                Rendered::Pending => *slot = Some(Err("timed out".to_owned())),
+                Rendered::Failed(err) => *slot = Some(Err(err)),
+                Rendered::View { .. } => *slot = Some(Err("interactive view".to_owned())),
+                Rendered::Image(image, _, _) => {
+                    let asset = if prefer_svg && image.format() == ImageFormat::Svg {
+                        Ok(RenderedAsset::Svg(image.bytes().to_vec()))
+                    } else if image.format() == ImageFormat::Png {
+                        Ok(RenderedAsset::Png(image.bytes().to_vec()))
+                    } else if image.format() == ImageFormat::Svg {
+                        let image = image.clone();
+                        cx.background_spawn(async move {
+                            publish::svg_to_png_on(image.bytes(), diagram_bg)
+                                .map(RenderedAsset::Png)
+                        })
+                        .await
+                    } else {
+                        Err("unsupported format".to_owned())
+                    };
+                    *slot = Some(asset);
+                }
+            }
+        }
+        if !waiting {
+            break;
+        }
+        cx.background_executor().timer(EXPORT_RENDER_STEP).await;
+    }
+
+    let mut replacements: Vec<(std::ops::Range<usize>, String)> = Vec::new();
+    let mut total_added = 0usize;
+    for (idx, (block, slot)) in blocks.into_iter().zip(drawn).enumerate() {
+        let Some(Ok(asset)) = slot else {
+            continue;
+        };
+        let (ext, bytes) = match asset {
+            RenderedAsset::Svg(b) => ("svg", b),
+            RenderedAsset::Png(b) => ("png", b),
+        };
+        if bytes.is_empty() || total_added.saturating_add(bytes.len()) > MAX_EXPORT_MEDIA_BYTES {
+            continue;
+        }
+        total_added += bytes.len();
+        let path = format!("rendered/block-{idx}.{ext}");
+        media.insert(path.clone(), Base64::encode_string(&bytes));
+        let alt = publish::alt_text(&block.language, &block.source);
+        replacements.push((block.range, format!("![{alt}]({path})")));
+    }
+
+    let mut out = text;
+    for (range, replacement) in replacements.into_iter().rev() {
+        out.replace_range(range, &replacement);
+    }
+    out
+}
+
+/// Resolves attached image references in `text` — both Markdown image links
+/// (`![...](./attachments/...)`) and Wiki image embeds (`![[image.png]]` /
+/// `![[image.png|caption]]`) — normalizing their paths to `attachments/<name>`
+/// and populating `media` with base64-encoded image bytes.
+///
+/// When `prefer_svg` is false (PDF / DOCX / EPUB / ODT), attached `.svg` files
+/// are rasterized to 2x PNG on `diagram_bg` so Japanese `<text>` and filters
+/// render accurately across all target viewers.
+#[allow(clippy::too_many_arguments)]
 pub async fn prepare_export_media<B: Backend>(
     workspace: ItemId,
     resource: ItemId,
     text: &str,
     backend: &Rc<B>,
     attachment_source: Option<Rc<dyn AttachmentSource>>,
+    prefer_svg: bool,
+    diagram_bg: [u8; 3],
+    cx: &AsyncApp,
 ) -> (String, BTreeMap<String, String>) {
     let Some(source) = attachment_source else {
         return (text.to_owned(), BTreeMap::new());
@@ -233,37 +373,90 @@ pub async fn prepare_export_media<B: Backend>(
     }
 
     let mut referenced: BTreeMap<String, ItemId> = BTreeMap::new();
-    let rewritten = rewrite_attachment_images(text, |url| {
-        let key = attachment_key(url)?;
-        let id = *attachments.get(key)?;
-        let file_name = key.strip_prefix("attachments/").unwrap_or(key);
-        if AttachmentKind::of(file_name, None) != AttachmentKind::Image {
-            return None;
-        }
+    let mut rewritten = rewrite_attachment_images(text, &attachments, |key, id| {
         referenced.insert(key.to_owned(), id);
-        Some(key.to_owned())
     });
 
     let mut media = BTreeMap::new();
     let mut total_bytes = 0usize;
-    for (key, id) in referenced {
-        if let Ok(Some(bytes)) = source.data(workspace, id).await {
-            if bytes.is_empty() || total_bytes.saturating_add(bytes.len()) > MAX_EXPORT_MEDIA_BYTES
-            {
-                continue;
-            }
-            total_bytes += bytes.len();
-            media.insert(key, Base64::encode_string(&bytes));
+    let mut svg_renames: Vec<(String, String)> = Vec::new();
+    for (idx, (key, id)) in referenced.into_iter().enumerate() {
+        let Ok(Some(bytes)) = source.data(workspace, id).await else {
+            continue;
+        };
+        if bytes.is_empty() {
+            continue;
         }
+        let is_svg = key.to_ascii_lowercase().ends_with(".svg") || looks_like_svg(&bytes);
+        let (final_key, final_bytes) = if is_svg && !prefer_svg {
+            let bytes_clone = bytes.clone();
+            match cx
+                .background_spawn(async move { publish::svg_to_png_on(&bytes_clone, diagram_bg) })
+                .await
+            {
+                Ok(png) => {
+                    let png_key = format!("attachments/svg-{idx}.png");
+                    svg_renames.push((key, png_key.clone()));
+                    (png_key, png)
+                }
+                Err(_) => (key, bytes),
+            }
+        } else {
+            (key, bytes)
+        };
+        if total_bytes.saturating_add(final_bytes.len()) > MAX_EXPORT_MEDIA_BYTES {
+            continue;
+        }
+        total_bytes += final_bytes.len();
+        media.insert(final_key, Base64::encode_string(&final_bytes));
+    }
+
+    for (old_key, new_key) in svg_renames {
+        rewritten = rewritten
+            .replace(&format!("({old_key})"), &format!("({new_key})"))
+            .replace(&format!("({old_key} "), &format!("({new_key} "));
     }
     (rewritten, media)
 }
 
-/// Rewrites Markdown image URLs (`![alt](url ...)`), skipping fenced code
-/// blocks and inline code spans, when `map_url` returns a replacement URL.
+fn looks_like_svg(bytes: &[u8]) -> bool {
+    let head = &bytes[..bytes.len().min(256)];
+    let Ok(s) = std::str::from_utf8(head) else {
+        return false;
+    };
+    let trimmed = s.trim_start();
+    trimmed.starts_with("<svg") || (trimmed.starts_with("<?xml") && trimmed.contains("<svg"))
+}
+
+fn resolve_attachment_target<'a>(
+    target: &str,
+    attachments: &'a BTreeMap<String, ItemId>,
+) -> Option<(&'a str, ItemId)> {
+    let clean = target.trim().trim_start_matches("./");
+    if let Some(key) = attachment_key(clean)
+        && let Some((stored_key, &id)) = attachments.get_key_value(key)
+    {
+        return Some((stored_key.as_str(), id));
+    }
+    let with_prefix = format!("attachments/{clean}");
+    if let Some((stored_key, &id)) = attachments.get_key_value(&with_prefix) {
+        return Some((stored_key.as_str(), id));
+    }
+    let target_base = clean.rsplit('/').next().unwrap_or(clean);
+    attachments.iter().find_map(|(k, &id)| {
+        let base = k.rsplit('/').next().unwrap_or(k);
+        base.eq_ignore_ascii_case(target_base)
+            .then_some((k.as_str(), id))
+    })
+}
+
+/// Rewrites Markdown image links (`![alt](url ...)`) and Wiki image embeds
+/// (`![[target]]` / `![[target|alias]]`), skipping fenced code blocks and
+/// inline code spans.
 fn rewrite_attachment_images(
     text: &str,
-    mut map_url: impl FnMut(&str) -> Option<String>,
+    attachments: &BTreeMap<String, ItemId>,
+    mut on_match: impl FnMut(&str, ItemId),
 ) -> String {
     let mut out = String::with_capacity(text.len());
     let mut fence: Option<(u8, usize)> = None;
@@ -296,6 +489,30 @@ fn rewrite_attachment_images(
                         None => i += run,
                     }
                 }
+                b'!' if bytes.get(i + 1) == Some(&b'[') && bytes.get(i + 2) == Some(&b'[') => {
+                    if let Some(close_rel) = line[i + 3..].find("]]") {
+                        let inner = &line[i + 3..i + 3 + close_rel];
+                        let (target, alias) = match inner.split_once('|') {
+                            Some((t, a)) => (t.trim(), Some(a.trim())),
+                            None => (inner.trim(), None),
+                        };
+                        if let Some((key, id)) = resolve_attachment_target(target, attachments) {
+                            let file_name = key.strip_prefix("attachments/").unwrap_or(key);
+                            if AttachmentKind::of(file_name, None) == AttachmentKind::Image {
+                                on_match(key, id);
+                                let alt = alias
+                                    .filter(|a| !a.is_empty() && !is_size_spec(a))
+                                    .unwrap_or(file_name);
+                                out.push_str(&line[copied..i]);
+                                out.push_str(&format!("![{alt}]({key})"));
+                                copied = i + 3 + close_rel + 2;
+                                i = copied;
+                                continue;
+                            }
+                        }
+                    }
+                    i += 3;
+                }
                 b'!' if bytes.get(i + 1) == Some(&b'[') => {
                     if let Some((alt_end, url_start, url_end, close)) = parse_image_span(line, i) {
                         let raw_url = &line[url_start..url_end];
@@ -303,15 +520,19 @@ fn rewrite_attachment_images(
                             .strip_prefix('<')
                             .and_then(|s| s.strip_suffix('>'))
                             .unwrap_or(raw_url);
-                        if let Some(replacement) = map_url(clean_url) {
-                            out.push_str(&line[copied..i]);
-                            out.push_str(&line[i..=alt_end]);
-                            out.push('(');
-                            out.push_str(&replacement);
-                            out.push_str(&line[url_end..=close]);
-                            copied = close + 1;
-                            i = close + 1;
-                            continue;
+                        if let Some((key, id)) = resolve_attachment_target(clean_url, attachments) {
+                            let file_name = key.strip_prefix("attachments/").unwrap_or(key);
+                            if AttachmentKind::of(file_name, None) == AttachmentKind::Image {
+                                on_match(key, id);
+                                out.push_str(&line[copied..i]);
+                                out.push_str(&line[i..=alt_end]);
+                                out.push('(');
+                                out.push_str(key);
+                                out.push_str(&line[url_end..=close]);
+                                copied = close + 1;
+                                i = close + 1;
+                                continue;
+                            }
                         }
                     }
                     i += 2;
@@ -322,6 +543,14 @@ fn rewrite_attachment_images(
         out.push_str(&line[copied..]);
     }
     out
+}
+
+/// Returns `true` for Obsidian/RefMD wiki image width hints like `300` or `300x200`.
+fn is_size_spec(alias: &str) -> bool {
+    !alias.is_empty()
+        && alias
+            .bytes()
+            .all(|b| b.is_ascii_digit() || b == b'x' || b == b'X')
 }
 
 /// Parses `![alt](url ...)` starting at `start` (pointing to `!`), returning
@@ -610,4 +839,39 @@ fn cjk_font_rank(lower_filename: &str) -> Option<u8> {
         return Some(10 + penalty);
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rewrites_markdown_and_wiki_image_embeds_outside_code_blocks() {
+        let mut attachments = BTreeMap::new();
+        let photo_id = ItemId([1; 16]);
+        let chart_id = ItemId([2; 16]);
+        attachments.insert("attachments/photo.png".to_owned(), photo_id);
+        attachments.insert("attachments/chart.svg".to_owned(), chart_id);
+
+        let src = "![Hero](./attachments/photo.png)\n\
+                   ![[photo.png|300]]\n\
+                   ![[chart.svg|System Diagram]]\n\
+                   `![[photo.png]]`\n\
+                   ```md\n![[photo.png]]\n```\n";
+        let mut found = Vec::new();
+        let rewritten = rewrite_attachment_images(src, &attachments, |key, id| {
+            found.push((key.to_owned(), id));
+        });
+        assert_eq!(
+            rewritten,
+            "![Hero](attachments/photo.png)\n\
+             ![photo.png](attachments/photo.png)\n\
+             ![System Diagram](attachments/chart.svg)\n\
+             `![[photo.png]]`\n\
+             ```md\n![[photo.png]]\n```\n"
+        );
+        assert_eq!(found.len(), 3);
+        assert_eq!(found[0], ("attachments/photo.png".to_owned(), photo_id));
+        assert_eq!(found[2], ("attachments/chart.svg".to_owned(), chart_id));
+    }
 }
