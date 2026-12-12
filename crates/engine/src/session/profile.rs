@@ -74,6 +74,55 @@ impl Paths {
 
     /// The server accounts held on this device, most recently used first.
     pub fn profiles(&self) -> Vec<Profile> {
+        self.read_profile_entries()
+            .into_iter()
+            .map(|(profile, _)| profile)
+            .collect()
+    }
+
+    /// The human-readable label (display name and/or email) saved for `profile`,
+    /// if known on this device.
+    pub fn profile_label(&self, profile: &Profile) -> Option<String> {
+        self.read_profile_entries()
+            .into_iter()
+            .find(|(existing, _)| existing == profile)
+            .and_then(|(_, label)| label)
+    }
+
+    /// Updates the human-readable label for `profile` without changing its
+    /// recency order.
+    pub fn set_profile_label(&self, profile: &Profile, label: &str) -> std::io::Result<()> {
+        let trimmed = label.trim();
+        let label = (!trimmed.is_empty()).then(|| trimmed.to_owned());
+        let mut entries = self.read_profile_entries();
+        if let Some((_, existing_label)) = entries.iter_mut().find(|(p, _)| p == profile) {
+            *existing_label = label;
+            self.write_profile_entries(&entries)
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Records `profile` as the most recently used, preserving any saved label.
+    pub fn remember(&self, profile: &Profile) -> std::io::Result<()> {
+        let mut entries = self.read_profile_entries();
+        let existing_label = entries
+            .iter()
+            .find(|(existing, _)| existing == profile)
+            .and_then(|(_, label)| label.clone());
+        entries.retain(|(existing, _)| existing != profile);
+        entries.insert(0, (profile.clone(), existing_label));
+        self.write_profile_entries(&entries)
+    }
+
+    /// Forgets `profile`.
+    pub fn forget(&self, profile: &Profile) -> std::io::Result<()> {
+        let mut entries = self.read_profile_entries();
+        entries.retain(|(existing, _)| existing != profile);
+        self.write_profile_entries(&entries)
+    }
+
+    fn read_profile_entries(&self) -> Vec<(Profile, Option<String>)> {
         let Ok(text) = std::fs::read_to_string(self.profiles_file()) else {
             return Vec::new();
         };
@@ -86,40 +135,35 @@ impl Paths {
                 profiles
                     .iter()
                     .filter_map(|profile| {
-                        Some(Profile {
+                        let item = Profile {
                             server: profile["server"].as_str()?.to_owned(),
                             account: decode_id(profile["account"].as_str()?)?,
-                        })
+                        };
+                        let label = profile["label"]
+                            .as_str()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned);
+                        Some((item, label))
                     })
                     .collect()
             })
             .unwrap_or_default()
     }
 
-    /// Records `profile` as the most recently used.
-    pub fn remember(&self, profile: &Profile) -> std::io::Result<()> {
-        let mut profiles = self.profiles();
-        profiles.retain(|existing| existing != profile);
-        profiles.insert(0, profile.clone());
-        self.write_profiles(&profiles)
-    }
-
-    /// Forgets `profile`.
-    pub fn forget(&self, profile: &Profile) -> std::io::Result<()> {
-        let mut profiles = self.profiles();
-        profiles.retain(|existing| existing != profile);
-        self.write_profiles(&profiles)
-    }
-
-    fn write_profiles(&self, profiles: &[Profile]) -> std::io::Result<()> {
+    fn write_profile_entries(&self, entries: &[(Profile, Option<String>)]) -> std::io::Result<()> {
         std::fs::create_dir_all(&self.root)?;
-        let list: Vec<serde_json::Value> = profiles
+        let list: Vec<serde_json::Value> = entries
             .iter()
-            .map(|profile| {
-                serde_json::json!({
+            .map(|(profile, label)| {
+                let mut obj = serde_json::json!({
                     "server": profile.server,
                     "account": encode_id(&profile.account),
-                })
+                });
+                if let Some(label) = label {
+                    obj["label"] = serde_json::Value::String(label.clone());
+                }
+                obj
             })
             .collect();
         let text = serde_json::to_string_pretty(&serde_json::json!({ "profiles": list }))

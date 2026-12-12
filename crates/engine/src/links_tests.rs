@@ -292,3 +292,58 @@ fn links_limit_their_guests_and_invitations_name_their_guest() {
             .any(|window| window == b"Carol")
     );
 }
+
+#[test]
+fn change_share_link_updates_expiry_and_guest_limit() {
+    let mut server = LocalServer::default();
+    let mut alice =
+        Engine::open(Store::open_in_memory(&DatabaseKey::generate().unwrap()).unwrap()).unwrap();
+    alice.create_account(1).unwrap();
+    server.sync(&mut alice).unwrap();
+    let workspace = alice.create_workspace("Notes", 2).unwrap();
+    server.sync(&mut alice).unwrap();
+    let doc = alice
+        .create_document(workspace, "Plan", KIND_MARKDOWN, None, 3)
+        .unwrap();
+    let link = alice
+        .create_share_link_with(
+            workspace,
+            doc,
+            ShareLevel::View,
+            crate::LinkOptions {
+                expires: Some(5_000),
+                guest_limit: Some(2),
+                invitee_name: None,
+            },
+            4,
+        )
+        .unwrap();
+    server.sync(&mut alice).unwrap();
+
+    // Zero guest limit is refused.
+    assert!(
+        alice
+            .change_share_link(workspace, link, Some(10_000), Some(0), 5)
+            .is_err()
+    );
+
+    // Updating expiry and guest limit succeeds without revoking the link.
+    alice
+        .change_share_link(workspace, link, Some(20_000), Some(5), 6)
+        .unwrap();
+    server.sync(&mut alice).unwrap();
+    let links = alice.share_links(workspace).unwrap();
+    let summary = links.iter().find(|item| item.link == link).unwrap();
+    assert_eq!(summary.expires, Some(20_000));
+    assert_eq!(summary.guest_limit, Some(5));
+
+    // Clearing both expiry and guest limit also works.
+    alice
+        .change_share_link(workspace, link, None, None, 7)
+        .unwrap();
+    server.sync(&mut alice).unwrap();
+    let links = alice.share_links(workspace).unwrap();
+    let summary = links.iter().find(|item| item.link == link).unwrap();
+    assert_eq!(summary.expires, None);
+    assert_eq!(summary.guest_limit, None);
+}

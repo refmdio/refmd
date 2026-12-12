@@ -264,6 +264,7 @@ pub async fn auth_methods() -> Result<AuthMethods, TokenError> {
 /// `"password_mismatch"`) on validation failure.
 pub async fn set_password(
     current_password: Option<&str>,
+    reset_code: Option<&str>,
     password: &str,
     password_confirmation: &str,
 ) -> Result<(), String> {
@@ -274,14 +275,25 @@ pub async fn set_password(
     if let Some(current) = current_password {
         body["current_password"] = serde_json::Value::String(current.to_owned());
     }
-    let bytes = serde_json::to_vec(&body).map_err(|error| error.to_string())?;
-    let reply = request(
-        "POST",
-        "/api/account/password",
-        Some(("application/json", &bytes)),
-    )
-    .await
-    .map_err(|error| error.to_string())?;
+    if let Some(code) = reset_code {
+        body["reset_code"] = serde_json::Value::String(code.to_owned());
+    }
+    json_action("POST", "/api/account/password", Some(&body)).await
+}
+
+pub async fn json_action(
+    method: &str,
+    path: &str,
+    body: Option<&serde_json::Value>,
+) -> Result<(), String> {
+    let bytes = body
+        .map(serde_json::to_vec)
+        .transpose()
+        .map_err(|error| error.to_string())?;
+    let payload = bytes.as_deref().map(|slice| ("application/json", slice));
+    let reply = request(method, path, payload)
+        .await
+        .map_err(|error| error.to_string())?;
     if (200..300).contains(&reply.status) {
         return Ok(());
     }

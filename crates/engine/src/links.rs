@@ -150,6 +150,29 @@ impl Engine {
         self.change_members(workspace, Intent::RevokeShareLink { link }, created)
     }
 
+    /// Updates an existing active share link's expiry and guest limit.
+    pub fn change_share_link(
+        &mut self,
+        workspace: Id,
+        link: Id,
+        expires: Option<Timestamp>,
+        guest_limit: Option<u32>,
+        created: Timestamp,
+    ) -> Result<(), Error> {
+        if guest_limit == Some(0) {
+            return Err(Error::Refused("a link admits at least one guest"));
+        }
+        self.change_members(
+            workspace,
+            Intent::ChangeShareLink {
+                link,
+                expires,
+                guest_limit,
+            },
+            created,
+        )
+    }
+
     /// The active share links of a workspace.
     pub fn share_links(&self, workspace: Id) -> Result<Vec<LinkSummary>, Error> {
         let view = self.workspace(&workspace).ok_or(Error::NoWorkspace)?;

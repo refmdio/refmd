@@ -61,6 +61,10 @@ pub enum NotificationKind {
     /// and the device deleted its data (storage, section 7). The excerpt is
     /// the workspace's name as the device last knew it.
     RemovedFromWorkspace,
+    /// A workspace this account belonged to was deleted by an owner, and this
+    /// device deleted its local data. The excerpt is the workspace's last known
+    /// name.
+    WorkspaceDeleted,
 }
 
 /// A notification.
@@ -427,7 +431,11 @@ impl Engine {
             items.push(NotificationItem {
                 read: read.contains(&id),
                 id,
-                kind: NotificationKind::RemovedFromWorkspace,
+                kind: if removed.deleted {
+                    NotificationKind::WorkspaceDeleted
+                } else {
+                    NotificationKind::RemovedFromWorkspace
+                },
                 workspace: Some(removed.workspace),
                 resource: None,
                 comment: None,

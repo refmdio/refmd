@@ -660,6 +660,34 @@ impl Session {
     /// the new account here, and opens its session, which asks the server to
     /// bind the user to it. Returns the new recovery key, shown once.
     pub fn reset_account(
+        self,
+        display_name: &str,
+        default_workspace: &str,
+        language: Option<&str>,
+        created: Timestamp,
+    ) -> Result<(Session, Zeroizing<String>), SessionError> {
+        if self.is_full_device() || self.is_restricted_device() {
+            return Err(SessionError::Engine(Error::Refused(
+                "this device holds the account",
+            )));
+        }
+        self.reset_account_inner(display_name, default_workspace, language, created)
+    }
+
+    /// Starts over with a new cryptographic identity from an enrolled full
+    /// device (e.g. when the recovery key was lost or compromised). Replaces
+    /// the local encrypted database and rebinds the server user.
+    pub fn reset_enrolled_account(
+        self,
+        display_name: &str,
+        default_workspace: &str,
+        language: Option<&str>,
+        created: Timestamp,
+    ) -> Result<(Session, Zeroizing<String>), SessionError> {
+        self.reset_account_inner(display_name, default_workspace, language, created)
+    }
+
+    fn reset_account_inner(
         mut self,
         display_name: &str,
         default_workspace: &str,
@@ -670,11 +698,6 @@ impl Session {
         if display_name.is_empty() {
             return Err(SessionError::Engine(Error::Refused(
                 "display name is required",
-            )));
-        }
-        if self.is_full_device() || self.is_restricted_device() {
-            return Err(SessionError::Engine(Error::Refused(
-                "this device holds the account",
             )));
         }
         self.stop_thread();

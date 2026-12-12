@@ -185,10 +185,12 @@ impl Api {
         Ok(crate::channel_wire::parse_auth_methods(&json))
     }
 
-    /// Sets or changes the signed-in user's password.
+    /// Sets or changes the signed-in user's password (using `current_password`
+    /// or an emailed `reset_code`).
     pub async fn set_password(
         &self,
         current_password: Option<&str>,
+        reset_code: Option<&str>,
         password: &str,
         password_confirmation: &str,
     ) -> Result<(), String> {
@@ -198,6 +200,9 @@ impl Api {
         });
         if let Some(current) = current_password {
             body["current_password"] = serde_json::Value::String(current.to_owned());
+        }
+        if let Some(code) = reset_code {
+            body["reset_code"] = serde_json::Value::String(code.to_owned());
         }
         let response = self
             .request("POST", "/api/account/password", Some(&body))
@@ -212,6 +217,222 @@ impl Api {
             return Err(code.to_owned());
         }
         Err(SessionError::Auth(AuthError::Server(response.status)).to_string())
+    }
+
+    pub async fn request_password_reset_code(&self) -> Result<(), String> {
+        self.simple_action("POST", "/api/account/password/reset/code", None)
+            .await
+    }
+
+    pub async fn remove_password(&self) -> Result<(), String> {
+        self.simple_action("DELETE", "/api/account/password", None)
+            .await
+    }
+
+    pub async fn rename_passkey(&self, id: &str, label: &str) -> Result<(), String> {
+        let body = serde_json::json!({ "label": label });
+        self.simple_action("PATCH", &format!("/api/account/passkeys/{id}"), Some(&body))
+            .await
+    }
+
+    pub async fn delete_passkey(&self, id: &str) -> Result<(), String> {
+        self.simple_action("DELETE", &format!("/api/account/passkeys/{id}"), None)
+            .await
+    }
+
+    pub async fn unlink_provider(&self, provider: &str) -> Result<(), String> {
+        self.simple_action(
+            "DELETE",
+            &format!("/api/account/identities/{provider}"),
+            None,
+        )
+        .await
+    }
+
+    pub async fn request_email_change(&self, email: &str) -> Result<(), String> {
+        let body = serde_json::json!({ "email": email });
+        self.simple_action("POST", "/api/account/email/request", Some(&body))
+            .await
+    }
+
+    pub async fn confirm_email_change(
+        &self,
+        email: &str,
+        code: &str,
+        current_password: Option<&str>,
+    ) -> Result<(), String> {
+        let mut body = serde_json::json!({ "email": email, "code": code });
+        if let Some(pw) = current_password {
+            body["current_password"] = serde_json::Value::String(pw.to_owned());
+        }
+        self.simple_action("POST", "/api/account/email/confirm", Some(&body))
+            .await
+    }
+
+    async fn simple_action(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&serde_json::Value>,
+    ) -> Result<(), String> {
+        let response = self
+            .request(method, path, body)
+            .await
+            .map_err(|error| error.to_string())?;
+        if (200..300).contains(&response.status) {
+            return Ok(());
+        }
+        if let Ok(json) = serde_json::from_slice::<serde_json::Value>(&response.body)
+            && let Some(code) = json["error"].as_str()
+        {
+            return Err(code.to_owned());
+        }
+        Err(SessionError::Auth(AuthError::Server(response.status)).to_string())
+    }
+
+    /// Previews personal and blocking shared workspaces before deleting the account.
+    pub async fn deletion_preview(&self) -> Result<refmd_web_api::AccountDeletionPreview, String> {
+        let response = self
+            .request("GET", "/api/account/deletion-preview", None)
+            .await
+            .map_err(|error| error.to_string())?;
+        if response.status != 200 {
+            return Err(SessionError::Auth(AuthError::Server(response.status)).to_string());
+        }
+        serde_json::from_slice(&response.body)
+            .map_err(|_| SessionError::Auth(AuthError::Server(response.status)).to_string())
+    }
+
+    /// Emails a one-time confirmation code for account deletion.
+    pub async fn send_delete_account_code(&self) -> Result<(), String> {
+        let response = self
+            .request("POST", "/api/account/delete/code", None)
+            .await
+            .map_err(|error| error.to_string())?;
+        if (200..300).contains(&response.status) {
+            return Ok(());
+        }
+        if let Ok(json) = serde_json::from_slice::<serde_json::Value>(&response.body)
+            && let Some(code) = json["error"].as_str()
+        {
+            return Err(code.to_owned());
+        }
+        Err(SessionError::Auth(AuthError::Server(response.status)).to_string())
+    }
+
+    /// Permanently deletes the signed-in user's account after re-authentication.
+    pub async fn delete_account(
+        &self,
+        password: Option<&str>,
+        code: Option<&str>,
+    ) -> Result<(), String> {
+        let mut body = serde_json::json!({});
+        if let Some(password) = password {
+            body["password"] = serde_json::Value::String(password.to_owned());
+        }
+        if let Some(code) = code {
+            body["code"] = serde_json::Value::String(code.to_owned());
+        }
+        let response = self
+            .request("POST", "/api/account/delete", Some(&body))
+            .await
+            .map_err(|error| error.to_string())?;
+        if (200..300).contains(&response.status) {
+            return Ok(());
+        }
+        if let Ok(json) = serde_json::from_slice::<serde_json::Value>(&response.body)
+            && let Some(code) = json["error"].as_str()
+        {
+            return Err(code.to_owned());
+        }
+        Err(SessionError::Auth(AuthError::Server(response.status)).to_string())
+    }
+
+    pub async fn account_usage(&self) -> Result<refmd_web_api::AccountUsage, String> {
+        let response = self
+            .request("GET", "/api/account/usage", None)
+            .await
+            .map_err(|error| error.to_string())?;
+        if response.status != 200 {
+            return Err(SessionError::Auth(AuthError::Server(response.status)).to_string());
+        }
+        serde_json::from_slice(&response.body)
+            .map_err(|_| SessionError::Auth(AuthError::Server(response.status)).to_string())
+    }
+
+    pub async fn sessions(&self) -> Result<Vec<refmd_web_api::SessionItem>, String> {
+        let response = self
+            .request("GET", "/api/account/sessions", None)
+            .await
+            .map_err(|error| error.to_string())?;
+        if response.status != 200 {
+            return Err(SessionError::Auth(AuthError::Server(response.status)).to_string());
+        }
+        let json: serde_json::Value = serde_json::from_slice(&response.body)
+            .map_err(|_| SessionError::Auth(AuthError::Server(response.status)).to_string())?;
+        serde_json::from_value(json["sessions"].clone())
+            .map_err(|_| SessionError::Auth(AuthError::Server(response.status)).to_string())
+    }
+
+    pub async fn revoke_session(&self, kind: &str, id: &str) -> Result<(), String> {
+        self.simple_action(
+            "DELETE",
+            &format!("/api/account/sessions/{kind}/{id}"),
+            None,
+        )
+        .await
+    }
+
+    pub async fn received_invitations(
+        &self,
+    ) -> Result<Vec<refmd_web_api::ReceivedInvitationItem>, String> {
+        let response = self
+            .request("GET", "/api/account/invitations", None)
+            .await
+            .map_err(|error| error.to_string())?;
+        if response.status != 200 {
+            return Err(SessionError::Auth(AuthError::Server(response.status)).to_string());
+        }
+        let json: serde_json::Value = serde_json::from_slice(&response.body)
+            .map_err(|_| SessionError::Auth(AuthError::Server(response.status)).to_string())?;
+        serde_json::from_value(json["invitations"].clone())
+            .map_err(|_| SessionError::Auth(AuthError::Server(response.status)).to_string())
+    }
+
+    pub async fn decline_invitation(&self, id: &str) -> Result<(), String> {
+        self.simple_action(
+            "POST",
+            &format!("/api/account/invitations/{id}/decline"),
+            None,
+        )
+        .await
+    }
+
+    pub async fn resend_invitation(&self, workspace: Id, email: &str) -> Result<(), String> {
+        let body = serde_json::json!({
+            "workspace": refmd_web_api::encode_id(&workspace.0),
+            "email": email,
+        });
+        self.simple_action("POST", "/api/invitations/resend", Some(&body))
+            .await
+    }
+
+    pub async fn workspace_publications(
+        &self,
+        workspace: Id,
+    ) -> Result<Vec<refmd_web_api::WorkspacePublicationItem>, String> {
+        let ws = refmd_web_api::encode_id(&workspace.0);
+        let response = self
+            .request("GET", &format!("/api/workspaces/{ws}/publications"), None)
+            .await
+            .map_err(|error| error.to_string())?;
+        if response.status != 200 {
+            return Err(SessionError::Auth(AuthError::Server(response.status)).to_string());
+        }
+        let json: serde_json::Value = serde_json::from_slice(&response.body)
+            .map_err(|_| SessionError::Auth(AuthError::Server(response.status)).to_string())?;
+        serde_json::from_value(json["publications"].clone())
+            .map_err(|_| SessionError::Auth(AuthError::Server(response.status)).to_string())
     }
 
     /// The draft of a document's publication, for the client to finish.

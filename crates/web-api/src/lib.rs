@@ -170,6 +170,14 @@ pub enum Call {
         #[serde(default)]
         language: Option<String>,
     },
+    /// Starts over with a new cryptographic identity from an enrolled full
+    /// browser; the answer is [`Reply::AccountCreated`].
+    ResetEnrolledAccount {
+        display_name: String,
+        default_workspace: String,
+        #[serde(default)]
+        language: Option<String>,
+    },
     Workspaces,
     Documents {
         workspace: String,
@@ -232,6 +240,11 @@ pub enum Call {
     /// The documents and folders in the trash, answered with
     /// [`Reply::Documents`].
     TrashedDocuments {
+        workspace: String,
+    },
+    /// Whether this account may permanently delete items from the trash,
+    /// answered with [`Reply::CanPublish`].
+    CanPurge {
         workspace: String,
     },
     /// The forks detected and not dismissed, answered with [`Reply::Forks`].
@@ -301,6 +314,18 @@ pub enum Call {
     RemoveMember {
         workspace: String,
         account: String,
+    },
+    DeleteWorkspace {
+        workspace: String,
+    },
+    PromoteToOwner {
+        workspace: String,
+        account: String,
+    },
+    TransferOwnership {
+        workspace: String,
+        account: String,
+        demote_to: String,
     },
     DefineRole {
         workspace: String,
@@ -386,6 +411,12 @@ pub enum Call {
     RevokeShareLink {
         workspace: String,
         link: String,
+    },
+    ChangeShareLink {
+        workspace: String,
+        link: String,
+        expires: Option<u64>,
+        guest_limit: Option<u32>,
     },
 
     // Guests of share links (sync, section 9). While a link is open, the
@@ -537,8 +568,81 @@ pub enum Call {
     /// Sets or changes the signed-in user's password, answered with [`Reply::Done`].
     SetPassword {
         current_password: Option<String>,
+        #[serde(default)]
+        reset_code: Option<String>,
         password: String,
         password_confirmation: String,
+    },
+    /// Emails a password reset code to the signed-in user.
+    RequestPasswordResetCode,
+    /// Removes the signed-in user's password when another method remains.
+    RemovePassword,
+    /// Renames a registered passkey.
+    RenamePasskey {
+        id: String,
+        label: String,
+    },
+    /// Deletes a registered passkey.
+    DeletePasskey {
+        id: String,
+    },
+    /// Unlinks an external OIDC/GitHub provider from the user's account.
+    UnlinkProvider {
+        provider: String,
+    },
+    /// Requests an email address change verification code to `email`.
+    RequestEmailChange {
+        email: String,
+    },
+    /// Confirms an email address change using the emailed code.
+    ConfirmEmailChange {
+        email: String,
+        code: String,
+        current_password: Option<String>,
+    },
+    /// Storage usage and quota limits for the account and its workspaces.
+    AccountUsage,
+    /// Active browser sessions and authorized OAuth grants.
+    Sessions,
+    /// Revokes one browser session or OAuth client grant.
+    RevokeSession {
+        kind: String,
+        id: String,
+    },
+    /// Workspace invitations received by the signed-in user's email address.
+    ReceivedInvitations,
+    /// Declines a received workspace invitation.
+    DeclineInvitation {
+        id: String,
+    },
+    /// Re-sends the invitation email for a held workspace invitation.
+    ResendInvitation {
+        workspace: String,
+        email: String,
+    },
+    /// Lists every active publication in a workspace.
+    WorkspacePublications {
+        workspace: String,
+    },
+    /// Lists notifications for the signed-in account, newest first.
+    Notifications,
+    /// Marks the named notifications as read.
+    MarkNotificationsRead {
+        ids: Vec<String>,
+    },
+    /// Lists every attachment referenced in a workspace.
+    WorkspaceAttachments {
+        workspace: String,
+    },
+    /// Previews personal and blocking shared workspaces before deleting the
+    /// account, answered with [`Reply::AccountDeletionPreview`].
+    AccountDeletionPreview,
+    /// Emails a one-time verification code for account deletion.
+    SendDeleteAccountCode,
+    /// Permanently deletes the signed-in user's account after re-authentication.
+    DeleteAccount {
+        password: Option<String>,
+        code: Option<String>,
     },
     /// The name this account publishes to its workspaces, answered with
     /// [`Reply::MemberDisplayName`].
@@ -920,14 +1024,113 @@ pub struct EnrollmentPrompt {
     pub emoji: Vec<u8>,
 }
 
+/// A registered WebAuthn passkey.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PasskeyInfo {
+    pub id: String,
+    pub label: Option<String>,
+    pub inserted_at: String,
+    pub last_used_at: Option<String>,
+}
+
 /// The signed-in user's configured and server-enabled sign-in methods.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuthMethods {
     pub email: String,
     pub has_password: bool,
     pub passkey_count: u32,
+    #[serde(default)]
+    pub passkeys: Vec<PasskeyInfo>,
     pub methods: Vec<String>,
+    #[serde(default)]
+    pub linked_providers: Vec<String>,
     pub oidc_provider: Option<String>,
+}
+
+/// Preview of workspaces affected when deleting the user's account.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountDeletionPreview {
+    pub email: String,
+    pub has_password: bool,
+    pub personal_workspaces: Vec<String>,
+    pub blocking_shared_workspaces: Vec<String>,
+    pub shared_workspaces: Vec<String>,
+}
+
+/// Storage usage for one workspace.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceUsageItem {
+    pub workspace: String,
+    pub bytes_used: u64,
+    pub attributed_to_you: bool,
+}
+
+/// Storage usage and quota limits for the signed-in account.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountUsage {
+    pub account_bytes_used: u64,
+    pub account_bytes_limit: Option<u64>,
+    pub workspace_bytes_limit: Option<u64>,
+    pub max_attachment_bytes: Option<u64>,
+    #[serde(default)]
+    pub workspaces: Vec<WorkspaceUsageItem>,
+}
+
+/// An active browser session or authorized OAuth client grant.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionItem {
+    pub id: String,
+    pub kind: String,
+    pub label: String,
+    pub created_at: Option<String>,
+    pub last_used_at: Option<String>,
+    pub expires_at: Option<String>,
+}
+
+/// A workspace invitation addressed to the signed-in user.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReceivedInvitationItem {
+    pub id: String,
+    pub workspace: String,
+    pub inserted_at: String,
+    pub accepted: bool,
+}
+
+/// One attachment referenced by a document in a workspace.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceAttachmentItem {
+    pub resource: String,
+    pub document_title: String,
+    pub attachment: String,
+    pub path: String,
+    pub chunks: u32,
+    pub size: Option<u64>,
+}
+
+/// One notification item resolved for the web UI.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotificationItem {
+    pub id: String,
+    pub kind: String,
+    pub workspace: Option<String>,
+    pub resource: Option<String>,
+    pub who: Option<String>,
+    pub is_own: bool,
+    pub subject: String,
+    pub excerpt: String,
+    pub at: u64,
+    pub read: bool,
+}
+
+/// One active publication in a workspace.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspacePublicationItem {
+    pub resource: String,
+    pub slug: String,
+    pub url: String,
+    pub title: String,
+    pub listed: bool,
+    pub updated_at: String,
 }
 
 /// An active share link.
@@ -1172,6 +1375,15 @@ pub enum Reply {
         can_manage_roles: bool,
         /// Whether this account may change the workspace's settings.
         can_configure: bool,
+        /// Whether this account holds the Owner role in the workspace.
+        #[serde(default)]
+        is_owner: bool,
+        /// Whether this device may delete the workspace or assign/transfer Owner.
+        #[serde(default)]
+        can_delete_workspace: bool,
+        /// Whether this account is the sole owner of the workspace.
+        #[serde(default)]
+        is_last_owner: bool,
     },
     RoleCreated {
         role: String,
@@ -1210,6 +1422,27 @@ pub enum Reply {
     },
     AuthMethods {
         methods: AuthMethods,
+    },
+    AccountDeletionPreview {
+        preview: AccountDeletionPreview,
+    },
+    AccountUsage {
+        usage: AccountUsage,
+    },
+    Sessions {
+        sessions: Vec<SessionItem>,
+    },
+    ReceivedInvitations {
+        invitations: Vec<ReceivedInvitationItem>,
+    },
+    WorkspacePublications {
+        publications: Vec<WorkspacePublicationItem>,
+    },
+    Notifications {
+        items: Vec<NotificationItem>,
+    },
+    WorkspaceAttachments {
+        attachments: Vec<WorkspaceAttachmentItem>,
     },
     Links {
         links: Vec<Link>,

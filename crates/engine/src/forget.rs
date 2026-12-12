@@ -36,12 +36,14 @@ fn put_setting(connection: &Connection, name: &str, value: &[u8]) -> rusqlite::R
 }
 
 /// A workspace this device lost: its identifier, its name as the device last
-/// knew it, and when the device deleted its data.
+/// knew it, when the device deleted its data, and whether the workspace itself
+/// was deleted by an owner.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RemovedWorkspace {
     pub workspace: Id,
     pub name: Option<String>,
     pub at: u64,
+    pub deleted: bool,
 }
 
 fn encode_removed(removed: &[RemovedWorkspace]) -> Vec<u8> {
@@ -52,6 +54,7 @@ fn encode_removed(removed: &[RemovedWorkspace]) -> Vec<u8> {
                 "workspace": hex(entry.workspace),
                 "name": entry.name,
                 "at": entry.at,
+                "deleted": entry.deleted,
             })
         })
         .collect();
@@ -76,6 +79,7 @@ fn decode_removed(bytes: &[u8]) -> Vec<RemovedWorkspace> {
                 workspace: Id(workspace),
                 name: entry["name"].as_str().map(str::to_owned),
                 at: entry["at"].as_u64()?,
+                deleted: entry["deleted"].as_bool().unwrap_or(false),
             })
         })
         .collect()
@@ -128,7 +132,9 @@ impl Engine {
         let Some(view) = self.workspace(&workspace) else {
             return Ok(false);
         };
-        Ok(!view.log().current().members().contains_key(&account) || !self.works_in(workspace))
+        Ok(view.log().current().is_deleted()
+            || !view.log().current().members().contains_key(&account)
+            || !self.works_in(workspace))
     }
 
     /// After a scope caught up: deletes the workspaces this device lost.
@@ -163,6 +169,9 @@ impl Engine {
     /// transaction, and remembers its name to tell the user.
     pub fn forget_workspace(&mut self, workspace: Id, at: u64) -> Result<(), Error> {
         let name = self.workspace_name(workspace);
+        let deleted = self
+            .workspace(&workspace)
+            .is_some_and(|view| view.log().current().is_deleted());
         let links: Vec<Id> = self
             .workspace(&workspace)
             .map(|view| view.log().current().links().keys().copied().collect())
@@ -173,6 +182,7 @@ impl Engine {
             workspace,
             name,
             at,
+            deleted,
         });
         let listed = encode_removed(&removed);
         // Members this device added to the workspace are no longer told.

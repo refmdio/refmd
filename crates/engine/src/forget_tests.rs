@@ -515,3 +515,105 @@ fn write_removal_scenario() {
     )
     .unwrap();
 }
+
+#[test]
+fn owner_deletes_workspace_and_every_member_forgets_it() {
+    let Setup {
+        mut server,
+        mut alice,
+        mut bob,
+        team,
+        other,
+        plan,
+        ..
+    } = setup();
+    assert!(alice.is_owner(team));
+    assert!(alice.can_delete_workspace(team));
+    assert!(alice.is_last_owner(team));
+    assert!(!bob.is_owner(team));
+    assert!(!bob.can_delete_workspace(team));
+
+    // A non-owner cannot delete the workspace.
+    assert!(bob.delete_workspace(team, 6).is_err());
+
+    // The owner deletes the workspace.
+    alice.delete_workspace(team, 6).unwrap();
+    let alice_changes = server.sync(&mut alice).unwrap();
+    assert!(alice_changes.removed.contains(&team));
+    assert!(alice.workspace(&team).is_none());
+    assert_eq!(held(&alice, team), Vec::<(String, i64)>::new());
+
+    // Other members forget the workspace and see a WorkspaceDeleted notice.
+    let bob_changes = server.sync(&mut bob).unwrap();
+    assert!(bob_changes.removed.contains(&team));
+    assert!(bob.workspace(&team).is_none());
+    assert_eq!(held(&bob, team), Vec::<(String, i64)>::new());
+    assert!(bob.document_text(team, plan).unwrap_or_default().is_empty());
+    assert!(!held(&bob, other).is_empty());
+
+    let deleted_notices: Vec<_> = bob
+        .notifications()
+        .unwrap()
+        .into_iter()
+        .filter(|item| item.kind == NotificationKind::WorkspaceDeleted)
+        .collect();
+    assert_eq!(deleted_notices.len(), 1);
+    assert_eq!(deleted_notices[0].excerpt, "Team");
+}
+
+#[test]
+fn owner_can_promote_transfer_ownership_and_leave() {
+    let Setup {
+        mut server,
+        mut alice,
+        mut bob,
+        b,
+        team,
+        ..
+    } = setup();
+    let a = alice.account().unwrap().unwrap();
+    let admin = alice
+        .roles(team)
+        .unwrap()
+        .into_iter()
+        .find(|(_, role, _)| role == "Admin")
+        .unwrap()
+        .0;
+
+    // Sole owner cannot leave.
+    assert!(alice.is_last_owner(team));
+    assert!(
+        alice
+            .change_members(team, Intent::RemoveMember { account: a }, 6)
+            .is_err()
+    );
+
+    // Atomic transfer: bob becomes Owner, alice becomes Admin.
+    alice.transfer_ownership(team, b, admin, 6).unwrap();
+    server.sync(&mut alice).unwrap();
+    server.sync(&mut bob).unwrap();
+
+    assert!(!alice.is_owner(team));
+    assert!(bob.is_owner(team));
+    assert!(bob.is_last_owner(team));
+    assert_eq!(bob.owner_count(team), 1);
+
+    // Bob can promote alice back to co-owner.
+    bob.promote_to_owner(team, a, 7).unwrap();
+    server.sync(&mut bob).unwrap();
+    server.sync(&mut alice).unwrap();
+    assert_eq!(alice.owner_count(team), 2);
+    assert!(!alice.is_last_owner(team));
+    assert!(!bob.is_last_owner(team));
+
+    // Now alice can leave the workspace because bob remains an owner.
+    alice
+        .change_members(team, Intent::RemoveMember { account: a }, 8)
+        .unwrap();
+    let alice_changes = server.sync(&mut alice).unwrap();
+    assert!(alice_changes.removed.contains(&team));
+    assert!(alice.workspace(&team).is_none());
+
+    server.sync(&mut bob).unwrap();
+    assert!(bob.is_last_owner(team));
+}

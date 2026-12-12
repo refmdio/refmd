@@ -282,6 +282,15 @@ pub(super) async fn answer(call: Call) -> Result<Reply, String> {
             let workspace = id(&workspace)?;
             with_engine(|engine| engine.trashed_documents(workspace)).map(documents)
         }
+        Call::CanPurge { workspace } => {
+            let workspace = id(&workspace)?;
+            with_engine(|engine| {
+                let allowed = engine
+                    .permissions(workspace)
+                    .is_some_and(|p| p.contains(Permission::Purge));
+                Ok(Reply::Allowed { allowed })
+            })
+        }
         Call::Members { workspace } => {
             let workspace = id(&workspace)?;
             with_engine(|engine| {
@@ -327,6 +336,9 @@ pub(super) async fn answer(call: Call) -> Result<Reply, String> {
                     can_manage: has(Permission::ManageMembers),
                     can_manage_roles: has(Permission::ManageRoles),
                     can_configure: has(Permission::ManageWorkspace),
+                    is_owner: engine.is_owner(workspace),
+                    can_delete_workspace: engine.can_delete_workspace(workspace),
+                    is_last_owner: engine.is_last_owner(workspace),
                 })
             })
         }
@@ -353,6 +365,22 @@ pub(super) async fn answer(call: Call) -> Result<Reply, String> {
             change(|engine| {
                 engine.change_members(workspace, Intent::RemoveMember { account }, now())
             })
+        }
+        Call::DeleteWorkspace { workspace } => {
+            let workspace = id(&workspace)?;
+            change(|engine| engine.delete_workspace(workspace, now()))
+        }
+        Call::PromoteToOwner { workspace, account } => {
+            let (workspace, account) = (id(&workspace)?, id(&account)?);
+            change(|engine| engine.promote_to_owner(workspace, account, now()))
+        }
+        Call::TransferOwnership {
+            workspace,
+            account,
+            demote_to,
+        } => {
+            let (workspace, account, demote_to) = (id(&workspace)?, id(&account)?, id(&demote_to)?);
+            change(|engine| engine.transfer_ownership(workspace, account, demote_to, now()))
         }
         Call::DefineRole {
             workspace,
@@ -507,15 +535,160 @@ pub(super) async fn answer(call: Call) -> Result<Reply, String> {
         Call::AuthMethods => auth_methods().await,
         Call::SetPassword {
             current_password,
+            reset_code,
             password,
             password_confirmation,
         } => http::set_password(
             current_password.as_deref(),
+            reset_code.as_deref(),
             &password,
             &password_confirmation,
         )
         .await
         .map(|()| Reply::Done),
+        Call::RequestPasswordResetCode => {
+            http::json_action("POST", "/api/account/password/reset/code", None)
+                .await
+                .map(|()| Reply::Done)
+        }
+        Call::RemovePassword => http::json_action("DELETE", "/api/account/password", None)
+            .await
+            .map(|()| Reply::Done),
+        Call::RenamePasskey { id, label } => {
+            let body = serde_json::json!({ "label": label });
+            http::json_action("PATCH", &format!("/api/account/passkeys/{id}"), Some(&body))
+                .await
+                .map(|()| Reply::Done)
+        }
+        Call::DeletePasskey { id } => {
+            http::json_action("DELETE", &format!("/api/account/passkeys/{id}"), None)
+                .await
+                .map(|()| Reply::Done)
+        }
+        Call::UnlinkProvider { provider } => http::json_action(
+            "DELETE",
+            &format!("/api/account/identities/{provider}"),
+            None,
+        )
+        .await
+        .map(|()| Reply::Done),
+        Call::RequestEmailChange { email } => {
+            let body = serde_json::json!({ "email": email });
+            http::json_action("POST", "/api/account/email/request", Some(&body))
+                .await
+                .map(|()| Reply::Done)
+        }
+        Call::ConfirmEmailChange {
+            email,
+            code,
+            current_password,
+        } => {
+            let mut body = serde_json::json!({ "email": email, "code": code });
+            if let Some(pw) = current_password {
+                body["current_password"] = serde_json::Value::String(pw);
+            }
+            http::json_action("POST", "/api/account/email/confirm", Some(&body))
+                .await
+                .map(|()| Reply::Done)
+        }
+        Call::AccountUsage => account_usage().await,
+        Call::Sessions => sessions().await,
+        Call::RevokeSession { kind, id } => http::json_action(
+            "DELETE",
+            &format!("/api/account/sessions/{kind}/{id}"),
+            None,
+        )
+        .await
+        .map(|()| Reply::Done),
+        Call::ReceivedInvitations => received_invitations().await,
+        Call::DeclineInvitation { id } => http::json_action(
+            "POST",
+            &format!("/api/account/invitations/{id}/decline"),
+            None,
+        )
+        .await
+        .map(|()| Reply::Done),
+        Call::ResendInvitation { workspace, email } => {
+            let body = serde_json::json!({ "workspace": workspace, "email": email });
+            http::json_action("POST", "/api/invitations/resend", Some(&body))
+                .await
+                .map(|()| Reply::Done)
+        }
+        Call::WorkspacePublications { workspace } => workspace_publications(&workspace).await,
+        Call::Notifications => with_engine(|engine| {
+            let own = engine.account().ok().flatten();
+            let items = engine
+                .notifications()?
+                .into_iter()
+                .map(|item| {
+                    let kind = match item.kind {
+                        crate::NotificationKind::Mention => "mention",
+                        crate::NotificationKind::Reply => "reply",
+                        crate::NotificationKind::Share => "share",
+                        crate::NotificationKind::DeviceAdded => "device_added",
+                        crate::NotificationKind::DeviceRemoved => "device_removed",
+                        crate::NotificationKind::KeysReplaced => "keys_replaced",
+                        crate::NotificationKind::RemovedFromWorkspace => "removed_from_workspace",
+                        crate::NotificationKind::WorkspaceDeleted => "workspace_deleted",
+                    }
+                    .to_owned();
+                    let is_own = item.account.is_some() && item.account == own;
+                    let who = item.account.and_then(|acc| engine.person_name(acc));
+                    let subject = match (item.workspace, item.resource) {
+                        (Some(ws), Some(res)) if res == ws => engine
+                            .workspace_name(ws)
+                            .unwrap_or_else(|| item.excerpt.clone()),
+                        (Some(ws), Some(res)) => engine
+                            .documents(ws)
+                            .ok()
+                            .and_then(|docs| docs.into_iter().find(|d| d.resource == res))
+                            .map(|d| d.title)
+                            .unwrap_or_default(),
+                        _ => String::new(),
+                    };
+                    refmd_web_api::NotificationItem {
+                        id: item.id,
+                        kind,
+                        workspace: item.workspace.map(|w| encode_id(&w)),
+                        resource: item.resource.map(|r| encode_id(&r)),
+                        who,
+                        is_own,
+                        subject,
+                        excerpt: item.excerpt,
+                        at: item.at,
+                        read: item.read,
+                    }
+                })
+                .collect();
+            Ok(Reply::Notifications { items })
+        }),
+        Call::MarkNotificationsRead { ids } => {
+            with_engine(|engine| engine.mark_notifications_read(&ids))?;
+            Ok(Reply::Done)
+        }
+        Call::WorkspaceAttachments { workspace } => {
+            let workspace = id(&workspace)?;
+            with_engine(|engine| {
+                let attachments = engine
+                    .workspace_attachments(workspace)?
+                    .into_iter()
+                    .map(|item| refmd_web_api::WorkspaceAttachmentItem {
+                        resource: encode_id(&item.resource),
+                        document_title: item.document_title,
+                        attachment: encode_id(&item.attachment),
+                        path: item.path,
+                        chunks: item.chunks,
+                        size: item.size,
+                    })
+                    .collect();
+                Ok(Reply::WorkspaceAttachments { attachments })
+            })
+        }
+        Call::AccountDeletionPreview => account_deletion_preview().await,
+        Call::SendDeleteAccountCode => send_delete_account_code().await,
+        Call::DeleteAccount { password, code } => {
+            delete_account(password.as_deref(), code.as_deref()).await
+        }
         Call::SkippedObjects => with_engine(|engine| {
             Ok(Reply::SkippedObjects {
                 count: engine.skipped_objects()?,
@@ -996,6 +1169,15 @@ pub(super) async fn answer(call: Call) -> Result<Reply, String> {
             let (workspace, link) = (id(&workspace)?, id(&link)?);
             change(|engine| engine.revoke_share_link(workspace, link, now()))
         }
+        Call::ChangeShareLink {
+            workspace,
+            link,
+            expires,
+            guest_limit,
+        } => {
+            let (workspace, link) = (id(&workspace)?, id(&link)?);
+            change(|engine| engine.change_share_link(workspace, link, expires, guest_limit, now()))
+        }
         other => Err(format!("unsupported request: {other:?}")),
     }
 }
@@ -1132,15 +1314,124 @@ async fn auth_methods() -> Result<Reply, String> {
     let info = http::auth_methods()
         .await
         .map_err(|error| error.to_string())?;
-    Ok(Reply::AuthMethods {
-        methods: refmd_web_api::AuthMethods {
-            email: info.email,
-            has_password: info.has_password,
-            passkey_count: info.passkey_count,
-            methods: info.methods,
-            oidc_provider: info.oidc_provider,
-        },
-    })
+    Ok(Reply::AuthMethods { methods: info })
+}
+
+async fn account_deletion_preview() -> Result<Reply, String> {
+    let reply = http::request("GET", "/api/account/deletion-preview", None)
+        .await
+        .map_err(|error| error.to_string())?;
+    if reply.status != 200 {
+        return Err(format!("The server answered with status {}.", reply.status));
+    }
+    let preview: refmd_web_api::AccountDeletionPreview = serde_json::from_slice(&reply.body)
+        .map_err(|_| format!("The server answered with status {}.", reply.status))?;
+    Ok(Reply::AccountDeletionPreview { preview })
+}
+
+async fn account_usage() -> Result<Reply, String> {
+    let reply = http::request("GET", "/api/account/usage", None)
+        .await
+        .map_err(|error| error.to_string())?;
+    if reply.status != 200 {
+        return Err(format!("The server answered with status {}.", reply.status));
+    }
+    let usage: refmd_web_api::AccountUsage = serde_json::from_slice(&reply.body)
+        .map_err(|_| format!("The server answered with status {}.", reply.status))?;
+    Ok(Reply::AccountUsage { usage })
+}
+
+async fn sessions() -> Result<Reply, String> {
+    let reply = http::request("GET", "/api/account/sessions", None)
+        .await
+        .map_err(|error| error.to_string())?;
+    if reply.status != 200 {
+        return Err(format!("The server answered with status {}.", reply.status));
+    }
+    let json: serde_json::Value = serde_json::from_slice(&reply.body)
+        .map_err(|_| format!("The server answered with status {}.", reply.status))?;
+    let sessions: Vec<refmd_web_api::SessionItem> =
+        serde_json::from_value(json["sessions"].clone())
+            .map_err(|_| format!("The server answered with status {}.", reply.status))?;
+    Ok(Reply::Sessions { sessions })
+}
+
+async fn received_invitations() -> Result<Reply, String> {
+    let reply = http::request("GET", "/api/account/invitations", None)
+        .await
+        .map_err(|error| error.to_string())?;
+    if reply.status != 200 {
+        return Err(format!("The server answered with status {}.", reply.status));
+    }
+    let json: serde_json::Value = serde_json::from_slice(&reply.body)
+        .map_err(|_| format!("The server answered with status {}.", reply.status))?;
+    let invitations: Vec<refmd_web_api::ReceivedInvitationItem> =
+        serde_json::from_value(json["invitations"].clone())
+            .map_err(|_| format!("The server answered with status {}.", reply.status))?;
+    Ok(Reply::ReceivedInvitations { invitations })
+}
+
+async fn workspace_publications(workspace: &str) -> Result<Reply, String> {
+    let reply = http::request(
+        "GET",
+        &format!("/api/workspaces/{workspace}/publications"),
+        None,
+    )
+    .await
+    .map_err(|error| error.to_string())?;
+    if reply.status != 200 {
+        return Err(format!("The server answered with status {}.", reply.status));
+    }
+    let json: serde_json::Value = serde_json::from_slice(&reply.body)
+        .map_err(|_| format!("The server answered with status {}.", reply.status))?;
+    let publications: Vec<refmd_web_api::WorkspacePublicationItem> =
+        serde_json::from_value(json["publications"].clone())
+            .map_err(|_| format!("The server answered with status {}.", reply.status))?;
+    Ok(Reply::WorkspacePublications { publications })
+}
+
+async fn send_delete_account_code() -> Result<Reply, String> {
+    let reply = http::request("POST", "/api/account/delete/code", None)
+        .await
+        .map_err(|error| error.to_string())?;
+    if (200..300).contains(&reply.status) {
+        return Ok(Reply::Done);
+    }
+    if let Some(code) = reply
+        .json()
+        .and_then(|json| json["error"].as_str().map(str::to_owned))
+    {
+        return Err(code);
+    }
+    Err(format!("The server answered with status {}.", reply.status))
+}
+
+async fn delete_account(password: Option<&str>, code: Option<&str>) -> Result<Reply, String> {
+    let mut body = serde_json::json!({});
+    if let Some(password) = password {
+        body["password"] = serde_json::Value::String(password.to_owned());
+    }
+    if let Some(code) = code {
+        body["code"] = serde_json::Value::String(code.to_owned());
+    }
+    let text = body.to_string();
+    let reply = http::request(
+        "POST",
+        "/api/account/delete",
+        Some(("application/json", text.as_bytes())),
+    )
+    .await
+    .map_err(|error| error.to_string())?;
+    if (200..300).contains(&reply.status) {
+        return Ok(Reply::Done);
+    }
+    if let Some(code) = reply
+        .json()
+        .and_then(|json| json["error"].as_str().map(str::to_owned))
+    {
+        return Err(code);
+    }
+    Err(format!("The server answered with status {}.", reply.status))
 }
 
 /// Adds or invites `email` with `role`: an existing account is added at once,

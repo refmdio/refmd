@@ -58,6 +58,12 @@ pub enum Intent {
     RevokeShareLink {
         link: Id,
     },
+    /// Updates an existing share link's expiry and guest limit.
+    ChangeShareLink {
+        link: Id,
+        expires: Option<u64>,
+        guest_limit: Option<u32>,
+    },
     /// Changes the workspace's settings to those this device stored.
     ChangeSettings,
     /// Defines a new custom role whose name and permissions this device stored.
@@ -71,6 +77,14 @@ pub enum Intent {
     /// Deletes an unused role.
     DeleteRole {
         role: Id,
+    },
+    /// Permanently deletes the workspace (owner on a full device only).
+    DeleteWorkspace,
+    /// Promotes `account` to owner and demotes this account to `demote_to`
+    /// atomically in one submission.
+    TransferOwnership {
+        account: Id,
+        demote_to: Id,
     },
 }
 
@@ -106,6 +120,12 @@ impl Intent {
                 bytes.push(10);
                 bytes.extend_from_slice(&role.0);
             }
+            Self::DeleteWorkspace => bytes.push(11),
+            Self::TransferOwnership { account, demote_to } => {
+                bytes.push(12);
+                bytes.extend_from_slice(&account.0);
+                bytes.extend_from_slice(&demote_to.0);
+            }
             Self::CreateShareLink { link } => {
                 bytes.push(5);
                 bytes.extend_from_slice(&link.0);
@@ -113,6 +133,18 @@ impl Intent {
             Self::RevokeShareLink { link } => {
                 bytes.push(6);
                 bytes.extend_from_slice(&link.0);
+            }
+            Self::ChangeShareLink {
+                link,
+                expires,
+                guest_limit,
+            } => {
+                bytes.push(13);
+                bytes.extend_from_slice(&link.0);
+                bytes.push(u8::from(expires.is_some()));
+                bytes.extend_from_slice(&expires.unwrap_or(0).to_be_bytes());
+                bytes.push(u8::from(guest_limit.is_some()));
+                bytes.extend_from_slice(&guest_limit.unwrap_or(0).to_be_bytes());
             }
             Self::ReplaceKeys { reason } => {
                 bytes.push(4);
@@ -146,8 +178,33 @@ impl Intent {
             (8, 17) => Some(Self::DefineRole { role: id(1..17)? }),
             (9, 17) => Some(Self::ChangeRole { role: id(1..17)? }),
             (10, 17) => Some(Self::DeleteRole { role: id(1..17)? }),
+            (11, 1) => Some(Self::DeleteWorkspace),
+            (12, 33) => Some(Self::TransferOwnership {
+                account: id(1..17)?,
+                demote_to: id(17..33)?,
+            }),
             (5, 17) => Some(Self::CreateShareLink { link: id(1..17)? }),
             (6, 17) => Some(Self::RevokeShareLink { link: id(1..17)? }),
+            (13, 31) => {
+                let link = id(1..17)?;
+                let has_expires = match bytes[17] {
+                    0 => false,
+                    1 => true,
+                    _ => return None,
+                };
+                let expires_val = u64::from_be_bytes(bytes[18..26].try_into().ok()?);
+                let has_limit = match bytes[26] {
+                    0 => false,
+                    1 => true,
+                    _ => return None,
+                };
+                let limit_val = u32::from_be_bytes(bytes[27..31].try_into().ok()?);
+                Some(Self::ChangeShareLink {
+                    link,
+                    expires: has_expires.then_some(expires_val),
+                    guest_limit: has_limit.then_some(limit_val),
+                })
+            }
             (4, 2) => Some(Self::ReplaceKeys {
                 reason: match bytes[1] {
                     0 => KeyReplacementReason::MemberRemoved,
@@ -238,6 +295,81 @@ impl Engine {
                 .then(a.account.cmp(&b.account))
         });
         Ok(members)
+    }
+
+    /// Whether this device's account holds the Owner role in `workspace`.
+    pub fn is_owner(&self, workspace: Id) -> bool {
+        let Ok(Some(account)) = self.account() else {
+            return false;
+        };
+        self.workspace(&workspace).is_some_and(|view| {
+            view.log()
+                .current()
+                .members()
+                .get(&account)
+                .is_some_and(|member| member.role == Id::OWNER_ROLE)
+        })
+    }
+
+    /// Whether this device may permanently delete `workspace` or assign/transfer
+    /// the Owner role: its account is an owner and this device is a full device.
+    pub fn can_delete_workspace(&self, workspace: Id) -> bool {
+        self.is_owner(workspace) && self.is_full_device().unwrap_or(false)
+    }
+
+    /// How many accounts currently hold the Owner role in `workspace`.
+    pub fn owner_count(&self, workspace: Id) -> usize {
+        self.workspace(&workspace).map_or(0, |view| {
+            view.log()
+                .current()
+                .members()
+                .values()
+                .filter(|member| member.role == Id::OWNER_ROLE)
+                .count()
+        })
+    }
+
+    /// Whether this device's account is the sole owner of `workspace`.
+    pub fn is_last_owner(&self, workspace: Id) -> bool {
+        self.is_owner(workspace) && self.owner_count(workspace) == 1
+    }
+
+    /// Queues permanent deletion of `workspace` (owner on a full device only).
+    pub fn delete_workspace(&mut self, workspace: Id, created: Timestamp) -> Result<(), Error> {
+        self.change_members(workspace, Intent::DeleteWorkspace, created)
+    }
+
+    /// Promotes another member to the Owner role (making them a co-owner).
+    pub fn promote_to_owner(
+        &mut self,
+        workspace: Id,
+        account: Id,
+        created: Timestamp,
+    ) -> Result<(), Error> {
+        self.change_members(
+            workspace,
+            Intent::ChangeMemberRole {
+                account,
+                role: Id::OWNER_ROLE,
+            },
+            created,
+        )
+    }
+
+    /// Atomically promotes `account` to Owner and demotes this account to
+    /// `demote_to`.
+    pub fn transfer_ownership(
+        &mut self,
+        workspace: Id,
+        account: Id,
+        demote_to: Id,
+        created: Timestamp,
+    ) -> Result<(), Error> {
+        self.change_members(
+            workspace,
+            Intent::TransferOwnership { account, demote_to },
+            created,
+        )
     }
 
     /// The permissions of this device's account in a workspace.
@@ -593,6 +725,19 @@ impl Engine {
                     refmd_protocol::authorization::RevokeShareLink { link },
                 ));
             }
+            Intent::ChangeShareLink {
+                link,
+                expires,
+                guest_limit,
+            } => {
+                operations.push(Operation::ChangeShareLink(
+                    refmd_protocol::authorization::ChangeShareLink {
+                        link,
+                        expires,
+                        guest_limit,
+                    },
+                ));
+            }
             Intent::DefineRole { role } => {
                 operations.push(Operation::DefineRole(
                     self.role_definition_operation(workspace, role)?,
@@ -605,6 +750,26 @@ impl Engine {
             }
             Intent::DeleteRole { role } => {
                 operations.push(Operation::DeleteRole(DeleteRole { role }));
+            }
+            Intent::DeleteWorkspace => {
+                operations.push(Operation::DeleteWorkspace);
+                replace = None;
+            }
+            Intent::TransferOwnership {
+                account: target,
+                demote_to,
+            } => {
+                if target == account {
+                    return Err(Error::Refused("cannot transfer ownership to yourself"));
+                }
+                operations.push(Operation::ChangeMemberRole(ChangeMemberRole {
+                    account: target,
+                    role: Id::OWNER_ROLE,
+                }));
+                operations.push(Operation::ChangeMemberRole(ChangeMemberRole {
+                    account,
+                    role: demote_to,
+                }));
             }
         }
 
@@ -1121,10 +1286,25 @@ mod tests {
             },
             Intent::CreateShareLink { link: Id([6; 16]) },
             Intent::RevokeShareLink { link: Id([7; 16]) },
+            Intent::ChangeShareLink {
+                link: Id([7; 16]),
+                expires: Some(1_700_000_000_000),
+                guest_limit: Some(5),
+            },
+            Intent::ChangeShareLink {
+                link: Id([7; 16]),
+                expires: None,
+                guest_limit: None,
+            },
             Intent::ChangeSettings,
             Intent::DefineRole { role: Id([8; 16]) },
             Intent::ChangeRole { role: Id([9; 16]) },
             Intent::DeleteRole { role: Id([10; 16]) },
+            Intent::DeleteWorkspace,
+            Intent::TransferOwnership {
+                account: Id([11; 16]),
+                demote_to: Id([12; 16]),
+            },
         ] {
             assert_eq!(Intent::from_bytes(&intent.to_bytes()), Some(intent));
         }

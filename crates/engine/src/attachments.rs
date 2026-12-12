@@ -35,6 +35,17 @@ pub const DEFAULT_CACHE_LIMIT: u64 = 1024 * 1024 * 1024;
 /// The device setting that changes the cache's size limit, in bytes.
 pub const CACHE_LIMIT_SETTING: &str = "attachment-cache-limit";
 
+/// One attachment referenced by a document in a workspace.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkspaceAttachmentSummary {
+    pub resource: Id,
+    pub document_title: String,
+    pub attachment: Id,
+    pub path: String,
+    pub chunks: u32,
+    pub size: Option<u64>,
+}
+
 /// What this device holds of an attachment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AttachmentStatus {
@@ -125,6 +136,43 @@ impl Engine {
         let document =
             document::load(self.store().connection(), workspace, resource, &certificate)?;
         Ok(document.attachments())
+    }
+
+    /// Lists every attachment referenced by documents in `workspace`, largest
+    /// known size first.
+    pub fn workspace_attachments(
+        &self,
+        workspace: Id,
+    ) -> Result<Vec<WorkspaceAttachmentSummary>, Error> {
+        let documents = self.documents(workspace)?;
+        let mut items = Vec::new();
+        for doc in documents {
+            if doc.kind == crate::document::KIND_FOLDER {
+                continue;
+            }
+            let Ok(map) = self.document_attachments(workspace, doc.resource) else {
+                continue;
+            };
+            for (path, attachment) in map {
+                let status = self.attachment_status(workspace, attachment).ok().flatten();
+                items.push(WorkspaceAttachmentSummary {
+                    resource: doc.resource,
+                    document_title: doc.title.clone(),
+                    attachment,
+                    path,
+                    chunks: status.map_or(0, |s| s.chunks),
+                    size: status.and_then(|s| s.size),
+                });
+            }
+        }
+        items.sort_by(|a, b| {
+            b.size
+                .unwrap_or(0)
+                .cmp(&a.size.unwrap_or(0))
+                .then(b.chunks.cmp(&a.chunks))
+                .then(a.path.cmp(&b.path))
+        });
+        Ok(items)
     }
 
     /// The chunks that wait to be uploaded, oldest attachment first.

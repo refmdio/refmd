@@ -420,7 +420,8 @@ fn handler_change_hint(call: &Call) -> (Vec<String>, Vec<(String, String)>, bool
         | Call::ChangeRole { workspace, .. }
         | Call::DeleteRole { workspace, .. }
         | Call::CreateShareLink { workspace, .. }
-        | Call::RevokeShareLink { workspace, .. } => (vec![workspace.clone()], Vec::new(), false),
+        | Call::RevokeShareLink { workspace, .. }
+        | Call::ChangeShareLink { workspace, .. } => (vec![workspace.clone()], Vec::new(), false),
         Call::SetDocumentTags {
             workspace,
             resource,
@@ -488,6 +489,7 @@ fn needs_active_session(call: &Call) -> bool {
             | Call::CreateAccount { .. }
             | Call::RemoveLocalData { .. }
             | Call::ResetAccount { .. }
+            | Call::ResetEnrolledAccount { .. }
             | Call::AddThisDevice
             | Call::SignOut
             | Call::SwitchAccount
@@ -536,7 +538,12 @@ async fn answer_for_tab(source_tab: Option<&str>, call: Call) -> Result<Reply, S
             display_name,
             default_workspace,
             language,
-        } => reset_account(display_name, default_workspace, language).await,
+        } => reset_account(display_name, default_workspace, language, false).await,
+        Call::ResetEnrolledAccount {
+            display_name,
+            default_workspace,
+            language,
+        } => reset_account(display_name, default_workspace, language, true).await,
         Call::Workspaces => with_engine(|engine| {
             Ok(Reply::Workspaces {
                 workspaces: engine
@@ -1033,15 +1040,23 @@ async fn reset_account(
     display_name: String,
     default_workspace: String,
     language: Option<String>,
+    allow_enrolled: bool,
 ) -> Result<Reply, String> {
     let display_name = display_name.trim().to_owned();
     if display_name.is_empty() {
         return Err("display name is required".into());
     }
-    let waiting =
-        with_engine(|engine| Ok(!engine.is_full_device()? && !engine.is_restricted_device()?))?;
-    if !waiting {
-        return Err("this browser holds the account".into());
+    if allow_enrolled {
+        let full = with_engine(|engine| engine.is_full_device())?;
+        if !full {
+            return Err("only a full device can reset the cryptographic identity".into());
+        }
+    } else {
+        let waiting =
+            with_engine(|engine| Ok(!engine.is_full_device()? && !engine.is_restricted_device()?))?;
+        if !waiting {
+            return Err("this browser holds the account".into());
+        }
     }
     let user = http::socket_token()
         .await

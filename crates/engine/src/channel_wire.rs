@@ -260,10 +260,36 @@ pub fn parse_server_info(json: &serde_json::Value) -> (crate::Retention, Option<
 
 /// Parses `GET /api/account/auth` JSON into [`refmd_web_api::AuthMethods`].
 pub fn parse_auth_methods(json: &serde_json::Value) -> refmd_web_api::AuthMethods {
+    let passkeys = json["passkeys"]
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|v| {
+                    Some(refmd_web_api::PasskeyInfo {
+                        id: v["id"].as_str()?.to_owned(),
+                        label: v["label"].as_str().map(str::to_owned),
+                        inserted_at: v["inserted_at"].as_str().unwrap_or_default().to_owned(),
+                        last_used_at: v["last_used_at"].as_str().map(str::to_owned),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let linked_providers = json["linked_providers"]
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default();
     refmd_web_api::AuthMethods {
         email: json["email"].as_str().unwrap_or_default().to_owned(),
         has_password: json["has_password"].as_bool().unwrap_or(false),
         passkey_count: json["passkey_count"].as_u64().unwrap_or(0) as u32,
+        passkeys,
         methods: json["methods"]
             .as_array()
             .map(|items| {
@@ -273,6 +299,7 @@ pub fn parse_auth_methods(json: &serde_json::Value) -> refmd_web_api::AuthMethod
                     .collect()
             })
             .unwrap_or_default(),
+        linked_providers,
         oidc_provider: json["oidc_provider"].as_str().map(str::to_owned),
     }
 }
