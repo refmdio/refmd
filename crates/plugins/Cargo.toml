@@ -47,8 +47,11 @@ required-features = ["plugin-worker"]
 wat = "1.264.0"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
-refmd-git-transport = { path = "../git-transport", default-features = false }
-tokio = { version = "1", features = ["rt", "net"] }
+futures = "0.3.34"
+refmd-git-transport = { path = "../git-transport", features = ["tls-http"] }
+tokio = { version = "1", features = ["rt", "net", "io-util"] }
+tokio-tungstenite = "0.30.0"
+url = "2.5.9"
 
 [lints]
 workspace = true

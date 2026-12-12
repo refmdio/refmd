@@ -8520,6 +8520,7 @@ name = "refmd-plugins"
 version = "0.0.0"
 dependencies = [
  "base64ct",
+ "futures",
  "jiff 1.1.1",
  "js-sys",
  "quick-xml 0.42.0",
@@ -8527,6 +8528,8 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "tokio-tungstenite",
+ "url",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "wasmparser 0.264.0",
