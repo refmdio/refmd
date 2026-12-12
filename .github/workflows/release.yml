@@ -495,7 +495,7 @@ jobs:
 
       - name: Authenticate with crates.io via OIDC (Trusted Publishing)
         id: crates_auth
-        uses: rust-lang/crates-io-auth-action@v1
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
         continue-on-error: true
 
       - name: Publish refmd-plugin-sdk to crates.io
