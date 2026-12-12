@@ -14,51 +14,156 @@ permissions:
 env:
   CARGO_INCREMENTAL: "0"
   CARGO_TERM_COLOR: always
+  OPENSSL_NO_VENDOR: "1"
 
 jobs:
-  rust:
+  # Fast formatting and dependency policy checks (fail fast in ~1 min).
+  lint:
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: DeterminateSystems/nix-installer-action@v16
-      - uses: DeterminateSystems/magic-nix-cache-action@v12
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install
 
-      - name: Run Nix flake checks (fmt, clippy, test, plugins, treefmt)
-        run: nix flake check --print-build-logs
-
-      - name: Build CLI and official WASM plugins via Nix
-        run: nix build .#refmd-cli .#refmd-plugins --no-link
-
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Install cargo-deny
+        uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2
         with:
-          path: |
-            ~/.cargo/registry/cache
-            ~/.cargo/registry/index
-            ~/.cargo/git/db
-          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
-          restore-keys: cargo-${{ runner.os }}-
+          tool: cargo-deny
 
-      - name: Run WASM, web-fonts, official plugin runtime, and cargo-deny checks
+      - name: Check Rust formatting and dependency policies
         run: |
-          nix develop --command bash -euc '
-            cargo clippy -p refmd-web-api --features web-fonts --all-targets --locked -- -D warnings
-            cargo test -p refmd-web-api --features web-fonts --bin web-fonts --locked
+          cargo fmt --all -- --check
+          (cd plugins && cargo fmt --all -- --check)
+          cargo deny check
+          (cd plugins && cargo deny check)
 
-            CARGO_TARGET_WASM32_WASIP1_RUNNER="wasmtime run --dir=$GITHUB_WORKSPACE::$GITHUB_WORKSPACE" \
-              cargo test -p refmd-protocol --target wasm32-wasip1 --locked
+  # Core Rust workspace crates (protocol, engine, cli, web-api, plugins host)
+  # plus WASM/WASI protocol tests and CLI binary build.
+  rust-core:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-            cargo build -p refmd-protocol --target wasm32-unknown-unknown --locked
+      - name: Install pinned Rust toolchain and WASI target
+        run: |
+          rustup toolchain install
+          rustup target add wasm32-wasip1
 
-            (cd plugins && cargo build --workspace --exclude refmd-plugin-sample --release --target wasm32-unknown-unknown --locked)
-            cargo test -p refmd-plugins --test official --locked
+      - name: Install wasmtime
+        uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2
+        with:
+          tool: wasmtime
 
-            cargo deny check
-            (cd plugins && cargo deny check)
-          '
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: ci-rust-core
 
+      - name: Lint, test, and build core crates and WASM targets
+        run: |
+          cargo clippy --workspace --exclude app --all-targets --locked -- -D warnings
+          cargo test --workspace --exclude app --locked
+
+          cargo clippy -p refmd-web-api --features web-fonts --all-targets --locked -- -D warnings
+          cargo test -p refmd-web-api --features web-fonts --bin web-fonts --locked
+
+          CARGO_TARGET_WASM32_WASIP1_RUNNER="wasmtime run --dir=$GITHUB_WORKSPACE::$GITHUB_WORKSPACE" \
+            cargo test -p refmd-protocol --target wasm32-wasip1 --locked
+
+          cargo build -p refmd-protocol --target wasm32-unknown-unknown --locked
+          cargo build -p refmd-cli --bin refmd --locked
+
+  # Official WASM plugins: lint, unit tests, single release WASM build, and
+  # host runtime integration tests.
+  plugins:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: ci-plugins
+          workspaces: |
+            . -> target
+            plugins -> plugins/target
+
+      - name: Lint, test, and build official WASM plugins
+        run: |
+          (cd plugins && cargo clippy --workspace --all-targets --locked -- -D warnings)
+          (cd plugins && cargo test --workspace --locked)
+          (cd plugins && cargo build --workspace --exclude refmd-plugin-sample --release --target wasm32-unknown-unknown --locked)
+          cargo test -p refmd-plugins --test official --locked
+
+  # Desktop & Web GPUI client crate (`crates/app`): clippy for both targets,
+  # full lib test suite (including sample/official plugin tests), and Neovim
+  # WASI integration tests — compiled once with explicit prerequisites.
+  app:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Linux GUI build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends --yes \
+            build-essential clang cmake libasound2-dev libfontconfig-dev libfreetype-dev \
+            libssl-dev libvulkan-dev libwayland-dev libx11-xcb-dev libxcb1-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev pkg-config
+
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: ci-app
+          workspaces: |
+            . -> target
+            plugins -> plugins/target
+
+      - name: Cache pinned Neovim WASI assets
+        id: nvim-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: priv/static/nvim
+          key: ci-nvim-assets-${{ hashFiles('crates/app/src/desktop/nvim.rs', 'lib/mix/tasks/refmd.nvim_assets.ex') }}
+
+      - name: Fetch pinned Neovim WASI assets
+        if: steps.nvim-cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p priv/static/nvim
+          base="https://github.com/MuNeNiCK/nvim-wasm/releases/download/v0.1.2"
+          curl -fsSL "$base/nvim-opt.wasm" -o priv/static/nvim/nvim-opt.wasm
+          curl -fsSL "$base/nvim-runtime-min.tar.gz" -o priv/static/nvim/nvim-runtime-min.tar.gz
+          printf '%s  %s\n' \
+            "fa960dc69fccfbcde08e37b13dd366e8864601a0b4f14fba4258331df3616861" "priv/static/nvim/nvim-opt.wasm" \
+            "30e09412f01ea6c4c58d7520ded7a829cf03099ba7ec97b7829888593f62ee88" "priv/static/nvim/nvim-runtime-min.tar.gz" \
+            | sha256sum -c -
+
+      - name: Build WASM plugins, lint desktop/web targets, and run app tests
+        run: |
+          (cd plugins && cargo build --workspace --release --target wasm32-unknown-unknown --locked)
+
+          cargo clippy -p app --features desktop --bin desktop --locked -- -D warnings
+          cargo clippy -p app --features web --target wasm32-unknown-unknown --bin web --locked -- -D warnings
+
+          cargo test -p app --features desktop --lib --locked -- --skip desktop::nvim::
+          cargo test -p app --features desktop --lib --locked -- desktop::nvim:: --test-threads=1
+
+  # Elixir server: dependency audits, license check, formatter, strict compile,
+  # and server test suite (Rust client tests run in parallel in the `app` job).
   elixir:
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     services:
       postgres:
         image: postgres:19
@@ -76,47 +181,41 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: DeterminateSystems/nix-installer-action@v16
-      - uses: DeterminateSystems/magic-nix-cache-action@v12
+      - name: Set up Erlang and Elixir
+        uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1
+        with:
+          otp-version: "29"
+          elixir-version: "1.20"
 
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install
+
+      - name: Cache Rustler NIF build artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: ci-elixir-nif
+
+      # Exact key only (no restore-keys) so removed Mix deps never linger in deps/.
+      - name: Cache Mix dependencies and build
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             deps
             _build
             priv/native
-            .nix-mix
-            .nix-hex
-            ~/.cache/rekindle/tools
-          key: mix-${{ runner.os }}-otp-29-elixir-1.20-${{ hashFiles('mix.lock') }}
-          restore-keys: mix-${{ runner.os }}-otp-29-elixir-1.20-
+          key: ci-mix-test-${{ runner.os }}-otp-29-elixir-1.20-${{ hashFiles('mix.lock', 'mix.exs') }}
 
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry/cache
-            ~/.cargo/registry/index
-            ~/.cargo/git/db
-          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
-          restore-keys: cargo-${{ runner.os }}-
-
-      - name: Install, audit, compile, test, and lint Elixir + Web client
+      - name: Audit, format, compile, and test Elixir server
         run: |
-          nix develop --command bash -euc '
-            mix local.hex --force
-            mix local.rebar --force
-            mix deps.get
-            mix rekindle.setup
-            mix hex.audit
-            mix deps.audit
-            elixir .github/scripts/hex_licenses.exs
-            mix format --check-formatted
-            mix compile --warnings-as-errors
-            mix test
-            mix rekindle.check
-            mix refmd.nvim_assets
-            cargo test -p app --features desktop --lib --locked -- desktop::nvim:: --test-threads=1
-          '
+          mix local.hex --force --if-missing
+          mix local.rebar --force --if-missing
+          mix deps.get
+          mix hex.audit
+          mix deps.audit
+          elixir .github/scripts/hex_licenses.exs
+          mix format --check-formatted
+          mix compile --warnings-as-errors
+          mix test --exclude rust
 
   # The clients' sign-in, account creation, and synchronization against a
   # running server (crates/engine/tests/live_server.rs): the development
@@ -124,7 +223,7 @@ jobs:
   # confirmation codes from.
   live:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 25
     services:
       postgres:
         image: postgres:19
@@ -143,58 +242,58 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: DeterminateSystems/nix-installer-action@v16
-      - uses: DeterminateSystems/magic-nix-cache-action@v12
+      - name: Set up Erlang and Elixir
+        uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1
+        with:
+          otp-version: "29"
+          elixir-version: "1.20"
 
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: ci-live
+
+      # Exact key only (no restore-keys) for clean, reproducible Mix builds.
+      - name: Cache Mix dependencies and build
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             deps
             _build
             priv/native
-            .nix-mix
-            .nix-hex
-          key: mix-dev-${{ runner.os }}-otp-29-elixir-1.20-${{ hashFiles('mix.lock') }}
-          restore-keys: mix-dev-${{ runner.os }}-otp-29-elixir-1.20-
-
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry/cache
-            ~/.cargo/registry/index
-            ~/.cargo/git/db
-          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
-          restore-keys: cargo-${{ runner.os }}-
+          key: ci-mix-dev-${{ runner.os }}-otp-29-elixir-1.20-${{ hashFiles('mix.lock', 'mix.exs') }}
 
       - name: Build server and run live integration tests
         env:
           REFMD_LIVE_SERVER: http://127.0.0.1:4000
         run: |
-          nix develop --command bash -euc '
-            mix local.hex --force
-            mix local.rebar --force
-            mix deps.get
-            test -f priv/native/refmd_nif.so || mix compile --force
-            mix compile
-            mix ecto.create
-            mix ecto.migrate
-            cargo test -p refmd-engine --test live_server --locked --no-run
+          mix local.hex --force --if-missing
+          mix local.rebar --force --if-missing
+          mix deps.get
+          test -f priv/native/refmd_nif.so || mix compile --force
+          mix compile
+          mix ecto.create
+          mix ecto.migrate
+          cargo test -p refmd-engine --test live_server --locked --no-run
 
-            mix phx.server > "$RUNNER_TEMP/server.log" 2>&1 &
-            for attempt in $(seq 60); do
-              curl -fsS -o /dev/null "$REFMD_LIVE_SERVER/login" && break
-              sleep 2
-            done
-            cargo test -p refmd-engine --test live_server --locked -- --ignored
-          '
+          mix phx.server > "$RUNNER_TEMP/server.log" 2>&1 &
+          for attempt in $(seq 60); do
+            curl -fsS -o /dev/null "$REFMD_LIVE_SERVER/login" && break
+            sleep 2
+          done
+          cargo test -p refmd-engine --test live_server --locked -- --ignored
 
       - name: Show the server's log
         if: failure()
         run: cat "$RUNNER_TEMP/server.log"
 
+  # Formal protocol verification (hax + ProVerif) and Nix flake hygiene.
   protocol-verification:
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -203,42 +302,33 @@ jobs:
           extra-conf: |
             extra-substituters = https://hax.cachix.org
             extra-trusted-public-keys = hax.cachix.org-1:Oe3CtQr+8tJqpb+QNErHccOgkoA11sMm4/D4KHxOkY8=
-      - uses: DeterminateSystems/magic-nix-cache-action@v12
 
-      - name: Extract the protocol models and run the analyses
-        run: nix develop .#verify --command cargo test -p refmd-protocol --test proverif --locked -- --ignored
+      - name: Verify Nix formatting, flake evaluation, and ProVerif protocol models
+        run: |
+          nix flake check --no-build
+          nix develop .#verify --command bash -euc '
+            nixfmt --check flake.nix nix/*.nix
+            cargo test -p refmd-protocol --test proverif --locked -- --ignored
+          '
 
-  # Builds the server image and checks that a deployment from it starts; the
-  # image is not published.
+  # On pull requests, builds the server image and verifies a deployment starts.
+  # On pushes to `main`, `container.yml` builds, smoke-tests, and publishes it,
+  # avoiding duplicate Docker builds.
   container:
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
-    permissions:
-      contents: read
-      packages: write
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
       - name: Build the image
         run: |
           repo=$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')
-          cache_args=(
-            --cache-from "type=registry,ref=ghcr.io/${repo}-cache:ci-amd64"
-            --cache-from "type=registry,ref=ghcr.io/${repo}-cache:container-amd64"
-          )
-          if [ "${GITHUB_EVENT_NAME}" = "push" ] && [ "${GITHUB_REF}" = "refs/heads/main" ]; then
-            cache_args+=(--cache-to "type=registry,ref=ghcr.io/${repo}-cache:ci-amd64,mode=max")
-          fi
-          docker buildx build --load -t refmd:ci "${cache_args[@]}" .
+          docker buildx build --load -t refmd:ci \
+            --cache-from "type=registry,ref=ghcr.io/${repo}-cache:container-amd64" \
+            .
 
       - name: Start a deployment and check it answers
         env:

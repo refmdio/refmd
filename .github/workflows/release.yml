@@ -312,24 +312,29 @@ jobs:
         run: rustup toolchain install
 
       - name: Cache Rust build artifacts (web client + official plugins)
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: web-assets-wasm
           workspaces: |
             . -> target
             plugins -> plugins/target
 
-      - name: Cache Elixir deps and downloaded static assets
+      # Exact keys only (no restore-keys) so removed Mix deps never linger.
+      - name: Cache Elixir prod deps and build
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             deps
             _build
+          key: container-mix-prod-${{ runner.os }}-otp-29-elixir-1.20-${{ hashFiles('mix.lock', 'mix.exs') }}
+
+      - name: Cache downloaded static fonts and Neovim assets
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
             priv/static/fonts/web
             priv/static/nvim
-          key: container-assets-${{ runner.os }}-otp-29-elixir-1.20-${{ hashFiles('mix.lock', 'lib/mix/tasks/refmd.web_fonts.ex', 'lib/mix/tasks/refmd.nvim_assets.ex') }}
-          restore-keys: |
-            container-assets-${{ runner.os }}-otp-29-elixir-1.20-
+          key: container-static-${{ hashFiles('lib/mix/tasks/refmd.web_fonts.ex', 'lib/mix/tasks/refmd.nvim_assets.ex') }}
 
       - name: Build Web WASM, official plugins, and digested static assets
         run: |
