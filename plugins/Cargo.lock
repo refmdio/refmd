@@ -1766,7 +1766,13 @@ version = "0.1.0"
 dependencies = [
  "base64ct",
  "refmd-plugin-sdk",
+ "serde",
  "serde_json",
+ "weavon",
+ "weavon-ast",
+ "weavon-core",
+ "weavon-data",
+ "weavon-pdf",
  "weavon-wasm",
 ]
 

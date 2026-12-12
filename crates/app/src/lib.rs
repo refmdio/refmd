@@ -14,10 +14,13 @@ mod web;
 // The web client's backend; tested on native targets.
 #[cfg(any(target_arch = "wasm32", test))]
 mod web_backend;
-/// The web client's bundled Latin font: the browser offers the page no font
-/// database.
-#[cfg(target_arch = "wasm32")]
+/// Bundled Latin sans-serif font (`IBM Plex Sans Regular`), used by the web
+/// client and by PDF export on both web and desktop.
 pub const LATIN_FONT: &[u8] = include_bytes!("../assets/fonts/IBMPlexSans-Regular.ttf");
+
+/// Bundled monospace font (`IBM Plex Mono Regular`), used by the web client
+/// and by PDF export on both web and desktop.
+pub const MONO_FONT: &[u8] = include_bytes!("../assets/fonts/IBMPlexMono-Regular.ttf");
 
 // The manifest of the web client's fonts; tested on native targets.
 #[cfg(any(target_arch = "wasm32", test))]

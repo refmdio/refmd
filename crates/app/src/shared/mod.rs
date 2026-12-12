@@ -19,6 +19,7 @@ pub mod doclinks;
 pub mod dragging;
 pub mod editor;
 pub mod enrollment;
+pub mod export_context;
 pub mod forks;
 pub mod history;
 pub mod icons;

@@ -485,6 +485,7 @@ impl SignInView {
                                                 .label(tr("common.remove"))
                                                 .on_click(cx.listener(
                                                     move |_, _, window, cx| {
+                                                        use crate::shared::theme_parts::alert_part;
                                                         use gpui_kit::component::WindowExt as _;
                                                         use gpui_kit::component::button::ButtonVariant;
                                                         let profile = remove_profile.clone();
@@ -492,7 +493,7 @@ impl SignInView {
                                                         let this = cx.entity().downgrade();
                                                         window.open_alert_dialog(
                                                             cx,
-                                                            crate::shared::theme_parts::alert_part(
+                                                            alert_part(
                                                                 move |alert, _, _| {
                                                                     let profile = profile.clone();
                                                                     let this = this.clone();

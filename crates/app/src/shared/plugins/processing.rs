@@ -110,6 +110,56 @@ pub async fn import(
     read_imported(&reply.await?)
 }
 
+/// Runs an export format on a document with optional theme, fonts, media, and
+/// export options; returns the file to save.
+#[allow(clippy::too_many_arguments)]
+pub async fn export_with_context(
+    host: Host,
+    processor: Processor,
+    document: String,
+    title: String,
+    text: String,
+    options: Option<Value>,
+    theme: Option<Value>,
+    fonts: Option<Value>,
+    media: Option<BTreeMap<String, String>>,
+    cx: &gpui_kit::AsyncApp,
+) -> Result<ExportedFile, PluginError> {
+    let ProcessorKind::Export { extension } = &processor.kind else {
+        return Err(PluginError::invalid("not an export format"));
+    };
+    let extension = extension.clone();
+    let mut payload = json!({
+        "processor": processor.id,
+        "document": document,
+        "title": title,
+        "text": text,
+    });
+    if let Some(options) = options {
+        payload["options"] = options;
+    }
+    if let Some(theme) = theme {
+        payload["theme"] = theme;
+    }
+    if let Some(fonts) = fonts {
+        payload["fonts"] = fonts;
+    }
+    if let Some(media) = media
+        && !media.is_empty()
+    {
+        payload["media"] = json!(media);
+    }
+    let reply = request(
+        &host,
+        &processor,
+        "process.export",
+        payload,
+        vec![document],
+        cx,
+    )?;
+    read_exported(&reply.await?, &extension)
+}
+
 /// Runs an export format on a document; returns the file to save.
 pub async fn export(
     host: Host,
@@ -119,19 +169,10 @@ pub async fn export(
     text: String,
     cx: &gpui_kit::AsyncApp,
 ) -> Result<ExportedFile, PluginError> {
-    let ProcessorKind::Export { extension } = &processor.kind else {
-        return Err(PluginError::invalid("not an export format"));
-    };
-    let extension = extension.clone();
-    let reply = request(
-        &host,
-        &processor,
-        "process.export",
-        json!({ "processor": processor.id, "document": document, "title": title, "text": text }),
-        vec![document],
-        cx,
-    )?;
-    read_exported(&reply.await?, &extension)
+    export_with_context(
+        host, processor, document, title, text, None, None, None, None, cx,
+    )
+    .await
 }
 
 fn request(

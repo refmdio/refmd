@@ -2214,6 +2214,17 @@ fn turns_on_the_git_plugin_grants_it_access_and_configures_it(cx: &mut TestAppCo
     click(cx, "plugin-secret".to_owned());
     cx.update_window(handle, |_, window, cx| window.input("token-1", cx))
         .unwrap();
+    // Scroll the plugin dialog down so the Save button is in view.
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.scroll(
+            "plugin-git-form",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(-400.))),
+            cx,
+        );
+    })
+    .unwrap();
+    cx.run_until_parked();
     click(cx, "plugin-save".to_owned());
     settle(cx, &|cx| cx.read(|cx| !view.read(cx).busy()));
     assert_eq!(cx.read(|cx| view.read(cx).error().map(str::to_owned)), None);

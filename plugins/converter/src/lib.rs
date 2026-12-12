@@ -1,12 +1,41 @@
 //! Official document converter plugin powered by `weavon` (Pure Safe Rust,
-//! WebAssembly sandboxed). Exports single Markdown documents to HTML, PDF,
-//! DOCX, EPUB, LaTeX, Typst, ODT, reStructuredText, and plain text, and
-//! imports non-Markdown formats back into Markdown.
+//! WebAssembly sandboxed). Exports single Markdown documents to HTML, PDF
+//! (with Unicode/CJK font embedding and RefMD theme styling), DOCX, EPUB,
+//! LaTeX, Typst, ODT, reStructuredText, and plain text, and imports
+//! non-Markdown formats back into Markdown.
+
+mod pdf_bg;
+mod theme;
+
+use std::collections::BTreeMap;
+use std::io;
 
 use base64ct::{Base64, Encoding as _};
 use refmd_plugin_sdk::{Error, Plugin};
 use serde_json::{Value, json};
+use weavon::formats;
+use weavon::templates::Template;
+use weavon_ast::{MetaValue, drop_deep};
+use weavon_core::{
+    CompatMode, Context, HighlightMethod, Host, Limits, LoadedFile, MediaItem, Output, Reader,
+    ReaderOptions, Source, SourceMap, Sources, Text, WriterOptions, is_safe_media_segment,
+    templates::Val,
+};
 use weavon_wasm::api::{CODE_OK, convert};
+
+use theme::{
+    ExportOptions, ExportTheme, PaperSize, ThemeMode, build_kde_highlight_theme,
+    build_latex_theme_header, build_pdf_css, build_web_css, contains_cjk,
+};
+
+/// Maximum decoded bytes accepted for a single font or media asset (32 MiB).
+const MAX_ASSET_BYTES: usize = 32 << 20;
+/// Maximum total decoded bytes across all fonts and media in one request (64 MiB).
+const MAX_TOTAL_ASSET_BYTES: usize = 64 << 20;
+/// Maximum output bytes returned by an export (32 MiB).
+const MAX_OUTPUT_BYTES: usize = 32 << 20;
+/// Maximum fallback font faces accepted in a single export request.
+const MAX_FALLBACK_FONTS: usize = 64;
 
 #[derive(Default)]
 pub struct Converter;
@@ -19,6 +48,184 @@ impl Plugin for Converter {
             "process.import" => handle_import(&params),
             _ => Err(Error::new("not_found", format!("unknown method: {method}"))),
         }
+    }
+}
+
+/// Strictly in-memory host for `weavon` / `weavon-pdf`: serves only the fonts
+/// and virtual stylesheets explicitly provided in the current export request.
+/// Never reads OS files, environment variables, or the network.
+#[derive(Default)]
+struct MemoryHost {
+    fonts: BTreeMap<String, Vec<u8>>,
+    files: BTreeMap<String, Vec<u8>>,
+}
+
+impl Host for MemoryHost {
+    fn is_sandboxed(&self) -> bool {
+        // Keep `false` so EPUB stylesheets and embedded PDF font loaders can
+        // read from our strictly bounded in-memory maps while every OS-level
+        // Host method (env, read_dir, etc.) stays unsupported/no-op.
+        false
+    }
+
+    fn read_file(&mut self, path: &str) -> io::Result<Vec<u8>> {
+        self.files
+            .get(path)
+            .cloned()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("not found: {path}")))
+    }
+
+    fn read_font(&mut self, path: &str, max_bytes: usize) -> io::Result<Vec<u8>> {
+        let Some(bytes) = self.fonts.get(path) else {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("font not found: {path}"),
+            ));
+        };
+        if bytes.len() > max_bytes {
+            return Err(io::Error::new(
+                io::ErrorKind::FileTooLarge,
+                format!("font larger than {max_bytes} bytes"),
+            ));
+        }
+        Ok(bytes.clone())
+    }
+
+    fn file_exists(&mut self, path: &str) -> bool {
+        self.files.contains_key(path) || self.fonts.contains_key(path)
+    }
+}
+
+struct ParsedFonts {
+    main: Option<String>,
+    mono: Option<String>,
+    fallbacks: Vec<String>,
+    host_fonts: BTreeMap<String, Vec<u8>>,
+}
+
+fn parse_fonts(params: &Value, budget: &mut usize) -> Result<ParsedFonts, Error> {
+    let mut parsed = ParsedFonts {
+        main: None,
+        mono: None,
+        fallbacks: Vec::new(),
+        host_fonts: BTreeMap::new(),
+    };
+    let fonts_val = &params["fonts"];
+    if !fonts_val.is_object() {
+        return Ok(parsed);
+    }
+
+    let mut add_font = |slot: &Value, prefix: &str| -> Result<Option<String>, Error> {
+        if !slot.is_object() {
+            return Ok(None);
+        }
+        let Some(b64) = slot["content"].as_str() else {
+            return Ok(None);
+        };
+        if b64.is_empty() {
+            return Ok(None);
+        }
+        let raw_name = slot["name"].as_str().unwrap_or(prefix);
+        let ext = font_extension(raw_name).unwrap_or("ttf");
+        let face_suffix = slot["face_index"]
+            .as_u64()
+            .map(|i| format!("#{i}"))
+            .unwrap_or_default();
+        let bytes = Base64::decode_vec(b64)
+            .map_err(|_| Error::invalid(format!("invalid base64 font data for {raw_name}")))?;
+        if bytes.len() > MAX_ASSET_BYTES || bytes.len() > *budget {
+            return Err(Error::invalid("font data exceeds size limit"));
+        }
+        *budget -= bytes.len();
+        let virtual_path = format!("{prefix}.{ext}");
+        parsed.host_fonts.insert(virtual_path.clone(), bytes);
+        Ok(Some(format!("{virtual_path}{face_suffix}")))
+    };
+
+    parsed.main = add_font(&fonts_val["main"], "refmd-main")?;
+    parsed.mono = add_font(&fonts_val["mono"], "refmd-mono")?;
+    if let Some(arr) = fonts_val["fallbacks"].as_array() {
+        for (idx, item) in arr.iter().take(MAX_FALLBACK_FONTS).enumerate() {
+            if let Some(path) = add_font(item, &format!("refmd-fallback-{idx}"))? {
+                parsed.fallbacks.push(path);
+            }
+        }
+    }
+    Ok(parsed)
+}
+
+fn font_extension(name: &str) -> Option<&'static str> {
+    let base = name.split('#').next().unwrap_or(name);
+    let ext = base.rsplit_once('.')?.1.to_ascii_lowercase();
+    match ext.as_str() {
+        "ttf" => Some("ttf"),
+        "otf" => Some("otf"),
+        "ttc" => Some("ttc"),
+        "otc" => Some("otc"),
+        _ => None,
+    }
+}
+
+fn load_media(
+    params: &Value,
+    budget: &mut usize,
+) -> Result<BTreeMap<String, (String, Vec<u8>)>, Error> {
+    let mut out = BTreeMap::new();
+    let Some(map) = params["media"].as_object() else {
+        return Ok(out);
+    };
+    for (raw_path, val) in map {
+        let Some(b64) = val.as_str() else {
+            continue;
+        };
+        if !is_safe_media_path(raw_path) {
+            continue;
+        }
+        let bytes = Base64::decode_vec(b64)
+            .map_err(|_| Error::invalid(format!("invalid base64 media for {raw_path}")))?;
+        if bytes.len() > MAX_ASSET_BYTES || bytes.len() > *budget {
+            return Err(Error::invalid("embedded media exceeds size limit"));
+        }
+        *budget -= bytes.len();
+        let mime = guess_mime(raw_path, &bytes).to_owned();
+        out.insert(raw_path.clone(), (mime, bytes));
+    }
+    Ok(out)
+}
+
+fn is_safe_media_path(path: &str) -> bool {
+    !path.is_empty()
+        && !path.starts_with('/')
+        && !path.contains('\\')
+        && path.split('/').all(is_safe_media_segment)
+}
+
+fn guess_mime(path: &str, bytes: &[u8]) -> &'static str {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return "image/png";
+    }
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return "image/jpeg";
+    }
+    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        return "image/gif";
+    }
+    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return "image/webp";
+    }
+    match path
+        .rsplit_once('.')
+        .map(|(_, e)| e.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("svg") => "image/svg+xml",
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        Some("bmp") => "image/bmp",
+        Some("avif") => "image/avif",
+        _ => "application/octet-stream",
     }
 }
 
@@ -40,27 +247,334 @@ fn handle_export(params: &Value) -> Result<Value, Error> {
         other => return Err(Error::invalid(format!("unknown export processor: {other}"))),
     };
 
-    let mut req = json!({
-        "input": text,
-        "from": "gfm",
-        "to": to,
-        "standalone": standalone,
-    });
-    if !title.is_empty() {
-        req["metadata"] = json!({ "title": title });
-    }
-    let req_bytes = serde_json::to_vec(&req)
-        .map_err(|e| Error::invalid(format!("failed to encode request: {e}")))?;
-    let out = convert(&req_bytes);
-    if out.code != CODE_OK {
-        return Err(Error::invalid(extract_error(&out.data)));
+    let parsed_theme = ExportTheme::parse(&params["theme"]);
+    let options = ExportOptions::parse(params, parsed_theme.is_some());
+    let theme = parsed_theme.unwrap_or_default();
+
+    let mut budget = MAX_TOTAL_ASSET_BYTES;
+    let fonts = parse_fonts(params, &mut budget)?;
+    let media = load_media(params, &mut budget)?;
+
+    let out_bytes = run_export(to, standalone, title, text, &options, &theme, fonts, &media)?;
+    if out_bytes.len() > MAX_OUTPUT_BYTES {
+        return Err(Error::invalid(format!(
+            "exported file exceeds the {MAX_OUTPUT_BYTES}-byte limit"
+        )));
     }
 
     let safe_stem = sanitize_filename(if title.is_empty() { "document" } else { title });
     Ok(json!({
         "name": format!("{safe_stem}.{ext}"),
-        "content": Base64::encode_string(&out.data),
+        "content": Base64::encode_string(&out_bytes),
     }))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_export(
+    to: &str,
+    standalone: bool,
+    title: &str,
+    text: &str,
+    options: &ExportOptions,
+    theme: &ExportTheme,
+    fonts: ParsedFonts,
+    media: &BTreeMap<String, (String, Vec<u8>)>,
+) -> Result<Vec<u8>, Error> {
+    let mode = CompatMode::Native;
+    let is_pdf = to == "pdf";
+    let is_html = to == "html";
+    let is_epub = to == "epub";
+    let is_latex = to == "latex";
+    let is_typst = to == "typst";
+
+    let mut host = MemoryHost {
+        fonts: fonts.host_fonts,
+        files: BTreeMap::new(),
+    };
+    if is_epub && options.theme_mode != ThemeMode::Plain {
+        let epub_css = build_web_css(theme, options.theme_mode);
+        host.files
+            .insert("refmd-theme.css".to_owned(), epub_css.into_bytes());
+    }
+
+    let mut context = Context::new(Box::new(host));
+    let mut limits = Limits::restricted();
+    limits.max_input_size = 16 << 20;
+    limits.max_output_size = MAX_OUTPUT_BYTES as u64;
+    limits.max_resource_size = MAX_ASSET_BYTES as u64;
+    limits.max_embedded_size = MAX_OUTPUT_BYTES as u64;
+    context.limits = limits;
+    context.set_compat_mode(mode);
+    context.set_deadline(None);
+
+    for (path, (mime, bytes)) in media {
+        context.media.insert(
+            path.as_str(),
+            MediaItem {
+                mime_type: mime.clone().into(),
+                contents: bytes.clone(),
+            },
+        );
+    }
+
+    // For HTML standalone output, inline attached images as data URIs so the
+    // downloaded single `.html` file renders images completely offline.
+    let prepared_text: String;
+    let source_text = if is_html && !media.is_empty() {
+        prepared_text = inline_media_data_uris(text, media);
+        prepared_text.as_str()
+    } else {
+        text
+    };
+
+    let from_spec = formats::format_spec_with_mode("gfm", mode);
+    let mut reader_options = ReaderOptions::default();
+    reader_options.extensions = from_spec
+        .extensions_with_mode(mode)
+        .map_err(|e| Error::invalid(e.to_string()))?;
+    reader_options.standalone = standalone || is_pdf || is_epub;
+    reader_options.native_features = true;
+
+    let reader = formats::reader_with_mode(&from_spec.name, mode)
+        .ok_or_else(|| Error::invalid("gfm reader unavailable"))?;
+    let sources = Sources(vec![Source {
+        name: Text::default(),
+        text: source_text.into(),
+    }]);
+    *context.source_map_mut() = SourceMap::from_sources(&sources);
+
+    let mut doc = match reader {
+        Reader::Text(r) => r
+            .read(&sources, &reader_options, &mut context)
+            .map_err(|e| Error::invalid(e.to_string()))?,
+        Reader::Binary(_) => return Err(Error::invalid("unexpected binary reader for gfm")),
+    };
+
+    if !title.is_empty() && !doc.meta.0.contains_key("title") {
+        doc.meta
+            .insert("title".to_owned(), MetaValue::MetaString(title.into()));
+    }
+
+    // Auto-tag language (important for Japanese CJK line wrapping & PDF/UA).
+    let detected_lang = options
+        .language
+        .clone()
+        .or_else(|| (contains_cjk(title) || contains_cjk(text)).then(|| "ja".to_owned()));
+    if let Some(ref lang) = detected_lang
+        && !doc.meta.0.contains_key("lang")
+    {
+        doc.meta.insert(
+            "lang".to_owned(),
+            MetaValue::MetaString(lang.as_str().into()),
+        );
+    }
+
+    let mut writer_options = WriterOptions::default();
+    writer_options.native_features = true;
+    writer_options.table_of_contents = options.toc;
+    if !is_pdf {
+        let to_spec = formats::format_spec_with_mode(to, mode);
+        writer_options.extensions = to_spec
+            .extensions_with_mode(mode)
+            .map_err(|e| Error::invalid(e.to_string()))?;
+    }
+
+    if is_pdf || is_html || is_epub {
+        let kde_theme = build_kde_highlight_theme(theme, options.theme_mode);
+        writer_options.highlight_method = HighlightMethod::Style("refmd.theme".into());
+        writer_options.highlight_style = Some("refmd.theme".into());
+        writer_options.highlight_theme = Some(LoadedFile {
+            path: "refmd.theme".into(),
+            bytes: std::sync::Arc::from(kde_theme),
+        });
+    }
+
+    if is_pdf {
+        if let Some(main) = fonts.main {
+            writer_options.variables.insert("mainfont", Val::text(main));
+        }
+        if let Some(mono) = fonts.mono {
+            writer_options.variables.insert("monofont", Val::text(mono));
+        }
+        if !fonts.fallbacks.is_empty() {
+            let list: Vec<Val> = fonts.fallbacks.into_iter().map(Val::text).collect();
+            writer_options.variables.insert("pdf-font", Val::List(list));
+        }
+        let pdf_css = build_pdf_css(theme, options);
+        writer_options
+            .variables
+            .insert("pdf-css", Val::text(pdf_css));
+        if !options.page_numbers {
+            writer_options
+                .variables
+                .insert("pagestyle", Val::text("empty"));
+        }
+        if let Some(ref lang) = detected_lang {
+            writer_options
+                .variables
+                .insert("lang", Val::text(lang.as_str()));
+        }
+
+        let pdf_res =
+            weavon_pdf::write_embedded_pdf_from_writer_options(&doc, &writer_options, &mut context);
+        drop_deep(doc);
+        let mut pdf = pdf_res.map_err(|e| Error::invalid(e.to_string()))?;
+
+        // Paint the RefMD theme's page background beneath every page for dark
+        // or tinted themes in App mode.
+        if options.theme_mode == ThemeMode::App && !theme.background.is_white() {
+            pdf = pdf_bg::apply_page_background(pdf, theme.background.to_f64());
+        }
+        return Ok(pdf);
+    }
+
+    if is_epub && options.theme_mode != ThemeMode::Plain {
+        writer_options
+            .variables
+            .insert("css", Val::text("refmd-theme.css"));
+    }
+
+    if is_html {
+        let html_css = build_web_css(theme, options.theme_mode);
+        let style_tag = format!("<style>\n{html_css}\n</style>");
+        writer_options
+            .variables
+            .insert("header-includes", Val::text(style_tag));
+        if let Some(ref lang) = detected_lang {
+            writer_options
+                .variables
+                .insert("lang", Val::text(lang.as_str()));
+        }
+    }
+
+    if is_latex {
+        let has_cjk = contains_cjk(title) || contains_cjk(text);
+        writer_options
+            .variables
+            .insert("papersize", Val::text(options.page_size.css_name()));
+        if has_cjk {
+            // Works seamlessly on both LuaLaTeX (`luatexja-preset=haranoaji` +
+            // `luatexja-fontspec`) and XeLaTeX (`xeCJK`).
+            writer_options.variables.insert(
+                "luatexjapresetoptions",
+                Val::List(vec![Val::text("haranoaji")]),
+            );
+            writer_options
+                .variables
+                .insert("CJKmainfont", Val::text("Noto Sans CJK JP"));
+        }
+        let theme_header = build_latex_theme_header(theme, options.theme_mode);
+        if !theme_header.is_empty() {
+            writer_options
+                .variables
+                .insert("header-includes", Val::text(theme_header));
+            writer_options
+                .variables
+                .insert("colorlinks", Val::Bool(true));
+            writer_options
+                .variables
+                .insert("linkcolor", Val::text("refmdaccent"));
+            writer_options
+                .variables
+                .insert("urlcolor", Val::text("refmdaccent"));
+        }
+    }
+
+    if is_typst {
+        let has_cjk = contains_cjk(title) || contains_cjk(text);
+        let typst_paper = match options.page_size {
+            PaperSize::A4 => "a4",
+            PaperSize::Letter => "us-letter",
+            PaperSize::A5 => "a5",
+        };
+        writer_options
+            .variables
+            .insert("papersize", Val::text(typst_paper));
+        if let Some(ref lang) = detected_lang {
+            writer_options
+                .variables
+                .insert("lang", Val::text(lang.as_str()));
+        }
+        if has_cjk {
+            writer_options
+                .variables
+                .insert("mainfont", Val::text("Noto Sans CJK JP"));
+        }
+    }
+
+    let to_spec = formats::format_spec_with_mode(to, mode);
+    if standalone {
+        let renders =
+            formats::writer_with_mode(&to_spec.name, mode).is_some_and(|w| w.renders_template());
+        if renders {
+            writer_options.template = default_template(&to_spec.name, mode)?;
+            writer_options
+                .variables
+                .insert("pandoc-version", Val::text(weavon::PANDOC_VERSION));
+        }
+    }
+
+    let writer = formats::writer_with_mode(&to_spec.name, mode)
+        .ok_or_else(|| Error::invalid(format!("unknown export writer: {to}")))?;
+    let write_res = writer.write(&doc, &writer_options, &mut context);
+    drop_deep(doc);
+    let output = write_res.map_err(|e| Error::invalid(e.to_string()))?;
+
+    Ok(match output {
+        Output::Binary(bytes) => bytes,
+        Output::Text(mut text_out) => {
+            if !standalone && !text_out.is_empty() && !text_out.ends_with('\n') {
+                text_out.push('\n');
+            }
+            text_out.into_string().into_bytes()
+        }
+    })
+}
+
+fn default_template(writer: &str, mode: CompatMode) -> Result<Option<Template>, Error> {
+    let Some(source) = weavon_data::default_template(writer) else {
+        return Ok(None);
+    };
+    let owned;
+    let source = if mode.is_native() && matches!(writer, "html" | "html5" | "html4") {
+        owned = source.replacen(
+            "<meta name=\"generator\" content=\"pandoc $pandoc-version$\" />",
+            &format!(
+                "<meta name=\"generator\" content=\"weavon {}\" />",
+                weavon::WEAVON_VERSION
+            ),
+            1,
+        );
+        owned.as_str()
+    } else {
+        source
+    };
+    let mut load = |path: &str| -> weavon_core::Result<String> {
+        let name = path.rsplit('/').next().unwrap_or(path);
+        weavon_data::data_file(&format!("templates/{name}"))
+            .and_then(|bytes| std::str::from_utf8(bytes).ok())
+            .map(str::to_owned)
+            .ok_or_else(|| weavon_core::Error::Template(format!("missing partial {name}").into()))
+    };
+    let compiled = Template::compile(writer, source, 128, &mut load)
+        .map_err(|e| Error::invalid(format!("failed to compile template: {e}")))?;
+    Ok(Some(compiled))
+}
+
+/// Replaces media paths in Markdown image links (`![](path)`) with inline
+/// `data:<mime>;base64,...` URIs for standalone HTML exports.
+fn inline_media_data_uris(text: &str, media: &BTreeMap<String, (String, Vec<u8>)>) -> String {
+    let mut out = text.to_owned();
+    for (path, (mime, bytes)) in media {
+        let data_uri = format!("data:{mime};base64,{}", Base64::encode_string(bytes));
+        let needle_paren = format!("({path})");
+        let repl_paren = format!("({data_uri})");
+        out = out.replace(&needle_paren, &repl_paren);
+        let needle_space = format!("({path} ");
+        let repl_space = format!("({data_uri} ");
+        out = out.replace(&needle_space, &repl_space);
+    }
+    out
 }
 
 fn handle_import(params: &Value) -> Result<Value, Error> {
@@ -160,6 +674,31 @@ refmd_plugin_sdk::plugin!(crate::Converter);
 mod tests {
     use super::*;
 
+    fn sample_dark_theme() -> Value {
+        json!({
+            "name": "Tokyo Night",
+            "is_dark": true,
+            "background": "#1a1b26",
+            "surface": "#24283b",
+            "foreground": "#c0caf5",
+            "muted_foreground": "#565f89",
+            "accent": "#7aa2f7",
+            "border": "#3b4261",
+            "code_background": "#16161e",
+            "code_foreground": "#c0caf5",
+            "font_family": "IBM Plex Sans",
+            "mono_font_family": "IBM Plex Mono",
+            "syntax": {
+                "comment": "#565f89",
+                "keyword": "#bb9af7",
+                "string": "#9ece6a",
+                "number": "#ff9e64",
+                "function": "#7aa2f7",
+                "type": "#2ac3de"
+            }
+        })
+    }
+
     #[test]
     fn exports_markdown_to_html_pdf_docx_epub_and_plain() {
         let mut plugin = Converter;
@@ -199,6 +738,203 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn exports_themed_html_and_epub_with_dark_palette_and_toc() {
+        let mut plugin = Converter;
+        let sample = "# 日本語タイトル\n\n## セクション1\n\n```rust\nfn main() { println!(\"こんにちは\"); }\n```\n";
+        let html_res = plugin
+            .handle(
+                "process.export",
+                json!({
+                    "processor": "export-html",
+                    "document": "doc-ja",
+                    "title": "日本語ノート",
+                    "text": sample,
+                    "options": { "theme_mode": "app", "toc": true },
+                    "theme": sample_dark_theme(),
+                }),
+            )
+            .expect("themed html");
+        let html_bytes = Base64::decode_vec(html_res["content"].as_str().unwrap()).unwrap();
+        let html = String::from_utf8(html_bytes).unwrap();
+        assert!(html.contains("--refmd-bg: #1a1b26;"));
+        assert!(html.contains("--refmd-accent: #7aa2f7;"));
+        assert!(html.contains("日本語タイトル"));
+        assert!(html.contains("id=\"TOC\"") || html.contains("TOC"));
+
+        let epub_res = plugin
+            .handle(
+                "process.export",
+                json!({
+                    "processor": "export-epub",
+                    "document": "doc-ja",
+                    "title": "日本語ノート",
+                    "text": sample,
+                    "options": { "theme_mode": "app", "toc": true },
+                    "theme": sample_dark_theme(),
+                }),
+            )
+            .expect("themed epub");
+        let epub_bytes = Base64::decode_vec(epub_res["content"].as_str().unwrap()).unwrap();
+        assert!(epub_bytes.starts_with(b"PK\x03\x04"));
+    }
+
+    #[test]
+    fn exports_dark_theme_pdf_with_incremental_background_and_embedded_cjk_font() {
+        let mut plugin = Converter;
+        let sample = "# 日本語の見出し\n\nこれは **RefMD** の日本語 PDF 出力テストです。\n\n```rust\nfn greet() -> &'static str { \"こんにちは\" }\n```\n";
+
+        // Load all Japanese font subsets from `priv/static/fonts/web` if present
+        // in the workspace so we verify real CJK CID font embedding end to end.
+        let mut fallbacks = Vec::new();
+        let fonts_dir =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../priv/static/fonts/web");
+        if let Ok(entries) = std::fs::read_dir(&fonts_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().and_then(|e| e.to_str()) == Some("otf")
+                    && let Ok(bytes) = std::fs::read(&path)
+                {
+                    fallbacks.push(json!({
+                        "name": path.file_name().unwrap().to_string_lossy(),
+                        "content": Base64::encode_string(&bytes),
+                    }));
+                }
+            }
+        }
+        let has_local_cjk = !fallbacks.is_empty();
+
+        let res = plugin
+            .handle(
+                "process.export",
+                json!({
+                    "processor": "export-pdf",
+                    "document": "doc-ja",
+                    "title": "日本語ドキュメント",
+                    "text": sample,
+                    "options": {
+                        "theme_mode": "app",
+                        "page_size": "a4",
+                        "toc": true,
+                        "page_numbers": true
+                    },
+                    "theme": sample_dark_theme(),
+                    "fonts": { "fallbacks": fallbacks },
+                }),
+            )
+            .expect("dark pdf");
+        let pdf_bytes = Base64::decode_vec(res["content"].as_str().unwrap()).unwrap();
+        assert!(pdf_bytes.starts_with(b"%PDF-1.7"));
+        // Verify incremental page background stream was appended for Tokyo Night `#1a1b26`.
+        let pdf_lossy = String::from_utf8_lossy(&pdf_bytes);
+        assert!(pdf_lossy.contains("/Prev "));
+        assert!(pdf_lossy.contains("re f"));
+        assert!(pdf_lossy.contains("/Contents ["));
+        // Verify the resulting PDF (including incremental background update)
+        // parses cleanly back through `weavon_pdf::read_pdf` and preserves
+        // Japanese text via embedded CID / ToUnicode maps.
+        if has_local_cjk {
+            let mut ctx = Context::new(Box::new(weavon_core::PureHost::sandboxed()));
+            let parsed = weavon_pdf::read_pdf(&pdf_bytes, &ReaderOptions::default(), &mut ctx)
+                .expect("modified dark PDF parses cleanly");
+            let extracted = format!("{parsed:?}");
+            assert!(
+                extracted.contains("日本語"),
+                "expected Japanese text to survive PDF round-trip, got: {extracted}"
+            );
+        }
+    }
+
+    #[test]
+    fn exports_cjk_latex_and_typst_with_theme_and_paper_size() {
+        let mut plugin = Converter;
+        let sample = "# 日本語レポート\n\nこれは LaTeX と Typst の CJK 出力テストです。\n";
+        let tex_res = plugin
+            .handle(
+                "process.export",
+                json!({
+                    "processor": "export-latex",
+                    "document": "doc-tex",
+                    "title": "日本語レポート",
+                    "text": sample,
+                    "options": {
+                        "theme_mode": "print",
+                        "page_size": "a4",
+                        "toc": true
+                    },
+                    "theme": sample_dark_theme(),
+                }),
+            )
+            .expect("cjk latex");
+        let tex =
+            String::from_utf8(Base64::decode_vec(tex_res["content"].as_str().unwrap()).unwrap())
+                .unwrap();
+        assert!(tex.contains("a4paper"), "expected a4paper in tex");
+        assert!(
+            tex.contains("luatexja-preset"),
+            "expected luatexja-preset in tex"
+        );
+        assert!(tex.contains("xeCJK"), "expected xeCJK in tex");
+        assert!(
+            tex.contains("Noto Sans CJK JP"),
+            "expected CJKmainfont in tex"
+        );
+        assert!(tex.contains("refmdaccent"), "expected theme accent in tex");
+        assert!(tex.contains("\\tableofcontents"), "expected TOC in tex");
+
+        let typ_res = plugin
+            .handle(
+                "process.export",
+                json!({
+                    "processor": "export-typst",
+                    "document": "doc-typ",
+                    "title": "日本語レポート",
+                    "text": sample,
+                    "options": {
+                        "page_size": "a4",
+                        "toc": true
+                    },
+                }),
+            )
+            .expect("cjk typst");
+        let typ =
+            String::from_utf8(Base64::decode_vec(typ_res["content"].as_str().unwrap()).unwrap())
+                .unwrap();
+        assert!(typ.contains("paper: \"a4\""), "expected a4 paper in typst");
+        assert!(typ.contains("lang: \"ja\""), "expected ja lang in typst");
+        assert!(
+            typ.contains("Noto Sans CJK JP"),
+            "expected CJK font in typst"
+        );
+    }
+
+    #[test]
+    fn exports_print_theme_pdf_without_dark_page_fill() {
+        let mut plugin = Converter;
+        let res = plugin
+            .handle(
+                "process.export",
+                json!({
+                    "processor": "export-pdf",
+                    "document": "doc-print",
+                    "title": "Print Note",
+                    "text": "# Heading\n\nBody paragraph.\n",
+                    "options": {
+                        "theme_mode": "print",
+                        "page_size": "a4",
+                        "page_numbers": false
+                    },
+                    "theme": sample_dark_theme(),
+                }),
+            )
+            .expect("print pdf");
+        let pdf_bytes = Base64::decode_vec(res["content"].as_str().unwrap()).unwrap();
+        let pdf_lossy = String::from_utf8_lossy(&pdf_bytes);
+        assert!(pdf_bytes.starts_with(b"%PDF-1.7"));
+        // Print mode uses white paper, so no incremental background underlay is added.
+        assert!(!pdf_lossy.contains("/Prev "));
     }
 
     #[test]

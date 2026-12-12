@@ -39,6 +39,8 @@ pub const FIRST_PAINT_WAIT: std::time::Duration = std::time::Duration::from_mill
 /// The manifest, as `mix refmd.web_fonts` built it.
 const MANIFEST: &str = include_str!(concat!(env!("OUT_DIR"), "/web_fonts.json"));
 
+type LoadedSubset = (String, Arc<Vec<u8>>);
+
 /// The subsets and what is known of them.
 #[derive(Default)]
 struct State {
@@ -47,6 +49,8 @@ struct State {
     waiters: RefCell<HashMap<usize, Vec<oneshot::Sender<()>>>>,
     /// The subsets added to the text system, for outlining SVG text.
     faces: RefCell<Vec<Arc<Vec<u8>>>>,
+    /// Loaded subset bytes keyed by subset index, for PDF font embedding.
+    loaded_bytes: RefCell<HashMap<usize, LoadedSubset>>,
     /// The subsets loaded at start, which the first text waits for.
     at_start: RefCell<Vec<usize>>,
 }
@@ -151,6 +155,41 @@ pub fn interface_language_changed(language: Language, cx: &mut App) {
     }
 }
 
+/// Ensures the web font subsets covering `text` are loaded, then returns the
+/// `(filename, bytes)` pairs of only the subsets referenced by `text`.
+pub fn subset_faces_for_text(
+    text: &str,
+    cx: &mut App,
+) -> LocalBoxFuture<'static, Vec<(String, Vec<u8>)>> {
+    let Some(state) = cx
+        .try_global::<WebFonts>()
+        .map(|global| global.state.clone())
+    else {
+        return Box::pin(futures::future::ready(Vec::new()));
+    };
+    let points: Vec<u32> = text.chars().map(u32::from).collect();
+    let wait = ensure(text, cx);
+    Box::pin(async move {
+        wait.await;
+        let mut seen = std::collections::BTreeSet::new();
+        {
+            let fonts = state.fonts.borrow();
+            for point in points {
+                if let Some(subset) = fonts.subset_of(point) {
+                    seen.insert(subset);
+                }
+            }
+        }
+        let loaded = state.loaded_bytes.borrow();
+        seen.into_iter()
+            .filter_map(|subset| {
+                loaded
+                    .get(&subset)
+                    .map(|(file, bytes)| (file.clone(), bytes.as_ref().clone()))
+            })
+            .collect()
+    })
+}
 /// Loads the subsets that cover `text`, and resolves once they are added or
 /// failed.
 pub fn ensure(text: &str, cx: &mut App) -> LocalBoxFuture<'static, ()> {
@@ -255,7 +294,12 @@ fn load(state: Rc<State>, subset: usize, cx: &mut App) {
             }
             match added {
                 Ok(bytes) => {
-                    state.faces.borrow_mut().push(Arc::new(bytes));
+                    let shared = Arc::new(bytes);
+                    state
+                        .loaded_bytes
+                        .borrow_mut()
+                        .insert(subset, (file.clone(), shared.clone()));
+                    state.faces.borrow_mut().push(shared);
                     cx.refresh_windows();
                 }
                 Err(error) => {

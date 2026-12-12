@@ -20,6 +20,7 @@ use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::dialog::{DialogClose, DialogFooter};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::progress::Progress;
@@ -29,6 +30,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::backend::{Backend, Reply};
+use super::export_context::{DocumentExportOptions, ExportPaperSize, ExportThemeMode};
 use super::model::ItemId;
 use super::plugins::{Processor, ProcessorKind, processing};
 use super::text::display_title;
@@ -869,9 +871,71 @@ impl SelectItem for ExportFormatChoice {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ExportThemeChoice {
+    value: ExportThemeMode,
+    title: SharedString,
+}
+
+impl SelectItem for ExportThemeChoice {
+    type Value = ExportThemeMode;
+
+    fn title(&self) -> SharedString {
+        self.title.clone()
+    }
+
+    fn value(&self) -> &Self::Value {
+        &self.value
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ExportPaperChoice {
+    value: ExportPaperSize,
+    title: SharedString,
+}
+
+impl SelectItem for ExportPaperChoice {
+    type Value = ExportPaperSize;
+
+    fn title(&self) -> SharedString {
+        self.title.clone()
+    }
+
+    fn value(&self) -> &Self::Value {
+        &self.value
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ExportOptionFlags {
+    toc: bool,
+    page_numbers: bool,
+}
+
+fn export_format_capabilities(format: &ExportFormat) -> (bool, bool, bool, bool) {
+    // Returns (supports_theme, supports_toc, supports_paper_size, supports_page_numbers)
+    let ExportFormat::Plugin(processor) = format else {
+        return (false, false, false, false);
+    };
+    let ext = match &processor.kind {
+        ProcessorKind::Export { extension } => extension.to_ascii_lowercase(),
+        _ => String::new(),
+    };
+    let is_pdf = processor.id == "export-pdf" || ext == "pdf";
+    let is_html = processor.id == "export-html" || ext == "html" || ext == "htm";
+    let is_epub = processor.id == "export-epub" || ext == "epub";
+    let is_latex = processor.id == "export-latex" || ext == "tex";
+    let is_typst = processor.id == "export-typst" || ext == "typ";
+    let supports_theme = is_pdf || is_html || is_epub || is_latex;
+    let supports_toc = is_pdf || is_html || is_epub || is_latex || is_typst;
+    let supports_paper = is_pdf || is_latex || is_typst;
+    (supports_theme, supports_toc, supports_paper, is_pdf)
+}
+
 /// Asks how to export a Markdown document: Markdown or any enabled plugin
-/// export format chosen from a single `Select`, followed by the unencrypted
-/// notice and a primary Export button.
+/// export format chosen from a single `Select`, followed by format-specific
+/// theme/PDF options, the unencrypted notice, and a primary Export button.
 fn choose_export_format<B: Hooks + Transfer>(
     workspace: ItemId,
     root: Option<ItemId>,
@@ -902,12 +966,81 @@ fn choose_export_format<B: Hooks + Transfer>(
         )
         .searchable(true)
     });
+    let theme_choices = vec![
+        ExportThemeChoice {
+            value: ExportThemeMode::App,
+            title: tr("transfer.theme_app"),
+        },
+        ExportThemeChoice {
+            value: ExportThemeMode::Print,
+            title: tr("transfer.theme_print"),
+        },
+        ExportThemeChoice {
+            value: ExportThemeMode::Plain,
+            title: tr("transfer.theme_plain"),
+        },
+    ];
+    let theme_state = cx.new(|cx| {
+        SelectState::new(
+            SearchableVec::new(theme_choices),
+            Some(IndexPath::default()),
+            window,
+            cx,
+        )
+    });
+    let paper_choices = vec![
+        ExportPaperChoice {
+            value: ExportPaperSize::A4,
+            title: tr("transfer.paper_a4"),
+        },
+        ExportPaperChoice {
+            value: ExportPaperSize::Letter,
+            title: tr("transfer.paper_letter"),
+        },
+        ExportPaperChoice {
+            value: ExportPaperSize::A5,
+            title: tr("transfer.paper_a5"),
+        },
+    ];
+    let paper_state = cx.new(|cx| {
+        SelectState::new(
+            SearchableVec::new(paper_choices),
+            Some(IndexPath::default()),
+            window,
+            cx,
+        )
+    });
+    let flags = cx.new(|_| ExportOptionFlags {
+        toc: false,
+        page_numbers: true,
+    });
     window.open_dialog(
         cx,
         dialog_part(move |dialog, window, cx| {
             let muted = cx.theme().muted_foreground;
-            let (this, name, select_state_for_ok) =
-                (this.clone(), name.clone(), select_state.clone());
+            let current_format = select_state
+                .read(cx)
+                .selected_value()
+                .cloned()
+                .unwrap_or(ExportFormat::Markdown);
+            let (supports_theme, supports_toc, supports_paper, supports_page_numbers) =
+                export_format_capabilities(&current_format);
+            let current_flags = *flags.read(cx);
+            let (
+                this,
+                name,
+                select_state_for_ok,
+                theme_state_for_ok,
+                paper_state_for_ok,
+                flags_for_ok,
+            ) = (
+                this.clone(),
+                name.clone(),
+                select_state.clone(),
+                theme_state.clone(),
+                paper_state.clone(),
+                flags.clone(),
+            );
             let footer = DialogFooter::new()
                 .child(DialogClose::new().trigger(|button| button.label(tr("common.cancel"))))
                 .child(
@@ -922,6 +1055,23 @@ fn choose_export_format<B: Hooks + Transfer>(
                                     .selected_value()
                                     .cloned()
                                     .unwrap_or(ExportFormat::Markdown);
+                                let theme_mode = theme_state_for_ok
+                                    .read(cx)
+                                    .selected_value()
+                                    .copied()
+                                    .unwrap_or(ExportThemeMode::App);
+                                let page_size = paper_state_for_ok
+                                    .read(cx)
+                                    .selected_value()
+                                    .copied()
+                                    .unwrap_or(ExportPaperSize::A4);
+                                let f = *flags_for_ok.read(cx);
+                                let export_options = DocumentExportOptions {
+                                    theme_mode,
+                                    page_size,
+                                    toc: f.toc,
+                                    page_numbers: f.page_numbers,
+                                };
                                 window.close_dialog(cx);
                                 let name = name.clone();
                                 this.update(cx, |this, cx| match selected {
@@ -939,16 +1089,23 @@ fn choose_export_format<B: Hooks + Transfer>(
                                         );
                                     }
                                     ExportFormat::Plugin(processor) => {
-                                        this.export_document(processor, window, cx);
+                                        this.export_document_with_options(
+                                            processor,
+                                            export_options,
+                                            window,
+                                            cx,
+                                        );
                                     }
                                 })
                                 .ok();
                             }),
                     ),
                 );
+            let flags_for_toc = flags.clone();
+            let flags_for_pages = flags.clone();
             dialog
                 .title(title.clone())
-                .w(super::settings_view::clamp_dialog_width(px(440.), window))
+                .w(super::settings_view::clamp_dialog_width(px(460.), window))
                 .child(
                     gpui_kit::component::v_flex()
                         .w_full()
@@ -965,6 +1122,71 @@ fn choose_export_format<B: Hooks + Transfer>(
                                         .accessibility_label(tr("transfer.format_label")),
                                 ),
                         )
+                        .when(supports_theme, |this| {
+                            this.child(
+                                gpui_kit::component::v_flex()
+                                    .w_full()
+                                    .gap_1p5()
+                                    .child(Label::new(tr("transfer.theme_label")).text_sm())
+                                    .child(
+                                        Select::new(&theme_state)
+                                            .id("export-theme-select")
+                                            .w_full()
+                                            .accessibility_label(tr("transfer.theme_label")),
+                                    ),
+                            )
+                        })
+                        .when(supports_paper, |this| {
+                            this.child(
+                                gpui_kit::component::v_flex()
+                                    .w_full()
+                                    .gap_1p5()
+                                    .child(Label::new(tr("transfer.paper_size_label")).text_sm())
+                                    .child(
+                                        Select::new(&paper_state)
+                                            .id("export-paper-select")
+                                            .w_full()
+                                            .accessibility_label(tr("transfer.paper_size_label")),
+                                    ),
+                            )
+                        })
+                        .when(supports_toc || supports_page_numbers, |this| {
+                            this.child(
+                                gpui_kit::component::v_flex()
+                                    .w_full()
+                                    .gap_2()
+                                    .when(supports_toc, |this| {
+                                        let label = tr("transfer.include_toc");
+                                        this.child(
+                                            Checkbox::new("export-include-toc")
+                                                .checked(current_flags.toc)
+                                                .label(label.clone())
+                                                .accessibility_label(label)
+                                                .on_click(move |checked, _, cx| {
+                                                    flags_for_toc.update(cx, |f, cx| {
+                                                        f.toc = *checked;
+                                                        cx.notify();
+                                                    });
+                                                }),
+                                        )
+                                    })
+                                    .when(supports_page_numbers, |this| {
+                                        let label = tr("transfer.include_page_numbers");
+                                        this.child(
+                                            Checkbox::new("export-page-numbers")
+                                                .checked(current_flags.page_numbers)
+                                                .label(label.clone())
+                                                .accessibility_label(label)
+                                                .on_click(move |checked, _, cx| {
+                                                    flags_for_pages.update(cx, |f, cx| {
+                                                        f.page_numbers = *checked;
+                                                        cx.notify();
+                                                    });
+                                                }),
+                                        )
+                                    }),
+                            )
+                        })
                         .child(
                             Label::new(tr("transfer.export_hint"))
                                 .text_sm()

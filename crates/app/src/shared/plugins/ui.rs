@@ -1273,9 +1273,29 @@ impl<B: Hooks> Workbench<B> {
 
     /// Exports the open document with a plugin's format, and saves the file
     /// where the user chooses.
+    /// Exports the open document with a plugin export format using default
+    /// export options (active theme, A4, page numbers).
     pub fn export_document(
         &mut self,
         processor: Processor,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.export_document_with_options(
+            processor,
+            crate::shared::export_context::DocumentExportOptions::default(),
+            window,
+            cx,
+        );
+    }
+
+    /// Exports the open document with a plugin export format and explicit
+    /// theme / PDF options, resolving embedded attachments and fonts on the
+    /// client before invoking the plugin.
+    pub fn export_document_with_options(
+        &mut self,
+        processor: Processor,
+        export_options: crate::shared::export_context::DocumentExportOptions,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1283,17 +1303,51 @@ impl<B: Hooks> Workbench<B> {
             return;
         };
         self.save_editor(cx);
-        let (document, title, text) = {
+        let (workspace, resource, document, title, text) = {
             let editor = editor.read(cx);
             (
+                editor.workspace(),
+                editor.resource(),
                 document_id(editor.workspace(), editor.resource()),
                 editor.title_input().read(cx).value().to_string(),
                 editor.body().read(cx).value().to_string(),
             )
         };
+        let is_pdf = processor.id == "export-pdf"
+            || matches!(&processor.kind, ProcessorKind::Export { extension } if extension.eq_ignore_ascii_case("pdf"));
+        let theme_json = crate::shared::export_context::capture_theme_json(cx);
+        let options_json = export_options.to_json(crate::i18n::current().tag());
+        let fonts_fut =
+            is_pdf.then(|| crate::shared::export_context::collect_pdf_fonts(&title, &text, cx));
+        let backend = self.backend.clone();
+        let attachment_source = B::attachment_source(&self.backend);
         let name = processor.title.clone();
         cx.spawn_in(window, async move |this, cx| {
-            let result = processing::export(host, processor, document, title, text, cx).await;
+            let fonts = match fonts_fut {
+                Some(fut) => Some(fut.await),
+                None => None,
+            };
+            let (rewritten_text, media) = crate::shared::export_context::prepare_export_media(
+                workspace,
+                resource,
+                &text,
+                &backend,
+                attachment_source,
+            )
+            .await;
+            let result = processing::export_with_context(
+                host,
+                processor,
+                document,
+                title,
+                rewritten_text,
+                Some(options_json),
+                Some(theme_json),
+                fonts,
+                Some(media),
+                cx,
+            )
+            .await;
             this.update_in(cx, |this, window, cx| {
                 this.after_plugin_request(window, cx);
                 match result {
