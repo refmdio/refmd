@@ -1268,7 +1268,13 @@ fn editor_nvim_hlsearch_incsearch_substitute_and_confirm(cx: &mut TestAppContext
     );
     h.press(cx, "enter");
     h.wait_mode(cx, NvimMode::Normal);
-    assert_eq!(h.state(cx).search_matches.len(), 3);
+    assert!(
+        h.wait_until(cx, Duration::from_secs(3), |ed, _| {
+            ed.nvim_state().search_matches.len() == 3
+        }),
+        "expected hlsearch to keep 3 matches after Enter, got {:?}",
+        h.state(cx).search_matches
+    );
 
     // `:noh<CR>` clears search_matches.
     h.press(cx, ":");
