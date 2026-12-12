@@ -249,7 +249,14 @@ defmodule Refmd.Sync.ScopeServer do
               Repo.rollback({:rejected, rejection(:duplicate, index, nil), undo(state, objects)})
 
           positions =
-            insert(state, objects, admitted, last, added, if(state.kind == :workspace, do: principal))
+            insert(
+              state,
+              objects,
+              admitted,
+              last,
+              added,
+              if(state.kind == :workspace, do: principal)
+            )
 
           mark_attachments(state, objects, positions)
           {positions, %{state | position: last + length(objects)}, admitted}

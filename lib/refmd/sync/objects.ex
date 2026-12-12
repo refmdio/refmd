@@ -101,7 +101,14 @@ defmodule Refmd.Sync.Objects do
   to `account` after `cursor`, bounded to `max_bytes`, and returns
   `{objects, complete?}`.
   """
-  def resource_page(workspace, account, resource, cursor, page_size \\ 1000, max_bytes \\ 4 * 1024 * 1024) do
+  def resource_page(
+        workspace,
+        account,
+        resource,
+        cursor,
+        page_size \\ 1000,
+        max_bytes \\ 4 * 1024 * 1024
+      ) do
     rows =
       from(o in "objects",
         where: o.scope_kind == "workspace" and o.scope_id == ^workspace and is_nil(o.deleted_at),

@@ -113,7 +113,10 @@ defmodule RefmdWeb.WorkspaceChannel do
 
   def handle_in("resource", {:binary, <<resource::binary-size(16), cursor::64>>}, socket) do
     {:workspace, workspace} = socket.assigns.scope
-    {objects, complete?} = Objects.resource_page(workspace, socket.assigns.account, resource, cursor)
+
+    {objects, complete?} =
+      Objects.resource_page(workspace, socket.assigns.account, resource, cursor)
+
     {:reply, {:ok, {:binary, Codec.encode_batch(objects, complete?)}}, socket}
   end
 

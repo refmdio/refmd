@@ -54,6 +54,7 @@ defmodule Refmd.MixProject do
   defp deps do
     [
       {:rekindle, "~> 0.1.16"},
+      {:sourceror, "~> 1.8", only: [:dev, :test]},
       {:ash_phoenix, "~> 2.0"},
       {:ash_authentication, "~> 4.15"},
       {:ash_authentication_phoenix, "~> 2.17"},
