@@ -340,6 +340,7 @@ pub(crate) mod shared_backend {
                         name: summary.name,
                         pending: summary.pending,
                         can_edit: summary.can_edit,
+                        personal: summary.personal,
                     })
                     .collect()
             }))

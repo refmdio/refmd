@@ -58,6 +58,7 @@ impl<T: Transport> Backend for WebBackend<T> {
                     name: Some(crate::i18n::tr("guest.shared_with_you").to_string()),
                     pending: false,
                     can_edit: info.level == refmd_web_api::ShareLevel::Edit && !info.revoked,
+                    personal: false,
                 }])
             });
         }
@@ -71,6 +72,7 @@ impl<T: Transport> Backend for WebBackend<T> {
                             name: workspace.name,
                             pending: workspace.pending,
                             can_edit: workspace.can_edit,
+                            personal: workspace.personal,
                         })
                     })
                     .collect(),

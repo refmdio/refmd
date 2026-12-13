@@ -110,6 +110,7 @@ impl Backend for Memory {
             name: Some("Notes".into()),
             pending: false,
             can_edit: true,
+            personal: true,
         }])
     }
 

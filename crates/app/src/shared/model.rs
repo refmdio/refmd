@@ -27,6 +27,8 @@ pub struct WorkspaceItem {
     /// Whether this device may change its documents; otherwise they are
     /// read only here.
     pub can_edit: bool,
+    /// Whether this workspace has no other members besides this account.
+    pub personal: bool,
 }
 
 /// A document or folder.

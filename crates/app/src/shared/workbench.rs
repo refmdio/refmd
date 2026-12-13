@@ -92,6 +92,10 @@ pub struct Workbench<B: Hooks> {
     pub status: Status,
     pub workspaces: Vec<WorkspaceItem>,
     pub workspace: Option<ItemId>,
+    /// Whether `workspace` was explicitly chosen by the user or restored from an
+    /// open tab, so late-arriving personal workspaces during initial sync don't
+    /// override a deliberate choice.
+    pub(crate) workspace_chosen: bool,
     pub documents: Vec<DocumentItem>,
     /// The folder new documents go to.
     pub folder: Option<ItemId>,
@@ -247,6 +251,7 @@ impl<B: Hooks> Workbench<B> {
             status: Status::Connecting,
             workspaces: Vec::new(),
             workspace: None,
+            workspace_chosen: false,
             documents: Vec::new(),
             folder: None,
             editor: None,
@@ -891,11 +896,12 @@ impl<B: Hooks> Workbench<B> {
                 let workspaces = this.workspaces.clone();
                 view.update(cx, |view, cx| view.set_workspaces(workspaces, cx));
             }
-            if this
+            let needs_default = this
                 .workspace
-                .is_none_or(|selected| !this.workspaces.iter().any(|w| w.workspace == selected))
-            {
-                this.workspace = this.workspaces.first().map(|workspace| workspace.workspace);
+                .is_none_or(|selected| !this.workspaces.iter().any(|w| w.workspace == selected));
+            let preferred = default_workspace(&this.workspaces);
+            if needs_default || (!this.workspace_chosen && preferred != this.workspace) {
+                this.workspace = preferred;
             }
             // Load E2EE-synced shared plugins for all known workspaces so active
             // workspace switching and new-workspace recommendations stay fresh.
@@ -960,6 +966,7 @@ impl<B: Hooks> Workbench<B> {
     }
 
     pub fn select_workspace(&mut self, workspace: ItemId, cx: &mut Context<Self>) {
+        self.workspace_chosen = true;
         if self.workspace != Some(workspace) {
             self.save_editor(cx);
             self.workspace = Some(workspace);
@@ -1534,4 +1541,61 @@ pub fn workspace_name(workspace: &WorkspaceItem) -> SharedString {
         .filter(|name| !name.is_empty())
         .unwrap_or_else(|| tr("common.unnamed_workspace").to_string())
         .into()
+}
+
+/// Picks the initial workspace when a device opens without an explicit
+/// selection: prefers the user's personal workspace (especially one named with
+/// the default personal label) over shared workspaces.
+pub(crate) fn default_workspace(workspaces: &[WorkspaceItem]) -> Option<ItemId> {
+    let localized_default = tr("sign_in.default_workspace");
+    let is_default_personal_name = |name: Option<&str>| {
+        let Some(trimmed) = name.map(str::trim).filter(|s| !s.is_empty()) else {
+            return false;
+        };
+        trimmed.eq_ignore_ascii_case("Personal")
+            || trimmed == "個人用"
+            || trimmed.eq_ignore_ascii_case(localized_default.as_ref())
+    };
+    workspaces
+        .iter()
+        .find(|w| w.personal && is_default_personal_name(w.name.as_deref()))
+        .or_else(|| workspaces.iter().find(|w| w.personal))
+        .or_else(|| workspaces.first())
+        .map(|w| w.workspace)
+}
+
+#[cfg(test)]
+mod default_workspace_tests {
+    use super::default_workspace;
+    use crate::shared::model::{ItemId, WorkspaceItem};
+
+    fn ws(byte: u8, name: &str, personal: bool) -> WorkspaceItem {
+        WorkspaceItem {
+            workspace: ItemId([byte; 16]),
+            name: Some(name.to_owned()),
+            pending: false,
+            can_edit: true,
+            personal,
+        }
+    }
+
+    #[test]
+    fn prefers_personal_workspace_over_alphabetically_earlier_shared_workspace() {
+        let shared = ws(1, "Acme Team", false);
+        let personal = ws(2, "Personal", true);
+        let other_personal = ws(3, "Archive", true);
+
+        assert_eq!(
+            default_workspace(&[shared.clone(), other_personal.clone(), personal.clone()]),
+            Some(personal.workspace)
+        );
+        assert_eq!(
+            default_workspace(&[shared.clone(), other_personal.clone()]),
+            Some(other_personal.workspace)
+        );
+        assert_eq!(
+            default_workspace(std::slice::from_ref(&shared)),
+            Some(shared.workspace)
+        );
+    }
 }

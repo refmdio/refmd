@@ -562,6 +562,7 @@ async fn answer_for_tab(source_tab: Option<&str>, call: Call) -> Result<Reply, S
                         name: workspace.name,
                         pending: workspace.pending,
                         can_edit: workspace.can_edit,
+                        personal: workspace.personal,
                     })
                     .collect(),
             })

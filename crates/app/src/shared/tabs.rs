@@ -920,11 +920,12 @@ impl<B: Hooks> Workbench<B> {
             active.as_ref().map(Entity::entity_id) != self.editor.as_ref().map(Entity::entity_id);
         self.editor = active;
         if let Some(tab) = self.editing.layout.active_tab().cloned() {
-            if let Some((workspace, _)) = tab.document()
-                && self.workspace != Some(workspace)
-            {
-                self.workspace = Some(workspace);
-                self.refresh_lists(cx);
+            if let Some((workspace, _)) = tab.document() {
+                self.workspace_chosen = true;
+                if self.workspace != Some(workspace) {
+                    self.workspace = Some(workspace);
+                    self.refresh_lists(cx);
+                }
             }
             if changed {
                 B::document_opened(self, window, cx);

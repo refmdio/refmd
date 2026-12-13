@@ -516,6 +516,7 @@ fn editor_ext_wiring_and_payload_schemas(cx: &mut gpui_kit::TestAppContext) {
                 name: Some("WS".into()),
                 pending: false,
                 can_edit: true,
+                personal: true,
             }])
         }
         fn documents(&self, _: ItemId) -> Reply<Vec<DocumentItem>> {

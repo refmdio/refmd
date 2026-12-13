@@ -188,6 +188,7 @@ mod workbench {
                 name: Some("Notes".into()),
                 pending: false,
                 can_edit: true,
+                personal: true,
             }])
         }
         fn documents(&self, _: ItemId) -> Reply<Vec<DocumentItem>> {

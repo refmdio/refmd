@@ -336,6 +336,7 @@ pub async fn answer(call: Call) -> Result<Reply, String> {
                     name: None,
                     pending: false,
                     can_edit: guest.level() == refmd_protocol::authorization::ShareLevel::Edit,
+                    personal: false,
                 }],
             })
         }),

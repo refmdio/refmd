@@ -22,6 +22,8 @@ pub struct WorkspaceSummary {
     /// Whether this device may change its documents: the member's role and,
     /// for a device with limited access, its scope allow editing.
     pub can_edit: bool,
+    /// Whether this workspace has no other members besides this account.
+    pub personal: bool,
 }
 
 /// A document or folder of a workspace.
@@ -65,13 +67,19 @@ impl Engine {
                 self.workspace(workspace)
                     .is_some_and(|view| view.log().current().members().contains_key(&account))
             })
-            .map(|workspace| WorkspaceSummary {
-                workspace,
-                name: self.workspace_name(workspace),
-                pending: false,
-                can_edit: self.permissions(workspace).is_some_and(|permissions| {
-                    permissions.contains(refmd_protocol::authorization::Permission::Edit)
-                }),
+            .map(|workspace| {
+                let personal = self
+                    .workspace(&workspace)
+                    .is_some_and(|view| view.log().current().members().len() <= 1);
+                WorkspaceSummary {
+                    workspace,
+                    name: self.workspace_name(workspace),
+                    pending: false,
+                    can_edit: self.permissions(workspace).is_some_and(|permissions| {
+                        permissions.contains(refmd_protocol::authorization::Permission::Edit)
+                    }),
+                    personal,
+                }
             })
             .collect();
         for (workspace, name) in self.pending_workspaces()? {
@@ -81,6 +89,7 @@ impl Engine {
                     name,
                     pending: true,
                     can_edit: true,
+                    personal: true,
                 });
             }
         }

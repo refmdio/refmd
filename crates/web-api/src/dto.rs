@@ -399,6 +399,9 @@ pub struct Workspace {
     pub pending: bool,
     /// Whether this browser may change its documents.
     pub can_edit: bool,
+    /// Whether this workspace has no other members besides this account.
+    #[serde(default)]
+    pub personal: bool,
 }
 
 /// A document or folder for display.

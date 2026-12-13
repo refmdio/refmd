@@ -102,6 +102,7 @@ impl Worker {
                     name: Some(name),
                     pending: true,
                     can_edit: true,
+                    personal: true,
                 });
                 Answer::Created { id }
             }
@@ -680,6 +681,7 @@ fn a_preview_shows_text_that_arrives_after_it_opens(cx: &mut TestAppContext) {
             name: Some("Notes".into()),
             pending: false,
             can_edit: true,
+            personal: true,
         });
         state.documents.insert(
             workspace.clone(),
@@ -800,6 +802,7 @@ fn members_and_the_trash_open_from_the_workbench(cx: &mut TestAppContext) {
             name: Some("Team".into()),
             pending: false,
             can_edit: true,
+            personal: true,
         });
         state.documents.insert(
             workspace.clone(),
@@ -1267,6 +1270,7 @@ fn the_palette_lists_and_runs_the_web_clients_commands(cx: &mut TestAppContext) 
             name: Some("Team".into()),
             pending: false,
             can_edit: true,
+            personal: true,
         });
         state.documents.insert(
             workspace.clone(),
@@ -1509,6 +1513,7 @@ fn dialogs_are_named_and_take_focus(cx: &mut TestAppContext) {
         name: Some("Team".into()),
         pending: false,
         can_edit: true,
+        personal: true,
     });
     let backend = Rc::new(WebBackend::new(
         worker.clone(),
@@ -1618,6 +1623,7 @@ fn members_are_named_and_the_own_name_is_saved(cx: &mut TestAppContext) {
         name: Some("Team".into()),
         pending: false,
         can_edit: true,
+        personal: true,
     });
     let backend = Rc::new(WebBackend::new(
         worker.clone(),
@@ -1690,6 +1696,7 @@ fn guest_workbench_opens_shared_document_and_navigates_with_arrows(cx: &mut Test
             name: Some("Shared".into()),
             pending: false,
             can_edit: true,
+            personal: true,
         });
         w.documents.insert(
             workspace.clone(),
@@ -1796,6 +1803,7 @@ fn live_remote_document_change_updates_rendered_and_preview_workbench(cx: &mut T
             name: Some("Team".into()),
             pending: false,
             can_edit: true,
+            personal: true,
         });
         w.documents.insert(
             workspace.clone(),
@@ -1898,6 +1906,7 @@ fn pasting_clipboard_image_attaches_and_inserts_link_in_rendered_editor(cx: &mut
             name: Some("Team".into()),
             pending: false,
             can_edit: true,
+            personal: true,
         });
         w.documents.insert(
             workspace.clone(),

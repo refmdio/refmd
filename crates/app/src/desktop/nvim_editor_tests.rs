@@ -73,6 +73,7 @@ impl Backend for EditorTestBackend {
             name: Some("Notes".into()),
             pending: false,
             can_edit: true,
+            personal: true,
         }])
     }
 

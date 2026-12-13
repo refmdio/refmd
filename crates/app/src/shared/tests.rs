@@ -150,6 +150,7 @@ impl Backend for Fake {
             name: Some(name),
             pending: false,
             can_edit: true,
+            personal: true,
         });
         later(Ok(id))
     }
@@ -416,6 +417,7 @@ fn search_says_while_documents_wait_to_be_indexed(cx: &mut TestAppContext) {
             name: Some("Team".into()),
             pending: false,
             can_edit: true,
+            personal: true,
         });
         state.documents.insert(
             workspace,
@@ -683,6 +685,7 @@ fn documents_this_device_may_not_change_are_read_only(cx: &mut TestAppContext) {
             name: Some("Team".into()),
             pending: false,
             can_edit: false,
+            personal: true,
         });
         state.documents.insert(
             workspace,
