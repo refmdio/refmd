@@ -16,7 +16,7 @@ defmodule Mix.Tasks.Refmd.LoginCode do
 
   @impl true
   def run([email]) do
-    case Refmd.Release.login_code_for(email) do
+    case Refmd.Accounts.LoginCodes.issue_for_operator(email) do
       {:ok, code} ->
         Mix.shell().info("Login code for #{email}: #{code}")
         Mix.shell().info("Enter it at #{RefmdWeb.Endpoint.url()}/login/code within 15 minutes.")

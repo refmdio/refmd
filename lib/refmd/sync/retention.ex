@@ -64,7 +64,7 @@ defmodule Refmd.Sync.Retention do
     delete_expired_deleted_workspaces(now)
     delete_unreferenced_chunks(now)
     delete_messages(now)
-    delete_unconfirmed_users(now)
+    Refmd.Accounts.Deletion.purge_unconfirmed_users(DateTime.add(now, -@day_ms, :millisecond))
     Refmd.Sync.Quotas.recount()
     :ok
   end
@@ -166,14 +166,6 @@ defmodule Refmd.Sync.Retention do
     :ok
   end
 
-  # Registrations whose address was not confirmed within a day.
-  defp delete_unconfirmed_users(now) do
-    cutoff = DateTime.add(now, -@day_ms, :millisecond)
-
-    from(u in "users", where: is_nil(u.confirmed_at) and u.inserted_at < ^cutoff)
-    |> Repo.delete_all()
-  end
-
   # Enrollment messages and notifications are deleted 30 days after they are
   # stored (docs/sync.md, section 3.2).
   defp delete_messages(now) do
@@ -231,12 +223,7 @@ defmodule Refmd.Sync.Retention do
   during the retention grace window. Safe to call from inside `ScopeServer`.
   """
   def cleanup_deleted_workspace(workspace, now \\ DateTime.utc_now()) do
-    delete_workspace_chunks(workspace)
-    Refmd.Sync.Publications.delete_workspace(workspace)
-    Refmd.Accounts.Invitations.delete_workspace(workspace)
-
-    from(g in "guests", where: g.workspace == ^workspace) |> Repo.delete_all()
-    from(t in "trashed_resources", where: t.workspace == ^workspace) |> Repo.delete_all()
+    cleanup_workspace_dependents(workspace)
 
     state_types = ObjectType.workspace_state_types()
 
@@ -263,12 +250,7 @@ defmodule Refmd.Sync.Retention do
   publications, invitations, guests, and trash markers.
   """
   def purge_workspace(workspace) do
-    delete_workspace_chunks(workspace)
-    Refmd.Sync.Publications.delete_workspace(workspace)
-    Refmd.Accounts.Invitations.delete_workspace(workspace)
-
-    from(g in "guests", where: g.workspace == ^workspace) |> Repo.delete_all()
-    from(t in "trashed_resources", where: t.workspace == ^workspace) |> Repo.delete_all()
+    cleanup_workspace_dependents(workspace)
 
     from(o in "objects", where: o.scope_kind == "workspace" and o.scope_id == ^workspace)
     |> Repo.delete_all()
@@ -278,6 +260,56 @@ defmodule Refmd.Sync.Retention do
 
     Scopes.stop(:workspace, workspace)
     :ok
+  end
+
+  @doc """
+  Cleans up an account's scope after account deletion or cryptographic reset:
+  keeps minimal public `account_record` objects if any active workspace still
+  references its historical signatures; purges everything else, or purges the
+  entire scope when no active workspace references it.
+  """
+  def cleanup_account_scope(account) when is_binary(account) do
+    referenced? =
+      from(o in "objects",
+        join: s in "scopes",
+        on: s.kind == o.scope_kind and s.scope_id == o.scope_id,
+        where:
+          o.scope_kind == "workspace" and is_nil(s.deleted_at) and
+            fragment("? = ANY(?)", ^account, o.account_ids),
+        limit: 1,
+        select: 1
+      )
+      |> Repo.exists?()
+
+    if referenced? do
+      from(o in "objects",
+        where:
+          o.scope_kind == "account" and o.scope_id == ^account and
+            o.object_type != ^ObjectType.account_record()
+      )
+      |> Repo.delete_all()
+
+      Refmd.Sync.Quotas.recount_scope(:account, account)
+    else
+      from(o in "objects", where: o.scope_kind == "account" and o.scope_id == ^account)
+      |> Repo.delete_all()
+
+      from(s in "scopes", where: s.kind == "account" and s.scope_id == ^account)
+      |> Repo.delete_all()
+
+      Scopes.stop(:account, account)
+    end
+
+    :ok
+  end
+
+  defp cleanup_workspace_dependents(workspace) do
+    delete_workspace_chunks(workspace)
+    Refmd.Sync.Publications.delete_workspace(workspace)
+    Refmd.Accounts.Invitations.delete_workspace(workspace)
+
+    from(g in "guests", where: g.workspace == ^workspace) |> Repo.delete_all()
+    from(t in "trashed_resources", where: t.workspace == ^workspace) |> Repo.delete_all()
   end
 
   defp delete_expired_deleted_workspaces(now) do

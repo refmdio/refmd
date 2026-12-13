@@ -32,27 +32,21 @@ defmodule RefmdWeb.GitRelay.Policy do
     end
   end
 
-  @doc "Allowed destination TCP ports."
-  @spec allowed_ports() :: [pos_integer()]
-  def allowed_ports do
+  defp allowed_ports do
     case cfg()[:allowed_ports] do
       ports when is_list(ports) and ports != [] -> ports
       _ -> @default_ports
     end
   end
 
-  @doc "Allowed destination hosts (`:any` or a list of lowercase hostnames / `.suffix` rules)."
-  @spec allowed_hosts() :: :any | [String.t()]
-  def allowed_hosts do
+  defp allowed_hosts do
     case cfg()[:allowed_hosts] do
       hosts when is_list(hosts) and hosts != [] -> hosts
       _ -> :any
     end
   end
 
-  @doc "Whether loopback targets are allowed (intended for local integration tests only)."
-  @spec allow_loopback?() :: boolean()
-  def allow_loopback? do
+  defp allow_loopback? do
     cfg()[:allow_loopback] == true
   end
 
@@ -118,12 +112,10 @@ defmodule RefmdWeb.GitRelay.Policy do
   @spec public_ip?(:inet.ip_address()) :: boolean()
   def public_ip?(ip), do: allowed_ip?(ip, false)
 
-  @doc false
-  @spec allowed_ip?(:inet.ip_address(), boolean()) :: boolean()
-  def allowed_ip?({127, _, _, _}, true), do: true
-  def allowed_ip?({0, 0, 0, 0, 0, 0, 0, 1}, true), do: true
+  defp allowed_ip?({127, _, _, _}, true), do: true
+  defp allowed_ip?({0, 0, 0, 0, 0, 0, 0, 1}, true), do: true
 
-  def allowed_ip?({a, b, c, d}, _allow_loopback) do
+  defp allowed_ip?({a, b, c, d}, _allow_loopback) do
     cond do
       # 0.0.0.0/8 (this network)
       a == 0 -> false
@@ -157,16 +149,16 @@ defmodule RefmdWeb.GitRelay.Policy do
   end
 
   # IPv4-mapped IPv6 ::ffff:a.b.c.d
-  def allowed_ip?({0, 0, 0, 0, 0, 0xFFFF, hi, lo}, allow_loopback) do
+  defp allowed_ip?({0, 0, 0, 0, 0, 0xFFFF, hi, lo}, allow_loopback) do
     allowed_ip?({hi >>> 8, hi &&& 0xFF, lo >>> 8, lo &&& 0xFF}, allow_loopback)
   end
 
   # NAT64 well-known prefix 64:ff9b::/96
-  def allowed_ip?({0x0064, 0xFF9B, 0, 0, 0, 0, hi, lo}, allow_loopback) do
+  defp allowed_ip?({0x0064, 0xFF9B, 0, 0, 0, 0, hi, lo}, allow_loopback) do
     allowed_ip?({hi >>> 8, hi &&& 0xFF, lo >>> 8, lo &&& 0xFF}, allow_loopback)
   end
 
-  def allowed_ip?({s1, s2, s3, s4, s5, s6, s7, s8}, _allow_loopback) do
+  defp allowed_ip?({s1, s2, s3, s4, s5, s6, s7, s8}, _allow_loopback) do
     cond do
       # :: (unspecified) and ::1 (loopback)
       {s1, s2, s3, s4, s5, s6, s7} == {0, 0, 0, 0, 0, 0, 0} and s8 in [0, 1] -> false

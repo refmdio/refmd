@@ -20,7 +20,10 @@ defmodule RefmdWeb.PrincipalLogs do
   def follow(socket, accounts) do
     counts = Map.get(socket.assigns, :record_counts, %{})
     new = Enum.reject(accounts, &Map.has_key?(counts, &1))
-    Enum.each(new, &Phoenix.PubSub.subscribe(Refmd.PubSub, "account_log:" <> &1))
+    Enum.each(
+      new,
+      &Phoenix.PubSub.subscribe(Refmd.PubSub, Refmd.Sync.Memberships.account_log_topic(&1))
+    )
 
     assign(
       socket,

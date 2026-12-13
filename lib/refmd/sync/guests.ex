@@ -186,19 +186,7 @@ defmodule Refmd.Sync.Guests do
   @doc "Whether `link` in `workspace` currently exists and is not revoked."
   @spec link_active?(binary(), binary()) :: boolean()
   def link_active?(workspace, link) do
-    case Scopes.view(:workspace, workspace) do
-      {:ok, view} when view != nil ->
-        case Protocol.workspace_view_state(view) do
-          %{deleted: false, links: links} ->
-            match?(%{revoked: false}, Enum.find(links, &(&1.link == link)))
-
-          _ ->
-            false
-        end
-
-      _ ->
-        false
-    end
+    match?({:ok, %{revoked: false}}, find_link(workspace, link))
   end
 
   @doc "The resources that the link keys of a link cover."

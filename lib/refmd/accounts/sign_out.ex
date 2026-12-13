@@ -21,7 +21,14 @@ defmodule Refmd.Accounts.SignOut do
     strategy = AshAuthentication.Info.strategy!(Refmd.Accounts.User, :log_out_everywhere)
     :ok = AshAuthentication.Strategy.action(strategy, :log_out_everywhere, %{user: user})
 
-    RefmdWeb.Endpoint.broadcast("user_socket:" <> user.id, "disconnect", %{})
+    topic = "user_socket:" <> user.id
+
+    Phoenix.PubSub.broadcast(Refmd.PubSub, topic, %Phoenix.Socket.Broadcast{
+      topic: topic,
+      event: "disconnect",
+      payload: %{}
+    })
+
     {:ok, user}
   end
 end

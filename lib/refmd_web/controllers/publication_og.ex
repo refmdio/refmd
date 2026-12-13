@@ -6,27 +6,10 @@ defmodule RefmdWeb.PublicationOG do
 
   alias Refmd.Protocol
   alias Refmd.Sync.Publications
+  alias RefmdWeb.PublicationTheme
 
   @width 1200
   @height 630
-
-  @default_light %{
-    "bg" => "#ffffff",
-    "fg" => "#1f2328",
-    "muted" => "#59636e",
-    "accent" => "#0969da",
-    "border" => "#d0d7de",
-    "surface" => "#f6f8fa"
-  }
-
-  @default_dark %{
-    "bg" => "#0d1117",
-    "fg" => "#e6edf3",
-    "muted" => "#8b949e",
-    "accent" => "#58a6ff",
-    "border" => "#30363d",
-    "surface" => "#161b22"
-  }
 
   @doc "Standard Open Graph card dimensions."
   def dimensions, do: {@width, @height}
@@ -62,9 +45,7 @@ defmodule RefmdWeb.PublicationOG do
     Protocol.render_svg_to_png(svg, fonts_dir)
   end
 
-  @doc "Builds the 1200x630 SVG markup for `publication`."
-  @spec render_svg(map(), String.t()) :: String.t()
-  def render_svg(publication, public_url) do
+  defp render_svg(publication, public_url) do
     palette = resolve_palette(publication.theme)
     title_text = sanitize_text(publication.title)
     title_text = if title_text == "", do: "RefMD", else: title_text
@@ -150,9 +131,9 @@ defmodule RefmdWeb.PublicationOG do
     mode = Map.get(sanitized, "mode", "system")
 
     if mode == "dark" do
-      Map.merge(@default_dark, Map.get(sanitized, "dark", %{}))
+      Map.merge(PublicationTheme.default_dark(), Map.get(sanitized, "dark", %{}))
     else
-      Map.merge(@default_light, Map.get(sanitized, "light", %{}))
+      Map.merge(PublicationTheme.default_light(), Map.get(sanitized, "light", %{}))
     end
   end
 
@@ -176,8 +157,7 @@ defmodule RefmdWeb.PublicationOG do
     |> String.replace("'", "&apos;")
   end
 
-  @doc false
-  def wrap_text(text, max_units, max_lines) do
+  defp wrap_text(text, max_units, max_lines) do
     graphemes = String.graphemes(text)
     do_wrap(graphemes, max_units, max_lines, [], "", 0.0)
   end

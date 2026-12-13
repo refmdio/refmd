@@ -109,6 +109,25 @@ defmodule Refmd.Sync.Quotas do
     end
   end
 
+  @doc "Active workspaces whose storage quota is currently attributed to `account`."
+  @spec workspaces_attributed_to(binary()) :: [binary()]
+  def workspaces_attributed_to(account) when is_binary(account) do
+    from(s in "scopes",
+      where: s.kind == "workspace" and s.creator == ^account and is_nil(s.deleted_at),
+      select: s.scope_id
+    )
+    |> Repo.all()
+  end
+
+  @doc "Lists every scope with its stored bytes, creator, and deletion timestamp."
+  def list_scopes do
+    from(s in "scopes",
+      order_by: [desc: s.bytes],
+      select: {s.kind, s.scope_id, s.bytes, s.creator, s.deleted_at}
+    )
+    |> Repo.all()
+  end
+
   @doc "Explicitly sets the account to which `workspace`'s quota is attributed."
   @spec reassign_creator(binary(), binary() | nil) :: :ok
   def reassign_creator(workspace, new_creator) do

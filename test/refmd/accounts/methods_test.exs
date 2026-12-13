@@ -70,8 +70,8 @@ defmodule Refmd.Accounts.MethodsTest do
 
   test "operators issue login codes for existing users" do
     user = user_fixture("lost@example.com")
-    assert {:error, :no_user} = Refmd.Release.login_code_for("nobody@example.com")
-    {:ok, code} = Refmd.Release.login_code_for("lost@example.com")
+    assert {:error, :no_user} = Refmd.Accounts.LoginCodes.issue_for_operator("nobody@example.com")
+    {:ok, code} = Refmd.Accounts.LoginCodes.issue_for_operator("lost@example.com")
 
     # Operator codes work even when email codes are disabled.
     with_env(Refmd.Accounts, [login_methods: [:password], registration: :open], fn ->

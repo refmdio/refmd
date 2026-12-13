@@ -114,24 +114,24 @@ defmodule RefmdWeb.Router do
     post "/socket-token", ApiController, :socket_token
     post "/git-relay/token", GitRelayController, :token
     post "/sign-out-everywhere", ApiController, :sign_out_everywhere
-    get "/account/auth", ApiController, :auth_methods
-    post "/account/password", ApiController, :set_password
-    post "/account/password/reset/code", ApiController, :request_password_reset_code
-    delete "/account/password", ApiController, :remove_password
-    get "/account/passkeys", ApiController, :list_passkeys
-    patch "/account/passkeys/:id", ApiController, :rename_passkey
-    delete "/account/passkeys/:id", ApiController, :delete_passkey
-    delete "/account/identities/:provider", ApiController, :unlink_identity
-    post "/account/email/request", ApiController, :request_email_change
-    post "/account/email/confirm", ApiController, :confirm_email_change
+    get "/account/auth", AccountSecurityController, :auth_methods
+    post "/account/password", AccountSecurityController, :set_password
+    post "/account/password/reset/code", AccountSecurityController, :request_password_reset_code
+    delete "/account/password", AccountSecurityController, :remove_password
+    get "/account/passkeys", AccountSecurityController, :list_passkeys
+    patch "/account/passkeys/:id", AccountSecurityController, :rename_passkey
+    delete "/account/passkeys/:id", AccountSecurityController, :delete_passkey
+    delete "/account/identities/:provider", AccountSecurityController, :unlink_identity
+    post "/account/email/request", AccountSecurityController, :request_email_change
+    post "/account/email/confirm", AccountSecurityController, :confirm_email_change
     get "/account/usage", ApiController, :account_usage
-    get "/account/sessions", ApiController, :list_sessions
-    delete "/account/sessions/:kind/:id", ApiController, :revoke_session
-    get "/account/invitations", ApiController, :received_invitations
-    post "/account/invitations/:id/decline", ApiController, :decline_invitation
-    get "/account/deletion-preview", ApiController, :deletion_preview
-    post "/account/delete/code", ApiController, :delete_account_code
-    post "/account/delete", ApiController, :delete_account
+    get "/account/sessions", AccountSecurityController, :list_sessions
+    delete "/account/sessions/:kind/:id", AccountSecurityController, :revoke_session
+    get "/account/invitations", InvitationController, :received
+    post "/account/invitations/:id/decline", InvitationController, :decline
+    get "/account/deletion-preview", AccountSecurityController, :deletion_preview
+    post "/account/delete/code", AccountSecurityController, :delete_account_code
+    post "/account/delete", AccountSecurityController, :delete_account
 
     post "/publications", PublicationController, :publish
     post "/publications/withdraw", PublicationController, :withdraw
@@ -147,9 +147,9 @@ defmodule RefmdWeb.Router do
         :get_chunk
 
     get "/accounts", ApiController, :lookup_account
-    get "/invitations", ApiController, :invitations
-    post "/invitations", ApiController, :invite
-    post "/invitations/resend", ApiController, :resend_invitation
+    get "/invitations", InvitationController, :index
+    post "/invitations", InvitationController, :create
+    post "/invitations/resend", InvitationController, :resend
   end
 
   # Enable LiveDashboard and Swoosh mailbox preview in development

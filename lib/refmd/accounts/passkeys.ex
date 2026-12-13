@@ -8,18 +8,14 @@ defmodule Refmd.Accounts.Passkeys do
   require Ash.Query
 
   alias Refmd.Accounts.{Passkey, User}
-  alias Refmd.Repo
-  import Ecto.Query, only: [from: 2]
 
   @algorithms [-7, -8, -257]
 
   @doc "Returns the number of registered passkeys for `user`."
   def count_for_user(%User{id: user_id}) do
-    from(p in "passkeys",
-      where: p.user_id == type(^user_id, Ecto.UUID),
-      select: count(p.id)
-    )
-    |> Repo.one()
+    Passkey
+    |> Ash.Query.filter(user_id == ^user_id)
+    |> Ash.count!(authorize?: false)
   end
 
   @doc "Lists registered passkeys for `user`, oldest first."
@@ -28,40 +24,19 @@ defmodule Refmd.Accounts.Passkeys do
     |> Ash.Query.filter(user_id == ^user.id)
     |> Ash.Query.sort(:inserted_at)
     |> Ash.read!(authorize?: false)
-    |> Enum.map(fn key ->
-      %{
-        id: key.id,
-        label: key.label,
-        inserted_at: DateTime.to_iso8601(key.inserted_at),
-        last_used_at: key.last_used_at && DateTime.to_iso8601(key.last_used_at)
-      }
-    end)
+    |> Enum.map(&serialize/1)
   end
 
   @doc "Updates the user-facing label of a passkey owned by `user`."
   def rename(%User{id: user_id}, passkey_id, label) when is_binary(passkey_id) do
-    trimmed =
-      case label do
-        value when is_binary(value) ->
-          t = String.trim(value)
-          if t == "", do: nil, else: String.slice(t, 0, 80)
-
-        _ ->
-          nil
-      end
+    trimmed = normalize_label(label)
 
     with {:ok, %Passkey{user_id: ^user_id} = key} <- find_by_id(passkey_id),
          {:ok, updated} <-
            key
            |> Ash.Changeset.for_update(:rename, %{label: trimmed})
            |> Ash.update(authorize?: false) do
-      {:ok,
-       %{
-         id: updated.id,
-         label: updated.label,
-         inserted_at: DateTime.to_iso8601(updated.inserted_at),
-         last_used_at: updated.last_used_at && DateTime.to_iso8601(updated.last_used_at)
-       }}
+      {:ok, serialize(updated)}
     else
       _ -> {:error, :not_found}
     end
@@ -126,15 +101,7 @@ defmodule Refmd.Accounts.Passkeys do
          {:ok, {auth_data, _attestation}} <- Wax.register(attestation, client_data, challenge) do
       credential = auth_data.attested_credential_data
 
-      label =
-        case Map.get(params, "label") do
-          value when is_binary(value) ->
-            t = String.trim(value)
-            if t == "", do: nil, else: String.slice(t, 0, 80)
-
-          _ ->
-            nil
-        end
+      label = normalize_label(Map.get(params, "label"))
 
       Passkey
       |> Ash.Changeset.for_create(:create, %{
@@ -226,6 +193,22 @@ defmodule Refmd.Accounts.Passkeys do
   defp passkeys(user) do
     Passkey |> Ash.Query.filter(user_id == ^user.id) |> Ash.read!()
   end
+
+  defp serialize(%Passkey{} = key) do
+    %{
+      id: key.id,
+      label: key.label,
+      inserted_at: DateTime.to_iso8601(key.inserted_at),
+      last_used_at: key.last_used_at && DateTime.to_iso8601(key.last_used_at)
+    }
+  end
+
+  defp normalize_label(value) when is_binary(value) do
+    trimmed = String.trim(value)
+    if trimmed == "", do: nil, else: String.slice(trimmed, 0, 80)
+  end
+
+  defp normalize_label(_value), do: nil
 
   defp encode(bytes), do: Base.url_encode64(bytes, padding: false)
 

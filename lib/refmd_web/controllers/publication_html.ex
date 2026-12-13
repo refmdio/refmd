@@ -7,31 +7,7 @@ defmodule RefmdWeb.PublicationHTML do
   use Gettext, backend: RefmdWeb.Gettext
 
   alias Refmd.Sync.Publications
-  alias RefmdWeb.PublicationOG
-
-  @default_light %{
-    "bg" => "#ffffff",
-    "fg" => "#1f2328",
-    "muted" => "#59636e",
-    "accent" => "#0969da",
-    "border" => "#d0d7de",
-    "surface" => "#f6f8fa",
-    "code_bg" => "#f6f8fa",
-    "code_fg" => "#1f2328",
-    "quote_border" => "#0969da"
-  }
-
-  @default_dark %{
-    "bg" => "#0d1117",
-    "fg" => "#e6edf3",
-    "muted" => "#8b949e",
-    "accent" => "#58a6ff",
-    "border" => "#30363d",
-    "surface" => "#161b22",
-    "code_bg" => "#161b22",
-    "code_fg" => "#e6edf3",
-    "quote_border" => "#58a6ff"
-  }
+  alias RefmdWeb.{PublicationOG, PublicationTheme}
 
   @doc "Renders the 404 page in the visitor's locale."
   def not_published_page do
@@ -252,8 +228,8 @@ defmodule RefmdWeb.PublicationHTML do
   defp build_theme_css(theme) do
     theme = Publications.sanitize_theme(theme) || %{}
     mode = Map.get(theme, "mode", "system")
-    light = Map.merge(@default_light, Map.get(theme, "light", %{}))
-    dark = Map.merge(@default_dark, Map.get(theme, "dark", %{}))
+    light = Map.merge(PublicationTheme.default_light(), Map.get(theme, "light", %{}))
+    dark = Map.merge(PublicationTheme.default_dark(), Map.get(theme, "dark", %{}))
 
     font_sans =
       case theme["font_sans"] do

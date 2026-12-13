@@ -1,6 +1,7 @@
 defmodule RefmdWeb.OAuthTest do
   use RefmdWeb.ConnCase, async: false
 
+  import Ecto.Query
   import Refmd.AccountsFixtures
 
   @redirect "http://127.0.0.1:53111/oauth/callback"
@@ -110,6 +111,70 @@ defmodule RefmdWeb.OAuthTest do
 
     assert {:ok, user_id} = RefmdWeb.SocketToken.verify(body["token"])
     assert user_id == user.id
+
+    # The granted OAuth client appears in the user's active session list and
+    # can be revoked individually, invalidating subsequent refresh attempts.
+    session_conn =
+      build_conn()
+      |> Phoenix.ConnTest.init_test_session(%{})
+      |> RefmdWeb.Session.sign_in(user)
+
+    %{"sessions" => sessions} =
+      session_conn
+      |> get(~p"/api/account/sessions")
+      |> json_response(200)
+
+    oauth_session = Enum.find(sessions, &(&1["kind"] == "oauth"))
+    assert oauth_session != nil
+    assert oauth_session["label"] == "refmd-desktop"
+
+    revoke_conn =
+      session_conn
+      |> recycle()
+      |> Phoenix.ConnTest.init_test_session(%{})
+      |> RefmdWeb.Session.sign_in(user)
+      |> delete(~p"/api/account/sessions/oauth/#{oauth_session["id"]}")
+
+    assert revoke_conn.status == 204
+
+    refresh_conn =
+      build_conn()
+      |> put_req_header("content-type", "application/x-www-form-urlencoded")
+      |> post(
+        "/oauth/token",
+        URI.encode_query(%{
+          grant_type: "refresh_token",
+          refresh_token: token["refresh_token"],
+          client_id: "refmd-desktop"
+        })
+      )
+
+    assert refresh_conn.status == 400
+
+    # Account deletion removes remaining Attesto OAuth records (including revoked
+    # refresh token rows / authorization codes) matched by the `usr_` subject.
+    subject = Refmd.AuthZ.PrincipalStore.subject(user.id)
+
+    assert Refmd.Repo.aggregate(
+             from(r in "attesto_refresh_tokens", where: r.subject == ^subject),
+             :count
+           ) +
+             Refmd.Repo.aggregate(
+               from(a in "attesto_authorization_codes", where: a.subject == ^subject),
+               :count
+             ) >= 1
+
+    assert :ok = Refmd.Accounts.Sessions.delete_all_for_user(user.id)
+
+    assert Refmd.Repo.aggregate(
+             from(r in "attesto_refresh_tokens", where: r.subject == ^subject),
+             :count
+           ) == 0
+
+    assert Refmd.Repo.aggregate(
+             from(a in "attesto_authorization_codes", where: a.subject == ^subject),
+             :count
+           ) == 0
   end
 
   test "rejects unknown clients and redirects elsewhere than the loopback" do

@@ -8,6 +8,54 @@ defmodule Refmd.Accounts.Password do
 
   @min_length 12
 
+  @doc "Authenticates a user with email and password."
+  @spec sign_in(String.t(), String.t()) :: {:ok, User.t()} | :error
+  def sign_in(email, password) do
+    User
+    |> Ash.Query.for_read(:sign_in_with_password, %{email: email, password: password})
+    |> Ash.read_one()
+    |> case do
+      {:ok, %User{} = user} -> {:ok, user}
+      _ -> :error
+    end
+  end
+
+  @doc """
+  Registers an unconfirmed user with a password and emails a confirmation code.
+  Any prior unconfirmed registration for the same email is replaced.
+  """
+  @spec register(String.t(), String.t(), String.t()) :: {:ok, User.t()} | {:error, term()}
+  def register(email, password, confirmation) do
+    changeset =
+      Ash.Changeset.for_create(User, :register_with_password, %{
+        email: email,
+        password: password,
+        password_confirmation: confirmation
+      })
+
+    with true <- Methods.enabled?(:password),
+         :ok <- discard_unconfirmed(email),
+         {:ok, user} <- Ash.create(changeset),
+         {:ok, code} <- LoginCodes.issue(email, :confirm) do
+      email |> Email.confirmation(code) |> Refmd.Mailer.deliver()
+      {:ok, user}
+    else
+      false -> {:error, :forbidden}
+      {:error, error} -> {:error, error}
+    end
+  end
+
+  defp discard_unconfirmed(email) do
+    case Accounts.get_user_by_email(email, authorize?: false) do
+      {:ok, %User{confirmed_at: nil} = user} ->
+        Ash.destroy!(user, authorize?: false)
+        :ok
+
+      _ ->
+        :ok
+    end
+  end
+
   @doc """
   Sets a password for a user without one, or replaces an existing password
   after verifying either `current` password or an emailed `reset_code`.
@@ -154,13 +202,19 @@ defmodule Refmd.Accounts.Password do
     end
   end
 
-  defp has_password?(%User{hashed_password: hashed}),
+  @doc "Whether `user` currently has a password set."
+  @spec has_password?(User.t()) :: boolean()
+  def has_password?(%User{hashed_password: hashed}),
     do: is_binary(hashed) and hashed != ""
 
-  defp valid_current?(current, hashed) when is_binary(current) do
+  @doc "Whether `password` matches the stored `hashed` password."
+  @spec valid?(term(), String.t()) :: boolean()
+  def valid?(password, hashed) when is_binary(password) and is_binary(hashed) do
     strategy = AshAuthentication.Info.strategy!(User, :password)
-    strategy.hash_provider.valid?(current, hashed)
+    strategy.hash_provider.valid?(password, hashed)
   end
 
-  defp valid_current?(_, _), do: false
+  def valid?(_, _), do: false
+
+  defp valid_current?(current, hashed), do: valid?(current, hashed)
 end

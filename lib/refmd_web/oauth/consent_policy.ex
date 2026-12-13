@@ -1,4 +1,4 @@
-defmodule Refmd.AuthZ.ConsentPolicy do
+defmodule RefmdWeb.OAuth.ConsentPolicy do
   @moduledoc """
   The resource owner of an authorization request is the user signed in to the
   browser session. A browser without a session is sent to the login page,

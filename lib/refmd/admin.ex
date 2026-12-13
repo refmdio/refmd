@@ -83,7 +83,7 @@ defmodule Refmd.Admin do
   end
 
   def run(["login-code", email]) do
-    case Refmd.Release.login_code_for(email) do
+    case Refmd.Accounts.LoginCodes.issue_for_operator(email) do
       {:ok, code} ->
         IO.puts("Login code for #{email}: #{code}")
         IO.puts("Enter it at #{RefmdWeb.Endpoint.url()}/login/code within 15 minutes.")
@@ -95,14 +95,8 @@ defmodule Refmd.Admin do
   end
 
   def run(["usage"]) do
-    import Ecto.Query
-
-    from(s in "scopes",
-      order_by: [desc: s.bytes],
-      select: {s.kind, s.scope_id, s.bytes, s.creator}
-    )
-    |> Refmd.Repo.all()
-    |> Enum.each(fn {kind, id, bytes, creator} ->
+    Refmd.Sync.Quotas.list_scopes()
+    |> Enum.each(fn {kind, id, bytes, creator, _deleted_at} ->
       usage = if kind == "workspace", do: Refmd.Sync.Quotas.workspace_usage(id), else: bytes
       creator = if creator, do: Base.url_encode64(creator, padding: false), else: "-"
 
@@ -193,15 +187,9 @@ defmodule Refmd.Admin do
   end
 
   defp list_workspaces(nil) do
-    import Ecto.Query
-
-    from(s in "scopes",
-      where: s.kind == "workspace",
-      order_by: [desc: s.bytes],
-      select: {s.scope_id, s.bytes, s.creator, s.deleted_at}
-    )
-    |> Refmd.Repo.all()
-    |> Enum.each(fn {id, _bytes, creator, deleted_at} ->
+    Refmd.Sync.Quotas.list_scopes()
+    |> Enum.filter(fn {kind, _, _, _, _} -> kind == "workspace" end)
+    |> Enum.each(fn {_kind, id, _bytes, creator, deleted_at} ->
       usage = Refmd.Sync.Quotas.workspace_usage(id)
       creator = if creator, do: Base.url_encode64(creator, padding: false), else: "-"
       state = if deleted_at, do: "deleted", else: "active"

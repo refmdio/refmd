@@ -11,18 +11,15 @@ defmodule Refmd.Sync.Scope do
   postgres do
     table "scopes"
     repo Refmd.Repo
+
+    custom_indexes do
+      index [:creator]
+      index [:kind, :deleted_at]
+    end
   end
 
   actions do
     defaults [:read]
-
-    create :create do
-      primary? true
-      accept [:kind, :scope_id]
-      upsert? true
-      upsert_identity :unique_scope
-      upsert_fields []
-    end
   end
 
   attributes do
@@ -44,6 +41,15 @@ defmodule Refmd.Sync.Scope do
       default 0
       public? true
     end
+
+    attribute :bytes, :integer do
+      allow_nil? false
+      default 0
+      public? true
+    end
+
+    attribute :creator, :binary, public?: true
+    attribute :deleted_at, :utc_datetime_usec, public?: true
   end
 
   identities do

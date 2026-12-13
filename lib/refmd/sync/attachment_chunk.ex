@@ -16,14 +16,6 @@ defmodule Refmd.Sync.AttachmentChunk do
 
   actions do
     defaults [:read, :destroy]
-
-    create :upload do
-      primary? true
-      accept [:workspace, :attachment, :index, :size, :digest, :uploader]
-      upsert? true
-      upsert_identity :unique_chunk
-      upsert_fields [:uploaded_at]
-    end
   end
 
   attributes do

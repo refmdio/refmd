@@ -44,6 +44,17 @@ defmodule Refmd.Accounts.LoginCodes do
   end
 
   @doc """
+  Issues a one-time operator login code for an existing user by email.
+  """
+  @spec issue_for_operator(String.t()) :: {:ok, String.t()} | {:error, :no_user | term()}
+  def issue_for_operator(email) do
+    case Refmd.Accounts.get_user_by_email(email) do
+      {:ok, _user} -> issue(email, :operator)
+      _ -> {:error, :no_user}
+    end
+  end
+
+  @doc """
   Sends a code to `email` if email codes are enabled. The reply never reveals
   whether the address belongs to a user.
   """
@@ -68,32 +79,9 @@ defmodule Refmd.Accounts.LoginCodes do
         ) :: :ok | :error
   def verify_purpose(email, code, purpose)
       when is_binary(email) and is_binary(code) and is_atom(purpose) do
-    expected = digest(email, String.trim(code))
-    purpose_str = Atom.to_string(purpose)
-
-    %{rows: rows} =
-      Refmd.Repo.query!(
-        """
-        UPDATE login_codes SET attempts = attempts + 1
-        WHERE lower(email::text) = lower($1)
-          AND purpose = $2
-          AND expires_at > now()
-          AND attempts < $3
-        RETURNING id, code_hash
-        """,
-        [to_string(email), purpose_str, @max_attempts]
-      )
-
-    case Enum.find(rows, fn [_id, hash] -> Plug.Crypto.secure_compare(hash, expected) end) do
-      nil ->
-        :error
-
-      [id, _hash] ->
-        {deleted, _} =
-          Refmd.Repo.query!("DELETE FROM login_codes WHERE id = $1", [id])
-          |> then(&{&1.num_rows, &1})
-
-        if deleted == 1, do: :ok, else: :error
+    case consume_code(email, code, [Atom.to_string(purpose)]) do
+      {:ok, _purpose} -> :ok
+      :error -> :error
     end
   end
 
@@ -105,21 +93,31 @@ defmodule Refmd.Accounts.LoginCodes do
   """
   @spec verify(String.t(), String.t()) :: {:ok, User.t()} | :error
   def verify(email, code) when is_binary(email) and is_binary(code) do
+    case consume_code(email, code, ["email", "operator", "confirm"]) do
+      {:ok, purpose} -> user_for(email, String.to_existing_atom(purpose))
+      :error -> :error
+    end
+  end
+
+  def verify(_email, _code), do: :error
+
+  # Each guess first consumes an attempt of every live login code of the
+  # address matching `purposes` in one statement, so concurrent guesses cannot
+  # exceed the attempt limit.
+  defp consume_code(email, code, purposes) do
     expected = digest(email, String.trim(code))
 
-    # Each guess first consumes an attempt of every live login code of the
-    # address in one statement, so concurrent guesses cannot exceed the limit.
     %{rows: rows} =
       Refmd.Repo.query!(
         """
         UPDATE login_codes SET attempts = attempts + 1
         WHERE lower(email::text) = lower($1)
-          AND purpose IN ('email', 'operator', 'confirm')
+          AND purpose = ANY($2)
           AND expires_at > now()
-          AND attempts < $2
+          AND attempts < $3
         RETURNING id, code_hash, purpose
         """,
-        [to_string(email), @max_attempts]
+        [to_string(email), purposes, @max_attempts]
       )
 
     case Enum.find(rows, fn [_id, hash, _purpose] ->
@@ -129,15 +127,10 @@ defmodule Refmd.Accounts.LoginCodes do
         :error
 
       [id, _hash, purpose] ->
-        {deleted, _} =
-          Refmd.Repo.query!("DELETE FROM login_codes WHERE id = $1", [id])
-          |> then(&{&1.num_rows, &1})
-
-        if deleted == 1, do: user_for(email, String.to_existing_atom(purpose)), else: :error
+        %{num_rows: deleted} = Refmd.Repo.query!("DELETE FROM login_codes WHERE id = $1", [id])
+        if deleted == 1, do: {:ok, purpose}, else: :error
     end
   end
-
-  def verify(_email, _code), do: :error
 
   defp user_for(email, :operator) do
     with {:ok, user} <- Refmd.Accounts.get_user_by_email(email, authorize?: false) do

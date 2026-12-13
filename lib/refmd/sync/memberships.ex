@@ -17,6 +17,20 @@ defmodule Refmd.Sync.Memberships do
   @manage_members 9
   @owner_role <<0::128>>
 
+  @doc "The built-in Owner role identifier."
+  @spec owner_role() :: binary()
+  def owner_role, do: @owner_role
+
+  @doc "Extracts owner account IDs from a workspace view's `members` list."
+  @spec owners_from_members([{binary(), binary(), integer()}]) :: [binary()]
+  def owners_from_members(members) do
+    for {member, @owner_role, _permissions} <- members, do: member
+  end
+
+  @doc "The PubSub topic on which account log updates are announced."
+  @spec account_log_topic(binary()) :: String.t()
+  def account_log_topic(account_id), do: "account_log:" <> account_id
+
   @doc "The PubSub topic on which changes to an account's memberships are announced."
   def topic(account), do: "memberships:" <> Base.url_encode64(account, padding: false)
 
@@ -55,7 +69,7 @@ defmodule Refmd.Sync.Memberships do
       {:ok, view} when view != nil ->
         case Protocol.workspace_view_state(view) do
           %{deleted: false, members: members} ->
-            for {member, @owner_role, _permissions} <- members, do: member
+            owners_from_members(members)
 
           _ ->
             []

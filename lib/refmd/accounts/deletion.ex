@@ -13,12 +13,8 @@ defmodule Refmd.Accounts.Deletion do
   import Ecto.Query
 
   alias Refmd.{Protocol, Repo}
-  alias Refmd.Accounts.{Email, LoginCodes, SignOut, User}
-  alias Refmd.Sync.{Memberships, ObjectType, Quotas, Retention, Scopes}
-
-  require ObjectType
-
-  @owner_role <<0::128>>
+  alias Refmd.Accounts.{Email, LoginCodes, Sessions, SignOut, User}
+  alias Refmd.Sync.{Memberships, Quotas, Retention, Scopes}
 
   @doc """
   Classifies the active workspaces of `user` to preview what deleting the
@@ -163,7 +159,7 @@ defmodule Refmd.Accounts.Deletion do
           {:ok, view} when view != nil ->
             state = Protocol.workspace_view_state(view)
             members = state.members
-            owners = for {member, @owner_role, _} <- members, do: member
+            owners = Memberships.owners_from_members(members)
 
             cond do
               state.deleted ->
@@ -187,13 +183,14 @@ defmodule Refmd.Accounts.Deletion do
     |> Map.new(fn {k, v} -> {k, Enum.reverse(v)} end)
   end
 
+  @doc "Deletes unconfirmed user registrations older than `cutoff`."
+  def purge_unconfirmed_users(%DateTime{} = cutoff) do
+    from(u in "users", where: is_nil(u.confirmed_at) and u.inserted_at < ^cutoff)
+    |> Repo.delete_all()
+  end
+
   defp reassign_owned_quotas(account, shared_workspaces) do
-    attributed =
-      from(s in "scopes",
-        where: s.kind == "workspace" and s.creator == ^account and is_nil(s.deleted_at),
-        select: s.scope_id
-      )
-      |> Repo.all()
+    attributed = Quotas.workspaces_attributed_to(account)
 
     (shared_workspaces ++ attributed)
     |> Enum.uniq()
@@ -207,42 +204,7 @@ defmodule Refmd.Accounts.Deletion do
     end)
   end
 
-  # Keeps minimal public `account_record` objects if any active workspace still
-  # references this account's historical signatures; purges everything else
-  # (recovery backups, device transfers, notifications), or purges the whole
-  # scope when no active workspace references it.
-  defp cleanup_account_scope(account) do
-    referenced? =
-      from(o in "objects",
-        join: s in "scopes",
-        on: s.kind == o.scope_kind and s.scope_id == o.scope_id,
-        where:
-          o.scope_kind == "workspace" and is_nil(s.deleted_at) and
-            fragment("? = ANY(?)", ^account, o.account_ids),
-        limit: 1,
-        select: 1
-      )
-      |> Repo.exists?()
-
-    if referenced? do
-      from(o in "objects",
-        where:
-          o.scope_kind == "account" and o.scope_id == ^account and
-            o.object_type != ^ObjectType.account_record()
-      )
-      |> Repo.delete_all()
-
-      Quotas.recount_scope(:account, account)
-    else
-      from(o in "objects", where: o.scope_kind == "account" and o.scope_id == ^account)
-      |> Repo.delete_all()
-
-      from(s in "scopes", where: s.kind == "account" and s.scope_id == ^account)
-      |> Repo.delete_all()
-
-      Scopes.stop(:account, account)
-    end
-  end
+  defp cleanup_account_scope(account), do: Retention.cleanup_account_scope(account)
 
   defp cleanup_account_invitations(account, email) do
     from(i in "invitations",
@@ -262,7 +224,6 @@ defmodule Refmd.Accounts.Deletion do
 
   defp delete_user_records(%User{id: user_id, email: email} = user) do
     email_str = to_string(email)
-    subject = "user?id=#{user_id}"
     user_uuid = Ecto.UUID.dump!(user_id)
 
     Repo.transaction(fn ->
@@ -274,10 +235,7 @@ defmodule Refmd.Accounts.Deletion do
       )
       |> Repo.delete_all()
 
-      from(t in "tokens", where: t.subject == ^subject) |> Repo.delete_all()
-      from(r in "attesto_refresh_tokens", where: r.subject == ^user_id) |> Repo.delete_all()
-      from(a in "attesto_authorization_codes", where: a.subject == ^user_id) |> Repo.delete_all()
-      from(g in "attesto_consent_grants", where: g.subject == ^user_id) |> Repo.delete_all()
+      Sessions.delete_all_for_user(user_id)
       Ash.destroy!(user, authorize?: false)
     end)
   end

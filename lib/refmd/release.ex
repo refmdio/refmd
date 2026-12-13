@@ -47,7 +47,7 @@ defmodule Refmd.Release do
   def login_code(email) do
     {:ok, _} = Application.ensure_all_started(@app)
 
-    case login_code_for(email) do
+    case Refmd.Accounts.LoginCodes.issue_for_operator(email) do
       {:ok, code} ->
         IO.puts("Login code for #{email}: #{code}")
         IO.puts("Enter it at #{RefmdWeb.Endpoint.url()}/login/code within 15 minutes.")
@@ -77,14 +77,6 @@ defmodule Refmd.Release do
     if Application.get_env(@app, Refmd.Repo)[:url] == nil do
       IO.puts(:stderr, "DATABASE_URL and the deployment's other variables must be set.")
       System.halt(1)
-    end
-  end
-
-  @doc false
-  def login_code_for(email) do
-    case Refmd.Accounts.get_user_by_email(email) do
-      {:ok, _user} -> Refmd.Accounts.LoginCodes.issue(email, :operator)
-      _ -> {:error, :no_user}
     end
   end
 end

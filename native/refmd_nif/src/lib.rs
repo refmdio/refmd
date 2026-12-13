@@ -12,6 +12,8 @@ use std::sync::{Arc, Mutex};
 use refmd_protocol::authorization::WorkspaceState;
 use refmd_protocol::sync::{AccountView, Admitted, Object, Rejection, Submission, WorkspaceView};
 use refmd_protocol::wire::{self, Hash, Id};
+mod render;
+
 use rustler::{Binary, Encoder, Env, NifResult, OwnedBinary, Resource, ResourceArc, Term};
 
 mod atoms {
@@ -33,7 +35,6 @@ mod atoms {
         deleted,
         members,
         links,
-        role,
         revoked,
         expires,
         guest_limit,
@@ -403,7 +404,7 @@ fn workspace_view_accept_server_request<'a>(
             Ok((atoms::ok(), binary(env, &account.0), binary(env, &hash.0)).encode(env))
         }
         Err(error) => {
-            let reason = rustler::Atom::from_str(env, accept_error_reason(error))?;
+            let reason = rustler::Atom::from_str(env, error.reason())?;
             Ok((atoms::error(), reason).encode(env))
         }
     }
@@ -443,7 +444,7 @@ fn guest_renewal_check<'a>(
     match refmd_protocol::acceptance::check_guest_renewal(&renewal, &certificate, now) {
         Ok(hash) => Ok((atoms::ok(), binary(env, &hash.0)).encode(env)),
         Err(error) => {
-            let reason = rustler::Atom::from_str(env, accept_error_reason(error))?;
+            let reason = rustler::Atom::from_str(env, error.reason())?;
             Ok((atoms::error(), reason).encode(env))
         }
     }
@@ -473,26 +474,9 @@ fn workspace_view_accept_invitation<'a>(
         )
             .encode(env)),
         Err(error) => {
-            let reason = rustler::Atom::from_str(env, accept_error_reason(error))?;
+            let reason = rustler::Atom::from_str(env, error.reason())?;
             Ok((atoms::error(), reason).encode(env))
         }
-    }
-}
-
-fn accept_error_reason(error: refmd_protocol::acceptance::AcceptError) -> &'static str {
-    use refmd_protocol::acceptance::AcceptError;
-    match error {
-        AcceptError::Pending => "pending",
-        AcceptError::Conflict => "conflict",
-        AcceptError::InvalidSigner => "invalid_signer",
-        AcceptError::StaleAccountState => "stale_account_state",
-        AcceptError::InvalidSignature => "invalid_signature",
-        AcceptError::Forbidden => "forbidden",
-        AcceptError::WrongKeyVersion => "wrong_key_version",
-        AcceptError::Invalid => "invalid",
-        AcceptError::Deleted => "deleted",
-        AcceptError::Discarded => "discarded",
-        AcceptError::Expired => "expired",
     }
 }
 
@@ -587,13 +571,7 @@ fn attachment_manifest_check<'a>(
         .map(|chunk| wire::decode(chunk.as_slice()))
         .collect();
     let complete = match decoded {
-        Ok(chunks) => {
-            chunks.len() == content.chunk_count as usize
-                && refmd_protocol::wire::ops::hash(
-                    refmd_protocol::wire::label::hash::ATTACHMENT_CHUNKS,
-                    &AttachmentChunks { chunks },
-                ) == content.chunks
-        }
+        Ok(chunks) => content.matches_chunks(&AttachmentChunks { chunks }),
         Err(_) => false,
     };
     Ok((
@@ -610,77 +588,16 @@ fn attachment_manifest_check<'a>(
 /// entries (`{html, description, [{level, id, text}]}`).
 #[rustler::nif(schedule = "DirtyCpu")]
 fn render_publication(markdown: String) -> (String, Option<String>, Vec<(u8, String, String)>) {
-    let rendered = refmd_markdown::render_publication(&markdown);
-    let toc = rendered
-        .toc
-        .into_iter()
-        .map(|entry| (entry.level, entry.id, entry.text))
-        .collect();
-    (rendered.html, rendered.description, toc)
-}
-
-fn load_fonts_from_dir(db: &mut usvg::fontdb::Database, dir: &std::path::Path) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            load_fonts_from_dir(db, &path);
-        } else if let Some(ext) = path.extension().and_then(|e| e.to_str())
-            && (ext.eq_ignore_ascii_case("ttf") || ext.eq_ignore_ascii_case("otf"))
-            && let Ok(bytes) = std::fs::read(&path)
-        {
-            db.load_font_data(bytes);
-        }
-    }
-}
-
-fn og_font_resolver(fonts_dir: &str) -> &'static usvg::FontdbResolver {
-    static FONTS: std::sync::OnceLock<usvg::FontdbResolver> = std::sync::OnceLock::new();
-    FONTS.get_or_init(|| {
-        let dir = fonts_dir.to_owned();
-        usvg::FontdbResolver::new(move || {
-            let mut db = usvg::fontdb::Database::new();
-            if !dir.is_empty() {
-                load_fonts_from_dir(&mut db, std::path::Path::new(&dir));
-            }
-            db.set_sans_serif_family("IBM Plex Sans");
-            db
-        })
-    })
+    render::render_publication_markdown(&markdown)
 }
 
 /// Renders an SVG document (such as an Open Graph card) to PNG bytes using the
 /// bundled fonts in `fonts_dir` plus system fonts.
 #[rustler::nif(schedule = "DirtyCpu")]
 fn render_svg_to_png<'a>(env: Env<'a>, svg: String, fonts_dir: String) -> Term<'a> {
-    let options = usvg::Options {
-        font_family: "IBM Plex Sans".to_owned(),
-        ..Default::default()
-    };
-    let resolvers = usvg::Resolvers {
-        font: og_font_resolver(&fonts_dir),
-        ..Default::default()
-    };
-    let tree = match usvg::Tree::from_data(svg.as_bytes(), &options, &resolvers) {
-        Ok(tree) => tree,
-        Err(error) => return (atoms::error(), error.to_string()).encode(env),
-    };
-    let size = tree.size();
-    let width = size.width().ceil().clamp(1.0, 2400.0) as u32;
-    let height = size.height().ceil().clamp(1.0, 2400.0) as u32;
-    let Some(mut pixmap) = resvg::tiny_skia::Pixmap::new(width, height) else {
-        return (atoms::error(), "invalid dimensions").encode(env);
-    };
-    resvg::render(
-        &tree,
-        resvg::tiny_skia::Transform::identity(),
-        &mut pixmap.as_mut(),
-    );
-    match pixmap.encode_png() {
+    match render::svg_to_png(&svg, &fonts_dir) {
         Ok(png) => (atoms::ok(), binary(env, &png)).encode(env),
-        Err(error) => (atoms::error(), error.to_string()).encode(env),
+        Err(error) => (atoms::error(), error).encode(env),
     }
 }
 

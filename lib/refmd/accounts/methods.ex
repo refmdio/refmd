@@ -95,17 +95,15 @@ defmodule Refmd.Accounts.Methods do
   @doc "The external OAuth/OIDC strategies linked to `user` (e.g. `[\"github\", \"oidc\"]`)."
   @spec linked_providers(Refmd.Accounts.User.t()) :: [String.t()]
   def linked_providers(%Refmd.Accounts.User{id: user_id}) do
-    import Ecto.Query
+    require Ash.Query
 
-    user_uuid = Ecto.UUID.dump!(user_id)
-
-    from(i in "user_identities",
-      where: i.user_id == ^user_uuid,
-      distinct: true,
-      order_by: [asc: i.strategy],
-      select: i.strategy
-    )
-    |> Refmd.Repo.all()
+    Refmd.Accounts.UserIdentity
+    |> Ash.Query.filter(user_id == ^user_id)
+    |> Ash.Query.select([:strategy])
+    |> Ash.read!(authorize?: false)
+    |> Enum.map(& &1.strategy)
+    |> Enum.uniq()
+    |> Enum.sort()
   end
 
   @doc """
@@ -122,7 +120,7 @@ defmodule Refmd.Accounts.Methods do
 
     password_count =
       if MapSet.member?(enabled_set, :password) and
-           is_binary(user.hashed_password) and user.hashed_password != "" and
+           Refmd.Accounts.Password.has_password?(user) and
            removing != :password,
          do: 1,
          else: 0
@@ -162,18 +160,20 @@ defmodule Refmd.Accounts.Methods do
           :ok | {:error, :invalid | :not_found | :last_method}
   def unlink_provider(%Refmd.Accounts.User{id: user_id} = user, provider)
       when provider in ["oidc", "github"] do
-    import Ecto.Query
+    require Ash.Query
 
     with :ok <- can_remove_method?(user, {:identity, provider}) do
-      user_uuid = Ecto.UUID.dump!(user_id)
+      identities =
+        Refmd.Accounts.UserIdentity
+        |> Ash.Query.filter(user_id == ^user_id and strategy == ^provider)
+        |> Ash.read!(authorize?: false)
 
-      {deleted, _} =
-        from(i in "user_identities",
-          where: i.user_id == ^user_uuid and i.strategy == ^provider
-        )
-        |> Refmd.Repo.delete_all()
-
-      if deleted > 0, do: :ok, else: {:error, :not_found}
+      if identities == [] do
+        {:error, :not_found}
+      else
+        Enum.each(identities, &Ash.destroy!(&1, authorize?: false))
+        :ok
+      end
     end
   end
 

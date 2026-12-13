@@ -6,11 +6,6 @@ defmodule RefmdWeb.ConsentController do
 
   use RefmdWeb, :controller
 
-  @clients %{
-    "refmd-desktop" => "RefMD for desktop",
-    "refmd-cli" => "the RefMD command line"
-  }
-
   @doc "Renders the consent page for the authorization request in `conn`."
   def ask(conn, digest) do
     params = URI.decode_query(conn.query_string)
@@ -42,7 +37,7 @@ defmodule RefmdWeb.ConsentController do
     |> assign(:locale, Gettext.get_locale(RefmdWeb.Gettext))
     |> render(:ask,
       page_title: gettext("Allow access"),
-      client: Map.get(@clients, params["client_id"], params["client_id"] || ""),
+      client: Refmd.AuthZ.ClientStore.consent_name(params["client_id"]),
       email: email,
       port: redirect.port,
       digest: digest,
@@ -66,7 +61,7 @@ defmodule RefmdWeb.ConsentController do
   def decide(conn, %{"digest" => digest, "decision" => decision, "return_to" => return_to})
       when decision in ["approve", "deny"] do
     if String.starts_with?(return_to, "/oauth/authorize?") and
-         Refmd.AuthZ.ConsentPolicy.digest_of(URI.parse(return_to).query || "") == digest do
+         RefmdWeb.OAuth.ConsentPolicy.digest_of(URI.parse(return_to).query || "") == digest do
       conn
       |> put_session(:oauth_consent, %{
         "digest" => digest,

@@ -10,9 +10,24 @@ defmodule Refmd.AuthZ.ClientStore do
   @redirect_uris ["http://127.0.0.1/oauth/callback", "http://[::1]/oauth/callback"]
 
   @clients %{
-    "refmd-desktop" => %{id: "refmd-desktop", name: "RefMD"},
-    "refmd-cli" => %{id: "refmd-cli", name: "RefMD command line"}
+    "refmd-desktop" => %{id: "refmd-desktop", name: "RefMD", consent_name: "RefMD for desktop"},
+    "refmd-cli" => %{
+      id: "refmd-cli",
+      name: "RefMD command line",
+      consent_name: "the RefMD command line"
+    }
   }
+
+  @doc "Human-readable name for the consent prompt."
+  @spec consent_name(String.t() | nil) :: String.t()
+  def consent_name(client_id) when is_binary(client_id) do
+    case Map.get(@clients, client_id) do
+      %{consent_name: name} -> name
+      _ -> client_id
+    end
+  end
+
+  def consent_name(_), do: ""
 
   @impl true
   def load_client(client_id) do
