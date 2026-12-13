@@ -54,10 +54,6 @@ impl<'a> Reader<'a> {
         self.bytes
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.bytes.is_empty()
-    }
-
     /// Reads the next packet, or `None` at the end of the input.
     pub fn next_packet(&mut self) -> Result<Option<Packet>, GitError> {
         if self.bytes.is_empty() {

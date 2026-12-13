@@ -22,7 +22,7 @@ export function refmd_handle(ptr: usize, len: usize): u64 {
   }
   if (req.includes('"command.run"')) {
     hostCall(
-      '{"method":"notifications.show","params":{"text":"Hello from AssemblyScript plugin!"}}',
+      '{"method":"notify","params":{"title":"AssemblyScript Plugin","body":"Hello from AssemblyScript plugin!"}}',
     );
     return packResponse('{"result":{"ok":true}}');
   }

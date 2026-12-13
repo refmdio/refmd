@@ -27,6 +27,7 @@ func refmdDealloc(ptr uint32, _ uint32) {
 
 //go:wasmexport refmd_handle
 func refmdHandle(ptr uint32, length uint32) uint64 {
+	defer refmdDealloc(ptr, length)
 	reqBytes := unsafe.Slice((*byte)(unsafe.Pointer(uintptr(ptr))), length)
 	out := Dispatch(reqBytes)
 	outPtr := refmdAlloc(uint32(len(out)))

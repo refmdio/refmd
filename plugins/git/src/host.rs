@@ -1,8 +1,7 @@
 //! The host functions the plugin uses (docs/plugins.md, section 2.4), behind a
 //! trait so that synchronization can be tested natively.
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
+use base64ct::{Base64, Encoding as _};
 use refmd_plugin_sdk::host as sdk_host;
 use serde::Deserialize;
 use serde_json::Value;
@@ -252,7 +251,10 @@ impl Host for ClientHost {
             url: request.url.clone(),
             method: Some(request.method.to_owned()),
             headers: request.headers.iter().cloned().collect(),
-            body: request.body.as_ref().map(|body| STANDARD.encode(body)),
+            body: request
+                .body
+                .as_ref()
+                .map(|body| Base64::encode_string(body)),
         })?;
         decode_response(fetched)
     }
@@ -267,13 +269,12 @@ impl Host for ClientHost {
             service: request.service.to_owned(),
             repo_path: request.repo_path.clone(),
             protocol_v2: request.protocol_v2,
-            stdin: (!request.stdin.is_empty()).then(|| STANDARD.encode(&request.stdin)),
+            stdin: (!request.stdin.is_empty()).then(|| Base64::encode_string(&request.stdin)),
         })?;
         let stdout = if res.stdout.is_empty() {
             Vec::new()
         } else {
-            STANDARD
-                .decode(&res.stdout)
+            Base64::decode_vec(&res.stdout)
                 .map_err(|_| GitError::Host("invalid SSH stdout base64".into()))?
         };
         Ok(SshExecResponse {
@@ -333,8 +334,7 @@ impl Host for ClientHost {
 fn decode_response(fetched: sdk_host::FetchResponse) -> Result<HttpResponse, GitError> {
     let headers = fetched.header_pairs();
     let body = match fetched.body {
-        Some(body) => STANDARD
-            .decode(body)
+        Some(body) => Base64::decode_vec(&body)
             .map_err(|_| GitError::Host("invalid response body".into()))?,
         None => Vec::new(),
     };

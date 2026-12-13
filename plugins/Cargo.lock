@@ -1766,7 +1766,6 @@ version = "0.1.0"
 dependencies = [
  "base64ct",
  "refmd-plugin-sdk",
- "serde",
  "serde_json",
  "weavon",
  "weavon-ast",
@@ -1780,7 +1779,7 @@ dependencies = [
 name = "refmd-plugin-git"
 version = "0.1.0"
 dependencies = [
- "base64",
+ "base64ct",
  "diffy",
  "miniz_oxide 0.9.1",
  "refmd-plugin-sdk",
@@ -1793,6 +1792,7 @@ dependencies = [
 name = "refmd-plugin-journal"
 version = "0.1.0"
 dependencies = [
+ "base64ct",
  "refmd-plugin-sdk",
  "serde_json",
 ]

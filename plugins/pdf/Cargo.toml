@@ -11,11 +11,11 @@ description = "The official PDF viewer: inspects and reads PDF attachments insid
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-base64ct = { version = "1.8.3", features = ["alloc"] }
+base64ct.workspace = true
 hayro = "0.10"
 png = "0.18"
 refmd-plugin-sdk = { path = "../../sdk/rust" }
-serde_json = "1.0.154"
+serde_json.workspace = true
 
 [lints]
 workspace = true

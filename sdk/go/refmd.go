@@ -73,13 +73,10 @@ func Call(method string, params any) (any, error) {
 
 // Notify shows a user notification (requires the `notifications` capability).
 func Notify(title, body string) error {
-	params := map[string]any{"title": title}
-	if body != "" {
-		params["body"] = body
-	} else {
-		params["text"] = title
-	}
-	_, err := Call("notifications.show", params)
+	_, err := Call("notify", map[string]any{
+		"title": title,
+		"body":  body,
+	})
 	return err
 }
 

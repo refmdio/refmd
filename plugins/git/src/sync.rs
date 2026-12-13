@@ -372,17 +372,17 @@ fn run(
         base_commit,
         fetched: false,
     };
-    let plan = plan(
-        &state,
-        &locals,
-        &remote_files,
-        &mut store,
-        &mut base_texts,
-        &mut remote,
+    let plan = plan(PlanContext {
+        state: &state,
+        locals: &locals,
+        remote_files: &remote_files,
+        store: &mut store,
+        base_texts: &mut base_texts,
+        remote: &mut remote,
         host,
-        &session,
-        &mut outcome,
-    )?;
+        session: &session,
+        outcome: &mut outcome,
+    })?;
 
     // Check for any unresolved conflict markers (newly generated or pre-existing).
     let any_unresolved_conflicts = !outcome.conflicts.is_empty()
@@ -755,18 +755,30 @@ fn remote_text(store: &Store, id: ObjectId) -> Result<String, GitError> {
         .map_err(|_| GitError::corrupt("a Markdown file is not UTF-8"))
 }
 
-#[allow(clippy::too_many_arguments)]
-fn plan(
-    state: &State,
-    locals: &BTreeMap<String, Local>,
-    remote_files: &BTreeMap<String, File>,
-    store: &mut Store,
-    base_texts: &mut BaseTexts,
-    remote: &mut Remote,
-    host: &mut dyn Host,
-    session: &UploadSession,
-    outcome: &mut Outcome,
-) -> Result<Plan, GitError> {
+struct PlanContext<'a> {
+    state: &'a State,
+    locals: &'a BTreeMap<String, Local>,
+    remote_files: &'a BTreeMap<String, File>,
+    store: &'a mut Store,
+    base_texts: &'a mut BaseTexts,
+    remote: &'a mut Remote,
+    host: &'a mut dyn Host,
+    session: &'a UploadSession,
+    outcome: &'a mut Outcome,
+}
+
+fn plan(ctx: PlanContext<'_>) -> Result<Plan, GitError> {
+    let PlanContext {
+        state,
+        locals,
+        remote_files,
+        store,
+        base_texts,
+        remote,
+        host,
+        session,
+        outcome,
+    } = ctx;
     let mut files: BTreeMap<String, Planned> = BTreeMap::new();
     let mut excluded = state.excluded.clone();
     let mut claimed = Claimed::default();

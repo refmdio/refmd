@@ -276,32 +276,26 @@ impl GitPlugin {
                             }
                         }
                     }
-                    "keygen-p384" => match form.generate_ssh_key(host, "p384") {
-                        Ok((alg, fp)) => {
-                            form.status = Some(locale::t_with(
-                                &language,
-                                "status-ssh-key-generated",
-                                &[("algorithm", &alg), ("fingerprint", &fp)],
-                            ));
+                    action @ ("keygen-p384" | "keygen-ed25519") => {
+                        let alg = if action == "keygen-ed25519" {
+                            "ed25519"
+                        } else {
+                            "p384"
+                        };
+                        match form.generate_ssh_key(host, alg) {
+                            Ok((alg, fp)) => {
+                                form.status = Some(locale::t_with(
+                                    &language,
+                                    "status-ssh-key-generated",
+                                    &[("algorithm", &alg), ("fingerprint", &fp)],
+                                ));
+                            }
+                            Err(message) => {
+                                form.status = Some(message);
+                                form.status_error = true;
+                            }
                         }
-                        Err(message) => {
-                            form.status = Some(message);
-                            form.status_error = true;
-                        }
-                    },
-                    "keygen-ed25519" => match form.generate_ssh_key(host, "ed25519") {
-                        Ok((alg, fp)) => {
-                            form.status = Some(locale::t_with(
-                                &language,
-                                "status-ssh-key-generated",
-                                &[("algorithm", &alg), ("fingerprint", &fp)],
-                            ));
-                        }
-                        Err(message) => {
-                            form.status = Some(message);
-                            form.status_error = true;
-                        }
-                    },
+                    }
                     "trust-host" => match form.trust_pending_host_key(host) {
                         Ok(fp) => {
                             form.status = Some(locale::t_with(

@@ -3,8 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
+use base64ct::{Base64, Encoding as _};
 
 use crate::GitError;
 use crate::config::{Config, RemoteTarget, SshTarget};
@@ -31,7 +30,7 @@ impl Auth {
                 "Authorization".into(),
                 format!(
                     "Basic {}",
-                    STANDARD.encode(format!("{username}:{password}"))
+                    Base64::encode_string(format!("{username}:{password}").as_bytes())
                 ),
             )),
             Self::Bearer(token) => Some(("Authorization".into(), format!("Bearer {token}"))),

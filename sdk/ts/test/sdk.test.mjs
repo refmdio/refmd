@@ -22,7 +22,7 @@ test("definePlugin registers handler and host.notify bridges to RefMD.call", () 
   const out = globalThis.__refmd_handle("command.run", { command: "demo" });
   assert.deepEqual(out, { ok: true });
   assert.equal(calls.length, 1);
-  assert.equal(calls[0].method, "notifications.show");
+  assert.equal(calls[0].method, "notify");
   assert.deepEqual(calls[0].params, { title: "Hello", body: "demo" });
 });
 
@@ -44,4 +44,22 @@ test("packPlugin appends refmd-plugin and refmd-script custom sections", () => {
   assert.ok(text.includes("refmd-plugin"));
   assert.ok(text.includes("refmd-script"));
   assert.ok(text.includes("refmd-locales"));
+
+  // Re-packing replaces existing refmd-* sections idempotently.
+  const repacked = packPlugin({
+    wasm: packed,
+    manifestJson: JSON.stringify({
+      id: "com.example.ts",
+      name: "TS",
+      version: "0.2.0",
+      publisher: "Example",
+      format: 1,
+    }),
+    script: "globalThis.__refmd_handle = () => null;",
+  });
+  const repackedText = Buffer.from(repacked).toString("latin1");
+  assert.equal(repackedText.split("refmd-plugin").length - 1, 1);
+  assert.ok(repackedText.includes("0.2.0"));
+  assert.ok(!repackedText.includes("0.1.0"));
+  assert.ok(!repackedText.includes("refmd-locales"));
 });

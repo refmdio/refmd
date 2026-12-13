@@ -13,7 +13,13 @@ export function refmdDealloc(ptr: usize, _size: usize): void {
 }
 
 export function readRequest(ptr: usize, len: usize): string {
-  return String.UTF8.decodeUnsafe(ptr, len, false);
+  if (ptr == 0 || len == 0) {
+    if (ptr != 0) refmdDealloc(ptr, len);
+    return "";
+  }
+  const text = String.UTF8.decodeUnsafe(ptr, len, false);
+  refmdDealloc(ptr, len);
+  return text;
 }
 
 export function packResponse(jsonText: string): u64 {

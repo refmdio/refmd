@@ -74,7 +74,7 @@ pub fn refmd_handle(ptr : Int, len : Int) -> Int64 {
     return return_json("{\"result\":null}")
   }
   if req.contains("\"command.run\"") {
-    host_call("{\"method\":\"notifications.show\",\"params\":{\"text\":\"Hello from MoonBit plugin!\"}}")
+    host_call("{\"method\":\"notify\",\"params\":{\"title\":\"MoonBit Plugin\",\"body\":\"Hello from MoonBit plugin!\"}}")
     return return_json("{\"result\":{\"ok\":true}}")
   }
   return_json("{\"error\":{\"code\":\"not_found\",\"message\":\"unknown method\"}}")

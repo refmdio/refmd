@@ -244,22 +244,11 @@ pub fn activity(counts: &BTreeMap<i64, usize>, today: i64, theme: &Value) -> Str
 
 /// A `data:` URL of an SVG image.
 fn data_url(svg: &str) -> String {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let bytes = svg.as_bytes();
-    let mut out = String::from("data:image/svg+xml;base64,");
-    for chunk in bytes.chunks(3) {
-        let value = (u32::from(chunk[0]) << 16)
-            | (u32::from(*chunk.get(1).unwrap_or(&0)) << 8)
-            | u32::from(*chunk.get(2).unwrap_or(&0));
-        for index in 0..4 {
-            if index <= chunk.len() {
-                out.push(ALPHABET[(value >> (18 - 6 * index) & 63) as usize] as char);
-            } else {
-                out.push('=');
-            }
-        }
-    }
-    out
+    use base64ct::{Base64, Encoding as _};
+    format!(
+        "data:image/svg+xml;base64,{}",
+        Base64::encode_string(svg.as_bytes())
+    )
 }
 
 /// The year and month `offset` months from the month of `today`.

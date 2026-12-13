@@ -5,6 +5,7 @@ package pack
 import (
 	"encoding/json"
 	"errors"
+	"strings"
 )
 
 // Options configures the custom sections to append to a WebAssembly module.
@@ -44,7 +45,61 @@ func AppendCustomSection(wasm []byte, name string, data []byte) []byte {
 	return out
 }
 
-// Pack appends the provided RefMD sections to `wasm`.
+func decodeLEB128(src []byte, offset int) (uint32, int, error) {
+	var value uint32
+	var shift uint
+	for i := offset; i < len(src); i++ {
+		b := src[i]
+		value |= uint32(b&0x7f) << shift
+		if b&0x80 == 0 {
+			return value, i + 1, nil
+		}
+		shift += 7
+		if shift > 35 {
+			return 0, 0, errors.New("invalid LEB128 in WebAssembly module")
+		}
+	}
+	return 0, 0, errors.New("truncated LEB128 in WebAssembly module")
+}
+
+// StripRefmdSections removes any existing `refmd-*` custom sections from `wasm`
+// so repeated calls to Pack are idempotent.
+func StripRefmdSections(wasm []byte) ([]byte, error) {
+	out := make([]byte, 0, len(wasm))
+	out = append(out, wasm[:8]...)
+	offset := 8
+	for offset < len(wasm) {
+		sectionStart := offset
+		sectionID := wasm[offset]
+		offset++
+		payloadLen, payloadStart, err := decodeLEB128(wasm, offset)
+		if err != nil {
+			return nil, err
+		}
+		sectionEnd := payloadStart + int(payloadLen)
+		if sectionEnd > len(wasm) || sectionEnd < payloadStart {
+			return nil, errors.New("truncated section in WebAssembly module")
+		}
+		keep := true
+		if sectionID == 0x00 {
+			nameLen, nameStart, err := decodeLEB128(wasm, payloadStart)
+			if err == nil && nameStart+int(nameLen) <= sectionEnd {
+				name := string(wasm[nameStart : nameStart+int(nameLen)])
+				if strings.HasPrefix(name, "refmd-") {
+					keep = false
+				}
+			}
+		}
+		if keep {
+			out = append(out, wasm[sectionStart:sectionEnd]...)
+		}
+		offset = sectionEnd
+	}
+	return out, nil
+}
+
+// Pack appends the provided RefMD sections to `wasm`, replacing any existing
+// `refmd-*` custom sections so re-packing is idempotent.
 func Pack(wasm []byte, opts Options) ([]byte, error) {
 	if len(wasm) < 8 || string(wasm[:4]) != "\x00asm" {
 		return nil, errors.New("input is not a WebAssembly module")
@@ -52,7 +107,11 @@ func Pack(wasm []byte, opts Options) ([]byte, error) {
 	if len(opts.ManifestJSON) == 0 || !json.Valid(opts.ManifestJSON) {
 		return nil, errors.New("manifest JSON is missing or invalid")
 	}
-	out := AppendCustomSection(wasm, "refmd-plugin", opts.ManifestJSON)
+	clean, err := StripRefmdSections(wasm)
+	if err != nil {
+		return nil, err
+	}
+	out := AppendCustomSection(clean, "refmd-plugin", opts.ManifestJSON)
 	if len(opts.Locales) > 0 {
 		encoded, err := json.Marshal(opts.Locales)
 		if err != nil {

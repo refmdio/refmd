@@ -79,7 +79,9 @@ response with `refmd_alloc` is the plugin; the side that reads it calls
 `refmd_dealloc` when it is done:
 
 - The client calls `refmd_handle` with a request it has written into memory
-  allocated by `refmd_alloc`, and reads the response.
+  allocated by `refmd_alloc`; the plugin frees that request buffer with
+  `refmd_dealloc` once read, and the client reads the response and frees the
+  response buffer with `refmd_dealloc`.
 - The plugin calls `call` with a request in its own memory. The client writes
   the response into memory it allocates with `refmd_alloc`, and the plugin
   frees it.
@@ -1187,7 +1189,7 @@ offers to save it or open it in another application.
   properties, bookmarks, daily notes, note composer, slash commands, templates,
   and workspace presets) in Settings → Core plugins. The desktop client
   embeds the modules built in `plugins/` (`cargo build --release --target
-  wasm32-unknown-unknown`) when they exist at build time. Otherwise, and
+  wasm32-wasip1`) when they exist at build time. Otherwise, and
   when `REFMD_PLUGIN_DIR` names a directory, it reads them at run time. A
   missing renderer leaves its blocks unrendered, and the preview says how to
   build it; the client never stops working for lack of one.

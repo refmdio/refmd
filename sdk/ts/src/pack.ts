@@ -22,6 +22,64 @@ export interface PackOptions {
 }
 
 const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+
+function decodeLEB128(
+  bytes: Uint8Array,
+  offset: number,
+): { value: number; next: number } {
+  let value = 0;
+  let shift = 0;
+  let i = offset;
+  while (i < bytes.length) {
+    const byte = bytes[i++];
+    value |= (byte & 0x7f) << shift;
+    if ((byte & 0x80) === 0) {
+      return { value: value >>> 0, next: i };
+    }
+    shift += 7;
+    if (shift > 35) {
+      throw new Error("invalid LEB128 in WebAssembly module");
+    }
+  }
+  throw new Error("truncated LEB128 in WebAssembly module");
+}
+
+/**
+ * Strips any existing `refmd-*` custom sections from `wasm` so repeated
+ * `packPlugin` invocations are idempotent.
+ */
+export function stripRefmdSections(wasm: Uint8Array): Uint8Array {
+  const parts: Uint8Array[] = [wasm.subarray(0, 8)];
+  let offset = 8;
+  while (offset < wasm.length) {
+    const sectionStart = offset;
+    const sectionId = wasm[offset++];
+    const { value: payloadLen, next: payloadStart } = decodeLEB128(wasm, offset);
+    const sectionEnd = payloadStart + payloadLen;
+    if (sectionEnd > wasm.length) {
+      throw new Error("truncated section in WebAssembly module");
+    }
+    let keep = true;
+    if (sectionId === 0x00) {
+      const { value: nameLen, next: nameStart } = decodeLEB128(
+        wasm,
+        payloadStart,
+      );
+      if (nameStart + nameLen <= sectionEnd) {
+        const name = decoder.decode(wasm.subarray(nameStart, nameStart + nameLen));
+        if (name.startsWith("refmd-")) {
+          keep = false;
+        }
+      }
+    }
+    if (keep) {
+      parts.push(wasm.subarray(sectionStart, sectionEnd));
+    }
+    offset = sectionEnd;
+  }
+  return concatBytes(parts);
+}
 
 export function encodeLEB128(value: number): Uint8Array {
   if (!Number.isInteger(value) || value < 0) {
@@ -89,7 +147,7 @@ export function packPlugin(options: PackOptions): Uint8Array {
   JSON.parse(manifestJson);
 
   const parts: Uint8Array[] = [
-    wasm,
+    stripRefmdSections(wasm),
     encodeCustomSection("refmd-plugin", encoder.encode(manifestJson)),
   ];
   if (script && script.length > 0) {

@@ -57,6 +57,7 @@ fn hostCall(payload: []const u8) void {
 }
 
 export fn refmd_handle(ptr: u32, len: u32) u64 {
+    defer refmd_dealloc(ptr, len);
     const raw: [*]const u8 = @ptrFromInt(ptr);
     const req = raw[0..len];
 
@@ -65,7 +66,7 @@ export fn refmd_handle(ptr: u32, len: u32) u64 {
         return returnJson("{\"result\":null}");
     }
     if (std.mem.indexOf(u8, req, "\"command.run\"") != null) {
-        hostCall("{\"method\":\"notifications.show\",\"params\":{\"text\":\"Hello from Zig Micro-WASI plugin!\"}}");
+        hostCall("{\"method\":\"notify\",\"params\":{\"title\":\"Zig Plugin\",\"body\":\"Hello from Zig Micro-WASI plugin!\"}}");
         return returnJson("{\"result\":{\"ok\":true}}");
     }
     return returnJson("{\"error\":{\"code\":\"not_found\",\"message\":\"unknown method\"}}");

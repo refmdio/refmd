@@ -110,11 +110,13 @@ REFMD_EXPORT("refmd_handle")
 uint64_t refmd_handle(uint32_t ptr, uint32_t len) {
     char *buf = (char *)malloc((size_t)len + 1);
     if (!buf) {
+        if (ptr != 0) refmd_dealloc(ptr, len);
         return refmd_return_json("{\"error\":{\"code\":\"failed\",\"message\":\"oom\"}}");
     }
     if (ptr != 0 && len > 0) {
         memcpy(buf, (const void *)(uintptr_t)ptr, (size_t)len);
     }
+    if (ptr != 0) refmd_dealloc(ptr, len);
     buf[len] = '\0';
     uint64_t result = refmd_on_request(buf, (size_t)len);
     free(buf);

@@ -40,8 +40,14 @@ static void host_call(const char *payload) {
 __attribute__((export_name("refmd_handle")))
 uint64_t refmd_handle(uint32_t ptr, uint32_t len) {
     char *req = (char *)malloc((size_t)len + 1);
-    if (!req) return return_json("{\"error\":{\"code\":\"failed\",\"message\":\"oom\"}}");
-    memcpy(req, (const void *)(uintptr_t)ptr, (size_t)len);
+    if (!req) {
+        if (ptr != 0) refmd_dealloc(ptr, len);
+        return return_json("{\"error\":{\"code\":\"failed\",\"message\":\"oom\"}}");
+    }
+    if (ptr != 0 && len > 0) {
+        memcpy(req, (const void *)(uintptr_t)ptr, (size_t)len);
+    }
+    if (ptr != 0) refmd_dealloc(ptr, len);
     req[len] = '\0';
 
     uint64_t out;
@@ -50,7 +56,7 @@ uint64_t refmd_handle(uint32_t ptr, uint32_t len) {
         fflush(stderr);
         out = return_json("{\"result\":null}");
     } else if (strstr(req, "\"command.run\"") != NULL) {
-        host_call("{\"method\":\"notifications.show\",\"params\":{\"text\":\"Hello from C Micro-WASI plugin!\"}}");
+        host_call("{\"method\":\"notify\",\"params\":{\"title\":\"C Plugin\",\"body\":\"Hello from C Micro-WASI plugin!\"}}");
         out = return_json("{\"result\":{\"ok\":true}}");
     } else {
         out = return_json("{\"error\":{\"code\":\"not_found\",\"message\":\"unknown method\"}}");

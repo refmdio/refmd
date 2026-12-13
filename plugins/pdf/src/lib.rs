@@ -2,6 +2,7 @@
 //! PDF attachment with `attachment.get` and renders its pages as images
 //! inside RefMD (both in dedicated viewer tabs and inline embeds).
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use base64ct::{Base64, Encoding as _};
@@ -33,7 +34,12 @@ const MAX_DISPLAY_WIDTH: f32 = 720.0;
 const MAX_RASTER_DIM: f32 = 1400.0;
 const MAX_PAGES: usize = 20;
 
+#[derive(Default)]
 pub struct PdfViewer {
+    views: HashMap<String, PdfViewState>,
+}
+
+struct PdfViewState {
     name: String,
     raw: Option<Arc<Vec<u8>>>,
     page_count: usize,
@@ -42,7 +48,7 @@ pub struct PdfViewer {
     error: Option<String>,
 }
 
-impl Default for PdfViewer {
+impl Default for PdfViewState {
     fn default() -> Self {
         Self {
             name: String::new(),
@@ -55,7 +61,16 @@ impl Default for PdfViewer {
     }
 }
 
-impl PdfViewer {
+fn pdf_view_key(params: &Value) -> String {
+    params["instance"]
+        .as_str()
+        .or_else(|| params["attachment"].as_str())
+        .or_else(|| params["document"].as_str())
+        .unwrap_or("default")
+        .to_owned()
+}
+
+impl PdfViewState {
     fn load_bytes(&mut self, name: String, bytes: Vec<u8>) {
         self.name = name;
         self.zoom_index = DEFAULT_ZOOM_INDEX;
@@ -191,11 +206,17 @@ impl PdfViewer {
 
 impl Plugin for PdfViewer {
     fn handle(&mut self, method: &str, params: Value) -> Result<Value, Error> {
+        let key = pdf_view_key(&params);
         match method {
-            "plugin.activate" | "view.close" => Ok(Value::Null),
+            "plugin.activate" => Ok(Value::Null),
+            "view.close" => {
+                self.views.remove(&key);
+                Ok(Value::Null)
+            }
             "view.open" => {
-                self.start_page = 1;
-                self.apply_fragment(params["fragment"].as_str());
+                let state = self.views.entry(key).or_default();
+                state.start_page = 1;
+                state.apply_fragment(params["fragment"].as_str());
                 if let Some(attachment) = params["attachment"].as_str() {
                     let reply = refmd_plugin_sdk::host::attachment_get(attachment)?;
                     let name = if reply.name.is_empty() {
@@ -205,30 +226,33 @@ impl Plugin for PdfViewer {
                     };
                     let bytes = Base64::decode_vec(&reply.content)
                         .map_err(|_| Error::invalid("attachment content is not base64"))?;
-                    self.load_bytes(name, bytes);
+                    state.load_bytes(name, bytes);
                 }
-                Ok(self.view())
+                Ok(state.view())
             }
             "view.event" => {
+                let state = self.views.entry(key).or_default();
                 let target = params["event"]["target"]
                     .as_str()
                     .or_else(|| params["action"].as_str());
                 match target {
-                    Some("prev-page" | "prev_page") if self.start_page > 1 => self.start_page -= 1,
-                    Some("next-page" | "next_page") if self.start_page < self.page_count => {
-                        self.start_page += 1
+                    Some("prev-page" | "prev_page") if state.start_page > 1 => {
+                        state.start_page -= 1;
+                    }
+                    Some("next-page" | "next_page") if state.start_page < state.page_count => {
+                        state.start_page += 1;
                     }
                     Some("zoom-out" | "zoom_out") => {
-                        self.zoom_index = self.zoom_index.saturating_sub(1);
+                        state.zoom_index = state.zoom_index.saturating_sub(1);
                     }
-                    Some("zoom-in" | "zoom_in") if self.zoom_index + 1 < ZOOM_LEVELS.len() => {
-                        self.zoom_index += 1;
+                    Some("zoom-in" | "zoom_in") if state.zoom_index + 1 < ZOOM_LEVELS.len() => {
+                        state.zoom_index += 1;
                     }
                     _ => {}
                 }
-                Ok(self.view())
+                Ok(state.view())
             }
-            _ => Err(Error::invalid(format!("unknown method `{method}`"))),
+            _ => Err(Error::new("not_found", format!("unknown method `{method}`"))),
         }
     }
 }
@@ -284,11 +308,11 @@ mod tests {
 
     #[test]
     fn renders_pdf_pages_to_png_data_urls() {
-        let mut viewer = PdfViewer::default();
-        viewer.load_bytes("demo.pdf".into(), minimal_pdf());
-        assert_eq!(viewer.page_count, 1);
-        assert!(viewer.error.is_none());
-        let view = viewer.view();
+        let mut state = PdfViewState::default();
+        state.load_bytes("demo.pdf".into(), minimal_pdf());
+        assert_eq!(state.page_count, 1);
+        assert!(state.error.is_none());
+        let view = state.view();
         assert_eq!(view["data"]["page_counter"].as_str(), Some("1 of 1"));
         let pages = view["data"]["pages"].as_array().expect("pages array");
         assert_eq!(pages.len(), 1);
@@ -300,11 +324,11 @@ mod tests {
 
     #[test]
     fn rejects_invalid_pdf() {
-        let mut viewer = PdfViewer::default();
-        viewer.load_bytes("bad.pdf".into(), b"not a pdf".to_vec());
-        assert!(viewer.error.is_some());
+        let mut state = PdfViewState::default();
+        state.load_bytes("bad.pdf".into(), b"not a pdf".to_vec());
+        assert!(state.error.is_some());
         assert!(
-            viewer.view()["data"]["pages"]
+            state.view()["data"]["pages"]
                 .as_array()
                 .unwrap()
                 .is_empty()
@@ -313,31 +337,48 @@ mod tests {
 
     #[test]
     fn applies_page_fragment_and_clamps() {
-        let mut viewer = PdfViewer::default();
-        viewer.apply_fragment(Some("page=3&height=400"));
-        assert_eq!(viewer.start_page, 3);
-        viewer.load_bytes("demo.pdf".into(), minimal_pdf());
-        assert_eq!(viewer.start_page, 1);
+        let mut state = PdfViewState::default();
+        state.apply_fragment(Some("page=3&height=400"));
+        assert_eq!(state.start_page, 3);
+        state.load_bytes("demo.pdf".into(), minimal_pdf());
+        assert_eq!(state.start_page, 1);
     }
 
     #[test]
-    fn view_event_handles_runtime_target_format() {
+    fn view_event_handles_runtime_target_format_and_isolates_instances() {
         let mut viewer = PdfViewer::default();
-        viewer.load_bytes("demo.pdf".into(), minimal_pdf());
-        let before = viewer.zoom_index;
+        let mut state_a = PdfViewState::default();
+        state_a.load_bytes("a.pdf".into(), minimal_pdf());
+        let mut state_b = PdfViewState::default();
+        state_b.load_bytes("b.pdf".into(), minimal_pdf());
+        viewer.views.insert("inst-a".into(), state_a);
+        viewer.views.insert("inst-b".into(), state_b);
+
+        let before = viewer.views["inst-a"].zoom_index;
         viewer
             .handle(
                 "view.event",
-                json!({ "event": { "type": "click", "target": "zoom-in" } }),
+                json!({ "instance": "inst-a", "event": { "type": "click", "target": "zoom-in" } }),
             )
             .expect("zoom-in");
-        assert_eq!(viewer.zoom_index, before + 1);
+        assert_eq!(viewer.views["inst-a"].zoom_index, before + 1);
+        assert_eq!(viewer.views["inst-b"].zoom_index, before);
+
         viewer
             .handle(
                 "view.event",
-                json!({ "event": { "type": "click", "target": "zoom-out" } }),
+                json!({ "instance": "inst-a", "event": { "type": "click", "target": "zoom-out" } }),
             )
             .expect("zoom-out");
-        assert_eq!(viewer.zoom_index, before);
+        assert_eq!(viewer.views["inst-a"].zoom_index, before);
+
+        viewer
+            .handle("view.close", json!({ "instance": "inst-a" }))
+            .expect("close");
+        assert!(!viewer.views.contains_key("inst-a"));
+        assert!(viewer.views.contains_key("inst-b"));
+
+        let err = viewer.handle("unknown.method", json!({})).unwrap_err();
+        assert_eq!(err.code, "not_found");
     }
 }

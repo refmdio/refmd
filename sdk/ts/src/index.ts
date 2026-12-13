@@ -26,7 +26,7 @@ export type PluginHandler = (
 ) => unknown;
 
 export interface DocumentSummary {
-  id: string;
+  document: string;
   workspace: string;
   title?: string;
   path?: string;
@@ -34,10 +34,17 @@ export interface DocumentSummary {
 }
 
 export interface DocumentContent {
-  id: string;
+  document: string;
+  workspace?: string;
+  title?: string;
   text: string;
   [key: string]: unknown;
 }
+
+export type DataPlace =
+  | { workspace: string }
+  | { document: string }
+  | { type_document: string };
 
 export interface FetchRequest {
   url: string;
@@ -88,7 +95,7 @@ export function definePlugin(handler: PluginHandler): PluginHandler {
 /** Typed wrappers for common RefMD host calls. */
 export const host = {
   notify(title: string, body = ""): void {
-    call("notifications.show", body ? { title, body } : { title, text: title });
+    call("notify", { title, body });
   },
   timeNow(): number {
     return call<number>("time.now");
@@ -105,16 +112,13 @@ export const host = {
       workspace ? { workspace } : {},
     );
   },
-  dataGet<T = unknown>(key: string, workspace?: string): T | null {
-    return call<T | null>(
-      "data.get",
-      workspace ? { key, workspace } : { key },
-    );
+  dataGet<T = unknown>(place: DataPlace): T | null {
+    return call<T | null>("data.get", { place });
   },
-  dataSet(key: string, value: unknown, workspace?: string): void {
-    call("data.set", workspace ? { key, value, workspace } : { key, value });
+  dataSet(place: DataPlace, value: unknown): void {
+    call("data.set", { place, value });
   },
   fetch(request: FetchRequest): FetchResponse {
-    return call<FetchResponse>("fetch", { ...request });
+    return call<FetchResponse>("network.fetch", { ...request });
   },
 };

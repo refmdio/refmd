@@ -33,8 +33,8 @@ func TestDispatchAndNotify(t *testing.T) {
 	if !bytes.Contains(reply, []byte(`"ok":true`)) {
 		t.Fatalf("unexpected reply: %s", reply)
 	}
-	if seenMethod != "notifications.show" {
-		t.Fatalf("expected notifications.show, got %q", seenMethod)
+	if seenMethod != "notify" {
+		t.Fatalf("expected notify, got %q", seenMethod)
 	}
 }
 

@@ -75,7 +75,7 @@ mix rekindle.dev desktop
 Build the official WASM plugins (bundled by the desktop client):
 
 ```sh
-(cd plugins && cargo build --release --target wasm32-unknown-unknown)
+(cd plugins && cargo build --release --target wasm32-wasip1)
 ```
 
 Run tests, formatting, docs, and Nix checks:

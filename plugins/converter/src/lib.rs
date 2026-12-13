@@ -266,7 +266,16 @@ fn handle_export(params: &Value) -> Result<Value, Error> {
     let fonts = parse_fonts(params, &mut budget)?;
     let media = load_media(params, &mut budget)?;
 
-    let out_bytes = run_export(to, standalone, title, text, &options, &theme, fonts, &media)?;
+    let out_bytes = run_export(ExportRequest {
+        to,
+        standalone,
+        title,
+        text,
+        options: &options,
+        theme: &theme,
+        fonts,
+        media: &media,
+    })?;
     if out_bytes.len() > MAX_OUTPUT_BYTES {
         return Err(Error::invalid(format!(
             "exported file exceeds the {MAX_OUTPUT_BYTES}-byte limit"
@@ -280,17 +289,28 @@ fn handle_export(params: &Value) -> Result<Value, Error> {
     }))
 }
 
-#[allow(clippy::too_many_arguments)]
-fn run_export(
-    to: &str,
+struct ExportRequest<'a> {
+    to: &'a str,
     standalone: bool,
-    title: &str,
-    text: &str,
-    options: &ExportOptions,
-    theme: &ExportTheme,
+    title: &'a str,
+    text: &'a str,
+    options: &'a ExportOptions,
+    theme: &'a ExportTheme,
     fonts: ParsedFonts,
-    media: &BTreeMap<String, (String, Vec<u8>)>,
-) -> Result<Vec<u8>, Error> {
+    media: &'a BTreeMap<String, (String, Vec<u8>)>,
+}
+
+fn run_export(req: ExportRequest<'_>) -> Result<Vec<u8>, Error> {
+    let ExportRequest {
+        to,
+        standalone,
+        title,
+        text,
+        options,
+        theme,
+        fonts,
+        media,
+    } = req;
     let mode = CompatMode::Native;
     let is_pdf = to == "pdf";
     let is_html = to == "html";

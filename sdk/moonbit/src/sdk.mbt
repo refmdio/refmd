@@ -112,9 +112,9 @@ pub fn host_call(payload : String) -> String {
   read_ascii(rptr, rlen)
 }
 
-/// Show a toast notification in RefMD via `notifications.show`.
-pub fn host_notify(text : String) -> String {
+/// Show a toast notification in RefMD via `notify`.
+pub fn host_notify(title : String, body : String) -> String {
   host_call(
-    "{\"method\":\"notifications.show\",\"params\":{\"text\":\"" + text + "\"}}",
+    "{\"method\":\"notify\",\"params\":{\"title\":\"" + title + "\",\"body\":\"" + body + "\"}}",
   )
 }

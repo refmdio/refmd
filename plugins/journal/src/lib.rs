@@ -388,7 +388,10 @@ impl Plugin for Journal {
                 self.event(&document, &params["event"])?;
                 self.view(&document, &params["theme"])
             }
-            "view.close" => Ok(Value::Null),
+            "view.close" => {
+                self.views.remove(&document);
+                Ok(Value::Null)
+            }
             other => Err(Error::new("not_found", other)),
         }
     }
