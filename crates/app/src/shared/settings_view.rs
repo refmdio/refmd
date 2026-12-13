@@ -609,25 +609,16 @@ struct DailyNotesSettingsView<B: Hooks> {
 impl<B: Hooks> DailyNotesSettingsView<B> {
     fn new(
         workbench: WeakEntity<Workbench<B>>,
+        initial_date_format: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         use gpui_kit::component::input::{InputEvent, InputState};
-        let initial = workbench
-            .upgrade()
-            .map(|wb| {
-                wb.read(cx)
-                    .core_plugins
-                    .daily_notes_config
-                    .date_format
-                    .clone()
-            })
-            .unwrap_or_default();
         let date_format = cx.new(|cx| {
             let mut state =
                 InputState::new(window, cx).placeholder(super::core_plugins::DEFAULT_DATE_FORMAT);
-            if !initial.is_empty() {
-                state.set_value(initial, window, cx);
+            if !initial_date_format.is_empty() {
+                state.set_value(initial_date_format, window, cx);
             }
             state
         });
@@ -822,30 +813,25 @@ struct TemplatesSettingsView<B: Hooks> {
 impl<B: Hooks> TemplatesSettingsView<B> {
     fn new(
         workbench: WeakEntity<Workbench<B>>,
+        initial_date_format: String,
+        initial_time_format: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         use gpui_kit::component::input::{InputEvent, InputState};
-        let (initial_date, initial_time) = workbench
-            .upgrade()
-            .map(|wb| {
-                let cfg = &wb.read(cx).core_plugins.templates_config;
-                (cfg.date_format.clone(), cfg.time_format.clone())
-            })
-            .unwrap_or_default();
         let date_format = cx.new(|cx| {
             let mut state =
                 InputState::new(window, cx).placeholder(super::core_plugins::DEFAULT_DATE_FORMAT);
-            if !initial_date.is_empty() {
-                state.set_value(initial_date, window, cx);
+            if !initial_date_format.is_empty() {
+                state.set_value(initial_date_format, window, cx);
             }
             state
         });
         let time_format = cx.new(|cx| {
             let mut state =
                 InputState::new(window, cx).placeholder(super::core_plugins::DEFAULT_TIME_FORMAT);
-            if !initial_time.is_empty() {
-                state.set_value(initial_time, window, cx);
+            if !initial_time_format.is_empty() {
+                state.set_value(initial_time_format, window, cx);
             }
             state
         });
@@ -1387,7 +1373,8 @@ impl<B: Hooks> Workbench<B> {
         let core_section = tr("core_plugins.title");
         if self.core_plugins.daily_notes {
             let wb = cx.entity().downgrade();
-            let daily_view = cx.new(|cx| DailyNotesSettingsView::new(wb, window, cx));
+            let initial_date = self.core_plugins.daily_notes_config.date_format.clone();
+            let daily_view = cx.new(|cx| DailyNotesSettingsView::new(wb, initial_date, window, cx));
             pages.push(
                 SettingsPage::view(
                     "core:daily-notes",
@@ -1400,7 +1387,10 @@ impl<B: Hooks> Workbench<B> {
         }
         if self.core_plugins.templates {
             let wb = cx.entity().downgrade();
-            let templates_view = cx.new(|cx| TemplatesSettingsView::new(wb, window, cx));
+            let initial_date = self.core_plugins.templates_config.date_format.clone();
+            let initial_time = self.core_plugins.templates_config.time_format.clone();
+            let templates_view =
+                cx.new(|cx| TemplatesSettingsView::new(wb, initial_date, initial_time, window, cx));
             pages.push(
                 SettingsPage::view(
                     "core:templates",
