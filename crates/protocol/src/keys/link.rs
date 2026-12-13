@@ -456,35 +456,29 @@ impl ShareLinkUrl {
     /// from `password` (PBKDF2-HMAC-SHA256 + AES-256-GCM), bound to this
     /// workspace and link.
     pub fn to_password_url(&self, password: &str) -> Result<zeroize::Zeroizing<String>, Error> {
-        use aes_gcm::aead::{Aead, KeyInit, Payload};
-        use aes_gcm::{Aes256Gcm, Nonce};
-
-        let mut salt = [0u8; PASSWORD_SALT_LEN];
-        let mut nonce_bytes = [0u8; PASSWORD_NONCE_LEN];
-        getrandom::fill(&mut salt).map_err(|_| Error::InvalidValue)?;
-        getrandom::fill(&mut nonce_bytes).map_err(|_| Error::InvalidValue)?;
-
-        let key = pbkdf2_hmac_sha256(password.as_bytes(), &salt, PASSWORD_PBKDF2_ITERATIONS);
-        let cipher = Aes256Gcm::new_from_slice(key.as_slice()).map_err(|_| Error::InvalidValue)?;
-        let nonce = Nonce::try_from(nonce_bytes.as_slice()).map_err(|_| Error::InvalidLength)?;
+        let salt: [u8; PASSWORD_SALT_LEN] =
+            crate::suite::random::bytes().map_err(|_| Error::InvalidValue)?;
+        let key = crate::suite::hash::pbkdf2_hmac_sha256(
+            password.as_bytes(),
+            &salt,
+            PASSWORD_PBKDF2_ITERATIONS,
+        );
         let aad = password_aad(self.workspace, self.link);
-        let ciphertext = cipher
-            .encrypt(
-                &nonce,
-                Payload {
-                    msg: self.secret.as_slice(),
-                    aad: &aad,
-                },
-            )
-            .map_err(|_| Error::InvalidValue)?;
-        if ciphertext.len() != PASSWORD_CIPHERTEXT_LEN {
+        let encrypted = crate::suite::content::encrypt(
+            crate::suite::ContentSuite::Aes256Gcm,
+            key.as_slice(),
+            &aad,
+            self.secret.as_slice(),
+        )
+        .map_err(|_| Error::InvalidValue)?;
+        if encrypted.ciphertext.len() != PASSWORD_CIPHERTEXT_LEN {
             return Err(Error::InvalidLength);
         }
         let mut payload = [0u8; PASSWORD_PAYLOAD_LEN];
         payload[..PASSWORD_SALT_LEN].copy_from_slice(&salt);
         payload[PASSWORD_SALT_LEN..PASSWORD_SALT_LEN + PASSWORD_NONCE_LEN]
-            .copy_from_slice(&nonce_bytes);
-        payload[PASSWORD_SALT_LEN + PASSWORD_NONCE_LEN..].copy_from_slice(&ciphertext);
+            .copy_from_slice(&encrypted.nonce);
+        payload[PASSWORD_SALT_LEN + PASSWORD_NONCE_LEN..].copy_from_slice(&encrypted.ciphertext);
         Ok(zeroize::Zeroizing::new(format!(
             "{}://{}/s/{}/{}#{PASSWORD_FRAGMENT_PREFIX}{}",
             if self.loopback_http { "http" } else { "https" },
@@ -519,9 +513,6 @@ impl ShareLinkUrl {
 
     /// Parses a password-protected share link URL (`#p.…`) using `password`.
     pub fn parse_with_password(url: &str, password: &str) -> Result<Self, Error> {
-        use aes_gcm::aead::{Aead, KeyInit, Payload};
-        use aes_gcm::{Aes256Gcm, Nonce};
-
         let (host, loopback_http, workspace, link, fragment) = split_share_url(url)?;
         let encoded = fragment
             .strip_prefix(PASSWORD_FRAGMENT_PREFIX)
@@ -531,20 +522,24 @@ impl ShareLinkUrl {
         let nonce_bytes = &payload[PASSWORD_SALT_LEN..PASSWORD_SALT_LEN + PASSWORD_NONCE_LEN];
         let ciphertext = &payload[PASSWORD_SALT_LEN + PASSWORD_NONCE_LEN..];
 
-        let key = pbkdf2_hmac_sha256(password.as_bytes(), salt, PASSWORD_PBKDF2_ITERATIONS);
-        let cipher = Aes256Gcm::new_from_slice(key.as_slice()).map_err(|_| Error::InvalidValue)?;
-        let nonce = Nonce::try_from(nonce_bytes).map_err(|_| Error::InvalidLength)?;
+        let key = crate::suite::hash::pbkdf2_hmac_sha256(
+            password.as_bytes(),
+            salt,
+            PASSWORD_PBKDF2_ITERATIONS,
+        );
         let aad = password_aad(workspace, link);
-        let plaintext = cipher
-            .decrypt(
-                &nonce,
-                Payload {
-                    msg: ciphertext,
-                    aad: &aad,
-                },
-            )
-            .map_err(|_| Error::InvalidValue)?;
-        let secret: [u8; 32] = plaintext.try_into().map_err(|_| Error::InvalidLength)?;
+        let plaintext = crate::suite::content::decrypt(
+            crate::suite::ContentSuite::Aes256Gcm,
+            key.as_slice(),
+            nonce_bytes,
+            &aad,
+            ciphertext,
+        )
+        .map_err(|_| Error::InvalidValue)?;
+        let secret: [u8; 32] = plaintext
+            .as_slice()
+            .try_into()
+            .map_err(|_| Error::InvalidLength)?;
         Ok(Self {
             host: host.to_owned(),
             loopback_http,
@@ -587,31 +582,6 @@ fn password_aad(workspace: Id, link: Id) -> Vec<u8> {
     aad.extend_from_slice(&workspace.0);
     aad.extend_from_slice(&link.0);
     aad
-}
-
-fn pbkdf2_hmac_sha256(
-    password: &[u8],
-    salt: &[u8],
-    iterations: u32,
-) -> zeroize::Zeroizing<[u8; 32]> {
-    use hmac::{Hmac, KeyInit, Mac};
-    use sha2::Sha256;
-
-    type HmacSha256 = Hmac<Sha256>;
-    let mut mac = HmacSha256::new_from_slice(password).expect("HMAC accepts any key length");
-    mac.update(salt);
-    mac.update(&1u32.to_be_bytes());
-    let mut u: [u8; 32] = mac.finalize().into_bytes().into();
-    let mut out = zeroize::Zeroizing::new(u);
-    for _ in 1..iterations {
-        let mut mac = HmacSha256::new_from_slice(password).expect("HMAC accepts any key length");
-        mac.update(&u);
-        u = mac.finalize().into_bytes().into();
-        for (dst, src) in out.iter_mut().zip(u.iter()) {
-            *dst ^= *src;
-        }
-    }
-    out
 }
 
 impl core::fmt::Debug for ShareLinkUrl {

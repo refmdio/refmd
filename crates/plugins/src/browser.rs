@@ -137,8 +137,6 @@ fn write_leb(output: &mut Vec<u8>, mut value: u64) {
 /// The wall-clock time of one request, host calls included, in
 /// milliseconds (section 7).
 pub const REQUEST_DEADLINE: f64 = 60_000.;
-/// The time a network request may take, in milliseconds.
-pub const FETCH_TIMEOUT: u32 = 30_000;
 
 /// The wall-clock deadline of one request, which host calls that pause its
 /// CPU time limit are checked against.
@@ -163,18 +161,9 @@ impl HostBudget {
     }
 }
 
-/// Whether a request to `requested` ended at `final_url` on another origin,
-/// as a browser's synchronous request follows redirects (section 2.5): the
-/// plugin is then told of the redirect, not given the other origin's answer.
-pub fn redirected_away(requested: &str, final_url: &str) -> bool {
-    !final_url.is_empty()
-        && crate::capability::Capability::network_for(requested)
-            != crate::capability::Capability::network_for(final_url)
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{HostBudget, REQUEST_DEADLINE, redirected_away};
+    use super::{HostBudget, REQUEST_DEADLINE};
 
     #[test]
     fn requests_have_a_wall_clock_deadline() {
@@ -216,16 +205,6 @@ mod tests {
         assert!(dispatcher.exhausted());
         dispatcher.begin("render", &Value::Null, Vec::new());
         assert!(!dispatcher.exhausted());
-    }
-
-    #[test]
-    fn redirects_to_other_origins_are_noticed() {
-        let api = "https://api.example.com/v1/items";
-        assert!(!redirected_away(api, "https://API.example.com/v2/items"));
-        assert!(!redirected_away(api, ""));
-        assert!(redirected_away(api, "https://evil.example/items"));
-        assert!(redirected_away(api, "https://api.example.com:8443/items"));
-        assert!(redirected_away(api, "http://api.example.com/items"));
     }
 
     use super::*;

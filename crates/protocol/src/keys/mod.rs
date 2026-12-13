@@ -25,7 +25,7 @@ pub type SymmetricKey = Zeroizing<[u8; 32]>;
 /// Returns a fresh random symmetric key.
 pub fn random_key() -> Result<SymmetricKey, crate::wire::Error> {
     let mut key = Zeroizing::new([0; 32]);
-    getrandom::fill(key.as_mut()).map_err(|_| crate::suite::Error::Randomness)?;
+    crate::suite::random::fill(key.as_mut())?;
     Ok(key)
 }
 

@@ -33,8 +33,6 @@ web-sys = { version = "0.3.107", optional = true, features = [
     "MessageEvent",
     "WorkerGlobalScope",
     "WorkerLocation",
-    "XmlHttpRequest",
-    "XmlHttpRequestResponseType",
 ] }
 
 [features]

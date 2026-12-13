@@ -110,6 +110,15 @@ pub fn seal_attachment(
     })
 }
 
+impl AttachmentManifestContent {
+    /// Whether `chunks` has the manifest's non-zero chunk count and hash.
+    pub fn matches_chunks(&self, chunks: &AttachmentChunks) -> bool {
+        self.chunk_count > 0
+            && chunks.chunks.len() == self.chunk_count as usize
+            && hash(hash_label::ATTACHMENT_CHUNKS, chunks) == self.chunks
+    }
+}
+
 /// Verifies the manifest and the chunks, and decrypts the attachment.
 pub fn open_attachment(
     sealed: &SealedAttachment,
@@ -118,10 +127,7 @@ pub fn open_attachment(
 ) -> Result<Zeroizing<Vec<u8>>, Error> {
     let content = &sealed.manifest.tbs;
     verify_signed(signing_key, label::ATTACHMENT, &sealed.manifest)?;
-    if hash(hash_label::ATTACHMENT_CHUNKS, &sealed.chunks) != content.chunks
-        || sealed.chunks.chunks.len() != content.chunk_count as usize
-        || content.chunk_count == 0
-    {
+    if !content.matches_chunks(&sealed.chunks) {
         return Err(Error::InvalidValue);
     }
     let key = derived_key(

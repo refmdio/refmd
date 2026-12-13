@@ -36,17 +36,10 @@ fn prose_lines(text: &str) -> impl Iterator<Item = (&str, usize, usize)> {
                 return None;
             }
             let content = line.trim_end_matches(['\n', '\r']);
-            if let Some(marker) = crate::syntax::fence_marker(content) {
-                match fence {
-                    None => fence = Some(marker),
-                    Some((character, length)) if marker.0 == character && marker.1 >= length => {
-                        fence = None;
-                    }
-                    Some(_) => {}
-                }
+            if crate::syntax::update_fence(&mut fence, content) {
                 return None;
             }
-            fence.is_none().then_some((content, at, number))
+            Some((content, at, number))
         })
 }
 

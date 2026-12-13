@@ -15,7 +15,7 @@ impl Id {
     /// A fresh random identifier.
     pub fn random() -> Result<Self, Error> {
         let mut bytes = [0; 16];
-        getrandom::fill(&mut bytes).map_err(|_| suite::Error::Randomness)?;
+        suite::random::fill(&mut bytes)?;
         Ok(Self(bytes))
     }
 }

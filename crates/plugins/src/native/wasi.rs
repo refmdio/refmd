@@ -1,14 +1,15 @@
 //! Wasmtime linker bindings for RefMD's Micro-WASI (`wasi_snapshot_preview1`)
 //! safe subset.
 
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use wasmtime::{Caller, Extern, Linker, Memory};
 
 use crate::PluginError;
 use crate::wasi::{
-    CLOCK_QUANTUM_NS, LogStream, MAX_IOVS, MAX_RANDOM_BYTES, clock, errno, quantize_ns,
-    stdio_fdstat_bytes,
+    CLOCK_QUANTUM_NS, MAX_IOV_SLICE_BYTES, MAX_IOVS, MAX_POLL_SUBSCRIPTIONS, MAX_RANDOM_BYTES,
+    clock, errno, parse_iovecs, parse_poll_subscriptions, quantize_ns, stdio_fdstat_bytes,
+    stdio_stream,
 };
 
 use super::State;
@@ -96,10 +97,8 @@ pub(super) fn add_to_linker<S: 'static>(linker: &mut Linker<State<S>>) -> Result
              iovs_len: i32,
              nwritten_out: i32|
              -> i32 {
-                let stream = match fd {
-                    1 => LogStream::Stdout,
-                    2 => LogStream::Stderr,
-                    _ => return errno::BADF,
+                let Some(stream) = stdio_stream(fd) else {
+                    return errno::BADF;
                 };
                 let count = (iovs_len as u32 as usize).min(MAX_IOVS);
                 let Some(memory) = memory_of(&mut caller) else {
@@ -114,20 +113,17 @@ pub(super) fn add_to_linker<S: 'static>(linker: &mut Linker<State<S>>) -> Result
                 }
                 let mut total_written: u32 = 0;
                 let mut collected = Vec::new();
-                for chunk in iov_bytes.as_chunks::<8>().0 {
-                    let ptr = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]) as usize;
-                    let len = u32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]) as usize;
+                for (ptr, len) in parse_iovecs(&iov_bytes) {
                     if len == 0 {
                         continue;
                     }
-                    // Cap single iovec copy to 64 KiB so a huge write cannot allocate unbounded memory.
-                    let safe_len = len.min(64 * 1024);
+                    let safe_len = (len as usize).min(MAX_IOV_SLICE_BYTES);
                     let mut slice = vec![0u8; safe_len];
-                    if memory.read(&caller, ptr, &mut slice).is_err() {
+                    if memory.read(&caller, ptr as usize, &mut slice).is_err() {
                         return errno::FAULT;
                     }
                     collected.extend_from_slice(&slice);
-                    total_written = total_written.saturating_add(len as u32);
+                    total_written = total_written.saturating_add(len);
                 }
                 caller.data_mut().logs.push_bytes(stream, &collected);
                 write_u32(&mut caller, nwritten_out, total_written)
@@ -235,7 +231,7 @@ pub(super) fn add_to_linker<S: 'static>(linker: &mut Linker<State<S>>) -> Result
              nevents_out: i32|
              -> i32 {
                 let count = nsubscriptions as u32 as usize;
-                if count == 0 || count > 16 {
+                if count == 0 || count > MAX_POLL_SUBSCRIPTIONS {
                     return errno::INVAL;
                 }
                 let Some(memory) = memory_of(&mut caller) else {
@@ -249,47 +245,18 @@ pub(super) fn add_to_linker<S: 'static>(linker: &mut Linker<State<S>>) -> Result
                 {
                     return errno::FAULT;
                 }
-                let mut events = vec![0u8; count * 32];
-                let mut max_wait = Duration::ZERO;
                 let now_mono = caller.data().started.elapsed().as_nanos() as u64;
                 let now_real = SystemTime::now()
                     .duration_since(UNIX_EPOCH)
                     .unwrap_or_default()
                     .as_nanos() as u64;
-
-                for (idx, sub) in subs.as_chunks::<48>().0.iter().enumerate() {
-                    let userdata = &sub[0..8];
-                    let tag = sub[8];
-                    if tag != 0 {
-                        // Only clock subscriptions (tag 0) are permitted; no fd I/O polling.
-                        return errno::NOSYS;
-                    }
-                    let clock_id = i32::from_le_bytes([sub[16], sub[17], sub[18], sub[19]]);
-                    let timeout_ns = u64::from_le_bytes([
-                        sub[24], sub[25], sub[26], sub[27], sub[28], sub[29], sub[30], sub[31],
-                    ]);
-                    let flags = u16::from_le_bytes([sub[40], sub[41]]);
-                    let wait_ns = if flags & 1 != 0 {
-                        // SUBSCRIPTION_CLOCK_ABSTIME
-                        let now = match clock_id {
-                            clock::REALTIME => now_real,
-                            clock::MONOTONIC => now_mono,
-                            _ => return errno::INVAL,
-                        };
-                        timeout_ns.saturating_sub(now)
-                    } else {
-                        timeout_ns
-                    };
-                    max_wait = max_wait.max(Duration::from_nanos(wait_ns).min(MAX_POLL_SLEEP));
-                    let ev = &mut events[idx * 32..(idx + 1) * 32];
-                    ev[0..8].copy_from_slice(userdata);
-                    // error = SUCCESS (0), type = CLOCK (0)
-                }
-
+                let (events, wait_ns) = match parse_poll_subscriptions(&subs, now_mono, now_real) {
+                    Ok(parsed) => parsed,
+                    Err(code) => return code,
+                };
+                let max_wait = Duration::from_nanos(wait_ns).min(MAX_POLL_SLEEP);
                 if !max_wait.is_zero() {
-                    let start = Instant::now();
                     std::thread::sleep(max_wait);
-                    let _ = start;
                 }
                 if memory
                     .write(&mut caller, out_ptr as u32 as usize, &events)

@@ -171,6 +171,11 @@ impl<S: Services + 'static> Instance<S> {
                         ..
                     } = caller.data_mut();
                     let response = dispatcher.handle(services, &request);
+                    if dispatcher.exhausted() {
+                        return Err(wasmtime::Error::new(PluginError::limit(
+                            "too many host calls in one request",
+                        )));
+                    }
                     // Restore the deadline before writing the response, which
                     // runs the plugin's allocator.
                     let state = caller.data_mut();
@@ -294,11 +299,6 @@ impl<S: Services + 'static> Instance<S> {
         &mut self.store.data_mut().services
     }
 
-    /// Returns a snapshot of captured stdout/stderr diagnostic log lines.
-    pub fn logs(&self) -> Vec<LogEntry> {
-        self.store.data().logs.entries()
-    }
-
     /// Drains and returns captured stdout/stderr diagnostic log lines.
     pub fn drain_logs(&mut self) -> Vec<LogEntry> {
         self.store.data_mut().logs.drain()
@@ -306,6 +306,9 @@ impl<S: Services + 'static> Instance<S> {
 }
 
 fn trap(error: wasmtime::Error) -> PluginError {
+    if let Some(plugin_error) = error.downcast_ref::<PluginError>() {
+        return plugin_error.clone();
+    }
     match error.downcast_ref::<wasmtime::Trap>() {
         Some(wasmtime::Trap::Interrupt) => PluginError::limit("CPU time limit"),
         _ => PluginError::failed(format!("{error:#}")),

@@ -151,23 +151,6 @@ fn write_opening_tag(
     output.write_str(">")
 }
 
-/// Renders Markdown to HTML. Front matter is stripped, raw HTML in the input
-/// is omitted, code blocks are highlighted with semantic CSS classes, and
-/// links and images with unsafe schemes are removed by Comrak's safe rendering.
-#[cfg(feature = "html")]
-pub fn to_html(markdown: &str) -> String {
-    let (_, body) = front_matter::split(markdown);
-    let arena = Arena::new();
-    let opts = options();
-    let root = parse_document(&arena, body, &opts);
-    let mut plugins = Plugins::default();
-    let adapter = SyntectClassAdapter;
-    plugins.render.codefence_syntax_highlighter = Some(&adapter);
-    let mut html = String::new();
-    let _ = format_html_with_plugins(root, &opts, &mut html, &plugins);
-    html
-}
-
 /// Renders a published Markdown document along with its description and table of
 /// contents extracted directly from the Comrak AST.
 #[cfg(feature = "html")]
@@ -287,9 +270,10 @@ mod tests {
 
     #[test]
     fn raw_html_and_unsafe_links_are_not_rendered() {
-        let html = to_html(
+        let html = render_publication(
             "# Title\n\n<script>alert(1)</script>\n\n[x](javascript:alert(2)) ~~gone~~\n\n- [x] done\n",
-        );
+        )
+        .html;
         assert!(html.contains("<h1"));
         assert!(html.contains("Title"));
         assert!(!html.contains("<script"));

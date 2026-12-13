@@ -281,19 +281,14 @@ pub fn block_ids(text: &str) -> Vec<BlockId> {
             offset += raw_line.len();
             continue;
         }
-        let trimmed_end = line.trim_end_matches([' ', '\t']);
-        if let Some(caret_pos) = trimmed_end.rfind('^')
-            && caret_pos > 0
-            && matches!(trimmed_end.as_bytes()[caret_pos - 1], b' ' | b'\t')
-        {
-            let id = &trimmed_end[caret_pos + 1..];
-            if !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
-                out.push(BlockId {
-                    id: id.to_owned(),
-                    line: line_idx + 1,
-                    offset: offset + caret_pos,
-                });
-            }
+        if let (_, Some(id)) = crate::syntax::split_trailing_block_id(line) {
+            let trimmed_end = line.trim_end_matches([' ', '\t']);
+            let caret_pos = trimmed_end.len() - id.len() - 1;
+            out.push(BlockId {
+                id: id.to_owned(),
+                line: line_idx + 1,
+                offset: offset + caret_pos,
+            });
         }
         offset += raw_line.len();
     }

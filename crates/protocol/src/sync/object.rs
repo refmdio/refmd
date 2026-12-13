@@ -274,6 +274,43 @@ impl Encode for ObjectBatch {
     }
 }
 
+impl ObjectBatch {
+    /// Decodes an `ObjectBatch`, keeping objects of types this build knows and
+    /// reporting unknown `(position, raw_type)` pairs instead of failing the
+    /// entire batch.
+    pub fn decode_lossy(bytes: &[u8]) -> Result<(Self, Vec<(u64, u16)>), Error> {
+        let mut reader = Reader::new(bytes);
+        let body = reader.opaque(0, 0xffff_ffff)?;
+        let caught_up = match reader.u8()? {
+            0 => false,
+            1 => true,
+            other => return Err(Error::InvalidPresence(other)),
+        };
+        reader.finish()?;
+        let mut entries = Reader::new(body);
+        let mut objects = Vec::new();
+        let mut skipped = Vec::new();
+        while !entries.is_empty() {
+            let position = entries.u64()?;
+            let stored = entries.u64()?;
+            let kind = entries.u16()?;
+            let object_bytes = entries.opaque(1, MAX_OBJECT_SIZE)?;
+            match ObjectType::from_value(kind) {
+                Ok(object_type) => objects.push(StoredObject {
+                    position,
+                    stored,
+                    object: Object {
+                        object_type,
+                        bytes: object_bytes.to_vec(),
+                    },
+                }),
+                Err(_) => skipped.push((position, kind)),
+            }
+        }
+        Ok((Self { objects, caught_up }, skipped))
+    }
+}
+
 impl Decode for ObjectBatch {
     fn decode(reader: &mut Reader<'_>) -> Result<Self, Error> {
         let objects = reader.vector(0, 0xffff_ffff)?;

@@ -437,7 +437,6 @@ pub async fn ssh_git_exec<S: ByteStream>(
             Some(SSH_MSG_GLOBAL_REQUEST) => {
                 reply_global_request_failure(&mut conn, &pkt[1..]).await?;
             }
-            Some(SSH_MSG_DISCONNECT) => break,
             _ => {}
         }
     }

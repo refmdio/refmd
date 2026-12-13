@@ -194,7 +194,7 @@ pub struct EnrollmentTranscript {
 
 fn random_nonce() -> Result<[u8; 32], Error> {
     let mut nonce = [0; 32];
-    getrandom::fill(&mut nonce).map_err(|_| suite::Error::Randomness)?;
+    suite::random::fill(&mut nonce)?;
     Ok(nonce)
 }
 

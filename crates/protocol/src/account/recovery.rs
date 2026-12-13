@@ -41,7 +41,7 @@ impl RecoveryKey {
     /// A fresh random recovery key.
     pub fn generate() -> Result<Self, Error> {
         let mut key = Zeroizing::new([0; RECOVERY_KEY_LEN]);
-        getrandom::fill(key.as_mut()).map_err(|_| crate::suite::Error::Randomness)?;
+        crate::suite::random::fill(key.as_mut())?;
         Ok(Self(key))
     }
 

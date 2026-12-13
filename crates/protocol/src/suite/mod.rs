@@ -7,7 +7,7 @@
 pub mod content;
 pub mod hash;
 pub mod kem;
-mod random;
+pub(crate) mod random;
 pub mod signature;
 
 use core::fmt;

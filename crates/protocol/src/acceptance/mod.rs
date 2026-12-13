@@ -52,6 +52,25 @@ pub enum AcceptError {
     Expired,
 }
 
+impl AcceptError {
+    /// Stable snake_case identifier for wire/FFI error reporting.
+    pub const fn reason(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Conflict => "conflict",
+            Self::InvalidSigner => "invalid_signer",
+            Self::StaleAccountState => "stale_account_state",
+            Self::InvalidSignature => "invalid_signature",
+            Self::Forbidden => "forbidden",
+            Self::WrongKeyVersion => "wrong_key_version",
+            Self::Invalid => "invalid",
+            Self::Deleted => "deleted",
+            Self::Discarded => "discarded",
+            Self::Expired => "expired",
+        }
+    }
+}
+
 impl fmt::Display for AcceptError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(formatter, "{self:?}")

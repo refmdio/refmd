@@ -12,6 +12,7 @@
 //!   fingerprint verification / TOFU pinning, and single-channel Git `exec`
 //!   (`git-upload-pack` / `git-receive-pack`) over Desktop TCP or Web WS relay.
 
+pub mod rpc;
 pub mod ssh;
 pub mod ssh_keys;
 #[cfg(feature = "tls-http")]
@@ -109,10 +110,6 @@ impl TokioTcpByteStream {
         .map_err(|e| TransportError::Io(format!("connect {addr}: {e}")))?;
         let _ = stream.set_nodelay(true);
         Ok(Self { stream })
-    }
-
-    pub fn from_stream(stream: tokio::net::TcpStream) -> Self {
-        Self { stream }
     }
 }
 

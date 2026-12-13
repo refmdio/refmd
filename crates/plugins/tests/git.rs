@@ -456,25 +456,19 @@ impl Services for Client {
     }
 
     fn ssh_exec(&mut self, request: &Value) -> Result<Value, PluginError> {
-        use refmd_git_transport::ssh::{GitSshService, SshGitExecRequest, ssh_git_exec};
-        use refmd_git_transport::ssh_keys::SshKeyPair;
-        use refmd_git_transport::{TokioTcpByteStream, TransportError};
+        use refmd_git_transport::TokioTcpByteStream;
+        use refmd_git_transport::rpc::{
+            parse_ssh_exec_request, ssh_exec_response_json, transport_error_code_and_message,
+        };
+        use refmd_git_transport::ssh::ssh_git_exec;
 
+        let map_err = |err| {
+            let (code, msg) = transport_error_code_and_message(&err);
+            PluginError::new(code, msg)
+        };
         let host = request["host"].as_str().unwrap_or("127.0.0.1").to_owned();
         let port = request["port"].as_u64().unwrap_or(22) as u16;
-        let username = request["username"].as_str().unwrap_or("git").to_owned();
-        let private_key = request["private_key"].as_str().unwrap_or_default();
-        let key = SshKeyPair::parse_openssh_private_key(private_key)
-            .map_err(|e| PluginError::invalid(e.to_string()))?;
-        let expected_fp = request["expected_host_fingerprint"]
-            .as_str()
-            .filter(|s| !s.trim().is_empty())
-            .map(str::to_owned);
-        let service = GitSshService::from_name(request["service"].as_str().unwrap_or_default())
-            .ok_or_else(|| PluginError::invalid("invalid service"))?;
-        let repo_path = request["repo_path"].as_str().unwrap_or_default().to_owned();
-        let protocol_v2 = request["protocol_v2"].as_bool().unwrap_or(true);
-        let stdin = request["stdin"].as_str().map(decode64).unwrap_or_default();
+        let parsed = parse_ssh_exec_request(request, None).map_err(map_err)?;
 
         // Map test hostname `ssh.test` to loopback 127.0.0.1.
         let connect_host = if host == "ssh.test" {
@@ -486,67 +480,19 @@ impl Services for Client {
             .enable_all()
             .build()
             .unwrap();
-        match rt.block_on(async move {
+        rt.block_on(async move {
             let mut stream = TokioTcpByteStream::connect(&connect_host, port).await?;
-            ssh_git_exec(
-                &mut stream,
-                &SshGitExecRequest {
-                    username: &username,
-                    key: &key,
-                    expected_host_fingerprint: expected_fp.as_deref(),
-                    service,
-                    repo_path: &repo_path,
-                    protocol_v2,
-                    stdin: &stdin,
-                },
-            )
-            .await
-        }) {
-            Ok(resp) => Ok(json!({
-                "stdout": encode64(&resp.stdout),
-                "stderr": resp.stderr,
-                "exit_status": resp.exit_status,
-                "host_key_algorithm": resp.host_key_algorithm,
-                "host_key_fingerprint": resp.host_key_fingerprint,
-                "kex_algorithm": resp.kex_algorithm,
-            })),
-            Err(TransportError::UntrustedHostKey {
-                algorithm,
-                fingerprint,
-                well_known_host,
-            }) => Err(PluginError::new(
-                "untrusted_host_key",
-                json!({
-                    "algorithm": algorithm,
-                    "fingerprint": fingerprint,
-                    "well_known_host": well_known_host,
-                })
-                .to_string(),
-            )),
-            Err(TransportError::AuthFailed(msg)) => Err(PluginError::new("auth_failed", msg)),
-            Err(err) => Err(PluginError::failed(err.to_string())),
-        }
+            ssh_git_exec(&mut stream, &parsed.as_request()).await
+        })
+        .map(|resp| ssh_exec_response_json(&resp))
+        .map_err(map_err)
     }
 
     fn ssh_keygen(&mut self, request: &Value) -> Result<Value, PluginError> {
-        use refmd_git_transport::ssh_keys::{SshKeyKind, SshKeyPair};
-
-        let kind = request["algorithm"]
-            .as_str()
-            .and_then(SshKeyKind::from_name)
-            .unwrap_or(SshKeyKind::EcdsaP384);
-        let comment = request["comment"].as_str().unwrap_or("refmd");
-        let pair =
-            SshKeyPair::generate(kind, comment).map_err(|e| PluginError::failed(e.to_string()))?;
-        let generated = pair
-            .to_generated()
-            .map_err(|e| PluginError::failed(e.to_string()))?;
-        Ok(json!({
-            "algorithm": generated.algorithm,
-            "private_key": generated.private_key_openssh,
-            "public_key": generated.public_key_openssh,
-            "fingerprint": generated.fingerprint,
-        }))
+        refmd_git_transport::rpc::ssh_keygen_json(request).map_err(|err| {
+            let (code, msg) = refmd_git_transport::rpc::transport_error_code_and_message(&err);
+            PluginError::new(code, msg)
+        })
     }
 
     fn notify(&mut self, _plugin: &str, message: &Value) -> Result<Value, PluginError> {

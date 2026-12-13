@@ -19,8 +19,10 @@ use web_sys::{
     BinaryType, CloseEvent, DedicatedWorkerGlobalScope, ErrorEvent, MessageEvent, WebSocket,
 };
 
-use crate::ssh::{GitSshService, SshGitExecRequest, ssh_git_exec};
-use crate::ssh_keys::{SshKeyKind, SshKeyPair};
+use crate::rpc::{
+    parse_ssh_exec_request, ssh_exec_response_json, ssh_keygen_json, transport_error_reply_json,
+};
+use crate::ssh::ssh_git_exec;
 use crate::tls_http::{TlsHttpRequest, default_tls_config, https_request};
 use crate::{ByteStream, LocalFuture, TransportError};
 
@@ -59,7 +61,7 @@ pub fn start() -> Result<(), JsValue> {
         wasm_bindgen_futures::spawn_local(async move {
             let reply = match handle_request(&req, tls_cfg).await {
                 Ok(result) => json!({ "id": id, "ok": true, "result": result }),
-                Err(err) => error_reply(id, err),
+                Err(err) => transport_error_reply_json(id, &err),
             };
             post_json(&reply);
         });
@@ -83,21 +85,7 @@ async fn handle_request(
     tls_config: Arc<rustls::ClientConfig>,
 ) -> Result<Value, TransportError> {
     match req["kind"].as_str().unwrap_or_default() {
-        "ssh_keygen" => {
-            let kind = req["algorithm"]
-                .as_str()
-                .and_then(SshKeyKind::from_name)
-                .unwrap_or(SshKeyKind::EcdsaP384);
-            let comment = req["comment"].as_str().unwrap_or("refmd");
-            let pair = SshKeyPair::generate(kind, comment)?;
-            let generated = pair.to_generated()?;
-            Ok(json!({
-                "algorithm": generated.algorithm,
-                "private_key": generated.private_key_openssh,
-                "public_key": generated.public_key_openssh,
-                "fingerprint": generated.fingerprint,
-            }))
-        }
+        "ssh_keygen" => ssh_keygen_json(req),
         "https" => {
             let relay_url = req["relay_url"]
                 .as_str()
@@ -166,113 +154,15 @@ async fn handle_request(
             let relay_token = req["relay_token"]
                 .as_str()
                 .ok_or_else(|| TransportError::InvalidInput("missing relay_token".into()))?;
-            let username = req["username"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .unwrap_or("git");
-            let private_key_pem = req["private_key"]
-                .as_str()
-                .ok_or_else(|| TransportError::InvalidInput("missing private_key".into()))?;
-            let key = SshKeyPair::parse_openssh_private_key(private_key_pem)?;
-            let expected_host_fingerprint = req["expected_host_fingerprint"]
-                .as_str()
-                .filter(|s| !s.trim().is_empty());
-            let service = req["service"]
-                .as_str()
-                .and_then(GitSshService::from_name)
-                .ok_or_else(|| TransportError::InvalidInput("invalid Git SSH service".into()))?;
-            let repo_path = req["repo_path"]
-                .as_str()
-                .ok_or_else(|| TransportError::InvalidInput("missing repo_path".into()))?;
-            let protocol_v2 = req["protocol_v2"].as_bool().unwrap_or(true);
-            let stdin = match req["stdin"].as_str() {
-                Some(b64) if !b64.is_empty() => Base64::decode_vec(b64)
-                    .map_err(|_| TransportError::InvalidInput("invalid base64 stdin".into()))?,
-                _ => Vec::new(),
-            };
+            let parsed = parse_ssh_exec_request(req, None)?;
 
             let mut ws = WebSocketByteStream::connect(relay_url, relay_token).await?;
-            let resp = ssh_git_exec(
-                &mut ws,
-                &SshGitExecRequest {
-                    username,
-                    key: &key,
-                    expected_host_fingerprint,
-                    service,
-                    repo_path,
-                    protocol_v2,
-                    stdin: &stdin,
-                },
-            )
-            .await?;
-
-            Ok(json!({
-                "stdout": Base64::encode_string(&resp.stdout),
-                "stderr": resp.stderr,
-                "exit_status": resp.exit_status,
-                "host_key_algorithm": resp.host_key_algorithm,
-                "host_key_fingerprint": resp.host_key_fingerprint,
-                "kex_algorithm": resp.kex_algorithm,
-            }))
+            let resp = ssh_git_exec(&mut ws, &parsed.as_request()).await?;
+            Ok(ssh_exec_response_json(&resp))
         }
         other => Err(TransportError::InvalidInput(format!(
             "unknown git-transport request kind: {other}"
         ))),
-    }
-}
-
-fn error_reply(id: u64, err: TransportError) -> Value {
-    match err {
-        TransportError::UntrustedHostKey {
-            algorithm,
-            fingerprint,
-            well_known_host,
-        } => json!({
-            "id": id,
-            "ok": false,
-            "code": "untrusted_host_key",
-            "message": format!("untrusted SSH host key ({algorithm}): {fingerprint}"),
-            "algorithm": algorithm,
-            "fingerprint": fingerprint,
-            "well_known_host": well_known_host,
-        }),
-        TransportError::HostKeyMismatch {
-            expected,
-            actual,
-            algorithm,
-        } => json!({
-            "id": id,
-            "ok": false,
-            "code": "host_key_mismatch",
-            "message": format!("SSH host key mismatch: expected {expected}, got {actual}"),
-            "expected": expected,
-            "actual": actual,
-            "algorithm": algorithm,
-        }),
-        TransportError::AuthFailed(msg) => json!({
-            "id": id,
-            "ok": false,
-            "code": "auth_failed",
-            "message": msg,
-        }),
-        TransportError::InvalidInput(msg) => json!({
-            "id": id,
-            "ok": false,
-            "code": "invalid",
-            "message": msg,
-        }),
-        TransportError::Limit(msg) => json!({
-            "id": id,
-            "ok": false,
-            "code": "limit",
-            "message": msg,
-        }),
-        other => json!({
-            "id": id,
-            "ok": false,
-            "code": "failed",
-            "message": other.to_string(),
-        }),
     }
 }
 

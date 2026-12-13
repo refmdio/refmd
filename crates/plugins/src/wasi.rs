@@ -55,6 +55,36 @@ pub const MAX_RANDOM_BYTES: usize = 1024 * 1024;
 /// Maximum iovec entries processed in a single `fd_write` call.
 pub const MAX_IOVS: usize = 64;
 
+/// Maximum bytes copied from a single iovec entry during `fd_write` (64 KiB).
+pub const MAX_IOV_SLICE_BYTES: usize = 64 * 1024;
+
+/// Maximum subscriptions accepted in a single `poll_oneoff` call.
+pub const MAX_POLL_SUBSCRIPTIONS: usize = 16;
+
+/// Denied WASI filesystem & socket import names and their constant errno codes.
+pub const DENY_STUBS: &[(&str, i32)] = &[
+    ("fd_prestat_get", errno::BADF),
+    ("fd_prestat_dir_name", errno::BADF),
+    ("fd_close", errno::BADF),
+    ("fd_read", errno::BADF),
+    ("fd_seek", errno::SPIPE),
+    ("fd_filestat_get", errno::BADF),
+    ("fd_fdstat_set_flags", errno::NOSYS),
+    ("fd_sync", errno::SUCCESS),
+    ("fd_readdir", errno::BADF),
+    ("path_open", errno::ACCES),
+    ("path_filestat_get", errno::ACCES),
+    ("path_create_directory", errno::ACCES),
+    ("path_unlink_file", errno::ACCES),
+    ("path_remove_directory", errno::ACCES),
+    ("path_rename", errno::ACCES),
+    ("path_readlink", errno::ACCES),
+    ("sock_accept", errno::NOSYS),
+    ("sock_recv", errno::NOSYS),
+    ("sock_send", errno::NOSYS),
+    ("sock_shutdown", errno::NOSYS),
+];
+
 /// Maximum bytes accepted by `fd_write` within one plugin request (16 KiB).
 pub const MAX_LOG_BYTES_PER_REQUEST: usize = 16 * 1024;
 
@@ -163,11 +193,6 @@ impl LogBuffer {
         self.flush();
         self.entries.drain(..).collect()
     }
-
-    /// Returns a snapshot of retained log entries.
-    pub fn entries(&self) -> Vec<LogEntry> {
-        self.entries.iter().cloned().collect()
-    }
 }
 
 /// Quantizes a nanosecond timestamp down to [`CLOCK_QUANTUM_NS`] (1 ms).
@@ -186,6 +211,62 @@ pub fn stdio_fdstat_bytes() -> [u8; 24] {
     buf[8..16].copy_from_slice(&64u64.to_le_bytes());
     // fs_rights_inheriting: 0 at offset 16
     buf
+}
+
+/// Maps stdout/stderr file descriptors to [`LogStream`].
+pub fn stdio_stream(fd: i32) -> Option<LogStream> {
+    match fd {
+        1 => Some(LogStream::Stdout),
+        2 => Some(LogStream::Stderr),
+        _ => None,
+    }
+}
+
+/// Parses an array of 8-byte WASI `ciovec` entries into `(ptr, len)` pairs.
+pub fn parse_iovecs(iov_bytes: &[u8]) -> impl Iterator<Item = (u32, u32)> + '_ {
+    iov_bytes.as_chunks::<8>().0.iter().map(|chunk| {
+        let ptr = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        let len = u32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]);
+        (ptr, len)
+    })
+}
+
+/// Validates and decodes clock-only WASI `poll_oneoff` subscriptions (48 bytes
+/// each), producing the corresponding 32-byte event records and the maximum
+/// requested wait duration in nanoseconds.
+pub fn parse_poll_subscriptions(
+    subs: &[u8],
+    now_mono: u64,
+    now_real: u64,
+) -> Result<(Vec<u8>, u64), i32> {
+    let count = subs.len() / 48;
+    let mut events = vec![0u8; count * 32];
+    let mut max_wait_ns = 0u64;
+    for (idx, sub) in subs.as_chunks::<48>().0.iter().enumerate() {
+        let userdata = &sub[0..8];
+        let tag = sub[8];
+        if tag != 0 {
+            return Err(errno::NOSYS);
+        }
+        let clock_id = i32::from_le_bytes([sub[16], sub[17], sub[18], sub[19]]);
+        let timeout_ns = u64::from_le_bytes([
+            sub[24], sub[25], sub[26], sub[27], sub[28], sub[29], sub[30], sub[31],
+        ]);
+        let flags = u16::from_le_bytes([sub[40], sub[41]]);
+        let wait_ns = if flags & 1 != 0 {
+            let now = match clock_id {
+                clock::REALTIME => now_real,
+                clock::MONOTONIC => now_mono,
+                _ => return Err(errno::INVAL),
+            };
+            timeout_ns.saturating_sub(now)
+        } else {
+            timeout_ns
+        };
+        max_wait_ns = max_wait_ns.max(wait_ns);
+        events[idx * 32..idx * 32 + 8].copy_from_slice(userdata);
+    }
+    Ok((events, max_wait_ns))
 }
 
 #[cfg(test)]

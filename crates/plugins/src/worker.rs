@@ -632,10 +632,8 @@ fn build_wasi_imports() -> Result<Object, PluginError> {
         "fd_write",
         Closure::<dyn FnMut(i32, i32, i32, i32) -> i32>::new(
             |fd: i32, iovs_ptr: i32, iovs_len: i32, nwritten_out: i32| {
-                let stream = match fd {
-                    1 => LogStream::Stdout,
-                    2 => LogStream::Stderr,
-                    _ => return errno::BADF,
+                let Some(stream) = crate::wasi::stdio_stream(fd) else {
+                    return errno::BADF;
                 };
                 let count = (iovs_len as u32 as usize).min(MAX_IOVS);
                 let Some(memory) = worker_memory() else {
@@ -646,13 +644,11 @@ fn build_wasi_imports() -> Result<Object, PluginError> {
                 };
                 let mut total_written: u32 = 0;
                 let mut collected = Vec::new();
-                for chunk in iov_bytes.as_chunks::<8>().0 {
-                    let ptr = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
-                    let len = u32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]);
+                for (ptr, len) in crate::wasi::parse_iovecs(&iov_bytes) {
                     if len == 0 {
                         continue;
                     }
-                    let safe_len = len.min(64 * 1024);
+                    let safe_len = len.min(crate::wasi::MAX_IOV_SLICE_BYTES as u32);
                     let Ok(slice) = read(&memory, ptr, safe_len) else {
                         return errno::FAULT;
                     };
@@ -734,7 +730,7 @@ fn build_wasi_imports() -> Result<Object, PluginError> {
         Closure::<dyn FnMut(i32, i32, i32, i32) -> i32>::new(
             |in_ptr: i32, out_ptr: i32, nsubscriptions: i32, nevents_out: i32| {
                 let count = nsubscriptions as u32 as usize;
-                if count == 0 || count > 16 {
+                if count == 0 || count > crate::wasi::MAX_POLL_SUBSCRIPTIONS {
                     return errno::INVAL;
                 }
                 let Some(memory) = worker_memory() else {
@@ -743,13 +739,19 @@ fn build_wasi_imports() -> Result<Object, PluginError> {
                 let Ok(subs) = read(&memory, in_ptr as u32, (count * 48) as u32) else {
                     return errno::FAULT;
                 };
-                let mut events = vec![0u8; count * 32];
-                for (idx, sub) in subs.as_chunks::<48>().0.iter().enumerate() {
-                    if sub[8] != 0 {
-                        return errno::NOSYS;
-                    }
-                    events[idx * 32..idx * 32 + 8].copy_from_slice(&sub[0..8]);
-                }
+                let now_real = (js_sys::Date::now().max(0.0) * 1_000_000.0) as u64;
+                let started = STATE.with(|s| {
+                    s.borrow()
+                        .as_ref()
+                        .map(|st| st.started_ms)
+                        .unwrap_or_else(js_sys::Date::now)
+                });
+                let now_mono = ((js_sys::Date::now() - started).max(0.0) * 1_000_000.0) as u64;
+                let (events, _) =
+                    match crate::wasi::parse_poll_subscriptions(&subs, now_mono, now_real) {
+                        Ok(parsed) => parsed,
+                        Err(code) => return code,
+                    };
                 if write(&memory, out_ptr as u32, &events).is_err() {
                     return errno::FAULT;
                 }
@@ -767,28 +769,7 @@ fn build_wasi_imports() -> Result<Object, PluginError> {
         c.forget();
         Ok(())
     };
-    for (name, code) in [
-        ("fd_prestat_get", errno::BADF),
-        ("fd_prestat_dir_name", errno::BADF),
-        ("fd_close", errno::BADF),
-        ("fd_read", errno::BADF),
-        ("fd_seek", errno::SPIPE),
-        ("fd_filestat_get", errno::BADF),
-        ("fd_fdstat_set_flags", errno::NOSYS),
-        ("fd_sync", errno::SUCCESS),
-        ("fd_readdir", errno::BADF),
-        ("path_open", errno::ACCES),
-        ("path_filestat_get", errno::ACCES),
-        ("path_create_directory", errno::ACCES),
-        ("path_unlink_file", errno::ACCES),
-        ("path_remove_directory", errno::ACCES),
-        ("path_rename", errno::ACCES),
-        ("path_readlink", errno::ACCES),
-        ("sock_accept", errno::NOSYS),
-        ("sock_recv", errno::NOSYS),
-        ("sock_send", errno::NOSYS),
-        ("sock_shutdown", errno::NOSYS),
-    ] {
+    for &(name, code) in crate::wasi::DENY_STUBS {
         bind_const(name, code)?;
     }
 

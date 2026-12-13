@@ -47,11 +47,6 @@ impl AccountView {
         result
     }
 
-    /// Evaluates a submission without changing the view.
-    pub fn evaluate(&self, submission: &Submission) -> Result<Vec<Admitted>, (usize, Rejection)> {
-        self.clone().apply(submission)
-    }
-
     fn admit(&mut self, object: &Object) -> Result<Admitted, Rejection> {
         let parsed = object.parse().map_err(|_| Rejection::Invalid)?;
         let mut summary = Summary {
