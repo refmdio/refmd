@@ -1,0 +1,579 @@
+//! Inline Markdown rendering, block text caching, and remote caret overlays.
+
+use std::ops::Range;
+
+use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::component::text::{RangeHighlight, TextViewState};
+use gpui_kit::component::{ActiveTheme as _, h_flex};
+use gpui_kit::*;
+
+use super::helpers::*;
+use super::{BlockText, RenderedEditor};
+use crate::shared::presence::{self, Caret};
+use crate::shared::rendered_markdown::{map_source_char_to_display_byte, render_inline_styled};
+use crate::shared::workbench::Hooks;
+
+impl<B: Hooks> RenderedEditor<B> {
+    /// The Markdown view's text of a rendered block, made anew when its
+    /// source changes or fonts are added, with the comments on it marked.
+    pub(super) fn block_text(
+        &mut self,
+        index: usize,
+        source: &str,
+        range: &Range<usize>,
+        cx: &mut Context<Self>,
+    ) -> Entity<TextViewState> {
+        let generation = crate::shared::late_fonts::generation(cx);
+        let fresh = self
+            .block_texts
+            .get(&index)
+            .is_some_and(|block| block.generation == generation);
+        if !fresh {
+            let state = cx.new(|cx| TextViewState::markdown(source, cx).selectable(true));
+            self.block_texts.insert(
+                index,
+                BlockText {
+                    generation,
+                    source: source.to_owned(),
+                    state,
+                    marked: None,
+                },
+            );
+        }
+        let start = presence::char_offset(&self.text, range.start);
+        let length = source.chars().count();
+        let marks: Vec<(Range<usize>, bool)> = self
+            .marks
+            .iter()
+            .filter_map(|mark| {
+                let from = mark.range.start.saturating_sub(start).min(length);
+                let to = mark.range.end.saturating_sub(start).min(length);
+                (mark.range.end > start && from < to).then_some((from..to, mark.active))
+            })
+            .collect();
+        let warning = cx.theme().warning;
+        let block = self.block_texts.get_mut(&index).expect("made above");
+        if block.source != source {
+            block.source = source.to_owned();
+            block
+                .state
+                .update(cx, |state, cx| state.set_text(source, cx));
+        }
+        let state = block.state.clone();
+        let rendered = state.read(cx).rendered_text();
+        let landed = rendered.source() == source;
+        if landed && block.marked.as_ref() != Some(&marks) {
+            block.marked = Some(marks.clone());
+            let highlights: Vec<RangeHighlight> = marks
+                .iter()
+                .filter_map(|(range, active)| {
+                    let bytes = crate::shared::comments::byte_range(source, range);
+                    Some(RangeHighlight::new(
+                        rendered.range_for_source(bytes)?,
+                        warning.opacity(if *active { 0.4 } else { 0.18 }),
+                    ))
+                })
+                .collect();
+            state.update(cx, |state, cx| {
+                if highlights.is_empty() {
+                    state.clear_range_highlights(cx);
+                } else {
+                    let _ = state.set_range_highlights(highlights, cx);
+                }
+            });
+        } else if !landed {
+            // Marked once the text's parse lands, which draws the editor
+            // again, as it read the text here.
+            block.marked = None;
+        }
+        state
+    }
+
+    /// Renders one inline Markdown string using GPUI `StyledText` (or
+    /// `InteractiveText` when links are present so clicking a link navigates
+    /// directly without entering edit mode).
+    pub(super) fn render_inline_for_unit(
+        &self,
+        id: ElementId,
+        source: &str,
+        strike_all: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        self.render_inline_for_unit_at(id, source, None, strike_all, cx)
+    }
+
+    /// Like [`Self::render_inline_for_unit`], also applying any plugin
+    /// `inline.render` replacements whose document byte ranges fall within
+    /// `source_offset..source_offset + source.len()` (docs/plugins.md 6.4).
+    pub(super) fn render_inline_for_unit_at(
+        &self,
+        id: ElementId,
+        source: &str,
+        source_offset: Option<usize>,
+        strike_all: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if let Some(base) = source_offset
+            && !self.inline_renders.is_empty()
+            && self.text == self.inline_text
+        {
+            let end = base + source.len();
+            let matching: Vec<(
+                Range<usize>,
+                &crate::shared::plugins::editor_ext::InlineRender,
+            )> = self
+                .inline_renders
+                .iter()
+                .filter(|(range, _)| {
+                    range.start >= base
+                        && range.end <= end
+                        && range.start < range.end
+                        && source.is_char_boundary(range.start - base)
+                        && source.is_char_boundary(range.end - base)
+                })
+                .map(|(range, render)| (range.start - base..range.end - base, render))
+                .collect();
+            if !matching.is_empty() {
+                let mut children: Vec<AnyElement> = Vec::new();
+                let mut cursor = 0usize;
+                for (part_idx, (range, render)) in matching.into_iter().enumerate() {
+                    if range.start < cursor {
+                        continue;
+                    }
+                    if range.start > cursor {
+                        let seg = &source[cursor..range.start];
+                        children.push(self.render_inline_plain(
+                            ElementId::NamedInteger(
+                                format!("{id}-seg-{part_idx}").into(),
+                                (base + cursor) as u64,
+                            ),
+                            seg,
+                            strike_all,
+                            cx,
+                        ));
+                    }
+                    match render {
+                        crate::shared::plugins::editor_ext::InlineRender::Class {
+                            plugin,
+                            part,
+                            class,
+                            click,
+                            matched,
+                        } => {
+                            let theme = cx.theme();
+                            let (bg, fg) = match class.as_str() {
+                                "danger" | "error" => (theme.danger.opacity(0.15), theme.danger),
+                                "warning" => (theme.warning.opacity(0.15), theme.warning),
+                                "success" => (theme.success.opacity(0.15), theme.success),
+                                "muted" => (theme.muted, theme.muted_foreground),
+                                _ => (theme.primary.opacity(0.14), theme.primary),
+                            };
+                            let mut chip = div()
+                                .id(ElementId::NamedInteger(
+                                    format!("plugin-inline-{plugin}-{part}").into(),
+                                    (base + range.start) as u64,
+                                ))
+                                .test_support()
+                                .px(px(5.))
+                                .py(px(1.))
+                                .rounded(px(4.))
+                                .bg(bg)
+                                .text_color(fg)
+                                .child(matched.clone());
+                            if *click {
+                                let host = self.inline_host.clone();
+                                let plugin = plugin.clone();
+                                let part = part.clone();
+                                let matched = matched.clone();
+                                chip = chip
+                                    .cursor_pointer()
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                    .on_click(move |_, _, cx| {
+                                        cx.stop_propagation();
+                                        if let Some((host, doc)) = &host {
+                                            let params = serde_json::json!({
+                                                "view": part,
+                                                "document": doc,
+                                                "event": {
+                                                    "type": "click",
+                                                    "target": part,
+                                                    "value": matched,
+                                                },
+                                            });
+                                            let reply = host.request(
+                                                &plugin,
+                                                "view.event",
+                                                params,
+                                                vec![doc.clone()],
+                                                cx,
+                                            );
+                                            cx.spawn(async move |_| {
+                                                let _ = reply.await;
+                                            })
+                                            .detach();
+                                        }
+                                    });
+                            }
+                            children.push(chip.into_any_element());
+                        }
+                        crate::shared::plugins::editor_ext::InlineRender::View {
+                            plugin,
+                            part,
+                            template,
+                            data,
+                        } => {
+                            if let Some((host, doc)) = &self.inline_host {
+                                let answer = serde_json::json!({
+                                    "template": template,
+                                    "data": data,
+                                });
+                                let cache_key =
+                                    format!("{plugin}\0{part}\0{}\0{answer}", base + range.start);
+                                let view = self
+                                    .inline_views
+                                    .borrow_mut()
+                                    .entry(cache_key)
+                                    .or_insert_with(|| {
+                                        let elem_id = format!(
+                                            "plugin-inline-view-{part}-{}",
+                                            base + range.start
+                                        );
+                                        cx.new(|cx| {
+                                            crate::shared::plugins::view::PluginView::inline(
+                                                host.clone(),
+                                                plugin.clone(),
+                                                part.clone(),
+                                                doc.clone(),
+                                                answer.clone(),
+                                                elem_id,
+                                                cx,
+                                            )
+                                        })
+                                    })
+                                    .clone();
+                                children.push(
+                                    div()
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation();
+                                        })
+                                        .child(view)
+                                        .into_any_element(),
+                                );
+                            }
+                        }
+                    }
+                    cursor = range.end;
+                }
+                if cursor < source.len() {
+                    children.push(self.render_inline_plain(
+                        ElementId::NamedInteger(
+                            format!("{id}-tail").into(),
+                            (base + cursor) as u64,
+                        ),
+                        &source[cursor..],
+                        strike_all,
+                        cx,
+                    ));
+                }
+                return h_flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_1()
+                    .children(children)
+                    .into_any_element();
+            }
+        }
+        self.render_inline_plain(id, source, strike_all, cx)
+    }
+
+    pub(super) fn render_inline_plain(
+        &self,
+        id: ElementId,
+        source: &str,
+        strike_all: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mut rendered = render_inline_styled(source, cx);
+        if strike_all && !rendered.text.is_empty() {
+            rendered.highlights.insert(
+                0,
+                (
+                    0..rendered.text.len(),
+                    HighlightStyle {
+                        color: Some(cx.theme().muted_foreground),
+                        strikethrough: Some(StrikethroughStyle {
+                            thickness: px(1.),
+                            color: Some(cx.theme().muted_foreground),
+                        }),
+                        ..Default::default()
+                    },
+                ),
+            );
+        }
+        let styled = StyledText::new(rendered.text).with_highlights(rendered.highlights);
+        if rendered.links.is_empty() {
+            styled.into_any_element()
+        } else {
+            let ranges: Vec<Range<usize>> = rendered.links.iter().map(|(r, _)| r.clone()).collect();
+            let hover_links: Vec<(Range<usize>, SharedString)> = rendered
+                .links
+                .iter()
+                .map(|(r, u)| (r.clone(), SharedString::from(u.clone())))
+                .collect();
+            let tooltip_links = hover_links.clone();
+            let hovered_for_hover = self.hovered_link_url.clone();
+            let hovered_for_move = self.hovered_link_url.clone();
+            let down_links: Vec<(Range<usize>, String)> = rendered.links.clone();
+            let up_links: Vec<(Range<usize>, String)> = rendered.links;
+            let text_layout_down = styled.layout().clone();
+            let text_layout_up = styled.layout().clone();
+            let pending_down = self.pending_link_click.clone();
+            let pending_up = self.pending_link_click.clone();
+            let workspace = self.editor.read(cx).workspace();
+            let docs_for_move = self.workspace_docs.clone();
+            let docs_for_hover = self.workspace_docs.clone();
+            let entity = cx.entity().downgrade();
+            div()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    move |event: &MouseDownEvent, _window, cx| {
+                        let hit = text_layout_down
+                            .index_for_position(event.position)
+                            .ok()
+                            .and_then(|offset| {
+                                down_links
+                                    .iter()
+                                    .find(|(range, _)| range.contains(&offset))
+                                    .map(|(_, url)| url.clone())
+                            });
+                        if let Some(url) = hit {
+                            *pending_down.borrow_mut() = Some(url);
+                            cx.stop_propagation();
+                        } else {
+                            *pending_down.borrow_mut() = None;
+                        }
+                    },
+                )
+                .on_mouse_up(
+                    MouseButton::Left,
+                    move |event: &MouseUpEvent, window, cx| {
+                        let Some(pressed_url) = pending_up.borrow_mut().take() else {
+                            return;
+                        };
+                        let released_url = text_layout_up
+                            .index_for_position(event.position)
+                            .ok()
+                            .and_then(|offset| {
+                                up_links
+                                    .iter()
+                                    .find(|(range, _)| range.contains(&offset))
+                                    .map(|(_, url)| url.clone())
+                            });
+                        if released_url.as_deref() == Some(pressed_url.as_str()) {
+                            cx.stop_propagation();
+                            if let Some(fn_id) = pressed_url.strip_prefix("#fn:") {
+                                let fn_id = fn_id.to_owned();
+                                let _ = entity.update(cx, |this, cx| {
+                                    this.jump_to_footnote(&fn_id, window, cx);
+                                });
+                            } else if let Some(block_id) = pressed_url.strip_prefix("#^") {
+                                let block_id = block_id.to_owned();
+                                let _ = entity.update(cx, |this, cx| {
+                                    this.jump_to_block_id(&block_id, window, cx);
+                                });
+                            } else if let Some(heading) = pressed_url.strip_prefix('#') {
+                                let heading = heading.to_owned();
+                                let _ = entity.update(cx, |this, cx| {
+                                    this.jump_to_heading(&heading, window, cx);
+                                });
+                            } else if crate::shared::links::classify(&pressed_url)
+                                == crate::shared::links::LinkTarget::Refused
+                                && !pressed_url.contains(':')
+                            {
+                                let target = pressed_url.clone();
+                                let _ = entity.update(cx, |this, cx| {
+                                    this.open_wikilink(&target, window, cx);
+                                });
+                            } else {
+                                crate::shared::links::activate(&pressed_url, window, cx);
+                            }
+                        }
+                    },
+                )
+                .on_mouse_move(move |event: &MouseMoveEvent, window, cx| {
+                    let entry = hovered_for_move.borrow().clone();
+                    if let Some((url, anchor)) = entry {
+                        let dx = f32::from(event.position.x - anchor.x).abs();
+                        let dy = f32::from(event.position.y - anchor.y).abs();
+                        if dx <= 24. && dy <= 24. {
+                            if let Some(resolved) =
+                                resolve_hover_document_url(&url, workspace, &docs_for_move.borrow())
+                            {
+                                crate::shared::links::notify_document_hover(
+                                    &resolved,
+                                    event.position,
+                                    window,
+                                    cx,
+                                );
+                            }
+                        } else {
+                            *hovered_for_move.borrow_mut() = None;
+                        }
+                    }
+                })
+                .child(
+                    InteractiveText::new(id, styled)
+                        .on_hover(move |offset, event, window, cx| {
+                            let found = offset.and_then(|offset| {
+                                hover_links
+                                    .iter()
+                                    .find(|(range, _)| range.contains(&offset))
+                                    .map(|(_, url)| url.clone())
+                            });
+                            *hovered_for_hover.borrow_mut() =
+                                found.clone().map(|url| (url, event.position));
+                            if let Some(url) = found
+                                && let Some(resolved) = resolve_hover_document_url(
+                                    &url,
+                                    workspace,
+                                    &docs_for_hover.borrow(),
+                                )
+                            {
+                                crate::shared::links::notify_document_hover(
+                                    &resolved,
+                                    event.position,
+                                    window,
+                                    cx,
+                                );
+                            }
+                        })
+                        .tooltip(move |offset, window, cx| {
+                            tooltip_links
+                                .iter()
+                                .find(|(range, _)| range.contains(&offset))
+                                .and_then(|(_, url)| match crate::shared::links::classify(url) {
+                                    crate::shared::links::LinkTarget::External(_) => {
+                                        Some(crate::shared::links::hover_tooltip(url, window, cx))
+                                    }
+                                    _ => None,
+                                })
+                        })
+                        // Keep clickable ranges registered so GPUI sets the
+                        // pointer cursor over links; actual click activation
+                        // runs on the wrapper div's mouse_down/mouse_up above.
+                        .on_click(ranges, |_, _, _| {}),
+                )
+                .into_any_element()
+        }
+    }
+
+    /// Paints normal vertical caret bars + compact name pills for remote
+    /// collaborators positioned on a non-active rendered line.
+    pub(super) fn render_remote_carets_overlay(
+        &self,
+        raw_text: &str,
+        display_text: String,
+        line_start_char: usize,
+        content_char_offset: usize,
+        here: &[Caret],
+        cx: &App,
+    ) -> Option<AnyElement> {
+        if here.is_empty() {
+            return None;
+        }
+        let marks: Vec<(usize, Hsla, SharedString)> = here
+            .iter()
+            .map(|caret| {
+                let rel_char = caret
+                    .head
+                    .saturating_sub(line_start_char + content_char_offset);
+                let byte_at = map_source_char_to_display_byte(raw_text, &display_text, rel_char);
+                (
+                    byte_at,
+                    presence::color(caret.color, cx),
+                    SharedString::from(caret.name.clone()),
+                )
+            })
+            .collect();
+        let fg = cx.theme().primary_foreground;
+        Some(
+            canvas(
+                |_, _, _| {},
+                move |bounds, _, window, cx| {
+                    let style = window.text_style();
+                    let font = style.font();
+                    let font_size = style.font_size.to_pixels(window.rem_size());
+                    let shaped = if display_text.is_empty() {
+                        None
+                    } else {
+                        Some(window.text_system().shape_line(
+                            SharedString::from(display_text.clone()),
+                            font_size,
+                            &[TextRun {
+                                len: display_text.len(),
+                                font: font.clone(),
+                                color: style.color,
+                                background_color: None,
+                                underline: None,
+                                strikethrough: None,
+                            }],
+                            None,
+                        ))
+                    };
+                    let mut badge_font = font;
+                    badge_font.weight = FontWeight::MEDIUM;
+                    let badge_font_size = px(10.5);
+                    let badge_h = px(15.);
+                    let pad_x = px(4.);
+                    for (idx, (byte_at, color, name)) in marks.iter().enumerate() {
+                        let x = shaped
+                            .as_ref()
+                            .map_or(px(0.), |line| line.x_for_index(*byte_at));
+                        let caret_x = bounds.origin.x + x;
+                        let bar = Bounds::new(
+                            point(caret_x, bounds.origin.y),
+                            size(px(2.), bounds.size.height.max(px(14.))),
+                        );
+                        window.paint_quad(fill(bar, *color));
+
+                        if !name.is_empty() {
+                            let label = window.text_system().shape_line(
+                                name.clone(),
+                                badge_font_size,
+                                &[TextRun {
+                                    len: name.len(),
+                                    font: badge_font.clone(),
+                                    color: fg,
+                                    background_color: None,
+                                    underline: None,
+                                    strikethrough: None,
+                                }],
+                                None,
+                            );
+                            let pill_w = label.width + pad_x * 2.;
+                            let pill_y = bounds.origin.y
+                                - badge_h
+                                - px(1.)
+                                - (badge_h + px(2.)) * (idx as f32);
+                            let pill = Bounds::new(point(caret_x, pill_y), size(pill_w, badge_h));
+                            window.paint_quad(fill(pill, *color).corner_radii(px(3.)));
+                            let _ = label.paint(
+                                point(caret_x + pad_x, pill_y + px(1.)),
+                                badge_h,
+                                TextAlign::Left,
+                                None,
+                                window,
+                                cx,
+                            );
+                        }
+                    }
+                },
+            )
+            .absolute()
+            .inset_0()
+            .into_any_element(),
+        )
+    }
+}

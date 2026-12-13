@@ -1,0 +1,512 @@
+//! Synced account settings, bookmarks, workspace presets, and enrollment prompts.
+
+use std::rc::Rc;
+
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::dialog::{DialogAction, DialogClose, DialogFooter};
+use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::*;
+
+use super::{Hooks, Workbench, WorkbenchEvent, notify};
+use crate::i18n::{tr, tr_with};
+use crate::shared::model::ItemId;
+use crate::shared::theme_parts::dialog_part;
+
+impl<B: Hooks> Workbench<B> {
+    /// Shows the first request to join the account in a dialog, as soon as
+    /// it arrives and without any action of the user, and closes the dialog
+    /// once its request is no longer open (sync, section 11.2). A window in
+    /// the background is brought forward, since GPUI has no system
+    /// notifications.
+    pub(super) fn enrollment_prompts(
+        &mut self,
+        prompts: Vec<crate::shared::model::EnrollmentPromptItem>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::shared::enrollment::{EnrollmentPromptView, PromptEvent};
+        use crate::shared::theme_parts::protected_dialog;
+        // The newest request is the one a person is asking with now: an
+        // older one may be left by a new device that gave up and asked
+        // again, and stays open until it expires (sync, section 11.2).
+        let newest = prompts.into_iter().last();
+        // The prompt still shown: its dialog holds its view, so a dialog the
+        // user closed has let it go.
+        let shown = match self.enrollment_prompt.take() {
+            Some((request, view)) => match view.upgrade() {
+                Some(view) => Some((request, view)),
+                None => {
+                    self.dismissed_prompt = Some(request);
+                    None
+                }
+            },
+            None => None,
+        };
+        if let Some((request, view)) = shown {
+            match &newest {
+                // A denial stays, with its offer to sign out everywhere.
+                // Remember any newer retry request so it opens once closed.
+                _ if view.read(cx).denied() => {
+                    self.deferred_enrollment_prompt = newest
+                        .as_ref()
+                        .filter(|candidate| candidate.request != request)
+                        .cloned();
+                }
+                Some(newest) if newest.request == request => {}
+                // A newer request takes the place of the one shown.
+                Some(newest) => {
+                    let newest = newest.clone();
+                    let request = newest.request.clone();
+                    view.update(cx, |view, cx| view.show(newest, cx));
+                    // The emoji of the newer request are read out.
+                    let focus = view.read(cx).emoji_focus.clone();
+                    window.defer(cx, move |window, cx| window.focus(&focus, cx));
+                    self.enrollment_prompt = Some((request, view.downgrade()));
+                    if !window.is_window_active() {
+                        window.activate_window();
+                    }
+                    return;
+                }
+                // Nothing is open any more.
+                None => {
+                    window.close_dialog(cx);
+                    return;
+                }
+            }
+            self.enrollment_prompt = Some((request, view.downgrade()));
+            return;
+        }
+        let Some(prompt) = newest else {
+            return;
+        };
+        if self.dismissed_prompt.as_deref() == Some(prompt.request.as_str()) {
+            return;
+        }
+        let backend = self.backend.clone();
+        let workspaces = self.workspaces.clone();
+        let emoji_focus = cx.focus_handle().tab_stop(true);
+        let view =
+            cx.new(|_| EnrollmentPromptView::new(backend, prompt, workspaces, emoji_focus.clone()));
+        let subscription = cx.subscribe_in(&view, window, |this, _, event, window, cx| {
+            this.enrollment_prompt = None;
+            window.close_dialog(cx);
+            if let PromptEvent::SignedOutEverywhere = event {
+                cx.emit(WorkbenchEvent::SignedOut);
+            } else if let Some(next) = this.deferred_enrollment_prompt.take() {
+                this.enrollment_prompts(vec![next], window, cx);
+            }
+        });
+        self.subscriptions.push(subscription);
+        self.enrollment_prompt = Some((view.read(cx).request().to_owned(), view.downgrade()));
+        window.open_dialog(
+            cx,
+            protected_dialog(move |dialog, window, _| {
+                dialog
+                    .title(tr("enrollment.title"))
+                    .w(crate::shared::settings_view::clamp_dialog_width(
+                        px(560.),
+                        window,
+                    ))
+                    .child(view.clone())
+            }),
+        );
+        // Focus goes to the emoji, which a screen reader then reads out with
+        // what to do with them.
+        window.defer(cx, move |window, cx| window.focus(&emoji_focus, cx));
+        if !window.is_window_active() {
+            window.activate_window();
+        }
+    }
+
+    /// Loads device-local saved workspace tab layout presets.
+    pub(super) fn load_workspace_presets_setting(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let presets_reply = self.backend.setting("workspace_presets");
+        crate::shared::backend::settle_in(
+            self,
+            window,
+            cx,
+            presets_reply,
+            |this, result, _window, cx| {
+                if let Ok(Some(json)) = result
+                    && let Ok(parsed) = serde_json::from_str::<
+                        Vec<crate::shared::core_plugins::WorkspaceLayoutPreset>,
+                    >(&json)
+                {
+                    this.workspace_presets = parsed;
+                    cx.notify();
+                }
+            },
+        );
+    }
+
+    /// Loads all account-synchronized UI settings (core plugins, bookmarks,
+    /// appearance, language, open mode, keymap, and Neovim configuration).
+    pub(super) fn load_synced_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let reply = self.backend.setting("core_plugins");
+        crate::shared::backend::settle_in(self, window, cx, reply, |this, result, _window, cx| {
+            if let Ok(Some(json)) = result
+                && let Ok(parsed) =
+                    serde_json::from_str::<crate::shared::core_plugins::CorePlugins>(&json)
+            {
+                this.core_plugins = parsed;
+                cx.notify();
+            }
+        });
+        let bookmarks_reply = self.backend.setting("bookmarks");
+        crate::shared::backend::settle_in(
+            self,
+            window,
+            cx,
+            bookmarks_reply,
+            |this, result, _window, cx| {
+                if let Ok(Some(json)) = result
+                    && let Ok(parsed) =
+                        serde_json::from_str::<Vec<crate::shared::core_plugins::Bookmark>>(&json)
+                {
+                    this.bookmarks = parsed;
+                    cx.notify();
+                }
+            },
+        );
+        let keymap_reply = self.backend.setting(crate::shared::commands::SETTING);
+        crate::shared::backend::settle_in(
+            self,
+            window,
+            cx,
+            keymap_reply,
+            |this, result, _window, cx| {
+                if let Ok(Some(text)) = result
+                    && let Some(keymap) = crate::shared::commands::Keymap::from_json(&text)
+                    && this.editing.keymap != keymap
+                {
+                    this.editing.keymap = keymap;
+                    cx.notify();
+                }
+            },
+        );
+        self.load_nvim_setting(window, cx);
+        if !self.is_guest() {
+            let open_mode_reply = self
+                .backend
+                .setting(crate::shared::layout::OPEN_MODE_SETTING);
+            crate::shared::backend::settle_in(
+                self,
+                window,
+                cx,
+                open_mode_reply,
+                |this, result, _window, cx| {
+                    if let Ok(Some(tag)) = result
+                        && let Some(mode) = crate::shared::layout::OpenMode::from_tag(&tag)
+                        && this.editing.open_mode != mode
+                    {
+                        this.editing.open_mode = mode;
+                        cx.notify();
+                    }
+                },
+            );
+            self.load_appearance_setting(window, cx);
+            let language_reply = self.backend.setting("language");
+            crate::shared::backend::settle_in(
+                self,
+                window,
+                cx,
+                language_reply,
+                |this, result, _window, cx| {
+                    if let Ok(Some(tag)) = result {
+                        let choice = if tag == "auto" {
+                            Some(None)
+                        } else {
+                            crate::i18n::Language::from_tag(&tag).map(Some)
+                        };
+                        if let Some(choice) = choice {
+                            let before = crate::i18n::current();
+                            this.backend.apply_synced_language(choice, cx);
+                            if crate::i18n::current() != before {
+                                cx.refresh_windows();
+                            }
+                        }
+                    }
+                },
+            );
+        }
+    }
+
+    /// Whether `(workspace, resource)` is bookmarked.
+    pub fn is_bookmarked(&self, workspace: ItemId, resource: ItemId) -> bool {
+        self.bookmarks
+            .iter()
+            .any(|b| b.workspace == workspace && b.resource == resource)
+    }
+
+    /// Toggles the bookmark of the currently open document.
+    pub fn toggle_bookmark_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.core_plugins.bookmarks {
+            return;
+        }
+        let Some((workspace, resource, title)) = self.editor.as_ref().map(|ed| {
+            let ed = ed.read(cx);
+            let title = self
+                .documents
+                .iter()
+                .find(|d| d.resource == ed.resource())
+                .map(|d| d.title.clone())
+                .unwrap_or_else(|| tr("workbench.untitled").to_string());
+            (ed.workspace(), ed.resource(), title)
+        }) else {
+            return;
+        };
+        if let Some(pos) = self
+            .bookmarks
+            .iter()
+            .position(|b| b.workspace == workspace && b.resource == resource)
+        {
+            self.bookmarks.remove(pos);
+            notify(window, tr("bookmarks.removed"), cx);
+        } else {
+            self.bookmarks.push(crate::shared::core_plugins::Bookmark {
+                workspace,
+                resource,
+                title,
+            });
+            notify(window, tr("bookmarks.added"), cx);
+        }
+        self.persist_bookmarks(cx);
+        cx.notify();
+    }
+
+    /// Removes a specific bookmark.
+    pub fn remove_bookmark(&mut self, workspace: ItemId, resource: ItemId, cx: &mut Context<Self>) {
+        let before = self.bookmarks.len();
+        self.bookmarks
+            .retain(|b| !(b.workspace == workspace && b.resource == resource));
+        if self.bookmarks.len() != before {
+            self.persist_bookmarks(cx);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn persist_bookmarks(&mut self, cx: &mut Context<Self>) {
+        if let Ok(json) = serde_json::to_string(&self.bookmarks) {
+            let reply = self.backend.set_setting("bookmarks", json);
+            crate::shared::backend::settle(self, cx, reply, |_, _, _| {});
+        }
+    }
+
+    /// Saves the currently open tabs under `name`.
+    pub fn save_workspace_preset(
+        &mut self,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let name = name.trim().to_owned();
+        if name.is_empty() {
+            return;
+        }
+        let mut documents = Vec::new();
+        for pane in self.editing.layout.panes() {
+            for tab in &pane.tabs {
+                if let Some(doc) = tab.document()
+                    && !documents.contains(&doc)
+                {
+                    documents.push(doc);
+                }
+            }
+        }
+        let active = self
+            .editing
+            .layout
+            .active_tab()
+            .and_then(|tab| tab.document());
+        let preset = crate::shared::core_plugins::WorkspaceLayoutPreset {
+            name: name.clone(),
+            documents,
+            active,
+        };
+        if let Some(existing) = self.workspace_presets.iter_mut().find(|p| p.name == name) {
+            *existing = preset;
+        } else {
+            self.workspace_presets.push(preset);
+            self.workspace_presets.sort_by(|a, b| a.name.cmp(&b.name));
+        }
+        self.persist_workspace_presets(cx);
+        notify(
+            window,
+            tr_with("workspaces_preset.saved", &[("name", &name)]),
+            cx,
+        );
+        cx.notify();
+    }
+
+    /// Restores the saved layout preset named `name`.
+    pub fn load_workspace_preset(
+        &mut self,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(preset) = self
+            .workspace_presets
+            .iter()
+            .find(|p| p.name == name)
+            .cloned()
+        else {
+            return;
+        };
+        for (workspace, resource) in &preset.documents {
+            if self.workspace == Some(*workspace) {
+                self.open_document(*resource, window, cx);
+            } else {
+                self.open_item(*workspace, *resource, window, cx);
+            }
+        }
+        if let Some((workspace, resource)) = preset.active {
+            if self.workspace == Some(workspace) {
+                self.open_document(resource, window, cx);
+            } else {
+                self.open_item(workspace, resource, window, cx);
+            }
+        }
+        notify(
+            window,
+            tr_with("workspaces_preset.loaded", &[("name", &preset.name)]),
+            cx,
+        );
+    }
+
+    /// Prompts for a preset name and saves the current tab layout.
+    pub fn prompt_save_workspace_preset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.core_plugins.workspaces {
+            return;
+        }
+        let input = cx.new(|cx| {
+            let state =
+                InputState::new(window, cx).placeholder(tr("workspaces_preset.name_placeholder"));
+            state.focus(window, cx);
+            state
+        });
+        let this = cx.entity().downgrade();
+        window.open_dialog(
+            cx,
+            dialog_part(move |dialog, _, _| {
+                let this = this.clone();
+                let input_ok = input.clone();
+                dialog
+                    .title(tr("workspaces_preset.save_title"))
+                    .w(px(360.))
+                    .on_ok(move |_, window, cx| {
+                        let name = input_ok.read(cx).value().to_string();
+                        if name.trim().is_empty() {
+                            return false;
+                        }
+                        this.update(cx, |wb, cx| wb.save_workspace_preset(name, window, cx))
+                            .ok();
+                        true
+                    })
+                    .child(
+                        Input::new(&input)
+                            .id("workspace-preset-name")
+                            .aria_label(tr("workspaces_preset.name_placeholder")),
+                    )
+                    .footer(
+                        DialogFooter::new()
+                            .child(
+                                DialogClose::new()
+                                    .trigger(|button| button.label(tr("common.cancel"))),
+                            )
+                            .child(
+                                DialogAction::new().child(
+                                    Button::new("save-workspace-preset")
+                                        .primary()
+                                        .label(tr("common.save")),
+                                ),
+                            ),
+                    )
+            }),
+        );
+    }
+
+    /// Opens a picker to switch to any saved workspace layout preset.
+    pub fn open_workspace_presets_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.core_plugins.workspaces {
+            return;
+        }
+        if self.workspace_presets.is_empty() {
+            notify(window, tr("workspaces_preset.none"), cx);
+            return;
+        }
+        let entries = self
+            .workspace_presets
+            .iter()
+            .map(|p| {
+                (
+                    SharedString::from(p.name.clone()),
+                    SharedString::from(format!("{} docs", p.documents.len())),
+                    p.name.clone(),
+                )
+            })
+            .collect();
+        self.show_choice_picker(
+            tr("workspaces_preset.load_title"),
+            tr("workspaces_preset.load_placeholder"),
+            entries,
+            Rc::new(|this, name, window, cx| this.load_workspace_preset(&name, window, cx)),
+            window,
+            cx,
+        );
+    }
+
+    pub(super) fn persist_workspace_presets(&mut self, cx: &mut Context<Self>) {
+        if let Ok(json) = serde_json::to_string(&self.workspace_presets) {
+            let reply = self.backend.set_setting("workspace_presets", json);
+            crate::shared::backend::settle(self, cx, reply, |_, _, _| {});
+        }
+    }
+
+    /// Enables or disables a built-in core plugin and persists the setting on
+    /// this device.
+    pub fn set_core_plugin(
+        &mut self,
+        id: crate::shared::core_plugins::CorePluginId,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.core_plugins.is_enabled(id) == enabled {
+            return;
+        }
+        self.core_plugins.set_enabled(id, enabled);
+        if let Ok(json) = serde_json::to_string(&self.core_plugins) {
+            let reply = self.backend.set_setting("core_plugins", json);
+            crate::shared::backend::settle(self, cx, reply, |_, _, _| {});
+        }
+        if id == crate::shared::core_plugins::CorePluginId::PagePreview && !enabled {
+            self.link_preview = None;
+        }
+        cx.notify();
+    }
+
+    /// Loads the saved Neovim configuration (`init.lua`, Pure Lua plugins, and
+    /// enabled toggle) for this device in order so the first boot uses them.
+    pub(super) fn load_appearance_setting(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_guest() {
+            return;
+        }
+        let pkg_reply = self.backend.setting("theme_package");
+        let appearance_reply = self.backend.setting("appearance");
+        let handle = window.window_handle();
+        cx.spawn(async move |_, cx| {
+            let pkg = pkg_reply.await.ok().flatten();
+            let appearance = appearance_reply.await.ok().flatten();
+            crate::shared::appearance::Appearance::apply_synced_package_and_json(
+                pkg, appearance, handle, cx,
+            )
+            .await;
+        })
+        .detach();
+    }
+}

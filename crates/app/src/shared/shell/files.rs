@@ -1,0 +1,786 @@
+//! File tree, drag-and-drop moves, inline renaming, search panel, and workspace switcher.
+
+use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+
+use super::{HEADER, SortOrder, ribbon_shown};
+use crate::i18n::{tr, tr_with};
+use crate::shared::model::ItemId;
+use crate::shared::sidebar_tree::KeyboardTree;
+use crate::shared::text::display_title;
+use crate::shared::theme_parts::{Themed as _, chain};
+use crate::shared::workbench::{Hooks, Workbench, list_row, workspace_name};
+use gpui_kit::assets::IconName as Lucide;
+
+impl<B: Hooks> Workbench<B> {
+    /// The files of the selected workspace, with the commands for them.
+    pub(super) fn render_files(&self, cx: &mut Context<Self>) -> AnyElement {
+        let this = cx.entity().downgrade();
+        let editable = !self.is_guest()
+            && self
+                .workspace
+                .is_some_and(|workspace| self.can_edit_in(workspace));
+        let action = |id: &'static str, icon: Icon, label: SharedString| {
+            Button::new(id)
+                .ghost()
+                .small()
+                .icon(icon)
+                .tooltip(label.clone())
+                .accessibility_label(label)
+        };
+        let sort = {
+            let this = this.clone();
+            action(
+                "sort-files",
+                Icon::new(Lucide::ArrowUpDown),
+                tr("shell.sort"),
+            )
+            .dropdown_menu(move |popup, _, cx| {
+                let current = this
+                    .upgrade()
+                    .map(|workbench| workbench.read(cx).shell.sort)
+                    .unwrap_or_default();
+                let choice = |order: SortOrder, label: SharedString| {
+                    let this = this.clone();
+                    PopupMenuItem::new(label)
+                        .checked(current == order)
+                        .on_click(move |_, _, cx| {
+                            this.update(cx, |this, cx| {
+                                this.shell.sort = order;
+                                cx.notify();
+                            })
+                            .ok();
+                        })
+                };
+                popup
+                    .item(choice(SortOrder::NameAscending, tr("shell.sort_ascending")))
+                    .item(choice(
+                        SortOrder::NameDescending,
+                        tr("shell.sort_descending"),
+                    ))
+            })
+        };
+        let any_open = !self.document_tree.read(cx).open.is_empty();
+        let folders: Vec<ItemId> = self
+            .documents
+            .iter()
+            .filter(|document| document.is_folder())
+            .map(|document| document.resource)
+            .collect();
+        let tree_state = self.document_tree.clone();
+        let fold = action(
+            "fold-files",
+            Icon::new(if any_open {
+                Lucide::ChevronsDownUp
+            } else {
+                Lucide::ChevronsUpDown
+            }),
+            if any_open {
+                tr("shell.collapse_all")
+            } else {
+                tr("shell.expand_all")
+            },
+        )
+        .on_click(move |_, _, cx| {
+            tree_state.update(cx, |state, cx| {
+                if state.open.is_empty() {
+                    state.open.extend(folders.iter().copied());
+                } else {
+                    state.open.clear();
+                }
+                cx.notify();
+            });
+        });
+        let actions = h_flex()
+            .id("file-actions")
+            .h(rems(HEADER))
+            .flex_none()
+            .p_2()
+            .gap_1()
+            .justify_center()
+            .items_center()
+            .when(editable, |this| {
+                this.child(
+                    action(
+                        "new-document",
+                        Icon::new(Lucide::FilePlus),
+                        tr("workbench.new_document"),
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| this.new_document(window, cx))),
+                )
+                .child(
+                    action(
+                        "new-folder",
+                        Icon::new(Lucide::FolderPlus),
+                        tr("workbench.new_folder"),
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| this.new_folder(window, cx))),
+                )
+            })
+            .child(sort)
+            .child(fold);
+        let selected = self
+            .editor
+            .as_ref()
+            .map(|editor| editor.read(cx).resource());
+        let mut rows = Vec::new();
+        self.tree(None, selected, 0, &mut rows);
+        let body = if self.workspace.is_none() {
+            div()
+                .p_4()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child(tr("shell.no_workspace"))
+                .into_any_element()
+        } else {
+            let open = this.clone();
+            let menu = this.clone();
+            let editable_tree = !self.is_guest()
+                && self
+                    .workspace
+                    .is_some_and(|workspace| self.can_edit_in(workspace));
+            KeyboardTree::new(
+                "documents-tree",
+                tr("workbench.documents"),
+                &self.document_tree,
+                rows,
+                chain(&["window", "sidebar", "tree"]),
+                move |resource, window, cx| {
+                    open.update(cx, |this, cx| {
+                        this.open_item_from_tree(resource, window, cx)
+                    })
+                    .ok();
+                },
+            )
+            .when(editable_tree, |tree| {
+                let (moving, importing) = (cx.entity().downgrade(), cx.entity().downgrade());
+                tree.on_move(move |resource, into, window, cx| {
+                    moving
+                        .update(cx, |this, cx| this.move_by_drag(resource, into, window, cx))
+                        .ok();
+                })
+                .on_import(move |paths, into, window, cx| {
+                    importing
+                        .update(cx, |this, cx| {
+                            B::import_dropped(this, into, paths, window, cx)
+                        })
+                        .ok();
+                })
+            })
+            .renaming(
+                self.shell
+                    .renaming
+                    .as_ref()
+                    .map(|(resource, input, _)| (*resource, input.clone())),
+                {
+                    let this = cx.entity().downgrade();
+                    move |_, window, cx| {
+                        this.update(cx, |this, cx| this.finish_rename(false, window, cx))
+                            .ok();
+                    }
+                },
+            )
+            .row_menu(move |resource, popup, window, cx| {
+                Workbench::<B>::tree_menu(&menu, resource, popup, window, cx)
+            })
+            .into_any_element()
+        };
+        // Below the rows, a secondary click creates at the workspace's top:
+        // a document, a folder, or a document of a plugin's type.
+        let types = if editable {
+            self.document_types()
+        } else {
+            Vec::new()
+        };
+        let this = cx.entity().downgrade();
+        let area = div()
+            .id("files-empty-area")
+            .test_support()
+            .flex_1()
+            .min_h(rems(4.));
+        let empty_area: AnyElement = if !editable {
+            area.into_any_element()
+        } else {
+            area.context_menu(move |popup, _, _| {
+                let (document, folder) = (this.clone(), this.clone());
+                let mut popup = popup
+                    .item(
+                        PopupMenuItem::new(tr("workbench.new_document"))
+                            .icon(Icon::new(Lucide::FilePlus))
+                            .on_click(move |_, window, cx| {
+                                document
+                                    .update(cx, |this, cx| {
+                                        this.folder = None;
+                                        this.new_document(window, cx)
+                                    })
+                                    .ok();
+                            }),
+                    )
+                    .item(
+                        PopupMenuItem::new(tr("workbench.new_folder"))
+                            .icon(Icon::new(Lucide::FolderPlus))
+                            .on_click(move |_, window, cx| {
+                                folder
+                                    .update(cx, |this, cx| {
+                                        this.folder = None;
+                                        this.new_folder(window, cx)
+                                    })
+                                    .ok();
+                            }),
+                    );
+                for kind in &types {
+                    let (this, kind) = (this.clone(), kind.clone());
+                    let label = tr_with("plugins.new_typed", &[("type", &kind.name)]);
+                    popup = popup.item(PopupMenuItem::new(label).icon(kind.icon.icon()).on_click(
+                        move |_, window, cx| {
+                            let kind = kind.clone();
+                            this.update(cx, |this, cx| {
+                                this.folder = None;
+                                this.new_typed_document(kind, window, cx)
+                            })
+                            .ok();
+                        },
+                    ));
+                }
+                popup
+            })
+            .into_any_element()
+        };
+        v_flex()
+            .size_full()
+            .child(actions)
+            .child(
+                div()
+                    .id("files")
+                    .flex_1()
+                    .min_h_0()
+                    // The rows' fills on the spine of the header's and the
+                    // footer's buttons.
+                    .px_2()
+                    .pb_2()
+                    .overflow_y_scroll()
+                    .child(v_flex().min_h_full().child(body).child(empty_area)),
+            )
+            .into_any_element()
+    }
+
+    /// Opens a row of the tree: a document in the active tab, or a folder
+    /// open or closed, made the place for new documents.
+    pub(super) fn open_item_from_tree(
+        &mut self,
+        resource: ItemId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let folder = self
+            .documents
+            .iter()
+            .any(|document| document.resource == resource && document.is_folder());
+        if folder {
+            self.document_tree.update(cx, |state, cx| {
+                if !state.open.remove(&resource) {
+                    state.open.insert(resource);
+                }
+                cx.notify();
+            });
+        }
+        self.open_document(resource, window, cx);
+    }
+
+    /// The menu of a row of the tree.
+    pub(super) fn tree_menu(
+        this: &WeakEntity<Self>,
+        resource: ItemId,
+        popup: PopupMenu,
+        window: &mut Window,
+        cx: &mut Context<PopupMenu>,
+    ) -> PopupMenu {
+        let Some(workbench) = this.upgrade() else {
+            return popup;
+        };
+        let (folder, editable, types, commands) = {
+            let workbench = workbench.read(cx);
+            let types = workbench.document_types();
+            let commands = workbench.plugin_commands();
+            let folder = workbench
+                .documents
+                .iter()
+                .any(|document| document.resource == resource && document.is_folder());
+            let editable = !workbench.is_guest()
+                && workbench
+                    .workspace
+                    .is_some_and(|workspace| workbench.can_edit_in(workspace));
+            (folder, editable, types, commands)
+        };
+        let run =
+            |label: SharedString,
+             icon: Option<Icon>,
+             action: fn(&mut Self, ItemId, &mut Window, &mut Context<Self>)| {
+                let this = this.clone();
+                let item = PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                    this.update(cx, |this, cx| action(this, resource, window, cx))
+                        .ok();
+                });
+                match icon {
+                    Some(icon) => item.icon(icon),
+                    None => item,
+                }
+            };
+        // Opening or creating, then moving, then renaming and deleting, as
+        // a file explorer's menu has them.
+        let mut popup = popup;
+        if folder {
+            if editable {
+                popup = popup
+                    .item(run(
+                        tr("workbench.new_document"),
+                        Some(Icon::new(Lucide::FilePlus)),
+                        |this, folder, window, cx| {
+                            this.folder = Some(folder);
+                            this.new_document(window, cx)
+                        },
+                    ))
+                    .item(run(
+                        tr("workbench.new_folder"),
+                        Some(Icon::new(Lucide::FolderPlus)),
+                        |this, folder, window, cx| {
+                            this.folder = Some(folder);
+                            this.new_folder(window, cx)
+                        },
+                    ));
+                // And a document of each plugin's type, as a journal.
+                for kind in types {
+                    let this = this.clone();
+                    let label = tr_with("plugins.new_typed", &[("type", &kind.name)]);
+                    let icon = kind.icon.icon();
+                    popup = popup.item(PopupMenuItem::new(label).icon(icon).on_click(
+                        move |_, window, cx| {
+                            let kind = kind.clone();
+                            this.update(cx, |this, cx| {
+                                this.folder = Some(resource);
+                                this.new_typed_document(kind, window, cx)
+                            })
+                            .ok();
+                        },
+                    ));
+                }
+                popup = popup.separator();
+            }
+            popup = popup.item(run(
+                tr("shell.folder_details"),
+                Some(Icon::new(Lucide::Info)),
+                |this, folder, window, cx| this.open_document(folder, window, cx),
+            ));
+        } else {
+            popup = popup
+                .item(run(
+                    tr("shell.open_in_new_tab"),
+                    Some(Icon::new(Lucide::FilePlus)),
+                    |this, resource, window, cx| this.open_in_new_tab(resource, window, cx),
+                ))
+                .item(run(
+                    tr("shell.open_to_the_right"),
+                    Some(Icon::new(Lucide::Columns2)),
+                    |this, resource, window, cx| this.open_to_the_right(resource, window, cx),
+                ));
+        }
+        // Plugins' commands for the row's document or folder.
+        let menu = if folder { "folder" } else { "file" };
+        let offered: Vec<_> = commands
+            .into_iter()
+            .filter(|command| command.in_menu(menu))
+            .collect();
+        if !offered.is_empty() {
+            popup = popup.separator();
+            for command in offered {
+                let this = this.clone();
+                let target = if folder {
+                    crate::shared::plugins::ui::CommandTarget::Folder(resource)
+                } else {
+                    crate::shared::plugins::ui::CommandTarget::Document(resource)
+                };
+                popup = popup.item(
+                    PopupMenuItem::new(command.title.clone())
+                        .icon(command.icon.icon())
+                        .on_click(move |_, window, cx| {
+                            this.update(cx, |this, cx| {
+                                this.run_plugin_command_on(
+                                    &command.plugin,
+                                    &command.id,
+                                    target.clone(),
+                                    window,
+                                    cx,
+                                )
+                            })
+                            .ok();
+                        }),
+                );
+            }
+        }
+        if editable {
+            popup = popup
+                .separator()
+                .item(run(
+                    tr("tree.move_menu"),
+                    Some(Icon::new(Lucide::FolderInput)),
+                    |this, resource, window, cx| {
+                        crate::shared::moving::choose_move(this, resource, window, cx)
+                    },
+                ))
+                .separator()
+                .item(run(
+                    tr("tree.rename_menu"),
+                    Some(Icon::new(Lucide::Pencil)),
+                    |this, resource, window, cx| this.start_rename(resource, window, cx),
+                ))
+                .item(
+                    run(
+                        tr("tree.move_to_trash"),
+                        Some(Icon::new(Lucide::Trash)),
+                        |this, resource, window, cx| {
+                            crate::shared::moving::trash(this, resource, window, cx)
+                        },
+                    )
+                    .danger(),
+                );
+        }
+        let _ = window;
+        popup
+    }
+
+    /// Moves a document or folder dropped in the tree into a folder, or to
+    /// the top level with `into` none; not into itself or what is beneath
+    /// it, nor where it is already.
+    pub fn move_by_drag(
+        &mut self,
+        resource: ItemId,
+        into: Option<ItemId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let current = self
+            .documents
+            .iter()
+            .find(|document| document.resource == resource)
+            .map(|document| document.parent);
+        let allowed = crate::shared::moving::choices(self, resource)
+            .iter()
+            .any(|(parent, _)| *parent == into);
+        if current.is_some_and(|parent| parent != into) && allowed {
+            crate::shared::moving::move_target(self, resource, into, window, cx);
+        }
+    }
+
+    /// Starts renaming a document or folder in place, in the tree, with its
+    /// title selected. Enter or leaving the field keeps the new name, and
+    /// Escape the old one.
+    pub fn start_rename(&mut self, resource: ItemId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(title) = self
+            .documents
+            .iter()
+            .find(|document| document.resource == resource)
+            .map(|document| document.title.clone())
+        else {
+            return;
+        };
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(title));
+        let subscription = cx.subscribe_in(&input, window, |this, _, event, window, cx| {
+            if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                this.finish_rename(true, window, cx);
+            }
+        });
+        input.update(cx, |input, cx| {
+            input.select_all(window, cx);
+            input.focus(window, cx);
+        });
+        self.shell.renaming = Some((resource, input, subscription));
+        cx.notify();
+    }
+
+    /// Ends renaming in the tree: keeps the new name with `keep`, unless it
+    /// is empty or unchanged, and gives the tree focus again.
+    pub fn finish_rename(&mut self, keep: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((resource, input, _)) = self.shell.renaming.take() else {
+            return;
+        };
+        let title = input.read(cx).value().trim().to_owned();
+        let current = self
+            .documents
+            .iter()
+            .find(|document| document.resource == resource)
+            .map(|document| document.title.clone());
+        let focus = self.document_tree.read(cx).focus.clone();
+        window.focus(&focus, cx);
+        cx.notify();
+        let (Some(workspace), true) = (
+            self.workspace,
+            keep && !title.is_empty() && current.as_deref() != Some(title.as_str()),
+        ) else {
+            return;
+        };
+        let reply = self.backend.rename(workspace, resource, title);
+        crate::shared::backend::settle_in(
+            self,
+            window,
+            cx,
+            reply,
+            move |this, result, window, cx| {
+                match result {
+                    Ok(()) => {
+                        // The tabs and the open editors show the new title.
+                        let editors: Vec<_> = this
+                            .editing
+                            .open
+                            .iter()
+                            .filter(|(key, _)| (key.1, key.2) == (workspace, resource))
+                            .map(|(_, open)| open.editor.clone())
+                            .collect();
+                        for editor in editors {
+                            editor.update(cx, |editor, cx| editor.refresh(window, cx));
+                        }
+                        this.refresh_lists(cx);
+                    }
+                    Err(error) => crate::shared::workbench::notify(window, error, cx),
+                }
+            },
+        );
+    }
+
+    /// Opens a document in a new tab of the focused pane.
+    pub fn open_in_new_tab(
+        &mut self,
+        resource: ItemId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.editing.new_tab = true;
+        self.open_document(resource, window, cx);
+        self.editing.new_tab = false;
+    }
+
+    /// Opens a document in a new pane to the right of the focused one.
+    pub fn open_to_the_right(
+        &mut self,
+        resource: ItemId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.editing.layout.active_tab().is_some() {
+            self.split(crate::shared::layout::Axis::Row, window, cx);
+        }
+        self.open_document(resource, window, cx);
+    }
+
+    /// Search across the workspace's documents, with its results.
+    pub(super) fn render_search(&self, cx: &mut Context<Self>) -> AnyElement {
+        let this = cx.entity().downgrade();
+        let query = self.search.read(cx).value();
+        let count = self.results.len();
+        v_flex()
+            .size_full()
+            .child(
+                div().p_2().child(
+                    Input::new(&self.search)
+                        .id("search")
+                        .small()
+                        .cleanable(true)
+                        .prefix(Icon::new(IconName::Search).small())
+                        .aria_label(tr("workbench.search")),
+                ),
+            )
+            .child(
+                v_flex()
+                    .id("search-results")
+                    .flex_1()
+                    .min_h_0()
+                    .px_2()
+                    .gap_0p5()
+                    .overflow_y_scroll()
+                    .when(!query.trim().is_empty(), |results| {
+                        results.child(
+                            div()
+                                .px_2()
+                                .py_1()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(match count {
+                                    0 => tr("workbench.no_matches").to_string(),
+                                    n => crate::i18n::count("count.documents", n),
+                                }),
+                        )
+                    })
+                    .when(self.unindexed > 0, |results| {
+                        let text = crate::i18n::count("search.indexing", self.unindexed as usize);
+                        results.child(
+                            div()
+                                .id("search-indexing")
+                                .role(Role::Status)
+                                .aria_label(SharedString::from(text.clone()))
+                                .test_support()
+                                .px_2()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(text),
+                        )
+                    })
+                    .children(
+                        self.results
+                            .iter()
+                            .enumerate()
+                            .map(|(index, (hit, workspace))| {
+                                let hit = hit.clone();
+                                let this = this.clone();
+                                let title = display_title(&hit.title);
+                                list_row(
+                                    ("search-result", index),
+                                    None,
+                                    title,
+                                    Some(workspace.clone()),
+                                    cx,
+                                )
+                                .on_click(move |_, window, cx| {
+                                    this.update(cx, |this, cx| this.open_hit(&hit, window, cx))
+                                        .ok();
+                                })
+                            }),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// The foot of the left sidebar: the workspace switcher, with the
+    /// workspace's commands in its menu, and the settings.
+    pub(super) fn render_workspace_profile(&self, cx: &mut Context<Self>) -> AnyElement {
+        let this = cx.entity().downgrade();
+        let name = self
+            .workspace
+            .and_then(|workspace| {
+                self.workspaces
+                    .iter()
+                    .find(|item| item.workspace == workspace)
+                    .map(workspace_name)
+            })
+            .unwrap_or_else(|| tr("shell.choose_workspace"));
+        // Its icon and name line up with the tree's chevrons and names above.
+        let switcher = Button::new("workspace-menu")
+            .ghost()
+            .small()
+            .w_full()
+            .pl(rems(0.3125))
+            .child(
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap_2()
+                    .child(
+                        Icon::new(Lucide::ChevronsUpDown)
+                            .xsmall()
+                            .text_color(cx.theme().muted_foreground),
+                    )
+                    .child(div().truncate().child(name.clone())),
+            )
+            .tooltip(tr("workbench.workspace_menu"))
+            .accessibility_label(tr_with("shell.workspace_named", &[("name", &name)]))
+            .dropdown_menu_with_anchor(Anchor::BottomLeft, move |popup, _, cx| {
+                let Some(workbench) = this.upgrade() else {
+                    return popup;
+                };
+                let (workspaces, selected) = {
+                    let workbench = workbench.read(cx);
+                    (workbench.workspaces.clone(), workbench.workspace)
+                };
+                let mut popup = popup;
+                for workspace in workspaces {
+                    let id = workspace.workspace;
+                    let this = this.clone();
+                    // A workspace the server has not stored yet says so.
+                    let label = match workspace.pending {
+                        true => format!(
+                            "{} ({})",
+                            workspace_name(&workspace),
+                            tr("workbench.not_synced")
+                        ),
+                        false => workspace_name(&workspace).to_string(),
+                    };
+                    popup = popup.item(
+                        PopupMenuItem::new(label)
+                            .checked(selected == Some(id))
+                            .on_click(move |_, _, cx| {
+                                this.update(cx, |this, cx| this.select_workspace(id, cx))
+                                    .ok();
+                            }),
+                    );
+                }
+                // The workspaces, then creating one and the selected one's
+                // dialog, as settings are kept in theirs.
+                let (new_workspace, manage) = (this.clone(), this.clone());
+                popup = popup.separator().item(
+                    PopupMenuItem::new(tr("workbench.new_workspace")).on_click(
+                        move |_, window, cx| {
+                            new_workspace
+                                .update(cx, |this, cx| this.new_workspace(window, cx))
+                                .ok();
+                        },
+                    ),
+                );
+                if selected.is_some() {
+                    popup = popup.item(PopupMenuItem::new(tr("workspace.settings")).on_click(
+                        move |_, window, cx| {
+                            manage
+                                .update(cx, |this, cx| {
+                                    this.open_workspace_dialog(None, window, cx);
+                                })
+                                .ok();
+                        },
+                    ));
+                }
+                popup
+            });
+        let left_control: AnyElement = if self.is_guest() {
+            h_flex()
+                .w_full()
+                .min_w_0()
+                .pl(rems(0.3125))
+                .gap_2()
+                .items_center()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(Icon::new(Lucide::Link2).xsmall())
+                .child(div().truncate().child(name))
+                .into_any_element()
+        } else {
+            switcher.into_any_element()
+        };
+        let show_footer_settings = !ribbon_shown(cx);
+        let settings = show_footer_settings.then(|| {
+            Button::new("open-settings")
+                .ghost()
+                .small()
+                .icon(Icon::new(Lucide::Settings))
+                .tooltip(tr("shell.settings"))
+                .accessibility_label(tr("shell.settings"))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.open_settings(None, window, cx);
+                }))
+        });
+        h_flex()
+            .id("workspace-profile")
+            .flex_none()
+            .min_h(rems(2.625))
+            .p_2()
+            .gap_1()
+            .items_center()
+            .border_t_1()
+            .border_color(cx.theme().sidebar_border)
+            .themed(&chain(&["window", "sidebar", "workspace-switcher"]), cx)
+            .child(div().flex_1().min_w_0().child(left_control))
+            .children(B::status_actions(self, cx))
+            .children(settings)
+            .into_any_element()
+    }
+}
