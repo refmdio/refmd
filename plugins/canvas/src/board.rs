@@ -1,151 +1,194 @@
-//! Document storage and shape manipulation for the official Canvas
-//! (`org.refmd.canvas`) plugin.
+//! JSON Canvas 1.0 storage model (`nodes`, `edges`, and optional freehand
+//! `shapes`) with automatic migration from legacy v1 `shapes`-only boards.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-/// Persisted whiteboard state stored in the Canvas document's text.
+/// Persisted infinite canvas document stored inside the Canvas document's text.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CanvasDoc {
     pub version: u32,
+    pub nodes: Vec<Value>,
+    pub edges: Vec<Value>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub shapes: Vec<Value>,
 }
 
 impl CanvasDoc {
     pub fn from_document(text: &str) -> Self {
-        refmd_plugin_sdk::parse_fenced_json(text).unwrap_or_else(|| Self {
-            version: 1,
+        let mut doc = refmd_plugin_sdk::parse_fenced_json::<Self>(text).unwrap_or_else(|| Self {
+            version: 2,
+            nodes: Vec::new(),
+            edges: Vec::new(),
             shapes: Vec::new(),
-        })
+        });
+        doc.migrate_legacy_shapes();
+        doc.version = 2;
+        doc
     }
 
+    /// Serializes board state, stripping transient `preview` text from `file`
+    /// nodes so foreign document bodies are never duplicated into the canvas
+    /// file on disk.
     pub fn to_document(&self) -> String {
+        let nodes: Vec<Value> = self
+            .nodes
+            .iter()
+            .map(|n| {
+                if n["type"].as_str() == Some("file")
+                    && let Some(mut obj) = n.as_object().cloned()
+                {
+                    obj.remove("preview");
+                    return Value::Object(obj);
+                }
+                n.clone()
+            })
+            .collect();
         let doc = Self {
-            version: if self.version == 0 { 1 } else { self.version },
+            version: 2,
+            nodes,
+            edges: self.edges.clone(),
             shapes: self.shapes.clone(),
         };
         refmd_plugin_sdk::format_fenced_json(&doc)
     }
 
-    /// Applies a `shapes` delta event (`{"added", "changed", "removed"}`) from
-    /// `refmd-canvas`.
-    pub fn apply_delta(&mut self, delta: &Value) -> bool {
+    /// Migrates legacy v1 (`version < 2`) `card-N` (`rect` + `card-text-N`)
+    /// and `group-N` shapes into unified JSON Canvas `nodes`.
+    fn migrate_legacy_shapes(&mut self) {
+        if self.version >= 2 || !self.nodes.is_empty() || self.shapes.is_empty() {
+            return;
+        }
+        let mut consumed = Vec::new();
+        let shapes_clone = self.shapes.clone();
+        for shape in &shapes_clone {
+            let Some(id) = shape["id"].as_str() else {
+                continue;
+            };
+            if let Some(suffix) = id.strip_prefix("card-")
+                && !id.starts_with("card-text-")
+                && shape["kind"].as_str() == Some("rect")
+            {
+                let text_id = format!("card-text-{suffix}");
+                let label = shapes_clone
+                    .iter()
+                    .find(|s| s["id"].as_str() == Some(text_id.as_str()))
+                    .and_then(|s| s["text"].as_str())
+                    .unwrap_or("")
+                    .to_owned();
+                self.nodes.push(json!({
+                    "id": id,
+                    "type": "text",
+                    "x": shape["x"].as_f64().unwrap_or(60.0),
+                    "y": shape["y"].as_f64().unwrap_or(60.0),
+                    "width": shape["width"].as_f64().unwrap_or(240.0),
+                    "height": shape["height"].as_f64().unwrap_or(120.0),
+                    "text": label,
+                }));
+                consumed.push(id.to_owned());
+                consumed.push(text_id);
+            } else if id.starts_with("group-") && shape["kind"].as_str() == Some("rect") {
+                self.nodes.push(json!({
+                    "id": id,
+                    "type": "group",
+                    "x": shape["x"].as_f64().unwrap_or(40.0),
+                    "y": shape["y"].as_f64().unwrap_or(40.0),
+                    "width": shape["width"].as_f64().unwrap_or(380.0),
+                    "height": shape["height"].as_f64().unwrap_or(260.0),
+                    "color": "4",
+                    "label": shape["text"].as_str().unwrap_or("Group"),
+                }));
+                consumed.push(id.to_owned());
+            }
+        }
+        if !consumed.is_empty() {
+            self.shapes.retain(|s| {
+                s["id"]
+                    .as_str()
+                    .is_none_or(|id| !consumed.iter().any(|c| c == id))
+            });
+        }
+    }
+
+    /// Replaces board state from an atomic `board` event emitted by `refmd-canvas`.
+    pub fn apply_board(&mut self, value: &Value) -> bool {
         let mut mutated = false;
-
-        if let Some(removed) = delta["removed"].as_array() {
-            let remove_ids: Vec<&str> = removed
-                .iter()
-                .filter_map(|v| v.as_str().or_else(|| v["id"].as_str()))
-                .collect();
-            if !remove_ids.is_empty() {
-                let before = self.shapes.len();
-                self.shapes.retain(|shape| {
-                    shape["id"]
-                        .as_str()
-                        .is_none_or(|id| !remove_ids.contains(&id))
-                });
-                mutated |= self.shapes.len() != before;
-            }
+        if let Some(nodes) = value["nodes"].as_array()
+            && self.nodes != *nodes
+        {
+            self.nodes = nodes.clone();
+            mutated = true;
         }
-
-        if let Some(changed) = delta["changed"].as_array() {
-            for item in changed {
-                let Some(id) = item["id"].as_str() else {
-                    continue;
-                };
-                if let Some(existing) = self
-                    .shapes
-                    .iter_mut()
-                    .find(|s| s["id"].as_str() == Some(id))
-                {
-                    *existing = item.clone();
-                    mutated = true;
-                }
-            }
+        if let Some(edges) = value["edges"].as_array()
+            && self.edges != *edges
+        {
+            self.edges = edges.clone();
+            mutated = true;
         }
-
-        if let Some(added) = delta["added"].as_array() {
-            for item in added {
-                let Some(id) = item["id"].as_str() else {
-                    continue;
-                };
-                if let Some(existing) = self
-                    .shapes
-                    .iter_mut()
-                    .find(|s| s["id"].as_str() == Some(id))
-                {
-                    *existing = item.clone();
-                } else {
-                    self.shapes.push(item.clone());
-                }
-                mutated = true;
-            }
+        if let Some(shapes) = value["shapes"].as_array()
+            && self.shapes != *shapes
+        {
+            self.shapes = shapes.clone();
+            mutated = true;
         }
-
         mutated
     }
 
-    /// Adds a note card (`rect` + `text`) at a staggered canvas coordinate.
-    pub fn add_card(&mut self, label: &str) {
-        let n = self.shapes.len();
-        let x = 60.0 + ((n % 5) as f64) * 44.0;
-        let y = 60.0 + ((n / 5) as f64) * 44.0;
-        let card_id = format!("card-{}", n + 1);
-        let text_id = format!("card-text-{}", n + 1);
-        self.shapes.push(json!({
-            "id": card_id,
-            "kind": "rect",
+    /// Generates a unique node id that never collides with existing nodes.
+    fn next_file_id(&self) -> String {
+        let mut n = self.nodes.len() + 1;
+        loop {
+            let candidate = format!("file-{n}");
+            if !self
+                .nodes
+                .iter()
+                .any(|node| node["id"].as_str() == Some(candidate.as_str()))
+            {
+                return candidate;
+            }
+            n += 1;
+        }
+    }
+
+    /// Adds a workspace document reference (`file`) node at the requested
+    /// canvas center coordinate (or a staggered fallback position).
+    pub fn add_file_node_at(
+        &mut self,
+        doc_id: &str,
+        title: &str,
+        preview: &str,
+        center: Option<(f64, f64)>,
+    ) {
+        let width = 300.0;
+        let height = 200.0;
+        let (x, y) = match center {
+            Some((cx, cy)) => (cx - width * 0.5, cy - height * 0.5),
+            None => {
+                let n = self.nodes.len();
+                (
+                    80.0 + ((n % 5) as f64) * 48.0,
+                    80.0 + ((n / 5) as f64) * 48.0,
+                )
+            }
+        };
+        let id = self.next_file_id();
+        self.nodes.push(json!({
+            "id": id,
+            "type": "file",
             "x": x,
             "y": y,
-            "width": 220.0,
-            "height": 110.0,
-            "stroke": "#5e81ac",
-            "fill": "#5e81ac1a",
-            "stroke_width": 2.0,
-        }));
-        self.shapes.push(json!({
-            "id": text_id,
-            "kind": "text",
-            "x": x + 14.0,
-            "y": y + 16.0,
-            "width": 192.0,
-            "height": 78.0,
-            "text": label,
+            "width": width,
+            "height": height,
+            "file": doc_id,
+            "title": title,
+            "preview": preview,
         }));
     }
 
-    /// Adds a larger group container rectangle.
-    pub fn add_group(&mut self, label: &str) {
-        let n = self.shapes.len();
-        let x = 40.0 + ((n % 4) as f64) * 48.0;
-        let y = 40.0 + ((n / 4) as f64) * 48.0;
-        self.shapes.push(json!({
-            "id": format!("group-{}", n + 1),
-            "kind": "rect",
-            "x": x,
-            "y": y,
-            "width": 380.0,
-            "height": 260.0,
-            "stroke": "#7fb37a",
-            "fill": "#7fb37a12",
-            "stroke_width": 2.0,
-            "text": label,
-        }));
-    }
-
-    /// Adds a connector arrow.
-    pub fn add_arrow(&mut self) {
-        let n = self.shapes.len();
-        let x = 120.0 + ((n % 5) as f64) * 32.0;
-        let y = 120.0 + ((n / 5) as f64) * 32.0;
-        self.shapes.push(json!({
-            "id": format!("arrow-{}", n + 1),
-            "kind": "arrow",
-            "points": [[x, y], [x + 140.0, y]],
-            "stroke": "#5e81ac",
-            "stroke_width": 2.0,
-        }));
+    /// Adds a workspace document reference (`file`) node at a staggered position.
+    pub fn add_file_node(&mut self, doc_id: &str, title: &str, preview: &str) {
+        self.add_file_node_at(doc_id, title, preview, None);
     }
 }
 
@@ -154,23 +197,47 @@ mod tests {
     use super::*;
 
     #[test]
-    fn round_trips_and_applies_shape_deltas() {
-        let mut doc = CanvasDoc::from_document("");
-        doc.add_card("Architecture");
-        assert_eq!(doc.shapes.len(), 2);
+    fn migrates_legacy_cards_strips_file_preview_and_avoids_id_collisions() {
+        let legacy = r#"```json
+{
+  "version": 1,
+  "shapes": [
+    { "id": "card-1", "kind": "rect", "x": 60, "y": 60, "width": 220, "height": 110 },
+    { "id": "card-text-1", "kind": "text", "x": 74, "y": 76, "width": 192, "height": 78, "text": "Hello" },
+    { "id": "group-3", "kind": "rect", "x": 40, "y": 40, "width": 380, "height": 260, "text": "Area" }
+  ]
+}
+```"#;
+        let mut doc = CanvasDoc::from_document(legacy);
+        assert_eq!(doc.version, 2);
+        assert_eq!(doc.nodes.len(), 2);
+        assert!(doc.shapes.is_empty());
 
+        doc.add_file_node("ws/doc1", "Architecture", "# Secret excerpt");
         let serialized = doc.to_document();
-        let mut reloaded = CanvasDoc::from_document(&serialized);
-        assert_eq!(reloaded, doc);
+        assert!(
+            !serialized.contains("Secret excerpt"),
+            "transient file preview must not be persisted into canvas JSON"
+        );
 
-        let changed = reloaded.apply_delta(&json!({
-            "added": [{ "id": "s3", "kind": "ellipse", "x": 10.0, "y": 20.0, "width": 50.0, "height": 50.0 }],
-            "changed": [{ "id": "card-1", "kind": "rect", "x": 99.0, "y": 60.0, "width": 220.0, "height": 110.0 }],
-            "removed": ["card-text-1"],
-        }));
-        assert!(changed);
-        assert_eq!(reloaded.shapes.len(), 2);
-        assert_eq!(reloaded.shapes[0]["x"], 99.0);
-        assert_eq!(reloaded.shapes[1]["id"], "s3");
+        let mut reloaded = CanvasDoc::from_document(&serialized);
+        // Deleting an earlier node must not cause next file id to collide with `file-3`.
+        reloaded.nodes.remove(0);
+        reloaded.add_file_node("ws/doc2", "Second", "body");
+        let ids: Vec<&str> = reloaded
+            .nodes
+            .iter()
+            .filter_map(|n| n["id"].as_str())
+            .collect();
+        let unique: std::collections::BTreeSet<&str> = ids.iter().copied().collect();
+        assert_eq!(ids.len(), unique.len(), "node ids must be unique: {ids:?}");
+
+        // A v2 board with empty nodes must NOT re-migrate freehand shapes.
+        let v2_empty = r#"```json
+{"version":2,"nodes":[],"edges":[],"shapes":[{"id":"card-1","kind":"rect","x":0,"y":0,"width":10,"height":10}]}
+```"#;
+        let parsed = CanvasDoc::from_document(v2_empty);
+        assert!(parsed.nodes.is_empty());
+        assert_eq!(parsed.shapes.len(), 1);
     }
 }

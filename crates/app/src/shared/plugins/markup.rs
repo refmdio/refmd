@@ -196,7 +196,7 @@ fn takes(tag: &str, attribute: &str) -> bool {
         "refmd-editor" => &["document", "value"],
         "refmd-timer" => &["from", "until", "format"],
         "refmd-clock" => &["format"],
-        "refmd-canvas" => &["shapes", "tools"],
+        "refmd-canvas" => &["shapes", "tools", "nodes", "edges", "editable"],
         _ => &[],
     };
     own.contains(&attribute)

@@ -12,9 +12,252 @@ pub(super) fn holds(element: &Element, id: &str) -> bool {
 
 /// The prefix of the links that marked text is drawn as.
 pub(super) const MARK_LINK: &str = "refmd-mark:";
+/// The prefix of links created from `[[Title]]` wikilinks.
+pub(super) const WIKILINK_LINK: &str = "refmd-wikilink:";
+/// The prefix of clickable task-list checkboxes (`refmd-checkbox:<index>:<0|1>`).
+pub(super) const CHECKBOX_LINK: &str = "refmd-checkbox:";
 
-/// Markdown with each match of `marks`, outside code, made a link to
-/// itself, so that the Markdown view draws it as a link and reports clicks.
+/// Byte ranges in a single Markdown line that must not be rewritten by inline
+/// mark or wikilink matchers: inline code spans, Markdown links/images,
+/// autolinks (`<https://...>`), and bare `http(s)://` or `mailto:` URLs.
+/// Operates strictly on raw UTF-8 bytes so multi-byte characters (CJK, emoji)
+/// can never trigger a char-boundary slice panic.
+fn protected_line_ranges(line: &str) -> Vec<std::ops::Range<usize>> {
+    let mut ranges = Vec::new();
+    let bytes = line.as_bytes();
+    let len = bytes.len();
+    let mut i = 0;
+
+    // 1. Inline code spans.
+    while i < len {
+        if bytes[i] == b'`' {
+            let start = i;
+            while i < len && bytes[i] == b'`' {
+                i += 1;
+            }
+            let ticks = i - start;
+            let mut j = i;
+            let mut found = None;
+            while j + ticks <= len {
+                if bytes[j..j + ticks].iter().all(|&b| b == b'`')
+                    && (j == 0 || bytes[j - 1] != b'`')
+                    && (j + ticks == len || bytes[j + ticks] != b'`')
+                {
+                    found = Some(j + ticks);
+                    break;
+                }
+                j += 1;
+            }
+            if let Some(end) = found {
+                ranges.push(start..end);
+                i = end;
+                continue;
+            }
+            ranges.push(start..len);
+            break;
+        }
+        i += 1;
+    }
+
+    let in_code = |pos: usize, ranges: &[std::ops::Range<usize>]| {
+        ranges.iter().any(|r| r.start <= pos && pos < r.end)
+    };
+
+    // 2. Markdown links/images `[...](...)`, autolinks `<scheme:...>`, and bare URLs.
+    i = 0;
+    while i < len {
+        if in_code(i, &ranges) {
+            i += 1;
+            continue;
+        }
+        // Markdown link/image: `[label](target)`
+        if bytes[i] == b'[' && (i == 0 || bytes[i - 1] != b'\\') {
+            let start = if i > 0 && bytes[i - 1] == b'!' {
+                i - 1
+            } else {
+                i
+            };
+            let mut depth = 1usize;
+            let mut j = i + 1;
+            while j < len && depth > 0 {
+                if bytes[j] == b'\\' {
+                    j = (j + 2).min(len);
+                    continue;
+                }
+                if bytes[j] == b'[' {
+                    depth += 1;
+                } else if bytes[j] == b']' {
+                    depth -= 1;
+                }
+                j += 1;
+            }
+            if depth == 0 && j < len && bytes[j] == b'(' {
+                let mut pdepth = 1usize;
+                let mut k = j + 1;
+                while k < len && pdepth > 0 {
+                    if bytes[k] == b'\\' {
+                        k = (k + 2).min(len);
+                        continue;
+                    }
+                    if bytes[k] == b'(' {
+                        pdepth += 1;
+                    } else if bytes[k] == b')' {
+                        pdepth -= 1;
+                    }
+                    k += 1;
+                }
+                if pdepth == 0 {
+                    ranges.push(start..k);
+                    i = k;
+                    continue;
+                }
+            }
+        }
+        // Autolink: `<https://...>` / `<http://...>` / `<mailto:...>`
+        if bytes[i] == b'<'
+            && (bytes[i + 1..].starts_with(b"https://")
+                || bytes[i + 1..].starts_with(b"http://")
+                || bytes[i + 1..].starts_with(b"mailto:"))
+            && let Some(close) = bytes[i + 1..].iter().position(|&b| b == b'>')
+        {
+            let end = i + 1 + close + 1;
+            ranges.push(i..end);
+            i = end;
+            continue;
+        }
+        // Bare URL: `https://...`, `http://...`, `mailto:...`
+        if bytes[i..].starts_with(b"https://")
+            || bytes[i..].starts_with(b"http://")
+            || bytes[i..].starts_with(b"mailto:")
+        {
+            let mut end = i;
+            while end < len {
+                let b = bytes[end];
+                if b.is_ascii_whitespace() || matches!(b, b'<' | b'>' | b'"' | b'\'') {
+                    break;
+                }
+                end += 1;
+            }
+            ranges.push(i..end);
+            i = end;
+            continue;
+        }
+        i += 1;
+    }
+    ranges
+}
+
+fn overlaps_any(range: &std::ops::Range<usize>, protected: &[std::ops::Range<usize>]) -> bool {
+    protected
+        .iter()
+        .any(|p| p.start < range.end && range.start < p.end)
+}
+
+/// Rewrites GFM task list markers (`- [ ] `, `- [x] `) outside fenced code
+/// blocks into clickable links (`refmd-checkbox:<index>:<0|1>`) so plugins can
+/// toggle tasks inline on click.
+pub(super) fn checkbox_links(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut in_fence = false;
+    let mut index = 0usize;
+    for line in text.split_inclusive('\n') {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            in_fence = !in_fence;
+            out.push_str(line);
+            continue;
+        }
+        if in_fence {
+            out.push_str(line);
+            continue;
+        }
+        let indent_len = line.len() - trimmed.len();
+        let after_bullet = trimmed
+            .strip_prefix("- ")
+            .or_else(|| trimmed.strip_prefix("* "))
+            .or_else(|| trimmed.strip_prefix("+ "));
+        if let Some(rest) = after_bullet
+            && let Some((checked, tail)) = rest
+                .strip_prefix("[ ] ")
+                .map(|t| (false, t))
+                .or_else(|| rest.strip_prefix("[x] ").map(|t| (true, t)))
+                .or_else(|| rest.strip_prefix("[X] ").map(|t| (true, t)))
+        {
+            let bullet = &trimmed[..2];
+            let symbol = if checked { "☑" } else { "☐" };
+            let state = if checked { 1 } else { 0 };
+            out.push_str(&line[..indent_len]);
+            out.push_str(bullet);
+            out.push_str(&format!("[{symbol}]({CHECKBOX_LINK}{index}:{state}) "));
+            out.push_str(tail);
+            index += 1;
+            continue;
+        }
+        out.push_str(line);
+    }
+    out
+}
+
+/// Rewrites `[[Target]]` / `[[Target|Alias]]` wikilinks outside code blocks,
+/// inline code, and existing links into clickable Markdown links handled by
+/// `PluginView`.
+pub(super) fn wikilink_links(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut in_fence = false;
+    for line in text.split_inclusive('\n') {
+        if line.trim_start().starts_with("```") || line.trim_start().starts_with("~~~") {
+            in_fence = !in_fence;
+            out.push_str(line);
+            continue;
+        }
+        if in_fence {
+            out.push_str(line);
+            continue;
+        }
+        let protected = protected_line_ranges(line);
+        let bytes = line.as_bytes();
+        let mut last = 0;
+        let mut i = 0;
+        while i + 3 < bytes.len() {
+            if bytes[i] == b'['
+                && bytes[i + 1] == b'['
+                && (i == 0 || bytes[i - 1] != b'!')
+                && let Some(rel_end) = line[i + 2..].find("]]")
+            {
+                let end = i + 2 + rel_end + 2;
+                let inner = &line[i + 2..i + 2 + rel_end];
+                if !inner.trim().is_empty()
+                    && !inner.contains('[')
+                    && !inner.contains('\n')
+                    && !overlaps_any(&(i..end), &protected)
+                {
+                    let (target, alias) = match inner.split_once('|') {
+                        Some((t, a)) if !a.trim().is_empty() => (t.trim(), a.trim()),
+                        _ => (inner.trim(), inner.trim()),
+                    };
+                    if !target.is_empty() {
+                        out.push_str(&line[last..i]);
+                        let escaped = alias.replace('[', "\\[").replace(']', "\\]");
+                        out.push_str(&format!(
+                            "[{escaped}]({WIKILINK_LINK}{})",
+                            mark_encode(target)
+                        ));
+                        last = end;
+                        i = end;
+                        continue;
+                    }
+                }
+            }
+            i += 1;
+        }
+        out.push_str(&line[last..]);
+    }
+    out
+}
+
+/// Markdown with each match of `marks`, outside code and URLs/links, made a
+/// link to itself, so that the Markdown view draws it as a link and reports
+/// clicks.
 pub(super) fn mark_links(text: &str, marks: &regex::Regex) -> String {
     let mut out = String::new();
     let mut in_fence = false;
@@ -28,21 +271,17 @@ pub(super) fn mark_links(text: &str, marks: &regex::Regex) -> String {
             out.push_str(line);
             continue;
         }
+        let protected = protected_line_ranges(line);
         let mut last = 0;
-        let mut in_code = false;
-        let mut code_spans = Vec::new();
-        for (index, c) in line.char_indices() {
-            if c == '`' {
-                in_code = !in_code;
-            }
-            if in_code {
-                code_spans.push(index);
-            }
-        }
         for found in marks.find_iter(line) {
-            if code_spans
-                .iter()
-                .any(|at| (found.start()..found.end()).contains(at))
+            if overlaps_any(&(found.start()..found.end()), &protected) {
+                continue;
+            }
+            // Don't match a `#tag` immediately preceded by an alphanumeric or
+            // URL path character (e.g., `foo#bar`).
+            if found.start() > 0
+                && let Some(prev) = line[..found.start()].chars().next_back()
+                && (prev.is_alphanumeric() || matches!(prev, '/' | '_' | '-' | '.'))
             {
                 continue;
             }
@@ -85,9 +324,22 @@ pub(super) fn mark_encode(text: &str) -> String {
     text.bytes().map(|byte| format!("{byte:02x}")).collect()
 }
 
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
 pub(super) fn unmark(encoded: &str) -> String {
-    let bytes: Vec<u8> = (0..encoded.len() / 2)
-        .filter_map(|index| u8::from_str_radix(&encoded[index * 2..index * 2 + 2], 16).ok())
+    let bytes: Vec<u8> = encoded
+        .as_bytes()
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .filter_map(|&[hi, lo]| Some((hex_nibble(hi)? << 4) | hex_nibble(lo)?))
         .collect();
     String::from_utf8_lossy(&bytes).into_owned()
 }
@@ -566,4 +818,70 @@ pub(super) fn key_name(keystroke: &Keystroke) -> String {
     }
     name.push_str(&key);
     name
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        CHECKBOX_LINK, MARK_LINK, WIKILINK_LINK, checkbox_links, mark_encode, mark_links, unmark,
+        wikilink_links,
+    };
+
+    #[test]
+    fn mark_links_preserves_url_fragments_and_markdown_links() {
+        let re = regex::Regex::new(r"#[^\s#.,!?;:()\[\]{}]+").unwrap();
+        let src = "See https://example.com/page#section and [Docs](https://example.com/a#b) #work";
+        let out = mark_links(src, &re);
+        assert!(
+            out.contains("https://example.com/page#section"),
+            "bare URL fragment corrupted: {out}"
+        );
+        assert!(
+            out.contains("[Docs](https://example.com/a#b)"),
+            "markdown link fragment corrupted: {out}"
+        );
+        assert!(
+            out.contains(&format!("[#work]({MARK_LINK}{})", mark_encode("#work"))),
+            "standalone tag should still be marked: {out}"
+        );
+    }
+
+    #[test]
+    fn wikilink_links_rewrites_targets_and_skips_code() {
+        let src = "Open [[Daily Note]] or [[Spec|Design]] but not `[[code]]`";
+        let out = wikilink_links(src);
+        assert!(out.contains(&format!(
+            "[Daily Note]({WIKILINK_LINK}{})",
+            mark_encode("Daily Note")
+        )));
+        assert!(out.contains(&format!("[Design]({WIKILINK_LINK}{})", mark_encode("Spec"))));
+        assert!(out.contains("`[[code]]`"));
+    }
+
+    #[test]
+    fn checkbox_links_rewrites_task_items_outside_code_fences() {
+        let src = "- [ ] First\n- [x] Second\n```\n- [ ] Code\n```\n* [X] Third";
+        let out = checkbox_links(src);
+        assert!(out.contains(&format!("- [☐]({CHECKBOX_LINK}0:0) First")));
+        assert!(out.contains(&format!("- [☑]({CHECKBOX_LINK}1:1) Second")));
+        assert!(out.contains("- [ ] Code"));
+        assert!(out.contains(&format!("* [☑]({CHECKBOX_LINK}2:1) Third")));
+    }
+
+    #[test]
+    fn utf8_multibyte_text_and_malformed_unmark_never_panic() {
+        let re = regex::Regex::new(r"#[^\s#.,!?;:()\[\]{}]+").unwrap();
+        let src = "日本語のメモ 🚀 https://example.com/a#見出し と [[設計書|仕様]] #仕事/設計";
+        let wl = wikilink_links(src);
+        assert!(wl.contains(&format!("[仕様]({WIKILINK_LINK}{})", mark_encode("設計書"))));
+        let marked = mark_links(&wl, &re);
+        assert!(marked.contains("https://example.com/a#見出し"));
+        assert!(marked.contains(&format!(
+            "[#仕事/設計]({MARK_LINK}{})",
+            mark_encode("#仕事/設計")
+        )));
+        // Non-ASCII malformed input to `unmark` must not panic.
+        assert_eq!(unmark("あいう"), "");
+        assert_eq!(unmark(&mark_encode("日本語")), "日本語");
+    }
 }

@@ -150,6 +150,36 @@ pub fn on_document_link(
         .insert(id, Rc::new(open));
 }
 
+/// Opens a document named by a `[[Title]]` / `[[Title#Heading]]` wikilink.
+type OpenWikiLink = Rc<dyn Fn(&str, &mut Window, &mut App)>;
+
+#[derive(Default)]
+struct WikiLinks(HashMap<WindowId, OpenWikiLink>);
+
+impl Global for WikiLinks {}
+
+/// Lets wikilinks clicked in `window` open documents through `open`.
+pub fn on_wikilink(
+    window: &Window,
+    cx: &mut App,
+    open: impl Fn(&str, &mut Window, &mut App) + 'static,
+) {
+    let id = window.window_handle().window_id();
+    cx.default_global::<WikiLinks>().0.insert(id, Rc::new(open));
+}
+
+/// Opens a `[[Title]]` wikilink using the window's registered workbench handler.
+pub fn activate_wikilink(target: &str, window: &mut Window, cx: &mut App) {
+    let id = window.window_handle().window_id();
+    match cx
+        .try_global::<WikiLinks>()
+        .and_then(|links| links.0.get(&id).cloned())
+    {
+        Some(open) => open(target, window, cx),
+        None => window.push_notification(tr("links.unavailable"), cx),
+    }
+}
+
 /// What resting the pointer on a link to a document does in a window: told
 /// the document and where the pointer is, in each frame while it is there.
 type HoverDocument = Rc<dyn Fn(ItemId, ItemId, Point<Pixels>, &mut Window, &mut App)>;
@@ -176,6 +206,7 @@ pub fn on_document_hover(
 pub fn clear_handlers(window: &Window, cx: &mut App) {
     let id = window.window_handle().window_id();
     cx.default_global::<DocumentLinks>().0.remove(&id);
+    cx.default_global::<WikiLinks>().0.remove(&id);
     cx.default_global::<DocumentHovers>().0.remove(&id);
 }
 

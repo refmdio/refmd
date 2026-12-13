@@ -51,6 +51,115 @@ impl Entry {
     pub fn tags(&self) -> Vec<String> {
         tags(&self.text)
     }
+
+    /// Whether this entry contains at least one unchecked GFM task item
+    /// (`- [ ] `, `* [ ] `, or `+ [ ] `) outside fenced code blocks.
+    pub fn has_open_tasks(&self) -> bool {
+        let mut in_fence = false;
+        for line in self.text.lines() {
+            let trimmed = line.trim_start();
+            if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+                in_fence = !in_fence;
+                continue;
+            }
+            if in_fence {
+                continue;
+            }
+            if let Some(rest) = trimmed
+                .strip_prefix("- ")
+                .or_else(|| trimmed.strip_prefix("* "))
+                .or_else(|| trimmed.strip_prefix("+ "))
+                && rest.starts_with("[ ] ")
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Whether this entry contains an external link, Markdown link, or wikilink.
+    pub fn has_links(&self) -> bool {
+        self.text.contains("https://")
+            || self.text.contains("http://")
+            || self.text.contains("[[")
+            || self.text.contains("](")
+    }
+
+    /// Whether this entry contains an embedded Markdown image (`![alt](url)`).
+    pub fn has_images(&self) -> bool {
+        self.first_image().is_some()
+    }
+
+    /// Whether this entry contains inline code or a fenced code block.
+    pub fn has_code(&self) -> bool {
+        self.text.contains('`')
+    }
+
+    /// Extracts the first Markdown image URL (`![alt](url)`) if present.
+    pub fn first_image(&self) -> Option<String> {
+        let mut from = 0usize;
+        while let Some(rel) = self.text[from..].find("![") {
+            let start = from + rel + 2;
+            if let Some(close_br) = self.text[start..].find("](") {
+                let url_start = start + close_br + 2;
+                if let Some(close_par) = self.text[url_start..].find(')') {
+                    let url = self.text[url_start..url_start + close_par].trim();
+                    if !url.is_empty() {
+                        return Some(url.to_owned());
+                    }
+                }
+            }
+            from = start;
+        }
+        None
+    }
+}
+
+/// Toggles the `target_index`-th task list checkbox (`[ ]` <-> `[x]`) outside
+/// fenced code blocks inside a single entry's body text.
+pub fn toggle_checkbox(text: &str, target_index: usize) -> Option<String> {
+    let mut out = String::with_capacity(text.len());
+    let mut in_fence = false;
+    let mut index = 0usize;
+    let mut toggled = false;
+    for line in text.split_inclusive('\n') {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            in_fence = !in_fence;
+            out.push_str(line);
+            continue;
+        }
+        if !in_fence
+            && !toggled
+            && let Some(rest) = trimmed
+                .strip_prefix("- ")
+                .or_else(|| trimmed.strip_prefix("* "))
+                .or_else(|| trimmed.strip_prefix("+ "))
+        {
+            let replacement = if let Some(tail) = rest.strip_prefix("[ ] ") {
+                Some(("[x] ", tail))
+            } else {
+                rest.strip_prefix("[x] ")
+                    .or_else(|| rest.strip_prefix("[X] "))
+                    .map(|tail| ("[ ] ", tail))
+            };
+            if let Some((box_str, tail)) = replacement {
+                if index == target_index {
+                    let indent_len = line.len() - trimmed.len();
+                    out.push_str(&line[..indent_len]);
+                    out.push_str(&trimmed[..2]);
+                    out.push_str(box_str);
+                    out.push_str(tail);
+                    toggled = true;
+                    index += 1;
+                    continue;
+                }
+                index += 1;
+            }
+        }
+        out.push_str(line);
+    }
+    toggled.then_some(out)
 }
 
 /// The tags of a text.

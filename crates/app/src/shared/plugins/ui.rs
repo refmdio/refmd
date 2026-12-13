@@ -839,8 +839,55 @@ impl<B: Hooks> Workbench<B> {
                 target.update(cx, |view, _| view.set_author(name));
             }
         });
+        self.refresh_plugin_view_attachments(document.0, document.1, &view, cx);
         self.watch_view(&view, cx);
         Some(view)
+    }
+
+    /// Loads decrypted image attachments for `document` into `view` so
+    /// `<refmd-markdown>` can render `./attachments/...` images offline.
+    pub(crate) fn refresh_plugin_view_attachments(
+        &mut self,
+        workspace: ItemId,
+        resource: ItemId,
+        view: &Entity<PluginView>,
+        cx: &mut Context<Self>,
+    ) {
+        if !view.read(cx).is_official_document_view() {
+            return;
+        }
+        let Some(source) = B::attachment_source(&self.backend) else {
+            return;
+        };
+        let reply = self.backend.document_attachments(workspace, resource);
+        let target = view.clone();
+        crate::shared::backend::settle(self, cx, reply, move |this, result, cx| {
+            let Ok(map) = result else {
+                return;
+            };
+            for (key, attachment_id) in map {
+                let lower = key.to_ascii_lowercase();
+                let is_image = matches!(
+                    lower.rsplit_once('.').map(|(_, ext)| ext),
+                    Some("png" | "jpg" | "jpeg" | "gif" | "webp" | "svg")
+                );
+                if !is_image {
+                    continue;
+                }
+                let data_reply = source.data(workspace, attachment_id);
+                let target = target.clone();
+                crate::shared::backend::settle(this, cx, data_reply, move |_, bytes, cx| {
+                    if let Ok(Some(bytes)) = bytes
+                        && let crate::shared::preview::Rendered::Image(image, _, _) =
+                            crate::shared::preview::attached_image(bytes)
+                    {
+                        target.update(cx, |view, cx| {
+                            view.insert_attachment_image(key, image, cx);
+                        });
+                    }
+                });
+            }
+        });
     }
 
     /// What shows in place of a document of a plugin-defined type whose
@@ -929,12 +976,36 @@ impl<B: Hooks> Workbench<B> {
         let Some(host) = self.plugin_host() else {
             return;
         };
+        let workspace_id = self.workspace.map(|ws| ws.encode());
+        let editable = self.workspace.is_some_and(|ws| self.can_edit_in(ws));
         let document = self.active_document(cx).map(|(_, document)| document);
         let id = format!("plugin-pane-{}-{}", pane.plugin, pane.id);
         let (plugin, view_id) = (pane.plugin.clone(), pane.id.clone());
-        let view = cx.new(|cx| PluginView::open(host, plugin, view_id, "pane", document, id, cx));
+        let view = cx.new(|cx| {
+            PluginView::open_pane(
+                host,
+                plugin,
+                view_id,
+                workspace_id,
+                document,
+                editable,
+                id,
+                cx,
+            )
+        });
+        let name_reply = self.backend.own_display_name();
+        let target = view.clone();
+        crate::shared::backend::settle(self, cx, name_reply, move |_, result, cx| {
+            if let Ok(name) = result {
+                target.update(cx, |view, _| view.set_author(name));
+            }
+        });
         self.watch_view(&view, cx);
+        let pane_view = view.clone();
         self.plugins.panes.push((pane, view));
+        if let Some((workspace, resource)) = self.plugin_view_document(&pane_view) {
+            self.refresh_plugin_view_attachments(workspace, resource, &pane_view, cx);
+        }
         cx.notify();
     }
 
@@ -958,13 +1029,15 @@ impl<B: Hooks> Workbench<B> {
                 self.send_event("document.opened", Some(document), cx);
             }
         }
+        let workspace_id = self.workspace.map(|ws| ws.encode());
+        let editable = self.workspace.is_some_and(|ws| self.can_edit_in(ws));
         let document = self.active_document(cx).map(|(_, document)| document);
         for (_, view) in self.plugins.panes.clone() {
             view.update(cx, |view, cx| {
                 if saved && view.document() == document.as_deref() {
                     view.reopen(cx);
                 } else {
-                    view.set_document(document.clone(), cx);
+                    view.set_pane_context(workspace_id.clone(), document.clone(), editable, cx);
                 }
             });
         }

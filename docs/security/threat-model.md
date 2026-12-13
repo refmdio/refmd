@@ -236,8 +236,11 @@ plugins, so the clients treat what they contain as untrusted:
   or `mailto` link opens only after the user confirms it in a dialog that
   shows the whole address; addresses with user information, control
   characters, or invisible formatting characters are refused. Every other
-  link, such as `javascript:` or `file:`, is refused. A plugin's view opens
-  only addresses of origins the plugin was granted.
+  link, such as `javascript:` or `file:`, is refused. A third-party plugin's
+  view opens only addresses of origins the plugin was granted; official
+  bundled document-type plugins rendering user documents inside
+  `refmd-markdown` follow the same confirmation-dialog and attachment policy
+  as standard Markdown views.
 - Images are drawn only from data carried in the content or in attachments,
   never fetched from other servers, which would learn who reads the document
   and when. SVG images are sanitized as for plugins (plugins, section 5.8)

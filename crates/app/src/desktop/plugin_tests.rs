@@ -1339,13 +1339,25 @@ fn official_plugin_bases_queries_documents_and_switches_views(cx: &mut TestAppCo
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             let has_view = window.try_find("plugin-document-view").is_some();
-            let has_tab = window.try_find("plugin-view-kanban").is_some();
+            let has_views_btn = window.try_find("plugin-toggle-views").is_some();
             let has_err = window.try_find("plugin-error").is_some();
-            has_view && has_tab && !has_err
+            has_view && has_views_btn && !has_err
         })
         .unwrap()
     });
-    // Switch to kanban view and verify it persists to the document.
+    // Open the view selector popover and switch to Kanban layout.
+    cx.update_window(handle, |_, window, cx| {
+        window.click("plugin-toggle-views", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    settle(cx, "bases view selector popover to open", &|cx| {
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.try_find("plugin-view-kanban").is_some()
+        })
+        .unwrap()
+    });
     cx.update_window(handle, |_, window, cx| {
         window.click("plugin-view-kanban", cx);
         window.render_frame(cx);
@@ -1408,19 +1420,19 @@ fn official_plugin_canvas_renders_board_and_adds_card(cx: &mut TestAppContext) {
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             let has_view = window.try_find("plugin-document-view").is_some();
-            let has_add = window.try_find("plugin-add-card").is_some();
+            let has_add = window.try_find("dock-add-card").is_some();
             let has_err = window.try_find("plugin-error").is_some();
             has_view && has_add && !has_err
         })
         .unwrap()
     });
-    // Click add-card and verify new shapes are saved to the document.
+    // Click add-card in the bottom-center dock and verify a JSON Canvas text node is persisted.
     cx.update_window(handle, |_, window, cx| {
-        window.click("plugin-add-card", cx);
+        window.click("dock-add-card", cx);
         window.render_frame(cx);
     })
     .unwrap();
-    settle(cx, "canvas add-card to persist new shape", &|cx| {
+    settle(cx, "canvas add-card to persist new text node", &|cx| {
         cx.update_window(handle, |_, window, cx| window.render_frame(cx))
             .unwrap();
         let text = engine
@@ -1428,6 +1440,6 @@ fn official_plugin_canvas_renders_board_and_adds_card(cx: &mut TestAppContext) {
             .unwrap()
             .document_text(workspace, canvas_doc)
             .unwrap_or_default();
-        text.contains("card-2") && text.contains("Note card")
+        text.contains("\"type\": \"text\"") || text.contains("\"type\":\"text\"")
     });
 }

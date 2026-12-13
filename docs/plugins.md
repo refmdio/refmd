@@ -624,7 +624,7 @@ These elements are parts the client draws itself:
 | Element | Attributes | What it is |
 | --- | --- | --- |
 | `refmd-icon` | `name`, a Lucide icon of the clients' set (section 4); `label`, optional | An icon in the color of the text around it, named by `label` for screen readers, or decorative without it |
-| `refmd-markdown` | `document`, optional, the document its links and attachments belong to; `marks`, optional, a regular expression, with `mark-class` | Markdown, the element's text, drawn as the client draws the view of a document. Text matching `marks`, outside code, is drawn with the class `mark-class`, and, when the element has an `id`, a click on it sends a `click` event whose `target` is the element's `id` and whose `value` is the matched text, as for tags in an entry |
+| `refmd-markdown` | `document`, optional, the document its links and attachments belong to; `marks`, optional, a regular expression, with `mark-class`; `data-events="checkbox dblclick"` | Markdown, the element's text, drawn as the client draws the view of a document. Text matching `marks`, outside code and URLs/links, is drawn with the class `mark-class`, and, when the element has an `id`, a click on it sends a `click` event whose `target` is the element's `id` and whose `value` is the matched text, as for tags in an entry. With `data-events="checkbox"`, clicking a task-list checkbox sends a `checkbox` event with `{"index", "checked"}`. |
 | `refmd-list` | `items`, the name of an array in the data; `template`; `key`, the name of each item's identifier | A long list, drawn as it is scrolled: the client fills `template` with each item it shows, as the variable `item`, so that a list of thousands of items costs only what is visible. Updates add, replace, and remove items by their key (section 5.9) |
 | `refmd-editor` | `document`, a document the plugin may read; or `id` and `value`, a field | The client's Markdown editor: of a document, with collaboration, or as a field whose value is Markdown, which sends `change` and `input` as other fields |
 | `refmd-timer` | `from` or `until`, a time in milliseconds since 1970-01-01T00:00:00Z; `format`, `strftime` fields | The time elapsed since `from`, or left until `until`, updated by the client every second; it sends `end` when a countdown reaches zero |
@@ -639,7 +639,11 @@ linear in the text, at most 1 KiB long.
 - **Links.** `href` is a link to a RefMD document, `refmd:` followed by its
   identifier, which opens it, or an `https:` address of an origin the plugin
   was granted, which opens after the user confirms it, as other links do
-  (threat model, C11). Other addresses are refused.
+  (threat model, C11). Other addresses are refused. Inside `refmd-markdown`
+  rendered by official bundled document-type plugins for a user document
+  (such as Journal, Slides, or Canvas), links follow the standard document
+  policy (confirmation dialog for `http`/`https`/`mailto`, `[[wikilinks]]`,
+  and attachments of the open document).
 - **Images.** `src` is a `data:` URL of a PNG, JPEG, GIF, WebP, or SVG image,
   or `attachment:` followed by an attachment of a document the plugin may
   read; `svg` elements are inline SVG. The client never fetches an image from
@@ -682,20 +686,25 @@ view of all documents shows, or an event of one view changes another.
 
 ### 5.10 Drawing surface
 
-`refmd-canvas` is a surface of shapes that the user draws and moves, such as
-a whiteboard or a diagram. Its `shapes` attribute names an array in the
-data, of shapes with an `id`, a `kind` (`path`, `line`, `arrow`, `rect`,
-`ellipse`, `text`, or `image`), points or a position and size, and `stroke`,
-`fill`, `width`, `text`, and `src` where the kind has them; `tools` lists the
-tools offered: `select`, `pen`, `line`, `arrow`, `rect`, `ellipse`, `text`,
-and `eraser`.
+`refmd-canvas` is an infinite canvas and drawing surface, such as a whiteboard
+or a JSON Canvas board. It supports two modes (and both together):
 
-The client draws the shapes and handles drawing locally: strokes follow the
-pointer or pen, with its pressure, and the user pans, zooms, selects, moves,
-and resizes shapes, with the arrow keys as with the pointer. When a stroke or
-a move ends, it sends `shapes` events with `{"added", "changed", "removed"}`,
-which the plugin stores, as in its document, and answers with updates.
-Shapes with text are read by screen readers in their order.
+- **JSON Canvas mode (`nodes`, `edges`, `editable`):** `nodes` and `edges`
+  name arrays in the data following JSON Canvas 1.0 (`text` Markdown cards,
+  `file` workspace document cards, and `group` containers that carry nested
+  nodes, connected by cubic Bezier `edges` with side handles, directional
+  arrows, colors, and labels). The client handles pan/zoom (wheel/pinch and
+  fit-to-view), double-click card creation and inline editing, 8-direction
+  resizing, box marquee and `Shift`-click multi-selection, smart snap guides,
+  alignment/distribution, undo/redo, and copy/paste locally, emitting atomic
+  `board` events (`{"nodes", "edges", "shapes"}`), `open-file`, and
+  `request-add-file`.
+- **Freehand shapes (`shapes`, `tools`):** `shapes` names an array of vector
+  shapes (`path`, `line`, `arrow`, `rect`, `ellipse`, `text`, or `image`),
+  and `tools` lists tools (`select`, `pan`, `pen`, `line`, `arrow`, `rect`,
+  `ellipse`, `text`, `eraser`). In shapes-only mode it emits `shapes` delta
+  events (`{"added", "changed", "removed"}`). Shapes with text are read by
+  screen readers in their order.
 
 ### 5.11 Accessibility
 

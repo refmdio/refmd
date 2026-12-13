@@ -118,6 +118,7 @@ impl PluginView {
                 } else {
                     self.markup = nodes;
                     self.data = data;
+                    self.data_revision = self.data_revision.wrapping_add(1);
                     self.error = None;
                 }
             }

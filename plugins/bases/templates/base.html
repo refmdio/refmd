@@ -1,94 +1,785 @@
-<section class="bases-root">
+<section class="bases-root{% if embedded %} embedded{% endif %}">
+  {% if not embedded %}
   <header class="bases-toolbar">
-    <div class="bases-views">
-      <button id="view-table" class="bases-tab {% if view == 'table' %}active{% endif %}" data-click="view-table">{{ t('table') }}</button>
-      <button id="view-cards" class="bases-tab {% if view == 'cards' %}active{% endif %}" data-click="view-cards">{{ t('cards') }}</button>
-      <button id="view-kanban" class="bases-tab {% if view == 'kanban' %}active{% endif %}" data-click="view-kanban">{{ t('kanban') }}</button>
+    <div class="bases-toolbar-left">
+      <button id="toggle-views" class="bases-ghost-btn bases-view-trigger{% if show_views %} active{% endif %}" title="{{ t('views') }}" aria-label="{{ t('views') }}">
+        <refmd-icon name="{{ layout_icon }}"></refmd-icon>
+        <span class="bases-view-trigger-name">{{ view_name }}</span>
+        <refmd-icon name="chevron-down"></refmd-icon>
+      </button>
     </div>
-    <div class="bases-controls">
-      <input id="search" class="bases-search" type="text" value="{{ search }}" placeholder="{{ t('search') }}" data-input="search" />
+
+    <div class="bases-toolbar-right">
+      <button id="toggle-results" class="bases-ghost-btn{% if show_results or is_limited %} active{% endif %}" title="{{ t('results') }}">
+        <span>{% if is_limited %}{{ count }} / {{ matched_count }}{% else %}{{ count }}{% endif %} {{ t('results') }}</span>
+        <refmd-icon name="chevron-down"></refmd-icon>
+      </button>
+
+      <button id="toggle-sort" class="bases-ghost-btn{% if show_sort or sort_count %} active{% endif %}" title="{{ t('sort') }}">
+        <refmd-icon name="arrow-up-down"></refmd-icon>
+        <span>{{ t('sort') }}</span>
+        {% if sort_count %}<span class="bases-badge">{{ sort_count }}</span>{% endif %}
+      </button>
+
       {% if view == 'kanban' %}
-      <input id="group-by" class="bases-group-input" type="text" value="{{ group_by }}" placeholder="{{ t('group_by') }}" data-change="group-by" />
+      <button id="toggle-group" class="bases-ghost-btn{% if show_group %} active{% endif %}" title="{{ t('group_by') }}">
+        <refmd-icon name="layers"></refmd-icon>
+        <span>{{ t('group') }}: {{ group_by_label }}</span>
+      </button>
       {% endif %}
-      <button id="refresh" class="bases-btn" data-click="refresh">{{ t('refresh') }}</button>
+
+      <button id="toggle-filters" class="bases-ghost-btn{% if show_filters or filter_count %} active{% endif %}" title="{{ t('filter') }}">
+        <refmd-icon name="list-filter"></refmd-icon>
+        <span>{{ t('filter') }}</span>
+        {% if filter_count %}<span class="bases-badge">{{ filter_count }}</span>{% endif %}
+      </button>
+
+      <button id="toggle-columns" class="bases-ghost-btn{% if show_columns or custom_columns %} active{% endif %}" title="{{ t('properties') }}">
+        <refmd-icon name="sliders-horizontal"></refmd-icon>
+        <span>{{ t('properties') }}</span>
+      </button>
+
+      {% if show_search %}
+      <div class="bases-search-wrap">
+        <input id="search" class="bases-search" type="search" value="{{ search }}" placeholder="{{ t('search') }}" data-events="input" />
+        <button id="clear-search" class="bases-icon-btn" title="{{ t('clear_search') }}" aria-label="{{ t('clear_search') }}"><refmd-icon name="x"></refmd-icon></button>
+      </div>
+      {% else %}
+      <button id="toggle-search" class="bases-ghost-btn bases-ghost-icon" title="{{ t('search') }}" aria-label="{{ t('search') }}"><refmd-icon name="search"></refmd-icon></button>
+      {% endif %}
+
+      {% if editable %}
+      <button id="create-note" class="bases-btn bases-primary" title="{{ t('new_note') }}">
+        <refmd-icon name="plus"></refmd-icon>
+        <span>{{ t('new') }}</span>
+      </button>
+      {% endif %}
     </div>
   </header>
-
-  <div class="bases-meta">
-    <span class="bases-summary">{{ count }} / {{ total_count }} {{ t('count') }}{% if tasks_summary %} · {{ t('tasks') }} {{ tasks_summary }}{% endif %}</span>
-    {% if tags %}
-    <div class="bases-tags">
-      <button id="tag-all" class="bases-chip {% if not tag %}active{% endif %}" data-click="tag-all">{{ t('all_tags') }}</button>
-      {% for item in tags %}
-      <button id="tag:{{ item.name }}" class="bases-chip {% if item.selected %}active{% endif %}" data-click="tag:{{ item.name }}">#{{ item.name }}</button>
-      {% endfor %}
-    </div>
-    {% endif %}
-  </div>
-
-  {% if needs_grant %}
-  <div class="bases-banner">{{ t('grant_hint') }}</div>
-  {% elif not rows %}
-  <div class="bases-empty">{{ t('empty') }}</div>
-  {% elif view == 'table' %}
-  <div class="bases-table">
-    <div class="bases-row bases-header">
-      <button id="sort:title" class="bases-col bases-col-title bases-sort" data-click="sort:title">{{ t('title') }}</button>
-      {% for col in columns %}
-      <button id="sort:{{ col }}" class="bases-col bases-sort" data-click="sort:{{ col }}">{{ col }}</button>
-      {% endfor %}
-      <button id="sort:tasks" class="bases-col bases-col-sm bases-sort" data-click="sort:tasks">{{ t('tasks') }}</button>
-    </div>
-    {% for row in rows %}
-    <div class="bases-row">
-      <button id="open:{{ row.document }}" class="bases-col bases-col-title bases-link" data-click="open:{{ row.document }}">{{ row.title }}</button>
-      {% for cell in row.cells %}
-      <span class="bases-col">{{ cell.value }}</span>
-      {% endfor %}
-      <span class="bases-col bases-col-sm bases-muted">{{ row.tasks }}</span>
-    </div>
-    {% endfor %}
-  </div>
-  {% elif view == 'cards' %}
-  <div class="bases-cards">
-    {% for row in rows %}
-    <article class="bases-card">
-      <button id="open:{{ row.document }}" class="bases-card-title" data-click="open:{{ row.document }}">{{ row.title }}</button>
-      <div class="bases-card-path">{{ row.path }}</div>
-      {% for cell in row.cells %}
-      {% if cell.value %}
-      <div class="bases-card-prop">
-        <span class="bases-card-key">{{ cell.key }}</span>
-        <span class="bases-card-val">{{ cell.value }}</span>
-      </div>
-      {% endif %}
-      {% endfor %}
-      {% if row.tasks %}
-      <div class="bases-card-foot">{{ t('tasks') }}: {{ row.tasks }}</div>
-      {% endif %}
-    </article>
-    {% endfor %}
-  </div>
   {% else %}
-  <div class="bases-kanban">
-    {% for group in groups %}
-    <div class="bases-lane">
-      <div class="bases-lane-head">
-        <span class="bases-lane-name">{{ group.name }}</span>
-        <span class="bases-lane-count">{{ group.count }}</span>
+  <header class="bases-embed-header">
+    <div class="bases-embed-title">
+      <refmd-icon name="{{ layout_icon }}"></refmd-icon>
+      <span>{{ view_name }}</span>
+    </div>
+    <span class="bases-embed-count">{% if is_limited %}{{ count }} / {{ matched_count }}{% else %}{{ count }}{% endif %} {{ t('count') }}</span>
+  </header>
+  {% endif %}
+
+  {% if show_views %}
+  <div id="popover-panel" class="bases-popover bases-popover-left" data-keys="Escape">
+    <div class="bases-popover-section">
+      <div class="bases-popover-top">
+        <span class="bases-popover-heading">{{ t('views') }}</span>
+        <button id="close-popovers" class="bases-icon-btn" title="{{ t('close') }}" aria-label="{{ t('close') }}"><refmd-icon name="x"></refmd-icon></button>
       </div>
-      <div class="bases-lane-items">
-        {% for item in group.items %}
-        <button id="open:{{ item.document }}" class="bases-kanban-card" data-click="open:{{ item.document }}">
-          <span class="bases-kanban-title">{{ item.title }}</span>
-          {% if item.tasks %}
-          <span class="bases-kanban-meta">{{ t('tasks') }} {{ item.tasks }}</span>
-          {% endif %}
+      <div class="bases-view-list">
+        {% for v in views %}
+        <button id="vtab:{{ v.index }}" class="bases-menu-item{% if v.active %} active{% endif %}">
+          <span class="bases-menu-item-left">
+            <refmd-icon name="{{ v.layout_icon }}"></refmd-icon>
+            <span>{{ v.name }}</span>
+          </span>
+          {% if v.active %}<refmd-icon name="check"></refmd-icon>{% endif %}
         </button>
         {% endfor %}
       </div>
+      {% if editable %}
+      <div class="bases-popover-row bases-add-view-row">
+        <span class="bases-field-label">{{ t('add_view') }}</span>
+        <div class="bases-seg-group">
+          <button id="add-view-table" class="bases-seg-btn" title="{{ t('table') }}"><refmd-icon name="table"></refmd-icon> {{ t('table') }}</button>
+          <button id="add-view-cards" class="bases-seg-btn" title="{{ t('cards') }}"><refmd-icon name="layout-grid"></refmd-icon> {{ t('cards') }}</button>
+          <button id="add-view-list" class="bases-seg-btn" title="{{ t('list') }}"><refmd-icon name="list"></refmd-icon> {{ t('list') }}</button>
+          <button id="add-view-kanban" class="bases-seg-btn" title="{{ t('kanban') }}"><refmd-icon name="square-kanban"></refmd-icon> {{ t('kanban') }}</button>
+        </div>
+      </div>
+      {% endif %}
+    </div>
+
+    <hr class="bases-divider" />
+
+    <div class="bases-popover-section">
+      <div class="bases-popover-heading">{{ t('view_settings') }}</div>
+      <div class="bases-popover-row">
+        <span class="bases-field-label">{{ t('layout') }}</span>
+        <div class="bases-seg-group">
+          <button id="view-table" class="bases-seg-btn{% if view == 'table' %} active{% endif %}"><refmd-icon name="table"></refmd-icon> {{ t('table') }}</button>
+          <button id="view-cards" class="bases-seg-btn{% if view == 'cards' %} active{% endif %}"><refmd-icon name="layout-grid"></refmd-icon> {{ t('cards') }}</button>
+          <button id="view-list" class="bases-seg-btn{% if view == 'list' %} active{% endif %}"><refmd-icon name="list"></refmd-icon> {{ t('list') }}</button>
+          <button id="view-kanban" class="bases-seg-btn{% if view == 'kanban' %} active{% endif %}"><refmd-icon name="square-kanban"></refmd-icon> {{ t('kanban') }}</button>
+        </div>
+      </div>
+
+      {% if editable %}
+      <div class="bases-popover-row">
+        {% if renaming_view %}
+        <form id="rename-view-form" class="bases-inline-form" data-keys="Escape">
+          <input id="rename-view-input" class="bases-input bases-input-grow" type="text" value="{{ rename_view_draft }}" placeholder="{{ t('view_name_placeholder') }}" />
+          <button id="rename-view-save" class="bases-btn bases-primary" type="submit">{{ t('save') }}</button>
+          <button id="rename-view-cancel" class="bases-btn" type="button">{{ t('cancel') }}</button>
+        </form>
+        {% elif confirm_delete_view %}
+        <div class="bases-inline-form">
+          <button id="confirm-delete-view" class="bases-btn bases-btn-danger">{{ t('confirm_delete_view') }}</button>
+          <button id="cancel-delete-view" class="bases-btn">{{ t('cancel') }}</button>
+        </div>
+        {% else %}
+        <div class="bases-action-row">
+          <button id="rename-view-start" class="bases-btn"><refmd-icon name="pencil"></refmd-icon> {{ t('rename_view') }}</button>
+          <button id="duplicate-view" class="bases-btn"><refmd-icon name="copy"></refmd-icon> {{ t('duplicate_view') }}</button>
+          {% if can_delete_view %}
+          <button id="delete-view" class="bases-btn bases-btn-subtle-danger"><refmd-icon name="trash"></refmd-icon> {{ t('delete_view') }}</button>
+          {% endif %}
+        </div>
+        {% endif %}
+      </div>
+      {% endif %}
+
+      {% if view == 'table' %}
+      <div class="bases-setting-row">
+        <span class="bases-field-label">{{ t('row_height') }}</span>
+        <select id="table-row-height" value="{{ row_height }}">
+          <option value="short">{{ t('height_short') }}</option>
+          <option value="medium">{{ t('height_medium') }}</option>
+          <option value="tall">{{ t('height_tall') }}</option>
+        </select>
+      </div>
+      {% elif view == 'cards' %}
+      <div class="bases-setting-row">
+        <span class="bases-field-label">{{ t('card_size') }}</span>
+        <select id="card-size" value="{{ card_size }}">
+          <option value="sm">{{ t('size_sm') }}</option>
+          <option value="md">{{ t('size_md') }}</option>
+          <option value="lg">{{ t('size_lg') }}</option>
+        </select>
+      </div>
+      <div class="bases-setting-row">
+        <span class="bases-field-label">{{ t('image_property') }}</span>
+        <select id="card-image-prop" value="{{ card_image_prop }}">
+          <option value="">{{ t('none') }}</option>
+          {% for prop in card_image_props %}
+          <option value="{{ prop }}">{{ prop }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="bases-setting-row">
+        <span class="bases-field-label">{{ t('image_fit') }}</span>
+        <select id="card-image-fit" value="{{ card_image_fit }}">
+          <option value="cover">{{ t('fit_cover') }}</option>
+          <option value="contain">{{ t('fit_contain') }}</option>
+        </select>
+      </div>
+      <div class="bases-setting-row">
+        <span class="bases-field-label">{{ t('image_ratio') }}</span>
+        <select id="card-image-ratio" value="{{ card_image_ratio }}">
+          <option value="16/9">16:9</option>
+          <option value="3/2">3:2</option>
+          <option value="4/3">4:3</option>
+          <option value="1/1">1:1</option>
+        </select>
+      </div>
+      {% elif view == 'list' %}
+      <div class="bases-setting-row">
+        <span class="bases-field-label">{{ t('list_markers') }}</span>
+        <select id="list-markers" value="{{ list_markers }}">
+          <option value="bullet">{{ t('markers_bullet') }}</option>
+          <option value="number">{{ t('markers_number') }}</option>
+          <option value="none">{{ t('markers_none') }}</option>
+        </select>
+      </div>
+      <div class="bases-setting-row">
+        <span class="bases-field-label">{{ t('indent_properties') }}</span>
+        <input id="list-indent:{{ cb_epoch }}" type="checkbox" {% if list_indent_properties %}checked{% endif %} />
+      </div>
+      {% elif view == 'kanban' %}
+      <div class="bases-setting-row">
+        <span class="bases-field-label">{{ t('group_by') }}</span>
+        <select id="view-group-by" value="{{ group_by }}">
+          {% for opt in group_fields %}
+          <option value="{{ opt.value }}">{{ opt.label }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="bases-setting-row">
+        <span class="bases-field-label">{{ t('group_order') }}</span>
+        <select id="view-group-order" value="{{ group_order }}">
+          <option value="asc">{{ t('order_asc') }}</option>
+          <option value="desc">{{ t('order_desc') }}</option>
+        </select>
+      </div>
+      {% endif %}
+    </div>
+  </div>
+  {% endif %}
+
+  {% if show_results %}
+  <div id="popover-panel" class="bases-popover bases-popover-right bases-popover-sm" data-keys="Escape">
+    <div class="bases-popover-top">
+      <span class="bases-popover-heading">{{ t('results') }}</span>
+      <button id="close-popovers" class="bases-icon-btn" title="{{ t('close') }}" aria-label="{{ t('close') }}"><refmd-icon name="x"></refmd-icon></button>
+    </div>
+    <div class="bases-setting-row">
+      <span class="bases-field-label">{{ t('limit') }}</span>
+      <select id="results-limit" value="{{ limit_value }}">
+        <option value="">{{ t('limit_all') }}</option>
+        <option value="10">10</option>
+        <option value="25">25</option>
+        <option value="50">50</option>
+        <option value="100">100</option>
+      </select>
+    </div>
+    <div class="bases-setting-row">
+      <span class="bases-muted">{{ count }} / {{ total_count }} {{ t('count') }}{% if tasks_summary %} · {{ t('tasks') }} {{ tasks_summary }}{% endif %}</span>
+      <button id="refresh" class="bases-btn"><refmd-icon name="refresh-cw"></refmd-icon> {{ t('refresh') }}</button>
+    </div>
+  </div>
+  {% endif %}
+
+  {% if show_sort %}
+  <div id="popover-panel" class="bases-popover bases-popover-right" data-keys="Escape">
+    <div class="bases-popover-top">
+      <span class="bases-popover-heading">{{ t('sort') }}</span>
+      <button id="close-popovers" class="bases-icon-btn" title="{{ t('close') }}" aria-label="{{ t('close') }}"><refmd-icon name="x"></refmd-icon></button>
+    </div>
+    {% for s in sorts %}
+    <div class="bases-rule-row">
+      <select id="sort-field:{{ s.index }}" value="{{ s.field }}">
+        {% for opt in sort_fields %}
+        <option value="{{ opt.value }}">{{ opt.label }}</option>
+        {% endfor %}
+      </select>
+      <button id="sort-dir:{{ s.index }}" class="bases-btn">
+        {% if s.desc %}
+        <refmd-icon name="arrow-down"></refmd-icon> {{ t('sort_desc') }}
+        {% else %}
+        <refmd-icon name="arrow-up"></refmd-icon> {{ t('sort_asc') }}
+        {% endif %}
+      </button>
+      <button id="sort-remove:{{ s.index }}" class="bases-icon-btn" title="{{ t('remove') }}" aria-label="{{ t('remove') }}"><refmd-icon name="x"></refmd-icon></button>
     </div>
     {% endfor %}
+    <div class="bases-popover-row">
+      <button id="sort-add" class="bases-btn"><refmd-icon name="plus"></refmd-icon> {{ t('add_sort') }}</button>
+    </div>
+  </div>
+  {% endif %}
+
+  {% if show_group %}
+  <div id="popover-panel" class="bases-popover bases-popover-right bases-popover-sm" data-keys="Escape">
+    <div class="bases-popover-top">
+      <span class="bases-popover-heading">{{ t('group_by') }}</span>
+      <button id="close-popovers" class="bases-icon-btn" title="{{ t('close') }}" aria-label="{{ t('close') }}"><refmd-icon name="x"></refmd-icon></button>
+    </div>
+    <div class="bases-setting-row">
+      <span class="bases-field-label">{{ t('property_name') }}</span>
+      <select id="group-by-select" value="{{ group_by }}">
+        {% for opt in group_fields %}
+        <option value="{{ opt.value }}">{{ opt.label }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="bases-setting-row">
+      <span class="bases-field-label">{{ t('group_order') }}</span>
+      <select id="group-order-select" value="{{ group_order }}">
+        <option value="asc">{{ t('order_asc') }}</option>
+        <option value="desc">{{ t('order_desc') }}</option>
+      </select>
+    </div>
+  </div>
+  {% endif %}
+
+  {% if show_filters %}
+  <div id="popover-panel" class="bases-popover bases-popover-right bases-popover-wide" data-keys="Escape">
+    <div class="bases-popover-top">
+      <span class="bases-popover-heading">{{ t('filter') }}</span>
+      <div class="bases-popover-top-actions">
+        {% if filter_count %}
+        <button id="filter-clear-all" class="bases-ghost-btn bases-ghost-sm">{{ t('clear_filters') }}</button>
+        {% endif %}
+        <button id="close-popovers" class="bases-icon-btn" title="{{ t('close') }}" aria-label="{{ t('close') }}"><refmd-icon name="x"></refmd-icon></button>
+      </div>
+    </div>
+
+    <div class="bases-scope-row">
+      <div class="bases-scope-item">
+        <span class="bases-field-label">{{ t('folder') }}</span>
+        <select id="filter-folder-select" value="{{ folder }}">
+          <option value="">{{ t('all_folders') }}</option>
+          {% for f in folders %}
+          <option value="{{ f.name }}">{{ f.name }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="bases-scope-item">
+        <span class="bases-field-label">{{ t('tag') }}</span>
+        <select id="filter-tag-select" value="{{ tag }}">
+          <option value="">{{ t('all_tags') }}</option>
+          {% for item in tags %}
+          <option value="{{ item.name }}">#{{ item.name }}</option>
+          {% endfor %}
+        </select>
+      </div>
+    </div>
+
+    {% if filters %}
+    <div class="bases-popover-row">
+      <button id="filter-mode" class="bases-chip active">{{ filter_mode_label }}</button>
+    </div>
+    <div class="bases-rule-list">
+      {% for f in filters %}
+      <div class="bases-rule-row">
+        <select id="frule-field:{{ f.index }}" value="{{ f.field }}">
+          {% for opt in f.field_options %}
+          <option value="{{ opt.value }}">{{ opt.label }}</option>
+          {% endfor %}
+        </select>
+        <select id="frule-op:{{ f.index }}" value="{{ f.op_key }}">
+          <option value="contains">{{ t('op_contains') }}</option>
+          <option value="equals">{{ t('op_equals') }}</option>
+          <option value="not_equals">{{ t('op_not_equals') }}</option>
+          <option value="is_empty">{{ t('op_is_empty') }}</option>
+          <option value="is_not_empty">{{ t('op_is_not_empty') }}</option>
+          <option value="greater_than">{{ t('op_gt') }}</option>
+          <option value="less_than">{{ t('op_lt') }}</option>
+        </select>
+        {% if f.needs_value %}
+        <input id="frule-val:{{ f.index }}" class="bases-input bases-input-grow" type="text" value="{{ f.value }}" placeholder="{{ t('filter_value') }}" data-events="input" />
+        {% endif %}
+        <button id="filter-remove:{{ f.index }}" class="bases-icon-btn" title="{{ t('remove') }}" aria-label="{{ t('remove') }}"><refmd-icon name="x"></refmd-icon></button>
+      </div>
+      {% endfor %}
+    </div>
+    {% endif %}
+
+    <form id="filter-form" class="bases-rule-row bases-filter-add-row">
+      <select id="filter-field-select" value="{{ draft_filter_field_select }}">
+        {% for opt in filter_fields %}
+        <option value="{{ opt.value }}">{{ opt.label }}</option>
+        {% endfor %}
+        <option value="__custom__">{{ t('custom_property') }}</option>
+      </select>
+      {% if draft_filter_field_select == '__custom__' %}
+      <input id="filter-field" class="bases-input bases-input-sm" type="text" value="{{ draft_filter_field }}" placeholder="{{ t('property_name') }}" />
+      {% endif %}
+      <select id="filter-op" value="{{ draft_filter_op }}">
+        <option value="contains">{{ t('op_contains') }}</option>
+        <option value="equals">{{ t('op_equals') }}</option>
+        <option value="not_equals">{{ t('op_not_equals') }}</option>
+        <option value="is_empty">{{ t('op_is_empty') }}</option>
+        <option value="is_not_empty">{{ t('op_is_not_empty') }}</option>
+        <option value="greater_than">{{ t('op_gt') }}</option>
+        <option value="less_than">{{ t('op_lt') }}</option>
+      </select>
+      {% if draft_filter_needs_value %}
+      <input id="filter-value" class="bases-input bases-input-grow" type="text" value="{{ draft_filter_value }}" placeholder="{{ t('filter_value') }}" />
+      {% endif %}
+      <button id="filter-add" class="bases-btn" type="submit"><refmd-icon name="plus"></refmd-icon> {{ t('add_filter') }}</button>
+    </form>
+  </div>
+  {% endif %}
+
+  {% if show_columns %}
+  <div id="popover-panel" class="bases-popover bases-popover-right" data-keys="Escape">
+    <div class="bases-popover-top">
+      <span class="bases-popover-heading">{{ t('properties') }}</span>
+      <div class="bases-popover-top-actions">
+        <button id="col-auto" class="bases-chip{% if not custom_columns %} active{% endif %}">{{ t('auto_columns') }}</button>
+        <button id="close-popovers" class="bases-icon-btn" title="{{ t('close') }}" aria-label="{{ t('close') }}"><refmd-icon name="x"></refmd-icon></button>
+      </div>
+    </div>
+
+    <input id="prop-search" class="bases-input" type="search" value="{{ prop_search }}" placeholder="{{ t('search_properties') }}" data-events="input" />
+
+    {% if visible_props %}
+    <div class="bases-prop-section">
+      <div class="bases-prop-subhead">{{ t('visible_properties') }}</div>
+      {% for p in visible_props %}
+      <div class="bases-prop-row">
+        <div class="bases-prop-left">
+          <input id="prop-vis:{{ p.col_idx }}:{{ cb_epoch }}" type="checkbox" checked />
+          <span class="bases-prop-name">{{ p.label }}</span>
+        </div>
+        <div class="bases-prop-order">
+          <button id="col-up:{{ p.col_idx }}" class="bases-icon-btn" {% if p.is_first %}disabled{% endif %} title="{{ t('move_up') }}" aria-label="{{ t('move_up') }}"><refmd-icon name="chevron-up"></refmd-icon></button>
+          <button id="col-down:{{ p.col_idx }}" class="bases-icon-btn" {% if p.is_last %}disabled{% endif %} title="{{ t('move_down') }}" aria-label="{{ t('move_down') }}"><refmd-icon name="chevron-down"></refmd-icon></button>
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+    {% endif %}
+
+    {% if hidden_props %}
+    <div class="bases-prop-section">
+      <div class="bases-prop-subhead">{{ t('hidden_properties') }}</div>
+      {% for p in hidden_props %}
+      <div class="bases-prop-row">
+        <div class="bases-prop-left">
+          <input id="prop-hid:{{ p.prop_idx }}:{{ cb_epoch }}" type="checkbox" />
+          <span class="bases-prop-name bases-muted">{{ p.label }}</span>
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+    {% endif %}
+
+    <form id="col-add-form" class="bases-inline-form">
+      <input id="add-col-input" class="bases-input bases-input-grow" type="text" value="{{ draft_column }}" placeholder="{{ t('add_property_placeholder') }}" />
+      <button id="col-add" class="bases-btn" type="submit"><refmd-icon name="plus"></refmd-icon> {{ t('add') }}</button>
+    </form>
+  </div>
+  {% endif %}
+
+  {% if notice %}
+  <div class="bases-notice">{{ t(notice) }}</div>
+  {% endif %}
+
+  {% if needs_grant %}
+  <div class="bases-banner">{{ t('grant_hint') }}</div>
+  {% elif not rows and not (view == 'kanban' and (groups or editable)) %}
+  <div class="bases-empty">{{ t('empty') }}</div>
+  {% elif view == 'table' %}
+  <div id="bases-table-scroll" class="bases-table-scroll">
+    <div class="bases-table bases-density-{{ row_height }}">
+      <div class="bases-row bases-header">
+        {% if not embedded %}
+        <button id="sort:title" class="bases-col bases-col-title bases-sort">{{ t('title') }}{{ title_sort }}</button>
+        {% for col in columns %}
+        <button id="sort:{{ col.index }}" class="bases-col bases-sort">{{ col.label }}{{ col.sort_indicator }}</button>
+        {% endfor %}
+        {% else %}
+        <span class="bases-col bases-col-title">{{ t('title') }}</span>
+        {% for col in columns %}
+        <span class="bases-col">{{ col.label }}</span>
+        {% endfor %}
+        {% endif %}
+      </div>
+
+      {% for row in rows %}
+      <div class="bases-row bases-data-row">
+        {% if embedded %}
+        <a href="refmd:{{ row.document }}" class="bases-col bases-col-title bases-link">{{ row.title }}</a>
+        {% else %}
+        <button id="open:{{ row.row_idx }}" class="bases-col bases-col-title bases-link">{{ row.title }}</button>
+        {% endif %}
+
+        {% for cell in row.cells %}
+          {% if cell.editing %}
+          <form id="cell-form" class="bases-col bases-cell-edit" data-keys="Escape">
+            <input id="cell-input" class="bases-cell-input" type="text" value="{{ edit_cell_value }}" />
+            <button id="cell-cancel" class="bases-icon-btn bases-cell-cancel" type="button" title="{{ t('cancel') }}" aria-label="{{ t('cancel') }}"><refmd-icon name="x"></refmd-icon></button>
+          </form>
+          {% elif cell.is_bool %}
+          <div class="bases-col bases-cell-bool">
+            <input id="cb-bool:{{ cell.row_idx }}:{{ cell.col_idx }}:{{ cb_epoch }}" type="checkbox" {% if cell.checked %}checked{% endif %} {% if not cell.editable %}disabled{% endif %} />
+          </div>
+          {% elif cell.editable %}
+          <button id="cell:{{ cell.row_idx }}:{{ cell.col_idx }}" class="bases-col bases-cell-btn{% if cell.is_number %} bases-cell-num{% endif %}" title="{{ t('click_to_edit') }}">
+            {% if cell.is_list %}
+            <span class="bases-pill-list">
+              {% for item in cell.items %}
+              <span class="bases-pill">{{ item }}</span>
+              {% endfor %}
+            </span>
+            {% elif cell.value %}
+            <span class="bases-cell-text">{{ cell.value }}</span>
+            {% endif %}
+          </button>
+          {% else %}
+          <div class="bases-col bases-cell-ro{% if cell.is_number %} bases-cell-num{% endif %}">
+            {% if cell.is_list %}
+            <span class="bases-pill-list">
+              {% for item in cell.items %}
+              <span class="bases-pill">{{ item }}</span>
+              {% endfor %}
+            </span>
+            {% elif cell.value %}
+            <span class="bases-cell-text">{{ cell.value }}</span>
+            {% endif %}
+          </div>
+          {% endif %}
+        {% endfor %}
+      </div>
+      {% endfor %}
+
+      <div class="bases-row bases-footer">
+        <span class="bases-col bases-col-title bases-muted">{{ count }} {{ t('count') }}</span>
+        {% for s in column_summaries %}
+          {% if editable %}
+          <div class="bases-col bases-summary-col">
+            <button id="sum-btn:{{ s.index }}" class="bases-summary-btn" popovertarget="sum-menu:{{ s.index }}" title="{{ t('summary') }}">
+              {% if s.summary %}{{ s.summary }}{% else %}···{% endif %}
+            </button>
+            <refmd-menu id="sum-menu:{{ s.index }}">
+              <button id="sum:{{ s.index }}:none">{{ t('summary_none') }}</button>
+              <button id="sum:{{ s.index }}:count">{{ t('summary_count') }}</button>
+              <button id="sum:{{ s.index }}:filled">{{ t('summary_filled') }}</button>
+              <button id="sum:{{ s.index }}:empty">{{ t('summary_empty') }}</button>
+              <hr />
+              <button id="sum:{{ s.index }}:sum">{{ t('summary_sum') }}</button>
+              <button id="sum:{{ s.index }}:avg">{{ t('summary_avg') }}</button>
+              <button id="sum:{{ s.index }}:min">{{ t('summary_min') }}</button>
+              <button id="sum:{{ s.index }}:max">{{ t('summary_max') }}</button>
+            </refmd-menu>
+          </div>
+          {% else %}
+          <span class="bases-col bases-muted">{{ s.summary }}</span>
+          {% endif %}
+        {% endfor %}
+      </div>
+    </div>
+  </div>
+  {% elif view == 'cards' %}
+  <div class="bases-cards bases-cards-{{ card_size }}">
+    {% for row in rows %}
+    <article class="bases-card">
+      {% if row.cover_kind == 'color' %}
+      <div class="bases-card-cover bases-ratio-{{ card_image_ratio_slug }}" style="background: {{ row.cover_value }}"></div>
+      {% elif row.cover_kind == 'image' %}
+      <div class="bases-card-cover bases-ratio-{{ card_image_ratio_slug }} bases-fit-{{ card_image_fit }}">
+        <img class="bases-card-img" src="{{ row.cover_value }}" alt="{{ row.title }}" />
+      </div>
+      {% endif %}
+      <div class="bases-card-body">
+        {% if embedded %}
+        <a href="refmd:{{ row.document }}" class="bases-card-title">{{ row.title }}</a>
+        {% else %}
+        <button id="open:{{ row.row_idx }}" class="bases-card-title">{{ row.title }}</button>
+        {% endif %}
+        {% for cell in row.cells %}
+          {% if cell.value or cell.editing %}
+          <div class="bases-card-prop">
+            <span class="bases-card-key">{{ cell.label }}</span>
+            {% if cell.editing %}
+            <form id="cell-form" class="bases-card-val-edit" data-keys="Escape">
+              <input id="cell-input" class="bases-cell-input" type="text" value="{{ edit_cell_value }}" />
+              <button id="cell-cancel" class="bases-icon-btn bases-cell-cancel" type="button" title="{{ t('cancel') }}" aria-label="{{ t('cancel') }}"><refmd-icon name="x"></refmd-icon></button>
+            </form>
+            {% elif cell.is_bool %}
+            <input id="cb-bool:{{ cell.row_idx }}:{{ cell.col_idx }}:{{ cb_epoch }}" type="checkbox" {% if cell.checked %}checked{% endif %} {% if not cell.editable %}disabled{% endif %} />
+            {% elif cell.editable %}
+            <button id="cell:{{ cell.row_idx }}:{{ cell.col_idx }}" class="bases-card-val-btn" title="{{ t('click_to_edit') }}">
+              {% if cell.is_list %}
+              <span class="bases-pill-list">
+                {% for item in cell.items %}
+                <span class="bases-pill">{{ item }}</span>
+                {% endfor %}
+              </span>
+              {% else %}
+              <span>{{ cell.value }}</span>
+              {% endif %}
+            </button>
+            {% else %}
+            <span class="bases-card-val">
+              {% if cell.is_list %}
+              <span class="bases-pill-list">
+                {% for item in cell.items %}
+                <span class="bases-pill">{{ item }}</span>
+                {% endfor %}
+              </span>
+              {% else %}
+              {{ cell.value }}
+              {% endif %}
+            </span>
+            {% endif %}
+          </div>
+          {% endif %}
+        {% endfor %}
+      </div>
+    </article>
+    {% endfor %}
+  </div>
+  {% elif view == 'list' %}
+    {% if list_markers == 'number' %}
+    <ol class="bases-list bases-list-number">
+      {% for row in rows %}
+      <li class="bases-list-item">
+        <div class="bases-list-content{% if list_indent_properties %} indented{% endif %}">
+          {% if embedded %}
+          <a href="refmd:{{ row.document }}" class="bases-link bases-list-title">{{ row.title }}</a>
+          {% else %}
+          <button id="open:{{ row.row_idx }}" class="bases-link bases-list-title">{{ row.title }}</button>
+          {% endif %}
+          {% if row.non_empty_cells %}
+          <div class="bases-list-props{% if list_indent_properties %} indented{% endif %}">
+            {% for cell in row.non_empty_cells %}
+              {% if list_indent_properties %}
+              <div class="bases-list-prop-line">
+                <span class="bases-list-prop-key">{{ cell.label }}:</span>
+                {% if cell.is_list %}
+                <span class="bases-pill-list">{% for item in cell.items %}<span class="bases-pill">{{ item }}</span>{% endfor %}</span>
+                {% else %}
+                <span class="bases-list-prop-val">{{ cell.value }}</span>
+                {% endif %}
+              </div>
+              {% else %}
+              <span class="bases-list-sep">{{ list_separator }}</span>
+              {% if cell.is_list %}
+              <span class="bases-pill-list">{% for item in cell.items %}<span class="bases-pill">{{ item }}</span>{% endfor %}</span>
+              {% else %}
+              <span class="bases-list-prop-val">{{ cell.value }}</span>
+              {% endif %}
+              {% endif %}
+            {% endfor %}
+          </div>
+          {% endif %}
+        </div>
+      </li>
+      {% endfor %}
+    </ol>
+    {% elif list_markers == 'none' %}
+    <div class="bases-list bases-list-none">
+      {% for row in rows %}
+      <div class="bases-list-item">
+        <div class="bases-list-content{% if list_indent_properties %} indented{% endif %}">
+          {% if embedded %}
+          <a href="refmd:{{ row.document }}" class="bases-link bases-list-title">{{ row.title }}</a>
+          {% else %}
+          <button id="open:{{ row.row_idx }}" class="bases-link bases-list-title">{{ row.title }}</button>
+          {% endif %}
+          {% if row.non_empty_cells %}
+          <div class="bases-list-props{% if list_indent_properties %} indented{% endif %}">
+            {% for cell in row.non_empty_cells %}
+              {% if list_indent_properties %}
+              <div class="bases-list-prop-line">
+                <span class="bases-list-prop-key">{{ cell.label }}:</span>
+                {% if cell.is_list %}
+                <span class="bases-pill-list">{% for item in cell.items %}<span class="bases-pill">{{ item }}</span>{% endfor %}</span>
+                {% else %}
+                <span class="bases-list-prop-val">{{ cell.value }}</span>
+                {% endif %}
+              </div>
+              {% else %}
+              <span class="bases-list-sep">{{ list_separator }}</span>
+              {% if cell.is_list %}
+              <span class="bases-pill-list">{% for item in cell.items %}<span class="bases-pill">{{ item }}</span>{% endfor %}</span>
+              {% else %}
+              <span class="bases-list-prop-val">{{ cell.value }}</span>
+              {% endif %}
+              {% endif %}
+            {% endfor %}
+          </div>
+          {% endif %}
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+    {% else %}
+    <ul class="bases-list bases-list-bullet">
+      {% for row in rows %}
+      <li class="bases-list-item">
+        <div class="bases-list-content{% if list_indent_properties %} indented{% endif %}">
+          {% if embedded %}
+          <a href="refmd:{{ row.document }}" class="bases-link bases-list-title">{{ row.title }}</a>
+          {% else %}
+          <button id="open:{{ row.row_idx }}" class="bases-link bases-list-title">{{ row.title }}</button>
+          {% endif %}
+          {% if row.non_empty_cells %}
+          <div class="bases-list-props{% if list_indent_properties %} indented{% endif %}">
+            {% for cell in row.non_empty_cells %}
+              {% if list_indent_properties %}
+              <div class="bases-list-prop-line">
+                <span class="bases-list-prop-key">{{ cell.label }}:</span>
+                {% if cell.is_list %}
+                <span class="bases-pill-list">{% for item in cell.items %}<span class="bases-pill">{{ item }}</span>{% endfor %}</span>
+                {% else %}
+                <span class="bases-list-prop-val">{{ cell.value }}</span>
+                {% endif %}
+              </div>
+              {% else %}
+              <span class="bases-list-sep">{{ list_separator }}</span>
+              {% if cell.is_list %}
+              <span class="bases-pill-list">{% for item in cell.items %}<span class="bases-pill">{{ item }}</span>{% endfor %}</span>
+              {% else %}
+              <span class="bases-list-prop-val">{{ cell.value }}</span>
+              {% endif %}
+              {% endif %}
+            {% endfor %}
+          </div>
+          {% endif %}
+        </div>
+      </li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+  {% else %}
+  <div id="bases-kanban" class="bases-kanban">
+    {% for group in groups %}
+    <div class="bases-lane">
+      <div class="bases-lane-head">
+        {% if group.renaming %}
+        <form id="lane-rename-form" class="bases-inline-form" data-keys="Escape">
+          <input id="lane-rename-input" class="bases-input bases-input-grow" type="text" value="{{ rename_lane_draft }}" placeholder="{{ t('lane_placeholder') }}" />
+          <button id="lane-rename-save" class="bases-icon-btn" type="submit" title="{{ t('save') }}" aria-label="{{ t('save') }}"><refmd-icon name="check"></refmd-icon></button>
+          <button id="lane-rename-cancel" class="bases-icon-btn" type="button" title="{{ t('cancel') }}" aria-label="{{ t('cancel') }}"><refmd-icon name="x"></refmd-icon></button>
+        </form>
+        {% else %}
+        <div class="bases-lane-title-wrap">
+          <span class="bases-lane-name">{{ group.name }}</span>
+          <span class="bases-lane-count">{{ group.count }}</span>
+        </div>
+        {% if editable and group.is_custom %}
+        <button id="lane-menu-btn:{{ group.lane_idx }}" class="bases-icon-btn" popovertarget="lane-menu:{{ group.lane_idx }}" title="{{ t('lane_actions') }}" aria-label="{{ t('lane_actions') }}"><refmd-icon name="ellipsis"></refmd-icon></button>
+        <refmd-menu id="lane-menu:{{ group.lane_idx }}">
+          <button id="lane-rename:{{ group.custom_idx }}">{{ t('rename_lane') }}</button>
+          {% if group.can_move_left %}
+          <button id="lane-left:{{ group.custom_idx }}">{{ t('move_left') }}</button>
+          {% endif %}
+          {% if group.can_move_right %}
+          <button id="lane-right:{{ group.custom_idx }}">{{ t('move_right') }}</button>
+          {% endif %}
+          <button id="lane-del:{{ group.custom_idx }}">{{ t('delete_lane') }}</button>
+        </refmd-menu>
+        {% endif %}
+        {% endif %}
+      </div>
+      <div id="lane:{{ group.lane_idx }}" class="bases-lane-items" data-drop="card" aria-label="{{ group.name }}">
+        {% for item in group.items %}
+        <div id="kcard:{{ item.row_idx }}" class="bases-kanban-card" {% if kanban_draggable %}draggable="true" data-drag="card"{% endif %}>
+          {% if embedded %}
+          <a href="refmd:{{ item.document }}" class="bases-kanban-title">{{ item.title }}</a>
+          {% else %}
+          <button id="open:{{ item.row_idx }}" class="bases-kanban-title">{{ item.title }}</button>
+          {% endif %}
+          {% if item.kanban_cells %}
+          <div class="bases-kanban-props">
+            {% for cell in item.kanban_cells %}
+            <div class="bases-kanban-prop">
+              <span class="bases-kanban-key">{{ cell.label }}</span>
+              {% if cell.is_list %}
+              <span class="bases-pill-list">
+                {% for tag in cell.items %}
+                <span class="bases-pill">{{ tag }}</span>
+                {% endfor %}
+              </span>
+              {% else %}
+              <span class="bases-kanban-val">{{ cell.value }}</span>
+              {% endif %}
+            </div>
+            {% endfor %}
+          </div>
+          {% endif %}
+        </div>
+        {% endfor %}
+      </div>
+      {% if editable %}
+      <button id="lane-new:{{ group.lane_idx }}" class="bases-lane-new-btn"><refmd-icon name="plus"></refmd-icon> {{ t('new') }}</button>
+      {% endif %}
+    </div>
+    {% endfor %}
+    {% if editable %}
+      {% if adding_lane %}
+      <form id="add-lane-form" class="bases-lane bases-add-lane-form" data-keys="Escape">
+        <input id="add-lane-input" class="bases-input" type="text" value="{{ draft_lane_name }}" placeholder="{{ t('lane_placeholder') }}" />
+        <div class="bases-inline-form">
+          <button id="add-lane-save" class="bases-btn bases-primary" type="submit">{{ t('add') }}</button>
+          <button id="add-lane-cancel" class="bases-btn" type="button">{{ t('cancel') }}</button>
+        </div>
+      </form>
+      {% else %}
+      <button id="toggle-add-lane" class="bases-add-lane"><refmd-icon name="plus"></refmd-icon> {{ t('add_lane') }}</button>
+      {% endif %}
+    {% endif %}
   </div>
   {% endif %}
 </section>

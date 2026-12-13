@@ -1792,7 +1792,6 @@ dependencies = [
 name = "refmd-plugin-journal"
 version = "0.1.0"
 dependencies = [
- "base64ct",
  "refmd-plugin-sdk",
  "serde_json",
 ]

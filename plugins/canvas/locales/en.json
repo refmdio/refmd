@@ -1,14 +1,13 @@
 {
   "manifest.name": "Canvas",
-  "manifest.description": "Infinite whiteboard with cards, groups, arrows, and freehand vector shapes synced inside a RefMD document.",
+  "manifest.description": "Infinite JSON Canvas with Markdown cards, workspace document cards, groups, connected Bezier edges, and sketching tools.",
   "type.canvas": "Canvas",
   "command.new-canvas": "New Canvas",
-  "card_placeholder": "New card text…",
-  "add_card": "Add card",
-  "add_group": "Add group",
-  "add_arrow": "Add arrow",
-  "clear": "Clear",
-  "items": "shapes",
-  "default_card": "Note card",
-  "default_group": "Group"
+  "untitled_canvas": "Untitled Canvas",
+  "untitled_note": "Untitled",
+  "pick_note": "Add workspace note to canvas",
+  "search_notes": "Search notes…",
+  "close": "Close",
+  "no_notes": "No matching notes in this workspace.",
+  "grant_read_hint": "Grant \"Read documents\" to Canvas in Settings → Plugins to embed workspace notes."
 }

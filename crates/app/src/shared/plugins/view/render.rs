@@ -449,6 +449,40 @@ impl PluginView {
         }
     }
 
+    /// Follows a link inside `<refmd-markdown>` (section 5.7). Official
+    /// bundled document-type views (Journal, Slides, Canvas) follow the normal
+    /// document policy (external links with confirmation dialog, wikilinks,
+    /// and attachments of the open document); all other plugin views keep
+    /// strict C11 origin-grant confinement via [`Self::follow`].
+    pub(super) fn follow_markdown(
+        &mut self,
+        href: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let official_doc = self.is_official_document_view();
+        if official_doc && let Some(encoded) = href.strip_prefix(WIKILINK_LINK) {
+            let target = unmark(encoded);
+            crate::shared::links::activate_wikilink(&target, window, cx);
+            return;
+        }
+        if let Some(document) = href.strip_prefix("refmd:")
+            && let Some((workspace, item)) = crate::shared::plugins::parse_document_id(document)
+        {
+            crate::shared::links::activate(
+                &crate::shared::links::document_link(workspace, item),
+                window,
+                cx,
+            );
+            return;
+        }
+        if official_doc {
+            crate::shared::links::activate(href, window, cx);
+        } else {
+            self.follow(href, window, cx);
+        }
+    }
+
     /// Follows a link's address (section 5.8): a document, or an address of
     /// an origin the plugin was granted, after the user confirms it.
     pub(super) fn follow(&mut self, href: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -717,13 +751,24 @@ impl PluginView {
         // Its content is inside it, before what measures it.
         container = container.children(children);
         if let Some(id) = &id {
-            // Scrolling, kept by identifier.
-            if matches!(
+            // Scrolling (x, y, or both), kept by identifier.
+            let scroll_x = matches!(
+                style.overflow_x,
+                Some(crate::shared::theme_values::Overflow::Scroll)
+            );
+            let scroll_y = matches!(
                 style.overflow_y,
                 Some(crate::shared::theme_values::Overflow::Scroll)
-            ) {
+            );
+            if scroll_x && scroll_y {
+                let handle = self.scroll_handle(id);
+                container = container.overflow_scroll().track_scroll(&handle);
+            } else if scroll_y {
                 let handle = self.scroll_handle(id);
                 container = container.overflow_y_scroll().track_scroll(&handle);
+            } else if scroll_x {
+                let handle = self.scroll_handle(id);
+                container = container.overflow_x_scroll().track_scroll(&handle);
             }
             let clickable = events.iter().any(|event| event == "click") || element.tag == "summary";
             if clickable {

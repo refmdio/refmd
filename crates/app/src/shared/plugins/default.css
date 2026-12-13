@@ -20,10 +20,10 @@ ol { list-style-type: decimal; padding-left: 4px }
 li { margin-bottom: 2px }
 blockquote { padding-left: 12px; border-left: 3px solid var(--border); color: var(--muted-foreground) }
 hr { height: 1px; margin: 8px 0; background: var(--border) }
-input, textarea, select { padding: 4px 8px; border: 1px solid var(--input); border-radius: var(--radius); background: var(--background) }
+input, textarea, select { padding: 4px 8px; border: 1px solid var(--input-border); border-radius: var(--radius); background: var(--background) }
 input:focus-within, textarea:focus-within { border-color: var(--ring) }
 summary { cursor: pointer }
-button { padding: 4px 10px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--background); cursor: pointer }
+button { padding: 4px 10px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--background) }
 button:hover { background: var(--secondary-hover-background) }
 button:active { background: var(--secondary-active-background) }
 button:disabled { opacity: 0.5 }

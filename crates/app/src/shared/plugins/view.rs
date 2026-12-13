@@ -10,6 +10,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::hash::Hasher as _;
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::ActiveTheme as _;
@@ -267,6 +268,10 @@ pub struct PluginView {
     /// The data of the last whole view, which `refmd-list` draws its items
     /// from.
     data: Value,
+    /// Monotonic counter incremented whenever `self.data` is replaced by a
+    /// plugin answer (used by `PluginCanvas` to avoid reverting local edits
+    /// against stale data while an async event is in flight).
+    pub(super) data_revision: u64,
     /// A tab's title and the pane header's buttons, from the answer.
     title: Option<String>,
     actions: Vec<(String, String, Value)>,
@@ -304,6 +309,12 @@ pub struct PluginView {
     /// source their marks were highlighted on.
     #[allow(clippy::type_complexity)]
     markdowns: RefCell<HashMap<String, (String, Entity<TextViewState>, Option<String>, u64)>>,
+    /// Decoded attachment images belonging to `self.document`, keyed by
+    /// normalized relative path (`attachments/<name>`).
+    attachment_images: Arc<Mutex<HashMap<String, Arc<Image>>>>,
+    /// Incremented whenever `attachment_images` updates so cached markdown
+    /// views redraw images.
+    attachment_generation: u64,
     /// Drawing surfaces (`refmd-canvas`), by element id.
     canvases: RefCell<HashMap<String, (Entity<super::canvas::PluginCanvas>, Subscription)>>,
     /// The field that has the focus in this frame, which matches `:focus`,
@@ -395,6 +406,7 @@ impl PluginView {
             templates,
             markup: Vec::new(),
             data: Value::Null,
+            data_revision: 0,
             title: None,
             actions: Vec::new(),
             fields: HashMap::new(),
@@ -417,6 +429,8 @@ impl PluginView {
             size: Rc::new(Cell::new((RENDER_WIDTH as f32, 600.))),
             ticking: None,
             markdowns: RefCell::default(),
+            attachment_images: Arc::default(),
+            attachment_generation: 0,
             canvases: RefCell::default(),
             focused_field: None,
             scroll: ScrollHandle::new(),
@@ -518,6 +532,36 @@ impl PluginView {
         this
     }
 
+    /// A view of a sidebar editor pane, carrying both the active workspace
+    /// (so document-type plugins can resolve their workspace documents) and
+    /// the active document.
+    #[allow(clippy::too_many_arguments)]
+    pub fn open_pane(
+        host: Host,
+        plugin: impl Into<String>,
+        view: impl Into<String>,
+        workspace: Option<String>,
+        document: Option<String>,
+        editable: bool,
+        id: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut this = Self::blank(
+            host,
+            plugin.into(),
+            view.into(),
+            "pane",
+            document,
+            id.into(),
+            cx,
+        );
+        this.workspace = workspace;
+        this.editable = editable;
+        this.follow_theme(cx);
+        this.reopen(cx);
+        this
+    }
+
     /// A view of a document of a plugin-defined type, with the current
     /// user's label (`author`) and whether the user may edit it (`editable`).
     #[allow(clippy::too_many_arguments)]
@@ -550,6 +594,34 @@ impl PluginView {
     /// Updates the signed-in user's display name once loaded from the backend.
     pub fn set_author(&mut self, author: Option<String>) {
         self.author = author.filter(|a| !a.trim().is_empty());
+    }
+
+    /// Caches a decrypted image attachment of this view's document so
+    /// `<refmd-markdown>` can draw `![alt](./attachments/...)` inline.
+    pub fn insert_attachment_image(
+        &mut self,
+        key: String,
+        image: Arc<Image>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Ok(mut map) = self.attachment_images.lock() {
+            map.insert(key, image);
+        }
+        self.attachment_generation = self.attachment_generation.wrapping_add(1);
+        cx.notify();
+    }
+
+    /// Whether this view renders a user document through an official bundled
+    /// document-type plugin (e.g. Journal, Slides, Canvas), so its
+    /// `<refmd-markdown>` follows the standard document link policy (C11:
+    /// confirmation dialog on external links + document attachments).
+    pub(crate) fn is_official_document_view(&self) -> bool {
+        (self.document.is_some() || self.place == "pane")
+            && self.host.installed().into_iter().any(|installed| {
+                installed.id == self.plugin
+                    && installed.official
+                    && !installed.manifest.contributes.document_types.is_empty()
+            })
     }
 
     /// Delivers a host-created E2EE attachment Markdown link (e.g. from the
@@ -679,6 +751,22 @@ impl PluginView {
     pub fn set_workspace(&mut self, workspace: Option<String>, cx: &mut Context<Self>) {
         if self.workspace != workspace {
             self.workspace = workspace;
+            self.reopen(cx);
+        }
+    }
+
+    /// Shows the view for another document and workspace, as a pane does.
+    pub fn set_pane_context(
+        &mut self,
+        workspace: Option<String>,
+        document: Option<String>,
+        editable: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.workspace != workspace || self.document != document || self.editable != editable {
+            self.workspace = workspace;
+            self.document = document;
+            self.editable = editable;
             self.reopen(cx);
         }
     }

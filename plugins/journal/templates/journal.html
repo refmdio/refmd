@@ -1,76 +1,788 @@
-<div class="journal">
-  <aside class="side side-left">
-    <div class="stats">
-      <div class="stat"><span class="stat-label">{{ t("entries") }}</span><span class="stat-value">{{ stats.entries }}</span></div>
-      <div class="stat"><span class="stat-label">{{ t("tags") }}</span><span class="stat-value">{{ stats.tags }}</span></div>
-      <div class="stat"><span class="stat-label">{{ t("days") }}</span><span class="stat-value">{{ stats.days }}</span></div>
-      <div class="stat"><span class="stat-label">{{ t("today") }}</span><span class="stat-value">{{ stats.today }}</span></div>
+{% macro sidebar_body(pfx) %}
+  <div class="stats-strip">
+    <div class="stat-col"><span class="stat-num">{{ stats.entries }}</span><span class="stat-lbl">{{ t("entries") }}</span></div>
+    <div class="stat-col"><span class="stat-num">{{ stats.tags }}</span><span class="stat-lbl">{{ t("tags") }}</span></div>
+    <div class="stat-col"><span class="stat-num">{{ stats.days }}</span><span class="stat-lbl">{{ t("days") }}</span></div>
+  </div>
+
+  <div class="heatmap-card">
+    <div class="side-head">
+      <span class="side-title">{{ t("activity") }}</span>
+      <span class="today-badge">{{ t("today") }}: {{ stats.today }}</span>
     </div>
-    <p class="side-title">{{ t("activity") }}</p>
-    <img class="activity" src="{{ activity }}" alt="{{ activity_label }}">
-  </aside>
-  <main class="main">
-    <div class="search">
-      <refmd-icon name="search"></refmd-icon>
-      <input id="search" type="search" value="{{ search }}" placeholder="{{ t('search') }}" aria-label="{{ t('search') }}" data-events="input">
-    </div>
-    {% if editable %}
-    <form id="composer" class="composer" data-keys="Ctrl+Enter Meta+Enter">
-      <textarea id="draft" rows="3" placeholder="{{ t('placeholder') }}" aria-label="{{ t('new-entry') }}">{{ draft }}</textarea>
-      <div class="composer-bar">
-        <button id="insert-tag" class="tool" aria-label="{{ t('insert-tag') }}" title="{{ t('insert-tag') }}"><refmd-icon name="hash"></refmd-icon></button>
-        <button id="insert-task" class="tool" aria-label="{{ t('insert-task') }}" title="{{ t('insert-task') }}"><refmd-icon name="list-todo"></refmd-icon></button>
-        <button id="attach-file" class="tool" data-action="attach" aria-label="{{ t('attach-file') }}" title="{{ t('attach-file') }}"><refmd-icon name="paperclip"></refmd-icon></button>
-        <span class="bar-space"></span>
-        <button id="add" class="save" type="submit">{{ t("save") }}</button>
+    <div id="{{ pfx }}hm-scroll" class="hm-scroll">
+      <div class="hm-months">
+        {% for m in heatmap_months %}<span class="hm-month">{{ m }}</span>{% endfor %}
       </div>
+      <div class="heatmap" aria-label="{{ activity_label }}">
+        {% for col in heatmap %}
+        <div class="hm-col">
+          {% for cell in col %}
+            {% if cell.future %}
+            <span class="hm-cell future"></span>
+            {% else %}
+            <button id="{{ pfx }}hday:{{ cell.date }}" class="hm-cell lv-{{ cell.level }}{% if cell.today %} today{% endif %}{% if cell.selected %} selected{% endif %}" title="{{ cell.label }}" aria-label="{{ cell.label }}"></button>
+            {% endif %}
+          {% endfor %}
+        </div>
+        {% endfor %}
+      </div>
+    </div>
+    <div class="hm-foot">
+      <span class="hm-summary">{{ heatmap_summary }}</span>
+      <div class="hm-legend">
+        <span class="hm-legend-lbl">{{ t("heatmap-less") }}</span>
+        <span class="hm-sq lv-0"></span>
+        <span class="hm-sq lv-1"></span>
+        <span class="hm-sq lv-2"></span>
+        <span class="hm-sq lv-3"></span>
+        <span class="hm-sq lv-4"></span>
+        <span class="hm-legend-lbl">{{ t("heatmap-more") }}</span>
+      </div>
+    </div>
+  </div>
+
+  <nav class="side-nav" aria-label="{{ t('manifest.name') }}">
+    <button id="{{ pfx }}tab-all" class="nav-item{% if tab == 'all' %} active{% endif %}">
+      <span class="nav-left"><refmd-icon name="inbox"></refmd-icon><span>{{ t("tab-all") }}</span></span>
+      <span class="nav-badge">{{ stats.entries }}</span>
+    </button>
+    <button id="{{ pfx }}tab-tasks" class="nav-item{% if tab == 'tasks' %} active{% endif %}">
+      <span class="nav-left"><refmd-icon name="list-todo"></refmd-icon><span>{{ t("tab-tasks") }}</span></span>
+      {% if open_tasks_count %}<span class="nav-badge">{{ open_tasks_count }}</span>{% endif %}
+    </button>
+    <button id="{{ pfx }}tab-pinned" class="nav-item{% if tab == 'pinned' %} active{% endif %}">
+      <span class="nav-left"><refmd-icon name="pin"></refmd-icon><span>{{ t("tab-pinned") }}</span></span>
+      {% if pinned_count %}<span class="nav-badge">{{ pinned_count }}</span>{% endif %}
+    </button>
+    <button id="{{ pfx }}tab-review" class="nav-item{% if tab == 'review' %} active{% endif %}">
+      <span class="nav-left"><refmd-icon name="sparkles"></refmd-icon><span>{{ t("tab-review") }}</span></span>
+    </button>
+    <button id="{{ pfx }}tab-archived" class="nav-item{% if tab == 'archived' %} active{% endif %}">
+      <span class="nav-left"><refmd-icon name="archive"></refmd-icon><span>{{ t("tab-archived") }}</span></span>
+      {% if archived_count %}<span class="nav-badge">{{ archived_count }}</span>{% endif %}
+    </button>
+    <button id="{{ pfx }}tab-trash" class="nav-item{% if tab == 'trash' %} active{% endif %}">
+      <span class="nav-left"><refmd-icon name="trash"></refmd-icon><span>{{ t("tab-trash") }}</span></span>
+      {% if trash_count %}<span class="nav-badge">{{ trash_count }}</span>{% endif %}
+    </button>
+  </nav>
+
+  {% if queries or editable %}
+  <div class="side-section">
+    <div class="side-head">
+      <span class="side-title">{{ t("saved-queries") }}</span>
+      {% if editable %}
+      <button id="{{ pfx }}toggle-save-query" class="link" title="{{ t('save-query') }}">+ {{ t("save") }}</button>
+      {% endif %}
+    </div>
+    {% if show_save_query and editable %}
+    <form id="{{ pfx }}save-query-form" class="query-form">
+      <input id="{{ pfx }}query-name" type="text" value="{{ query_name_draft }}" placeholder="{{ t('query-placeholder') }}">
+      <button id="{{ pfx }}save-query" class="save save-sm" type="submit">{{ t("save") }}</button>
     </form>
     {% endif %}
-    {% if message %}<p id="message" class="message{% if message.failed %} failed{% endif %}" role="status">{{ t(message.key) }}</p>{% endif %}
-    {% if filtering %}
-    <div class="filter-bar">
-      <span class="filter">{{ filter }}</span>
-      <span class="filter-count">{{ shown }} / {{ total }}</span>
-      <button id="clear" class="link">{{ t("clear") }}</button>
-    </div>
-    {% endif %}
-    {% if tags %}
-    <div class="narrow-tags">
-      {% for tag in tags %}<button id="tag:{{ tag.name }}" class="chip{% if tag.selected %} selected{% endif %}">#{{ tag.name }}</button>{% endfor %}
-    </div>
-    {% endif %}
-    <div id="entries" class="entries">
-      {% for entry in entries %}{% include "entry" %}{% else %}<p class="empty">{{ t(empty) }}</p>{% endfor %}
-    </div>
-    {% if more %}<button id="more" class="more">{{ t("more") }} ({{ more }})</button>{% endif %}
-  </main>
-  <aside class="side side-right">
-    <section class="calendar" aria-label="{{ month }}">
-      <div class="calendar-head">
-        <button id="month-prev" class="tool" aria-label="{{ t('previous-month') }}"><refmd-icon name="chevron-left"></refmd-icon></button>
-        <span class="month">{{ month }}</span>
-        <button id="month-next" class="tool" aria-label="{{ t('next-month') }}"><refmd-icon name="chevron-right"></refmd-icon></button>
+    {% if queries %}
+    <div class="query-list">
+      {% for q in queries %}
+      <div class="query-row">
+        <button id="{{ pfx }}apply-query:{{ q.index }}" class="query-btn"><refmd-icon name="bookmark"></refmd-icon><span>{{ q.name }}</span></button>
+        {% if editable %}
+        <button id="{{ pfx }}delete-query:{{ q.index }}" class="query-del" title="{{ t('delete') }}" aria-label="{{ t('delete') }}"><refmd-icon name="x"></refmd-icon></button>
+        {% endif %}
       </div>
-      <div class="week weekdays">{% for name in weekdays %}<span class="weekday">{{ name }}</span>{% endfor %}</div>
-      {% for week in weeks %}
-      <div class="week">
-        {% for day in week %}
-          {% if day.in_month %}
-          <button id="day:{{ day.date }}" class="day{% if day.count %} has{% endif %}{% if day.today %} today{% endif %}{% if day.selected %} selected{% endif %}" aria-label="{{ day.label }}">
-            <span class="day-number">{{ day.day }}</span><span class="dot"></span>
+      {% endfor %}
+    </div>
+    {% endif %}
+  </div>
+  {% endif %}
+
+  {% if pinned_tags %}
+  <div class="side-section">
+    <div class="side-head">
+      <span class="side-title">{{ t("pinned-tags") }}</span>
+    </div>
+    <div class="tag-tree">
+      {% for tag in pinned_tags %}
+      <div class="tag-row depth-0{% if tag.selected %} selected{% endif %}">
+        <span class="tag-pin-icon"><refmd-icon name="pin"></refmd-icon></span>
+        <button id="{{ pfx }}ptag:{{ tag.index }}" class="tag-btn">
+          <span class="tag-name">#{{ tag.name }}</span>
+          <span class="count">{{ tag.count }}</span>
+        </button>
+        {% if editable %}
+        <button id="{{ pfx }}unpin-tag:{{ tag.index }}" class="tag-pin pinned" title="{{ t('unpin-tag') }}" aria-label="{{ t('unpin-tag') }}"><refmd-icon name="x"></refmd-icon></button>
+        {% endif %}
+      </div>
+      {% endfor %}
+    </div>
+  </div>
+  {% endif %}
+
+  {% if tag_tree %}
+  <div class="side-section">
+    <div class="side-head">
+      <span class="side-title">{{ t("frequent-tags") }}</span>
+    </div>
+    <div class="tag-tree">
+      {% for tag in tag_tree %}
+      <div class="tag-row depth-{{ tag.depth_clamped }}{% if tag.selected %} selected{% endif %}">
+        {% if tag.has_children %}
+        <button id="{{ pfx }}toggle-tag-dir:{{ tag.index }}" class="tag-chevron" aria-label="{{ tag.short }}">
+          {% if tag.collapsed %}<refmd-icon name="chevron-right"></refmd-icon>{% else %}<refmd-icon name="chevron-down"></refmd-icon>{% endif %}
+        </button>
+        {% else %}
+        <span class="tag-chevron-spacer"></span>
+        {% endif %}
+        <button id="{{ pfx }}ttag:{{ tag.index }}" class="tag-btn" title="#{{ tag.name }}">
+          <span class="tag-name">#{{ tag.short }}</span>
+          <span class="count">{{ tag.count }}</span>
+        </button>
+        {% if editable %}
+        <button id="{{ pfx }}pin-tag:{{ tag.index }}" class="tag-pin{% if tag.pinned %} pinned{% endif %}" title="{% if tag.pinned %}{{ t('unpin-tag') }}{% else %}{{ t('pin-tag') }}{% endif %}" aria-label="{% if tag.pinned %}{{ t('unpin-tag') }}{% else %}{{ t('pin-tag') }}{% endif %}"><refmd-icon name="pin"></refmd-icon></button>
+        {% endif %}
+      </div>
+      {% endfor %}
+    </div>
+  </div>
+  {% endif %}
+{% endmacro %}
+
+{% macro composer_box() %}
+  <form id="composer" class="composer" data-keys="Ctrl+Enter Meta+Enter">
+    <textarea id="draft" rows="{% if compact %}2{% else %}3{% endif %}" placeholder="{{ t('placeholder') }}" aria-label="{{ t('new-entry') }}">{{ draft }}</textarea>
+    {% if quick_tags %}
+    <div class="quick-tags">
+      {% for tag in quick_tags %}
+      <button id="qtag:{{ tag.index }}" class="qtag-chip" type="button">#{{ tag.name }}</button>
+      {% endfor %}
+    </div>
+    {% endif %}
+    <div class="composer-bar">
+      {% if tags %}
+      <button id="tag-picker-btn" class="tool" type="button" popovertarget="tag-picker" aria-label="{{ t('insert-tag') }}" title="{{ t('insert-tag') }}"><refmd-icon name="hash"></refmd-icon></button>
+      <refmd-menu id="tag-picker">
+        <button id="insert-tag"># {{ t("new-tag") }}</button>
+        {% for tag in tags %}
+        <button id="pick-tag:{{ tag.index }}">#{{ tag.name }} ({{ tag.count }})</button>
+        {% endfor %}
+      </refmd-menu>
+      {% else %}
+      <button id="insert-tag" class="tool" type="button" aria-label="{{ t('insert-tag') }}" title="{{ t('insert-tag') }}"><refmd-icon name="hash"></refmd-icon></button>
+      {% endif %}
+      <button id="insert-task" class="tool" type="button" aria-label="{{ t('insert-task') }}" title="{{ t('insert-task') }}"><refmd-icon name="list-todo"></refmd-icon></button>
+      {% if not compact %}
+      <button id="fmt-bold" class="tool" type="button" aria-label="{{ t('fmt-bold') }}" title="{{ t('fmt-bold') }}"><refmd-icon name="bold"></refmd-icon></button>
+      <button id="fmt-code" class="tool" type="button" aria-label="{{ t('fmt-code') }}" title="{{ t('fmt-code') }}"><refmd-icon name="code"></refmd-icon></button>
+      <button id="fmt-quote" class="tool" type="button" aria-label="{{ t('fmt-quote') }}" title="{{ t('fmt-quote') }}"><refmd-icon name="quote"></refmd-icon></button>
+      <button id="fmt-list" class="tool" type="button" aria-label="{{ t('fmt-list') }}" title="{{ t('fmt-list') }}"><refmd-icon name="list"></refmd-icon></button>
+      {% endif %}
+      <button id="insert-link" class="tool" type="button" aria-label="{{ t('insert-link') }}" title="{{ t('insert-link') }}"><refmd-icon name="link"></refmd-icon></button>
+      <button id="attach-file" class="tool" type="button" data-action="attach" aria-label="{{ t('attach-file') }}" title="{{ t('attach-file') }}"><refmd-icon name="paperclip"></refmd-icon></button>
+      <span class="bar-space"></span>
+      <button id="add" class="save save-send" type="submit">
+        <refmd-icon name="send"></refmd-icon>
+        <span>{{ t("save") }}</span>
+        {% if not compact %}<span class="kbd-hint">{{ t("shortcut-submit") }}</span>{% endif %}
+      </button>
+    </div>
+  </form>
+{% endmacro %}
+
+{% macro inline_edit_form(label) %}
+  <form id="edit-form" data-keys="Ctrl+Enter Meta+Enter Escape">
+    <textarea id="edit-text" rows="4" aria-label="{{ label }}">{{ edit_text }}</textarea>
+    <div class="edit-actions">
+      <button id="cancel-edit" class="btn-ghost" type="button">{{ t("cancel") }}</button>
+      <button id="save-edit" class="save" type="submit">{{ t("save") }}</button>
+    </div>
+  </form>
+{% endmacro %}
+
+{% macro replies_block(entry) %}
+  {% if entry.replies %}
+  <div class="replies">
+    {% for reply in entry.replies %}
+    <div id="reply-item:{{ reply.index }}" class="reply">
+      <div class="reply-top">
+        <div class="reply-head">
+          {% if reply.author %}<span class="reply-author">{{ reply.author }}</span>{% endif %}
+          <span class="reply-time">{{ reply.when }}</span>
+        </div>
+        {% if editable %}
+        <button id="delete-reply:{{ reply.index }}" class="reply-delete" aria-label="{{ t('delete-reply') }}" title="{{ t('delete-reply') }}"><refmd-icon name="x"></refmd-icon></button>
+        {% endif %}
+      </div>
+      <refmd-markdown class="reply-text" document="{{ document }}">{{ reply.text }}</refmd-markdown>
+    </div>
+    {% endfor %}
+  </div>
+  {% endif %}
+  {% if entry.replying %}
+  <form id="reply-form" class="reply-form" data-keys="Ctrl+Enter Meta+Enter Escape">
+    <textarea id="reply-text" rows="2" placeholder="{{ t('reply-placeholder') }}" aria-label="{{ t('reply') }}">{{ reply_text }}</textarea>
+    <div class="edit-actions">
+      <button id="cancel-reply" class="btn-ghost" type="button">{{ t("cancel") }}</button>
+      <button id="send-reply" class="save" type="submit">{{ t("send-reply") }}</button>
+    </div>
+  </form>
+  {% endif %}
+{% endmacro %}
+
+<div class="journal{% if compact %} compact{% endif %}{% if embedded %} embedded{% endif %}">
+  {% if not compact and not embedded %}
+  <aside class="side side-left">
+    {{ sidebar_body("") }}
+  </aside>
+  {% endif %}
+
+  <main class="main{% if wide_layout %} wide{% endif %}">
+    {% if not embedded %}
+    <header class="context-header">
+      <div class="header-left">
+        <button id="{% if compact %}toggle-compact-drawer{% else %}toggle-drawer{% endif %}" class="lbtn drawer-btn{% if drawer_open %} active{% endif %}" title="{{ t('toggle-drawer') }}" aria-label="{{ t('toggle-drawer') }}"><refmd-icon name="panel-left"></refmd-icon></button>
+        <h1 class="context-title">{{ context_title }}</h1>
+        <span class="context-count">{{ context_count }}</span>
+        {% if tab == 'trash' and trash_count and editable %}
+          {% if confirm_empty_trash %}
+          <button id="confirm-empty-trash" class="link danger">{{ t("confirm-empty-trash") }}</button>
+          <button id="cancel-empty-trash" class="link">{{ t("cancel") }}</button>
+          {% else %}
+          <button id="empty-trash" class="link danger">{{ t("empty-trash") }}</button>
+          {% endif %}
+        {% endif %}
+      </div>
+      {% if tab != 'trash' %}
+      <div class="header-right">
+        <div class="search">
+          <refmd-icon name="search"></refmd-icon>
+          <input id="search" type="search" value="{{ search }}" placeholder="{{ t('search') }}" aria-label="{{ t('search') }}" data-events="input">
+        </div>
+        <button id="ctype-menu-btn" class="lbtn{% if content_type_active %} active{% endif %}" popovertarget="ctype-menu" title="{{ t('filter-type') }}" aria-label="{{ t('filter-type') }}"><refmd-icon name="funnel"></refmd-icon></button>
+        <refmd-menu id="ctype-menu">
+          <button id="ctype-any">{{ t("ctype-any") }}</button>
+          <button id="ctype-today">{{ t("today") }}</button>
+          <button id="ctype-week">{{ t("ctype-week") }}</button>
+          <button id="ctype-links">{{ t("ctype-links") }}</button>
+          <button id="ctype-images">{{ t("ctype-images") }}</button>
+          <button id="ctype-code">{{ t("ctype-code") }}</button>
+          <button id="ctype-tagged">{{ t("ctype-tagged") }}</button>
+          <button id="ctype-untagged">{{ t("ctype-untagged") }}</button>
+        </refmd-menu>
+        {% if tab != 'review' and layout != 'table' and layout != 'calendar' %}
+        <button id="toggle-sort" class="lbtn" title="{{ t('toggle-sort') }}" aria-label="{{ t('toggle-sort') }}">{% if sort_asc %}<refmd-icon name="arrow-up"></refmd-icon>{% else %}<refmd-icon name="arrow-down"></refmd-icon>{% endif %}</button>
+        {% endif %}
+        {% if tab != 'review' %}
+          {% if compact %}
+          <button id="layout-menu-btn" class="lbtn" popovertarget="layout-menu" title="{{ t('layout-' ~ layout) }}" aria-label="{{ t('layout-' ~ layout) }}">
+            {% if layout == 'moments' %}<refmd-icon name="gallery-vertical-end"></refmd-icon>
+            {% elif layout == 'gallery' %}<refmd-icon name="layout-grid"></refmd-icon>
+            {% elif layout == 'table' %}<refmd-icon name="table"></refmd-icon>
+            {% elif layout == 'calendar' %}<refmd-icon name="calendar"></refmd-icon>
+            {% elif layout == 'chat' %}<refmd-icon name="message-circle"></refmd-icon>
+            {% else %}<refmd-icon name="list"></refmd-icon>{% endif %}
           </button>
-          {% else %}<span class="day blank"></span>{% endif %}
+          <refmd-menu id="layout-menu">
+            <button id="layout-stream">{{ t("layout-stream") }}</button>
+            <button id="layout-moments">{{ t("layout-moments") }}</button>
+            <button id="layout-gallery">{{ t("layout-gallery") }}</button>
+            <button id="layout-table">{{ t("layout-table") }}</button>
+            <button id="layout-calendar">{{ t("layout-calendar") }}</button>
+            <button id="layout-chat">{{ t("layout-chat") }}</button>
+          </refmd-menu>
+          {% else %}
+          <div class="layout-switch">
+            <button id="layout-stream" class="lbtn{% if layout == 'stream' %} active{% endif %}" title="{{ t('layout-stream') }}" aria-label="{{ t('layout-stream') }}"><refmd-icon name="list"></refmd-icon></button>
+            <button id="layout-moments" class="lbtn{% if layout == 'moments' %} active{% endif %}" title="{{ t('layout-moments') }}" aria-label="{{ t('layout-moments') }}"><refmd-icon name="gallery-vertical-end"></refmd-icon></button>
+            <button id="layout-gallery" class="lbtn{% if layout == 'gallery' %} active{% endif %}" title="{{ t('layout-gallery') }}" aria-label="{{ t('layout-gallery') }}"><refmd-icon name="layout-grid"></refmd-icon></button>
+            <button id="layout-table" class="lbtn{% if layout == 'table' %} active{% endif %}" title="{{ t('layout-table') }}" aria-label="{{ t('layout-table') }}"><refmd-icon name="table"></refmd-icon></button>
+            <button id="layout-calendar" class="lbtn{% if layout == 'calendar' %} active{% endif %}" title="{{ t('layout-calendar') }}" aria-label="{{ t('layout-calendar') }}"><refmd-icon name="calendar"></refmd-icon></button>
+            <button id="layout-chat" class="lbtn{% if layout == 'chat' %} active{% endif %}" title="{{ t('layout-chat') }}" aria-label="{{ t('layout-chat') }}"><refmd-icon name="message-circle"></refmd-icon></button>
+          </div>
+          {% endif %}
+        {% endif %}
+      </div>
+      {% endif %}
+    </header>
+
+    {% if drawer_open %}
+    <section class="mobile-drawer">
+      {{ sidebar_body("d-") }}
+    </section>
+    {% endif %}
+
+    {% if filtering and tab != 'trash' %}
+    <div class="filter-chips">
+      {% if active_tag %}
+      <span class="fchip">
+        <span>#{{ active_tag }}</span>
+        <button id="clear-tag" class="fchip-x" title="{{ t('remove-filter') }}" aria-label="{{ t('remove-filter') }}"><refmd-icon name="x"></refmd-icon></button>
+      </span>
+      {% endif %}
+      {% if active_day %}
+      <span class="fchip">
+        <span>{{ active_day }}</span>
+        <button id="clear-day" class="fchip-x" title="{{ t('remove-filter') }}" aria-label="{{ t('remove-filter') }}"><refmd-icon name="x"></refmd-icon></button>
+      </span>
+      {% endif %}
+      {% if content_type_active %}
+      <span class="fchip">
+        <span>{{ content_type_label }}</span>
+        <button id="clear-ctype" class="fchip-x" title="{{ t('remove-filter') }}" aria-label="{{ t('remove-filter') }}"><refmd-icon name="x"></refmd-icon></button>
+      </span>
+      {% endif %}
+      {% if active_search %}
+      <span class="fchip">
+        <span>"{{ active_search }}"</span>
+        <button id="clear-search" class="fchip-x" title="{{ t('remove-filter') }}" aria-label="{{ t('remove-filter') }}"><refmd-icon name="x"></refmd-icon></button>
+      </span>
+      {% endif %}
+      <span class="bar-space"></span>
+      <span class="filter-count">{{ shown }} / {{ total }}</span>
+      <button id="clear" class="link">{{ t("clear-all") }}</button>
+    </div>
+    {% endif %}
+
+    {% if message %}<p id="message" class="message{% if message.failed %} failed{% endif %}" role="status">{{ t(message.key) }}</p>{% endif %}
+
+    {% if show_composer and layout != 'chat' %}
+    {{ composer_box() }}
+    {% endif %}
+    {% endif %}
+
+    {% if tab == 'trash' %}
+    <div class="entries">
+      {% for item in trash_items %}
+      <article class="entry archived">
+        <div class="entry-top">
+          <div class="entry-head">
+            <span class="time">{{ item.when }}</span>
+            <span class="author">· {{ t("deleted-at") }} {{ item.deleted_at }}</span>
+          </div>
+          {% if editable %}
+          <div class="trash-actions">
+            <button id="restore-trash:{{ item.index }}" class="link">{{ t("restore") }}</button>
+            {% if item.confirming_purge %}
+            <button id="confirm-purge-trash:{{ item.index }}" class="link danger">{{ t("confirm-purge") }}</button>
+            <button id="cancel-purge-trash" class="link">{{ t("cancel") }}</button>
+            {% else %}
+            <button id="purge-trash:{{ item.index }}" class="link danger">{{ t("purge") }}</button>
+            {% endif %}
+          </div>
+          {% endif %}
+        </div>
+        <refmd-markdown class="content" document="{{ document }}">{{ item.text }}</refmd-markdown>
+      </article>
+      {% else %}
+      <p class="empty">{{ t("trash-empty") }}</p>
+      {% endfor %}
+    </div>
+
+    {% elif tab == 'review' %}
+    <section class="review-stage">
+      <div class="review-top">
+        <div class="review-scopes">
+          <button id="review-scope-random" class="scope-pill{% if review.scope == 'random' %} active{% endif %}">{{ t("review-random") }}</button>
+          <button id="review-scope-onthisday" class="scope-pill{% if review.scope == 'onthisday' %} active{% endif %}">{{ t("review-onthisday") }}</button>
+          <button id="review-scope-week" class="scope-pill{% if review.scope == 'week' %} active{% endif %}">{{ t("review-week") }}</button>
+        </div>
+        <div class="review-progress-wrap">
+          <div class="review-progress-track">
+            <div class="review-progress-fill" style="width: {{ review.progress_pct }}%"></div>
+          </div>
+          <span class="review-counter">{{ review.pos }} / {{ review.total }}</span>
+        </div>
+      </div>
+
+      {% if review.entry %}
+      {% set entry = review.entry %}
+      <div class="review-deck">
+        <article id="entry:{{ entry.id }}" class="review-card{% if entry.pinned %} pinned{% endif %}" aria-label="{{ entry.label }}">
+          <div class="entry-top">
+            <div class="entry-head">
+              {% if entry.pinned %}<span class="pin-badge" title="{{ t('pinned') }}"><refmd-icon name="pin"></refmd-icon></span>{% endif %}
+              <button id="eday:0:{{ entry.date }}" class="time-btn" title="{{ t('filter-by-day') }}">{{ entry.when }}</button>
+              {% if entry.author %}<span class="author">· {{ entry.author }}</span>{% endif %}
+              {% if entry.task_progress %}<span class="task-badge"><refmd-icon name="list-todo"></refmd-icon><span>{{ entry.task_progress }}</span></span>{% endif %}
+            </div>
+            {% if editable %}
+            <div class="entry-actions">
+              <button id="reply:{{ entry.id }}" class="action-btn{% if entry.reply_count %} has-count{% endif %}" title="{{ t('reply') }}" aria-label="{{ t('reply') }}">
+                <refmd-icon name="message-square"></refmd-icon>
+                {% if entry.reply_count %}<span class="action-count">{{ entry.reply_count }}</span>{% endif %}
+              </button>
+            </div>
+            {% endif %}
+          </div>
+          {% if entry.editing %}
+          {{ inline_edit_form(entry.label) }}
+          {% else %}
+          <refmd-markdown id="text:{{ entry.id }}" class="content" document="{{ document }}" marks="#[^\s#.,!?;:()\[\]{}]+" mark-class="tag" data-events="checkbox dblclick">{{ entry.text }}</refmd-markdown>
+          {% endif %}
+          {{ replies_block(entry) }}
+        </article>
+        {% if review.stack_1 %}<div class="review-stack review-stack-1"></div>{% endif %}
+        {% if review.stack_2 %}<div class="review-stack review-stack-2"></div>{% endif %}
+      </div>
+
+      <div class="review-controls">
+        <div class="review-nav">
+          <button id="review-prev" class="btn-outline" {% if not review.has_nav %}disabled{% endif %}><refmd-icon name="chevron-left"></refmd-icon><span>{{ t("review-prev") }}</span></button>
+          <button id="shuffle-review" class="btn-outline"><refmd-icon name="shuffle"></refmd-icon><span>{{ t("shuffle") }}</span></button>
+          <button id="review-next" class="btn-outline" {% if not review.has_nav %}disabled{% endif %}><span>{{ t("review-next") }}</span><refmd-icon name="chevron-right"></refmd-icon></button>
+        </div>
+        {% if editable %}
+        <div class="review-quick">
+          <button id="rpin:{{ entry.id }}" class="btn-ghost{% if entry.pinned %} active{% endif %}"><refmd-icon name="pin"></refmd-icon><span>{% if entry.pinned %}{{ t("unpin") }}{% else %}{{ t("pin") }}{% endif %}</span></button>
+          <button id="redit:{{ entry.id }}" class="btn-ghost"><refmd-icon name="pencil"></refmd-icon><span>{{ t("edit") }}</span></button>
+          <button id="rarchive:{{ entry.id }}" class="btn-ghost"><refmd-icon name="archive"></refmd-icon><span>{{ t("archive") }}</span></button>
+        </div>
+        {% endif %}
+      </div>
+      {% else %}
+      <p class="empty">{{ t("review-empty") }}</p>
+      {% endif %}
+    </section>
+
+    {% elif layout == 'moments' %}
+    <div class="moments-feed">
+      {% for entry in entries %}
+        {% if entry.show_pinned_header and not embedded %}
+        <div class="date-group-head">
+          <span class="pin-badge"><refmd-icon name="pin"></refmd-icon></span>
+          <span class="date-group-label">{{ t("pinned") }}</span>
+          <span class="date-group-count">· {{ pinned_visible_count }}</span>
+        </div>
+        {% elif entry.show_date_header %}
+        <div class="moments-date-head">
+          <button id="gday:{{ entry.index }}:{{ entry.date }}" class="date-group-btn" title="{{ t('filter-by-day') }}">
+            <span class="moments-date">{{ entry.date }}</span>
+            {% if entry.date_is_today %}<span class="date-today-pill">{{ t("today") }}</span>{% endif %}
+            <span class="date-group-count">· {{ entry.date_count }}</span>
+          </button>
+        </div>
+        {% endif %}
+        <article id="entry:{{ entry.id }}" class="moment-card{% if entry.pinned %} pinned{% endif %}{% if entry.archived %} archived{% endif %}" aria-label="{{ entry.label }}">
+          <div class="entry-top">
+            <div class="entry-head">
+              {% if entry.pinned %}<span class="pin-badge" title="{{ t('pinned') }}"><refmd-icon name="pin"></refmd-icon></span>{% endif %}
+              {% if embedded %}
+              <span class="time">{{ entry.when }}</span>
+              {% else %}
+              <button id="eday:{{ entry.index }}:{{ entry.date }}" class="time-btn" title="{{ t('filter-by-day') }}">{% if entry.pinned %}{{ entry.when }}{% else %}{{ entry.time }}{% endif %}</button>
+              {% endif %}
+              {% if entry.author %}<span class="author">· {{ entry.author }}</span>{% endif %}
+              {% if entry.task_progress %}<span class="task-badge"><refmd-icon name="list-todo"></refmd-icon><span>{{ entry.task_progress }}</span></span>{% endif %}
+            </div>
+            {% if editable %}
+            <div class="entry-actions">
+              <button id="reply:{{ entry.id }}" class="action-btn{% if entry.reply_count %} has-count{% endif %}" title="{{ t('reply') }}" aria-label="{{ t('reply') }}">
+                <refmd-icon name="message-square"></refmd-icon>
+                {% if entry.reply_count %}<span class="action-count">{{ entry.reply_count }}</span>{% endif %}
+              </button>
+              <button id="qpin:{{ entry.id }}" class="action-btn{% if entry.pinned %} active{% endif %}" title="{% if entry.pinned %}{{ t('unpin') }}{% else %}{{ t('pin') }}{% endif %}" aria-label="{% if entry.pinned %}{{ t('unpin') }}{% else %}{{ t('pin') }}{% endif %}"><refmd-icon name="pin"></refmd-icon></button>
+              <button id="qedit:{{ entry.id }}" class="action-btn" title="{{ t('edit') }}" aria-label="{{ t('edit') }}"><refmd-icon name="pencil"></refmd-icon></button>
+              <button id="mmenu-btn:{{ entry.id }}" class="action-btn" popovertarget="mmenu:{{ entry.id }}" aria-label="{{ t('actions') }}" title="{{ t('actions') }}"><refmd-icon name="ellipsis"></refmd-icon></button>
+              <refmd-menu id="mmenu:{{ entry.id }}">
+                <button id="pin:{{ entry.id }}">{% if entry.pinned %}{{ t("unpin") }}{% else %}{{ t("pin") }}{% endif %}</button>
+                <button id="edit:{{ entry.id }}">{{ t("edit") }}</button>
+                <button id="archive:{{ entry.id }}">{% if entry.archived %}{{ t("restore") }}{% else %}{{ t("archive") }}{% endif %}</button>
+                <button id="delete:{{ entry.id }}">{{ t("delete") }}</button>
+              </refmd-menu>
+            </div>
+            {% endif %}
+          </div>
+          {% if entry.editing %}
+          {{ inline_edit_form(entry.label) }}
+          {% else %}
+            {% if entry.image_md %}
+            <div class="moment-cover">
+              <refmd-markdown document="{{ document }}">{{ entry.image_md }}</refmd-markdown>
+            </div>
+            {% endif %}
+            {% if entry.gallery_display_text %}
+              {% if embedded %}
+              <refmd-markdown class="content" document="{{ document }}">{{ entry.gallery_display_text }}</refmd-markdown>
+              {% else %}
+              <refmd-markdown id="text:{{ entry.id }}" class="content" document="{{ document }}" marks="#[^\s#.,!?;:()\[\]{}]+" mark-class="tag" data-events="checkbox dblclick">{{ entry.gallery_display_text }}</refmd-markdown>
+              {% endif %}
+            {% endif %}
+            {% if entry.gallery_is_long and not embedded %}
+            <div class="expand-row">
+              <button id="expand:{{ entry.id }}" class="expand-btn">{% if entry.expanded %}{{ t("show-less") }}{% else %}{{ t("show-more") }}{% endif %}</button>
+            </div>
+            {% endif %}
+            {% if entry.tag_items and not embedded %}
+            <div class="moment-tags">
+              {% for tg in entry.tag_items %}
+              <button id="etag:{{ entry.index }}:{{ tg.index }}" class="tag-pill">#{{ tg.name }}</button>
+              {% endfor %}
+            </div>
+            {% endif %}
+          {% endif %}
+          {{ replies_block(entry) }}
+        </article>
+      {% else %}
+      <p class="empty">{{ t(empty) }}</p>
+      {% endfor %}
+    </div>
+
+    {% elif layout == 'gallery' %}
+    {% if gallery_cols %}
+    <div class="gallery-masonry">
+      {% for col in gallery_cols %}
+      <div class="masonry-col">
+        {% for entry in col %}
+        <article id="entry:{{ entry.id }}" class="gcard{% if entry.pinned %} pinned{% endif %}{% if entry.archived %} archived{% endif %}" aria-label="{{ entry.label }}">
+          <div class="entry-top">
+            <div class="entry-head">
+              {% if entry.pinned %}<span class="pin-badge" title="{{ t('pinned') }}"><refmd-icon name="pin"></refmd-icon></span>{% endif %}
+              {% if embedded %}
+              <span class="time">{{ entry.when }}</span>
+              {% else %}
+              <button id="eday:{{ entry.index }}:{{ entry.date }}" class="time-btn" title="{{ t('filter-by-day') }}">{{ entry.when }}</button>
+              {% endif %}
+            </div>
+            {% if editable %}
+            <div class="entry-actions">
+              <button id="reply:{{ entry.id }}" class="action-btn{% if entry.reply_count %} has-count{% endif %}" title="{{ t('reply') }}" aria-label="{{ t('reply') }}">
+                <refmd-icon name="message-square"></refmd-icon>
+                {% if entry.reply_count %}<span class="action-count">{{ entry.reply_count }}</span>{% endif %}
+              </button>
+              <button id="qpin:{{ entry.id }}" class="action-btn{% if entry.pinned %} active{% endif %}" title="{% if entry.pinned %}{{ t('unpin') }}{% else %}{{ t('pin') }}{% endif %}" aria-label="{% if entry.pinned %}{{ t('unpin') }}{% else %}{{ t('pin') }}{% endif %}"><refmd-icon name="pin"></refmd-icon></button>
+              <button id="qedit:{{ entry.id }}" class="action-btn" title="{{ t('edit') }}" aria-label="{{ t('edit') }}"><refmd-icon name="pencil"></refmd-icon></button>
+              <button id="gmenu-btn:{{ entry.id }}" class="action-btn" popovertarget="gmenu:{{ entry.id }}" aria-label="{{ t('actions') }}" title="{{ t('actions') }}"><refmd-icon name="ellipsis"></refmd-icon></button>
+              <refmd-menu id="gmenu:{{ entry.id }}">
+                <button id="pin:{{ entry.id }}">{% if entry.pinned %}{{ t("unpin") }}{% else %}{{ t("pin") }}{% endif %}</button>
+                <button id="edit:{{ entry.id }}">{{ t("edit") }}</button>
+                <button id="archive:{{ entry.id }}">{% if entry.archived %}{{ t("restore") }}{% else %}{{ t("archive") }}{% endif %}</button>
+                <button id="delete:{{ entry.id }}">{{ t("delete") }}</button>
+              </refmd-menu>
+            </div>
+            {% endif %}
+          </div>
+          {% if entry.editing %}
+          {{ inline_edit_form(entry.label) }}
+          {% else %}
+            {% if entry.image_md %}
+            <div class="gcard-cover">
+              <refmd-markdown document="{{ document }}">{{ entry.image_md }}</refmd-markdown>
+            </div>
+            {% endif %}
+            {% if entry.gallery_display_text %}
+              {% if embedded %}
+              <refmd-markdown class="content" document="{{ document }}">{{ entry.gallery_display_text }}</refmd-markdown>
+              {% else %}
+              <refmd-markdown id="text:{{ entry.id }}" class="content" document="{{ document }}" marks="#[^\s#.,!?;:()\[\]{}]+" mark-class="tag" data-events="checkbox dblclick">{{ entry.gallery_display_text }}</refmd-markdown>
+              {% endif %}
+            {% endif %}
+            {% if entry.gallery_is_long and not embedded %}
+            <div class="expand-row">
+              <button id="expand:{{ entry.id }}" class="expand-btn">{% if entry.expanded %}{{ t("show-less") }}{% else %}{{ t("show-more") }}{% endif %}</button>
+            </div>
+            {% endif %}
+          {% endif %}
+          {{ replies_block(entry) }}
+        </article>
         {% endfor %}
       </div>
       {% endfor %}
-    </section>
-    {% if tags %}
-    <section class="tags">
-      <p class="side-title">{{ t("frequent-tags") }}</p>
-      <div class="tag-list">
-        {% for tag in tags %}<button id="tag:{{ tag.name }}" class="tag-item{% if tag.selected %} selected{% endif %}">#{{ tag.name }}<span class="count">{{ tag.count }}</span></button>{% endfor %}
+    </div>
+    {% else %}
+    <p class="empty">{{ t(empty) }}</p>
+    {% endif %}
+
+    {% elif layout == 'table' %}
+    <div class="jtable">
+      <div class="jtable-row jtable-head">
+        <span class="jcol jcol-pin"></span>
+        {% if embedded %}
+        <span class="jcol jcol-when">{{ t("col-when") }}</span>
+        <span class="jcol jcol-text">{{ t("col-content") }}</span>
+        <span class="jcol jcol-tags">{{ t("tags") }}</span>
+        <span class="jcol jcol-sm">{{ t("reply") }}</span>
+        {% else %}
+        <button id="tsort:when" class="jcol jcol-when jsort">{{ t("col-when") }}{{ tsort_when }}</button>
+        <button id="tsort:text" class="jcol jcol-text jsort">{{ t("col-content") }}{{ tsort_text }}</button>
+        <button id="tsort:tags" class="jcol jcol-tags jsort">{{ t("tags") }}{{ tsort_tags }}</button>
+        <button id="tsort:replies" class="jcol jcol-sm jsort">{{ t("reply") }}{{ tsort_replies }}</button>
+        {% if editable %}<span class="jcol jcol-act"></span>{% endif %}
+        {% endif %}
+      </div>
+      {% for entry in entries %}
+      <div id="entry:{{ entry.id }}" class="jtable-row{% if entry.pinned %} pinned{% endif %}">
+        <span class="jcol jcol-pin">{% if entry.pinned %}<span class="pin-badge" title="{{ t('pinned') }}"><refmd-icon name="pin"></refmd-icon></span>{% endif %}</span>
+        {% if embedded %}
+        <span class="jcol jcol-when time">{{ entry.when }}</span>
+        {% else %}
+        <button id="eday:{{ entry.index }}:{{ entry.date }}" class="jcol jcol-when time-btn" title="{{ t('filter-by-day') }}">{{ entry.when }}</button>
+        {% endif %}
+        <div class="jcol jcol-text jtable-content-cell">
+          {% if editable %}
+          <button id="tedit:{{ entry.id }}" class="jtable-link" title="{{ t('edit') }}">{{ entry.snippet }}</button>
+          {% else %}
+          <span class="jtable-clip">{{ entry.snippet }}</span>
+          {% endif %}
+          {% if entry.task_progress %}<span class="task-badge">{{ entry.task_progress }}</span>{% endif %}
+        </div>
+        <span class="jcol jcol-tags time">{{ entry.tags_joined }}</span>
+        <span class="jcol jcol-sm time">{% if entry.reply_count %}{{ entry.reply_count }}{% endif %}</span>
+        {% if editable and not embedded %}
+        <div class="jcol jcol-act">
+          <button id="tmenu-btn:{{ entry.id }}" class="action-btn" popovertarget="tmenu:{{ entry.id }}" aria-label="{{ t('actions') }}" title="{{ t('actions') }}"><refmd-icon name="ellipsis"></refmd-icon></button>
+          <refmd-menu id="tmenu:{{ entry.id }}">
+            <button id="pin:{{ entry.id }}">{% if entry.pinned %}{{ t("unpin") }}{% else %}{{ t("pin") }}{% endif %}</button>
+            <button id="edit:{{ entry.id }}">{{ t("edit") }}</button>
+            <button id="archive:{{ entry.id }}">{% if entry.archived %}{{ t("restore") }}{% else %}{{ t("archive") }}{% endif %}</button>
+            <button id="delete:{{ entry.id }}">{{ t("delete") }}</button>
+          </refmd-menu>
+        </div>
+        {% endif %}
+      </div>
+      {% if entry.editing %}
+      <div class="jtable-edit-row">
+        {{ inline_edit_form(entry.label) }}
+      </div>
+      {% endif %}
+      {% else %}
+      <p class="empty">{{ t(empty) }}</p>
+      {% endfor %}
+    </div>
+
+    {% elif layout == 'calendar' %}
+    <section class="cal-view" aria-label="{{ month }}">
+      <div class="cal-head">
+        <div class="cal-nav">
+          <button id="month-prev" class="lbtn" title="{{ t('previous-month') }}" aria-label="{{ t('previous-month') }}"><refmd-icon name="chevron-left"></refmd-icon></button>
+          <span class="cal-month">{{ month }}</span>
+          <button id="month-next" class="lbtn" title="{{ t('next-month') }}" aria-label="{{ t('next-month') }}"><refmd-icon name="chevron-right"></refmd-icon></button>
+        </div>
+        <button id="month-today" class="btn-outline btn-sm">{{ t("calendar-today") }}</button>
+      </div>
+      <div class="cal-weekdays">
+        {% for name in weekdays %}<span class="cal-weekday">{{ name }}</span>{% endfor %}
+      </div>
+      <div class="cal-grid">
+        {% for week in weeks %}
+        <div class="cal-week">
+          {% for day in week %}
+          <button id="day:{{ day.date }}" class="cal-cell{% if not day.in_month %} outside{% endif %}{% if day.count %} has{% endif %}{% if day.today %} today{% endif %}{% if day.selected %} selected{% endif %}" title="{{ day.label }}" aria-label="{{ day.label }}">
+            <div class="cal-cell-top">
+              <span class="cal-day-num">{{ day.day }}</span>
+              {% if day.count %}<span class="cal-count">{{ day.count }}</span>{% endif %}
+            </div>
+            {% if day.previews %}
+            <div class="cal-previews">
+              {% for snippet in day.previews %}<span class="cal-snippet">{{ snippet }}</span>{% endfor %}
+              {% if day.overflow %}<span class="cal-overflow">+{{ day.overflow }}</span>{% endif %}
+            </div>
+            {% endif %}
+          </button>
+          {% endfor %}
+        </div>
+        {% endfor %}
       </div>
     </section>
+
+    <div class="cal-day-section">
+      <div class="date-group-head">
+        <span class="date-group-label">{{ calendar_section_title }}</span>
+        <span class="date-group-count">· {{ shown }}</span>
+      </div>
+      <div id="entries" class="entries">
+        {% for entry in entries %}{% include "entry" %}{% else %}<p class="empty">{{ t(empty) }}</p>{% endfor %}
+      </div>
+    </div>
+
+    {% elif layout == 'chat' %}
+    <div class="chat-feed">
+      {% for entry in entries %}
+        {% if entry.show_date_header %}
+        <div class="chat-date-row">
+          <button id="gday:{{ entry.index }}:{{ entry.date }}" class="chat-date-pill" title="{{ t('filter-by-day') }}">{{ entry.date }}</button>
+        </div>
+        {% endif %}
+        <div class="chat-row{% if entry.is_self %} self{% endif %}">
+          <article id="entry:{{ entry.id }}" class="chat-bubble{% if entry.is_self %} self{% endif %}{% if entry.pinned %} pinned{% endif %}" aria-label="{{ entry.label }}">
+            <div class="chat-meta">
+              <div class="entry-head">
+                {% if entry.pinned %}<span class="pin-badge" title="{{ t('pinned') }}"><refmd-icon name="pin"></refmd-icon></span>{% endif %}
+                {% if entry.author %}<span class="author">{{ entry.author }}</span>{% endif %}
+                {% if embedded %}
+                <span class="time">{{ entry.time }}</span>
+                {% else %}
+                <button id="eday:{{ entry.index }}:{{ entry.date }}" class="time-btn" title="{{ t('filter-by-day') }}">{{ entry.time }}</button>
+                {% endif %}
+              </div>
+              {% if editable %}
+              <div class="entry-actions">
+                <button id="reply:{{ entry.id }}" class="action-btn{% if entry.reply_count %} has-count{% endif %}" title="{{ t('reply') }}" aria-label="{{ t('reply') }}">
+                  <refmd-icon name="message-square"></refmd-icon>
+                  {% if entry.reply_count %}<span class="action-count">{{ entry.reply_count }}</span>{% endif %}
+                </button>
+                <button id="qedit:{{ entry.id }}" class="action-btn" title="{{ t('edit') }}" aria-label="{{ t('edit') }}"><refmd-icon name="pencil"></refmd-icon></button>
+                <button id="cmenu-btn:{{ entry.id }}" class="action-btn" popovertarget="cmenu:{{ entry.id }}" aria-label="{{ t('actions') }}" title="{{ t('actions') }}"><refmd-icon name="ellipsis"></refmd-icon></button>
+                <refmd-menu id="cmenu:{{ entry.id }}">
+                  <button id="pin:{{ entry.id }}">{% if entry.pinned %}{{ t("unpin") }}{% else %}{{ t("pin") }}{% endif %}</button>
+                  <button id="edit:{{ entry.id }}">{{ t("edit") }}</button>
+                  <button id="archive:{{ entry.id }}">{% if entry.archived %}{{ t("restore") }}{% else %}{{ t("archive") }}{% endif %}</button>
+                  <button id="delete:{{ entry.id }}">{{ t("delete") }}</button>
+                </refmd-menu>
+              </div>
+              {% endif %}
+            </div>
+            {% if entry.editing %}
+            {{ inline_edit_form(entry.label) }}
+            {% elif embedded %}
+            <refmd-markdown class="content" document="{{ document }}">{{ entry.display_text }}</refmd-markdown>
+            {% else %}
+            <refmd-markdown id="text:{{ entry.id }}" class="content" document="{{ document }}" marks="#[^\s#.,!?;:()\[\]{}]+" mark-class="tag" data-events="checkbox dblclick">{{ entry.display_text }}</refmd-markdown>
+            {% endif %}
+            {% if entry.is_long and not entry.editing and not embedded %}
+            <div class="expand-row">
+              <button id="expand:{{ entry.id }}" class="expand-btn">{% if entry.expanded %}{{ t("show-less") }}{% else %}{{ t("show-more") }}{% endif %}</button>
+            </div>
+            {% endif %}
+            {{ replies_block(entry) }}
+          </article>
+        </div>
+      {% else %}
+      <p class="empty">{{ t(empty) }}</p>
+      {% endfor %}
+      {% if show_composer %}
+      <div class="chat-composer-wrap">
+        {{ composer_box() }}
+      </div>
+      {% endif %}
+    </div>
+
+    {% else %}
+    <div id="entries" class="entries">
+      {% for entry in entries %}
+        {% if entry.show_pinned_header and not embedded %}
+        <div class="date-group-head">
+          <span class="pin-badge"><refmd-icon name="pin"></refmd-icon></span>
+          <span class="date-group-label">{{ t("pinned") }}</span>
+          <span class="date-group-count">· {{ pinned_visible_count }}</span>
+        </div>
+        {% elif entry.show_date_header and not embedded %}
+        <div class="date-group-head">
+          <button id="gday:{{ entry.index }}:{{ entry.date }}" class="date-group-btn" title="{{ t('filter-by-day') }}">
+            <span class="date-group-label">{{ entry.date }}</span>
+            {% if entry.date_is_today %}<span class="date-today-pill">{{ t("today") }}</span>{% endif %}
+            <span class="date-group-count">· {{ entry.date_count }}</span>
+          </button>
+        </div>
+        {% endif %}
+        {% include "entry" %}
+      {% else %}
+      <p class="empty">{{ t(empty) }}</p>
+      {% endfor %}
+    </div>
     {% endif %}
-  </aside>
+
+    {% if more and tab != 'trash' and tab != 'review' and not embedded %}
+    <button id="more" class="more">{{ t("more") }} ({{ more }})</button>
+    {% endif %}
+  </main>
 </div>

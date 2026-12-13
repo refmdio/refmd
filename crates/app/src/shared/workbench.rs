@@ -343,6 +343,11 @@ impl<B: Hooks> Workbench<B> {
                 .ok();
         });
         let this = cx.entity().downgrade();
+        super::links::on_wikilink(window, cx, move |target, window, cx| {
+            this.update(cx, |this, cx| this.open_wikilink_target(target, window, cx))
+                .ok();
+        });
+        let this = cx.entity().downgrade();
         super::links::on_document_hover(window, cx, move |workspace, item, pointer, window, cx| {
             this.update(cx, |this, cx| {
                 this.link_hovered(workspace, item, pointer, window, cx)
@@ -351,6 +356,35 @@ impl<B: Hooks> Workbench<B> {
         });
         super::attachments::register(window, cx);
         workbench
+    }
+
+    pub fn open_wikilink_target(
+        &mut self,
+        target: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(workspace) = self.workspace else {
+            return;
+        };
+        let title_part = target.split('#').next().unwrap_or(target).trim();
+        if title_part.is_empty() {
+            return;
+        }
+        let found = self
+            .documents
+            .iter()
+            .find(|doc| !doc.is_folder() && doc.title == title_part)
+            .or_else(|| {
+                self.documents
+                    .iter()
+                    .find(|doc| !doc.is_folder() && doc.title.eq_ignore_ascii_case(title_part))
+            });
+        if let Some(doc) = found {
+            self.open_item(workspace, doc.resource, window, cx);
+        } else {
+            window.push_notification(tr("links.unavailable"), cx);
+        }
     }
 
     pub fn backend(&self) -> &Rc<B> {
@@ -539,15 +573,30 @@ impl<B: Hooks> Workbench<B> {
         Some((workspace, resource, view))
     }
 
-    fn plugin_view_document(
+    pub(crate) fn plugin_view_document(
         &self,
         view: &Entity<super::plugins::view::PluginView>,
     ) -> Option<(ItemId, ItemId)> {
-        self.editing
+        if let Some(found) = self
+            .editing
             .open
             .iter()
             .find(|(_, open)| open.view.as_ref() == Some(view))
             .map(|(&(_, workspace, resource), _)| (workspace, resource))
+        {
+            return Some(found);
+        }
+        // Sidebar editor panes (e.g. Journal pane) attach to their workspace document.
+        if let Some((pane, _)) = self.plugins.panes.iter().find(|(_, v)| v == view)
+            && let Some(workspace) = self.workspace
+            && pane.plugin == "org.refmd.journal"
+            && let Some(journal) = self.documents.iter().find(|d| {
+                !d.is_folder() && (d.kind == "org.refmd.journal/journal" || d.kind == "journal")
+            })
+        {
+            return Some((workspace, journal.resource));
+        }
+        None
     }
 
     fn apply_pending_plugin_attach(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -559,6 +608,7 @@ impl<B: Hooks> Workbench<B> {
         };
         let picked = B::open_file(self, Vec::new(), window, cx);
         let backend = self.backend.clone();
+        let wb = cx.entity().downgrade();
         cx.spawn_in(window, async move |_, cx| {
             let Some((name, content)) = picked.await else {
                 return;
@@ -570,6 +620,11 @@ impl<B: Hooks> Workbench<B> {
                 Ok((_, relative_path)) => {
                     let link = super::preview::attachment_link(&name, &relative_path);
                     view.update(cx, |view, cx| view.deliver_attachment(&target, link, cx));
+                    if let Some(wb) = wb.upgrade() {
+                        wb.update(cx, |wb, cx| {
+                            wb.refresh_plugin_view_attachments(workspace, resource, &view, cx);
+                        });
+                    }
                 }
                 Err(error) => notify(window, error, cx),
             })

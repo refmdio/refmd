@@ -2,8 +2,9 @@
 
 use std::sync::Arc;
 
+use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, Textarea};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
@@ -44,6 +45,9 @@ impl PluginView {
             .map(str::to_owned)
             .unwrap_or_else(|| element.text().trim().to_owned());
         let disabled = element.has("disabled");
+        let tooltip_text = element
+            .attribute("title")
+            .map(|t| SharedString::from(t.to_owned()));
         // A button that opens a menu is the client's menu button.
         if let Some(menu) = element
             .attribute("popovertarget")
@@ -53,9 +57,13 @@ impl PluginView {
             let items = menu_items(menu);
             let view = cx.entity().downgrade();
             let mut button = Button::new(element_id)
+                .ghost()
                 .children(children)
                 .disabled(disabled)
                 .accessibility_label(SharedString::from(label));
+            if let Some(tip) = tooltip_text {
+                button = button.tooltip(tip);
+            }
             button.style().refine(&refinement);
             return button
                 .dropdown_menu(move |menu, _, _| fill_menu(menu, &items, &view))
@@ -71,8 +79,12 @@ impl PluginView {
             .gap(px(4.))
             .role(Role::Button)
             .aria_label(SharedString::from(label))
-            .when(!disabled, |this| this.cursor_pointer())
             .children(children);
+        if let Some(tip) = tooltip_text {
+            control = control.tooltip(move |window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+            });
+        }
         control.style().refine(&refinement);
         if let Some(hover) = hover.filter(|_| !disabled) {
             control = control.hover(move |style| style.refined(hover.clone()));
@@ -264,10 +276,16 @@ impl PluginView {
             .find(|(value, _)| *value == current)
             .map(|(_, label)| label.clone())
             .unwrap_or_default();
+        let disabled = element.has("disabled");
         let view = cx.entity().downgrade();
         let mut button = Button::new(element_id)
+            .disabled(disabled)
             .label(SharedString::from(shown))
+            .icon(IconName::ChevronDown)
             .accessibility_label(SharedString::from(accessible_name(element, &self.markup)));
+        if let Some(tip) = element.attribute("title") {
+            button = button.tooltip(SharedString::from(tip.to_owned()));
+        }
         button.style().refine(&refinement);
         button
             .dropdown_menu(move |mut menu, _, _| {
@@ -306,42 +324,114 @@ impl PluginView {
             .get(shapes_attr)
             .map(crate::shared::plugins::canvas::parse_shapes)
             .unwrap_or_default();
+        let board_mode = element.attribute("nodes").is_some();
+        let nodes = element
+            .attribute("nodes")
+            .and_then(|attr| self.data.get(attr))
+            .map(crate::shared::plugins::canvas::parse_nodes)
+            .unwrap_or_default();
+        let edges = element
+            .attribute("edges")
+            .and_then(|attr| self.data.get(attr))
+            .map(crate::shared::plugins::canvas::parse_edges)
+            .unwrap_or_default();
+        let editable = element
+            .attribute("editable")
+            .map(|v| v != "false" && v != "0")
+            .unwrap_or(self.editable);
         let tools = crate::shared::plugins::canvas::parse_tools(element.attribute("tools"));
         let target = element.id().map(str::to_owned);
+        let board = crate::shared::plugins::canvas::BoardSnapshot {
+            nodes,
+            edges,
+            shapes,
+        };
+        let revision = self.data_revision;
+        let in_flight = self.sending || !self.queue.is_empty();
+        let link_view = cx.entity().downgrade();
+        let on_link: crate::shared::plugins::canvas::LinkHandler =
+            Arc::new(move |url: &str, window: &mut Window, cx: &mut App| {
+                let url = url.to_owned();
+                link_view
+                    .update(cx, |this, cx| this.follow_markdown(&url, window, cx))
+                    .ok();
+            });
         let entity = {
             let mut canvases = self.canvases.borrow_mut();
             if let Some((existing, _)) = canvases.get(&key) {
                 let existing = existing.clone();
                 drop(canvases);
-                existing.update(cx, |canvas, cx| canvas.sync(shapes, tools, cx));
+                if !in_flight {
+                    existing.update(cx, |canvas, cx| {
+                        canvas.sync_board(board_mode, editable, revision, board, tools, cx)
+                    });
+                }
                 existing
             } else {
-                let entity = cx
-                    .new(|cx| crate::shared::plugins::canvas::PluginCanvas::new(shapes, tools, cx));
+                let entity = cx.new(|cx| {
+                    crate::shared::plugins::canvas::PluginCanvas::new_board(
+                        board_mode, editable, revision, board, tools, on_link, cx,
+                    )
+                });
                 let sub = cx.subscribe(&entity, move |this, _, event, cx| {
-                    let crate::shared::plugins::canvas::CanvasEvent::Shapes {
-                        added,
-                        changed,
-                        removed,
-                    } = event;
-                    if let Some(target) = &target {
-                        this.event(
-                            target,
-                            "shapes",
-                            json!({
-                                "added": added,
-                                "changed": changed,
-                                "removed": removed,
-                            }),
-                            cx,
-                        );
+                    let Some(target) = &target else {
+                        return;
+                    };
+                    match event {
+                        crate::shared::plugins::canvas::CanvasEvent::Shapes {
+                            added,
+                            changed,
+                            removed,
+                        } => {
+                            this.event(
+                                target,
+                                "shapes",
+                                json!({
+                                    "added": added,
+                                    "changed": changed,
+                                    "removed": removed,
+                                }),
+                                cx,
+                            );
+                        }
+                        crate::shared::plugins::canvas::CanvasEvent::Board {
+                            nodes,
+                            edges,
+                            shapes,
+                        } => {
+                            this.event(
+                                target,
+                                "board",
+                                json!({
+                                    "nodes": nodes,
+                                    "edges": edges,
+                                    "shapes": shapes,
+                                }),
+                                cx,
+                            );
+                        }
+                        crate::shared::plugins::canvas::CanvasEvent::OpenDocument(doc) => {
+                            this.event(target, "open-file", Value::String(doc.clone()), cx);
+                        }
+                        crate::shared::plugins::canvas::CanvasEvent::RequestAddFile {
+                            pos,
+                            force_open,
+                        } => {
+                            let val = match pos {
+                                Some((x, y)) => {
+                                    json!({ "x": x, "y": y, "force_open": force_open })
+                                }
+                                None => json!({ "force_open": force_open }),
+                            };
+                            this.event(target, "request-add-file", val, cx);
+                        }
                     }
                 });
                 canvases.insert(key, (entity.clone(), sub));
                 entity
             }
         };
-        let mut wrapper = div().id(element_id).w_full().child(entity);
+        let mut wrapper = div().id(element_id).size_full().child(entity);
         wrapper.style().refine(&refinement);
         wrapper.into_any_element()
     }
@@ -490,18 +580,35 @@ impl PluginView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let text = element.text();
+        let official_doc = self.is_official_document_view();
+        let has_checkbox_events = self.editable
+            && element.words("data-events").any(|word| word == "checkbox")
+            && element.id().is_some();
+        let has_dblclick =
+            element.words("data-events").any(|word| word == "dblclick") && element.id().is_some();
         let marks = element
             .attribute("marks")
             .filter(|pattern| pattern.len() <= 1024)
             .and_then(|pattern| regex::Regex::new(pattern).ok());
+        let step1 = if has_checkbox_events {
+            checkbox_links(&text)
+        } else {
+            text.clone()
+        };
+        let step2 = if official_doc {
+            wikilink_links(&step1)
+        } else {
+            step1
+        };
         let source = match &marks {
-            Some(marks) => mark_links(&text, marks),
-            None => text.clone(),
+            Some(marks) => mark_links(&step2, marks),
+            None => step2,
         };
         let key = format!("{element_id:?}");
-        // Made anew when fonts were added since, which its laid-out text
-        // would not use.
-        let generation = crate::shared::late_fonts::generation(cx);
+        // Made anew when fonts or attachment images were added since.
+        let generation = crate::shared::late_fonts::generation(cx)
+            .wrapping_mul(31)
+            .wrapping_add(self.attachment_generation);
         let (state, marked) = {
             let mut markdowns = self.markdowns.borrow_mut();
             match markdowns.get(&key) {
@@ -565,10 +672,22 @@ impl PluginView {
             }
         }
         let target = element.id().map(str::to_owned);
+        let dblclick_target = target.clone();
         let view = cx.entity().downgrade();
         let granted_view = view.clone();
+        let attachment_images = self.attachment_images.clone();
         let mut container = div().id(element_id);
         container.style().refine(&refinement);
+        if has_dblclick && let Some(target_id) = dblclick_target {
+            container = container.on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    if event.click_count == 2 {
+                        this.event(&target_id, "dblclick", Value::Null, cx);
+                    }
+                }),
+            );
+        }
         let text_view = TextView::new(&state);
         container
             .child(
@@ -585,12 +704,42 @@ impl PluginView {
                             .ok();
                             return;
                         }
+                        if let Some(rest) = url.strip_prefix(CHECKBOX_LINK) {
+                            let Some(target) = target.clone() else {
+                                return;
+                            };
+                            if let Some((idx_s, state_s)) = rest.split_once(':')
+                                && let Ok(idx) = idx_s.parse::<usize>()
+                            {
+                                let checked = state_s != "1";
+                                view.update(cx, |this, cx| {
+                                    this.event(
+                                        &target,
+                                        "checkbox",
+                                        json!({ "index": idx, "checked": checked }),
+                                        cx,
+                                    )
+                                })
+                                .ok();
+                            }
+                            return;
+                        }
                         let url = url.to_string();
                         granted_view
-                            .update(cx, |this, cx| this.follow(&url, window, cx))
+                            .update(cx, |this, cx| this.follow_markdown(&url, window, cx))
                             .ok();
                     })
-                    .image_source(crate::shared::links::image_source),
+                    .image_source(move |uri| {
+                        if official_doc
+                            && let Some(key) = crate::shared::preview::attachment_key(uri.as_ref())
+                            && let Ok(map) = attachment_images.lock()
+                            && let Some(image) = map.get(key).cloned()
+                        {
+                            return ImageSource::Image(image);
+                        }
+                        crate::shared::links::image_source(uri)
+                    })
+                    .link_tooltip(crate::shared::links::hover_tooltip),
             )
             .into_any_element()
     }
