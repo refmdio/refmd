@@ -90,6 +90,10 @@ pub struct LoadedPlugin {
     module: Module,
 }
 
+/// Wall-clock deadline for one request on desktop (matching Web's 60 s cap),
+/// preventing unbounded host-call loops outside WASM CPU ticks.
+const WALL_CLOCK_DEADLINE: Duration = Duration::from_secs(60);
+
 struct State<S> {
     services: S,
     dispatcher: Dispatcher,
@@ -98,6 +102,10 @@ struct State<S> {
     budget: Duration,
     /// When the plugin last started or resumed running.
     resumed: Instant,
+    /// When the current request began (wall-clock deadline check).
+    request_started: Instant,
+    /// Cumulative `refmd::call` payload bytes read in the current request.
+    host_call_bytes: usize,
     /// Monotonic origin for Micro-WASI `clock_time_get(MONOTONIC)`.
     started: Instant,
     /// Bounded in-memory ring buffer capturing plugin stdout/stderr logs.
@@ -140,6 +148,8 @@ impl<S: Services + 'static> Instance<S> {
             limits,
             budget: Duration::MAX,
             resumed: now,
+            request_started: now,
+            host_call_bytes: 0,
             started: now,
             logs: LogBuffer::new(),
         };
@@ -159,9 +169,16 @@ impl<S: Services + 'static> Instance<S> {
                  length: i32|
                  -> wasmtime::Result<i64> {
                     // Time spent in host functions does not count against the
-                    // CPU time limit (docs/plugins.md, section 7).
+                    // CPU time limit (docs/plugins.md, section 7), but the
+                    // whole request still has a 60 s wall-clock deadline and
+                    // cumulative host-call byte quota.
                     let remaining = {
                         let state = caller.data();
+                        if state.request_started.elapsed() > WALL_CLOCK_DEADLINE {
+                            return Err(wasmtime::Error::new(PluginError::limit(
+                                "request wall-clock deadline exceeded",
+                            )));
+                        }
                         state.budget.saturating_sub(state.resumed.elapsed())
                     };
                     let request = read(&mut caller, pointer, length)?;
@@ -196,9 +213,12 @@ impl<S: Services + 'static> Instance<S> {
         // `_initialize` to initialize runtime state before any exported calls.
         if let Ok(init) = instance.get_typed_func::<(), ()>(&mut store, "_initialize") {
             let init_limit = Duration::from_secs(5);
+            let now = Instant::now();
             let state = store.data_mut();
             state.budget = init_limit;
-            state.resumed = Instant::now();
+            state.resumed = now;
+            state.request_started = now;
+            state.host_call_bytes = 0;
             state.logs.begin_request();
             store.set_epoch_deadline(ticks(init_limit));
             let res = init.call(&mut store, ()).map_err(trap);
@@ -245,12 +265,15 @@ impl<S: Services + 'static> Instance<S> {
             .begin(method, &params, documents);
         let request =
             serde_json::to_vec(&json!({ "method": method, "params": params })).expect("JSON");
+        let now = Instant::now();
         let state = self.store.data_mut();
         state.budget = time_limit;
-        state.resumed = Instant::now();
+        state.resumed = now;
+        state.request_started = now;
+        state.host_call_bytes = 0;
         state.logs.begin_request();
         self.store.set_epoch_deadline(ticks(time_limit));
-        let result = self.call(&request);
+        let result = self.call(&request, crate::dispatch::max_response_bytes(method));
         let state = self.store.data_mut();
         state.budget = Duration::MAX;
         state.logs.flush();
@@ -272,7 +295,7 @@ impl<S: Services + 'static> Instance<S> {
         Err(PluginError::failed(message))
     }
 
-    fn call(&mut self, request: &[u8]) -> Result<Vec<u8>, PluginError> {
+    fn call(&mut self, request: &[u8], max_response: usize) -> Result<Vec<u8>, PluginError> {
         let length =
             i32::try_from(request.len()).map_err(|_| PluginError::limit("request too large"))?;
         let pointer = self.alloc.call(&mut self.store, length).map_err(trap)?;
@@ -284,6 +307,12 @@ impl<S: Services + 'static> Instance<S> {
             .call(&mut self.store, (pointer, length))
             .map_err(trap)?;
         let (pointer, length) = ((packed >> 32) as u32, packed as u32);
+        if (length as usize) > max_response {
+            let _ = self
+                .dealloc
+                .call(&mut self.store, (pointer as i32, length as i32));
+            return Err(PluginError::limit("plugin response exceeds size limit"));
+        }
         let mut response = vec![0; length as usize];
         self.memory
             .read(&self.store, pointer as usize, &mut response)
@@ -320,11 +349,38 @@ fn read<S>(
     pointer: i32,
     length: i32,
 ) -> wasmtime::Result<Vec<u8>> {
+    let len = length as u32 as usize;
+    if len > crate::dispatch::MAX_BULK_MESSAGE_BYTES {
+        return Err(wasmtime::Error::new(PluginError::limit(
+            "host call payload exceeds size limit",
+        )));
+    }
+    let next_total = caller.data().host_call_bytes.saturating_add(len);
+    if next_total > crate::dispatch::MAX_HOST_CALL_BYTES_PER_REQUEST {
+        return Err(wasmtime::Error::new(PluginError::limit(
+            "cumulative host call payload exceeds request limit",
+        )));
+    }
     let Some(Extern::Memory(memory)) = caller.get_export("memory") else {
         return Err(wasmtime::Error::msg("no memory"));
     };
-    let mut bytes = vec![0; length as u32 as usize];
-    memory.read(&*caller, pointer as u32 as usize, &mut bytes)?;
+    let base = pointer as u32 as usize;
+    if len > crate::dispatch::MAX_VIEW_MESSAGE_BYTES {
+        let mut prefix = [0u8; 256];
+        let mut suffix = [0u8; 256];
+        memory.read(&*caller, base, &mut prefix)?;
+        memory.read(&*caller, base + len - suffix.len(), &mut suffix)?;
+        if !crate::dispatch::host_call_slice_allows_bulk(&prefix)
+            && !crate::dispatch::host_call_slice_allows_bulk(&suffix)
+        {
+            return Err(wasmtime::Error::new(PluginError::limit(
+                "host call payload exceeds size limit",
+            )));
+        }
+    }
+    caller.data_mut().host_call_bytes = next_total;
+    let mut bytes = vec![0; len];
+    memory.read(&*caller, base, &mut bytes)?;
     Ok(bytes)
 }
 

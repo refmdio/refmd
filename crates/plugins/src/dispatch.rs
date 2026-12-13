@@ -12,6 +12,70 @@ use crate::capability::{Capability, Grants};
 /// The most host calls during one request (docs/plugins.md, section 7).
 pub const MAX_CALLS_PER_REQUEST: u32 = 10_000;
 
+/// The most notifications a plugin may show during one request.
+pub const MAX_NOTIFICATIONS_PER_REQUEST: u32 = 5;
+
+/// The most updates a single `view.update` call may carry.
+pub const MAX_VIEW_UPDATES_PER_CALL: usize = 256;
+
+/// Maximum serialized payload size for view, render, editor, tree, and
+/// general RPC messages across the WASM boundary (8 MiB).
+pub const MAX_VIEW_MESSAGE_BYTES: usize = 8 * 1024 * 1024;
+
+/// Maximum serialized payload size for bulk binary/base64 RPC messages such as
+/// attachments, exports, imports, and network fetch (96 MiB).
+pub const MAX_BULK_MESSAGE_BYTES: usize = 96 * 1024 * 1024;
+
+/// Maximum cumulative bytes read across all `refmd::call` invocations during a
+/// single plugin request (128 MiB), preventing CPU/RAM amplification loops.
+pub const MAX_HOST_CALL_BYTES_PER_REQUEST: usize = 128 * 1024 * 1024;
+
+/// Maximum serialized response bytes the host will read from `refmd_handle`
+/// for `method`.
+pub fn max_response_bytes(method: &str) -> usize {
+    match method {
+        "process.export" | "process.import" => MAX_BULK_MESSAGE_BYTES,
+        _ => MAX_VIEW_MESSAGE_BYTES,
+    }
+}
+
+/// Maximum serialized request bytes a plugin may pass to `refmd::call` for
+/// `method`.
+pub fn max_host_call_bytes(method: &str) -> usize {
+    match method {
+        "attachment.create" | "network.fetch" | "network.ssh_exec" | "document.edit"
+        | "document.create" | "data.set" => MAX_BULK_MESSAGE_BYTES,
+        _ => MAX_VIEW_MESSAGE_BYTES,
+    }
+}
+
+/// Cheap pre-read check for oversized (`> MAX_VIEW_MESSAGE_BYTES`) host calls:
+/// inspects only a tiny prefix/suffix slice of the JSON payload for a bulk
+/// `"method"` before copying or JSON-parsing up to 96 MiB from WASM memory.
+pub fn host_call_slice_allows_bulk(slice: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(slice);
+    let mut rest: &str = &text;
+    while let Some(pos) = rest.find("\"method\"") {
+        rest = &rest[pos + "\"method\"".len()..];
+        let trimmed = rest.trim_start();
+        let Some(after_colon) = trimmed.strip_prefix(':') else {
+            continue;
+        };
+        let after_colon = after_colon.trim_start();
+        let Some(after_quote) = after_colon.strip_prefix('"') else {
+            continue;
+        };
+        let Some(end_quote) = after_quote.find('"') else {
+            continue;
+        };
+        let method = &after_quote[..end_quote];
+        if max_host_call_bytes(method) == MAX_BULK_MESSAGE_BYTES {
+            return true;
+        }
+    }
+    false
+}
+
 /// What the client does for plugins, after the dispatcher has checked the
 /// grants.
 pub trait Services {
@@ -115,6 +179,7 @@ pub struct Dispatcher {
     /// open things and run the client's commands.
     answers_user: bool,
     calls: u32,
+    notifications: u32,
     /// Optional embedded script source from the plugin's own `refmd-script`
     /// custom section.
     script: Option<String>,
@@ -128,6 +193,7 @@ impl Dispatcher {
             context: BTreeSet::new(),
             answers_user: false,
             calls: 0,
+            notifications: 0,
             script: None,
         }
     }
@@ -150,6 +216,7 @@ impl Dispatcher {
         self.context = documents.into_iter().collect();
         self.answers_user = answers_user(method, params);
         self.calls = 0;
+        self.notifications = 0;
     }
 
     /// Whether the current request has made more host calls than it may,
@@ -177,12 +244,18 @@ impl Dispatcher {
         if self.calls > MAX_CALLS_PER_REQUEST {
             return Err(PluginError::limit("too many host calls"));
         }
+        let request_bytes_len = request.len();
         let request: Value = serde_json::from_slice(request)
             .map_err(|error| PluginError::invalid(error.to_string()))?;
         let method = request
             .get("method")
             .and_then(Value::as_str)
             .ok_or_else(|| PluginError::invalid("no method"))?;
+        if request_bytes_len > max_host_call_bytes(method) {
+            return Err(PluginError::limit(format!(
+                "host call {method} exceeds size limit"
+            )));
+        }
         let params = request.get("params").cloned().unwrap_or(Value::Null);
         let text = |name: &str| -> Result<String, PluginError> {
             params
@@ -323,6 +396,10 @@ impl Dispatcher {
             }
             "notify" => {
                 self.require(&Capability::Notifications)?;
+                if self.notifications >= MAX_NOTIFICATIONS_PER_REQUEST {
+                    return Err(PluginError::limit("too many notifications in one request"));
+                }
+                self.notifications += 1;
                 services.notify(&plugin, &params)
             }
             "commands.run" => {
@@ -336,8 +413,11 @@ impl Dispatcher {
             }
             "view.update" => {
                 text("instance")?;
-                if !params.get("updates").is_some_and(Value::is_array) {
+                let Some(updates) = params.get("updates").and_then(Value::as_array) else {
                     return Err(PluginError::invalid("updates is an array"));
+                };
+                if updates.len() > MAX_VIEW_UPDATES_PER_CALL {
+                    return Err(PluginError::limit("too many view updates in one call"));
                 }
                 services.client(method, &params, reads)
             }
@@ -557,5 +637,78 @@ mod tests {
         );
         let minutes = answer["result"].as_i64().unwrap();
         assert!((-24 * 60..=24 * 60).contains(&minutes));
+    }
+
+    #[test]
+    fn notify_is_rate_limited_per_request_and_reset_on_begin() {
+        let mut grants = Grants::default();
+        grants.0.insert(Capability::Notifications);
+        let mut dispatcher = Dispatcher::new("org.example.spam", grants);
+        let mut services = Calls::default();
+        dispatcher.begin("command.run", &Value::Null, Vec::new());
+        for i in 0..super::MAX_NOTIFICATIONS_PER_REQUEST {
+            let answer = call(
+                &mut dispatcher,
+                &mut services,
+                "notify",
+                json!({ "message": format!("msg {i}") }),
+            );
+            assert_eq!(answer["result"], Value::Null, "call {i}");
+        }
+        let blocked = call(
+            &mut dispatcher,
+            &mut services,
+            "notify",
+            json!({ "message": "too many" }),
+        );
+        assert_eq!(blocked["error"]["code"], "limit");
+        // A fresh request resets the per-request notification budget.
+        dispatcher.begin("command.run", &Value::Null, Vec::new());
+        let ok_again = call(
+            &mut dispatcher,
+            &mut services,
+            "notify",
+            json!({ "message": "fresh" }),
+        );
+        assert_eq!(ok_again["result"], Value::Null);
+    }
+
+    #[test]
+    fn view_update_rejects_excessive_batch_size_and_size_limits_distinguish_bulk() {
+        let mut dispatcher = Dispatcher::new("org.example.board", Grants::default());
+        let mut services = Calls::default();
+        dispatcher.begin("view.event", &Value::Null, Vec::new());
+        let huge: Vec<Value> = (0..=super::MAX_VIEW_UPDATES_PER_CALL)
+            .map(|i| json!({ "action": "remove", "target": format!("n{i}") }))
+            .collect();
+        let answer = call(
+            &mut dispatcher,
+            &mut services,
+            "view.update",
+            json!({ "instance": "1", "updates": huge }),
+        );
+        assert_eq!(answer["error"]["code"], "limit");
+        assert_eq!(
+            super::max_response_bytes("view.event"),
+            super::MAX_VIEW_MESSAGE_BYTES
+        );
+        assert_eq!(
+            super::max_response_bytes("process.export"),
+            super::MAX_BULK_MESSAGE_BYTES
+        );
+        assert_eq!(
+            super::max_host_call_bytes("view.update"),
+            super::MAX_VIEW_MESSAGE_BYTES
+        );
+        assert_eq!(
+            super::max_host_call_bytes("attachment.create"),
+            super::MAX_BULK_MESSAGE_BYTES
+        );
+        assert!(!super::host_call_slice_allows_bulk(
+            br#"{"method":"time.now","params":{}}"#
+        ));
+        assert!(super::host_call_slice_allows_bulk(
+            br#"{"method":"attachment.create","params":{"content":"..."}}"#
+        ));
     }
 }

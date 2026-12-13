@@ -687,10 +687,23 @@ impl Instance {
             })
         };
         worker.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
-        // The worker listens once its module has loaded.
-        if listening.await.is_err() {
-            worker.terminate();
-            return Err(PluginError::failed("the plugin worker did not start"));
+        // The worker listens once its module has loaded (bounded by a startup
+        // timeout so a broken or hanging worker never blocks forever).
+        const START_TIMEOUT_MS: i32 = 10_000;
+        match await_with_timeout(listening, START_TIMEOUT_MS).await {
+            Ok(Ok(())) => {}
+            Ok(Err(_)) => {
+                worker.set_onmessage(None);
+                worker.terminate();
+                return Err(PluginError::failed("the plugin worker did not start"));
+            }
+            Err(()) => {
+                worker.set_onmessage(None);
+                worker.terminate();
+                return Err(PluginError::limit(
+                    "the plugin worker took too long to load",
+                ));
+            }
         }
 
         let message = Object::new();
@@ -715,10 +728,13 @@ impl Instance {
         worker
             .post_message_with_transfer(&message, &transfer)
             .map_err(|error| PluginError::failed(format!("{error:?}")))?;
-        let started = started
-            .await
-            .unwrap_or_else(|_| Err(PluginError::failed("the plugin worker stopped")));
+        let started = match await_with_timeout(started, START_TIMEOUT_MS).await {
+            Ok(Ok(outcome)) => outcome,
+            Ok(Err(_)) => Err(PluginError::failed("the plugin worker stopped")),
+            Err(()) => Err(PluginError::limit("the plugin took too long to initialize")),
+        };
         if let Err(error) = started {
+            worker.set_onmessage(None);
             worker.terminate();
             return Err(error);
         }
@@ -786,6 +802,49 @@ impl Instance {
 impl Drop for Instance {
     fn drop(&mut self) {
         self.worker.terminate();
+    }
+}
+
+/// Awaits `receiver`, returning `Err(())` if `timeout_ms` elapses first.
+/// Uses a `Drop` guard so the JS `setTimeout` handle is cleared even if the
+/// future is dropped mid-await.
+async fn await_with_timeout<T>(
+    receiver: oneshot::Receiver<T>,
+    timeout_ms: i32,
+) -> Result<Result<T, oneshot::Canceled>, ()> {
+    use futures::future::{Either, select};
+    struct TimeoutGuard {
+        handle: i32,
+        _closure: Closure<dyn FnMut()>,
+    }
+    impl Drop for TimeoutGuard {
+        fn drop(&mut self) {
+            window().clear_timeout_with_handle(self.handle);
+        }
+    }
+    let (tx, rx) = oneshot::channel::<()>();
+    let tx = Rc::new(RefCell::new(Some(tx)));
+    let on_timeout = {
+        let tx = tx.clone();
+        Closure::<dyn FnMut()>::new(move || {
+            if let Some(tx) = tx.borrow_mut().take() {
+                let _ = tx.send(());
+            }
+        })
+    };
+    let handle = window()
+        .set_timeout_with_callback_and_timeout_and_arguments_0(
+            on_timeout.as_ref().unchecked_ref(),
+            timeout_ms,
+        )
+        .unwrap_or_default();
+    let _guard = TimeoutGuard {
+        handle,
+        _closure: on_timeout,
+    };
+    match select(receiver, rx).await {
+        Either::Left((value, _)) => Ok(value),
+        Either::Right((_, _)) => Err(()),
     }
 }
 
@@ -1087,6 +1146,10 @@ impl WebRenderers {
             renderers.languages.clone(),
         );
         wasm_bindgen_futures::spawn_local(async move {
+            // One sequential task per plugin so a slow renderer never stalls
+            // other plugins, and `self.cache` deduplicates pending keys without
+            // permanently failing documents that contain >32 code blocks.
+            let mut per_plugin: HashMap<String, mpsc::UnboundedSender<Key>> = HashMap::new();
             while let Some(key) = queued.next().await {
                 let plugin = languages
                     .lock()
@@ -1095,48 +1158,68 @@ impl WebRenderers {
                 let Some(plugin) = plugin else {
                     continue;
                 };
-                let result = plugins
-                    .send(
-                        &plugin,
-                        "render",
-                        json!({
-                            "language": key.language,
-                            "source": key.source,
-                            "theme": serde_json::from_str::<Value>(&key.theme)
-                                .unwrap_or(Value::Null),
-                            "width": RENDER_WIDTH,
-                        }),
-                        Vec::new(),
-                        TIME_LIMIT.as_millis() as f64,
-                    )
-                    .await;
-                let rendered = match result {
-                    Ok(result) => match result["svg"].as_str() {
-                        Some(svg) if svg.len() > MAX_SVG => {
-                            Rendered::Failed("the drawing is larger than 4 MiB".to_owned())
+                let sender = per_plugin.entry(plugin.clone()).or_insert_with(|| {
+                    let (tx, mut rx) = mpsc::unbounded::<Key>();
+                    let (plugins, cache, generation, app, plugin_id) = (
+                        plugins.clone(),
+                        cache.clone(),
+                        generation.clone(),
+                        app.clone(),
+                        plugin.clone(),
+                    );
+                    wasm_bindgen_futures::spawn_local(async move {
+                        while let Some(key) = rx.next().await {
+                            let result = plugins
+                                .send(
+                                    &plugin_id,
+                                    "render",
+                                    json!({
+                                        "language": key.language,
+                                        "source": key.source,
+                                        "theme": serde_json::from_str::<Value>(&key.theme)
+                                            .unwrap_or(Value::Null),
+                                        "width": RENDER_WIDTH,
+                                    }),
+                                    Vec::new(),
+                                    TIME_LIMIT.as_millis() as f64,
+                                )
+                                .await;
+                            let rendered = match result {
+                                Ok(result) => match result["svg"].as_str() {
+                                    Some(svg) if svg.len() > MAX_SVG => Rendered::Failed(
+                                        "the drawing is larger than 4 MiB".to_owned(),
+                                    ),
+                                    // Text beyond the bundled font is drawn with the
+                                    // subsets that cover it, as outlines.
+                                    Some(svg) if !svg.is_ascii() => {
+                                        let loaded =
+                                            app.update(|cx| crate::web::fonts::ensure(svg, cx));
+                                        loaded.await;
+                                        let svg = app
+                                            .update(|cx| crate::web::fonts::outline_text(svg, cx));
+                                        Rendered::from_svg(&svg)
+                                    }
+                                    Some(svg) => Rendered::from_svg(svg),
+                                    None if result["template"].is_string() => Rendered::View {
+                                        plugin: plugin_id.clone(),
+                                        view: key.language.clone(),
+                                        answer: result,
+                                    },
+                                    None => Rendered::Failed(
+                                        "the plugin returned no drawing".to_owned(),
+                                    ),
+                                },
+                                Err(error) => Rendered::Failed(error.to_string()),
+                            };
+                            if let Ok(mut cache) = cache.lock() {
+                                cache.insert(key, rendered);
+                            }
+                            generation.fetch_add(1, Ordering::Relaxed);
                         }
-                        // Text beyond the bundled font is drawn with the
-                        // subsets that cover it, as outlines.
-                        Some(svg) if !svg.is_ascii() => {
-                            let loaded = app.update(|cx| crate::web::fonts::ensure(svg, cx));
-                            loaded.await;
-                            let svg = app.update(|cx| crate::web::fonts::outline_text(svg, cx));
-                            Rendered::from_svg(&svg)
-                        }
-                        Some(svg) => Rendered::from_svg(svg),
-                        None if result["template"].is_string() => Rendered::View {
-                            plugin: plugin.clone(),
-                            view: key.language.clone(),
-                            answer: result,
-                        },
-                        None => Rendered::Failed("the plugin returned no drawing".to_owned()),
-                    },
-                    Err(error) => Rendered::Failed(error.to_string()),
-                };
-                if let Ok(mut cache) = cache.lock() {
-                    cache.insert(key, rendered);
-                }
-                generation.fetch_add(1, Ordering::Relaxed);
+                    });
+                    tx
+                });
+                let _ = sender.unbounded_send(key);
             }
         });
         renderers

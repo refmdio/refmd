@@ -21,7 +21,6 @@
 
 use crate::shared::theme_parts::alert_part;
 use std::collections::HashMap;
-use std::hash::{Hash as _, Hasher as _};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -29,6 +28,7 @@ use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::text::TextView;
 use gpui_kit::*;
 use refmd_plugins::sanitize::{decode_data_url, raster_size, sanitize_svg};
+use sha2::{Digest as _, Sha256};
 
 use super::model::ItemId;
 use crate::i18n::{tr, tr_with};
@@ -356,7 +356,59 @@ pub fn image_source(uri: &SharedUri) -> ImageSource {
     ImageSource::Image(content_image(uri.as_ref()).unwrap_or_else(placeholder))
 }
 
-static CONTENT_IMAGE_CACHE: OnceLock<Mutex<HashMap<u64, Option<Arc<Image>>>>> = OnceLock::new();
+#[derive(Default)]
+struct ContentImageLru {
+    entries: HashMap<[u8; 32], (Option<Arc<Image>>, usize)>,
+    order: Vec<[u8; 32]>,
+    total_bytes: usize,
+}
+
+impl ContentImageLru {
+    const MAX_ENTRIES: usize = 64;
+    const MAX_BYTES: usize = 32 * 1024 * 1024;
+
+    fn get(&mut self, key: &[u8; 32]) -> Option<Option<Arc<Image>>> {
+        let image = self.entries.get(key)?.0.clone();
+        if let Some(pos) = self.order.iter().position(|existing| existing == key) {
+            self.order.remove(pos);
+            self.order.push(*key);
+        }
+        Some(image)
+    }
+
+    fn insert(&mut self, key: [u8; 32], image: Option<Arc<Image>>) {
+        let bytes = image.as_ref().map_or(0, |img| img.bytes().len());
+        if bytes > Self::MAX_BYTES {
+            return;
+        }
+        if let Some((_, old_bytes)) = self.entries.remove(&key) {
+            self.total_bytes = self.total_bytes.saturating_sub(old_bytes);
+            if let Some(pos) = self.order.iter().position(|existing| existing == &key) {
+                self.order.remove(pos);
+            }
+        }
+        while (self.entries.len() >= Self::MAX_ENTRIES
+            || self.total_bytes.saturating_add(bytes) > Self::MAX_BYTES)
+            && !self.order.is_empty()
+        {
+            let oldest = self.order.remove(0);
+            if let Some((_, evicted_bytes)) = self.entries.remove(&oldest) {
+                self.total_bytes = self.total_bytes.saturating_sub(evicted_bytes);
+            }
+        }
+        self.total_bytes = self.total_bytes.saturating_add(bytes);
+        self.entries.insert(key, (image, bytes));
+        self.order.push(key);
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.order.clear();
+        self.total_bytes = 0;
+    }
+}
+
+static CONTENT_IMAGE_CACHE: OnceLock<Mutex<ContentImageLru>> = OnceLock::new();
 
 /// Clears cached decoded `data:` URL images (called on sign-out or account
 /// switch so no previous account's images remain in memory).
@@ -370,21 +422,13 @@ pub fn clear_image_cache() {
 
 /// The image a `data:` URL carries, sanitized, or `None` if it is not drawn.
 pub fn content_image(url: &str) -> Option<Arc<Image>> {
-    const CACHED: usize = 64;
-    let key = {
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        url.hash(&mut hasher);
-        hasher.finish()
-    };
+    let key: [u8; 32] = Sha256::digest(url.as_bytes()).into();
     let cache = CONTENT_IMAGE_CACHE.get_or_init(Default::default);
     if let Some(image) = cache.lock().ok()?.get(&key) {
-        return image.clone();
+        return image;
     }
     let image = decode_content_image(url);
     if let Ok(mut cache) = cache.lock() {
-        if cache.len() >= CACHED {
-            cache.clear();
-        }
         cache.insert(key, image.clone());
     }
     image

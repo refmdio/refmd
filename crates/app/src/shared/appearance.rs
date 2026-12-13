@@ -7,6 +7,7 @@
 //! (`shared::contrast`).
 
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -235,6 +236,9 @@ pub struct Appearance {
     /// built-in theme), so unrelated appearance tweaks don't re-upload the
     /// entire archive.
     last_synced_package: Option<String>,
+    /// Cached stylesheet variables (`Rc<Variables>`), keyed by theme
+    /// fingerprint and invalidated whenever the theme or its settings change.
+    cached_variables: RefCell<Option<(u64, Rc<Variables>)>>,
 }
 
 /// Optional callback invoked when the interface language changes, so the
@@ -281,6 +285,7 @@ impl Default for Appearance {
             sync_callback: None,
             package_sync_callback: None,
             last_synced_package: None,
+            cached_variables: RefCell::new(None),
         }
     }
 }
@@ -306,6 +311,7 @@ impl Appearance {
             sync_callback: None,
             package_sync_callback: None,
             last_synced_package: None,
+            cached_variables: RefCell::new(None),
         });
         // Computed styles of parts depend on the theme, including its font
         // size, which the user's zoom changes.
@@ -337,6 +343,7 @@ impl Appearance {
             sync_callback: None,
             package_sync_callback: None,
             last_synced_package: None,
+            cached_variables: RefCell::new(None),
         });
         super::theme_parts::invalidate(cx);
         Self::apply(window, cx);
@@ -522,17 +529,43 @@ impl Appearance {
             .unwrap_or_default()
     }
 
+    /// Clears the cached stylesheet variables (called when the theme or its
+    /// settings change).
+    pub(crate) fn invalidate_variables(cx: &App) {
+        if let Some(appearance) = cx.try_global::<Self>() {
+            *appearance.cached_variables.borrow_mut() = None;
+        }
+    }
+
+    /// Cached shared stylesheet variables (`Rc<Variables>`) for zero-copy
+    /// per-frame access across plugin views and themed parts.
+    pub fn variables_rc(cx: &App) -> Rc<Variables> {
+        let theme = Theme::global(cx);
+        let fp = super::theme_style::theme_fingerprint(theme);
+        if let Some(appearance) = cx.try_global::<Self>() {
+            if let Some((cached_fp, cached)) = appearance.cached_variables.borrow().as_ref()
+                && *cached_fp == fp
+            {
+                return cached.clone();
+            }
+            let settings = appearance
+                .in_use()
+                .map(|(theme, package)| {
+                    theme_settings::variables(&package.manifest.settings, &theme.settings)
+                })
+                .unwrap_or_default();
+            let built = Rc::new(Variables::from_theme(theme).with_settings(settings));
+            *appearance.cached_variables.borrow_mut() = Some((fp, built.clone()));
+            return built;
+        }
+        Rc::new(Variables::from_theme(theme))
+    }
+
     /// The variables of stylesheets: the design tokens of the theme in use
     /// and the values of its settings (themes sections 4.1 and 6).
+    #[cfg(test)]
     pub fn variables(cx: &App) -> Variables {
-        let settings = cx
-            .try_global::<Self>()
-            .and_then(|appearance| appearance.in_use())
-            .map(|(theme, package)| {
-                theme_settings::variables(&package.manifest.settings, &theme.settings)
-            })
-            .unwrap_or_default();
-        Variables::from_theme(Theme::global(cx)).with_settings(settings)
+        (*Self::variables_rc(cx)).clone()
     }
 
     /// Changes a setting of an installed theme, or with `None` restores its

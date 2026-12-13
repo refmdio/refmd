@@ -10,12 +10,52 @@ use std::sync::Arc;
 use minijinja::value::{Kwargs, Rest};
 use minijinja::{AutoEscape, Environment, Error, ErrorKind, State, Value};
 
-/// The steps one filling may take.
-const FUEL: u64 = 1_000_000;
+/// The steps one filling may take. MiniJinja 3.1 charges 64 units per fuel
+/// (1 unit per byte of intermediate string/list allocation across `~`, `+`,
+/// `*`, slicing, and filters), so 250,000 fuel caps intermediate memory growth
+/// to at most 16 MiB.
+const FUEL: u64 = 250_000;
 /// How deep includes, macros, and nesting may go.
-const DEPTH: usize = 64;
+const DEPTH: usize = 32;
 /// The longest output of a filling.
 pub const MAX_OUTPUT: usize = 8 * 1024 * 1024;
+/// Maximum number of elements a bounded range or collection filter may produce.
+const MAX_COLLECTION_LEN: usize = 100_000;
+
+/// Writer that aborts template rendering as soon as output exceeds `limit`
+/// bytes, preventing unbounded memory allocation before completion.
+struct BoundedWriter {
+    buf: Vec<u8>,
+    limit: usize,
+    exceeded: bool,
+}
+
+impl BoundedWriter {
+    fn new(limit: usize) -> Self {
+        Self {
+            buf: Vec::new(),
+            limit,
+            exceeded: false,
+        }
+    }
+}
+
+impl std::io::Write for BoundedWriter {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if self.buf.len().saturating_add(bytes.len()) > self.limit {
+            self.exceeded = true;
+            return Err(std::io::Error::other(
+                "the template's output is larger than 8 MiB",
+            ));
+        }
+        self.buf.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
 
 /// A plugin's texts by language tag and key.
 pub type Messages = BTreeMap<String, BTreeMap<String, String>>;
@@ -35,11 +75,11 @@ impl Templates {
         env.set_recursion_limit(DEPTH);
         add_filters(&mut env);
         add_tests(&mut env);
-        env.add_function("range", minijinja::functions::range);
+        env.add_function("range", bounded_range);
         let messages = Arc::new(messages.clone());
         env.add_function(
             "t",
-            move |state: &State, key: String, kwargs: Kwargs| -> String {
+            move |state: &State, key: String, kwargs: Kwargs| -> Result<String, Error> {
                 format_message(&messages, &language(state), &key, kwargs)
             },
         );
@@ -72,13 +112,16 @@ impl Templates {
         };
         context.insert("language".into(), language.into());
         context.insert("theme".into(), theme.clone());
-        let output = template
-            .render(Value::from(minijinja::value::Serde(&context)))
-            .map_err(|error| describe(&error))?;
-        if output.len() > MAX_OUTPUT {
-            return Err("the template's output is larger than 8 MiB".into());
+        let mut writer = BoundedWriter::new(MAX_OUTPUT);
+        if let Err(error) =
+            template.render_captured_to(Value::from(minijinja::value::Serde(&context)), &mut writer)
+        {
+            if writer.exceeded {
+                return Err("the template's output is larger than 8 MiB".into());
+            }
+            return Err(describe(&error));
         }
-        Ok(output)
+        String::from_utf8(writer.buf).map_err(|error| error.to_string())
     }
 }
 
@@ -109,7 +152,12 @@ fn lookup<'a>(messages: &'a Messages, language: &str, key: &str) -> Option<&'a s
 /// Resolves `t(key, ...)` with optional CLDR plural selection (when `count` is
 /// supplied and `<key>.<category>` / `<key>.other` exists) and `%{name}`
 /// placeholder interpolation.
-fn format_message(messages: &Messages, language: &str, key: &str, kwargs: Kwargs) -> String {
+fn format_message(
+    messages: &Messages,
+    language: &str,
+    key: &str,
+    kwargs: Kwargs,
+) -> Result<String, Error> {
     let count_arg: Option<usize> = kwargs
         .peek::<Value>("count")
         .ok()
@@ -127,10 +175,202 @@ fn format_message(messages: &Messages, language: &str, key: &str, kwargs: Kwargs
     };
     for name in kwargs.args() {
         if let Ok(value) = kwargs.get::<Value>(name) {
-            text = text.replace(&format!("%{{{name}}}"), &value.to_string());
+            let needle = format!("%{{{name}}}");
+            let replacement = value.to_string();
+            let count = text.matches(&needle).count();
+            if count > 0 {
+                let growth = replacement
+                    .len()
+                    .saturating_sub(needle.len())
+                    .saturating_mul(count);
+                if text.len().saturating_add(growth) > MAX_OUTPUT {
+                    return Err(Error::new(
+                        ErrorKind::OutOfFuel,
+                        "the template's output is larger than 8 MiB",
+                    ));
+                }
+                text = text.replace(&needle, &replacement);
+            }
         }
     }
-    text
+    Ok(text)
+}
+
+fn bounded_range(
+    lower: isize,
+    upper: Option<isize>,
+    step: Option<isize>,
+) -> Result<Vec<isize>, Error> {
+    let (start, stop) = match upper {
+        Some(upper) => (lower, upper),
+        None => (0, lower),
+    };
+    let step = step.unwrap_or(1);
+    if step == 0 {
+        return Err(Error::new(
+            ErrorKind::InvalidOperation,
+            "range() step argument must not be zero",
+        ));
+    }
+    let start_i = start as i128;
+    let stop_i = stop as i128;
+    let step_i = step as i128;
+    let count: u128 = if step_i > 0 && stop_i > start_i {
+        ((stop_i - start_i - 1) / step_i + 1) as u128
+    } else if step_i < 0 && start_i > stop_i {
+        ((start_i - stop_i - 1) / (-step_i) + 1) as u128
+    } else {
+        0
+    };
+    if count > MAX_COLLECTION_LEN as u128 {
+        return Err(Error::new(
+            ErrorKind::OutOfFuel,
+            "range exceeds maximum length",
+        ));
+    }
+    let count = count as usize;
+    let mut out = Vec::with_capacity(count);
+    let mut current = start;
+    for _ in 0..count {
+        out.push(current);
+        current = current.saturating_add(step);
+    }
+    Ok(out)
+}
+
+fn bounded_replace(value: String, from: String, to: String) -> Result<String, Error> {
+    let matches = if from.is_empty() {
+        value.chars().count().saturating_add(1)
+    } else {
+        value.matches(&from).count()
+    };
+    let final_len = if to.len() >= from.len() {
+        value
+            .len()
+            .saturating_add((to.len() - from.len()).saturating_mul(matches))
+    } else {
+        value.len()
+    };
+    if final_len > MAX_OUTPUT {
+        return Err(Error::new(
+            ErrorKind::OutOfFuel,
+            "the template's output is larger than 8 MiB",
+        ));
+    }
+    Ok(value.replace(&from, &to))
+}
+
+fn bounded_join(value: Value, sep: Option<String>) -> Result<String, Error> {
+    let sep = sep.unwrap_or_default();
+    let iter = value.try_iter()?;
+    let mut out = String::new();
+    for (idx, item) in iter.enumerate() {
+        if idx >= MAX_COLLECTION_LEN {
+            return Err(Error::new(
+                ErrorKind::OutOfFuel,
+                "join exceeds maximum item count",
+            ));
+        }
+        if idx > 0 {
+            if out.len().saturating_add(sep.len()) > MAX_OUTPUT {
+                return Err(Error::new(
+                    ErrorKind::OutOfFuel,
+                    "the template's output is larger than 8 MiB",
+                ));
+            }
+            out.push_str(&sep);
+        }
+        let piece = item.to_string();
+        if out.len().saturating_add(piece.len()) > MAX_OUTPUT {
+            return Err(Error::new(
+                ErrorKind::OutOfFuel,
+                "the template's output is larger than 8 MiB",
+            ));
+        }
+        out.push_str(&piece);
+    }
+    Ok(out)
+}
+
+fn bounded_indent(
+    value: String,
+    width: Option<usize>,
+    indent_first_line: Option<bool>,
+    indent_blank_lines: Option<bool>,
+) -> Result<String, Error> {
+    let width = width.unwrap_or(4);
+    let first = indent_first_line.unwrap_or(false);
+    let blank = indent_blank_lines.unwrap_or(false);
+    let lines = value.lines().count().max(1);
+    if value.len().saturating_add(lines.saturating_mul(width)) > MAX_OUTPUT {
+        return Err(Error::new(
+            ErrorKind::OutOfFuel,
+            "the template's output is larger than 8 MiB",
+        ));
+    }
+    let pad = " ".repeat(width);
+    let mut out = String::with_capacity(value.len());
+    for (idx, line) in value.split_inclusive('\n').enumerate() {
+        let is_blank = line.trim().is_empty();
+        if (idx > 0 || first) && (!is_blank || blank) {
+            out.push_str(&pad);
+        }
+        out.push_str(line);
+    }
+    Ok(out)
+}
+
+fn bounded_list(value: Value) -> Result<Vec<Value>, Error> {
+    let iter = value.try_iter()?;
+    let mut out = Vec::new();
+    for item in iter {
+        if out.len() >= MAX_COLLECTION_LEN {
+            return Err(Error::new(
+                ErrorKind::OutOfFuel,
+                "list exceeds maximum length",
+            ));
+        }
+        out.push(item);
+    }
+    Ok(out)
+}
+
+fn bounded_tojson(value: Value, indent: Option<Value>) -> Result<Value, Error> {
+    let mut writer = BoundedWriter::new(MAX_OUTPUT);
+    let res = match indent {
+        Some(ind) if ind.is_true() => {
+            if let Some(spaces) = ind.as_usize() {
+                if spaces > 64 {
+                    return Err(Error::new(
+                        ErrorKind::OutOfFuel,
+                        "tojson indent exceeds maximum width",
+                    ));
+                }
+                let pad = vec![b' '; spaces];
+                let formatter = serde_json::ser::PrettyFormatter::with_indent(&pad);
+                let mut ser = serde_json::Serializer::with_formatter(&mut writer, formatter);
+                serde::Serialize::serialize(&value, &mut ser)
+            } else {
+                serde_json::to_writer_pretty(&mut writer, &value)
+            }
+        }
+        _ => serde_json::to_writer(&mut writer, &value),
+    };
+    if let Err(err) = res {
+        if writer.exceeded {
+            return Err(Error::new(
+                ErrorKind::OutOfFuel,
+                "the template's output is larger than 8 MiB",
+            ));
+        }
+        return Err(Error::new(ErrorKind::InvalidOperation, err.to_string()));
+    }
+    let text = String::from_utf8(writer.buf)
+        .map_err(|err| Error::new(ErrorKind::InvalidOperation, err.to_string()))?;
+    // Return a plain (auto-escaped) string rather than `from_safe_string` so
+    // `{{ user_data | tojson }}` can never inject HTML markup or break out of
+    // HTML attributes.
+    Ok(Value::from(text))
 }
 
 fn add_filters(env: &mut Environment<'static>) {
@@ -144,22 +384,22 @@ fn add_filters(env: &mut Environment<'static>) {
     env.add_filter("first", first);
     env.add_filter("float", float);
     env.add_filter("groupby", groupby);
-    env.add_filter("indent", indent);
+    env.add_filter("indent", bounded_indent);
     env.add_filter("int", int);
     env.add_filter("items", items);
-    env.add_filter("join", join);
+    env.add_filter("join", bounded_join);
     env.add_filter("last", last);
     env.add_filter("length", length);
     env.add_filter("count", length);
     env.add_filter("lines", lines);
-    env.add_filter("list", list);
+    env.add_filter("list", bounded_list);
     env.add_filter("lower", lower);
     env.add_filter("map", map);
     env.add_filter("max", max);
     env.add_filter("min", min);
     env.add_filter("reject", reject);
     env.add_filter("rejectattr", rejectattr);
-    env.add_filter("replace", replace);
+    env.add_filter("replace", bounded_replace);
     env.add_filter("reverse", reverse);
     env.add_filter("round", round);
     env.add_filter("select", select);
@@ -170,7 +410,7 @@ fn add_filters(env: &mut Environment<'static>) {
     env.add_filter("string", string);
     env.add_filter("sum", sum);
     env.add_filter("title", title);
-    env.add_filter("tojson", tojson);
+    env.add_filter("tojson", bounded_tojson);
     env.add_filter("trim", trim);
     env.add_filter("unique", unique);
     env.add_filter("upper", upper);
@@ -442,6 +682,122 @@ mod tests {
                 )
                 .unwrap(),
             "こんにちは Ada | 3 件の項目"
+        );
+    }
+
+    #[test]
+    fn template_streaming_output_and_filter_amplification_are_bounded() {
+        let sources: BTreeMap<String, String> = [
+            (
+                "stream".to_owned(),
+                "{% for i in range(10000) %}{{ pad }}{% endfor %}".to_owned(),
+            ),
+            (
+                "replace_bomb".to_owned(),
+                "{{ 'aaaaaaaaaa'|replace('a', 'aaaaaaaaaa')|replace('a', 'aaaaaaaaaa')|replace('a', 'aaaaaaaaaa')|replace('a', 'aaaaaaaaaa')|replace('a', 'aaaaaaaaaa')|replace('a', 'aaaaaaaaaa')|replace('a', 'aaaaaaaaaa') }}".to_owned(),
+            ),
+            ("big_range".to_owned(), "{{ range(500000)|length }}".to_owned()),
+            (
+                "big_indent".to_owned(),
+                "{{ text|indent(1000000, true, true) }}".to_owned(),
+            ),
+            (
+                "big_join".to_owned(),
+                "{{ range(10000)|join(pad) }}".to_owned(),
+            ),
+        ]
+        .into_iter()
+        .collect();
+        let templates = Templates::new(&sources, &Messages::new());
+        let pad = "x".repeat(4096);
+        assert!(
+            templates
+                .fill("stream", &json!({ "pad": pad }), "en", &json!(null))
+                .is_err()
+        );
+        assert!(
+            templates
+                .fill("replace_bomb", &json!({}), "en", &json!(null))
+                .is_err()
+        );
+        assert!(
+            templates
+                .fill("big_range", &json!({}), "en", &json!(null))
+                .is_err()
+        );
+        assert!(
+            templates
+                .fill(
+                    "big_indent",
+                    &json!({ "text": "a\nb\nc\nd\ne\nf\ng\nh\ni\nj" }),
+                    "en",
+                    &json!(null)
+                )
+                .is_err()
+        );
+        assert!(
+            templates
+                .fill("big_join", &json!({ "pad": pad }), "en", &json!(null))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn tojson_escapes_html_and_range_overflow_and_concat_bomb_are_blocked() {
+        let sources: BTreeMap<String, String> = [
+            ("json_out".to_owned(), r#"<div>{{ payload | tojson }}</div>"#.to_owned()),
+            (
+                "range_overflow_1".to_owned(),
+                "{{ range(-9223372036854775808, 1)|length }}".to_owned(),
+            ),
+            (
+                "range_overflow_2".to_owned(),
+                "{{ range(0, -10, -9223372036854775808)|length }}".to_owned(),
+            ),
+            (
+                "concat_bomb".to_owned(),
+                "{% macro boom(n, s) %}{% if n == 0 %}{{ s }}{% else %}{{ boom(n - 1, s ~ s) }}{% endif %}{% endmacro %}{{ boom(24, 'AAAAAAAA') }}".to_owned(),
+            ),
+            (
+                "list_bomb".to_owned(),
+                "{% macro boom(n, a) %}{% if n == 0 %}{{ a|length }}{% else %}{{ boom(n - 1, a + a) }}{% endif %}{% endmacro %}{{ boom(22, [1, 2, 3, 4]) }}".to_owned(),
+            ),
+        ]
+        .into_iter()
+        .collect();
+        let templates = Templates::new(&sources, &Messages::new());
+        let html = templates
+            .fill(
+                "json_out",
+                &json!({ "payload": r#"</div ><button id="evil" data-action="attach">x</button>"# }),
+                "en",
+                &json!(null),
+            )
+            .unwrap();
+        assert!(
+            !html.contains("<button"),
+            "tojson must auto-escape HTML tags: {html}"
+        );
+        assert!(
+            templates
+                .fill("range_overflow_1", &json!({}), "en", &json!(null))
+                .is_err()
+        );
+        assert_eq!(
+            templates
+                .fill("range_overflow_2", &json!({}), "en", &json!(null))
+                .unwrap(),
+            "1"
+        );
+        assert!(
+            templates
+                .fill("concat_bomb", &json!({}), "en", &json!(null))
+                .is_err()
+        );
+        assert!(
+            templates
+                .fill("list_bomb", &json!({}), "en", &json!(null))
+                .is_err()
         );
     }
 }

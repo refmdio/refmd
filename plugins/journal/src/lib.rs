@@ -149,7 +149,12 @@ impl Journal {
         }
     }
 
-    fn event(&mut self, state_key: &str, document: &str, event: &Value) -> Result<(), Error> {
+    fn event(
+        &mut self,
+        state_key: &str,
+        document: &str,
+        event: &Value,
+    ) -> Result<Option<Value>, Error> {
         let state = self.views.entry(state_key.to_owned()).or_default();
         if let Some(fields) = event["fields"].as_object() {
             for (field, value) in fields {
@@ -171,6 +176,7 @@ impl Journal {
         let value = &event["value"];
 
         // Any unrelated click clears pending destructive confirmations.
+        let had_confirm = state.confirm_empty_trash || state.confirm_purge_trash.is_some();
         if !matches!(
             target,
             "empty-trash" | "confirm-empty-trash" | "cancel-empty-trash"
@@ -182,12 +188,27 @@ impl Journal {
             state.confirm_purge_trash = None;
         }
 
+        let mut draft_only_update = false;
+        let mut noop_update = false;
+
         match (target, kind) {
             ("search", "input" | "change") => state.search = text_of(value),
-            ("draft", "change") => state.draft = text_of(value),
-            ("edit-text", "change") => state.edit_text = text_of(value),
-            ("reply-text", "change") => state.reply_text = text_of(value),
-            ("query-name", "change" | "input") => state.query_name_draft = text_of(value),
+            ("draft", "change") => {
+                state.draft = text_of(value);
+                noop_update = true;
+            }
+            ("edit-text", "change") => {
+                state.edit_text = text_of(value);
+                noop_update = true;
+            }
+            ("reply-text", "change") => {
+                state.reply_text = text_of(value);
+                noop_update = true;
+            }
+            ("query-name", "change" | "input") => {
+                state.query_name_draft = text_of(value);
+                noop_update = true;
+            }
             ("add", "click") | ("composer", "submit" | "key") if state.editable => {
                 let local = now()?;
                 let text = read(document)?;
@@ -229,37 +250,48 @@ impl Journal {
                     None => state.message = Some(("write-first", true)),
                 }
             }
-            ("fmt-bold", _) if state.editable => state.draft.push_str("**text**"),
-            ("fmt-code", _) if state.editable => state.draft.push_str("`code`"),
+            ("fmt-bold", _) if state.editable => {
+                state.draft.push_str("**text**");
+                draft_only_update = true;
+            }
+            ("fmt-code", _) if state.editable => {
+                state.draft.push_str("`code`");
+                draft_only_update = true;
+            }
             ("fmt-quote", _) if state.editable => {
                 if !state.draft.is_empty() && !state.draft.ends_with('\n') {
                     state.draft.push('\n');
                 }
                 state.draft.push_str("> ");
+                draft_only_update = true;
             }
             ("fmt-list", _) if state.editable => {
                 if !state.draft.is_empty() && !state.draft.ends_with('\n') {
                     state.draft.push('\n');
                 }
                 state.draft.push_str("- ");
+                draft_only_update = true;
             }
             ("insert-tag", _) if state.editable => {
                 if !state.draft.is_empty() && !state.draft.ends_with([' ', '\n']) {
                     state.draft.push(' ');
                 }
                 state.draft.push('#');
+                draft_only_update = true;
             }
             ("insert-link", _) if state.editable => {
                 if !state.draft.is_empty() && !state.draft.ends_with([' ', '\n']) {
                     state.draft.push(' ');
                 }
                 state.draft.push_str("[[]]");
+                draft_only_update = true;
             }
             ("insert-task", _) if state.editable => {
                 if !state.draft.is_empty() && !state.draft.ends_with('\n') {
                     state.draft.push('\n');
                 }
                 state.draft.push_str("- [ ] ");
+                draft_only_update = true;
             }
             ("attach-file" | "composer", "attached") if state.editable => {
                 let link = text_of(value);
@@ -270,6 +302,7 @@ impl Journal {
                     state.draft.push_str(link.trim());
                     state.draft.push('\n');
                 }
+                draft_only_update = true;
             }
             ("toggle-drawer" | "toggle-compact-drawer", _) => {
                 state.drawer_open = !state.drawer_open;
@@ -505,6 +538,7 @@ impl Journal {
                     && let Some(tag) = state.index.flat_tags.get(idx).cloned()
                 {
                     insert_tag_into_draft(&mut state.draft, &tag);
+                    draft_only_update = true;
                 } else if let Some(idx_s) = target.strip_prefix("tag:")
                     && let Ok(idx) = idx_s.parse::<usize>()
                     && let Some(tag) = state.index.flat_tags.get(idx).cloned()
@@ -756,7 +790,32 @@ impl Journal {
         {
             state.drawer_open = false;
         }
-        Ok(())
+        if !had_confirm {
+            if draft_only_update {
+                let draft = self
+                    .views
+                    .get(state_key)
+                    .map(|state| state.draft.clone())
+                    .unwrap_or_default();
+                return Ok(Some(json!({
+                    "updates": [
+                        {
+                            "action": "attributes",
+                            "target": "draft",
+                            "attributes": { "value": draft },
+                        },
+                        {
+                            "action": "focus",
+                            "target": "draft",
+                        },
+                    ]
+                })));
+            }
+            if noop_update {
+                return Ok(Some(json!({ "updates": [] })));
+            }
+        }
+        Ok(None)
     }
 
     fn send_active_reply(&mut self, state_key: &str, document: &str) -> Result<(), Error> {
@@ -959,7 +1018,9 @@ impl Plugin for Journal {
             }
             "view.event" if view_name == "journal" && !document.is_empty() => {
                 self.sync_user(&instance_key, &params, false);
-                self.event(&instance_key, &document, &params["event"])?;
+                if let Some(partial) = self.event(&instance_key, &document, &params["event"])? {
+                    return Ok(partial);
+                }
                 self.view(&instance_key, &document)
             }
             "view.open" | "view.theme" if view_name == "journal-pane" => {
@@ -980,7 +1041,11 @@ impl Plugin for Journal {
             "view.event" if view_name == "journal-pane" => {
                 self.sync_user(&instance_key, &params, true);
                 if let Some(journal_doc) = self.resolve_pane_journal(&instance_key, &params) {
-                    self.event(&instance_key, &journal_doc, &params["event"])?;
+                    if let Some(partial) =
+                        self.event(&instance_key, &journal_doc, &params["event"])?
+                    {
+                        return Ok(partial);
+                    }
                     return self.view(&instance_key, &journal_doc);
                 }
                 Ok(Value::Null)

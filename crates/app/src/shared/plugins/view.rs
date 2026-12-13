@@ -7,7 +7,7 @@
 //! what the user did with elements that keep their identifiers stays.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::Hasher as _;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
@@ -26,8 +26,11 @@ use super::Host;
 pub use super::localized;
 use super::markup::{self, Element, Node};
 use super::template::Templates;
-use crate::shared::theme_style::{PartStyle, States, Stylesheet, Vocabulary};
+use crate::shared::theme_style::{
+    InlineStyle, PartStyle, States, Stylesheet, Variables, Vocabulary,
+};
 use crate::shared::theme_values::{Display as CssDisplay, Length};
+use sha2::{Digest as _, Sha256};
 
 /// The width diagrams and images are drawn for.
 pub const RENDER_WIDTH: u32 = 720;
@@ -42,18 +45,159 @@ pub const DEFAULT_STYLESHEET: &str = include_str!("default.css");
 /// The size of text in plugin views, before their stylesheets.
 const BASE_FONT: f32 = 14.;
 
-thread_local! {
-    /// Stylesheets by plugin and text: the plugin's, the default for its
-    /// views, and its elements' `style` attributes.
-    static SHEETS: RefCell<HashMap<(String, u64), Rc<Stylesheet>>> = RefCell::new(HashMap::new());
-    /// Templates by plugin and a hash of its templates and messages.
-    static TEMPLATES: RefCell<HashMap<(String, u64), Rc<Templates>>> = RefCell::new(HashMap::new());
+/// Small bounded LRU cache with optional total-byte budget.
+struct LruCache<K, V> {
+    entries: HashMap<K, (V, usize)>,
+    order: Vec<K>,
+    max_entries: usize,
+    max_bytes: usize,
+    total_bytes: usize,
 }
 
-/// Clears cached plugin stylesheets and templates (on sign-out or account switch).
+impl<K: Eq + std::hash::Hash + Clone, V: Clone> LruCache<K, V> {
+    fn new(max_entries: usize, max_bytes: usize) -> Self {
+        Self {
+            entries: HashMap::new(),
+            order: Vec::new(),
+            max_entries,
+            max_bytes,
+            total_bytes: 0,
+        }
+    }
+
+    fn get(&mut self, key: &K) -> Option<V> {
+        let value = self.entries.get(key)?.0.clone();
+        if let Some(pos) = self.order.iter().position(|existing| existing == key) {
+            self.order.remove(pos);
+            self.order.push(key.clone());
+        }
+        Some(value)
+    }
+
+    fn insert(&mut self, key: K, value: V, bytes: usize) {
+        if self.max_bytes != usize::MAX && bytes > self.max_bytes {
+            return;
+        }
+        if let Some((_, old_bytes)) = self.entries.remove(&key) {
+            self.total_bytes = self.total_bytes.saturating_sub(old_bytes);
+            if let Some(pos) = self.order.iter().position(|existing| existing == &key) {
+                self.order.remove(pos);
+            }
+        }
+        while (self.entries.len() >= self.max_entries
+            || (self.max_bytes != usize::MAX
+                && self.total_bytes.saturating_add(bytes) > self.max_bytes))
+            && !self.order.is_empty()
+        {
+            let oldest = self.order.remove(0);
+            if let Some((_, evicted_bytes)) = self.entries.remove(&oldest) {
+                self.total_bytes = self.total_bytes.saturating_sub(evicted_bytes);
+            }
+        }
+        self.total_bytes = self.total_bytes.saturating_add(bytes);
+        self.entries.insert(key.clone(), (value, bytes));
+        self.order.push(key);
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.order.clear();
+        self.total_bytes = 0;
+    }
+}
+
+type SvgCacheEntry = Option<(Arc<Image>, f32, f32)>;
+
+thread_local! {
+    /// Stylesheets by plugin and text: the plugin's and the default for its
+    /// views (bounded LRU; inline `style="..."` never enters this cache).
+    static SHEETS: RefCell<LruCache<(String, u64), Rc<Stylesheet>>> =
+        RefCell::new(LruCache::new(64, 16 * 1024 * 1024));
+    /// Parsed inline `style="..."` declaration lists keyed by exact string
+    /// (bounded LRU, preventing cross-plugin hash collisions).
+    static INLINE_STYLES: RefCell<LruCache<String, Rc<InlineStyle>>> =
+        RefCell::new(LruCache::new(256, 256 * 1024));
+    /// Templates by plugin and a hash of its templates and messages (bounded LRU).
+    static TEMPLATES: RefCell<LruCache<(String, u64), Rc<Templates>>> =
+        RefCell::new(LruCache::new(64, 32 * 1024 * 1024));
+    /// Compiled `marks` regular expressions for `<refmd-markdown>` (bounded LRU).
+    static MARKS_REGEX: RefCell<LruCache<String, Option<Rc<regex::Regex>>>> =
+        RefCell::new(LruCache::new(128, 8 * 1024 * 1024));
+    /// Sanitized inline `<svg>` images keyed by SHA-256 of raw markup (bounded LRU).
+    static SVG_IMAGE_CACHE: RefCell<LruCache<[u8; 32], SvgCacheEntry>> =
+        RefCell::new(LruCache::new(128, 16 * 1024 * 1024));
+}
+
+/// Clears cached plugin stylesheets, inline styles, templates, regexes, and
+/// sanitized SVGs (on sign-out or account switch).
 pub(crate) fn clear_caches() {
     SHEETS.with(|sheets| sheets.borrow_mut().clear());
+    INLINE_STYLES.with(|inline| inline.borrow_mut().clear());
     TEMPLATES.with(|templates| templates.borrow_mut().clear());
+    MARKS_REGEX.with(|regexes| regexes.borrow_mut().clear());
+    SVG_IMAGE_CACHE.with(|svgs| svgs.borrow_mut().clear());
+}
+
+/// Returns a cached compiled regex for `<refmd-markdown marks="...">` with
+/// bounded NFA/DFA memory limits.
+pub(super) fn marks_regex(pattern: &str) -> Option<Rc<regex::Regex>> {
+    MARKS_REGEX.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if let Some(entry) = cache.get(&pattern.to_owned()) {
+            return entry;
+        }
+        let compiled = regex::RegexBuilder::new(pattern)
+            .size_limit(512 * 1024)
+            .dfa_size_limit(512 * 1024)
+            .build()
+            .ok()
+            .map(Rc::new);
+        cache.insert(
+            pattern.to_owned(),
+            compiled.clone(),
+            pattern.len().saturating_add(1024),
+        );
+        compiled
+    })
+}
+
+/// Returns a cached parsed inline `style="..."` declaration list.
+pub(super) fn inline_style(text: &str) -> Rc<InlineStyle> {
+    let key = text.to_owned();
+    INLINE_STYLES.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if let Some(cached) = cache.get(&key) {
+            return cached;
+        }
+        let parsed = Rc::new(InlineStyle::parse(text));
+        cache.insert(key, parsed.clone(), text.len().saturating_add(64));
+        parsed
+    })
+}
+
+/// Returns a cached sanitized inline SVG image and its intrinsic `(width, height)`.
+pub(super) fn cached_inline_svg(markup: &str) -> Option<(Arc<Image>, f32, f32)> {
+    let key: [u8; 32] = Sha256::digest(markup.as_bytes()).into();
+    SVG_IMAGE_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if let Some(entry) = cache.get(&key) {
+            return entry;
+        }
+        let entry = refmd_plugins::sanitize::sanitize_svg(markup)
+            .ok()
+            .map(|clean| {
+                let (width, height) = svg_size(&clean);
+                let bytes = clean.into_bytes();
+                let image = Arc::new(gpui_kit::Image::from_bytes(
+                    gpui_kit::ImageFormat::Svg,
+                    bytes,
+                ));
+                (image, width, height)
+            });
+        let byte_len = entry.as_ref().map_or(0, |(img, _, _)| img.bytes().len());
+        cache.insert(key, entry.clone(), byte_len);
+        entry
+    })
 }
 
 fn hash_of(text: &impl std::hash::Hash) -> u64 {
@@ -64,18 +208,19 @@ fn hash_of(text: &impl std::hash::Hash) -> u64 {
 
 /// A stylesheet of `plugin`'s views, parsed once per text.
 fn sheet(plugin: &str, text: &str) -> Rc<Stylesheet> {
+    let key = (plugin.to_owned(), hash_of(&text));
     SHEETS.with(|sheets| {
-        sheets
-            .borrow_mut()
-            .entry((plugin.to_owned(), hash_of(&text)))
-            .or_insert_with(|| {
-                Rc::new(Stylesheet::parse_for_plugin(
-                    text,
-                    &Vocabulary::version(1),
-                    plugin,
-                ))
-            })
-            .clone()
+        let mut sheets = sheets.borrow_mut();
+        if let Some(cached) = sheets.get(&key) {
+            return cached;
+        }
+        let parsed = Rc::new(Stylesheet::parse_for_plugin(
+            text,
+            &Vocabulary::version(1),
+            plugin,
+        ));
+        sheets.insert(key, parsed.clone(), text.len().saturating_add(256));
+        parsed
     })
 }
 
@@ -89,47 +234,28 @@ fn templates_of(host: &Host, plugin: &str) -> Rc<Templates> {
     let (sources, messages) = manifest
         .map(|manifest| (manifest.templates, manifest.messages))
         .unwrap_or_default();
+    let approx_bytes: usize = sources
+        .values()
+        .map(String::len)
+        .chain(messages.values().flat_map(|m| m.values().map(String::len)))
+        .sum();
     let key = (plugin.to_owned(), hash_of(&(&sources, &messages)));
     TEMPLATES.with(|cache| {
-        cache
-            .borrow_mut()
-            .entry(key)
-            .or_insert_with(|| Rc::new(Templates::new(&sources, &messages)))
-            .clone()
+        let mut cache = cache.borrow_mut();
+        if let Some(cached) = cache.get(&key) {
+            return cached;
+        }
+        let built = Rc::new(Templates::new(&sources, &messages));
+        cache.insert(key, built.clone(), approx_bytes.saturating_add(512));
+        built
     })
 }
 
 /// The intrinsic size of an SVG, from its `width` and `height` or its
 /// `viewBox`, limited to the render width.
 pub fn svg_size(svg: &str) -> (f32, f32) {
-    let head = &svg[..svg.find('>').unwrap_or(svg.len())];
-    let attribute = |name: &str| -> Option<&str> {
-        let start = head.find(&format!(" {name}=\""))? + name.len() + 3;
-        let end = head[start..].find('"')? + start;
-        Some(&head[start..end])
-    };
-    let number = |text: &str| -> Option<f32> {
-        text.trim_end_matches("px")
-            .trim()
-            .parse::<f32>()
-            .ok()
-            .filter(|value| *value > 0.)
-    };
-    let view_box = attribute("viewBox").and_then(|text| {
-        let parts: Vec<f32> = text
-            .split([' ', ','])
-            .filter(|part| !part.is_empty())
-            .filter_map(|part| part.parse().ok())
-            .collect();
-        (parts.len() == 4).then(|| (parts[2], parts[3]))
-    });
-    let (mut width, mut height) = match (
-        attribute("width").and_then(number),
-        attribute("height").and_then(number),
-    ) {
-        (Some(width), Some(height)) => (width, height),
-        _ => view_box.unwrap_or((RENDER_WIDTH as f32, 200.)),
-    };
+    let (mut width, mut height) =
+        refmd_plugins::sanitize::svg_dimensions(svg).unwrap_or((RENDER_WIDTH as f32, 200.));
     let limit = RENDER_WIDTH as f32;
     if width > limit {
         height *= limit / width;
@@ -185,12 +311,81 @@ impl FieldState {
             Self::Area(state) => state.update(cx, |state, cx| state.focus(window, cx)),
         }
     }
+
+    fn is_composing(&self, window: &mut Window, cx: &mut App) -> bool {
+        use gpui_kit::EntityInputHandler as _;
+        match self {
+            Self::Line(state) => state.update(cx, |state, cx| {
+                state.marked_text_range(window, cx).is_some()
+            }),
+            Self::Area(state) => state.update(cx, |state, cx| {
+                state.marked_text_range(window, cx).is_some()
+            }),
+        }
+    }
+}
+
+/// Three-state optimistic control coordinator (`local`, `in_flight`, `synced`)
+/// so user edits survive concurrent plugin answers, reconcile cleanly once
+/// confirmed, and roll back on failed/timed-out events.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct ControlState<T> {
+    pub(super) local: T,
+    pub(super) in_flight: Option<T>,
+    pub(super) synced: T,
+}
+
+impl<T: Clone + PartialEq> ControlState<T> {
+    pub(super) fn new(initial: T) -> Self {
+        Self {
+            local: initial.clone(),
+            in_flight: None,
+            synced: initial,
+        }
+    }
+
+    pub(super) fn reconcile_from_markup(&mut self, value: T) {
+        if self.local == self.synced && self.in_flight.is_none() {
+            self.local = value.clone();
+            self.synced = value;
+        }
+    }
+
+    pub(super) fn begin_in_flight(&mut self) {
+        if self.local != self.synced {
+            self.in_flight = Some(self.local.clone());
+        }
+    }
+
+    pub(super) fn commit_in_flight(&mut self) {
+        if let Some(sent) = self.in_flight.take() {
+            self.synced = sent;
+        }
+    }
+
+    pub(super) fn rollback_in_flight(&mut self) {
+        if let Some(sent) = self.in_flight.take()
+            && self.local == sent
+        {
+            self.local = self.synced.clone();
+        }
+    }
+}
+
+/// A queued user interaction waiting to be dispatched in the serialized session.
+pub(super) struct QueuedEvent {
+    pub(super) target: String,
+    pub(super) kind: String,
+    pub(super) value: Value,
+    pub(super) modifiers: Vec<String>,
 }
 
 struct Field {
     state: FieldState,
-    /// The value last sent to the plugin or received from it.
-    sent: String,
+    /// Value currently in flight inside an active `view.event` request.
+    in_flight: Option<String>,
+    /// The value last confirmed by the plugin or received from it.
+    synced: String,
     /// The value the markup gave last.
     given: String,
     _subscriptions: Vec<Subscription>,
@@ -228,15 +423,63 @@ struct Step {
     states: States,
 }
 
-/// What an element is drawn within.
-#[derive(Clone)]
-struct Within {
-    steps: Vec<Step>,
-    /// The font size, in pixels, which `em` lengths are relative to.
-    font: f32,
-    /// Text keeps its line breaks and spaces, as in `pre`.
-    pre: bool,
+/// Cached resolved styles for a [`PluginView`], invalidated only when dark
+/// mode, contrast enforcement, theme stylesheet, theme variables, or relevant
+/// viewport dimensions (breakpoints / viewport units) actually change.
+pub(super) struct StyleMemo {
+    initialized: bool,
+    dark: bool,
+    enforce_contrast: bool,
+    width_tenths: i32,
+    height_tenths: i32,
+    /// `(<= w, < w)` partition pair so `< bp`, `== bp`, and `> bp` are all
+    /// distinct buckets for both `min-width` and `max-width` media queries.
+    breakpoint_bucket: (usize, usize),
+    uses_viewport_units: bool,
+    media_breakpoints: Vec<f32>,
+    theme_ptr: usize,
+    variables: Rc<Variables>,
+    theme_sheet: Option<Rc<Stylesheet>>,
+    selector_attrs: HashSet<String>,
+    styles: HashMap<(u64, u32), Rc<PartStyle>>,
+    interactive: HashMap<(u64, u32), (Option<StyleRefinement>, Option<StyleRefinement>)>,
 }
+
+impl Default for StyleMemo {
+    fn default() -> Self {
+        Self {
+            initialized: false,
+            dark: false,
+            enforce_contrast: false,
+            width_tenths: 0,
+            height_tenths: 0,
+            breakpoint_bucket: (0, 0),
+            uses_viewport_units: false,
+            media_breakpoints: Vec::new(),
+            theme_ptr: 0,
+            variables: Rc::new(Variables::default()),
+            theme_sheet: None,
+            selector_attrs: HashSet::new(),
+            styles: HashMap::new(),
+            interactive: HashMap::new(),
+        }
+    }
+}
+
+/// Cached `<refmd-markdown>` state for a single rendered markdown node.
+pub(super) struct MarkdownEntry {
+    pub(super) raw_text: String,
+    pub(super) marks_pattern: Option<String>,
+    pub(super) flags: u8,
+    pub(super) source: String,
+    pub(super) state: Entity<TextViewState>,
+    pub(super) marked: Option<String>,
+    pub(super) made: u64,
+}
+
+/// Cache key for `<refmd-list>` rendered item nodes:
+/// `(list_id, index, data_revision, template_hash, lang_hash, theme_hash)`.
+type ListItemCacheKey = (String, usize, u64, u64, u64, u64);
 
 pub struct PluginView {
     host: Host,
@@ -264,7 +507,26 @@ pub struct PluginView {
     /// The element the view is drawn as.
     id: SharedString,
     templates: Rc<Templates>,
+    /// Cached client default stylesheet for this plugin.
+    default_sheet: Rc<Stylesheet>,
+    /// Cached plugin stylesheet parsed once per view.
+    plugin_sheet: Option<Rc<Stylesheet>>,
+    /// Whether this view renders a user document via an official bundled
+    /// document-type plugin (cached once instead of scanning installed plugins
+    /// on every `<refmd-markdown>` node).
+    official_document_view: bool,
+    /// Cross-frame memoized style resolution for this view.
+    style_memo: RefCell<StyleMemo>,
+    /// Structural index rebuilt once per `markup_revision`.
+    structural_index: helpers::StructuralIndex,
     markup: Vec<Node>,
+    /// Incremented whenever `self.markup` changes (full answer or partial
+    /// update) so `sync_fields`, `structural_index`, and `tick` skip full-tree
+    /// scans on idle frames.
+    markup_revision: u64,
+    synced_markup_revision: u64,
+    /// Cached parsed nodes for `<refmd-list>` rows.
+    list_item_cache: RefCell<HashMap<ListItemCacheKey, Vec<Node>>>,
     /// The data of the last whole view, which `refmd-list` draws its items
     /// from.
     data: Value,
@@ -276,10 +538,15 @@ pub struct PluginView {
     title: Option<String>,
     actions: Vec<(String, String, Value)>,
     fields: HashMap<String, Field>,
-    /// The states the client keeps by identifier: checkboxes, open
-    /// `details`, focus and scrolling.
-    checked: HashMap<String, bool>,
-    open: HashMap<String, bool>,
+    /// Trailing 100 ms debounce timers for `data-events="input"` fields.
+    input_debounce: HashMap<String, (String, Task<()>)>,
+    /// The states the client keeps by identifier: checkboxes/radios, selects,
+    /// open `details`, one-shot visible/timer guards, focus, and scrolling.
+    checked: HashMap<String, ControlState<bool>>,
+    selects: HashMap<String, ControlState<String>>,
+    details_open: HashMap<String, ControlState<bool>>,
+    fired_visible: HashSet<String>,
+    fired_timers: HashSet<String>,
     focus: RefCell<HashMap<String, FocusHandle>>,
     scrolls: RefCell<HashMap<String, ScrollHandle>>,
     lists: RefCell<HashMap<String, ListState>>,
@@ -290,9 +557,13 @@ pub struct PluginView {
     drop_children: Rc<RefCell<HashMap<String, Vec<Bounds<Pixels>>>>>,
     drop_bounds: Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
     busy: bool,
-    /// Events waiting to be sent, and whether they are being sent: one at
-    /// a time, in the order they happened.
-    queue: VecDeque<Value>,
+    /// Serialized session coordinator: queued events, coalesced `reopen()`,
+    /// and coalesced `view.theme` updates run strictly one at a time.
+    queue: VecDeque<QueuedEvent>,
+    pending_reopen: bool,
+    pending_theme: Option<(u64, Value)>,
+    session_generation: u64,
+    theme_generation: u64,
     sending: bool,
     error: Option<SharedString>,
     /// What the client left out or could not draw, for the plugin's report.
@@ -307,8 +578,7 @@ pub struct PluginView {
     ticking: Option<Task<()>>,
     /// Text views of `refmd-markdown` elements, by element, with the
     /// source their marks were highlighted on.
-    #[allow(clippy::type_complexity)]
-    markdowns: RefCell<HashMap<String, (String, Entity<TextViewState>, Option<String>, u64)>>,
+    markdowns: RefCell<HashMap<String, MarkdownEntry>>,
     /// Decoded attachment images belonging to `self.document`, keyed by
     /// normalized relative path (`attachments/<name>`).
     attachment_images: Arc<Mutex<HashMap<String, Arc<Image>>>>,
@@ -318,8 +588,9 @@ pub struct PluginView {
     /// Drawing surfaces (`refmd-canvas`), by element id.
     canvases: RefCell<HashMap<String, (Entity<super::canvas::PluginCanvas>, Subscription)>>,
     /// The field that has the focus in this frame, which matches `:focus`,
-    /// and its containers `:focus-within`.
+    /// and its structural path for O(1) `:focus-within` ancestor matching.
     focused_field: Option<String>,
+    focused_path: Option<Vec<usize>>,
     /// The scrolling of a view that fills its place.
     scroll: ScrollHandle,
     /// Throttled `view.text` updates for previews and selection-following
@@ -338,8 +609,8 @@ static NEXT_INSTANCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU6
 #[derive(Default)]
 struct SpanCollector {
     text: String,
-    spans: Vec<(std::ops::Range<usize>, HighlightStyle, String)>,
-    clicks: Vec<(String, String)>,
+    spans: Vec<(std::ops::Range<usize>, HighlightStyle)>,
+    clicks: Vec<(std::ops::Range<usize>, String)>,
 }
 
 struct InteractiveStyles {
@@ -359,6 +630,19 @@ impl PluginView {
         cx: &mut Context<Self>,
     ) -> Self {
         let templates = templates_of(&host, &plugin);
+        let default_sheet = sheet(&plugin, DEFAULT_STYLESHEET);
+        let installed_self = host
+            .installed()
+            .into_iter()
+            .find(|installed| installed.id == plugin);
+        let plugin_sheet = installed_self
+            .as_ref()
+            .and_then(|installed| installed.manifest.style.as_deref())
+            .map(|text| sheet(&plugin, text));
+        let official_document_view = (document.is_some() || place == "pane")
+            && installed_self.as_ref().is_some_and(|installed| {
+                installed.official && !installed.manifest.contributes.document_types.is_empty()
+            });
         let mut report: Vec<String> = templates
             .errors
             .iter()
@@ -404,14 +688,26 @@ impl PluginView {
             file_drop_active: false,
             id,
             templates,
+            default_sheet,
+            plugin_sheet,
+            official_document_view,
+            style_memo: RefCell::default(),
+            structural_index: helpers::StructuralIndex::default(),
             markup: Vec::new(),
+            markup_revision: 0,
+            synced_markup_revision: 0,
+            list_item_cache: RefCell::default(),
             data: Value::Null,
             data_revision: 0,
             title: None,
             actions: Vec::new(),
             fields: HashMap::new(),
+            input_debounce: HashMap::new(),
             checked: HashMap::new(),
-            open: HashMap::new(),
+            selects: HashMap::new(),
+            details_open: HashMap::new(),
+            fired_visible: HashSet::new(),
+            fired_timers: HashSet::new(),
             focus: RefCell::default(),
             scrolls: RefCell::default(),
             lists: RefCell::default(),
@@ -421,6 +717,10 @@ impl PluginView {
             drop_bounds: Rc::default(),
             busy: false,
             queue: VecDeque::new(),
+            pending_reopen: false,
+            pending_theme: None,
+            session_generation: 0,
+            theme_generation: 0,
             sending: false,
             error: None,
             report,
@@ -433,6 +733,7 @@ impl PluginView {
             attachment_generation: 0,
             canvases: RefCell::default(),
             focused_field: None,
+            focused_path: None,
             scroll: ScrollHandle::new(),
             pending_text: None,
             sending_text: false,
@@ -616,12 +917,7 @@ impl PluginView {
     /// `<refmd-markdown>` follows the standard document link policy (C11:
     /// confirmation dialog on external links + document attachments).
     pub(crate) fn is_official_document_view(&self) -> bool {
-        (self.document.is_some() || self.place == "pane")
-            && self.host.installed().into_iter().any(|installed| {
-                installed.id == self.plugin
-                    && installed.official
-                    && !installed.manifest.contributes.document_types.is_empty()
-            })
+        self.official_document_view
     }
 
     /// Delivers a host-created E2EE attachment Markdown link (e.g. from the
@@ -684,7 +980,8 @@ impl PluginView {
     }
 
     /// Tells the plugin when the theme changes, with `view.theme`, and shows
-    /// the view it returns (section 5.12).
+    /// the view it returns (section 5.12). Serialized and coalesced through
+    /// the session coordinator so rapid theme switches cannot race.
     fn follow_theme(&mut self, cx: &mut Context<Self>) {
         self._theme = Some(cx.observe_global::<gpui_kit::component::Theme>(|this, cx| {
             let theme = super::view_theme(cx);
@@ -693,18 +990,9 @@ impl PluginView {
                 return;
             }
             this.theme = text;
-            let mut params =
-                json!({ "instance": this.instance, "view": this.view, "theme": theme });
-            this.give(&mut params);
-            let reply = this
-                .host
-                .request(&this.plugin, "view.theme", params, this.context(), cx);
-            cx.spawn(async move |this, cx| {
-                if let Ok(answer) = reply.await {
-                    this.update(cx, |this, cx| this.answer(answer, cx)).ok();
-                }
-            })
-            .detach();
+            this.theme_generation = this.theme_generation.wrapping_add(1);
+            this.pending_theme = Some((this.theme_generation, theme));
+            this.pump_session(cx);
             cx.notify();
         }));
     }
@@ -755,6 +1043,7 @@ impl PluginView {
     pub fn set_workspace(&mut self, workspace: Option<String>, cx: &mut Context<Self>) {
         if self.workspace != workspace {
             self.workspace = workspace;
+            self.reset_transient_session();
             self.reopen(cx);
         }
     }
@@ -771,6 +1060,7 @@ impl PluginView {
             self.workspace = workspace;
             self.document = document;
             self.editable = editable;
+            self.reset_transient_session();
             self.reopen(cx);
         }
     }
@@ -780,46 +1070,55 @@ impl PluginView {
     pub fn set_document(&mut self, document: Option<String>, cx: &mut Context<Self>) {
         if self.document != document {
             self.document = document;
+            self.reset_transient_session();
             self.reopen(cx);
         }
     }
 
-    /// Asks the plugin for the view again, as when its document changed.
-    pub fn reopen(&mut self, cx: &mut Context<Self>) {
-        let mut params = json!({
-            "instance": self.instance,
-            "view": self.view,
-            "place": self.place,
-            "theme": super::view_theme(cx),
-            "language": crate::i18n::current().tag(),
-        });
-        self.give(&mut params);
-        let reply = self
+    fn reset_transient_session(&mut self) {
+        self.session_generation = self.session_generation.wrapping_add(1);
+        self.queue.clear();
+        self.input_debounce.clear();
+        self.fired_visible.clear();
+        self.fired_timers.clear();
+    }
+
+    /// Refreshes cached manifest templates, plugin stylesheet, and official
+    /// document view flag (e.g. after a plugin reload or upgrade).
+    fn refresh_manifest_assets(&mut self) {
+        self.templates = templates_of(&self.host, &self.plugin);
+        let installed_self = self
             .host
-            .request(&self.plugin, "view.open", params, self.context(), cx);
+            .installed()
+            .into_iter()
+            .find(|installed| installed.id == self.plugin);
+        let next_sheet = installed_self
+            .as_ref()
+            .and_then(|installed| installed.manifest.style.as_deref())
+            .map(|text| sheet(&self.plugin, text));
+        let sheet_changed = match (&self.plugin_sheet, &next_sheet) {
+            (Some(a), Some(b)) => !Rc::ptr_eq(a, b),
+            (None, None) => false,
+            _ => true,
+        };
+        self.plugin_sheet = next_sheet;
+        self.official_document_view = (self.document.is_some() || self.place == "pane")
+            && installed_self.as_ref().is_some_and(|installed| {
+                installed.official && !installed.manifest.contributes.document_types.is_empty()
+            });
+        if sheet_changed {
+            self.style_memo.borrow_mut().initialized = false;
+        }
+    }
+
+    /// Asks the plugin for the view again, as when its document changed.
+    /// Serialized behind any in-flight event and coalesced if called repeatedly.
+    pub fn reopen(&mut self, cx: &mut Context<Self>) {
+        self.refresh_manifest_assets();
+        self.pending_reopen = true;
         self.busy = true;
         cx.notify();
-        let host = self.host.clone();
-        cx.spawn(async move |this, cx| {
-            let result = reply.await;
-            let wrote = host.take_wrote();
-            this.update(cx, |this, cx| {
-                this.busy = false;
-                if wrote {
-                    cx.emit(PluginViewEvent::Wrote);
-                }
-                match result {
-                    Ok(answer) => {
-                        this.error = None;
-                        this.answer(answer, cx);
-                    }
-                    Err(error) => this.error = Some(error.message.into()),
-                }
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
+        self.pump_session(cx);
     }
 
     /// The markup the view shows.
@@ -873,6 +1172,14 @@ impl PluginView {
         }
     }
 
+    /// Ensures `self.structural_index` matches `self.markup_revision`.
+    pub(super) fn ensure_index(&mut self) {
+        if self.structural_index.revision != self.markup_revision {
+            self.structural_index =
+                helpers::StructuralIndex::build(&self.markup, &self.id, self.markup_revision);
+        }
+    }
+
     fn note(&mut self, lines: impl IntoIterator<Item = String>) {
         for line in lines {
             if !self.report.contains(&line) && self.report.len() < 200 {
@@ -891,6 +1198,7 @@ mod helpers;
 
 impl Render for PluginView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.ensure_index();
         self.sync_fields(window, cx);
         self.tick(cx);
         self.focused_field = self
@@ -898,13 +1206,16 @@ impl Render for PluginView {
             .iter()
             .find(|(_, field)| field.state.focused(window, cx))
             .map(|(id, _)| id.clone());
+        self.focused_path = self
+            .focused_field
+            .as_deref()
+            .and_then(|id| self.structural_index.id_paths.get(id).cloned());
+        self.prepare_frame_styles(cx);
         let size = self.size.clone();
-        let within = Within {
-            steps: Vec::new(),
-            font: BASE_FONT,
-            pre: false,
-        };
-        let children = self.flow(&self.markup.clone(), &within, cx);
+        let resize_view = cx.entity().downgrade();
+        let mut steps = Vec::with_capacity(16);
+        let mut path = Vec::with_capacity(16);
+        let children = self.flow_with(&self.markup, &mut steps, &mut path, BASE_FONT, false, cx);
         if let Some(target) = self.wanted_scroll.take()
             && let Some(handle) = self.focus.borrow().get(&target)
         {
@@ -916,6 +1227,14 @@ impl Render for PluginView {
             "document" | "tab" | "sidebar" | "left" | "preview" | "fullscreen" | "attachment"
         );
         let inline_place = matches!(self.place, "status" | "widget" | "inline");
+        let (uses_vp, media_bps, cur_bucket) = {
+            let memo = self.style_memo.borrow();
+            (
+                memo.uses_viewport_units,
+                memo.media_breakpoints.clone(),
+                memo.breakpoint_bucket,
+            )
+        };
         div()
             .id(self.id.clone())
             .test_support()
@@ -928,8 +1247,34 @@ impl Render for PluginView {
             .text_size(px(BASE_FONT * f32::from(cx.theme().font_size) / 16.))
             .child(
                 canvas(
-                    move |bounds, _, _| {
-                        size.set((f32::from(bounds.size.width), f32::from(bounds.size.height)));
+                    move |bounds, _, cx| {
+                        let next = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+                        let prev = size.get();
+                        if next.0 <= 0. || next.1 <= 0. {
+                            return;
+                        }
+                        let width_changed = (next.0 - prev.0).abs() >= 1.;
+                        let height_changed = (next.1 - prev.1).abs() >= 1.;
+                        if !width_changed && !height_changed {
+                            return;
+                        }
+                        // On auto-height non-`fills` views, keep height stable
+                        // to avoid content-driven `vh` feedback collapse loops.
+                        let stored = if fills { next } else { (next.0, prev.1) };
+                        size.set(stored);
+                        let next_bucket = (
+                            media_bps.partition_point(|&bp| bp <= stored.0),
+                            media_bps.partition_point(|&bp| bp < stored.0),
+                        );
+                        let style_affected = (uses_vp
+                            && (width_changed || (fills && height_changed)))
+                            || (width_changed && next_bucket != cur_bucket);
+                        if style_affected {
+                            let view = resize_view.clone();
+                            cx.defer(move |cx| {
+                                let _ = view.update(cx, |_, cx| cx.notify());
+                            });
+                        }
                     },
                     |_, _, _, _| {},
                 )

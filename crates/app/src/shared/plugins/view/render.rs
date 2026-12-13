@@ -1,5 +1,7 @@
 //! Style resolution, flow layout, inline text, links, and container rendering for [`PluginView`].
 
+use std::rc::Rc;
+
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
@@ -8,20 +10,152 @@ use gpui_kit::*;
 use serde_json::{Value, json};
 
 use super::helpers::*;
-use super::{
-    DEFAULT_STYLESHEET, Dragged, InteractiveStyles, PluginView, SpanCollector, Step, Within,
-    hash_of, sheet,
-};
+use super::{Dragged, InteractiveStyles, PluginView, SpanCollector, Step, hash_of, inline_style};
 use crate::shared::plugins::markup::{Element, Node};
 use crate::shared::theme_parts::refine;
 use crate::shared::theme_style::{Part, PartStyle, States};
 use crate::shared::theme_values::{Display as CssDisplay, ListStyle};
 
 impl PluginView {
+    /// Prepares the per-frame theme/variable snapshot and invalidates the
+    /// style memo only when dark mode, contrast enforcement, theme stylesheet,
+    /// theme variables, or relevant viewport dimensions (viewport units or
+    /// crossed `@media` breakpoints) actually changed.
+    pub(super) fn prepare_frame_styles(&self, cx: &App) {
+        let dark = cx.theme().mode.is_dark();
+        let enforce_contrast = crate::shared::appearance::Appearance::enforce_contrast(cx);
+        let size = self.size.get();
+        let width_tenths = (size.0 * 10.0).round() as i32;
+        let height_tenths = (size.1 * 10.0).round() as i32;
+        let theme_sheet =
+            crate::shared::appearance::Appearance::stylesheet(cx).filter(|sheet| !sheet.is_empty());
+        let theme_ptr = theme_sheet
+            .as_ref()
+            .map_or(0, |sheet| Rc::as_ptr(sheet) as usize);
+        let variables = crate::shared::appearance::Appearance::variables_rc(cx);
+
+        let mut memo = self.style_memo.borrow_mut();
+        if memo.initialized
+            && memo.dark == dark
+            && memo.enforce_contrast == enforce_contrast
+            && memo.theme_ptr == theme_ptr
+            && Rc::ptr_eq(&memo.variables, &variables)
+        {
+            if memo.width_tenths == width_tenths && memo.height_tenths == height_tenths {
+                return;
+            }
+            let next_bucket = (
+                memo.media_breakpoints.partition_point(|&bp| bp <= size.0),
+                memo.media_breakpoints.partition_point(|&bp| bp < size.0),
+            );
+            memo.width_tenths = width_tenths;
+            memo.height_tenths = height_tenths;
+            if !memo.uses_viewport_units && memo.breakpoint_bucket == next_bucket {
+                return;
+            }
+            memo.breakpoint_bucket = next_bucket;
+            memo.styles.clear();
+            memo.interactive.clear();
+            return;
+        }
+        let sheets_changed = !memo.initialized || memo.theme_ptr != theme_ptr;
+        memo.initialized = true;
+        memo.dark = dark;
+        memo.enforce_contrast = enforce_contrast;
+        memo.width_tenths = width_tenths;
+        memo.height_tenths = height_tenths;
+        memo.theme_ptr = theme_ptr;
+        memo.variables = variables;
+        memo.theme_sheet = theme_sheet;
+        memo.styles.clear();
+        memo.interactive.clear();
+        if sheets_changed {
+            let mut attrs = self.default_sheet.selector_attributes();
+            let mut uses_vp = self.default_sheet.uses_viewport_units();
+            let mut breakpoints = self.default_sheet.media_breakpoints().to_vec();
+            if let Some(plugin) = &self.plugin_sheet {
+                attrs.extend(plugin.selector_attributes());
+                uses_vp |= plugin.uses_viewport_units();
+                breakpoints.extend_from_slice(plugin.media_breakpoints());
+            }
+            if let Some(theme) = &memo.theme_sheet {
+                attrs.extend(theme.selector_attributes());
+                uses_vp |= theme.uses_viewport_units();
+                breakpoints.extend_from_slice(theme.media_breakpoints());
+            }
+            breakpoints.sort_by(|a, b| a.total_cmp(b));
+            breakpoints.dedup_by(|a, b| a.to_bits() == b.to_bits());
+            memo.selector_attrs = attrs;
+            memo.uses_viewport_units = uses_vp;
+            memo.media_breakpoints = breakpoints;
+        }
+        memo.breakpoint_bucket = (
+            memo.media_breakpoints.partition_point(|&bp| bp <= size.0),
+            memo.media_breakpoints.partition_point(|&bp| bp < size.0),
+        );
+    }
+
+    fn steps_cache_key(steps: &[Step], selector_attrs: &std::collections::HashSet<String>) -> u64 {
+        use std::hash::{Hash as _, Hasher as _};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        steps.len().hash(&mut hasher);
+        let last_idx = steps.len().saturating_sub(1);
+        for (idx, step) in steps.iter().enumerate() {
+            step.tag.hash(&mut hasher);
+            step.states.bits().hash(&mut hasher);
+            for (name, value) in &step.attributes {
+                if name == "class"
+                    || (idx == last_idx && name == "style")
+                    || selector_attrs.contains(name.as_str())
+                {
+                    name.hash(&mut hasher);
+                    value.hash(&mut hasher);
+                }
+            }
+            0xffu8.hash(&mut hasher);
+        }
+        hasher.finish()
+    }
+
     /// The style of the last step of `steps`, from the default stylesheet,
     /// the plugin's, the element's `style` attribute, and the theme, with
     /// lengths relative to the font size and the view resolved.
-    pub(super) fn style_of(&self, steps: &[Step], font: f32, cx: &App) -> PartStyle {
+    pub(super) fn style_of(&self, steps: &[Step], font: f32, cx: &App) -> Rc<PartStyle> {
+        let size = self.size.get();
+        let width_tenths = (size.0 * 10.0).round() as i32;
+        let height_tenths = (size.1 * 10.0).round() as i32;
+        let enforce_contrast = crate::shared::appearance::Appearance::enforce_contrast(cx);
+        let needs_refresh = {
+            let memo = self.style_memo.borrow();
+            !memo.initialized
+                || memo.enforce_contrast != enforce_contrast
+                || memo.width_tenths != width_tenths
+                || memo.height_tenths != height_tenths
+        };
+        if needs_refresh {
+            self.prepare_frame_styles(cx);
+        }
+        let key = {
+            let memo = self.style_memo.borrow();
+            let k = (
+                Self::steps_cache_key(steps, &memo.selector_attrs),
+                font.to_bits(),
+            );
+            if let Some(cached) = memo.styles.get(&k) {
+                return cached.clone();
+            }
+            k
+        };
+        let style = Rc::new(self.compute_style_uncached(steps, font, cx));
+        let mut memo = self.style_memo.borrow_mut();
+        if memo.styles.len() < 4096 {
+            memo.styles.insert(key, style.clone());
+        }
+        style
+    }
+
+    fn compute_style_uncached(&self, steps: &[Step], font: f32, cx: &App) -> PartStyle {
+        let memo = self.style_memo.borrow();
         let own = [("id", self.plugin.as_str())];
         let attributes: Vec<Vec<(&str, &str)>> = steps
             .iter()
@@ -32,10 +166,9 @@ impl PluginView {
                     .collect()
             })
             .collect();
-        let mut chain = vec![
-            Part::new("window"),
-            Part::new("plugin-view").attributes(&own),
-        ];
+        let mut chain = Vec::with_capacity(steps.len() + 2);
+        chain.push(Part::new("window"));
+        chain.push(Part::new("plugin-view").attributes(&own));
         for (step, attributes) in steps.iter().zip(&attributes) {
             chain.push(
                 Part::new(&step.tag)
@@ -43,37 +176,125 @@ impl PluginView {
                     .attributes(attributes),
             );
         }
-        let dark = cx.theme().mode.is_dark();
-        let width = Some(self.size.get().0);
-        let variables = crate::shared::appearance::Appearance::variables(cx);
-        let mut style =
-            sheet(&self.plugin, DEFAULT_STYLESHEET).style_at(&chain, dark, width, &variables);
-        if let Some(text) = self.plugin_style(cx) {
-            style.overlay(&sheet(&self.plugin, &text).style_at(&chain, dark, width, &variables));
+        let dark = memo.dark;
+        let size = self.size.get();
+        let width = Some(size.0);
+        let variables = &memo.variables;
+        let parsed_inline = steps.last().and_then(|last| {
+            last.attributes
+                .iter()
+                .find(|(name, _)| name == "style")
+                .map(|(_, inline)| inline_style(inline))
+        });
+        let inline_uses_vp = parsed_inline
+            .as_deref()
+            .is_some_and(|inline| inline.uses_viewport_units());
+        let mut style = match &self.plugin_sheet {
+            Some(plugin_sheet) => {
+                let mut base = self.default_sheet.style_at(&chain, dark, width, variables);
+                base.overlay(&plugin_sheet.style_at_with_inline(
+                    &chain,
+                    dark,
+                    width,
+                    variables,
+                    parsed_inline.as_deref(),
+                ));
+                base
+            }
+            None => self.default_sheet.style_at_with_inline(
+                &chain,
+                dark,
+                width,
+                variables,
+                parsed_inline.as_deref(),
+            ),
+        };
+        if let Some(theme) = &memo.theme_sheet {
+            style.overlay(&theme.style_at(&chain, dark, width, variables));
         }
-        if let Some(last) = steps.last()
-            && let Some((_, inline)) = last.attributes.iter().find(|(name, _)| name == "style")
-        {
-            let text = format!("{} {{ {inline} }}", last.tag);
-            style.overlay(&sheet(&self.plugin, &text).style_at(&chain, dark, width, &variables));
-        }
-        if let Some(theme) =
-            crate::shared::appearance::Appearance::stylesheet(cx).filter(|sheet| !sheet.is_empty())
-        {
-            style.overlay(&theme.style_at(&chain, dark, width, &variables));
+        drop(memo);
+        if inline_uses_vp {
+            self.style_memo.borrow_mut().uses_viewport_units = true;
         }
         crate::shared::theme_parts::check_plugin_contrast(&mut style, cx);
-        resolve(&mut style, font, self.size.get());
+        resolve(&mut style, font, size);
         style
     }
 
-    pub(super) fn plugin_style(&self, _: &App) -> Option<String> {
-        self.host
-            .installed()
-            .into_iter()
-            .find(|installed| installed.id == self.plugin)?
-            .manifest
-            .style
+    fn interactive_refinements(
+        &self,
+        steps: &[Step],
+        base: &PartStyle,
+        font: f32,
+        cx: &App,
+    ) -> (Option<StyleRefinement>, Option<StyleRefinement>) {
+        let size = self.size.get();
+        let width_tenths = (size.0 * 10.0).round() as i32;
+        let height_tenths = (size.1 * 10.0).round() as i32;
+        let enforce_contrast = crate::shared::appearance::Appearance::enforce_contrast(cx);
+        let needs_refresh = {
+            let memo = self.style_memo.borrow();
+            !memo.initialized
+                || memo.enforce_contrast != enforce_contrast
+                || memo.width_tenths != width_tenths
+                || memo.height_tenths != height_tenths
+        };
+        if needs_refresh {
+            self.prepare_frame_styles(cx);
+        }
+        let (key, may_hover, may_active) = {
+            let memo = self.style_memo.borrow();
+            let k = (
+                Self::steps_cache_key(steps, &memo.selector_attrs),
+                font.to_bits(),
+            );
+            if let Some(cached) = memo.interactive.get(&k) {
+                return cached.clone();
+            }
+            let (may_hover, may_active) = match steps.last() {
+                Some(last) => {
+                    let attrs: Vec<(&str, &str)> = last
+                        .attributes
+                        .iter()
+                        .map(|(n, v)| (n.as_str(), v.as_str()))
+                        .collect();
+                    let part = Part::new(&last.tag).states(last.states).attributes(&attrs);
+                    let h = self.default_sheet.uses_state_for(States::HOVER, &part)
+                        || self
+                            .plugin_sheet
+                            .as_ref()
+                            .is_some_and(|s| s.uses_state_for(States::HOVER, &part))
+                        || memo
+                            .theme_sheet
+                            .as_ref()
+                            .is_some_and(|s| s.uses_state_for(States::HOVER, &part));
+                    let a = self.default_sheet.uses_state_for(States::ACTIVE, &part)
+                        || self
+                            .plugin_sheet
+                            .as_ref()
+                            .is_some_and(|s| s.uses_state_for(States::ACTIVE, &part))
+                        || memo
+                            .theme_sheet
+                            .as_ref()
+                            .is_some_and(|s| s.uses_state_for(States::ACTIVE, &part));
+                    (h, a)
+                }
+                None => (false, false),
+            };
+            (k, may_hover, may_active)
+        };
+        let hover = may_hover
+            .then(|| self.state_refinement(steps, States::HOVER, base, font, cx))
+            .flatten();
+        let active = may_active
+            .then(|| self.state_refinement(steps, States::ACTIVE, base, font, cx))
+            .flatten();
+        let pair = (hover, active);
+        let mut memo = self.style_memo.borrow_mut();
+        if memo.interactive.len() < 4096 {
+            memo.interactive.insert(key, pair.clone());
+        }
+        pair
     }
 
     pub(super) fn focus_handle(&self, id: &str, cx: &mut Context<Self>) -> FocusHandle {
@@ -92,29 +313,32 @@ impl PluginView {
             .clone()
     }
 
-    /// The step of an element within `within`, with its structural states.
-    pub(super) fn step(&self, element: &Element, first: bool, last: bool, cx: &App) -> Step {
+    /// The step of an element at `path`, with its structural states computed
+    /// in O(1) via [`StructuralIndex`] and `focused_path`.
+    pub(super) fn step(&self, element: &Element, path: &[usize], first: bool, last: bool) -> Step {
         let mut states = States::NONE
             .with_if(States::FIRST_CHILD, first)
             .with_if(States::LAST_CHILD, last)
             .with_if(States::EMPTY, element.children.is_empty())
             .with_if(States::DISABLED, element.has("disabled"));
         if let Some(focused) = &self.focused_field {
+            let is_focused = element.id() == Some(focused.as_str());
+            let focus_within = is_focused
+                || self
+                    .focused_path
+                    .as_deref()
+                    .is_some_and(|fp| fp.starts_with(path));
             states = states
-                .with_if(States::FOCUS, element.id() == Some(focused.as_str()))
-                .with_if(
-                    States::FOCUS_WITHIN,
-                    element.id() == Some(focused.as_str()) || holds(element, focused),
-                );
+                .with_if(States::FOCUS, is_focused)
+                .with_if(States::FOCUS_WITHIN, focus_within);
         }
         if let Some(id) = element.id() {
             let checked = self
                 .checked
                 .get(id)
-                .copied()
+                .map(|c| c.local)
                 .unwrap_or_else(|| element.has("checked"));
             states = states.with_if(States::CHECKED, checked);
-            let _ = cx;
         }
         Step {
             tag: element.tag.clone(),
@@ -125,51 +349,99 @@ impl PluginView {
 
     /// Draws `nodes` as the content of a box: blocks one under the other,
     /// and runs of text and inline elements as lines.
-    pub(super) fn flow(
+    pub(super) fn flow_with(
         &self,
         nodes: &[Node],
-        within: &Within,
+        steps: &mut Vec<Step>,
+        path: &mut Vec<usize>,
+        font: f32,
+        pre: bool,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        self.flow_as(nodes, within, false, cx)
+        self.flow_as_with(nodes, steps, path, font, pre, false, cx)
+    }
+
+    /// Draws the body children of a `<details>` element (skipping `<summary>`)
+    /// without cloning nodes or shifting `path` child indices relative to
+    /// [`StructuralIndex`].
+    pub(super) fn flow_details_body(
+        &self,
+        nodes: &[Node],
+        steps: &mut Vec<Step>,
+        path: &mut Vec<usize>,
+        font: f32,
+        pre: bool,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        self.flow_as_inner(nodes, steps, path, font, pre, false, true, cx)
     }
 
     /// Draws `nodes` as the content of a box; in a flex container, each
     /// element is an item of its own, as CSS lays them out.
-    pub(super) fn flow_as(
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn flow_as_with(
         &self,
         nodes: &[Node],
-        within: &Within,
+        steps: &mut Vec<Step>,
+        path: &mut Vec<usize>,
+        font: f32,
+        pre: bool,
         items: bool,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
+        self.flow_as_inner(nodes, steps, path, font, pre, items, false, cx)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn flow_as_inner(
+        &self,
+        nodes: &[Node],
+        steps: &mut Vec<Step>,
+        path: &mut Vec<usize>,
+        font: f32,
+        pre: bool,
+        items: bool,
+        skip_summary: bool,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let skipped = |node: &Node| matches!(node, Node::Element(el) if el.tag == "refmd-menu" || (skip_summary && el.tag == "summary"));
+        let count = nodes
+            .iter()
+            .filter(|node| matches!(node, Node::Element(_)) && !skipped(node))
+            .count();
         if items {
-            let count = nodes
-                .iter()
-                .filter(|node| matches!(node, Node::Element(_)))
-                .count();
             let mut position: usize = 0;
+            let mut li_ordinal: usize = 0;
             let mut out = Vec::new();
-            for node in nodes {
+            for (child_idx, node) in nodes.iter().enumerate() {
+                if skipped(node) {
+                    continue;
+                }
                 match node {
-                    // A menu shows from the button that opens it.
-                    Node::Element(element) if element.tag == "refmd-menu" => {}
                     Node::Element(element) => {
-                        out.push(self.element(
+                        let ordinal = if element.tag == "li" {
+                            li_ordinal += 1;
+                            li_ordinal
+                        } else {
+                            0
+                        };
+                        path.push(child_idx);
+                        out.push(self.element_with(
                             element,
-                            within,
+                            steps,
+                            path,
+                            font,
+                            pre,
                             position == 0,
                             position.saturating_add(1) == count,
+                            ordinal,
                             cx,
                         ));
+                        path.pop();
                         position += 1;
                     }
                     Node::Text(text) => {
-                        let text = if within.pre {
-                            text.clone()
-                        } else {
-                            collapse(text)
-                        };
+                        let text = if pre { text.clone() } else { collapse(text) };
                         if !text.trim().is_empty() {
                             out.push(
                                 div()
@@ -183,36 +455,33 @@ impl PluginView {
             return out;
         }
         let mut out = Vec::new();
-        let mut run: Vec<(usize, &Node)> = Vec::new();
-        let count = nodes
-            .iter()
-            .filter(|node| matches!(node, Node::Element(_)))
-            .count();
-        let mut element_index = 0;
-        let mut positions = Vec::new();
-        for node in nodes {
-            if let Node::Element(_) = node {
-                positions.push(element_index);
-                element_index += 1;
-            } else {
-                positions.push(usize::MAX);
-            }
-        }
-        for (node, position) in nodes.iter().zip(positions) {
-            if matches!(node, Node::Element(element) if element.tag == "refmd-menu") {
+        let mut run: Vec<(usize, usize, &Node)> = Vec::new();
+        let mut position = 0usize;
+        let mut li_ordinal = 0usize;
+        for (child_idx, node) in nodes.iter().enumerate() {
+            if skipped(node) {
                 continue;
             }
+            let elem_pos = if matches!(node, Node::Element(_)) {
+                let p = position;
+                position += 1;
+                p
+            } else {
+                usize::MAX
+            };
             let block = match node {
                 Node::Element(element) => {
+                    path.push(child_idx);
                     let step = self.step(
                         element,
-                        position == 0,
-                        position.saturating_add(1) == count,
-                        cx,
+                        path,
+                        elem_pos == 0,
+                        elem_pos.saturating_add(1) == count,
                     );
-                    let mut steps = within.steps.clone();
                     steps.push(step);
-                    let style = self.style_of(&steps, within.font, cx);
+                    let style = self.style_of(steps, font, cx);
+                    steps.pop();
+                    path.pop();
                     style.display.is_some() && is_block(element, &style)
                         || is_block_tag(&element.tag) && style.display != Some(CssDisplay::None)
                 }
@@ -220,24 +489,36 @@ impl PluginView {
             };
             if block {
                 if !run.is_empty() {
-                    out.extend(self.line(&run, within, count, cx));
+                    out.extend(self.line_with(&run, steps, path, font, pre, count, cx));
                     run.clear();
                 }
                 if let Node::Element(element) = node {
-                    out.push(self.element(
+                    let ordinal = if element.tag == "li" {
+                        li_ordinal += 1;
+                        li_ordinal
+                    } else {
+                        0
+                    };
+                    path.push(child_idx);
+                    out.push(self.element_with(
                         element,
-                        within,
-                        position == 0,
-                        position.saturating_add(1) == count,
+                        steps,
+                        path,
+                        font,
+                        pre,
+                        elem_pos == 0,
+                        elem_pos.saturating_add(1) == count,
+                        ordinal,
                         cx,
                     ));
+                    path.pop();
                 }
             } else {
-                run.push((position, node));
+                run.push((child_idx, elem_pos, node));
             }
         }
         if !run.is_empty() {
-            out.extend(self.line(&run, within, count, cx));
+            out.extend(self.line_with(&run, steps, path, font, pre, count, cx));
         }
         out
     }
@@ -245,58 +526,76 @@ impl PluginView {
     /// Draws a run of text and inline elements: as one text with styled
     /// spans where its elements are only styled text, or else as a row
     /// that wraps.
-    pub(super) fn line(
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn line_with(
         &self,
-        run: &[(usize, &Node)],
-        within: &Within,
+        run: &[(usize, usize, &Node)],
+        steps: &mut Vec<Step>,
+        path: &mut Vec<usize>,
+        font: f32,
+        pre: bool,
         count: usize,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let textual = run.iter().all(|(_, node)| match node {
+        let textual = run.iter().all(|(child_idx, _, node)| match node {
             Node::Text(_) => true,
-            Node::Element(element) => self.is_styled_text(element, within, cx),
+            Node::Element(element) => {
+                path.push(*child_idx);
+                let ok = self.is_styled_text_with(element, steps, path, font, cx);
+                path.pop();
+                ok
+            }
         });
         if textual {
             let mut collector = SpanCollector::default();
-            for (position, node) in run {
-                self.collect_spans(
+            for (child_idx, position, node) in run {
+                path.push(*child_idx);
+                self.collect_spans_with(
                     node,
-                    within,
+                    steps,
+                    path,
+                    font,
                     *position == 0,
                     position.saturating_add(1) == count,
                     &mut collector,
                     cx,
                 );
+                path.pop();
             }
             let SpanCollector {
-                text,
+                text: raw_text,
                 spans,
                 clicks,
             } = collector;
-            let text = if within.pre { text } else { collapse(&text) };
-            let text = if within.pre {
-                text
-            } else {
-                text.trim().to_owned()
-            };
+            let (text, byte_map) = collapse_with_map(&raw_text, pre);
             if text.is_empty() {
                 return None;
             }
-            // Spans were measured before collapsing; map them by content.
-            let spans = remap(&spans, &text);
+            let spans = remap_ranges(&spans, &byte_map);
             let styled = StyledText::new(SharedString::from(text.clone())).with_highlights(spans);
             if clicks.is_empty() {
                 return Some(styled.into_any_element());
             }
-            let ranges: Vec<std::ops::Range<usize>> = clicks
-                .iter()
-                .filter_map(|(range, _)| find_range(&text, range))
-                .collect();
-            let targets: Vec<String> = clicks.iter().map(|(_, target)| target.clone()).collect();
+            let mut ranges = Vec::with_capacity(clicks.len());
+            let mut targets = Vec::with_capacity(clicks.len());
+            for (raw_range, target) in clicks {
+                if let Some(mapped) = map_range(&raw_range, &byte_map) {
+                    ranges.push(mapped);
+                    targets.push(target);
+                }
+            }
+            if ranges.is_empty() {
+                return Some(styled.into_any_element());
+            }
             let view = cx.entity().downgrade();
             return Some(
                 InteractiveText::new(
-                    SharedString::from(format!("{}-text-{}", self.id, hash_of(&text))),
+                    SharedString::from(format!(
+                        "{}-text-{}-{}",
+                        self.id,
+                        hash_of(&path),
+                        hash_of(&text)
+                    )),
                     styled,
                 )
                 .on_click(ranges, move |index, window, cx| {
@@ -311,23 +610,28 @@ impl PluginView {
         }
         let pieces: Vec<AnyElement> = run
             .iter()
-            .filter_map(|(position, node)| match node {
+            .filter_map(|(child_idx, position, node)| match node {
                 Node::Text(text) => {
-                    let text = if within.pre {
-                        text.clone()
-                    } else {
-                        collapse(text)
-                    };
+                    let text = if pre { text.clone() } else { collapse(text) };
                     (!text.trim().is_empty())
                         .then(|| div().child(SharedString::from(text)).into_any_element())
                 }
-                Node::Element(element) => Some(self.element(
-                    element,
-                    within,
-                    *position == 0,
-                    position.saturating_add(1) == count,
-                    cx,
-                )),
+                Node::Element(element) => {
+                    path.push(*child_idx);
+                    let drawn = self.element_with(
+                        element,
+                        steps,
+                        path,
+                        font,
+                        pre,
+                        *position == 0,
+                        position.saturating_add(1) == count,
+                        0,
+                        cx,
+                    );
+                    path.pop();
+                    Some(drawn)
+                }
             })
             .collect();
         (!pieces.is_empty()).then(|| {
@@ -344,7 +648,14 @@ impl PluginView {
 
     /// Whether an element is only styled text: an inline element of text,
     /// without boxes of its own.
-    pub(super) fn is_styled_text(&self, element: &Element, within: &Within, cx: &App) -> bool {
+    pub(super) fn is_styled_text_with(
+        &self,
+        element: &Element,
+        steps: &mut Vec<Step>,
+        path: &mut Vec<usize>,
+        font: f32,
+        cx: &App,
+    ) -> bool {
         if !matches!(
             element.tag.as_str(),
             "span"
@@ -364,9 +675,8 @@ impl PluginView {
         ) {
             return false;
         }
-        let mut steps = within.steps.clone();
-        steps.push(self.step(element, false, false, cx));
-        let style = self.style_of(&steps, within.font, cx);
+        steps.push(self.step(element, path, false, false));
+        let style = self.style_of(steps, font, cx);
         let boxed = style.padding.iter().any(Option::is_some)
             || style.border_width.iter().any(Option::is_some)
             || style.border_radius.is_some()
@@ -379,23 +689,37 @@ impl PluginView {
             || element.has("data-drag")
             || element.has("data-context")
             || element.has("data-hover");
-        !boxed
-            && element.children.iter().all(|child| match child {
-                Node::Text(_) => true,
-                Node::Element(child) => {
-                    let mut inner = within.clone();
-                    inner.steps = steps.clone();
-                    self.is_styled_text(child, &inner, cx)
-                }
-            })
+        let ok = if boxed {
+            false
+        } else {
+            let child_font = style.font_size.unwrap_or(font);
+            element
+                .children
+                .iter()
+                .enumerate()
+                .all(|(idx, child)| match child {
+                    Node::Text(_) => true,
+                    Node::Element(child) => {
+                        path.push(idx);
+                        let child_ok = self.is_styled_text_with(child, steps, path, child_font, cx);
+                        path.pop();
+                        child_ok
+                    }
+                })
+        };
+        steps.pop();
+        ok
     }
 
     /// Adds the text of `node` to `out`, with a span for each styled
     /// element and a click range for each link or clickable element.
-    pub(super) fn collect_spans(
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn collect_spans_with(
         &self,
         node: &Node,
-        within: &Within,
+        steps: &mut Vec<Step>,
+        path: &mut Vec<usize>,
+        font: f32,
         first: bool,
         last: bool,
         out: &mut SpanCollector,
@@ -405,33 +729,39 @@ impl PluginView {
             Node::Text(own) => out.text.push_str(own),
             Node::Element(element) if element.tag == "br" => out.text.push('\n'),
             Node::Element(element) => {
-                let mut steps = within.steps.clone();
-                steps.push(self.step(element, first, last, cx));
-                let style = self.style_of(&steps, within.font, cx);
+                steps.push(self.step(element, path, first, last));
+                let style = self.style_of(steps, font, cx);
                 let start = out.text.len();
-                let inner = Within {
-                    steps,
-                    font: style.font_size.unwrap_or(within.font),
-                    pre: within.pre,
-                };
+                let child_font = style.font_size.unwrap_or(font);
                 let count = element.children.len();
                 for (index, child) in element.children.iter().enumerate() {
-                    self.collect_spans(child, &inner, index == 0, index + 1 == count, out, cx);
+                    path.push(index);
+                    self.collect_spans_with(
+                        child,
+                        steps,
+                        path,
+                        child_font,
+                        index == 0,
+                        index + 1 == count,
+                        out,
+                        cx,
+                    );
+                    path.pop();
                 }
-                let content = out.text[start..].to_owned();
-                out.spans
-                    .push((start..out.text.len(), highlight(&style), content.clone()));
+                let end = out.text.len();
+                out.spans.push((start..end, highlight(&style)));
                 let clickable =
                     element.tag == "a" || element.words("data-events").any(|word| word == "click");
-                if clickable {
+                if clickable && start < end {
                     let target = match element.attribute("href") {
                         Some(href) => format!("href:{href}"),
                         None => element.id().unwrap_or_default().to_owned(),
                     };
                     if !target.is_empty() {
-                        out.clicks.push((content, target));
+                        out.clicks.push((start..end, target));
                     }
                 }
+                steps.pop();
             }
         }
     }
@@ -496,7 +826,7 @@ impl PluginView {
             );
             return;
         }
-        let granted: Vec<String> = self
+        let granted: Vec<url::Origin> = self
             .host
             .installed()
             .into_iter()
@@ -508,7 +838,10 @@ impl PluginView {
                     .iter()
                     .filter_map(|grant| match grant {
                         refmd_plugins::capability::Capability::Network(origin) => {
-                            Some(origin.clone())
+                            url::Url::parse(origin)
+                                .ok()
+                                .map(|parsed| parsed.origin())
+                                .filter(|o| o.is_tuple())
                         }
                         _ => None,
                     })
@@ -517,10 +850,12 @@ impl PluginView {
             .unwrap_or_default();
         crate::shared::links::activate_with(
             href,
-            move |url| {
-                granted
-                    .iter()
-                    .any(|origin| url.starts_with(&format!("{origin}/")) || url == origin)
+            move |raw| {
+                url::Url::parse(raw)
+                    .ok()
+                    .map(|parsed| parsed.origin())
+                    .filter(|o| o.is_tuple())
+                    .is_some_and(|origin| granted.contains(&origin))
             },
             window,
             cx,
@@ -528,57 +863,41 @@ impl PluginView {
     }
 
     /// Draws an element.
-    pub(super) fn element(
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn element_with(
         &self,
         element: &Element,
-        within: &Within,
+        steps: &mut Vec<Step>,
+        path: &mut Vec<usize>,
+        parent_font: f32,
+        parent_pre: bool,
         first: bool,
         last: bool,
+        li_ordinal: usize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let step = self.step(element, first, last, cx);
-        let mut steps = within.steps.clone();
-        steps.push(step.clone());
-        let style = self.style_of(&steps, within.font, cx);
+        steps.push(self.step(element, path, first, last));
+        let style = self.style_of(steps, parent_font, cx);
         if style.display == Some(CssDisplay::None) || element.has("hidden") {
+            steps.pop();
             return div().into_any_element();
         }
         let font = style
             .font_size
-            .or(style.font_size_em.map(|em| em * within.font))
-            .unwrap_or(within.font);
-        let inner = Within {
-            steps: steps.clone(),
-            font,
-            pre: within.pre || element.tag == "pre",
-        };
+            .or(style.font_size_em.map(|em| em * parent_font))
+            .unwrap_or(parent_font);
+        let pre = parent_pre || element.tag == "pre";
         let mut refinement = StyleRefinement::default();
-        let mut resolved = style.clone();
-        if resolved.font_size.is_none() && resolved.font_size_em.is_some() {
+        if style.font_size.is_none() && style.font_size_em.is_some() {
+            let mut resolved = (*style).clone();
             resolved.font_size = Some(font);
+            refine(&mut refinement, &resolved, cx);
+        } else {
+            refine(&mut refinement, &style, cx);
         }
-        refine(&mut refinement, &resolved, cx);
-        let hover = self.state_refinement(&steps, States::HOVER, &style, within.font, cx);
-        let active = self.state_refinement(&steps, States::ACTIVE, &style, within.font, cx);
-        let id = element.id().map(str::to_owned);
-        let element_id: ElementId = match &id {
-            Some(id) => ElementId::Name(format!("plugin-{id}").into()),
-            None => ElementId::Name(
-                format!(
-                    "{}:{}",
-                    self.id,
-                    hash_of(&(
-                        &steps.len(),
-                        &element.tag,
-                        element.text().len(),
-                        first,
-                        last
-                    ))
-                )
-                .into(),
-            ),
-        };
-        match element.tag.as_str() {
+        let (hover, active) = self.interactive_refinements(steps, &style, parent_font, cx);
+        let element_id = element_id_for(&self.id, element, path);
+        let drawn = match element.tag.as_str() {
             "button" => self.button(
                 element,
                 element_id,
@@ -587,14 +906,17 @@ impl PluginView {
                     hover,
                     active,
                 },
-                &inner,
+                steps,
+                path,
+                font,
+                pre,
                 cx,
             ),
             "input" => self.input(element, refinement, cx),
             "textarea" => self.textarea(element, refinement, cx),
             "select" => self.select(element, element_id, refinement, cx),
-            "img" => self.image(element, refinement),
-            "svg" => self.inline_svg(element, refinement),
+            "img" => self.image(element, element_id, refinement),
+            "svg" => self.inline_svg(element, element_id, refinement),
             "refmd-icon" => {
                 let name = element.attribute("name").unwrap_or_default();
                 let icon = crate::shared::plugins::icon::PluginIcon::parse(&Value::String(
@@ -611,19 +933,19 @@ impl PluginView {
                     })
                     .into_any_element()
             }
-            "refmd-markdown" => self.markdown(element, element_id, refinement, &inner, cx),
-            "refmd-list" => self.list(element, element_id, refinement, &inner, cx),
+            "refmd-markdown" => self.markdown(element, element_id, refinement, steps, font, cx),
+            "refmd-list" => self.list(element, element_id, refinement, steps, path, font, pre, cx),
             "refmd-timer" | "refmd-clock" => self.clock(element, refinement),
             "refmd-menu" => div().into_any_element(),
             "refmd-editor" => self.textarea(element, refinement, cx),
             "refmd-canvas" => self.canvas(element, element_id, refinement, cx),
-            "details" => self.details(element, element_id, refinement, &inner, cx),
+            "details" => self.details(element, element_id, refinement, steps, path, font, pre, cx),
             "hr" => {
                 let mut rule = div().w_full();
                 rule.style().refine(&refinement);
                 rule.into_any_element()
             }
-            _ => self.boxed(
+            _ => self.boxed_with(
                 element,
                 element_id,
                 InteractiveStyles {
@@ -631,11 +953,17 @@ impl PluginView {
                     hover,
                     active,
                 },
-                &inner,
+                steps,
+                path,
+                font,
+                pre,
                 &style,
+                li_ordinal,
                 cx,
             ),
-        }
+        };
+        steps.pop();
+        drawn
     }
 
     /// The refinement of an element in a state (`:hover`, `:active`), if
@@ -653,22 +981,33 @@ impl PluginView {
             last.states = last.states.with(state);
         }
         let style = self.style_of(&with, font, cx);
-        (style != *base).then(|| {
+        (*style != *base).then(|| {
             let mut refinement = StyleRefinement::default();
-            refine(&mut refinement, &style, cx);
+            if style.font_size.is_none() && style.font_size_em.is_some() {
+                let mut resolved = (*style).clone();
+                resolved.font_size = style.font_size_em.map(|em| em * font);
+                refine(&mut refinement, &resolved, cx);
+            } else {
+                refine(&mut refinement, &style, cx);
+            }
             refinement
         })
     }
 
     /// A box: a container element, with its events, dragging, dropping,
     /// context menu, and list marker.
-    pub(super) fn boxed(
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn boxed_with(
         &self,
         element: &Element,
         element_id: ElementId,
         styles: InteractiveStyles,
-        inner: &Within,
+        steps: &mut Vec<Step>,
+        path: &mut Vec<usize>,
+        font: f32,
+        pre: bool,
         style: &PartStyle,
+        li_ordinal: usize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let InteractiveStyles {
@@ -678,21 +1017,17 @@ impl PluginView {
         } = styles;
         let id = element.id().map(str::to_owned);
         let flex = matches!(style.display, Some(CssDisplay::Flex | CssDisplay::Grid));
-        let mut children = self.flow_as(&element.children, inner, flex, cx);
+        let mut children = self.flow_as_with(&element.children, steps, path, font, pre, flex, cx);
         // A list item's marker.
-        if element.tag == "li" {
-            let marker = inner.steps.iter().rev().nth(1).map(|parent| {
-                let parent_style =
-                    self.style_of(&inner.steps[..inner.steps.len() - 1], inner.font, cx);
-                (parent.tag.clone(), parent_style.list_style)
-            });
-            match marker {
-                Some((_, Some(ListStyle::Disc))) => children.insert(
+        if element.tag == "li" && steps.len() >= 2 {
+            let parent_style = self.style_of(&steps[..steps.len() - 1], font, cx);
+            match parent_style.list_style {
+                Some(ListStyle::Disc) => children.insert(
                     0,
                     div().flex_none().w(px(14.)).child("•").into_any_element(),
                 ),
-                Some((_, Some(ListStyle::Decimal))) => {
-                    let number = element_position(element, &self.markup).map_or(1, |n| n + 1);
+                Some(ListStyle::Decimal) => {
+                    let number = li_ordinal.max(1);
                     children.insert(
                         0,
                         div()
@@ -700,7 +1035,7 @@ impl PluginView {
                             .min_w(px(18.))
                             .child(format!("{number}."))
                             .into_any_element(),
-                    )
+                    );
                 }
                 _ => {}
             }
@@ -748,8 +1083,18 @@ impl PluginView {
             });
         }
         let events: Vec<String> = element.words("data-events").map(str::to_owned).collect();
+        let data_value: Value = element
+            .attribute("data-value")
+            .map(|v| Value::String(v.to_owned()))
+            .unwrap_or(Value::Null);
         // Its content is inside it, before what measures it.
         container = container.children(children);
+
+        // Deferred context menu configuration so drag + drop + visible +
+        // context_menu all compose without early returns.
+        let mut custom_menu_items: Option<Vec<Option<(String, String)>>> = None;
+        let mut lazy_drag_menu: Option<(String, String)> = None;
+
         if let Some(id) = &id {
             // Scrolling (x, y, or both), kept by identifier.
             let scroll_x = matches!(
@@ -775,26 +1120,31 @@ impl PluginView {
                 let focus = self.focus_handle(id, cx);
                 let target = id.clone();
                 let keyed = id.clone();
+                let click_val = data_value.clone();
+                let key_val = data_value.clone();
                 container = container
                     .track_focus(&focus)
                     .when(element.attribute("role").is_none(), |this| {
                         this.role(Role::Button)
                     })
                     .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| this.press(&target, cx)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.event(&target, "click", click_val.clone(), cx);
+                    }))
                     .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
                         if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                            this.press(&keyed, cx);
+                            this.event(&keyed, "click", key_val.clone(), cx);
                             cx.stop_propagation();
                         }
                     }));
             }
             if events.iter().any(|event| event == "dblclick") {
                 let target = id.clone();
+                let dbl_val = data_value.clone();
                 container =
                     container.on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                         if event.click_count() == 2 {
-                            this.event(&target, "dblclick", Value::Null, cx);
+                            this.event(&target, "dblclick", dbl_val.clone(), cx);
                         }
                     }));
             }
@@ -813,7 +1163,7 @@ impl PluginView {
                     },
                 ));
             }
-            // Dragging, and its alternative from the keyboard.
+            // Dragging, and its lazy keyboard/context-menu alternative.
             if element.attribute("draggable") == Some("true")
                 && let Some(kind) = element.attribute("data-drag")
             {
@@ -831,30 +1181,8 @@ impl PluginView {
                 };
                 container =
                     container.on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()));
-                let destinations = self.destinations(kind, id);
-                if !destinations.is_empty() {
-                    let view = cx.entity().downgrade();
-                    let moved = id.clone();
-                    let container = container.context_menu(move |mut menu, _, _| {
-                        for (target, index, label) in destinations.clone() {
-                            let view = view.clone();
-                            let moved = moved.clone();
-                            menu =
-                                menu.item(PopupMenuItem::new(label).on_click(move |_, _, cx| {
-                                    view.update(cx, |this, cx| {
-                                        this.event(
-                                            &target,
-                                            "drop",
-                                            json!({ "drag": moved, "index": index }),
-                                            cx,
-                                        )
-                                    })
-                                    .ok();
-                                }));
-                        }
-                        menu
-                    });
-                    return container.into_any_element();
+                if self.structural_index.drop_kinds.contains(kind) {
+                    lazy_drag_menu = Some((kind.to_owned(), id.clone()));
                 }
             }
             // Dropping.
@@ -918,15 +1246,11 @@ impl PluginView {
             // A context menu of its own.
             if element.has("data-context")
                 && let Some(menu) = element.children.iter().find_map(|child| match child {
-                    Node::Element(menu) if menu.tag == "refmd-menu" => Some(menu.clone()),
+                    Node::Element(menu) if menu.tag == "refmd-menu" => Some(menu),
                     _ => None,
                 })
             {
-                let view = cx.entity().downgrade();
-                let items = menu_items(&menu);
-                return container
-                    .context_menu(move |popup, _, _| fill_menu(popup, &items, &view))
-                    .into_any_element();
+                custom_menu_items = Some(menu_items(menu));
             }
             if events.iter().any(|event| event == "visible") {
                 let target = id.clone();
@@ -943,6 +1267,44 @@ impl PluginView {
                     .size(px(0.)),
                 );
             }
+        }
+        if custom_menu_items.is_some() || lazy_drag_menu.is_some() {
+            let view = cx.entity().downgrade();
+            return container
+                .context_menu(move |mut popup, _, cx| {
+                    if let Some(items) = &custom_menu_items {
+                        popup = fill_menu(popup, items, &view);
+                    }
+                    if let Some((kind, moved)) = &lazy_drag_menu {
+                        let destinations = view
+                            .read_with(cx, |this, _| this.destinations(kind, moved))
+                            .unwrap_or_default();
+                        if !destinations.is_empty() {
+                            if custom_menu_items.is_some() {
+                                popup = popup.separator();
+                            }
+                            for (target, index, label) in destinations {
+                                let view = view.clone();
+                                let moved = moved.clone();
+                                popup = popup.item(PopupMenuItem::new(label).on_click(
+                                    move |_, _, cx| {
+                                        view.update(cx, |this, cx| {
+                                            this.event(
+                                                &target,
+                                                "drop",
+                                                json!({ "drag": moved, "index": index }),
+                                                cx,
+                                            )
+                                        })
+                                        .ok();
+                                    },
+                                ));
+                            }
+                        }
+                    }
+                    popup
+                })
+                .into_any_element();
         }
         container.into_any_element()
     }

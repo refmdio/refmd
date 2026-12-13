@@ -149,6 +149,7 @@ fn strip_for_protected(style: &mut PartStyle) {
 /// Forgets the computed styles, after the theme, its settings, or the
 /// appearance changed.
 pub fn invalidate(cx: &mut App) {
+    Appearance::invalidate_variables(cx);
     cx.set_global(StyleCache::default());
 }
 
@@ -262,7 +263,8 @@ fn rules_for(stylesheet: &Stylesheet, chain: &[PartName], dark: bool, cx: &App) 
             .attributes(attributes)
         })
         .collect();
-    stylesheet.style(&parts, dark, &Appearance::variables(cx))
+    let variables = Appearance::variables_rc(cx);
+    stylesheet.style(&parts, dark, &variables)
 }
 
 /// What the theme's rules give the last part of `chain`, with its colors

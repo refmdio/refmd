@@ -3,6 +3,8 @@
 //! anything outside the image, at a bounded size; and raster images whose
 //! size is known and bounded before they are decoded.
 
+use std::collections::HashMap;
+
 use base64ct::{Base64, Encoding as _};
 use quick_xml::Reader;
 use quick_xml::Writer;
@@ -24,24 +26,50 @@ pub const MAX_SVG_DIMENSION: f64 = 4096.;
 pub const MAX_RASTER_PIXELS: u64 = 50_000_000;
 pub const MAX_RASTER_DIMENSION: u32 = 16_384;
 
+/// The most elements an SVG image may contain.
+pub const MAX_SVG_ELEMENTS: usize = 5_000;
+
+/// The deepest element nesting an SVG image may have.
+pub const MAX_SVG_DEPTH: usize = 64;
+
+/// The maximum transitive element count after expanding `<use href="#...">`
+/// references in an SVG image.
+pub const MAX_SVG_USE_EXPANSIONS: usize = 20_000;
+
 /// The most pixels a raster image embedded in an SVG image may have.
 const MAX_EMBEDDED_PIXELS: u64 = 16_777_216;
 
-/// Elements removed together with their content.
+/// Elements removed together with their content (matched case-insensitively on
+/// local name).
 const REMOVED: &[&str] = &[
     "script",
-    "foreignObject",
+    "foreignobject",
     "iframe",
     "object",
     "embed",
     "audio",
     "video",
     "animate",
+    "animatetransform",
+    "animatemotion",
+    "animatecolor",
     "set",
+    "discard",
+    "feimage",
+    "feconvolvematrix",
+    "fedisplacementmap",
+    "handler",
+    "listener",
 ];
 
+struct SvgNode {
+    children: Vec<usize>,
+    use_targets: Vec<String>,
+}
+
 /// Returns the SVG without active or external content, scaled down to at
-/// most [`MAX_SVG_DIMENSION`] pixels in each direction.
+/// most [`MAX_SVG_DIMENSION`] pixels in each direction, and checked against
+/// element, nesting, and `<use>` expansion limits.
 pub fn sanitize_svg(svg: &str) -> Result<String, PluginError> {
     if svg.len() > MAX_SVG_SIZE {
         return Err(PluginError::limit("SVG larger than 4 MiB"));
@@ -49,8 +77,15 @@ pub fn sanitize_svg(svg: &str) -> Result<String, PluginError> {
     let mut reader = Reader::from_str(svg);
     let mut writer = Writer::new(Vec::with_capacity(svg.len()));
     let mut skipping = 0usize;
-    let mut in_style = false;
+    let mut style_depth = 0usize;
+    let mut style_buf = String::new();
     let mut saw_svg = false;
+    let mut elements = 0usize;
+    let mut depth = 0usize;
+    let mut nodes: Vec<SvgNode> = Vec::new();
+    let mut roots: Vec<usize> = Vec::new();
+    let mut stack: Vec<usize> = Vec::new();
+    let mut id_to_nodes: HashMap<String, Vec<usize>> = HashMap::new();
     loop {
         let event = reader
             .read_event()
@@ -58,45 +93,92 @@ pub fn sanitize_svg(svg: &str) -> Result<String, PluginError> {
         match event {
             Event::Eof => break,
             Event::Start(start) => {
-                let name = start.local_name().as_ref().to_owned();
-                if skipping > 0 || REMOVED.contains(&name.as_str()) {
+                elements += 1;
+                depth += 1;
+                if elements > MAX_SVG_ELEMENTS {
+                    return Err(PluginError::limit("SVG exceeds element limit"));
+                }
+                if depth > MAX_SVG_DEPTH {
+                    return Err(PluginError::limit("SVG exceeds nesting depth limit"));
+                }
+                if style_depth > 0 {
+                    // Nested elements are invalid inside `<style>`; drop them
+                    // while staying in style mode so trailing text is still
+                    // buffered and cleaned.
+                    style_depth += 1;
+                    continue;
+                }
+                let local = start.local_name().as_ref().to_ascii_lowercase();
+                if skipping > 0 || REMOVED.contains(&local.as_str()) {
                     skipping += 1;
                     continue;
                 }
-                let root = !saw_svg && name == "svg";
-                saw_svg |= name == "svg";
-                in_style = name == "style";
-                write(&mut writer, Event::Start(clean(&start, root)?))?;
+                let root = !saw_svg && local == "svg";
+                saw_svg |= local == "svg";
+                if local == "style" {
+                    style_depth = 1;
+                    style_buf.clear();
+                }
+                let (cleaned, meta) = clean(&start, root)?;
+                let node_idx = record_node(&mut nodes, &mut roots, &stack, &mut id_to_nodes, meta);
+                stack.push(node_idx);
+                write(&mut writer, Event::Start(cleaned))?;
             }
             Event::Empty(start) => {
-                let name = start.local_name().as_ref().to_owned();
-                if skipping > 0 || REMOVED.contains(&name.as_str()) {
+                elements += 1;
+                if elements > MAX_SVG_ELEMENTS {
+                    return Err(PluginError::limit("SVG exceeds element limit"));
+                }
+                if depth + 1 > MAX_SVG_DEPTH {
+                    return Err(PluginError::limit("SVG exceeds nesting depth limit"));
+                }
+                if style_depth > 0 {
                     continue;
                 }
-                let root = !saw_svg && name == "svg";
-                saw_svg |= name == "svg";
-                write(&mut writer, Event::Empty(clean(&start, root)?))?;
+                let local = start.local_name().as_ref().to_ascii_lowercase();
+                if skipping > 0 || REMOVED.contains(&local.as_str()) {
+                    continue;
+                }
+                let root = !saw_svg && local == "svg";
+                saw_svg |= local == "svg";
+                let (cleaned, meta) = clean(&start, root)?;
+                record_node(&mut nodes, &mut roots, &stack, &mut id_to_nodes, meta);
+                write(&mut writer, Event::Empty(cleaned))?;
             }
             Event::End(end) => {
+                depth = depth.saturating_sub(1);
                 if skipping > 0 {
                     skipping -= 1;
                     continue;
                 }
-                in_style = false;
+                if style_depth > 0 {
+                    style_depth -= 1;
+                    if style_depth > 0 {
+                        continue;
+                    }
+                    // Clean the full concatenated `<style>` text once so XML
+                    // comments or nested elements cannot split tokens across
+                    // separate `clean_css()` calls.
+                    let css = clean_css(&style_buf);
+                    style_buf.clear();
+                    if !css.is_empty() {
+                        write(
+                            &mut writer,
+                            Event::Text(quick_xml::events::BytesText::new(&css)),
+                        )?;
+                    }
+                }
+                stack.pop();
                 write(&mut writer, Event::End(end))?;
             }
             Event::Text(text) if skipping == 0 => {
-                if in_style {
-                    let css = clean_css(&text.xml10_content());
-                    write(
-                        &mut writer,
-                        Event::Text(quick_xml::events::BytesText::new(&css)),
-                    )?;
+                if style_depth > 0 {
+                    style_buf.push_str(&text.xml10_content());
                 } else {
                     write(&mut writer, Event::Text(text))?;
                 }
             }
-            Event::CData(data) if skipping == 0 && !in_style => {
+            Event::CData(data) if skipping == 0 && style_depth == 0 => {
                 write(&mut writer, Event::CData(data))?
             }
             // Processing instructions, doctypes, and comments are dropped.
@@ -106,7 +188,140 @@ pub fn sanitize_svg(svg: &str) -> Result<String, PluginError> {
     if !saw_svg {
         return Err(PluginError::invalid("not an SVG image"));
     }
+    verify_use_expansion(&nodes, &roots, &id_to_nodes)?;
     String::from_utf8(writer.into_inner()).map_err(|error| PluginError::invalid(error.to_string()))
+}
+
+struct ElementMeta {
+    ids: Vec<String>,
+    use_targets: Vec<String>,
+}
+
+fn record_node(
+    nodes: &mut Vec<SvgNode>,
+    roots: &mut Vec<usize>,
+    stack: &[usize],
+    id_to_nodes: &mut HashMap<String, Vec<usize>>,
+    meta: ElementMeta,
+) -> usize {
+    let idx = nodes.len();
+    nodes.push(SvgNode {
+        children: Vec::new(),
+        use_targets: meta.use_targets,
+    });
+    if let Some(&parent) = stack.last() {
+        nodes[parent].children.push(idx);
+    } else {
+        roots.push(idx);
+    }
+    for id in meta.ids {
+        id_to_nodes.entry(id).or_default().push(idx);
+    }
+    idx
+}
+
+fn verify_use_expansion(
+    nodes: &[SvgNode],
+    roots: &[usize],
+    id_to_nodes: &HashMap<String, Vec<usize>>,
+) -> Result<(), PluginError> {
+    fn visit(
+        idx: usize,
+        use_depth: usize,
+        nodes: &[SvgNode],
+        id_to_nodes: &HashMap<String, Vec<usize>>,
+        state: &mut [u8],
+        cost: &mut [usize],
+    ) -> Result<usize, PluginError> {
+        if use_depth > MAX_SVG_DEPTH {
+            return Err(PluginError::limit("SVG <use> chain exceeds nesting limit"));
+        }
+        match state[idx] {
+            1 => return Err(PluginError::invalid("cyclic SVG <use> reference")),
+            2 => return Ok(cost[idx]),
+            _ => {}
+        }
+        state[idx] = 1;
+        let mut total = 1usize;
+        for &child in &nodes[idx].children {
+            let child_cost = visit(child, use_depth, nodes, id_to_nodes, state, cost)?;
+            total = total.saturating_add(child_cost);
+            if total > MAX_SVG_USE_EXPANSIONS {
+                return Err(PluginError::limit("SVG <use> expansion limit exceeded"));
+            }
+        }
+        for target_id in &nodes[idx].use_targets {
+            if let Some(targets) = id_to_nodes.get(target_id) {
+                for &target_idx in targets {
+                    let target_cost =
+                        visit(target_idx, use_depth + 1, nodes, id_to_nodes, state, cost)?;
+                    total = total.saturating_add(target_cost);
+                    if total > MAX_SVG_USE_EXPANSIONS {
+                        return Err(PluginError::limit("SVG <use> expansion limit exceeded"));
+                    }
+                }
+            }
+        }
+        state[idx] = 2;
+        cost[idx] = total;
+        Ok(total)
+    }
+
+    let mut state = vec![0u8; nodes.len()];
+    let mut cost = vec![0usize; nodes.len()];
+    let mut total = 0usize;
+    for &root in roots {
+        total = total.saturating_add(visit(root, 0, nodes, id_to_nodes, &mut state, &mut cost)?);
+        if total > MAX_SVG_USE_EXPANSIONS {
+            return Err(PluginError::limit("SVG <use> expansion limit exceeded"));
+        }
+    }
+    Ok(())
+}
+
+/// Parses the intrinsic pixel dimensions `(width, height)` of an SVG from its
+/// outermost `<svg>` element's `width`, `height`, and `viewBox` attributes.
+pub fn svg_dimensions(svg: &str) -> Option<(f32, f32)> {
+    let mut reader = Reader::from_str(svg);
+    loop {
+        match reader.read_event().ok()? {
+            Event::Eof => return None,
+            Event::Start(start) | Event::Empty(start)
+                if start.local_name().as_ref().eq_ignore_ascii_case("svg") =>
+            {
+                let mut size = RootSize::default();
+                for attribute in start.attributes().flatten() {
+                    if attribute.key.prefix().is_some() {
+                        continue;
+                    }
+                    let local = attribute.key.local_name().as_ref().to_ascii_lowercase();
+                    let Ok(value) = attribute.normalized_value(quick_xml::XmlVersion::Implicit1_0)
+                    else {
+                        continue;
+                    };
+                    match local.as_str() {
+                        "width" => size.width = Some(value.into_owned()),
+                        "height" => size.height = Some(value.into_owned()),
+                        "viewbox" => size.view_box = Some(value.into_owned()),
+                        _ => {}
+                    }
+                }
+                let view_box = size.view_box.as_deref().and_then(parse_view_box);
+                let width = size
+                    .width
+                    .as_deref()
+                    .and_then(parse_length)
+                    .or(view_box.map(|(w, _)| w))?;
+                let height = size
+                    .height
+                    .as_deref()
+                    .and_then(parse_length)
+                    .or(view_box.map(|(_, h)| h))?;
+                return Some((width as f32, height as f32));
+            }
+            _ => {}
+        }
+    }
 }
 
 fn write(writer: &mut Writer<Vec<u8>>, event: Event<'_>) -> Result<(), PluginError> {
@@ -119,11 +334,18 @@ fn write(writer: &mut Writer<Vec<u8>>, event: Event<'_>) -> Result<(), PluginErr
 /// Attributes are recognized by their local name, whatever namespace prefix
 /// they carry, since an SVG renderer resolves prefixes by namespace: `x:href`
 /// is `xlink:href` when `x` names the XLink namespace.
-fn clean(start: &BytesStart<'_>, root: bool) -> Result<BytesStart<'static>, PluginError> {
+fn clean(
+    start: &BytesStart<'_>,
+    root: bool,
+) -> Result<(BytesStart<'static>, ElementMeta), PluginError> {
     let name = start.name().as_ref().to_owned();
-    let local_name = start.local_name().as_ref().to_owned();
+    let local_name = start.local_name().as_ref().to_ascii_lowercase();
     let mut element = BytesStart::new(name.clone());
     let mut size = RootSize::default();
+    let mut meta = ElementMeta {
+        ids: Vec::new(),
+        use_targets: Vec::new(),
+    };
     for attribute in start.attributes() {
         let attribute = attribute.map_err(|error| PluginError::invalid(error.to_string()))?;
         let key = attribute.key.as_ref().to_owned();
@@ -135,11 +357,46 @@ fn clean(start: &BytesStart<'_>, root: bool) -> Result<BytesStart<'static>, Plug
         if local.starts_with("on") {
             continue;
         }
+        // Index both `id` and `xml:id` so `<use>` targets cannot bypass
+        // expansion/cycle checks via `xml:id`.
+        if local == "id"
+            && attribute
+                .key
+                .prefix()
+                .is_none_or(|p| p.as_ref().eq_ignore_ascii_case("xml"))
+            && !value.is_empty()
+        {
+            meta.ids.push(value.clone());
+        }
         if local == "href" || local == "src" {
-            let image = local_name == "image" && embedded_raster_allowed(&value);
-            if !(value.starts_with('#') || image) {
+            let trimmed = value.trim();
+            let image = local_name == "image" && embedded_raster_allowed(trimmed);
+            if !(trimmed.starts_with('#') || image) {
                 continue;
             }
+            if local_name == "use"
+                && local == "href"
+                && let Some(target) = trimmed.strip_prefix('#')
+                && !target.is_empty()
+            {
+                meta.use_targets.push(target.to_owned());
+            }
+        }
+        // Clamp expensive SVG filter parameters to prevent rasterization DoS.
+        if local == "stddeviation" {
+            let clamped = clamp_number_list(&value, 20.0);
+            element.push_attribute(Attribute::from((key.as_str(), clamped.as_str())));
+            continue;
+        }
+        if local == "numoctaves" {
+            let clamped = value
+                .trim()
+                .parse::<u32>()
+                .unwrap_or(1)
+                .clamp(1, 4)
+                .to_string();
+            element.push_attribute(Attribute::from((key.as_str(), clamped.as_str())));
+            continue;
         }
         if root {
             match local.as_str() {
@@ -157,7 +414,7 @@ fn clean(start: &BytesStart<'_>, root: bool) -> Result<BytesStart<'static>, Plug
                 _ => {}
             }
         }
-        if local == "style" || value.to_ascii_lowercase().contains("url(") {
+        if local == "style" || needs_css_clean(&value) {
             element.push_attribute(Attribute::from((key.as_str(), clean_css(&value).as_str())));
             continue;
         }
@@ -166,7 +423,31 @@ fn clean(start: &BytesStart<'_>, root: bool) -> Result<BytesStart<'static>, Plug
     if root {
         size.write(&mut element);
     }
-    Ok(element)
+    Ok((element, meta))
+}
+
+fn clamp_number_list(value: &str, max_val: f64) -> String {
+    let clamped: Vec<String> = value
+        .split(|c: char| c.is_whitespace() || c == ',')
+        .filter(|part| !part.is_empty())
+        .take(2)
+        .filter_map(|part| part.parse::<f64>().ok().filter(|n| n.is_finite()))
+        .map(|n| format!("{}", n.clamp(0.0, max_val)))
+        .collect();
+    if clamped.is_empty() {
+        "0".to_owned()
+    } else {
+        clamped.join(" ")
+    }
+}
+
+fn needs_css_clean(value: &str) -> bool {
+    let lower = value.to_ascii_lowercase();
+    lower.contains("url(")
+        || lower.contains("image-set(")
+        || lower.contains("@import")
+        || value.contains('\\')
+        || value.contains("/*")
 }
 
 /// The size attributes of the outermost `svg` element, which decide how many
@@ -275,44 +556,252 @@ fn embedded_raster_allowed(value: &str) -> bool {
             .is_some_and(|size| size.pixels() <= MAX_EMBEDDED_PIXELS && size.fits())
 }
 
-/// Keeps only references to fragments of the image in CSS.
+/// Keeps only references to fragments of the image in CSS, neutralizing
+/// comment-split and backslash-escaped `url(...)`, `image-set(...)`, and
+/// `@import` rules.
 fn clean_css(css: &str) -> String {
-    let lower = css.to_ascii_lowercase();
-    let mut out = String::with_capacity(css.len());
-    let mut position = 0;
-    while let Some(found) = lower[position..].find("url(") {
-        let index = position + found;
-        out.push_str(&css[position..index]);
-        let after = &css[index + 4..];
-        let end = after.find(')').map_or(after.len(), |end| end + 1);
-        let target = after[..end.saturating_sub(1)]
-            .trim()
-            .trim_matches(['"', '\'']);
-        if target.starts_with('#') {
-            out.push_str("url(");
-            out.push_str(&after[..end]);
-        } else {
-            out.push_str("none");
-        }
-        position = index + 4 + end;
-    }
-    out.push_str(&css[position..]);
-    remove_imports(&out)
+    let normalized = normalize_css_escapes_and_comments(css);
+    let no_imports = remove_imports(&normalized);
+    let no_image_sets =
+        replace_css_functions(&no_imports, &["-webkit-image-set(", "image-set("], |_| None);
+    replace_css_functions(&no_image_sets, &["url("], |inner| {
+        let target = inner.trim().trim_matches(['"', '\'']).trim();
+        let fragment = target.strip_prefix('#')?;
+        let safe = !fragment.is_empty()
+            && !fragment
+                .chars()
+                .any(|c| c.is_whitespace() || matches!(c, '"' | '\'' | '(' | ')' | '\\'));
+        safe.then(|| format!("url(#{fragment})"))
+    })
 }
 
-/// Removes every `@import` rule, up to its semicolon.
-fn remove_imports(text: &str) -> String {
+/// Strips CSS comments outside strings and decodes CSS backslash escapes so
+/// obfuscated tokens like `u/**/rl(...)`, `\75rl(...)`, or `@\69mport` become
+/// canonical text before filtering.
+///
+/// Follows CSS Syntax Level 3 §4.3.5: an unescaped newline (`\n`, `\r`, `\x0c`)
+/// terminates an unclosed string (`bad-string-token`), and escapes outside
+/// strings never synthesize quote or comment delimiters (`"`, `'`, `\`, `/`, `*`).
+fn normalize_css_escapes_and_comments(css: &str) -> String {
+    let bytes = css.as_bytes();
+    let mut out = String::with_capacity(css.len());
+    let mut i = 0;
+    let mut quote: Option<u8> = None;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if quote.is_none() && b == b'/' && bytes.get(i + 1) == Some(&b'*') {
+            i += 2;
+            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i = if i + 1 < bytes.len() {
+                i + 2
+            } else {
+                bytes.len()
+            };
+            continue;
+        }
+        if b == b'\\' {
+            if let Some((decoded, next)) = decode_css_escape(css, i) {
+                i = next;
+                if matches!(
+                    decoded,
+                    '"' | '\'' | '\\' | '/' | '*' | '\n' | '\r' | '\x0c'
+                ) {
+                    out.push(' ');
+                } else {
+                    out.push(decoded);
+                }
+                continue;
+            }
+            // Escaped newline inside a string is a line continuation; consume it.
+            if quote.is_some() {
+                if bytes.get(i + 1) == Some(&b'\r') && bytes.get(i + 2) == Some(&b'\n') {
+                    i += 3;
+                } else if matches!(bytes.get(i + 1), Some(b'\n' | b'\r' | b'\x0c')) {
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+                continue;
+            }
+            i += 1;
+            continue;
+        }
+        if let Some(q) = quote {
+            if b == q || matches!(b, b'\n' | b'\r' | 0x0c) {
+                quote = None;
+            }
+        } else if b == b'"' || b == b'\'' {
+            quote = Some(b);
+        }
+        let ch = css[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn decode_css_escape(css: &str, backslash: usize) -> Option<(char, usize)> {
+    let bytes = css.as_bytes();
+    let start = backslash + 1;
+    let first = *bytes.get(start)?;
+    if first == b'\n' {
+        return None;
+    }
+    if first == b'\r' {
+        return None;
+    }
+    if first.is_ascii_hexdigit() {
+        let mut end = start;
+        while end < bytes.len() && end - start < 6 && bytes[end].is_ascii_hexdigit() {
+            end += 1;
+        }
+        let code = u32::from_str_radix(&css[start..end], 16).ok()?;
+        let mut next = end;
+        if let Some(&ws) = bytes.get(next) {
+            if ws == b'\r' && bytes.get(next + 1) == Some(&b'\n') {
+                next += 2;
+            } else if matches!(ws, b' ' | b'\t' | b'\n' | b'\r' | 0x0c) {
+                next += 1;
+            }
+        }
+        let ch = match code {
+            0 | 0xD800..=0xDFFF | 0x11_0000.. => '\u{FFFD}',
+            valid => char::from_u32(valid).unwrap_or('\u{FFFD}'),
+        };
+        Some((ch, next))
+    } else {
+        let ch = css[start..].chars().next()?;
+        Some((ch, start + ch.len_utf8()))
+    }
+}
+
+fn replace_css_functions(
+    text: &str,
+    prefixes: &[&str],
+    keep: impl Fn(&str) -> Option<String>,
+) -> String {
+    let bytes = text.as_bytes();
     let lower = text.to_ascii_lowercase();
     let mut out = String::with_capacity(text.len());
-    let mut position = 0;
-    while let Some(found) = lower[position..].find("@import") {
-        out.push_str(&text[position..position + found]);
-        let rule = position + found;
-        position = lower[rule..]
-            .find(';')
-            .map_or(text.len(), |end| rule + end + 1);
+    let mut i = 0;
+    let mut quote: Option<u8> = None;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if b == q || matches!(b, b'\n' | b'\r' | 0x0c) {
+                quote = None;
+            }
+            let ch = text[i..].chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+            continue;
+        }
+        if b == b'"' || b == b'\'' {
+            quote = Some(b);
+            out.push(b as char);
+            i += 1;
+            continue;
+        }
+        if let Some(&prefix) = prefixes.iter().find(|p| lower[i..].starts_with(*p)) {
+            let arg_start = i + prefix.len();
+            let end = scan_balanced_parens(text, arg_start);
+            let inner = &text[arg_start
+                ..end.saturating_sub(usize::from(bytes.get(end.saturating_sub(1)) == Some(&b')')))];
+            match keep(inner) {
+                Some(replacement) => out.push_str(&replacement),
+                None => out.push_str("none"),
+            }
+            i = end;
+            continue;
+        }
+        let ch = text[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
     }
-    out.push_str(&text[position..]);
+    out
+}
+
+fn scan_balanced_parens(text: &str, start: usize) -> usize {
+    let bytes = text.as_bytes();
+    let mut i = start;
+    let mut depth = 1usize;
+    let mut quote: Option<u8> = None;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if b == q || matches!(b, b'\n' | b'\r' | 0x0c) {
+                quote = None;
+            }
+        } else {
+            match b {
+                b'"' | b'\'' => quote = Some(b),
+                b'(' => depth += 1,
+                b')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return i + 1;
+                    }
+                }
+                _ => {}
+            }
+        }
+        i += 1;
+    }
+    bytes.len()
+}
+
+/// Removes every `@import` rule outside quoted strings, up to its semicolon.
+fn remove_imports(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let lower = text.to_ascii_lowercase();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    let mut quote: Option<u8> = None;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if b == q || matches!(b, b'\n' | b'\r' | 0x0c) {
+                quote = None;
+            }
+            let ch = text[i..].chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+            continue;
+        }
+        if b == b'"' || b == b'\'' {
+            quote = Some(b);
+            out.push(b as char);
+            i += 1;
+            continue;
+        }
+        if lower[i..].starts_with("@import") {
+            let mut j = i + "@import".len();
+            let mut inner_quote: Option<u8> = None;
+            while j < bytes.len() {
+                let c = bytes[j];
+                if let Some(q) = inner_quote {
+                    if c == q || matches!(c, b'\n' | b'\r' | 0x0c) {
+                        inner_quote = None;
+                    }
+                } else if c == b'"' || c == b'\'' {
+                    inner_quote = Some(c);
+                } else if c == b';' {
+                    j += 1;
+                    break;
+                } else if c == b'}' {
+                    break;
+                }
+                j += 1;
+            }
+            i = j;
+            continue;
+        }
+        let ch = text[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
     out
 }
 
@@ -704,5 +1193,180 @@ mod tests {
             Some(("image/png".into(), vec![0x89, 0x50, 0x4e, 0x47]))
         );
         assert_eq!(decode_data_url("https://example.com/x.png"), None);
+    }
+
+    #[test]
+    fn svg_use_dag_bomb_and_cycle_are_rejected() {
+        // Exponential DAG bomb: 20 levels of doubling <use> = 2^20 > MAX_SVG_USE_EXPANSIONS.
+        let mut dag = String::from(r#"<svg xmlns="http://www.w3.org/2000/svg"><defs>"#);
+        dag.push_str(r#"<rect id="g0" width="1" height="1"/>"#);
+        for i in 1..=20 {
+            dag.push_str(&format!(
+                r##"<g id="g{i}"><use href="#g{prev}"/><use href="#g{prev}"/></g>"##,
+                prev = i - 1
+            ));
+        }
+        dag.push_str(r##"</defs><use href="#g20"/></svg>"##);
+        let err = sanitize_svg(&dag).unwrap_err();
+        assert_eq!(err.code, "limit");
+
+        // Direct and indirect <use> cycles are rejected.
+        let direct =
+            r##"<svg xmlns="http://www.w3.org/2000/svg"><g id="a"><use href="#a"/></g></svg>"##;
+        assert_eq!(sanitize_svg(direct).unwrap_err().code, "invalid");
+        let indirect = r##"<svg xmlns="http://www.w3.org/2000/svg"><g id="a"><use href="#b"/></g><g id="b"><use href="#a"/></g></svg>"##;
+        assert_eq!(sanitize_svg(indirect).unwrap_err().code, "invalid");
+    }
+
+    #[test]
+    fn svg_element_and_depth_limits_are_enforced() {
+        let mut many = String::from(r#"<svg xmlns="http://www.w3.org/2000/svg">"#);
+        for _ in 0..=MAX_SVG_ELEMENTS {
+            many.push_str("<rect/>");
+        }
+        many.push_str("</svg>");
+        assert_eq!(sanitize_svg(&many).unwrap_err().code, "limit");
+
+        let mut deep = String::from(r#"<svg xmlns="http://www.w3.org/2000/svg">"#);
+        for _ in 0..=MAX_SVG_DEPTH {
+            deep.push_str("<g>");
+        }
+        for _ in 0..=MAX_SVG_DEPTH {
+            deep.push_str("</g>");
+        }
+        deep.push_str("</svg>");
+        assert_eq!(sanitize_svg(&deep).unwrap_err().code, "limit");
+    }
+
+    #[test]
+    fn svg_case_insensitive_removed_and_obfuscated_css_are_neutralized() {
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80">
+            <FOREIGNOBJECT><div>bad</div></FOREIGNOBJECT>
+            <AnimateTransform attributeName="transform" type="rotate"/>
+            <DISCARD begin="0s"/>
+            <feImage href="https://evil.example/a.png"/>
+            <style>
+                @\69mport "https://evil.example/a.css";
+                .a { fill: u/**/rl(https://evil.example/b.png); }
+                .b { fill: \75rl("https://evil.example/c.png"); }
+                .c { background: image-set("https://evil.example/d.png" 1x); }
+                .ok { fill: url(#grad); }
+            </style>
+            <rect style="fill: \75 rl(https://evil.example/e.png)"/>
+        </svg>"##;
+        let clean = sanitize_svg(svg).unwrap();
+        for forbidden in [
+            "FOREIGNOBJECT",
+            "AnimateTransform",
+            "DISCARD",
+            "feImage",
+            "evil.example",
+            "@import",
+            "image-set",
+        ] {
+            assert!(!clean.contains(forbidden), "{forbidden} leaked in {clean}");
+        }
+        assert!(clean.contains("url(#grad)"), "{clean}");
+        assert_eq!(svg_dimensions(&clean), Some((120., 80.)));
+    }
+
+    #[test]
+    fn svg_clean_css_blocks_unclosed_quote_newline_and_escaped_quote_bypass() {
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg">
+            <style>
+                .a { content: "x
+                ; background: url(https://evil.example/newline-leak.png); }
+                .b { content: "y
+                } @import url(https://evil.example/newline-import.css);
+                .c\22 { background: url(https://evil.example/escaped-quote.png); }
+                .d { fill: \2f*url(https://evil.example/comment-synth.png)*\2f; }
+                .ok { fill: url(#safe); }
+            </style>
+        </svg>"##;
+        let clean = sanitize_svg(svg).unwrap();
+        assert!(
+            !clean.contains("evil.example"),
+            "external URL survived clean_css: {clean}"
+        );
+        assert!(
+            !clean.contains("@import"),
+            "@import survived clean_css: {clean}"
+        );
+        assert!(clean.contains("url(#safe)"), "{clean}");
+    }
+
+    #[test]
+    fn svg_use_blocks_duplicate_href_xml_id_deep_chain_and_expensive_filters() {
+        // 1. Duplicate href attributes (`href="#bomb" x:href="#ok"`) cannot bypass DAG limit.
+        let mut dup = String::from(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:x="http://www.w3.org/1999/xlink"><defs>"#,
+        );
+        dup.push_str(r#"<rect id="ok" width="1" height="1"/><rect id="g0" width="1" height="1"/>"#);
+        for i in 1..=20 {
+            dup.push_str(&format!(
+                r##"<g id="g{i}"><use href="#g{prev}" x:href="#ok"/><use href="#g{prev}" x:href="#ok"/></g>"##,
+                prev = i - 1
+            ));
+        }
+        dup.push_str(r##"</defs><use href="#g20" x:href="#ok"/></svg>"##);
+        assert_eq!(sanitize_svg(&dup).unwrap_err().code, "limit");
+
+        // 2. `xml:id` targets cannot bypass DAG expansion check.
+        let mut xml_id = String::from(r#"<svg xmlns="http://www.w3.org/2000/svg"><defs>"#);
+        xml_id.push_str(r#"<rect xml:id="g0" width="1" height="1"/>"#);
+        for i in 1..=20 {
+            xml_id.push_str(&format!(
+                r##"<g xml:id="g{i}"><use href="#g{prev}"/><use href="#g{prev}"/></g>"##,
+                prev = i - 1
+            ));
+        }
+        xml_id.push_str(r##"</defs><use href="#g20"/></svg>"##);
+        assert_eq!(sanitize_svg(&xml_id).unwrap_err().code, "limit");
+
+        // 3. Flat 100-deep `<use>` chain cannot overflow stack.
+        let mut chain = String::from(r#"<svg xmlns="http://www.w3.org/2000/svg">"#);
+        for i in 0..100 {
+            chain.push_str(&format!(
+                r##"<use id="u{i}" href="#u{next}"/>"##,
+                next = i + 1
+            ));
+        }
+        chain.push_str(r#"<rect id="u100" width="1" height="1"/></svg>"#);
+        assert_eq!(sanitize_svg(&chain).unwrap_err().code, "limit");
+
+        // 4. Expensive filters removed/clamped.
+        let filter = r#"<svg xmlns="http://www.w3.org/2000/svg"><defs><filter id="f"><feGaussianBlur stdDeviation="99999"/><feTurbulence numOctaves="50"/><feConvolveMatrix/><feDisplacementMap/></filter></defs></svg>"#;
+        let clean = sanitize_svg(filter).unwrap();
+        assert!(!clean.contains("feConvolveMatrix"), "{clean}");
+        assert!(!clean.contains("feDisplacementMap"), "{clean}");
+        assert!(clean.contains(r#"stdDeviation="20""#), "{clean}");
+        assert!(clean.contains(r#"numOctaves="4""#), "{clean}");
+    }
+
+    #[test]
+    fn svg_style_buffers_across_xml_comments_and_nested_elements() {
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg">
+            <style>
+                .a { background: u<!-- -->rl(https://evil.example/comment-split.png); }
+                @im<!-- -->port "https://evil.example/comment-import.css";
+                <g></g>@import url(https://evil.example/nested-el.css);
+                .b { fill: url(https://evil.example/after-nested.png); }
+                .ok { fill: url(#kept); }
+            </style>
+        </svg>"##;
+        let clean = sanitize_svg(svg).unwrap();
+        assert!(
+            !clean.contains("evil.example"),
+            "external URL leaked across <style> chunking: {clean}"
+        );
+        assert!(
+            !clean.contains("@import"),
+            "@import leaked across <style> chunking: {clean}"
+        );
+        assert!(
+            !clean.contains("<g>"),
+            "nested element leaked inside <style>: {clean}"
+        );
+        assert!(clean.contains("url(#kept)"), "{clean}");
     }
 }

@@ -10,7 +10,7 @@
 //! names are the plugin's own (themes section 10), so the parts a selector
 //! names after `plugin-view` are not checked against the vocabulary.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use cssparser::{
     AtRuleParser, CowRcStr, DeclarationParser, ParseError, Parser, ParserState,
@@ -70,6 +70,10 @@ impl States {
     pub const LAST_CHILD: Self = Self(1 << 9);
     /// The part has no content.
     pub const EMPTY: Self = Self(1 << 10);
+
+    pub const fn bits(self) -> u16 {
+        self.0
+    }
 
     fn from_name(name: &str) -> Option<Self> {
         Some(match name {
@@ -264,6 +268,9 @@ struct Compound {
     classes: Vec<String>,
     /// The part's `id` attribute: `#entries`.
     id: Option<String>,
+    /// Whether this compound is `:root` (maps to `plugin-view` in plugin
+    /// stylesheets).
+    root: bool,
 }
 
 impl Compound {
@@ -283,14 +290,12 @@ impl Compound {
                 .as_ref()
                 .is_none_or(|id| part.attribute("id") == Some(id.as_str()))
             && (self.classes.is_empty() || {
-                let words: Vec<&str> = part
-                    .attribute("class")
-                    .unwrap_or_default()
-                    .split_ascii_whitespace()
-                    .collect();
-                self.classes
-                    .iter()
-                    .all(|class| words.contains(&class.as_str()))
+                let class_attr = part.attribute("class").unwrap_or_default();
+                self.classes.iter().all(|class| {
+                    class_attr
+                        .split_ascii_whitespace()
+                        .any(|word| word == class)
+                })
             })
     }
 }
@@ -305,35 +310,83 @@ struct Selector {
     specificity: (u16, u16),
 }
 
+enum Memo {
+    Small([u64; MAX_COMPOUNDS + 2]),
+    Large { stride: usize, bits: Vec<bool> },
+}
+
+impl Memo {
+    fn new(compounds: usize, ancestors_len: usize) -> Self {
+        if ancestors_len < 64 && compounds <= MAX_COMPOUNDS + 1 {
+            Self::Small([0; MAX_COMPOUNDS + 2])
+        } else {
+            let stride = ancestors_len + 1;
+            Self::Large {
+                stride,
+                bits: vec![false; (compounds + 1) * stride],
+            }
+        }
+    }
+
+    fn is_failed(&self, index: usize, len: usize) -> bool {
+        match self {
+            Self::Small(rows) => (rows[index] & (1u64 << len)) != 0,
+            Self::Large { stride, bits } => bits[index * stride + len],
+        }
+    }
+
+    fn mark_failed(&mut self, index: usize, len: usize) {
+        match self {
+            Self::Small(rows) => rows[index] |= 1u64 << len,
+            Self::Large { stride, bits } => bits[index * *stride + len] = true,
+        }
+    }
+}
+
 impl Selector {
-    /// Whether the selector matches the last part of `chain`.
+    /// Whether the selector matches the last part of `chain` in
+    /// `O(compounds * chain.len())` worst-case time via memoization.
     fn matches(&self, chain: &[Part]) -> bool {
         let Some((last, ancestors)) = chain.split_last() else {
             return false;
         };
         let index = self.compounds.len() - 1;
-        self.compounds[index].matches(last) && self.ancestors_match(index, ancestors)
+        if !self.compounds[index].matches(last) {
+            return false;
+        }
+        if index == 0 {
+            return true;
+        }
+        let mut memo = Memo::new(self.compounds.len(), ancestors.len());
+        self.ancestors_match(index, ancestors, &mut memo)
     }
 
     /// Whether the compounds before `index` match among `ancestors`, the
     /// parts above the one compound `index` matched.
-    fn ancestors_match(&self, index: usize, ancestors: &[Part]) -> bool {
+    fn ancestors_match(&self, index: usize, ancestors: &[Part], memo: &mut Memo) -> bool {
         if index == 0 {
             return true;
         }
+        if memo.is_failed(index, ancestors.len()) {
+            return false;
+        }
         let compound = &self.compounds[index - 1];
-        match self.combinators[index - 1] {
+        let matched = match self.combinators[index - 1] {
             Combinator::Child => match ancestors.split_last() {
                 Some((parent, rest)) => {
-                    compound.matches(parent) && self.ancestors_match(index - 1, rest)
+                    compound.matches(parent) && self.ancestors_match(index - 1, rest, memo)
                 }
                 None => false,
             },
             Combinator::Descendant => (0..ancestors.len()).rev().any(|at| {
                 compound.matches(&ancestors[at])
-                    && self.ancestors_match(index - 1, &ancestors[..at])
+                    && self.ancestors_match(index - 1, &ancestors[..at], memo)
             }),
+        };
+        if !matched {
+            memo.mark_failed(index, ancestors.len());
         }
+        matched
     }
 }
 
@@ -384,6 +437,107 @@ impl StyleReport {
     }
 }
 
+/// Parsed inline `style="..."` declarations evaluated within a view's
+/// custom-property scope without inserting into any global stylesheet cache.
+#[derive(Clone, Debug, Default)]
+pub struct InlineStyle {
+    declarations: Vec<Declaration>,
+    uses_viewport_units: bool,
+}
+
+impl InlineStyle {
+    /// Parses a CSS declaration list (as in an HTML `style="..."` attribute).
+    pub fn parse(text: &str) -> Self {
+        let mut parser = Parser::new(text);
+        let mut report = StyleReport::default();
+        let mut body = Declarations {
+            report: &mut report,
+            declarations: Vec::new(),
+            plugin: true,
+        };
+        for _ in RuleBodyParser::new(&mut parser, &mut body) {}
+        let uses_viewport_units = body.declarations.iter().any(|decl| match decl {
+            Declaration::Custom { text, .. } | Declaration::Deferred { text, .. } => {
+                contains_viewport_unit(text)
+            }
+            Declaration::Parsed(longhands) => longhands.iter().any(longhand_uses_viewport),
+        });
+        Self {
+            declarations: body.declarations,
+            uses_viewport_units,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.declarations.is_empty()
+    }
+
+    pub fn uses_viewport_units(&self) -> bool {
+        self.uses_viewport_units
+    }
+}
+
+/// Per-state rightmost-compound filter so `:hover` / `:active` style probes
+/// only run on elements that can actually match a `:hover` / `:active` rule.
+#[derive(Clone, Debug, Default)]
+struct StateIndex {
+    any: bool,
+    ids: HashSet<String>,
+    classes: HashSet<String>,
+    names: HashSet<String>,
+    attrs: HashSet<String>,
+}
+
+impl StateIndex {
+    fn record(&mut self, compound: &Compound) {
+        if let Some(id) = &compound.id {
+            self.ids.insert(id.clone());
+        } else if let Some(class) = compound.classes.first() {
+            self.classes.insert(class.clone());
+        } else if !compound.name.is_empty() {
+            self.names.insert(compound.name.clone());
+        } else if let Some((attr, _)) = compound.attributes.first() {
+            self.attrs.insert(attr.clone());
+        } else if let Some(attr) = compound.present.first() {
+            self.attrs.insert(attr.clone());
+        } else {
+            self.any = true;
+        }
+    }
+
+    fn may_match(&self, part: &Part) -> bool {
+        if self.any {
+            return true;
+        }
+        if !self.ids.is_empty()
+            && let Some(id) = part.attribute("id")
+            && self.ids.contains(id)
+        {
+            return true;
+        }
+        if !self.classes.is_empty()
+            && let Some(class_attr) = part.attribute("class")
+            && class_attr
+                .split_ascii_whitespace()
+                .any(|cls| self.classes.contains(cls))
+        {
+            return true;
+        }
+        if !self.names.is_empty() && self.names.contains(part.name) {
+            return true;
+        }
+        if !self.attrs.is_empty()
+            && part
+                .attributes
+                .iter()
+                .any(|(name, _)| self.attrs.contains(*name))
+        {
+            return true;
+        }
+        false
+    }
+}
+
 /// A parsed stylesheet.
 #[derive(Clone, Debug, Default)]
 pub struct Stylesheet {
@@ -391,9 +545,28 @@ pub struct Stylesheet {
     /// size and the view.
     plugin: bool,
     rules: Vec<Rule>,
-    /// Rules by the name of the part their selectors style: (rule,
-    /// selector).
+    /// Rules indexed by rightmost `#id` (highest selectivity).
+    by_id: HashMap<String, Vec<(usize, usize)>>,
+    /// Rules indexed by rightmost `.class` (second selectivity).
+    by_class: HashMap<String, Vec<(usize, usize)>>,
+    /// Rules indexed by rightmost tag/part name (third selectivity).
     by_name: HashMap<String, Vec<(usize, usize)>>,
+    /// Rules indexed by rightmost `[attr]` (fourth selectivity).
+    by_attr: HashMap<String, Vec<(usize, usize)>>,
+    /// Truly universal selectors.
+    universal: Vec<(usize, usize)>,
+    /// All explicit tag/part names styled by any selector (for `styles()`).
+    styled_names: HashSet<String>,
+    /// Fast per-element applicability index for `:hover` and `:active`.
+    hover_index: StateIndex,
+    active_index: StateIndex,
+    /// Sorted unique `@media` width breakpoints (`min-width` / `max-width`).
+    media_breakpoints: Vec<f32>,
+    /// Whether any declaration in this stylesheet uses `vw` / `vh` units.
+    uses_viewport_units: bool,
+    /// Whether any rule declares a custom property (`--*`). When `false`,
+    /// `var()` resolution skips ancestor walks completely.
+    has_custom_declarations: bool,
     report: StyleReport,
 }
 
@@ -517,8 +690,16 @@ impl PartStyle {
             align_self,
             align_content,
             justify_content,
-            cursor
+            cursor,
+            list_style
         );
+        if over.font_size.is_some() {
+            self.font_size = over.font_size;
+            self.font_size_em = None;
+        } else if over.font_size_em.is_some() {
+            self.font_size_em = over.font_size_em;
+            self.font_size = None;
+        }
         take_sides!(border_width, padding, margin, inset);
     }
 
@@ -585,7 +766,7 @@ impl PartStyle {
 /// design tokens of the theme in use, which the stylesheet's own custom
 /// properties can override, and the values of the theme's settings (themes
 /// section 6), which take precedence over everything.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Variables {
     tokens: HashMap<String, String>,
     settings: HashMap<String, String>,
@@ -802,6 +983,28 @@ fn css_string(text: &str) -> String {
     out
 }
 
+/// Zero-allocation hash across every design token of `theme` (mode, fonts,
+/// sizes, radii, and all 120+ `COLOR_TOKENS`) so `Appearance::variables_rc`
+/// detects any `Theme` mutation reliably.
+pub(super) fn theme_fingerprint(theme: &Theme) -> u64 {
+    use std::hash::{Hash as _, Hasher as _};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    theme.mode.is_dark().hash(&mut hasher);
+    theme.font_family.as_ref().hash(&mut hasher);
+    theme.mono_font_family.as_ref().hash(&mut hasher);
+    f32::from(theme.font_size).to_bits().hash(&mut hasher);
+    f32::from(theme.radius).to_bits().hash(&mut hasher);
+    f32::from(theme.radius_lg).to_bits().hash(&mut hasher);
+    for &(_, color_of) in COLOR_TOKENS {
+        let c = color_of(&theme.colors);
+        c.h.to_bits().hash(&mut hasher);
+        c.s.to_bits().hash(&mut hasher);
+        c.l.to_bits().hash(&mut hasher);
+        c.a.to_bits().hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
 fn token_variables(theme: &Theme) -> HashMap<String, String> {
     let mut tokens: HashMap<String, String> = COLOR_TOKENS
         .iter()
@@ -870,20 +1073,102 @@ impl Stylesheet {
             }
         }
         let Rules { report, rules, .. } = rules_parser;
+        let mut by_id: HashMap<String, Vec<(usize, usize)>> = HashMap::new();
+        let mut by_class: HashMap<String, Vec<(usize, usize)>> = HashMap::new();
         let mut by_name: HashMap<String, Vec<(usize, usize)>> = HashMap::new();
+        let mut by_attr: HashMap<String, Vec<(usize, usize)>> = HashMap::new();
+        let mut universal: Vec<(usize, usize)> = Vec::new();
+        let mut styled_names: HashSet<String> = HashSet::new();
+        let mut hover_index = StateIndex::default();
+        let mut active_index = StateIndex::default();
+        let mut media_breakpoints: Vec<f32> = Vec::new();
+        let mut uses_viewport_units = false;
+        let mut has_custom_declarations = false;
         for (rule_index, rule) in rules.iter().enumerate() {
+            if let Some(min_w) = rule.media.min_width {
+                media_breakpoints.push(min_w);
+            }
+            if let Some(max_w) = rule.media.max_width {
+                media_breakpoints.push(max_w);
+            }
+            for decl in &rule.declarations {
+                match decl {
+                    Declaration::Custom { text, .. } => {
+                        has_custom_declarations = true;
+                        if contains_viewport_unit(text) {
+                            uses_viewport_units = true;
+                        }
+                    }
+                    Declaration::Deferred { text, .. } => {
+                        if contains_viewport_unit(text) {
+                            uses_viewport_units = true;
+                        }
+                    }
+                    Declaration::Parsed(longhands) => {
+                        if longhands.iter().any(longhand_uses_viewport) {
+                            uses_viewport_units = true;
+                        }
+                    }
+                }
+            }
             for (selector_index, selector) in rule.selectors.iter().enumerate() {
-                let name = &selector.compounds[selector.compounds.len() - 1].name;
-                by_name
-                    .entry(name.clone())
-                    .or_default()
-                    .push((rule_index, selector_index));
+                let last = &selector.compounds[selector.compounds.len() - 1];
+                if !last.name.is_empty() {
+                    styled_names.insert(last.name.clone());
+                }
+                if last.states.contains(States::HOVER) {
+                    hover_index.record(last);
+                }
+                if last.states.contains(States::ACTIVE) {
+                    active_index.record(last);
+                }
+                // Bucket priority: #id > .class > tag > [attr] > *
+                if let Some(id) = &last.id {
+                    by_id
+                        .entry(id.clone())
+                        .or_default()
+                        .push((rule_index, selector_index));
+                } else if let Some(first_class) = last.classes.first() {
+                    by_class
+                        .entry(first_class.clone())
+                        .or_default()
+                        .push((rule_index, selector_index));
+                } else if !last.name.is_empty() {
+                    by_name
+                        .entry(last.name.clone())
+                        .or_default()
+                        .push((rule_index, selector_index));
+                } else if let Some((attr, _)) = last.attributes.first() {
+                    by_attr
+                        .entry(attr.clone())
+                        .or_default()
+                        .push((rule_index, selector_index));
+                } else if let Some(attr) = last.present.first() {
+                    by_attr
+                        .entry(attr.clone())
+                        .or_default()
+                        .push((rule_index, selector_index));
+                } else {
+                    universal.push((rule_index, selector_index));
+                }
             }
         }
+        media_breakpoints.sort_by(|a, b| a.total_cmp(b));
+        media_breakpoints.dedup_by(|a, b| a.to_bits() == b.to_bits());
         Self {
             plugin: plugin.is_some(),
             rules,
+            by_id,
+            by_class,
             by_name,
+            by_attr,
+            universal,
+            styled_names,
+            hover_index,
+            active_index,
+            media_breakpoints,
+            uses_viewport_units,
+            has_custom_declarations,
             report,
         }
     }
@@ -894,11 +1179,31 @@ impl Stylesheet {
 
     /// Whether a rule styles parts named `name`.
     pub fn styles(&self, name: &str) -> bool {
-        self.by_name.contains_key(name)
+        self.styled_names.contains(name)
     }
 
     pub fn is_empty(&self) -> bool {
         self.rules.is_empty()
+    }
+
+    /// Sorted `@media` width breakpoints (`min-width` / `max-width`) in pixels.
+    pub fn media_breakpoints(&self) -> &[f32] {
+        &self.media_breakpoints
+    }
+
+    /// Whether any rule in this stylesheet references `vw` or `vh` units.
+    pub fn uses_viewport_units(&self) -> bool {
+        self.uses_viewport_units
+    }
+
+    /// Whether any `:hover` / `:active` rule in this stylesheet could match
+    /// `part` as its subject.
+    pub fn uses_state_for(&self, state: States, part: &Part) -> bool {
+        match state {
+            States::HOVER => self.hover_index.may_match(part),
+            States::ACTIVE => self.active_index.may_match(part),
+            _ => self.uses_state(state),
+        }
     }
 
     /// The rules that apply to the last part of `chain`, in cascade order:
@@ -907,26 +1212,49 @@ impl Stylesheet {
         let Some(last) = chain.last() else {
             return Vec::new();
         };
-        // The rules for its name, and those for any part, as `.entry`.
-        let candidates = self
-            .by_name
-            .get(last.name)
-            .into_iter()
-            .chain(self.by_name.get(""))
-            .flatten();
         let mut matched: Vec<((u16, u16), usize)> = Vec::new();
-        for &(rule_index, selector_index) in candidates {
-            let rule = &self.rules[rule_index];
-            let applies = rule.media.applies(dark, width);
-            let selector = &rule.selectors[selector_index];
-            if applies && selector.matches(chain) {
-                // A rule that matches through several selectors counts with
-                // its most specific one.
-                match matched.iter_mut().find(|(_, known)| *known == rule_index) {
-                    Some(entry) => entry.0 = entry.0.max(selector.specificity),
-                    None => matched.push((selector.specificity, rule_index)),
+        let mut consider = |candidates: &[(usize, usize)]| {
+            for &(rule_index, selector_index) in candidates {
+                let rule = &self.rules[rule_index];
+                let applies = rule.media.applies(dark, width);
+                let selector = &rule.selectors[selector_index];
+                if applies && selector.matches(chain) {
+                    // A rule that matches through several selectors counts with
+                    // its most specific one.
+                    match matched.iter_mut().find(|(_, known)| *known == rule_index) {
+                        Some(entry) => entry.0 = entry.0.max(selector.specificity),
+                        None => matched.push((selector.specificity, rule_index)),
+                    }
                 }
             }
+        };
+        if !self.by_id.is_empty()
+            && let Some(id) = last.attribute("id")
+            && let Some(by_id) = self.by_id.get(id)
+        {
+            consider(by_id);
+        }
+        if !self.by_class.is_empty()
+            && let Some(class_attr) = last.attribute("class")
+        {
+            for cls in class_attr.split_ascii_whitespace() {
+                if let Some(by_class) = self.by_class.get(cls) {
+                    consider(by_class);
+                }
+            }
+        }
+        if let Some(by_name) = self.by_name.get(last.name) {
+            consider(by_name);
+        }
+        if !self.by_attr.is_empty() {
+            for (name, _) in last.attributes {
+                if let Some(by_attr) = self.by_attr.get(*name) {
+                    consider(by_attr);
+                }
+            }
+        }
+        if !self.universal.is_empty() {
+            consider(&self.universal);
         }
         matched.sort();
         matched.into_iter().map(|(_, rule)| rule).collect()
@@ -992,8 +1320,50 @@ impl Stylesheet {
         self.style_at(chain, dark, None, variables)
     }
 
-    /// The style of the last part of `chain` in a view `width` pixels wide,
-    /// which a plugin's `@media` rules select by.
+    /// Attribute names (other than `class`) inspected by any selector in this
+    /// stylesheet (`"id"` is included only when `#id` or `[id=...]` selectors
+    /// exist on non-`plugin-view` compounds; skips both the synthetic index-0
+    /// wrapper in plugin sheets and `plugin-view[id="..."]` in theme sheets).
+    pub fn selector_attributes(&self) -> std::collections::HashSet<String> {
+        let mut attrs = std::collections::HashSet::new();
+        let skip = usize::from(self.plugin);
+        for rule in &self.rules {
+            for selector in &rule.selectors {
+                for compound in selector.compounds.iter().skip(skip) {
+                    let is_plugin_view = compound.name == PLUGIN_VIEW;
+                    if compound.id.is_some() && !is_plugin_view {
+                        attrs.insert("id".to_owned());
+                    }
+                    for (name, _) in &compound.attributes {
+                        if is_plugin_view && name == "id" {
+                            continue;
+                        }
+                        attrs.insert(name.clone());
+                    }
+                    for name in &compound.present {
+                        if is_plugin_view && name == "id" {
+                            continue;
+                        }
+                        attrs.insert(name.clone());
+                    }
+                }
+            }
+        }
+        attrs
+    }
+
+    /// Whether any selector in this stylesheet references `state`.
+    pub fn uses_state(&self, state: States) -> bool {
+        self.rules.iter().any(|rule| {
+            rule.selectors.iter().any(|selector| {
+                selector
+                    .compounds
+                    .iter()
+                    .any(|compound| compound.states.contains(state))
+            })
+        })
+    }
+
     pub fn style_at(
         &self,
         chain: &[Part],
@@ -1001,15 +1371,35 @@ impl Stylesheet {
         width: Option<f32>,
         variables: &Variables,
     ) -> PartStyle {
+        self.style_at_with_inline(chain, dark, width, variables, None)
+    }
+
+    /// Computes the style of `chain` from this stylesheet and optionally
+    /// overlays `inline` (`style="..."`) declarations evaluated in the same
+    /// custom-property scope (so `style="color: var(--plugin-var)"` resolves
+    /// plugin custom properties without a second ancestor walk).
+    pub fn style_at_with_inline(
+        &self,
+        chain: &[Part],
+        dark: bool,
+        width: Option<f32>,
+        variables: &Variables,
+        inline: Option<&InlineStyle>,
+    ) -> PartStyle {
         let mut style = PartStyle::default();
         let matching = self.matching(chain, dark, width);
-        if matching.is_empty() {
+        let has_inline = inline.is_some_and(|inline| !inline.is_empty());
+        if matching.is_empty() && !has_inline {
             return style;
         }
-        let mut custom = None;
+        let mut custom: Option<HashMap<String, String>> = None;
         let mut budget = Budget::new();
-        for rule in matching {
-            for declaration in &self.rules[rule].declarations {
+        let apply_declarations = |declarations: &[Declaration],
+                                  plugin_mode: bool,
+                                  custom: &mut Option<HashMap<String, String>>,
+                                  budget: &mut Budget,
+                                  style: &mut PartStyle| {
+            for declaration in declarations {
                 match declaration {
                     Declaration::Parsed(longhands) => {
                         for longhand in longhands {
@@ -1017,14 +1407,33 @@ impl Stylesheet {
                         }
                     }
                     Declaration::Deferred { property, text } => {
-                        let custom = custom.get_or_insert_with(|| {
-                            self.custom_properties(chain, dark, width, variables, &mut budget)
-                        });
+                        let scope: &HashMap<String, String> = if let Some(custom_map) =
+                            custom.as_ref()
+                        {
+                            custom_map
+                        } else if !self.has_custom_declarations && variables.settings.is_empty() {
+                            &variables.tokens
+                        } else {
+                            custom.get_or_insert_with(|| {
+                                if !self.has_custom_declarations {
+                                    let mut map = variables.tokens.clone();
+                                    map.extend(
+                                        variables
+                                            .settings
+                                            .iter()
+                                            .map(|(name, value)| (name.clone(), value.clone())),
+                                    );
+                                    map
+                                } else {
+                                    self.custom_properties(chain, dark, width, variables, budget)
+                                }
+                            })
+                        };
                         // Invalid once substituted: the declaration does
                         // nothing.
-                        if let Some(text) = substitute(text, custom, &mut budget)
+                        if let Some(text) = substitute(text, scope, budget)
                             && let Ok(parsed) = parse_value(*property, &text)
-                            && (self.plugin || !parsed.longhands.iter().any(Longhand::is_relative))
+                            && (plugin_mode || !parsed.longhands.iter().any(Longhand::is_relative))
                         {
                             for longhand in &parsed.longhands {
                                 style.set(longhand);
@@ -1034,8 +1443,97 @@ impl Stylesheet {
                     Declaration::Custom { .. } => {}
                 }
             }
+        };
+        for rule in matching {
+            apply_declarations(
+                &self.rules[rule].declarations,
+                self.plugin,
+                &mut custom,
+                &mut budget,
+                &mut style,
+            );
+        }
+        if let Some(inline) = inline.filter(|inline| !inline.is_empty()) {
+            // Inline custom properties override inherited ones on this element.
+            let inline_customs: Vec<(&String, &String)> = inline
+                .declarations
+                .iter()
+                .filter_map(|decl| match decl {
+                    Declaration::Custom { name, text } => Some((name, text)),
+                    _ => None,
+                })
+                .collect();
+            if !inline_customs.is_empty() {
+                let base = custom.get_or_insert_with(|| {
+                    if !self.has_custom_declarations {
+                        let mut map = variables.tokens.clone();
+                        map.extend(
+                            variables
+                                .settings
+                                .iter()
+                                .map(|(name, value)| (name.clone(), value.clone())),
+                        );
+                        map
+                    } else {
+                        self.custom_properties(chain, dark, width, variables, &mut budget)
+                    }
+                });
+                let mut scope = base.clone();
+                for (name, text) in &inline_customs {
+                    scope.insert((*name).clone(), (*text).clone());
+                }
+                scope.extend(
+                    variables
+                        .settings
+                        .iter()
+                        .map(|(name, value)| (name.clone(), value.clone())),
+                );
+                for (name, text) in inline_customs {
+                    match substitute(text, &scope, &mut budget) {
+                        Some(value) => base.insert(name.clone(), value),
+                        None => base.remove(name),
+                    };
+                }
+                base.extend(
+                    variables
+                        .settings
+                        .iter()
+                        .map(|(name, value)| (name.clone(), value.clone())),
+                );
+            }
+            apply_declarations(
+                &inline.declarations,
+                true,
+                &mut custom,
+                &mut budget,
+                &mut style,
+            );
         }
         style
+    }
+}
+
+fn contains_viewport_unit(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.contains("vw") || lower.contains("vh")
+}
+
+fn longhand_uses_viewport(longhand: &Longhand) -> bool {
+    let is_vp = |len: Length| matches!(len, Length::ViewWidth(_) | Length::ViewHeight(_));
+    match *longhand {
+        Longhand::Padding(_, len)
+        | Longhand::Margin(_, len)
+        | Longhand::RowGap(len)
+        | Longhand::ColumnGap(len)
+        | Longhand::Inset(_, len)
+        | Longhand::Width(len)
+        | Longhand::Height(len)
+        | Longhand::MinWidth(len)
+        | Longhand::MinHeight(len)
+        | Longhand::MaxWidth(len)
+        | Longhand::MaxHeight(len)
+        | Longhand::FlexBasis(len) => is_vp(len),
+        _ => false,
     }
 }
 
@@ -1202,21 +1700,48 @@ impl<'i> QualifiedRuleParser<'i> for Rules<'_> {
                     return Ok(None);
                 }
                 if let Some(plugin) = self.plugin {
-                    // Inside the plugin's own views.
+                    // Inside the plugin's own views. `:root` maps directly to
+                    // `plugin-view[id="<plugin>"]` so `:root { --x: ... }`
+                    // propagates to every element in the view.
+                    let root_wrapper = || Compound {
+                        name: PLUGIN_VIEW.to_owned(),
+                        states: States::NONE,
+                        attributes: vec![("id".to_owned(), plugin.to_owned())],
+                        present: Vec::new(),
+                        classes: Vec::new(),
+                        id: None,
+                        root: false,
+                    };
                     for selector in &mut selectors {
-                        selector.compounds.insert(
-                            0,
-                            Compound {
-                                name: PLUGIN_VIEW.to_owned(),
-                                states: States::NONE,
-                                attributes: vec![("id".to_owned(), plugin.to_owned())],
-                                present: Vec::new(),
-                                classes: Vec::new(),
-                                id: None,
-                            },
-                        );
-                        selector.combinators.insert(0, Combinator::Descendant);
+                        if selector.compounds.first().is_some_and(|c| c.root) {
+                            let first = &mut selector.compounds[0];
+                            if !first.name.is_empty()
+                                || !first.classes.is_empty()
+                                || first.id.is_some()
+                                || !first.attributes.is_empty()
+                                || !first.present.is_empty()
+                            {
+                                self.report.issues.push((line, Issue::Selector(text)));
+                                return Ok(None);
+                            }
+                            let states = first.states;
+                            *first = root_wrapper();
+                            first.states = states;
+                        } else {
+                            selector.compounds.insert(0, root_wrapper());
+                            selector.combinators.insert(0, Combinator::Descendant);
+                        }
+                        if selector.compounds.iter().skip(1).any(|c| c.root) {
+                            self.report.issues.push((line, Issue::Selector(text)));
+                            return Ok(None);
+                        }
                     }
+                } else if selectors
+                    .iter()
+                    .any(|selector| selector.compounds.iter().any(|c| c.root))
+                {
+                    self.report.issues.push((line, Issue::Selector(text)));
+                    return Ok(None);
                 }
                 // Names after `plugin-view` are the plugin's.
                 let unknown: Vec<String> = selectors
@@ -1601,6 +2126,7 @@ fn compound(input: &mut Parser) -> Result<Compound, Refused> {
         present: Vec::new(),
         classes: Vec::new(),
         id: None,
+        root: false,
     };
     loop {
         let state = input.state();
@@ -1641,9 +2167,13 @@ fn compound(input: &mut Parser) -> Result<Compound, Refused> {
             }
             Ok(Token::Colon) => match input.next_including_whitespace() {
                 Ok(Token::Ident(state_name)) => {
-                    let state =
-                        States::from_name(&state_name.to_ascii_lowercase()).ok_or(Refused)?;
-                    compound.states = compound.states.with(state);
+                    let lower = state_name.to_ascii_lowercase();
+                    if lower == "root" {
+                        compound.root = true;
+                    } else {
+                        let state = States::from_name(&lower).ok_or(Refused)?;
+                        compound.states = compound.states.with(state);
+                    }
                 }
                 _ => return Err(Refused),
             },
@@ -2128,5 +2658,102 @@ mod tests {
             stylesheet.style(&task, false, &none).text_decoration,
             Some(TextDecoration::LineThrough)
         );
+    }
+
+    #[test]
+    fn selector_backtracking_is_polynomial() {
+        // Adversarial 15-compound descendant chain that fails at the outermost
+        // compound on a 40-deep matching chain: exponential without memoization.
+        let stylesheet = Stylesheet::parse_for_plugin(
+            "article div div div div div div div div div div div div div span { color: #ff0000 }",
+            &Vocabulary::version(1),
+            "org.example.dos",
+        );
+        let own = [("id", "org.example.dos")];
+        let mut chain = vec![
+            Part::new("window"),
+            Part::new("plugin-view").attributes(&own),
+        ];
+        for _ in 0..40 {
+            chain.push(Part::new("div"));
+        }
+        chain.push(Part::new("span"));
+        let start = std::time::Instant::now();
+        let style = stylesheet.style(&chain, false, &Variables::new());
+        assert!(style.is_empty());
+        assert!(
+            start.elapsed() < std::time::Duration::from_millis(100),
+            "selector matching took {:?}",
+            start.elapsed()
+        );
+    }
+
+    #[test]
+    fn part_style_overlay_preserves_font_size_em_and_list_style() {
+        let mut base = PartStyle {
+            font_size: Some(14.),
+            list_style: Some(ListStyle::Disc),
+            ..PartStyle::default()
+        };
+        let over = PartStyle {
+            font_size_em: Some(1.5),
+            list_style: Some(ListStyle::Decimal),
+            ..PartStyle::default()
+        };
+        base.overlay(&over);
+        assert_eq!(base.font_size, None);
+        assert_eq!(base.font_size_em, Some(1.5));
+        assert_eq!(base.list_style, Some(ListStyle::Decimal));
+    }
+
+    #[test]
+    fn plugin_selector_attributes_excludes_synthetic_plugin_view_id() {
+        let without_id = Stylesheet::parse_for_plugin(
+            ".card { padding: 8px } button:hover { opacity: 0.8 }",
+            &Vocabulary::version(1),
+            "org.example.journal",
+        );
+        assert!(!without_id.selector_attributes().contains("id"));
+        let with_id = Stylesheet::parse_for_plugin(
+            "#composer { padding: 8px }",
+            &Vocabulary::version(1),
+            "org.example.journal",
+        );
+        assert!(with_id.selector_attributes().contains("id"));
+    }
+
+    #[test]
+    fn plugin_root_and_inline_style_share_custom_properties() {
+        let stylesheet = Stylesheet::parse_for_plugin(
+            ":root { --accent: #ff0000 } .card { padding: 4px }",
+            &Vocabulary::version(1),
+            "org.example.theme",
+        );
+        let inline = InlineStyle::parse("color: var(--accent)");
+        let own = [("id", "org.example.theme")];
+        let cls = [("class", "card")];
+        let chain = [
+            Part::new("window"),
+            Part::new("plugin-view").attributes(&own),
+            Part::new("div").attributes(&cls),
+        ];
+        let style = stylesheet.style_at_with_inline(
+            &chain,
+            false,
+            Some(800.),
+            &Variables::new(),
+            Some(&inline),
+        );
+        assert_eq!(hex(style.color), "#ff0000");
+        assert_eq!(style.padding, [Some(Length::Px(4.)); 4]);
+    }
+
+    #[test]
+    fn theme_stylesheet_plugin_view_id_does_not_pollute_selector_attributes() {
+        let theme = Stylesheet::parse(
+            r#"plugin-view[id="org.example.kanban"] .card { padding: 4px }"#,
+            &Vocabulary::version(1),
+        );
+        assert!(!theme.selector_attributes().contains("id"));
     }
 }

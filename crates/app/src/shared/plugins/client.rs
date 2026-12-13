@@ -70,6 +70,9 @@ fn refmd_engine_kind(kind: &str) -> Option<(&str, &str)> {
     (!plugin.is_empty() && !id.is_empty() && !id.contains('/')).then_some((plugin, id))
 }
 
+/// Maximum number of queued `view.update` calls retained before draining.
+const MAX_QUEUED_UPDATES: usize = 64;
+
 #[derive(Default)]
 struct State {
     tabs: Vec<ShownTab>,
@@ -157,15 +160,32 @@ impl ClientCalls {
         match method {
             "view.update" => {
                 let instance = params["instance"].as_str().unwrap_or_default();
-                if self.state().views.get(instance).map(String::as_str) != Some(caller.plugin) {
+                let mut state = self.state();
+                if state.views.get(instance).map(String::as_str) != Some(caller.plugin) {
                     return Err(PluginError::denied(
                         "the instance is not a view of the plugin's that is shown",
                     ));
                 }
-                self.ask(Asked::Update {
+                let Some(updates) = params["updates"].as_array() else {
+                    return Err(PluginError::invalid("updates is an array"));
+                };
+                if updates.len() > refmd_plugins::dispatch::MAX_VIEW_UPDATES_PER_CALL {
+                    return Err(PluginError::limit("too many view updates in one call"));
+                }
+                let queued_updates = state
+                    .asked
+                    .iter()
+                    .filter(|item| matches!(item, Asked::Update { .. }))
+                    .count();
+                if queued_updates >= MAX_QUEUED_UPDATES {
+                    return Err(PluginError::limit("too many pending view updates"));
+                }
+                state.asked.push(Asked::Update {
                     instance: instance.to_owned(),
                     updates: params["updates"].clone(),
                 });
+                drop(state);
+                let _ = self.wake.unbounded_send(());
                 Ok(Value::Null)
             }
             "workspace.tabs" => {

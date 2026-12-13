@@ -8,8 +8,18 @@ use gpui_kit::*;
 use serde_json::{Value, json};
 
 use super::helpers::*;
-use super::{Field, FieldState, MAX_ELEMENTS, PluginView, PluginViewEvent, localized};
+use super::{
+    ControlState, Field, FieldState, MAX_ELEMENTS, PluginView, PluginViewEvent, QueuedEvent,
+    localized,
+};
+use crate::shared::plugins::PluginReply;
 use crate::shared::plugins::markup::{self, Element, Node, Update};
+
+/// Trailing debounce interval for `data-events="input"` fields.
+const INPUT_DEBOUNCE: Duration = Duration::from_millis(100);
+
+/// Maximum number of items a `<refmd-list>` may accumulate via `view.update`.
+const MAX_LIST_ITEMS: usize = 50_000;
 
 impl PluginView {
     /// Applies updates pushed by `view.update` (section 5.9).
@@ -117,8 +127,11 @@ impl PluginView {
                     ));
                 } else {
                     self.markup = nodes;
+                    self.markup_revision = self.markup_revision.wrapping_add(1);
                     self.data = data;
                     self.data_revision = self.data_revision.wrapping_add(1);
+                    self.list_item_cache.borrow_mut().clear();
+                    self.prune_ephemeral_caches();
                     self.error = None;
                 }
             }
@@ -137,8 +150,15 @@ impl PluginView {
                 .collect();
         }
         if let Some(updates) = answer["updates"].as_array() {
-            for update in updates.clone() {
-                self.update_with(&update, cx);
+            let max_updates = refmd_plugins::dispatch::MAX_VIEW_UPDATES_PER_CALL;
+            if updates.len() > max_updates {
+                self.note([format!(
+                    "truncated {} updates to the maximum of {max_updates}",
+                    updates.len()
+                )]);
+            }
+            for update in updates.iter().take(max_updates) {
+                self.update_with(update, cx);
             }
         }
         cx.notify();
@@ -174,7 +194,16 @@ impl PluginView {
                     .as_object()
                     .into_iter()
                     .flatten()
-                    .map(|(name, value)| (name.clone(), value.as_str().map(str::to_owned)))
+                    .map(|(name, value)| {
+                        let coerced = match value {
+                            Value::String(text) => Some(text.clone()),
+                            Value::Bool(true) => Some(String::new()),
+                            Value::Bool(false) | Value::Null => None,
+                            Value::Number(num) => Some(num.to_string()),
+                            _ => None,
+                        };
+                        (name.clone(), coerced)
+                    })
                     .collect(),
             )),
             "scroll" => {
@@ -190,12 +219,20 @@ impl PluginView {
                 None
             }
         };
-        if let Some(update) = update
-            && !markup::apply(&mut self.markup, update)
-        {
-            self.note([format!(
-                "left out an update whose target {target:?} is missing"
-            )]);
+        if let Some(update) = update {
+            match markup::apply_bounded(&mut self.markup, update, MAX_ELEMENTS) {
+                Ok(true) => {
+                    self.markup_revision = self.markup_revision.wrapping_add(1);
+                }
+                Ok(false) => {
+                    self.note([format!(
+                        "left out an update whose target {target:?} is missing"
+                    )]);
+                }
+                Err(limit_msg) => {
+                    self.note([limit_msg.to_owned()]);
+                }
+            }
         }
     }
 
@@ -221,8 +258,18 @@ impl PluginView {
         };
         let wanted = update["key"].clone();
         match action {
-            "append" => items.extend(added),
+            "append" => {
+                if items.len().saturating_add(added.len()) > MAX_LIST_ITEMS {
+                    self.note(["the list has more than 50,000 items".to_owned()]);
+                    return;
+                }
+                items.extend(added);
+            }
             "prepend" => {
+                if items.len().saturating_add(added.len()) > MAX_LIST_ITEMS {
+                    self.note(["the list has more than 50,000 items".to_owned()]);
+                    return;
+                }
                 items.splice(0..0, added);
             }
             "replace" => {
@@ -240,84 +287,179 @@ impl PluginView {
         {
             state.reset(items.len());
         }
+        self.data_revision = self.data_revision.wrapping_add(1);
+        self.list_item_cache.borrow_mut().clear();
     }
 
-    /// Makes the state of new fields, and shows values the plugin changed in
-    /// fields the user is not editing, or has not changed since their value
-    /// was sent; drops the fields that are gone.
+    /// Drops cached `<refmd-markdown>`, `FocusHandle`, `ScrollHandle`, `ListState`,
+    /// `PluginCanvas`, drop-bounds, and ephemeral control/guard entries whose
+    /// identifiers are no longer present in `self.markup` (retaining live
+    /// anonymous `<refmd-markdown>` entries via `StructuralIndex`).
+    fn prune_ephemeral_caches(&mut self) {
+        self.ensure_index();
+        let live = &self.structural_index.live_ids;
+        let live_md = &self.structural_index.live_markdown_keys;
+        let live_details = &self.structural_index.live_details_keys;
+        if self.focus.borrow().len() > 128 {
+            self.focus.borrow_mut().retain(|id, _| live.contains(id));
+        }
+        if self.scrolls.borrow().len() > 64 {
+            self.scrolls.borrow_mut().retain(|id, _| live.contains(id));
+        }
+        if self.lists.borrow().len() > 32 {
+            self.lists.borrow_mut().retain(|id, _| live.contains(id));
+        }
+        if self.canvases.borrow().len() > 16 {
+            self.canvases.borrow_mut().retain(|id, _| live.contains(id));
+        }
+        if self.drop_bounds.borrow().len() > 128 {
+            self.drop_bounds
+                .borrow_mut()
+                .retain(|id, _| live.contains(id));
+        }
+        if self.drop_children.borrow().len() > 128 {
+            self.drop_children
+                .borrow_mut()
+                .retain(|id, _| live.contains(id));
+        }
+        if self.markdowns.borrow().len() > 128 {
+            self.markdowns
+                .borrow_mut()
+                .retain(|key, _| live_md.contains(key));
+        }
+        if self.details_open.len() > 128 {
+            self.details_open
+                .retain(|key, _| live_details.contains(key));
+        }
+        if self.fired_visible.len() > 128 {
+            self.fired_visible.retain(|id| live.contains(id));
+        }
+        if self.fired_timers.len() > 128 {
+            self.fired_timers.retain(|entry| {
+                entry
+                    .split_once(':')
+                    .is_some_and(|(id, _)| live.contains(id))
+            });
+        }
+    }
+
+    /// Makes the state of new fields and reconciles optimistic controls
+    /// (fields, checkboxes/radios, selects, details) with incoming markup,
+    /// protecting active IME compositions and unsent user edits.
     pub(super) fn sync_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let mut found = Vec::new();
-        collect_fields(&self.markup, &mut found);
-        let ids: HashSet<String> = found.iter().map(|(id, ..)| id.clone()).collect();
-        self.fields.retain(|id, _| ids.contains(id));
-        for (id, value, placeholder, secret, multiline) in found {
-            match self.fields.get_mut(&id) {
-                // A field takes the plugin's value unless the user has
-                // changed it since it was last sent (section 5.4).
-                Some(field) => {
-                    let current = field.state.value(cx);
-                    if current == field.sent && current != value {
-                        field.state.set_value(value.clone(), window, cx);
-                        field.sent = value.clone();
+        if self.synced_markup_revision != self.markup_revision {
+            self.synced_markup_revision = self.markup_revision;
+            let mut found = Vec::new();
+            collect_fields(&self.markup, &mut found);
+            let ids: HashSet<String> = found.iter().map(|(id, ..)| id.clone()).collect();
+            self.fields.retain(|id, _| ids.contains(id));
+            self.input_debounce.retain(|id, _| ids.contains(id));
+            for (id, value, placeholder, secret, multiline) in found {
+                match self.fields.get_mut(&id) {
+                    // A field takes the plugin's value unless the user has
+                    // changed it since it was last confirmed, an edit is in
+                    // flight, or an IME composition is active (section 5.4).
+                    Some(field) => {
+                        let current = field.state.value(cx);
+                        if current == field.synced
+                            && field.in_flight.is_none()
+                            && current != value
+                            && !field.state.is_composing(window, cx)
+                        {
+                            field.state.set_value(value.clone(), window, cx);
+                            field.synced = value.clone();
+                        }
+                        field.given = value;
                     }
-                    field.given = value;
-                }
-                None => {
-                    let field_id = id.clone();
-                    let changed =
-                        move |this: &mut Self, event: &InputEvent, cx: &mut Context<Self>| {
-                            match event {
-                                // Leaving the field, or Enter in a single-line input.
-                                // In a multi-line textarea (e.g. journal composer),
-                                // Enter and Shift+Enter insert newlines; submission
-                                // happens only via the form's button or `data-keys`.
-                                InputEvent::Blur => {
-                                    this.field_changed(&field_id, cx);
-                                }
-                                InputEvent::PressEnter { shift, .. } => {
-                                    this.field_changed(&field_id, cx);
-                                    if !multiline && !*shift {
-                                        this.submit_of(&field_id, cx);
+                    None => {
+                        let field_id = id.clone();
+                        let changed =
+                            move |this: &mut Self, event: &InputEvent, cx: &mut Context<Self>| {
+                                match event {
+                                    // Leaving the field, or Enter in a single-line input.
+                                    // In a multi-line textarea (e.g. journal composer),
+                                    // Enter and Shift+Enter insert newlines; submission
+                                    // happens only via the form's button or `data-keys`.
+                                    InputEvent::Blur => {
+                                        this.input_debounce.remove(&field_id);
+                                        this.field_changed(&field_id, cx);
                                     }
+                                    InputEvent::PressEnter { shift, .. } => {
+                                        this.input_debounce.remove(&field_id);
+                                        this.field_changed(&field_id, cx);
+                                        if !multiline && !*shift {
+                                            this.submit_of(&field_id, cx);
+                                        }
+                                    }
+                                    InputEvent::Change => this.field_typed(&field_id, cx),
+                                    _ => {}
                                 }
-                                InputEvent::Change => this.field_typed(&field_id, cx),
-                                _ => {}
-                            }
+                            };
+                        let (state, subscription) = if multiline {
+                            let state = cx.new(|cx| {
+                                TextareaState::new(window, cx)
+                                    .placeholder(placeholder)
+                                    .default_value(value.clone())
+                            });
+                            let subscription =
+                                cx.subscribe_in(&state, window, move |this, _, event, _, cx| {
+                                    changed(this, event, cx)
+                                });
+                            (FieldState::Area(state), subscription)
+                        } else {
+                            let state = cx.new(|cx| {
+                                InputState::new(window, cx)
+                                    .placeholder(placeholder)
+                                    .masked(secret)
+                                    .default_value(value.clone())
+                            });
+                            let subscription =
+                                cx.subscribe_in(&state, window, move |this, _, event, _, cx| {
+                                    changed(this, event, cx)
+                                });
+                            (FieldState::Line(state), subscription)
                         };
-                    let (state, subscription) = if multiline {
-                        let state = cx.new(|cx| {
-                            TextareaState::new(window, cx)
-                                .placeholder(placeholder)
-                                .default_value(value.clone())
-                        });
-                        let subscription =
-                            cx.subscribe_in(&state, window, move |this, _, event, _, cx| {
-                                changed(this, event, cx)
-                            });
-                        (FieldState::Area(state), subscription)
-                    } else {
-                        let state = cx.new(|cx| {
-                            InputState::new(window, cx)
-                                .placeholder(placeholder)
-                                .masked(secret)
-                                .default_value(value.clone())
-                        });
-                        let subscription =
-                            cx.subscribe_in(&state, window, move |this, _, event, _, cx| {
-                                changed(this, event, cx)
-                            });
-                        (FieldState::Line(state), subscription)
-                    };
-                    self.fields.insert(
-                        id,
-                        Field {
-                            state,
-                            sent: value.clone(),
-                            given: value,
-                            _subscriptions: vec![subscription],
-                        },
-                    );
+                        self.fields.insert(
+                            id,
+                            Field {
+                                state,
+                                in_flight: None,
+                                synced: value.clone(),
+                                given: value,
+                                _subscriptions: vec![subscription],
+                            },
+                        );
+                    }
                 }
+            }
+            // Reconcile checkboxes/radios, selects, and `<details>` with markup.
+            let mut controls = CollectedControls::default();
+            collect_controls(&self.markup, &mut controls);
+            let live_checked: HashSet<&str> =
+                controls.checked.iter().map(|(id, _)| id.as_str()).collect();
+            self.checked
+                .retain(|id, _| live_checked.contains(id.as_str()));
+            for (id, value) in controls.checked {
+                self.checked
+                    .entry(id)
+                    .and_modify(|state| state.reconcile_from_markup(value))
+                    .or_insert_with(|| ControlState::new(value));
+            }
+            let live_selects: HashSet<&str> =
+                controls.selects.iter().map(|(id, _)| id.as_str()).collect();
+            self.selects
+                .retain(|id, _| live_selects.contains(id.as_str()));
+            for (id, value) in controls.selects {
+                self.selects
+                    .entry(id)
+                    .and_modify(|state| state.reconcile_from_markup(value.clone()))
+                    .or_insert_with(|| ControlState::new(value));
+            }
+            for (id, value) in controls.details {
+                self.details_open
+                    .entry(id)
+                    .and_modify(|state| state.reconcile_from_markup(value))
+                    .or_insert_with(|| ControlState::new(value));
             }
         }
         // What an update asked to focus.
@@ -330,18 +472,77 @@ impl PluginView {
         }
     }
 
-    /// The values of fields that changed since they were sent, marked as
-    /// sent.
-    pub(super) fn changed_fields(&mut self, cx: &App) -> serde_json::Map<String, Value> {
+    /// Snapshots dirty form controls (text fields, checkboxes/radios, selects)
+    /// into `event.fields` at dispatch time and marks only transmitted controls
+    /// as `in_flight` without advancing `synced` until the plugin answers `Ok`.
+    pub(super) fn snapshot_in_flight_fields(
+        &mut self,
+        target: &str,
+        kind: &str,
+        cx: &App,
+    ) -> serde_json::Map<String, Value> {
         let mut changed = serde_json::Map::new();
         for (id, field) in &mut self.fields {
             let value = field.state.value(cx);
-            if value != field.sent {
-                field.sent = value.clone();
+            if value != field.synced {
+                field.in_flight = Some(value.clone());
                 changed.insert(id.clone(), value.into());
             }
         }
+        for (id, state) in &mut self.checked {
+            if state.local != state.synced {
+                state.begin_in_flight();
+                changed.insert(id.clone(), Value::Bool(state.local));
+            }
+        }
+        for (id, state) in &mut self.selects {
+            if state.local != state.synced {
+                state.begin_in_flight();
+                changed.insert(id.clone(), Value::String(state.local.clone()));
+            }
+        }
+        if kind == "toggle"
+            && let Some(state) = self.details_open.get_mut(target)
+        {
+            state.begin_in_flight();
+        }
         changed
+    }
+
+    /// Commits all in-flight control states once `view.event` succeeds.
+    fn commit_in_flight_controls(&mut self) {
+        for field in self.fields.values_mut() {
+            if let Some(sent) = field.in_flight.take() {
+                field.synced = sent;
+            }
+        }
+        for state in self.checked.values_mut() {
+            state.commit_in_flight();
+        }
+        for state in self.selects.values_mut() {
+            state.commit_in_flight();
+        }
+        for state in self.details_open.values_mut() {
+            state.commit_in_flight();
+        }
+    }
+
+    /// Rolls back in-flight control states when `view.event` fails or times out.
+    /// Text fields keep the user's typed text in the editor while leaving
+    /// `synced` untouched so the next event re-sends it.
+    fn rollback_in_flight_controls(&mut self) {
+        for field in self.fields.values_mut() {
+            field.in_flight = None;
+        }
+        for state in self.checked.values_mut() {
+            state.rollback_in_flight();
+        }
+        for state in self.selects.values_mut() {
+            state.rollback_in_flight();
+        }
+        for state in self.details_open.values_mut() {
+            state.rollback_in_flight();
+        }
     }
 
     /// A field's value changed and the field was left: `change`.
@@ -350,43 +551,84 @@ impl PluginView {
             return;
         };
         let value = field.state.value(cx);
-        if value != field.sent {
+        if value != field.synced && field.in_flight.as_deref() != Some(value.as_str()) {
             self.event(id, "change", value.into(), cx);
         }
     }
 
-    /// A field's text changed as it was typed: `input`, for fields that ask.
+    /// A field's text changed as it was typed: trailing 100 ms debounced
+    /// `input`, for fields that ask via `data-events="input"`.
     pub(super) fn field_typed(&mut self, id: &str, cx: &mut Context<Self>) {
-        let asks = markup::element_by_id(&self.markup, id)
-            .is_some_and(|element| element.words("data-events").any(|word| word == "input"));
-        if asks && let Some(field) = self.fields.get(id) {
-            let value = field.state.value(cx);
-            // At most one waiting: the latest text replaces it.
-            self.queue
-                .retain(|event| !(event["target"] == id && event["type"] == "input"));
-            self.event(id, "input", value.into(), cx);
+        self.ensure_index();
+        if !self.structural_index.input_event_ids.contains(id) {
+            return;
         }
+        let Some(field) = self.fields.get(id) else {
+            return;
+        };
+        let value = field.state.value(cx);
+        let field_id = id.to_owned();
+        let task = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(INPUT_DEBOUNCE).await;
+            this.update(cx, |this, cx| {
+                let Some((pending, _)) = this.input_debounce.remove(&field_id) else {
+                    return;
+                };
+                let latest = this
+                    .fields
+                    .get(&field_id)
+                    .map(|field| field.state.value(cx))
+                    .unwrap_or(pending);
+                // At most one waiting: the latest text replaces any queued input.
+                this.queue
+                    .retain(|ev| !(ev.target == field_id && ev.kind == "input"));
+                this.enqueue_event(field_id, "input".into(), latest.into(), cx);
+            })
+            .ok();
+        });
+        self.input_debounce.insert(id.to_owned(), (value, task));
     }
 
     /// Enter in a single-line field of a form: `submit` of the form.
     pub(super) fn submit_of(&mut self, field: &str, cx: &mut Context<Self>) {
-        if let Some(form) = form_of(&self.markup, field) {
+        self.ensure_index();
+        if let Some(form) = self.structural_index.forms.get(field).cloned() {
             self.event(&form, "submit", Value::Null, cx);
         }
     }
 
     /// Sends an event (section 5.4), with the fields changed since they
-    /// were sent, after those already waiting.
+    /// were confirmed, after those already waiting.
     pub fn event(&mut self, target: &str, kind: &str, value: Value, cx: &mut Context<Self>) {
-        let fields = self.changed_fields(cx);
-        self.queue.push_back(json!({
-            "target": target, "type": kind, "value": value, "fields": fields,
-            "modifiers": [],
-        }));
+        // Cancel pending debounced `input` timers only on explicit user
+        // commit/action events so late `input` events cannot fire after
+        // `submit`/`click`, while background events (`visible`/`end`) never
+        // drop live search typing.
+        if matches!(kind, "click" | "dblclick" | "submit" | "key") {
+            self.input_debounce.clear();
+        } else if kind == "change" {
+            self.input_debounce.remove(target);
+        }
+        self.enqueue_event(target.to_owned(), kind.to_owned(), value, cx);
+    }
+
+    fn enqueue_event(
+        &mut self,
+        target: String,
+        kind: String,
+        value: Value,
+        cx: &mut Context<Self>,
+    ) {
+        self.queue.push_back(QueuedEvent {
+            target,
+            kind,
+            value,
+            modifiers: Vec::new(),
+        });
         self.busy = true;
         self.error = None;
         cx.notify();
-        self.send(cx);
+        self.pump_session(cx);
     }
 
     /// A button or another element was activated: `click`.
@@ -394,75 +636,180 @@ impl PluginView {
         self.event(target, "click", Value::Null, cx);
     }
 
-    pub(super) fn send(&mut self, cx: &mut Context<Self>) {
+    /// Runs queued `view.event`, coalesced `reopen()` (`view.open`), and
+    /// coalesced `view.theme` requests strictly one at a time.
+    pub(super) fn pump_session(&mut self, cx: &mut Context<Self>) {
         if self.sending {
             return;
         }
         self.sending = true;
         let host = self.host.clone();
-        let (plugin, view, instance, document, workspace) = (
-            self.plugin.clone(),
-            self.view.clone(),
-            self.instance.clone(),
-            self.document.clone(),
-            self.workspace.clone(),
-        );
         cx.spawn(async move |this, cx| {
-            while let Some(event) = this
-                .update(cx, |this, _| this.queue.pop_front())
-                .ok()
-                .flatten()
-            {
-                let mut params = json!({ "instance": instance, "view": view, "event": event });
-                if let Some(document) = &document {
-                    params["document"] = document.clone().into();
+            loop {
+                enum NextOp {
+                    Event(u64, PluginReply),
+                    Open(u64, PluginReply),
+                    Theme(u64, u64, PluginReply),
                 }
-                if let Some(workspace) = &workspace {
-                    params["workspace"] = workspace.clone().into();
-                }
-                let context: Vec<String> =
-                    document.iter().chain(workspace.iter()).cloned().collect();
-                let reply =
-                    cx.update(|cx| host.request(&plugin, "view.event", params, context, cx));
-                let result = reply.await;
-                let wrote = host.take_wrote();
-                let stop = this
+                let next = this
                     .update(cx, |this, cx| {
-                        if wrote {
-                            cx.emit(PluginViewEvent::Wrote);
+                        let session_gen = this.session_generation;
+                        if let Some(queued) = this.queue.pop_front() {
+                            let fields =
+                                this.snapshot_in_flight_fields(&queued.target, &queued.kind, cx);
+                            let event = json!({
+                                "target": queued.target,
+                                "type": queued.kind,
+                                "value": queued.value,
+                                "fields": fields,
+                                "modifiers": queued.modifiers,
+                            });
+                            let mut params = json!({
+                                "instance": this.instance,
+                                "view": this.view,
+                                "event": event,
+                            });
+                            this.give(&mut params);
+                            let reply = this.host.request(
+                                &this.plugin,
+                                "view.event",
+                                params,
+                                this.context(),
+                                cx,
+                            );
+                            return Some(NextOp::Event(session_gen, reply));
                         }
-                        cx.emit(PluginViewEvent::Answered);
-                        match result {
-                            Ok(answer) => {
-                                this.answer(answer, cx);
-                                false
-                            }
-                            Err(error) => {
-                                this.error = Some(error.message.into());
-                                this.queue.clear();
-                                true
-                            }
+                        if this.pending_reopen {
+                            this.pending_reopen = false;
+                            let mut params = json!({
+                                "instance": this.instance,
+                                "view": this.view,
+                                "place": this.place,
+                                "theme": crate::shared::plugins::view_theme(cx),
+                                "language": crate::i18n::current().tag(),
+                            });
+                            this.give(&mut params);
+                            let reply = this.host.request(
+                                &this.plugin,
+                                "view.open",
+                                params,
+                                this.context(),
+                                cx,
+                            );
+                            return Some(NextOp::Open(session_gen, reply));
                         }
+                        if let Some((generation, theme)) = this.pending_theme.take() {
+                            let mut params = json!({
+                                "instance": this.instance,
+                                "view": this.view,
+                                "theme": theme,
+                            });
+                            this.give(&mut params);
+                            let reply = this.host.request(
+                                &this.plugin,
+                                "view.theme",
+                                params,
+                                this.context(),
+                                cx,
+                            );
+                            return Some(NextOp::Theme(session_gen, generation, reply));
+                        }
+                        this.sending = false;
+                        this.busy = false;
+                        cx.notify();
+                        None
                     })
-                    .unwrap_or(true);
-                if stop {
-                    break;
+                    .ok()
+                    .flatten();
+                let Some(op) = next else {
+                    return;
+                };
+                match op {
+                    NextOp::Event(session_gen, reply) => {
+                        let result = reply.await;
+                        let wrote = host.take_wrote();
+                        let alive = this
+                            .update(cx, |this, cx| {
+                                if wrote {
+                                    cx.emit(PluginViewEvent::Wrote);
+                                }
+                                if this.session_generation != session_gen {
+                                    // Context switched (document/workspace changed) while
+                                    // this event was in flight; discard stale reply.
+                                    this.rollback_in_flight_controls();
+                                    return;
+                                }
+                                cx.emit(PluginViewEvent::Answered);
+                                match result {
+                                    Ok(answer) => {
+                                        this.commit_in_flight_controls();
+                                        this.answer(answer, cx);
+                                    }
+                                    Err(error) => {
+                                        this.rollback_in_flight_controls();
+                                        this.error = Some(error.message.into());
+                                        this.queue.clear();
+                                        cx.notify();
+                                    }
+                                }
+                            })
+                            .is_ok();
+                        if !alive {
+                            return;
+                        }
+                    }
+                    NextOp::Open(session_gen, reply) => {
+                        let result = reply.await;
+                        let wrote = host.take_wrote();
+                        let ok = this
+                            .update(cx, |this, cx| {
+                                if wrote {
+                                    cx.emit(PluginViewEvent::Wrote);
+                                }
+                                if this.session_generation != session_gen {
+                                    return;
+                                }
+                                match result {
+                                    Ok(answer) => {
+                                        this.error = None;
+                                        this.answer(answer, cx);
+                                    }
+                                    Err(error) => {
+                                        this.error = Some(error.message.into());
+                                    }
+                                }
+                                cx.notify();
+                            })
+                            .is_ok();
+                        if !ok {
+                            return;
+                        }
+                    }
+                    NextOp::Theme(session_gen, generation, reply) => {
+                        let result = reply.await;
+                        let ok = this
+                            .update(cx, |this, cx| {
+                                if this.session_generation == session_gen
+                                    && this.theme_generation == generation
+                                    && let Ok(answer) = result
+                                {
+                                    this.answer(answer, cx);
+                                }
+                            })
+                            .is_ok();
+                        if !ok {
+                            return;
+                        }
+                    }
                 }
             }
-            this.update(cx, |this, cx| {
-                this.sending = false;
-                this.busy = false;
-                cx.notify();
-            })
-            .ok();
         })
         .detach();
     }
 
     /// `visible`, once for each element until the view changes.
     pub(super) fn became_visible(&mut self, target: &str, cx: &mut Context<Self>) {
-        let key = format!("visible:{target}");
-        if self.open.insert(key, true).is_none() {
+        if self.fired_visible.insert(target.to_owned()) {
             let target = target.to_owned();
             cx.spawn(async move |this, cx| {
                 this.update(cx, |this, cx| {
@@ -494,25 +841,29 @@ impl PluginView {
     }
 
     /// Keeps a second's tick going while the view has timers or clocks, and
-    /// sends `end` when a countdown reaches zero.
+    /// sends `end` when a countdown reaches zero, reading cached timer metadata
+    /// from [`StructuralIndex`] without re-scanning the DOM on every frame.
     pub(super) fn tick(&mut self, cx: &mut Context<Self>) {
-        let mut timers = Vec::new();
-        collect_timers(&self.markup, &mut timers);
-        if timers.is_empty() {
+        self.ensure_index();
+        if self.structural_index.timers.is_empty() {
             self.ticking = None;
             return;
         }
         let now = now_millis();
-        for (id, until) in timers {
-            if let (Some(id), Some(until)) = (id, until)
-                && until <= now
-                && self
-                    .open
-                    .insert(format!("ended:{id}:{until}"), true)
-                    .is_none()
-            {
-                self.event(&id, "end", Value::Null, cx);
-            }
+        let ended: Vec<String> = self
+            .structural_index
+            .timers
+            .iter()
+            .filter_map(|(id, until)| {
+                let (Some(id), Some(until)) = (id, until) else {
+                    return None;
+                };
+                (*until <= now && self.fired_timers.insert(format!("{id}:{until}")))
+                    .then(|| id.clone())
+            })
+            .collect();
+        for id in ended {
+            self.event(&id, "end", Value::Null, cx);
         }
         if self.ticking.is_none() {
             self.ticking = Some(cx.spawn(async move |this, cx| {

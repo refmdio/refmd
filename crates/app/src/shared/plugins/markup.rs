@@ -202,6 +202,20 @@ fn takes(tag: &str, attribute: &str) -> bool {
     own.contains(&attribute)
 }
 
+/// Whether `attribute` is allowed on an element of `tag`.
+/// Synthetic internal attributes such as `<svg markup="...">` are excluded.
+pub fn attribute_allowed(tag: &str, name: &str) -> bool {
+    if tag == "svg" {
+        return matches!(name, "id" | "class" | "role" | "aria-label" | "aria-hidden");
+    }
+    GLOBAL.contains(&name)
+        || name.starts_with("data-")
+        || name
+            .strip_prefix("aria-")
+            .is_some_and(|aria| ARIA.contains(&aria))
+        || takes(tag, name)
+}
+
 /// Whether an identifier is one events and updates can name.
 pub fn valid_id(id: &str) -> bool {
     !id.is_empty()
@@ -271,12 +285,7 @@ fn element(
     for attribute in attrs.borrow().iter() {
         let name = attribute.name.local.to_string();
         let value = attribute.value.to_string();
-        let kept = GLOBAL.contains(&name.as_str())
-            || name.starts_with("data-")
-            || name
-                .strip_prefix("aria-")
-                .is_some_and(|aria| ARIA.contains(&aria))
-            || takes(tag, &name);
+        let kept = attribute_allowed(tag, &name);
         if !kept {
             report.push(format!("left out the attribute {name} of <{tag}>"));
         } else if name == "id" && !valid_id(&value) {
@@ -319,11 +328,13 @@ fn svg(handle: &Handle) -> Element {
     if let NodeData::Element { attrs, .. } = &handle.data {
         for attribute in attrs.borrow().iter() {
             let name = attribute.name.local.to_string();
+            let value = attribute.value.to_string();
             if matches!(
                 name.as_str(),
                 "id" | "class" | "role" | "aria-label" | "aria-hidden"
-            ) {
-                element.attributes.push((name, attribute.value.to_string()));
+            ) && (name != "id" || valid_id(&value))
+            {
+                element.attributes.push((name, value));
             }
         }
     }
@@ -361,11 +372,47 @@ impl Update {
 
 /// Applies an update to `nodes`; `false` when its target is missing. Scroll
 /// and focus change nothing in the markup.
+#[cfg(test)]
 pub fn apply(nodes: &mut Vec<Node>, update: Update) -> bool {
+    apply_bounded(nodes, update, usize::MAX).unwrap_or(false)
+}
+
+/// Applies an update to `nodes`, rejecting any structural mutation that would
+/// grow the total element count beyond `max_elements`.
+pub fn apply_bounded(
+    nodes: &mut Vec<Node>,
+    update: Update,
+    max_elements: usize,
+) -> Result<bool, &'static str> {
     let target = update.target().to_owned();
     let Some((path, index)) = find(nodes, &target) else {
-        return false;
+        return Ok(false);
     };
+    if max_elements < usize::MAX {
+        let current = count(nodes);
+        let (added, removed) = match &update {
+            Update::Replace(_, markup) => {
+                let target_node = node_at(nodes, &path, index);
+                (count(markup), target_node.map_or(0, node_count))
+            }
+            Update::Content(_, markup) => {
+                let target_node = node_at(nodes, &path, index);
+                let old_children = match target_node {
+                    Some(Node::Element(el)) => count(&el.children),
+                    _ => 0,
+                };
+                (count(markup), old_children)
+            }
+            Update::Append(_, markup)
+            | Update::Prepend(_, markup)
+            | Update::Before(_, markup)
+            | Update::After(_, markup) => (count(markup), 0),
+            Update::Remove(_) | Update::Attributes(_, _) => (0, 0),
+        };
+        if current.saturating_sub(removed).saturating_add(added) > max_elements {
+            return Err("the view has more than 50,000 elements");
+        }
+    }
     let siblings = siblings_mut(nodes, &path);
     match update {
         Update::Replace(_, markup) => {
@@ -398,12 +445,36 @@ pub fn apply(nodes: &mut Vec<Node>, update: Update) -> bool {
         Update::Attributes(_, attributes) => {
             if let Node::Element(element) = &mut siblings[index] {
                 for (name, value) in attributes {
+                    if !attribute_allowed(&element.tag, &name) {
+                        continue;
+                    }
+                    if name == "id" && !value.as_deref().is_none_or(valid_id) {
+                        continue;
+                    }
                     element.set_attribute(&name, value);
                 }
             }
         }
     }
-    true
+    Ok(true)
+}
+
+fn node_at<'a>(nodes: &'a [Node], path: &[usize], index: usize) -> Option<&'a Node> {
+    let mut siblings = nodes;
+    for &step in path {
+        siblings = match siblings.get(step)? {
+            Node::Element(element) => &element.children,
+            Node::Text(_) => return None,
+        };
+    }
+    siblings.get(index)
+}
+
+fn node_count(node: &Node) -> usize {
+    match node {
+        Node::Element(element) => 1 + count(&element.children),
+        Node::Text(_) => 0,
+    }
 }
 
 /// Where the element with `id` is: the indices of its ancestors, and its
@@ -555,5 +626,58 @@ mod tests {
             Some("done")
         );
         assert_eq!(count(&nodes), 4);
+    }
+
+    #[test]
+    fn update_attributes_sanitizes_svg_markup_and_invalid_ids() {
+        let mut nodes = parse(
+            r#"<svg id="s1"><rect width="4" height="4"/></svg><div id="d1">ok</div>"#,
+            &mut Vec::new(),
+        );
+        assert!(apply(
+            &mut nodes,
+            Update::Attributes(
+                "s1".into(),
+                vec![
+                    (
+                        "markup".into(),
+                        Some("<svg><script>x</script></svg>".into())
+                    ),
+                    ("class".into(), Some("icon".into())),
+                ]
+            )
+        ));
+        let svg = element_by_id(&nodes, "s1").unwrap();
+        assert!(!svg.attribute("markup").unwrap().contains("script"));
+        assert_eq!(svg.attribute("class"), Some("icon"));
+
+        assert!(apply(
+            &mut nodes,
+            Update::Attributes(
+                "d1".into(),
+                vec![
+                    ("onclick".into(), Some("alert(1)".into())),
+                    ("id".into(), Some("bad id with spaces".into())),
+                    ("data-state".into(), Some("ready".into())),
+                ]
+            )
+        ));
+        let div = element_by_id(&nodes, "d1").unwrap();
+        assert!(div.attribute("onclick").is_none());
+        assert_eq!(div.id(), Some("d1"));
+        assert_eq!(div.attribute("data-state"), Some("ready"));
+    }
+
+    #[test]
+    fn apply_bounded_rejects_growth_past_max_elements() {
+        let mut nodes = parse(r#"<div id="root"><p>a</p></div>"#, &mut Vec::new());
+        let added = parse(
+            "<span>1</span><span>2</span><span>3</span>",
+            &mut Vec::new(),
+        );
+        let err = apply_bounded(&mut nodes, Update::Append("root".into(), added), 4);
+        assert!(err.is_err());
+        // Unchanged after rejection.
+        assert_eq!(count(&nodes), 2);
     }
 }

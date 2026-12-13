@@ -14,7 +14,7 @@ use crate::entries::{self, Entry};
 /// How many weeks the activity heatmap shows.
 pub const WEEKS: i64 = 15;
 /// How many entries the timeline shows at first, and more at a time.
-pub const PAGE: usize = 200;
+pub const PAGE: usize = 40;
 /// Thresholds for collapsing long entries with "Show more / Show less".
 const COLLAPSE_MAX_LINES: usize = 6;
 const COLLAPSE_MAX_CHARS: usize = 320;

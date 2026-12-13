@@ -2,20 +2,10 @@
 
 use super::*;
 
-/// Whether the element holds the element with `id`.
-pub(super) fn holds(element: &Element, id: &str) -> bool {
-    element.children.iter().any(|child| match child {
-        Node::Element(child) => child.id() == Some(id) || holds(child, id),
-        Node::Text(_) => false,
-    })
-}
-
 /// The prefix of the links that marked text is drawn as.
 pub(super) const MARK_LINK: &str = "refmd-mark:";
 /// The prefix of links created from `[[Title]]` wikilinks.
 pub(super) const WIKILINK_LINK: &str = "refmd-wikilink:";
-/// The prefix of clickable task-list checkboxes (`refmd-checkbox:<index>:<0|1>`).
-pub(super) const CHECKBOX_LINK: &str = "refmd-checkbox:";
 
 /// Byte ranges in a single Markdown line that must not be rewritten by inline
 /// mark or wikilink matchers: inline code spans, Markdown links/images,
@@ -153,49 +143,38 @@ fn overlaps_any(range: &std::ops::Range<usize>, protected: &[std::ops::Range<usi
         .any(|p| p.start < range.end && range.start < p.end)
 }
 
-/// Rewrites GFM task list markers (`- [ ] `, `- [x] `) outside fenced code
-/// blocks into clickable links (`refmd-checkbox:<index>:<0|1>`) so plugins can
-/// toggle tasks inline on click.
-pub(super) fn checkbox_links(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
+/// Returns the 0-based index of the GFM task list item (`- [ ] `, `- [x] `)
+/// outside fenced code blocks whose `[ ]` / `[x]` marker falls on the line
+/// containing `marker_start` in `source`.
+pub(super) fn task_index_at(source: &str, marker_start: usize) -> Option<usize> {
     let mut in_fence = false;
+    let mut offset = 0usize;
     let mut index = 0usize;
-    for line in text.split_inclusive('\n') {
+    for line in source.split_inclusive('\n') {
+        let line_start = offset;
+        offset += line.len();
         let trimmed = line.trim_start();
         if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
             in_fence = !in_fence;
-            out.push_str(line);
             continue;
         }
         if in_fence {
-            out.push_str(line);
             continue;
         }
-        let indent_len = line.len() - trimmed.len();
         let after_bullet = trimmed
             .strip_prefix("- ")
             .or_else(|| trimmed.strip_prefix("* "))
             .or_else(|| trimmed.strip_prefix("+ "));
         if let Some(rest) = after_bullet
-            && let Some((checked, tail)) = rest
-                .strip_prefix("[ ] ")
-                .map(|t| (false, t))
-                .or_else(|| rest.strip_prefix("[x] ").map(|t| (true, t)))
-                .or_else(|| rest.strip_prefix("[X] ").map(|t| (true, t)))
+            && (rest.starts_with("[ ] ") || rest.starts_with("[x] ") || rest.starts_with("[X] "))
         {
-            let bullet = &trimmed[..2];
-            let symbol = if checked { "☑" } else { "☐" };
-            let state = if checked { 1 } else { 0 };
-            out.push_str(&line[..indent_len]);
-            out.push_str(bullet);
-            out.push_str(&format!("[{symbol}]({CHECKBOX_LINK}{index}:{state}) "));
-            out.push_str(tail);
+            if marker_start >= line_start && marker_start < offset {
+                return Some(index);
+            }
             index += 1;
-            continue;
         }
-        out.push_str(line);
     }
-    out
+    None
 }
 
 /// Rewrites `[[Target]]` / `[[Target|Alias]]` wikilinks outside code blocks,
@@ -430,6 +409,201 @@ pub(super) fn highlight(style: &PartStyle) -> HighlightStyle {
     }
 }
 
+/// Collapses ASCII/Unicode runs of whitespace (except NBSP `\u{a0}`) into a
+/// single space, trimming leading/trailing whitespace when `!pre`, and returns
+/// `(collapsed, byte_map)` where `byte_map[raw_byte]` is the exact byte offset
+/// in `collapsed` corresponding to `raw_byte` in `raw` (`byte_map.len() == raw.len() + 1`).
+pub(super) fn collapse_with_map(raw: &str, pre: bool) -> (String, Vec<usize>) {
+    if pre {
+        let map: Vec<usize> = (0..=raw.len()).collect();
+        return (raw.to_owned(), map);
+    }
+    let mut collapsed = String::with_capacity(raw.len());
+    let mut raw_to_collapsed = vec![0usize; raw.len() + 1];
+    let mut in_space = false;
+    for (idx, ch) in raw.char_indices() {
+        let out_pos = collapsed.len();
+        let ch_len = ch.len_utf8();
+        for slot in &mut raw_to_collapsed[idx..idx + ch_len] {
+            *slot = out_pos;
+        }
+        if ch.is_whitespace() && ch != '\u{a0}' {
+            if !in_space {
+                collapsed.push(' ');
+            }
+            in_space = true;
+        } else {
+            collapsed.push(ch);
+            in_space = false;
+        }
+    }
+    raw_to_collapsed[raw.len()] = collapsed.len();
+
+    let trim_start = collapsed.len() - collapsed.trim_start().len();
+    let trimmed = collapsed.trim().to_owned();
+    let trim_end = trim_start + trimmed.len();
+    for pos in &mut raw_to_collapsed {
+        *pos = (*pos).clamp(trim_start, trim_end) - trim_start;
+    }
+    (trimmed, raw_to_collapsed)
+}
+
+/// Maps raw byte-offset highlight spans into the collapsed/trimmed text using
+/// `byte_map` produced by [`collapse_with_map`].
+pub(super) fn remap_ranges(
+    spans: &[(std::ops::Range<usize>, HighlightStyle)],
+    byte_map: &[usize],
+) -> Vec<(std::ops::Range<usize>, HighlightStyle)> {
+    let mut out = Vec::new();
+    let max_idx = byte_map.len().saturating_sub(1);
+    for (range, style) in spans {
+        if *style == HighlightStyle::default() {
+            continue;
+        }
+        let start = byte_map[range.start.min(max_idx)];
+        let end = byte_map[range.end.min(max_idx)];
+        if start < end {
+            out.push((start..end, *style));
+        }
+    }
+    out.sort_by_key(|(range, _)| (range.start, std::cmp::Reverse(range.end)));
+    out
+}
+
+/// Maps a raw byte range into the collapsed/trimmed text using `byte_map`.
+pub(super) fn map_range(
+    range: &std::ops::Range<usize>,
+    byte_map: &[usize],
+) -> Option<std::ops::Range<usize>> {
+    let max_idx = byte_map.len().saturating_sub(1);
+    let start = byte_map[range.start.min(max_idx)];
+    let end = byte_map[range.end.min(max_idx)];
+    (start < end).then_some(start..end)
+}
+
+/// Deterministic `ElementId` for an element: uses its explicit `id` if present,
+/// or a structural tree-path hash (never `element.text().len()`).
+pub(super) fn element_id_for(view_id: &str, element: &Element, path: &[usize]) -> ElementId {
+    match element.id() {
+        Some(id) => ElementId::Name(format!("plugin-{id}").into()),
+        None => ElementId::Name(format!("{view_id}:p:{}:{}", hash_of(&path), element.tag).into()),
+    }
+}
+
+/// Structural index of a markup tree, built once per `markup_revision` so
+/// per-frame rendering avoids O(N) tree walks for labels, forms, menus,
+/// timers, radio groups, drop kinds, and `:focus-within` ancestor checks.
+#[derive(Default)]
+pub(super) struct StructuralIndex {
+    pub(super) revision: u64,
+    pub(super) id_paths: HashMap<String, Vec<usize>>,
+    pub(super) labels: HashMap<String, String>,
+    pub(super) forms: HashMap<String, String>,
+    pub(super) radio_groups: HashMap<String, Vec<String>>,
+    pub(super) menus: HashMap<String, Vec<Option<(String, String)>>>,
+    pub(super) timers: Vec<(Option<String>, Option<i64>)>,
+    pub(super) input_event_ids: HashSet<String>,
+    pub(super) drop_kinds: HashSet<String>,
+    pub(super) live_ids: HashSet<String>,
+    pub(super) live_markdown_keys: HashSet<String>,
+    pub(super) live_details_keys: HashSet<String>,
+}
+
+impl StructuralIndex {
+    pub(super) fn build(nodes: &[Node], view_id: &str, revision: u64) -> Self {
+        let mut index = Self {
+            revision,
+            ..Self::default()
+        };
+        let mut path = Vec::new();
+        index.compile_fragment(nodes, view_id, None, &mut path);
+        index
+    }
+
+    /// Compiles a markup slice into this index (reusable for `<refmd-list>`
+    /// row fragments in Phase 2).
+    pub(super) fn compile_fragment(
+        &mut self,
+        nodes: &[Node],
+        view_id: &str,
+        enclosing_form: Option<&str>,
+        path: &mut Vec<usize>,
+    ) {
+        for (child_idx, node) in nodes.iter().enumerate() {
+            let Node::Element(element) = node else {
+                continue;
+            };
+            path.push(child_idx);
+            let id = element.id();
+            if let Some(id) = id {
+                let id_owned = id.to_owned();
+                self.live_ids.insert(id_owned.clone());
+                self.id_paths
+                    .entry(id_owned.clone())
+                    .or_insert_with(|| path.clone());
+                if let Some(form_id) = enclosing_form {
+                    self.forms.insert(id_owned.clone(), form_id.to_owned());
+                }
+                if element.words("data-events").any(|word| word == "input") {
+                    self.input_event_ids.insert(id_owned.clone());
+                }
+                if element.tag == "input"
+                    && element.attribute("type") == Some("radio")
+                    && let Some(group) = element.attribute("name")
+                {
+                    self.radio_groups
+                        .entry(group.to_owned())
+                        .or_default()
+                        .push(id_owned.clone());
+                }
+                if element.tag == "refmd-menu" {
+                    self.menus.insert(id_owned, menu_items(element));
+                }
+            }
+            if element.tag == "label"
+                && let Some(target) = element.attribute("for")
+            {
+                self.labels
+                    .entry(target.to_owned())
+                    .or_insert_with(|| element.text().trim().to_owned());
+            }
+            if matches!(element.tag.as_str(), "refmd-timer" | "refmd-clock") {
+                self.timers.push((
+                    id.map(str::to_owned),
+                    element
+                        .attribute("until")
+                        .and_then(|value| value.parse().ok()),
+                ));
+            }
+            if element.id().is_some()
+                && let Some(kinds) = element.attribute("data-drop")
+            {
+                for kind in kinds.split_ascii_whitespace() {
+                    self.drop_kinds.insert(kind.to_owned());
+                }
+            }
+            if element.tag == "refmd-markdown" {
+                let eid = element_id_for(view_id, element, path);
+                self.live_markdown_keys.insert(format!("{eid:?}"));
+            }
+            if element.tag == "details" {
+                let key = element
+                    .id()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| format!("{:?}", element_id_for(view_id, element, path)));
+                self.live_details_keys.insert(key);
+            }
+            let next_form = if element.tag == "form" {
+                id.or(enclosing_form)
+            } else {
+                enclosing_form
+            };
+            self.compile_fragment(&element.children, view_id, next_form, path);
+            path.pop();
+        }
+    }
+}
+
 /// Runs of whitespace as one space, as HTML draws text.
 pub(super) fn collapse(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
@@ -446,44 +620,6 @@ pub(super) fn collapse(text: &str) -> String {
         }
     }
     out
-}
-
-/// The spans measured on the text before its whitespace collapsed, moved
-/// onto the collapsed text by their content, in order.
-pub(super) fn remap(
-    spans: &[(std::ops::Range<usize>, HighlightStyle, String)],
-    text: &str,
-) -> Vec<(std::ops::Range<usize>, HighlightStyle)> {
-    let mut out = Vec::new();
-    let mut from = 0;
-    // Inner spans come first; each is found from where its outer one could
-    // start, which is no later than its own start.
-    for (_, style, content) in spans {
-        let content = collapse(content);
-        let content = content.trim();
-        if content.is_empty() || *style == HighlightStyle::default() {
-            continue;
-        }
-        if let Some(found) = text[from.min(text.len())..]
-            .find(content)
-            .map(|at| at + from)
-        {
-            out.push((found..found + content.len(), *style));
-            from = found;
-        } else if let Some(found) = text.find(content) {
-            out.push((found..found + content.len(), *style));
-        }
-    }
-    out.sort_by_key(|(range, _)| (range.start, std::cmp::Reverse(range.end)));
-    out
-}
-
-pub(super) fn find_range(text: &str, content: &str) -> Option<std::ops::Range<usize>> {
-    let content = collapse(content);
-    let content = content.trim();
-    (!content.is_empty())
-        .then(|| text.find(content).map(|at| at..at + content.len()))
-        .flatten()
 }
 
 /// Whether an element is drawn as a block, by its tag, unless its style
@@ -532,6 +668,73 @@ pub(super) fn is_block(element: &Element, style: &PartStyle) -> bool {
     }
 }
 
+/// Collected non-text interactive controls from markup for reconciliation.
+#[derive(Default)]
+pub(super) struct CollectedControls {
+    pub(super) checked: Vec<(String, bool)>,
+    pub(super) selects: Vec<(String, String)>,
+    pub(super) details: Vec<(String, bool)>,
+}
+
+pub(super) fn select_markup_value(element: &Element, options: &[(String, String)]) -> String {
+    element
+        .attribute("value")
+        .map(str::to_owned)
+        .or_else(|| {
+            element.children.iter().find_map(|child| match child {
+                Node::Element(option) if option.has("selected") => option
+                    .attribute("value")
+                    .map(str::to_owned)
+                    .or_else(|| Some(option.text())),
+                _ => None,
+            })
+        })
+        .unwrap_or_else(|| {
+            options
+                .first()
+                .map(|(value, _)| value.clone())
+                .unwrap_or_default()
+        })
+}
+
+pub(super) fn collect_controls(nodes: &[Node], out: &mut CollectedControls) {
+    for node in nodes {
+        let Node::Element(element) = node else {
+            continue;
+        };
+        if let Some(id) = element.id() {
+            match element.tag.as_str() {
+                "input" if matches!(element.attribute("type"), Some("checkbox" | "radio")) => {
+                    out.checked.push((id.to_owned(), element.has("checked")));
+                }
+                "select" => {
+                    let options: Vec<(String, String)> = element
+                        .children
+                        .iter()
+                        .filter_map(|child| match child {
+                            Node::Element(option) if option.tag == "option" => Some((
+                                option
+                                    .attribute("value")
+                                    .map(str::to_owned)
+                                    .unwrap_or_else(|| option.text()),
+                                option.text().trim().to_owned(),
+                            )),
+                            _ => None,
+                        })
+                        .collect();
+                    out.selects
+                        .push((id.to_owned(), select_markup_value(element, &options)));
+                }
+                "details" if element.words("data-events").any(|word| word == "toggle") => {
+                    out.details.push((id.to_owned(), element.has("open")));
+                }
+                _ => {}
+            }
+        }
+        collect_controls(&element.children, out);
+    }
+}
+
 /// The fields of the markup: identifier, value, placeholder, whether
 /// hidden as typed, and whether of several lines.
 pub(super) fn collect_fields(nodes: &[Node], out: &mut Vec<(String, String, String, bool, bool)>) {
@@ -560,23 +763,6 @@ pub(super) fn collect_fields(nodes: &[Node], out: &mut Vec<(String, String, Stri
             ));
         }
         collect_fields(&element.children, out);
-    }
-}
-
-pub(super) fn collect_timers(nodes: &[Node], out: &mut Vec<(Option<String>, Option<i64>)>) {
-    for node in nodes {
-        let Node::Element(element) = node else {
-            continue;
-        };
-        if matches!(element.tag.as_str(), "refmd-timer" | "refmd-clock") {
-            out.push((
-                element.id().map(str::to_owned),
-                element
-                    .attribute("until")
-                    .and_then(|value| value.parse().ok()),
-            ));
-        }
-        collect_timers(&element.children, out);
     }
 }
 
@@ -620,111 +806,26 @@ pub(super) fn collect_targets(
     }
 }
 
-/// The form a field is in, if it is in one with an identifier.
-pub(super) fn form_of(nodes: &[Node], field: &str) -> Option<String> {
-    fn search(nodes: &[Node], field: &str, form: Option<&str>) -> Option<Option<String>> {
-        for node in nodes {
-            let Node::Element(element) = node else {
-                continue;
-            };
-            if element.id() == Some(field) {
-                return Some(form.map(str::to_owned));
-            }
-            let form = if element.tag == "form" {
-                element.id().or(form)
-            } else {
-                form
-            };
-            if let Some(found) = search(&element.children, field, form) {
-                return Some(found);
-            }
-        }
-        None
-    }
-    search(nodes, field, None).flatten()
-}
-
-pub(super) fn radio_group(nodes: &[Node], group: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    fn walk(nodes: &[Node], group: &str, out: &mut Vec<String>) {
-        for node in nodes {
-            let Node::Element(element) = node else {
-                continue;
-            };
-            if element.tag == "input"
-                && element.attribute("type") == Some("radio")
-                && element.attribute("name") == Some(group)
-                && let Some(id) = element.id()
-            {
-                out.push(id.to_owned());
-            }
-            walk(&element.children, group, out);
-        }
-    }
-    walk(nodes, group, &mut out);
-    out
-}
-
-/// A control's name for screen readers: `aria-label`, `title`, the label
-/// for it, its placeholder, or its text.
-pub(super) fn accessible_name(element: &Element, nodes: &[Node]) -> String {
+/// A control's name for screen readers using the prebuilt label index.
+pub(super) fn accessible_name_indexed(
+    element: &Element,
+    labels: &HashMap<String, String>,
+) -> String {
     if let Some(label) = element
         .attribute("aria-label")
         .or(element.attribute("title"))
     {
         return label.to_owned();
     }
-    if let Some(id) = element.id() {
-        fn label_for(nodes: &[Node], id: &str) -> Option<String> {
-            for node in nodes {
-                let Node::Element(element) = node else {
-                    continue;
-                };
-                if element.tag == "label" && element.attribute("for") == Some(id) {
-                    return Some(element.text().trim().to_owned());
-                }
-                if let Some(found) = label_for(&element.children, id) {
-                    return Some(found);
-                }
-            }
-            None
-        }
-        if let Some(label) = label_for(nodes, id) {
-            return label;
-        }
+    if let Some(id) = element.id()
+        && let Some(label) = labels.get(id)
+    {
+        return label.clone();
     }
     element
         .attribute("placeholder")
         .map(str::to_owned)
         .unwrap_or_else(|| element.text().trim().to_owned())
-}
-
-/// The position of an element among its siblings of the same kind.
-pub(super) fn element_position(element: &Element, nodes: &[Node]) -> Option<usize> {
-    fn search(nodes: &[Node], wanted: &Element) -> Option<usize> {
-        let siblings: Vec<&Element> = nodes
-            .iter()
-            .filter_map(|node| match node {
-                Node::Element(element) => Some(element),
-                Node::Text(_) => None,
-            })
-            .collect();
-        if let Some(index) = siblings
-            .iter()
-            .position(|sibling| std::ptr::eq(*sibling, wanted) || *sibling == wanted)
-        {
-            return Some(
-                siblings[..index]
-                    .iter()
-                    .filter(|sibling| sibling.tag == wanted.tag)
-                    .count(),
-            );
-        }
-        siblings
-            .iter()
-            .find_map(|sibling| search(&sibling.children, wanted))
-    }
-    search(nodes, element)
 }
 
 /// The items of a `refmd-menu`: identifier and label, or `None` for a
@@ -823,8 +924,7 @@ pub(super) fn key_name(keystroke: &Keystroke) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        CHECKBOX_LINK, MARK_LINK, WIKILINK_LINK, checkbox_links, mark_encode, mark_links, unmark,
-        wikilink_links,
+        MARK_LINK, WIKILINK_LINK, mark_encode, mark_links, task_index_at, unmark, wikilink_links,
     };
 
     #[test]
@@ -859,13 +959,12 @@ mod tests {
     }
 
     #[test]
-    fn checkbox_links_rewrites_task_items_outside_code_fences() {
+    fn task_index_at_maps_marker_offsets_outside_code_fences() {
         let src = "- [ ] First\n- [x] Second\n```\n- [ ] Code\n```\n* [X] Third";
-        let out = checkbox_links(src);
-        assert!(out.contains(&format!("- [☐]({CHECKBOX_LINK}0:0) First")));
-        assert!(out.contains(&format!("- [☑]({CHECKBOX_LINK}1:1) Second")));
-        assert!(out.contains("- [ ] Code"));
-        assert!(out.contains(&format!("* [☑]({CHECKBOX_LINK}2:1) Third")));
+        assert_eq!(task_index_at(src, src.find("[ ] First").unwrap()), Some(0));
+        assert_eq!(task_index_at(src, src.find("[x] Second").unwrap()), Some(1));
+        assert_eq!(task_index_at(src, src.find("[ ] Code").unwrap()), None);
+        assert_eq!(task_index_at(src, src.find("[X] Third").unwrap()), Some(2));
     }
 
     #[test]
@@ -883,5 +982,21 @@ mod tests {
         // Non-ASCII malformed input to `unmark` must not panic.
         assert_eq!(unmark("あいう"), "");
         assert_eq!(unmark(&mark_encode("日本語")), "日本語");
+    }
+
+    #[test]
+    fn collapse_with_map_maps_duplicate_links_and_cjk_exact_offsets() {
+        let raw = "  前の  Open   と   Open  後  ";
+        let first_start = raw.find("Open").unwrap();
+        let first_range = first_start..first_start + 4;
+        let second_start = raw.rfind("Open").unwrap();
+        let second_range = second_start..second_start + 4;
+        let (collapsed, map) = super::collapse_with_map(raw, false);
+        assert_eq!(collapsed, "前の Open と Open 後");
+        let mapped_first = super::map_range(&first_range, &map).unwrap();
+        let mapped_second = super::map_range(&second_range, &map).unwrap();
+        assert_eq!(&collapsed[mapped_first.clone()], "Open");
+        assert_eq!(&collapsed[mapped_second.clone()], "Open");
+        assert!(mapped_first.end < mapped_second.start);
     }
 }

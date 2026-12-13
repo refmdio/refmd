@@ -263,3 +263,431 @@ fn template_views_send_events_and_keep_what_the_user_did(cx: &mut TestAppContext
         assert_eq!(view.style_of(&[card], 14., cx).font_weight, Some(600.));
     });
 }
+
+/// Phase 1 end-to-end regressions: `<button value>`, 100 ms `input` debounce
+/// + commit cancellation, failed-event rollback, IME composition guard,
+/// boolean attribute updates, and cross-ID `StyleMemo` sharing.
+#[gpui_kit::test]
+fn phase1_controls_debounce_rollback_ime_and_style_memo(cx: &mut TestAppContext) {
+    use gpui_kit::EntityInputHandler as _;
+    use std::time::Duration;
+
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+    });
+
+    struct ScriptedHost {
+        requests: RefCell<Vec<(String, Value)>>,
+        outcomes: RefCell<Vec<Result<Value, PluginError>>>,
+        manifest: Manifest,
+    }
+
+    impl PluginHost for ScriptedHost {
+        fn installed(&self) -> Vec<PluginInfo> {
+            vec![PluginInfo {
+                id: self.manifest.id.clone(),
+                manifest: self.manifest.clone(),
+                enabled: true,
+                personal_enabled: true,
+                workspace_scoped: false,
+                grants: Default::default(),
+                official: false,
+            }]
+        }
+
+        fn request(
+            &self,
+            _: &str,
+            method: &str,
+            params: Value,
+            _: Vec<String>,
+            _: &gpui_kit::App,
+        ) -> PluginReply {
+            self.requests.borrow_mut().push((method.to_owned(), params));
+            let mut outcomes = self.outcomes.borrow_mut();
+            let outcome = if outcomes.len() > 1 {
+                outcomes.remove(0)
+            } else {
+                outcomes.first().cloned().unwrap_or_else(|| Ok(Value::Null))
+            };
+            Box::pin(async move { outcome })
+        }
+
+        fn take_wrote(&self) -> bool {
+            false
+        }
+    }
+
+    let mut manifest = Manifest::from_json(
+        br#"{"id":"org.example.phase1","name":"Phase1","version":"1.0.0","publisher":"Example","format":1}"#,
+    )
+    .unwrap();
+    let templates: BTreeMap<&str, &str> = [(
+        "form",
+        r#"<div class="box">
+             <input id="query" value="{{ query }}" data-events="input" aria-label="Query">
+             <input id="flag" type="checkbox"{% if flag %} checked{% endif %} aria-label="Flag">
+             <button id="go" value="payload-42">Go</button>
+             <div id="row-1" class="item">One</div>
+             <div id="row-2" class="item">Two</div>
+           </div>"#,
+    )]
+    .into_iter()
+    .collect();
+    manifest
+        .set_views(
+            Some(serde_json::to_vec(&templates).unwrap().as_slice()),
+            Some(b".item { padding: 6px }"),
+        )
+        .unwrap();
+
+    let page = |query: &str, flag: bool| json!({ "template": "form", "data": { "query": query, "flag": flag } });
+    let host_impl = Rc::new(ScriptedHost {
+        requests: RefCell::default(),
+        outcomes: RefCell::new(vec![
+            Ok(page("typed", false)),                    // button click
+            Ok(page("abc", false)),                      // debounced input
+            Err(PluginError::failed("simulated error")), // failed click -> rollback
+            Ok(page("recovered", false)),                // retry click -> resends dirty field
+        ]),
+        manifest,
+    });
+    let host: crate::shared::plugins::Host = host_impl.clone();
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds {
+            origin: Default::default(),
+            size: size(px(800.), px(600.)),
+        })),
+        ..Default::default()
+    };
+    let (handle, view) = crate::shared::open_test_window(options, cx, |window, cx| {
+        cx.new(|cx| {
+            PluginView::new(
+                host,
+                "org.example.phase1",
+                "form",
+                page("init", false),
+                window,
+                cx,
+            )
+        })
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let frame = |cx: &mut TestAppContext| {
+        cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+            .unwrap();
+    };
+    frame(cx);
+
+    // 1. StyleMemo shares cached styles across distinct element IDs when CSS
+    //    has no `#id` selectors (synthetic `plugin-view[id=...]` excluded).
+    cx.read(|cx| {
+        let view = view.read(cx);
+        assert!(
+            !view.style_memo.borrow().selector_attrs.contains("id"),
+            "synthetic plugin-view[id] leaked into selector_attrs"
+        );
+        let s1 = super::Step {
+            tag: "div".into(),
+            attributes: vec![
+                ("id".into(), "row-1".into()),
+                ("class".into(), "item".into()),
+            ],
+            states: crate::shared::theme_style::States::NONE,
+        };
+        let s2 = super::Step {
+            tag: "div".into(),
+            attributes: vec![
+                ("id".into(), "row-2".into()),
+                ("class".into(), "item".into()),
+            ],
+            states: crate::shared::theme_style::States::NONE,
+        };
+        let a = view.style_of(&[s1], 14., cx);
+        let b = view.style_of(&[s2], 14., cx);
+        assert!(
+            Rc::ptr_eq(&a, &b),
+            "identical classes with different ids should share Rc<PartStyle>"
+        );
+    });
+
+    // 2. Typing into a `data-events="input"` field does NOT fire immediately;
+    //    clicking `<button id="go" value="payload-42">` cancels the pending
+    //    debounce and carries `value: "payload-42"` + the latest field text.
+    cx.update_window(handle, |_, window, cx| {
+        window.click("plugin-query", cx);
+        window.press("ctrl-a", cx);
+        window.input("typed", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        host_impl.requests.borrow().len(),
+        0,
+        "input event should be debounced for 100 ms"
+    );
+    cx.update_window(handle, |_, window, cx| {
+        window.click("plugin-go", cx);
+    })
+    .unwrap();
+    cx.executor().advance_clock(Duration::from_millis(150));
+    cx.run_until_parked();
+    let reqs = host_impl.requests.borrow().clone();
+    assert_eq!(
+        reqs.len(),
+        1,
+        "debounce should be canceled by click: {reqs:?}"
+    );
+    assert_eq!(reqs[0].1["event"]["target"], "go");
+    assert_eq!(reqs[0].1["event"]["type"], "click");
+    assert_eq!(reqs[0].1["event"]["value"], "payload-42");
+    assert_eq!(reqs[0].1["event"]["fields"]["query"], "typed");
+    frame(cx);
+
+    // 3. Typing and waiting >= 100 ms emits a single debounced `input` event.
+    cx.update_window(handle, |_, window, cx| {
+        window.click("plugin-query", cx);
+        window.press("ctrl-a", cx);
+        window.input("abc", cx);
+    })
+    .unwrap();
+    cx.executor().advance_clock(Duration::from_millis(120));
+    cx.run_until_parked();
+    let reqs = host_impl.requests.borrow().clone();
+    assert_eq!(reqs.len(), 2, "{reqs:?}");
+    assert_eq!(reqs[1].1["event"]["type"], "input");
+    assert_eq!(reqs[1].1["event"]["value"], "abc");
+    frame(cx);
+
+    // 4. Failed event rolls back optimistic checkbox AND preserves dirty text
+    //    field so the next event resends it.
+    cx.update_window(handle, |_, window, cx| {
+        window.click("plugin-query", cx);
+        window.press("ctrl-a", cx);
+        window.input("unsent", cx);
+    })
+    .unwrap();
+    cx.update(|cx| {
+        view.update(cx, |v, cx| {
+            v.checked
+                .entry("flag".into())
+                .and_modify(|s| s.local = true);
+            v.event("flag", "change", Value::Bool(true), cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let v = view.read(cx);
+        assert!(v.error().is_some(), "failed event must surface error");
+        assert!(
+            !v.checked.get("flag").unwrap().local,
+            "optimistic checkbox must roll back on error"
+        );
+    });
+    // Next click must resend `"unsent"` because `synced` did not advance on error.
+    cx.update(|cx| {
+        view.update(cx, |v, cx| v.press("go", cx));
+    });
+    cx.run_until_parked();
+    let reqs = host_impl.requests.borrow().clone();
+    assert_eq!(reqs.last().unwrap().1["event"]["fields"]["query"], "unsent");
+    frame(cx);
+
+    // 5. Active IME composition protects input from incoming markup overwrite.
+    cx.update_window(handle, |_, window, cx| {
+        view.update(cx, |v, cx| {
+            if let Some(super::FieldState::Line(input)) = v.fields.get("query").map(|f| &f.state) {
+                input.update(cx, |state, cx| {
+                    state.replace_and_mark_text_in_range(None, "にほ", None, window, cx);
+                });
+            }
+            // Plugin sends a different value while IME is composing.
+            v.answer(page("server-overwrite", false), cx);
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.read(|cx| {
+        let v = view.read(cx);
+        let current = v.fields.get("query").unwrap().state.value(cx);
+        assert!(
+            current.contains("にほ"),
+            "IME composition must not be clobbered by sync_fields, got {current:?}"
+        );
+    });
+
+    // 6. `Update::Attributes` coerces JSON booleans (`true` sets, `false` removes).
+    cx.update(|cx| {
+        view.update(cx, |v, cx| {
+            v.answer(
+                json!({ "updates": [
+                    { "action": "attributes", "target": "go", "attributes": { "disabled": true, "data-count": 7 } }
+                ] }),
+                cx,
+            );
+        });
+    });
+    cx.read(|cx| {
+        let v = view.read(cx);
+        let btn = element_by_id(v.markup(), "go").unwrap();
+        assert!(btn.has("disabled"));
+        assert_eq!(btn.attribute("data-count"), Some("7"));
+    });
+    cx.update(|cx| {
+        view.update(cx, |v, cx| {
+            v.answer(
+                json!({ "updates": [
+                    { "action": "attributes", "target": "go", "attributes": { "disabled": false } }
+                ] }),
+                cx,
+            );
+        });
+    });
+    cx.read(|cx| {
+        let v = view.read(cx);
+        let btn = element_by_id(v.markup(), "go").unwrap();
+        assert!(!btn.has("disabled"));
+    });
+
+    // 7. Dirty checkbox is included in `event.fields` when another button is
+    //    clicked, and `@media (max-width: 600px)` invalidates cleanly when
+    //    widened from the exact breakpoint width `600px`.
+    cx.update(|cx| {
+        view.update(cx, |v, cx| {
+            v.checked
+                .entry("flag".into())
+                .and_modify(|s| s.local = true);
+            v.press("go", cx);
+        });
+    });
+    cx.run_until_parked();
+    let reqs = host_impl.requests.borrow().clone();
+    assert_eq!(reqs.last().unwrap().1["event"]["fields"]["flag"], true);
+}
+
+#[gpui_kit::test]
+fn max_width_exact_breakpoint_and_pending_reopen_after_error(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+    });
+    struct FailThenRecoverHost {
+        calls: RefCell<Vec<String>>,
+        manifest: Manifest,
+    }
+    impl PluginHost for FailThenRecoverHost {
+        fn installed(&self) -> Vec<PluginInfo> {
+            vec![PluginInfo {
+                id: self.manifest.id.clone(),
+                manifest: self.manifest.clone(),
+                enabled: true,
+                personal_enabled: true,
+                workspace_scoped: false,
+                grants: Default::default(),
+                official: false,
+            }]
+        }
+        fn request(
+            &self,
+            _: &str,
+            method: &str,
+            _: Value,
+            _: Vec<String>,
+            _: &gpui_kit::App,
+        ) -> PluginReply {
+            self.calls.borrow_mut().push(method.to_owned());
+            let method = method.to_owned();
+            Box::pin(async move {
+                if method == "view.event" {
+                    Err(PluginError::failed("boom"))
+                } else {
+                    Ok(json!({ "template": "main", "data": { "text": "recovered" } }))
+                }
+            })
+        }
+        fn take_wrote(&self) -> bool {
+            false
+        }
+    }
+    let mut manifest = Manifest::from_json(
+        br#"{"id":"org.example.bp","name":"BP","version":"1.0.0","publisher":"Example","format":1}"#,
+    )
+    .unwrap();
+    let templates: BTreeMap<&str, &str> =
+        [("main", r#"<div id="box" class="box">{{ text }}</div>"#)]
+            .into_iter()
+            .collect();
+    manifest
+        .set_views(
+            Some(serde_json::to_vec(&templates).unwrap().as_slice()),
+            Some(b".box { display: flex } @media (max-width: 600px) { .box { display: none } }"),
+        )
+        .unwrap();
+    let host_impl = Rc::new(FailThenRecoverHost {
+        calls: RefCell::default(),
+        manifest,
+    });
+    let host: crate::shared::plugins::Host = host_impl.clone();
+    let (handle, view) = crate::shared::open_test_window(Default::default(), cx, |window, cx| {
+        cx.new(|cx| {
+            PluginView::new(
+                host,
+                "org.example.bp",
+                "main",
+                json!({ "template": "main", "data": { "text": "initial" } }),
+                window,
+                cx,
+            )
+        })
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+        .unwrap();
+
+    // Exact breakpoint width 600.0 matches `max-width: 600px`, widening to
+    // 1000.0 must invalidate `StyleMemo` and switch back to `display: flex`.
+    cx.read(|cx| {
+        let v = view.read(cx);
+        let step = super::Step {
+            tag: "div".into(),
+            attributes: vec![("class".into(), "box".into())],
+            states: crate::shared::theme_style::States::NONE,
+        };
+        v.size.set((600., 500.));
+        assert_eq!(
+            v.style_of(std::slice::from_ref(&step), 14., cx).display,
+            Some(crate::shared::theme_values::Display::None)
+        );
+        v.size.set((1000., 500.));
+        assert_eq!(
+            v.style_of(&[step], 14., cx).display,
+            Some(crate::shared::theme_values::Display::Flex)
+        );
+    });
+
+    // Queue a failing `view.event` AND a `reopen()`: error must NOT strand
+    // `pending_reopen`.
+    cx.update(|cx| {
+        view.update(cx, |v, cx| {
+            v.press("box", cx);
+            v.reopen(cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let v = view.read(cx);
+        assert_eq!(
+            v.error(),
+            None,
+            "pending_reopen should recover after event error"
+        );
+        assert!(v.text().contains("recovered"), "{}", v.text());
+    });
+    assert_eq!(
+        *host_impl.calls.borrow(),
+        vec!["view.event".to_owned(), "view.open".to_owned()]
+    );
+}

@@ -66,6 +66,7 @@ struct State {
     services: WorkerServices,
     exports: Option<Exports>,
     started_ms: f64,
+    host_call_bytes: usize,
     logs: LogBuffer,
 }
 
@@ -141,6 +142,7 @@ async fn instantiate(data: &JsValue) -> Result<(), PluginError> {
             },
             exports: None,
             started_ms: js_sys::Date::now(),
+            host_call_bytes: 0,
             logs: LogBuffer::new(),
         });
     });
@@ -210,19 +212,23 @@ fn request(data: &JsValue) {
         .iter()
         .filter_map(|document| document.as_string())
         .collect();
-    STATE.with(|state| {
+    let max_response = STATE.with(|state| {
+        let mut max_response = crate::dispatch::MAX_VIEW_MESSAGE_BYTES;
         if let Some(state) = state.borrow_mut().as_mut() {
             let request = serde_json::from_str::<Value>(&request).unwrap_or(Value::Null);
             let method = request["method"].as_str().unwrap_or_default();
+            max_response = crate::dispatch::max_response_bytes(method);
             state
                 .dispatcher
                 .begin(method, &request["params"], documents);
             state.services.budget = HostBudget::begin(js_sys::Date::now());
             state.services.exhausted = None;
+            state.host_call_bytes = 0;
             state.logs.begin_request();
         }
+        max_response
     });
-    let outcome = send(request.as_bytes());
+    let outcome = send(request.as_bytes(), max_response);
     flush_logs_to_page();
     match outcome {
         Ok(response) => post(&[
@@ -242,7 +248,7 @@ fn request(data: &JsValue) {
 }
 
 /// Sends an encoded request to the plugin and returns its encoded response.
-fn send(request: &[u8]) -> Result<Vec<u8>, PluginError> {
+fn send(request: &[u8], max_response: usize) -> Result<Vec<u8>, PluginError> {
     let (memory, alloc, dealloc, handle) =
         functions().ok_or_else(|| PluginError::failed("the plugin is not running"))?;
     let length = request.len() as u32;
@@ -262,7 +268,15 @@ fn send(request: &[u8]) -> Result<Vec<u8>, PluginError> {
     let packed = i64::try_from(BigInt::from(packed))
         .map_err(|_| PluginError::invalid("bad response"))? as u64;
     let (pointer, length) = ((packed >> 32) as u32, packed as u32);
-    let response = read(&memory, pointer, length)?;
+    if (length as usize) > max_response {
+        let _ = dealloc.call2(
+            &JsValue::NULL,
+            &JsValue::from(pointer),
+            &JsValue::from(length),
+        );
+        return Err(PluginError::limit("plugin response exceeds size limit"));
+    }
+    let response = read(&memory, pointer, length, max_response)?;
     dealloc
         .call2(
             &JsValue::NULL,
@@ -277,7 +291,15 @@ fn bytes(memory: &WebAssembly::Memory) -> Uint8Array {
     Uint8Array::new(&memory.buffer())
 }
 
-fn read(memory: &WebAssembly::Memory, pointer: u32, length: u32) -> Result<Vec<u8>, PluginError> {
+fn read(
+    memory: &WebAssembly::Memory,
+    pointer: u32,
+    length: u32,
+    max_bytes: usize,
+) -> Result<Vec<u8>, PluginError> {
+    if (length as usize) > max_bytes {
+        return Err(PluginError::limit("payload exceeds size limit"));
+    }
     let bytes = bytes(memory);
     let end = pointer
         .checked_add(length)
@@ -302,7 +324,35 @@ fn host_call(pointer: i32, length: i32) -> i64 {
     let response = (|| -> Result<(u32, usize), PluginError> {
         let (memory, alloc, _, _) =
             functions().ok_or_else(|| PluginError::failed("the plugin is not running"))?;
-        let request = read(&memory, pointer as u32, length as u32)?;
+        let ptr = pointer as u32;
+        let len = length as u32;
+        if (len as usize) > crate::dispatch::MAX_BULK_MESSAGE_BYTES {
+            return Err(PluginError::limit("host call payload exceeds size limit"));
+        }
+        STATE.with(|state| -> Result<(), PluginError> {
+            let mut state = state.borrow_mut();
+            let state = state
+                .as_mut()
+                .ok_or_else(|| PluginError::failed("the plugin is not running"))?;
+            let next_total = state.host_call_bytes.saturating_add(len as usize);
+            if next_total > crate::dispatch::MAX_HOST_CALL_BYTES_PER_REQUEST {
+                return Err(PluginError::limit(
+                    "cumulative host call payload exceeds request limit",
+                ));
+            }
+            state.host_call_bytes = next_total;
+            Ok(())
+        })?;
+        if (len as usize) > crate::dispatch::MAX_VIEW_MESSAGE_BYTES {
+            let prefix = read(&memory, ptr, 256, 256)?;
+            let suffix = read(&memory, ptr.saturating_add(len - 256), 256, 256)?;
+            if !crate::dispatch::host_call_slice_allows_bulk(&prefix)
+                && !crate::dispatch::host_call_slice_allows_bulk(&suffix)
+            {
+                return Err(PluginError::limit("host call payload exceeds size limit"));
+            }
+        }
+        let request = read(&memory, ptr, len, crate::dispatch::MAX_BULK_MESSAGE_BYTES)?;
         let response = STATE.with(|state| {
             let mut state = state.borrow_mut();
             let state = state
