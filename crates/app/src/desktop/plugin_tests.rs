@@ -421,9 +421,11 @@ fn the_journal_keeps_timestamped_entries_in_its_document(cx: &mut TestAppContext
         })
     }
     let card = |cx: &mut TestAppContext, text: &str| {
+        cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+            .ok();
         cx.read(|cx| {
             let view = shown.read(cx);
-            !view.busy() && has_markdown(view.markup(), text)
+            !view.busy() && has_markdown(&view.all_rendered_nodes(), text)
         })
     };
     settle(cx, "show the entry", &|cx| card(cx, "Hello #idea"));
@@ -442,25 +444,19 @@ fn the_journal_keeps_timestamped_entries_in_its_document(cx: &mut TestAppContext
 
     // Edited from its menu, the entry keeps its time.
     let id = shown
-        .read_with(cx, |view, _| first_entry(view.markup()))
+        .read_with(cx, |view, _| first_entry(&view.all_rendered_nodes()))
         .expect("an entry");
     cx.update(|cx| shown.update(cx, |view, cx| view.press(&format!("edit:{id}"), cx)));
     settle(cx, "start editing", &|cx| {
+        cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+            .ok();
         cx.read(|cx| {
-            crate::shared::plugins::markup::element_by_id(shown.read(cx).markup(), "edit-text")
-                .is_some()
+            let nodes = shown.read(cx).all_rendered_nodes();
+            crate::shared::plugins::markup::element_by_id(&nodes, "edit-text").is_some()
         })
     });
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        // The entry is below the window's edge, under the activity.
-        let pane = workbench.read(cx).layout().panes()[0].id;
-        let _ = pane;
-        window.scroll(
-            gpui_kit::ElementId::Name("plugin-document-view".into()),
-            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(-400.))),
-            cx,
-        );
         window.click("plugin-edit-text", cx);
         window.press("ctrl-a", cx);
         window.input("Hello again", cx);
@@ -478,7 +474,7 @@ fn the_journal_keeps_timestamped_entries_in_its_document(cx: &mut TestAppContext
     // Deleted, it takes its day with it.
     settle(cx, "show the edit", &|cx| card(cx, "Hello again"));
     let id = shown
-        .read_with(cx, |view, _| first_entry(view.markup()))
+        .read_with(cx, |view, _| first_entry(&view.all_rendered_nodes()))
         .expect("an entry");
     cx.update(|cx| shown.update(cx, |view, cx| view.press(&format!("delete:{id}"), cx)));
     settle(cx, "delete the entry", &|_| text(&engine).trim().is_empty());

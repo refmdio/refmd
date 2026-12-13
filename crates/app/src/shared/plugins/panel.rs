@@ -1558,6 +1558,65 @@ impl PluginsPanel {
                     )
                 },
             )
+            .when_some(
+                {
+                    let report = super::view::plugin_report(&plugin.manifest.id);
+                    (!report.is_empty()).then_some(report)
+                },
+                |this, report| {
+                    let clear_id = plugin.manifest.id.clone();
+                    let text = report.join("\n");
+                    this.child(
+                        v_flex()
+                            .w_full()
+                            .gap_1()
+                            .pt_2()
+                            .border_t_1()
+                            .border_color(cx.theme().border)
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        Label::new(tr_with(
+                                            "plugins.report_title",
+                                            &[("count", &report.len().to_string())],
+                                        ))
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD),
+                                    )
+                                    .child(
+                                        Button::new(SharedString::from(format!(
+                                            "clear-plugin-report-{index}"
+                                        )))
+                                        .ghost()
+                                        .xsmall()
+                                        .label(tr("plugins.report_clear"))
+                                        .on_click(
+                                            cx.listener(move |_, _, _, cx| {
+                                                super::view::clear_plugin_report(&clear_id);
+                                                cx.notify();
+                                            }),
+                                        ),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .w_full()
+                                    .max_h(px(160.))
+                                    .overflow_y_scrollbar()
+                                    .p_2()
+                                    .rounded(cx.theme().radius)
+                                    .bg(cx.theme().secondary)
+                                    .text_xs()
+                                    .font_family(cx.theme().mono_font_family.clone())
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(text),
+                            ),
+                    )
+                },
+            )
             .into_any_element()
     }
 

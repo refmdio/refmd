@@ -1,6 +1,7 @@
 //! State updates, field synchronization, event dispatch, and timers for [`PluginView`].
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
@@ -9,10 +10,11 @@ use serde_json::{Value, json};
 
 use super::helpers::*;
 use super::{
-    ControlState, Field, FieldState, MAX_ELEMENTS, PluginView, PluginViewEvent, QueuedEvent,
-    localized,
+    ControlState, Field, FieldState, ListStore, MAX_ELEMENTS, MAX_VIEW_ACTION_LABEL_CHARS,
+    MAX_VIEW_ACTIONS, MAX_VIEW_TITLE_CHARS, PluginView, PluginViewEvent, QueuedEvent, localized,
 };
 use crate::shared::plugins::PluginReply;
+use crate::shared::plugins::icon::PluginIcon;
 use crate::shared::plugins::markup::{self, Element, Node, Update};
 
 /// Trailing debounce interval for `data-events="input"` fields.
@@ -121,6 +123,8 @@ impl PluginView {
             if let Some(nodes) = self.fill(template, &data, cx) {
                 if markup::count(&nodes) > MAX_ELEMENTS {
                     self.note(["the view has more than 50,000 elements".to_owned()]);
+                    self.open_popover = None;
+                    self.hovered_popover = None;
                     self.error = Some(crate::i18n::tr_with(
                         "plugins.view_failed",
                         &[("plugin", &self.plugin)],
@@ -130,24 +134,40 @@ impl PluginView {
                     self.markup_revision = self.markup_revision.wrapping_add(1);
                     self.data = data;
                     self.data_revision = self.data_revision.wrapping_add(1);
-                    self.list_item_cache.borrow_mut().clear();
+                    self.sync_list_stores();
+                    self.row_overlay.retain_live(&self.list_stores.borrow());
                     self.prune_ephemeral_caches();
+                    self.title = answer["title"]
+                        .as_str()
+                        .map(|raw| sanitize_chrome_text(raw, MAX_VIEW_TITLE_CHARS))
+                        .filter(|s| !s.is_empty());
+                    self.actions = answer["actions"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .take(MAX_VIEW_ACTIONS)
+                        .filter_map(|action| {
+                            let id = action["id"].as_str()?;
+                            if !valid_action_id(id) {
+                                return None;
+                            }
+                            let label = sanitize_chrome_text(
+                                &localized(&action["title"]),
+                                MAX_VIEW_ACTION_LABEL_CHARS,
+                            );
+                            let icon = PluginIcon::parse_optional(&action["icon"]);
+                            if label.is_empty() && icon.is_none() {
+                                return None;
+                            }
+                            Some((id.to_owned(), label, icon))
+                        })
+                        .collect();
                     self.error = None;
                 }
+            } else {
+                self.open_popover = None;
+                self.hovered_popover = None;
             }
-            self.title = answer["title"].as_str().map(str::to_owned);
-            self.actions = answer["actions"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|action| {
-                    Some((
-                        action["id"].as_str()?.to_owned(),
-                        localized(&action["title"]),
-                        action["icon"].clone(),
-                    ))
-                })
-                .collect();
         }
         if let Some(updates) = answer["updates"].as_array() {
             let max_updates = refmd_plugins::dispatch::MAX_VIEW_UPDATES_PER_CALL;
@@ -168,10 +188,15 @@ impl PluginView {
     pub(super) fn update_with(&mut self, update: &Value, cx: &mut Context<Self>) {
         let target = update["target"].as_str().unwrap_or_default().to_owned();
         let action = update["action"].as_str().unwrap_or_default();
-        // Items of a long list change in its data.
-        if let Some(list) = markup::element_by_id(&self.markup, &target)
-            .filter(|element| element.tag == "refmd-list")
-            .cloned()
+        // Item-level mutations on `<refmd-list>` update its data store; element-level
+        // actions (`scroll`, `focus`, `attributes`, or `replace`/`remove` without `key`)
+        // fall through to normal DOM handling.
+        let is_list_item_op = matches!(action, "append" | "prepend")
+            || (matches!(action, "replace" | "remove") && !update["key"].is_null());
+        if is_list_item_op
+            && let Some(list) = markup::element_by_id(&self.markup, &target)
+                .filter(|element| element.tag == "refmd-list")
+                .cloned()
         {
             self.update_list(&list, action, update);
             return;
@@ -223,6 +248,8 @@ impl PluginView {
             match markup::apply_bounded(&mut self.markup, update, MAX_ELEMENTS) {
                 Ok(true) => {
                     self.markup_revision = self.markup_revision.wrapping_add(1);
+                    self.sync_list_stores();
+                    self.row_overlay.retain_live(&self.list_stores.borrow());
                 }
                 Ok(false) => {
                     self.note([format!(
@@ -236,59 +263,482 @@ impl PluginView {
         }
     }
 
-    /// Adds, replaces, or removes items of a `refmd-list` in the data.
+    /// Builds a bounded [`ListStore`] from `data` at `items_path` (shared by
+    /// `sync_list_stores` and lazy initialization in `controls::list`).
+    pub(super) fn build_list_store(items_path: &str, key_field: &str, data: &Value) -> ListStore {
+        let mut items: Vec<Value> = json_dot_get(data, items_path)
+            .and_then(Value::as_array)
+            .map(|arr| arr.iter().take(MAX_LIST_ITEMS).cloned().collect())
+            .unwrap_or_default();
+        items.truncate(MAX_LIST_ITEMS);
+        let (keys, item_hashes, key_to_index) = Self::index_list_items(&items, key_field);
+        let state = ListState::new(items.len(), ListAlignment::Top, px(400.));
+        ListStore {
+            items: Rc::new(items),
+            keys,
+            item_hashes,
+            key_to_index,
+            state,
+            row_cache: HashMap::new(),
+            row_lru: VecDeque::new(),
+        }
+    }
+
+    /// Builds unique keys, hashes, and key->index map for a list's items.
+    fn index_list_items(
+        items: &[Value],
+        key_field: &str,
+    ) -> (Vec<String>, Vec<u64>, HashMap<String, usize>) {
+        let mut keys = Vec::with_capacity(items.len());
+        let mut hashes = Vec::with_capacity(items.len());
+        let mut key_to_index = HashMap::with_capacity(items.len());
+        for (idx, item) in items.iter().enumerate() {
+            let mut key = list_item_key(item, key_field, idx);
+            if key_to_index.contains_key(&key) {
+                key = format!("{key}#{idx}");
+            }
+            key_to_index.insert(key.clone(), idx);
+            keys.push(key);
+            hashes.push(hash_json_value(item));
+        }
+        (keys, hashes, key_to_index)
+    }
+
+    /// Synchronizes all `<refmd-list>` [`ListStore`]s against `self.data`
+    /// using minimal `(key, item_hash)` prefix/suffix `ListState::splice`
+    /// updates so scroll offsets and untouched row heights stay preserved.
+    pub(super) fn sync_list_stores(&mut self) {
+        self.ensure_index();
+        let specs = self.structural_index.list_specs.clone();
+        let live_lists: HashSet<&str> = specs.iter().map(|s| s.id.as_str()).collect();
+        let mut removed_rows: Vec<(String, String)> = Vec::new();
+        {
+            let mut stores = self.list_stores.borrow_mut();
+            stores.retain(|id, store| {
+                if live_lists.contains(id.as_str()) {
+                    true
+                } else {
+                    for key in &store.keys {
+                        removed_rows.push((id.clone(), key.clone()));
+                    }
+                    false
+                }
+            });
+            for spec in &specs {
+                let new_items: Vec<Value> = json_dot_get(&self.data, &spec.items_path)
+                    .and_then(Value::as_array)
+                    .map(|arr| arr.iter().take(MAX_LIST_ITEMS).cloned().collect())
+                    .unwrap_or_default();
+                let (new_keys, new_hashes, new_key_to_index) =
+                    Self::index_list_items(&new_items, &spec.key_field);
+                if let Some(store) = stores.get_mut(&spec.id) {
+                    let old_keys_snapshot = store.keys.clone();
+                    for old_key in &old_keys_snapshot {
+                        if !new_key_to_index.contains_key(old_key) {
+                            store.remove_row_cache(old_key);
+                            removed_rows.push((spec.id.clone(), old_key.clone()));
+                        }
+                    }
+                    let old_len = store.keys.len();
+                    let new_len = new_keys.len();
+                    if store.keys == new_keys {
+                        let mut i = 0;
+                        while i < old_len {
+                            if store.item_hashes[i] != new_hashes[i] {
+                                let start = i;
+                                while i < old_len && store.item_hashes[i] != new_hashes[i] {
+                                    i += 1;
+                                }
+                                store.state.splice(start..i, i - start);
+                            } else {
+                                i += 1;
+                            }
+                        }
+                    } else {
+                        let mut prefix = 0;
+                        while prefix < old_len
+                            && prefix < new_len
+                            && store.keys[prefix] == new_keys[prefix]
+                            && store.item_hashes[prefix] == new_hashes[prefix]
+                        {
+                            prefix += 1;
+                        }
+                        let mut suffix = 0;
+                        while suffix < (old_len - prefix)
+                            && suffix < (new_len - prefix)
+                            && store.keys[old_len - 1 - suffix] == new_keys[new_len - 1 - suffix]
+                            && store.item_hashes[old_len - 1 - suffix]
+                                == new_hashes[new_len - 1 - suffix]
+                        {
+                            suffix += 1;
+                        }
+                        let old_range = prefix..(old_len - suffix);
+                        let replacement_count = new_len - prefix - suffix;
+                        if !old_range.is_empty() || replacement_count > 0 {
+                            store.state.splice(old_range, replacement_count);
+                        }
+                    }
+                    store.items = Rc::new(new_items);
+                    store.keys = new_keys;
+                    store.item_hashes = new_hashes;
+                    store.key_to_index = new_key_to_index;
+                } else {
+                    stores.insert(
+                        spec.id.clone(),
+                        Self::build_list_store(&spec.items_path, &spec.key_field, &self.data),
+                    );
+                }
+            }
+        }
+        for row_key in removed_rows {
+            self.cleanup_row_owned(&row_key);
+        }
+    }
+
+    fn is_field_owned_by_any_row(&self, id: &str) -> bool {
+        self.row_owned_fields.values().any(|set| set.contains(id))
+    }
+
+    fn is_markdown_owned_by_any_row(&self, key: &str) -> bool {
+        self.row_owned_markdowns
+            .values()
+            .any(|set| set.contains(key))
+    }
+
+    fn is_details_owned_by_any_row(&self, key: &str) -> bool {
+        self.row_owned_details.values().any(|set| set.contains(key))
+    }
+
+    /// Drops overlay, fields, markdown views, and `<details>` state owned by a
+    /// removed `<refmd-list>` row when those identifiers are neither in root
+    /// markup nor owned by any other live row.
+    pub(super) fn cleanup_row_owned(&mut self, row_key: &(String, String)) {
+        self.row_overlay.remove(row_key);
+        if let Some(field_ids) = self.row_owned_fields.remove(row_key) {
+            for id in field_ids {
+                if !self.structural_index.live_ids.contains(&id)
+                    && !self.is_field_owned_by_any_row(&id)
+                {
+                    self.fields.remove(&id);
+                    self.input_debounce.remove(&id);
+                    self.checked.remove(&id);
+                    self.selects.remove(&id);
+                }
+            }
+        }
+        if let Some(md_keys) = self.row_owned_markdowns.remove(row_key) {
+            let mut markdowns = self.markdowns.borrow_mut();
+            for key in md_keys {
+                if !self.structural_index.live_markdown_keys.contains(&key)
+                    && !self.is_markdown_owned_by_any_row(&key)
+                {
+                    markdowns.remove(&key);
+                }
+            }
+        }
+        if let Some(det_keys) = self.row_owned_details.remove(row_key) {
+            for key in det_keys {
+                if !self.structural_index.live_details_keys.contains(&key)
+                    && !self.is_details_owned_by_any_row(&key)
+                {
+                    self.details_open.remove(&key);
+                }
+            }
+        }
+    }
+
+    /// Cleans up cached overlay, markdowns, details, and clean/unfocused
+    /// fields for a row evicted from `ListStore`'s LRU row cache during scroll.
+    pub(super) fn cleanup_evicted_list_row(
+        &mut self,
+        row_key: &(String, String),
+        window: &Window,
+        cx: &App,
+    ) {
+        self.row_overlay.remove(row_key);
+        if let Some(md_keys) = self.row_owned_markdowns.remove(row_key) {
+            let mut markdowns = self.markdowns.borrow_mut();
+            for key in md_keys {
+                if !self.structural_index.live_markdown_keys.contains(&key)
+                    && !self.is_markdown_owned_by_any_row(&key)
+                {
+                    markdowns.remove(&key);
+                }
+            }
+        }
+        if let Some(det_keys) = self.row_owned_details.remove(row_key) {
+            for key in det_keys {
+                if !self.structural_index.live_details_keys.contains(&key)
+                    && !self.is_details_owned_by_any_row(&key)
+                {
+                    self.details_open.remove(&key);
+                }
+            }
+        }
+        if let Some(field_ids) = self.row_owned_fields.remove(row_key) {
+            let mut keep = HashSet::new();
+            for id in field_ids {
+                if self.structural_index.live_ids.contains(&id)
+                    || self.is_field_owned_by_any_row(&id)
+                {
+                    continue;
+                }
+                let preserve_field = self.fields.get(&id).is_some_and(|field| {
+                    field.in_flight.is_some()
+                        || field.state.value(cx) != field.synced
+                        || field.state.focused(window, cx)
+                });
+                let preserve_checked = self
+                    .checked
+                    .get(&id)
+                    .is_some_and(|s| s.in_flight.is_some() || s.local != s.synced);
+                let preserve_select = self
+                    .selects
+                    .get(&id)
+                    .is_some_and(|s| s.in_flight.is_some() || s.local != s.synced);
+                if preserve_field || preserve_checked || preserve_select {
+                    keep.insert(id);
+                } else {
+                    self.fields.remove(&id);
+                    self.input_debounce.remove(&id);
+                    self.checked.remove(&id);
+                    self.selects.remove(&id);
+                }
+            }
+            if !keep.is_empty() {
+                self.row_owned_fields.insert(row_key.clone(), keep);
+            }
+        }
+    }
+
+    /// Resolves `wanted_scroll` immediately if it targets a `<refmd-list>` or
+    /// one of its items, or drops it if the target does not exist anywhere.
+    pub(super) fn resolve_immediate_scroll(&mut self) {
+        let Some(target) = self.wanted_scroll.clone() else {
+            return;
+        };
+        let in_root_dom = self.structural_index.live_ids.contains(&target);
+        {
+            let stores = self.list_stores.borrow();
+            // 1. Target is the `<refmd-list>` itself -> scroll to top.
+            if let Some(store) = stores.get(&target) {
+                store.state.scroll_to(ListOffset::default());
+                self.wanted_scroll = None;
+                return;
+            }
+            // 2. Target matches an item key directly in any `<refmd-list>`.
+            for store in stores.values() {
+                if let Some(&ix) = store.key_to_index.get(&target) {
+                    store.state.scroll_to_reveal_item(ix);
+                    self.wanted_scroll = None;
+                    return;
+                }
+            }
+            // 3. Target like `entry:<key>` matches a list item key when not in root DOM.
+            if !in_root_dom && let Some((_, suffix)) = target.split_once(':') {
+                for store in stores.values() {
+                    if let Some(&ix) = store.key_to_index.get(suffix) {
+                        store.state.scroll_to_reveal_item(ix);
+                        self.wanted_scroll = None;
+                        return;
+                    }
+                }
+            }
+        }
+        if !in_root_dom {
+            self.wanted_scroll = None;
+        }
+    }
+
+    /// Adds, replaces, or removes items of a `refmd-list` incrementally via
+    /// [`ListStore`] and `ListState::splice`, preserving scroll offset,
+    /// untouched item hashes, and untouched row caches.
     pub(super) fn update_list(&mut self, list: &Element, action: &str, update: &Value) {
         let Some(path) = list.attribute("items") else {
             return;
         };
-        let key = list.attribute("key").unwrap_or("id").to_owned();
-        let Some(items) = self
-            .data
-            .pointer_mut(&format!("/{}", path.replace('.', "/")))
-        else {
+        let Some(list_id) = list.id().map(str::to_owned) else {
             return;
         };
-        let Some(items) = items.as_array_mut() else {
-            return;
-        };
+        let key_field = list.attribute("key").unwrap_or("id").to_owned();
         let added: Vec<Value> = match &update["data"] {
             Value::Array(added) => added.clone(),
             Value::Null => Vec::new(),
             one => vec![one.clone()],
         };
-        let wanted = update["key"].clone();
-        match action {
-            "append" => {
-                if items.len().saturating_add(added.len()) > MAX_LIST_ITEMS {
-                    self.note(["the list has more than 50,000 items".to_owned()]);
-                    return;
-                }
-                items.extend(added);
+        let wanted_val = update["key"].clone();
+        let wanted_key: Option<String> = match &wanted_val {
+            Value::String(s) if !s.is_empty() => Some(s.clone()),
+            Value::Number(n) => Some(n.to_string()),
+            Value::Bool(b) => Some(b.to_string()),
+            _ => None,
+        };
+        let matches_key = |item: &Value, idx: usize, store_key: Option<&str>| -> bool {
+            if wanted_val.is_null() {
+                return false;
             }
-            "prepend" => {
-                if items.len().saturating_add(added.len()) > MAX_LIST_ITEMS {
-                    self.note(["the list has more than 50,000 items".to_owned()]);
-                    return;
-                }
-                items.splice(0..0, added);
-            }
-            "replace" => {
-                if let Some(index) = items.iter().position(|item| item[&key] == wanted)
-                    && let Some(new) = added.into_iter().next()
-                {
-                    items[index] = new;
-                }
-            }
-            "remove" => items.retain(|item| item[&key] != wanted),
-            _ => {}
+            item.get(&key_field) == Some(&wanted_val)
+                || wanted_key.as_deref().is_some_and(|wk| {
+                    store_key == Some(wk) || list_item_key(item, &key_field, idx) == wk
+                })
+        };
+        // Ensure store exists before mutating so incremental updates can mutate
+        // `store.items`, `store.keys`, `store.item_hashes`, and `store.key_to_index`
+        // without O(N) full re-hashing on single-item `append`/`replace`.
+        if !self.list_stores.borrow().contains_key(&list_id) {
+            let store = Self::build_list_store(path, &key_field, &self.data);
+            self.list_stores.borrow_mut().insert(list_id.clone(), store);
         }
-        if let Some(id) = list.id()
-            && let Some(state) = self.lists.borrow().get(id)
+        let Some(items) = json_dot_get_mut(&mut self.data, path).and_then(Value::as_array_mut)
+        else {
+            return;
+        };
+        if matches!(action, "append" | "prepend")
+            && items.len().saturating_add(added.len()) > MAX_LIST_ITEMS
         {
-            state.reset(items.len());
+            self.note(["the list has more than 50,000 items".to_owned()]);
+            return;
+        }
+        let mut removed_rows: Vec<(String, String)> = Vec::new();
+        {
+            let mut stores = self.list_stores.borrow_mut();
+            let Some(store) = stores.get_mut(&list_id) else {
+                return;
+            };
+            match action {
+                "append" => {
+                    if added.is_empty() {
+                        return;
+                    }
+                    let start = items.len();
+                    let count = added.len();
+                    items.extend(added.iter().cloned());
+                    let store_items = Rc::make_mut(&mut store.items);
+                    for (offset, item) in added.into_iter().enumerate() {
+                        let idx = start + offset;
+                        let mut key = list_item_key(&item, &key_field, idx);
+                        if store.key_to_index.contains_key(&key) {
+                            key = format!("{key}#{idx}");
+                        }
+                        store.key_to_index.insert(key.clone(), idx);
+                        store.keys.push(key);
+                        store.item_hashes.push(hash_json_value(&item));
+                        store_items.push(item);
+                    }
+                    store.state.splice(start..start, count);
+                }
+                "prepend" => {
+                    if added.is_empty() {
+                        return;
+                    }
+                    let count = added.len();
+                    items.splice(0..0, added.iter().cloned());
+                    let mut new_keys = Vec::with_capacity(count);
+                    let mut new_hashes = Vec::with_capacity(count);
+                    for (idx, item) in added.iter().enumerate() {
+                        let mut key = list_item_key(item, &key_field, idx);
+                        if store.key_to_index.contains_key(&key) || new_keys.contains(&key) {
+                            key = format!("{key}#{idx}");
+                        }
+                        new_keys.push(key);
+                        new_hashes.push(hash_json_value(item));
+                    }
+                    let store_items = Rc::make_mut(&mut store.items);
+                    store_items.splice(0..0, added);
+                    store.keys.splice(0..0, new_keys);
+                    store.item_hashes.splice(0..0, new_hashes);
+                    store.key_to_index.clear();
+                    for (idx, k) in store.keys.iter().enumerate() {
+                        store.key_to_index.insert(k.clone(), idx);
+                    }
+                    store.state.splice(0..0, count);
+                }
+                "replace" => {
+                    let pos = items.iter().enumerate().position(|(idx, item)| {
+                        let sk = store.keys.get(idx).map(String::as_str);
+                        matches_key(item, idx, sk)
+                    });
+                    if let Some(index) = pos
+                        && let Some(new_item) = added.into_iter().next()
+                    {
+                        let old_store_key = store
+                            .keys
+                            .get(index)
+                            .cloned()
+                            .unwrap_or_else(|| list_item_key(&items[index], &key_field, index));
+                        let mut new_key = list_item_key(&new_item, &key_field, index);
+                        if new_key != old_store_key && store.key_to_index.contains_key(&new_key) {
+                            new_key = format!("{new_key}#{index}");
+                        }
+                        let new_hash = hash_json_value(&new_item);
+                        items[index] = new_item.clone();
+                        let store_items = Rc::make_mut(&mut store.items);
+                        if index < store_items.len() {
+                            store_items[index] = new_item;
+                        }
+                        store.remove_row_cache(&old_store_key);
+                        if old_store_key != new_key {
+                            store.key_to_index.remove(&old_store_key);
+                            store.key_to_index.insert(new_key.clone(), index);
+                            if index < store.keys.len() {
+                                store.keys[index] = new_key;
+                            }
+                            removed_rows.push((list_id.clone(), old_store_key));
+                        }
+                        if index < store.item_hashes.len() {
+                            store.item_hashes[index] = new_hash;
+                        }
+                        store.state.splice(index..index + 1, 1);
+                    } else {
+                        return;
+                    }
+                }
+                "remove" => {
+                    let mut indices = Vec::new();
+                    for (idx, item) in items.iter().enumerate() {
+                        let sk = store.keys.get(idx).map(String::as_str);
+                        if matches_key(item, idx, sk) {
+                            indices.push(idx);
+                            let actual_key = store
+                                .keys
+                                .get(idx)
+                                .cloned()
+                                .unwrap_or_else(|| list_item_key(item, &key_field, idx));
+                            removed_rows.push((list_id.clone(), actual_key));
+                        }
+                    }
+                    if indices.is_empty() {
+                        return;
+                    }
+                    let store_items = Rc::make_mut(&mut store.items);
+                    for &idx in indices.iter().rev() {
+                        items.remove(idx);
+                        if idx < store_items.len() {
+                            store_items.remove(idx);
+                        }
+                        if idx < store.keys.len() {
+                            store.keys.remove(idx);
+                        }
+                        if idx < store.item_hashes.len() {
+                            store.item_hashes.remove(idx);
+                        }
+                        store.state.splice(idx..idx + 1, 0);
+                    }
+                    for (_, rk) in &removed_rows {
+                        store.remove_row_cache(rk);
+                    }
+                    store.key_to_index.clear();
+                    for (idx, k) in store.keys.iter().enumerate() {
+                        store.key_to_index.insert(k.clone(), idx);
+                    }
+                }
+                _ => return,
+            }
+        }
+        for row_key in removed_rows {
+            self.cleanup_row_owned(&row_key);
         }
         self.data_revision = self.data_revision.wrapping_add(1);
-        self.list_item_cache.borrow_mut().clear();
     }
 
     /// Drops cached `<refmd-markdown>`, `FocusHandle`, `ScrollHandle`, `ListState`,
@@ -300,14 +750,38 @@ impl PluginView {
         let live = &self.structural_index.live_ids;
         let live_md = &self.structural_index.live_markdown_keys;
         let live_details = &self.structural_index.live_details_keys;
+        let row_md: HashSet<&String> = self
+            .row_owned_markdowns
+            .values()
+            .flat_map(|set| set.iter())
+            .collect();
+        let row_det: HashSet<&String> = self
+            .row_owned_details
+            .values()
+            .flat_map(|set| set.iter())
+            .collect();
+        let row_fields: HashSet<&String> = self
+            .row_owned_fields
+            .values()
+            .flat_map(|set| set.iter())
+            .collect();
         if self.focus.borrow().len() > 128 {
-            self.focus.borrow_mut().retain(|id, _| live.contains(id));
+            self.focus
+                .borrow_mut()
+                .retain(|id, _| live.contains(id) || row_fields.contains(id));
         }
         if self.scrolls.borrow().len() > 64 {
             self.scrolls.borrow_mut().retain(|id, _| live.contains(id));
         }
-        if self.lists.borrow().len() > 32 {
-            self.lists.borrow_mut().retain(|id, _| live.contains(id));
+        if self.list_stores.borrow().len() > 32 {
+            self.list_stores
+                .borrow_mut()
+                .retain(|id, _| live.contains(id));
+        }
+        if self.trigger_bounds.borrow().len() > 128 {
+            self.trigger_bounds
+                .borrow_mut()
+                .retain(|id, _| live.contains(id));
         }
         if self.canvases.borrow().len() > 16 {
             self.canvases.borrow_mut().retain(|id, _| live.contains(id));
@@ -325,11 +799,11 @@ impl PluginView {
         if self.markdowns.borrow().len() > 128 {
             self.markdowns
                 .borrow_mut()
-                .retain(|key, _| live_md.contains(key));
+                .retain(|key, _| live_md.contains(key) || row_md.contains(key));
         }
         if self.details_open.len() > 128 {
             self.details_open
-                .retain(|key, _| live_details.contains(key));
+                .retain(|key, _| live_details.contains(key) || row_det.contains(key));
         }
         if self.fired_visible.len() > 128 {
             self.fired_visible.retain(|id| live.contains(id));
@@ -343,6 +817,176 @@ impl PluginView {
         }
     }
 
+    /// Ensures a single text field exists in `self.fields` and reconciles its
+    /// value with incoming markup while protecting dirty edits and IME state.
+    fn upsert_field(
+        &mut self,
+        spec: (String, String, String, bool, bool),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (id, value, placeholder, secret, multiline) = spec;
+        match self.fields.get_mut(&id) {
+            Some(field) => {
+                let current = field.state.value(cx);
+                if current == field.synced
+                    && field.in_flight.is_none()
+                    && current != value
+                    && !field.state.is_composing(window, cx)
+                {
+                    field.state.set_value(value.clone(), window, cx);
+                    field.synced = value.clone();
+                }
+                field.given = value;
+            }
+            None => {
+                let field_id = id.clone();
+                let changed = move |this: &mut Self, event: &InputEvent, cx: &mut Context<Self>| {
+                    match event {
+                        InputEvent::Blur => {
+                            this.input_debounce.remove(&field_id);
+                            this.field_changed(&field_id, cx);
+                        }
+                        InputEvent::PressEnter { shift, .. } => {
+                            this.input_debounce.remove(&field_id);
+                            this.field_changed(&field_id, cx);
+                            if !multiline && !*shift {
+                                this.submit_of(&field_id, cx);
+                            }
+                        }
+                        InputEvent::Change => this.field_typed(&field_id, cx),
+                        _ => {}
+                    }
+                };
+                let (state, subscription) = if multiline {
+                    let state = cx.new(|cx| {
+                        TextareaState::new(window, cx)
+                            .placeholder(placeholder)
+                            .default_value(value.clone())
+                    });
+                    let subscription =
+                        cx.subscribe_in(&state, window, move |this, _, event, _, cx| {
+                            changed(this, event, cx)
+                        });
+                    (FieldState::Area(state), subscription)
+                } else {
+                    let state = cx.new(|cx| {
+                        InputState::new(window, cx)
+                            .placeholder(placeholder)
+                            .masked(secret)
+                            .default_value(value.clone())
+                    });
+                    let subscription =
+                        cx.subscribe_in(&state, window, move |this, _, event, _, cx| {
+                            changed(this, event, cx)
+                        });
+                    (FieldState::Line(state), subscription)
+                };
+                self.fields.insert(
+                    id,
+                    Field {
+                        state,
+                        in_flight: None,
+                        synced: value.clone(),
+                        given: value,
+                        _subscriptions: vec![subscription],
+                    },
+                );
+            }
+        }
+    }
+
+    /// Synchronizes fields, checkboxes/radios, selects, and `<details>` inside
+    /// a rendered `<refmd-list>` row and cleans up controls that disappeared
+    /// from that row (e.g. closing an inline edit or reply form).
+    pub(super) fn sync_row_controls(
+        &mut self,
+        list_id: &str,
+        item_key: &str,
+        nodes: &[Node],
+        row_index: &StructuralIndex,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut found = Vec::new();
+        collect_fields(nodes, &mut found);
+        let mut controls = CollectedControls::default();
+        collect_controls(nodes, &mut controls);
+
+        let mut next_owned = HashSet::new();
+        for spec in found {
+            next_owned.insert(spec.0.clone());
+            self.upsert_field(spec, window, cx);
+        }
+        for (id, value) in controls.checked {
+            next_owned.insert(id.clone());
+            self.checked
+                .entry(id)
+                .and_modify(|state| state.reconcile_from_markup(value))
+                .or_insert_with(|| ControlState::new(value));
+        }
+        for (id, value) in controls.selects {
+            next_owned.insert(id.clone());
+            self.selects
+                .entry(id)
+                .and_modify(|state| state.reconcile_from_markup(value.clone()))
+                .or_insert_with(|| ControlState::new(value));
+        }
+        for (id, value) in controls.details {
+            self.details_open
+                .entry(id)
+                .and_modify(|state| state.reconcile_from_markup(value))
+                .or_insert_with(|| ControlState::new(value));
+        }
+
+        let owner_key = (list_id.to_owned(), item_key.to_owned());
+        let prev_owned = self.row_owned_fields.remove(&owner_key);
+        if !next_owned.is_empty() {
+            self.row_owned_fields
+                .insert(owner_key.clone(), next_owned.clone());
+        }
+        // Only drop vanished controls if neither root markup NOR any other
+        // live list row owns the same identifier (e.g. Journal moving
+        // `edit-text` / `reply-text` from row A to row B).
+        if let Some(prev_owned) = prev_owned {
+            let vanished: Vec<String> = prev_owned
+                .difference(&next_owned)
+                .filter(|id| {
+                    !self.structural_index.live_ids.contains(*id)
+                        && !self.is_field_owned_by_any_row(id)
+                })
+                .cloned()
+                .collect();
+            for id in vanished {
+                self.fields.remove(&id);
+                self.input_debounce.remove(&id);
+                self.checked.remove(&id);
+                self.selects.remove(&id);
+            }
+        }
+        if row_index.live_markdown_keys.is_empty() {
+            self.row_owned_markdowns.remove(&owner_key);
+        } else {
+            self.row_owned_markdowns
+                .insert(owner_key.clone(), row_index.live_markdown_keys.clone());
+        }
+        if row_index.live_details_keys.is_empty() {
+            self.row_owned_details.remove(&owner_key);
+        } else {
+            self.row_owned_details
+                .insert(owner_key, row_index.live_details_keys.clone());
+        }
+        // Fulfill `wanted_focus` targeting a field inside this newly rendered row.
+        if let Some(target) = self.wanted_focus.as_deref()
+            && self.fields.contains_key(target)
+        {
+            let target = self.wanted_focus.take().unwrap();
+            if let Some(field) = self.fields.get(&target) {
+                field.state.clone().focus(window, cx);
+            }
+        }
+    }
+
     /// Makes the state of new fields and reconciles optimistic controls
     /// (fields, checkboxes/radios, selects, details) with incoming markup,
     /// protecting active IME compositions and unsent user edits.
@@ -352,85 +996,17 @@ impl PluginView {
             let mut found = Vec::new();
             collect_fields(&self.markup, &mut found);
             let ids: HashSet<String> = found.iter().map(|(id, ..)| id.clone()).collect();
-            self.fields.retain(|id, _| ids.contains(id));
-            self.input_debounce.retain(|id, _| ids.contains(id));
-            for (id, value, placeholder, secret, multiline) in found {
-                match self.fields.get_mut(&id) {
-                    // A field takes the plugin's value unless the user has
-                    // changed it since it was last confirmed, an edit is in
-                    // flight, or an IME composition is active (section 5.4).
-                    Some(field) => {
-                        let current = field.state.value(cx);
-                        if current == field.synced
-                            && field.in_flight.is_none()
-                            && current != value
-                            && !field.state.is_composing(window, cx)
-                        {
-                            field.state.set_value(value.clone(), window, cx);
-                            field.synced = value.clone();
-                        }
-                        field.given = value;
-                    }
-                    None => {
-                        let field_id = id.clone();
-                        let changed =
-                            move |this: &mut Self, event: &InputEvent, cx: &mut Context<Self>| {
-                                match event {
-                                    // Leaving the field, or Enter in a single-line input.
-                                    // In a multi-line textarea (e.g. journal composer),
-                                    // Enter and Shift+Enter insert newlines; submission
-                                    // happens only via the form's button or `data-keys`.
-                                    InputEvent::Blur => {
-                                        this.input_debounce.remove(&field_id);
-                                        this.field_changed(&field_id, cx);
-                                    }
-                                    InputEvent::PressEnter { shift, .. } => {
-                                        this.input_debounce.remove(&field_id);
-                                        this.field_changed(&field_id, cx);
-                                        if !multiline && !*shift {
-                                            this.submit_of(&field_id, cx);
-                                        }
-                                    }
-                                    InputEvent::Change => this.field_typed(&field_id, cx),
-                                    _ => {}
-                                }
-                            };
-                        let (state, subscription) = if multiline {
-                            let state = cx.new(|cx| {
-                                TextareaState::new(window, cx)
-                                    .placeholder(placeholder)
-                                    .default_value(value.clone())
-                            });
-                            let subscription =
-                                cx.subscribe_in(&state, window, move |this, _, event, _, cx| {
-                                    changed(this, event, cx)
-                                });
-                            (FieldState::Area(state), subscription)
-                        } else {
-                            let state = cx.new(|cx| {
-                                InputState::new(window, cx)
-                                    .placeholder(placeholder)
-                                    .masked(secret)
-                                    .default_value(value.clone())
-                            });
-                            let subscription =
-                                cx.subscribe_in(&state, window, move |this, _, event, _, cx| {
-                                    changed(this, event, cx)
-                                });
-                            (FieldState::Line(state), subscription)
-                        };
-                        self.fields.insert(
-                            id,
-                            Field {
-                                state,
-                                in_flight: None,
-                                synced: value.clone(),
-                                given: value,
-                                _subscriptions: vec![subscription],
-                            },
-                        );
-                    }
-                }
+            let row_ids: HashSet<String> = self
+                .row_owned_fields
+                .values()
+                .flat_map(|set| set.iter().cloned())
+                .collect();
+            self.fields
+                .retain(|id, _| ids.contains(id) || row_ids.contains(id));
+            self.input_debounce
+                .retain(|id, _| ids.contains(id) || row_ids.contains(id));
+            for spec in found {
+                self.upsert_field(spec, window, cx);
             }
             // Reconcile checkboxes/radios, selects, and `<details>` with markup.
             let mut controls = CollectedControls::default();
@@ -438,7 +1014,7 @@ impl PluginView {
             let live_checked: HashSet<&str> =
                 controls.checked.iter().map(|(id, _)| id.as_str()).collect();
             self.checked
-                .retain(|id, _| live_checked.contains(id.as_str()));
+                .retain(|id, _| live_checked.contains(id.as_str()) || row_ids.contains(id));
             for (id, value) in controls.checked {
                 self.checked
                     .entry(id)
@@ -448,7 +1024,7 @@ impl PluginView {
             let live_selects: HashSet<&str> =
                 controls.selects.iter().map(|(id, _)| id.as_str()).collect();
             self.selects
-                .retain(|id, _| live_selects.contains(id.as_str()));
+                .retain(|id, _| live_selects.contains(id.as_str()) || row_ids.contains(id));
             for (id, value) in controls.selects {
                 self.selects
                     .entry(id)
@@ -468,6 +1044,9 @@ impl PluginView {
                 field.state.clone().focus(window, cx);
             } else if let Some(handle) = self.focus.borrow().get(&target) {
                 window.focus(handle, cx);
+            } else if self.structural_index.has_virtual_list {
+                // Keep pending focus until a virtualized list row creates the field.
+                self.wanted_focus = Some(target);
             }
         }
     }
@@ -560,7 +1139,7 @@ impl PluginView {
     /// `input`, for fields that ask via `data-events="input"`.
     pub(super) fn field_typed(&mut self, id: &str, cx: &mut Context<Self>) {
         self.ensure_index();
-        if !self.structural_index.input_event_ids.contains(id) {
+        if !self.has_input_event(id) {
             return;
         }
         let Some(field) = self.fields.get(id) else {
@@ -582,7 +1161,7 @@ impl PluginView {
                 // At most one waiting: the latest text replaces any queued input.
                 this.queue
                     .retain(|ev| !(ev.target == field_id && ev.kind == "input"));
-                this.enqueue_event(field_id, "input".into(), latest.into(), cx);
+                this.enqueue_event(field_id, "input".into(), latest.into(), Vec::new(), cx);
             })
             .ok();
         });
@@ -592,7 +1171,7 @@ impl PluginView {
     /// Enter in a single-line field of a form: `submit` of the form.
     pub(super) fn submit_of(&mut self, field: &str, cx: &mut Context<Self>) {
         self.ensure_index();
-        if let Some(form) = self.structural_index.forms.get(field).cloned() {
+        if let Some(form) = self.form_for(field).map(str::to_owned) {
             self.event(&form, "submit", Value::Null, cx);
         }
     }
@@ -600,6 +1179,19 @@ impl PluginView {
     /// Sends an event (section 5.4), with the fields changed since they
     /// were confirmed, after those already waiting.
     pub fn event(&mut self, target: &str, kind: &str, value: Value, cx: &mut Context<Self>) {
+        self.event_with_modifiers(target, kind, value, Vec::new(), cx);
+    }
+
+    /// Sends an event with explicit keyboard/pointer modifier names
+    /// (`["shift", "ctrl", "alt", "meta"]`, section 5.4).
+    pub fn event_with_modifiers(
+        &mut self,
+        target: &str,
+        kind: &str,
+        value: Value,
+        modifiers: Vec<String>,
+        cx: &mut Context<Self>,
+    ) {
         // Cancel pending debounced `input` timers only on explicit user
         // commit/action events so late `input` events cannot fire after
         // `submit`/`click`, while background events (`visible`/`end`) never
@@ -609,7 +1201,7 @@ impl PluginView {
         } else if kind == "change" {
             self.input_debounce.remove(target);
         }
-        self.enqueue_event(target.to_owned(), kind.to_owned(), value, cx);
+        self.enqueue_event(target.to_owned(), kind.to_owned(), value, modifiers, cx);
     }
 
     fn enqueue_event(
@@ -617,13 +1209,14 @@ impl PluginView {
         target: String,
         kind: String,
         value: Value,
+        modifiers: Vec<String>,
         cx: &mut Context<Self>,
     ) {
         self.queue.push_back(QueuedEvent {
             target,
             kind,
             value,
-            modifiers: Vec::new(),
+            modifiers,
         });
         self.busy = true;
         self.error = None;
@@ -634,6 +1227,16 @@ impl PluginView {
     /// A button or another element was activated: `click`.
     pub fn press(&mut self, target: &str, cx: &mut Context<Self>) {
         self.event(target, "click", Value::Null, cx);
+    }
+
+    /// A button or another element was activated with modifier keys held.
+    pub fn press_with_modifiers(
+        &mut self,
+        target: &str,
+        modifiers: Vec<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.event_with_modifiers(target, "click", Value::Null, modifiers, cx);
     }
 
     /// Runs queued `view.event`, coalesced `reopen()` (`view.open`), and
@@ -739,7 +1342,6 @@ impl PluginView {
                                     this.rollback_in_flight_controls();
                                     return;
                                 }
-                                cx.emit(PluginViewEvent::Answered);
                                 match result {
                                     Ok(answer) => {
                                         this.commit_in_flight_controls();
@@ -752,6 +1354,7 @@ impl PluginView {
                                         cx.notify();
                                     }
                                 }
+                                cx.emit(PluginViewEvent::Answered);
                             })
                             .is_ok();
                         if !alive {
@@ -773,6 +1376,7 @@ impl PluginView {
                                     Ok(answer) => {
                                         this.error = None;
                                         this.answer(answer, cx);
+                                        cx.emit(PluginViewEvent::Answered);
                                     }
                                     Err(error) => {
                                         this.error = Some(error.message.into());
@@ -794,6 +1398,7 @@ impl PluginView {
                                     && let Ok(answer) = result
                                 {
                                     this.answer(answer, cx);
+                                    cx.emit(PluginViewEvent::Answered);
                                 }
                             })
                             .is_ok();

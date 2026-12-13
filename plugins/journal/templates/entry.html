@@ -1,3 +1,21 @@
+{% set entry = item if item is defined else entry %}
+{% if layout != 'calendar' and not embedded %}
+  {% if entry.show_pinned_header %}
+  <div class="date-group-head">
+    <span class="pin-badge"><refmd-icon name="pin"></refmd-icon></span>
+    <span class="date-group-label">{{ t("pinned") }}</span>
+    <span class="date-group-count">· {{ pinned_visible_count }}</span>
+  </div>
+  {% elif entry.show_date_header %}
+  <div class="date-group-head">
+    <button id="gday:{{ entry.index }}:{{ entry.date }}" class="date-group-btn" title="{{ t('filter-by-day') }}">
+      <span class="date-group-label">{{ entry.date }}</span>
+      {% if entry.date_is_today %}<span class="date-today-pill">{{ t("today") }}</span>{% endif %}
+      <span class="date-group-count">· {{ entry.date_count }}</span>
+    </button>
+  </div>
+  {% endif %}
+{% endif %}
 <article id="entry:{{ entry.id }}" class="entry{% if entry.pinned %} pinned{% endif %}{% if entry.archived %} archived{% endif %}" aria-label="{{ entry.label }}">
   <div class="entry-top">
     <div class="entry-head">

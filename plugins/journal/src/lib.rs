@@ -17,8 +17,8 @@ use refmd_plugin_sdk::{Error, Plugin};
 use serde_json::{Value, json};
 
 use view::{
-    ContentType, Layout, PAGE, ReviewScope, SavedQuery, SortDir, State, Tab, TableSort,
-    TrashedEntry,
+    ContentType, Layout, PAGE, ReviewScope, STREAM_PAGE, SavedQuery, SortDir, State, Tab,
+    TableSort, TrashedEntry,
 };
 
 refmd_plugin_sdk::manifest!(include_str!("../manifest.json"));
@@ -415,7 +415,18 @@ impl Journal {
             ("cancel-purge-trash", _) => {
                 state.confirm_purge_trash = None;
             }
-            ("more", _) => state.limit += PAGE,
+            ("more", _) => {
+                let virtual_stream = !state.embedded
+                    && !state.compact
+                    && state.tab != Tab::Trash
+                    && state.tab != Tab::Review
+                    && state.layout == Layout::Stream;
+                if virtual_stream {
+                    state.limit = state.limit.max(STREAM_PAGE) + STREAM_PAGE;
+                } else {
+                    state.limit += PAGE;
+                }
+            }
             ("month-prev", _) => {
                 state.month -= 1;
                 state.day = None;

@@ -92,6 +92,7 @@ impl<B: Hooks> Workbench<B> {
             plugin: view.plugin.clone(),
             view: view.id.clone(),
             title: view.title.clone(),
+            dynamic_title: None,
             attachment: None,
         });
         self.save_editor(cx);
@@ -297,6 +298,7 @@ impl<B: Hooks> Workbench<B> {
             plugin: viewer.plugin,
             view: viewer.id,
             title,
+            dynamic_title: None,
             attachment: Some((doc_id, att_id)),
         });
         self.save_editor(cx);
@@ -308,12 +310,150 @@ impl<B: Hooks> Workbench<B> {
         true
     }
 
-    /// The title of a tab of a plugin's view: the view's title now, or the
-    /// one it was opened with when its plugin is missing.
+    /// The title of a tab of a plugin's view: the view's dynamic title from
+    /// its latest answer, its manifest title, or the title it was opened with.
     pub(crate) fn own_view_title(&self, tab: &PluginTab) -> String {
+        if let Some(title) = tab.dynamic_title.as_deref().filter(|t| !t.is_empty()) {
+            return title.to_owned();
+        }
         self.own_view(&tab.plugin, &tab.view)
             .map(|own| own.title)
             .unwrap_or_else(|| tab.title.clone())
+    }
+
+    /// Renders pre-parsed plugin view header action buttons (shared by tabs,
+    /// sidebars, fullscreen views, and editor panes).
+    pub(crate) fn render_plugin_action_buttons(
+        view: &Entity<PluginView>,
+        prefix: &str,
+        xsmall: bool,
+        cx: &App,
+    ) -> Vec<AnyElement> {
+        use gpui_kit::component::Sizable as _;
+        use gpui_kit::component::button::{Button, ButtonVariants as _};
+        let read = view.read(cx);
+        let actions = read.actions().to_vec();
+        if actions.is_empty() {
+            return Vec::new();
+        }
+        let weak = view.downgrade();
+        let instance = read.instance().to_owned();
+        actions
+            .into_iter()
+            .enumerate()
+            .map(|(idx, (action_id, label, icon))| {
+                let weak = weak.clone();
+                let pressed = action_id.clone();
+                let mut btn =
+                    Button::new(SharedString::from(format!("{prefix}-{instance}-{idx}"))).ghost();
+                btn = if xsmall { btn.xsmall() } else { btn.small() };
+                let has_icon = icon.is_some();
+                if let Some(icon) = icon {
+                    btn = btn.icon(icon.icon());
+                }
+                if !label.is_empty() {
+                    if has_icon {
+                        btn = btn.tooltip(SharedString::from(label.clone()));
+                    } else {
+                        btn = btn.label(SharedString::from(label.clone()));
+                    }
+                    btn = btn.accessibility_label(SharedString::from(label));
+                }
+                btn.on_click(move |event: &ClickEvent, _, cx| {
+                    let mut mods = Vec::with_capacity(4);
+                    let m = event.modifiers();
+                    if m.shift {
+                        mods.push("shift".to_owned());
+                    }
+                    if m.control {
+                        mods.push("ctrl".to_owned());
+                    }
+                    if m.alt {
+                        mods.push("alt".to_owned());
+                    }
+                    if m.platform {
+                        mods.push("meta".to_owned());
+                    }
+                    let _ = weak.update(cx, |v, cx| v.press_with_modifiers(&pressed, mods, cx));
+                })
+                .into_any_element()
+            })
+            .collect()
+    }
+
+    /// Compact header bar showing a plugin view's dynamic `title` (when
+    /// `show_title` is true) and/or `actions` buttons (`docs/plugins.md`, 5.1),
+    /// with an optional trailing control (such as the fullscreen close button).
+    pub(crate) fn render_plugin_view_header_with_trailing(
+        view: &Entity<PluginView>,
+        show_title: bool,
+        fallback_title: Option<&str>,
+        trailing: Option<AnyElement>,
+        cx: &App,
+    ) -> Option<AnyElement> {
+        use gpui_kit::component::label::Label;
+        use gpui_kit::component::{ActiveTheme as _, h_flex};
+        let read = view.read(cx);
+        let title = if show_title {
+            read.title()
+                .filter(|t| !t.is_empty())
+                .or(fallback_title.filter(|t| !t.is_empty()))
+                .map(str::to_owned)
+        } else {
+            None
+        };
+        let buttons = Self::render_plugin_action_buttons(view, "plugin-action", false, cx);
+        if title.is_none() && buttons.is_empty() {
+            return None;
+        }
+        let instance = read.instance().to_owned();
+        Some(
+            h_flex()
+                .id(SharedString::from(format!("plugin-view-header-{instance}")))
+                .test_support()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .px_3()
+                .py_1p5()
+                .border_b_1()
+                .border_color(cx.theme().border)
+                .child(match title {
+                    Some(title) => div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .child(
+                            Label::new(title)
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .truncate(),
+                        )
+                        .into_any_element(),
+                    None => div().flex_1().into_any_element(),
+                })
+                .child(
+                    h_flex()
+                        .flex_shrink_0()
+                        .items_center()
+                        .gap_1()
+                        .children(buttons)
+                        .children(trailing),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// Compact header bar showing a plugin view's dynamic `title` (when
+    /// `show_title` is true) and/or `actions` buttons (`docs/plugins.md`, 5.1).
+    pub(crate) fn render_plugin_view_header(
+        view: &Entity<PluginView>,
+        show_title: bool,
+        fallback_title: Option<&str>,
+        cx: &App,
+    ) -> Option<AnyElement> {
+        Self::render_plugin_view_header_with_trailing(view, show_title, fallback_title, None, cx)
     }
 
     /// A pane's tab of a plugin's view, or what says its plugin is missing.
@@ -330,7 +470,9 @@ impl<B: Hooks> Workbench<B> {
             .get(&(pane, tab.plugin.clone(), tab.view.clone()))
         {
             Some(view) => {
-                if let Some(bar) = self.render_plugin_permission_bar(&tab.plugin, cx) {
+                let bar = self.render_plugin_permission_bar(&tab.plugin, cx);
+                let header = Self::render_plugin_view_header(view, false, None, cx);
+                if bar.is_some() || header.is_some() {
                     v_flex()
                         .id(ElementId::NamedInteger(
                             "own-view".into(),
@@ -338,7 +480,8 @@ impl<B: Hooks> Workbench<B> {
                         ))
                         .test_support()
                         .size_full()
-                        .child(bar)
+                        .children(bar)
+                        .children(header)
                         .child(div().flex_1().min_h_0().w_full().child(view.clone()))
                         .into_any_element()
                 } else {
@@ -372,58 +515,74 @@ impl<B: Hooks> Workbench<B> {
     pub(crate) fn render_side_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         use gpui_kit::component::v_flex;
         let ((plugin, _), view) = self.plugins.side_view.as_ref()?;
-        Some(
-            if let Some(bar) = self.render_plugin_permission_bar(plugin, cx) {
-                v_flex()
-                    .id("plugin-side-view")
-                    .test_support()
-                    .size_full()
-                    .child(bar)
-                    .child(div().flex_1().min_h_0().w_full().child(view.clone()))
-                    .into_any_element()
-            } else {
-                div()
-                    .id("plugin-side-view")
-                    .test_support()
-                    .size_full()
-                    .child(view.clone())
-                    .into_any_element()
-            },
-        )
+        let bar = self.render_plugin_permission_bar(plugin, cx);
+        let header = Self::render_plugin_view_header(view, true, None, cx);
+        Some(if bar.is_some() || header.is_some() {
+            v_flex()
+                .id("plugin-side-view")
+                .test_support()
+                .size_full()
+                .children(bar)
+                .children(header)
+                .child(div().flex_1().min_h_0().w_full().child(view.clone()))
+                .into_any_element()
+        } else {
+            div()
+                .id("plugin-side-view")
+                .test_support()
+                .size_full()
+                .child(view.clone())
+                .into_any_element()
+        })
     }
 
     /// The left sidebar's view of a plugin (section 6.10).
     pub(crate) fn render_left_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         use gpui_kit::component::v_flex;
         let ((plugin, _), view) = self.plugins.left_view.as_ref()?;
-        Some(
-            if let Some(bar) = self.render_plugin_permission_bar(plugin, cx) {
-                v_flex()
-                    .id("plugin-left-view")
-                    .test_support()
-                    .size_full()
-                    .child(bar)
-                    .child(div().flex_1().min_h_0().w_full().child(view.clone()))
-                    .into_any_element()
-            } else {
-                div()
-                    .id("plugin-left-view")
-                    .test_support()
-                    .size_full()
-                    .child(view.clone())
-                    .into_any_element()
-            },
-        )
+        let bar = self.render_plugin_permission_bar(plugin, cx);
+        let header = Self::render_plugin_view_header(view, true, None, cx);
+        Some(if bar.is_some() || header.is_some() {
+            v_flex()
+                .id("plugin-left-view")
+                .test_support()
+                .size_full()
+                .children(bar)
+                .children(header)
+                .child(div().flex_1().min_h_0().w_full().child(view.clone()))
+                .into_any_element()
+        } else {
+            div()
+                .id("plugin-left-view")
+                .test_support()
+                .size_full()
+                .child(view.clone())
+                .into_any_element()
+        })
     }
 
     /// A plugin's full-screen view over the whole window; Escape returns to
     /// the window (section 6.18).
     pub(crate) fn render_fullscreen(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         use gpui_kit::component::button::{Button, ButtonVariants as _};
-        use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _};
+        use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, v_flex};
+        use gpui_kit::prelude::FluentBuilder as _;
         let view = self.plugins.fullscreen.as_ref()?;
+        let close_btn = Button::new("close-plugin-fullscreen")
+            .ghost()
+            .small()
+            .icon(IconName::Close)
+            .tooltip(crate::i18n::tr("common.close"))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.plugins.fullscreen = None;
+                cx.notify();
+            }))
+            .into_any_element();
+        let header =
+            Self::render_plugin_view_header_with_trailing(view, true, None, Some(close_btn), cx);
+        let has_header = header.is_some();
         Some(
-            div()
+            v_flex()
                 .id("plugin-fullscreen")
                 .test_support()
                 .size_full()
@@ -436,20 +595,23 @@ impl<B: Hooks> Workbench<B> {
                         cx.notify();
                     }
                 }))
-                .child(view.clone())
-                .child(
-                    div().absolute().top_3().right_3().child(
-                        Button::new("close-plugin-fullscreen")
-                            .ghost()
-                            .small()
-                            .icon(IconName::Close)
-                            .tooltip(crate::i18n::tr("common.close"))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.plugins.fullscreen = None;
-                                cx.notify();
-                            })),
-                    ),
-                )
+                .children(header)
+                .child(div().flex_1().min_h_0().w_full().child(view.clone()))
+                .when(!has_header, |this| {
+                    this.child(
+                        div().absolute().top_3().right_3().child(
+                            Button::new("close-plugin-fullscreen")
+                                .ghost()
+                                .small()
+                                .icon(IconName::Close)
+                                .tooltip(crate::i18n::tr("common.close"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.plugins.fullscreen = None;
+                                    cx.notify();
+                                })),
+                        ),
+                    )
+                })
                 .into_any_element(),
         )
     }

@@ -229,7 +229,7 @@
   {% endif %}
 {% endmacro %}
 
-<div class="journal{% if compact %} compact{% endif %}{% if embedded %} embedded{% endif %}">
+<div class="journal{% if compact %} compact{% endif %}{% if embedded %} embedded{% endif %}{% if not embedded and not compact and tab != 'trash' and tab != 'review' and layout == 'stream' and entries %} virtual-stream{% endif %}">
   {% if not compact and not embedded %}
   <aside class="side side-left">
     {{ sidebar_body("") }}
@@ -757,28 +757,17 @@
     </div>
 
     {% else %}
+    {% if not embedded and not compact and entries %}
+    <refmd-list id="entries" class="entries virtual-entries" items="entries" template="entry" key="id"></refmd-list>
+    {% else %}
     <div id="entries" class="entries">
       {% for entry in entries %}
-        {% if entry.show_pinned_header and not embedded %}
-        <div class="date-group-head">
-          <span class="pin-badge"><refmd-icon name="pin"></refmd-icon></span>
-          <span class="date-group-label">{{ t("pinned") }}</span>
-          <span class="date-group-count">· {{ pinned_visible_count }}</span>
-        </div>
-        {% elif entry.show_date_header and not embedded %}
-        <div class="date-group-head">
-          <button id="gday:{{ entry.index }}:{{ entry.date }}" class="date-group-btn" title="{{ t('filter-by-day') }}">
-            <span class="date-group-label">{{ entry.date }}</span>
-            {% if entry.date_is_today %}<span class="date-today-pill">{{ t("today") }}</span>{% endif %}
-            <span class="date-group-count">· {{ entry.date_count }}</span>
-          </button>
-        </div>
-        {% endif %}
         {% include "entry" %}
       {% else %}
       <p class="empty">{{ t(empty) }}</p>
       {% endfor %}
     </div>
+    {% endif %}
     {% endif %}
 
     {% if more and tab != 'trash' and tab != 'review' and not embedded %}

@@ -1188,12 +1188,15 @@ impl<B: Hooks> Workbench<B> {
                 // The plugin's view fills the tab, and scrolls in it.
                 Some(view) => {
                     let plugin_id = view.read(cx).plugin().to_owned();
-                    if let Some(bar) = self.render_plugin_permission_bar(&plugin_id, cx) {
+                    let bar = self.render_plugin_permission_bar(&plugin_id, cx);
+                    let header = Self::render_plugin_view_header(view, false, None, cx);
+                    if bar.is_some() || header.is_some() {
                         v_flex()
                             .id(ElementId::NamedInteger("typed".into(), u64::from(id.0)))
                             .test_support()
                             .size_full()
-                            .child(bar)
+                            .children(bar)
+                            .children(header)
                             .child(div().flex_1().min_h_0().w_full().child(view.clone()))
                             .into_any_element()
                     } else {

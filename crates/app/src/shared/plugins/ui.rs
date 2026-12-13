@@ -1142,8 +1142,33 @@ impl<B: Hooks> Workbench<B> {
     /// Follows a plugin view's changes to documents and data.
     pub(crate) fn watch_view(&mut self, view: &Entity<PluginView>, cx: &mut Context<Self>) {
         let subscription = cx.subscribe(view, |this, view, event, cx| match event {
-            // What the plugin opened shows in the next frame.
-            PluginViewEvent::Answered => cx.notify(),
+            // What the plugin opened (and any dynamic tab title) shows in the next frame.
+            PluginViewEvent::Answered => {
+                let dynamic = view
+                    .read(cx)
+                    .title()
+                    .filter(|t| !t.is_empty())
+                    .map(str::to_owned);
+                let matched_key = this
+                    .plugins
+                    .tab_views
+                    .iter()
+                    .find(|(_, existing)| *existing == &view)
+                    .map(|((pane, plugin, view_id), _)| (*pane, plugin.clone(), view_id.clone()));
+                if let Some((pane_id, plugin, view_id)) = matched_key
+                    && let Some(pane) = this.editing.layout.pane_mut(pane_id)
+                {
+                    for tab in &mut pane.tabs {
+                        if let Some(pt) = tab.plugin_view.as_mut()
+                            && pt.plugin == plugin
+                            && pt.view == view_id
+                        {
+                            pt.dynamic_title = dynamic.clone();
+                        }
+                    }
+                }
+                cx.notify();
+            }
             PluginViewEvent::AttachRequest { target } => {
                 this.pending_plugin_attach = Some((view.clone(), target.clone()));
                 cx.notify();
@@ -1715,6 +1740,18 @@ impl<B: Hooks> Workbench<B> {
                         .map(|(index, (pane, view))| {
                             // A rule separates one pane from the next, not the last
                             // from the empty space below it.
+                            let title = view
+                                .read(cx)
+                                .title()
+                                .filter(|t| !t.is_empty())
+                                .unwrap_or(&pane.title)
+                                .to_owned();
+                            let action_buttons = Self::render_plugin_action_buttons(
+                                view,
+                                "plugin-pane-action",
+                                true,
+                                cx,
+                            );
                             v_flex()
                                 .p_3()
                                 .gap_2()
@@ -1722,9 +1759,28 @@ impl<B: Hooks> Workbench<B> {
                                     this.border_t_1().border_color(cx.theme().border)
                                 })
                                 .child(
-                                    Label::new(pane.title.clone())
-                                        .text_sm()
-                                        .font_weight(FontWeight::SEMIBOLD),
+                                    h_flex()
+                                        .w_full()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_2()
+                                        .child(
+                                            div().flex_1().min_w_0().overflow_hidden().child(
+                                                Label::new(title)
+                                                    .text_sm()
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .truncate(),
+                                            ),
+                                        )
+                                        .when(!action_buttons.is_empty(), |this| {
+                                            this.child(
+                                                h_flex()
+                                                    .flex_shrink_0()
+                                                    .items_center()
+                                                    .gap_1()
+                                                    .children(action_buttons),
+                                            )
+                                        }),
                                 )
                                 .child(view.clone())
                         }),

@@ -1,5 +1,10 @@
 /* Layout Shell: True 2-Column (Left Sidebar + Main Stream) */
 .journal { display: flex; column-gap: 24px; align-items: flex-start; min-height: 100vh; padding: 20px 24px; background: transparent }
+.journal.virtual-stream { align-items: stretch; height: 100%; min-height: 0; overflow: hidden }
+.journal.virtual-stream .side-left { overflow-y: auto; max-height: 100% }
+.journal.virtual-stream .main { min-height: 0; height: 100%; overflow: hidden }
+.journal.virtual-stream .mobile-drawer { overflow-y: auto; max-height: 50%; flex-shrink: 0 }
+.journal.virtual-stream .more { flex-shrink: 0 }
 .journal.compact { min-height: 0; padding: 4px 0; column-gap: 0 }
 .journal.embedded { min-height: 0; padding: 6px 0; column-gap: 0 }
 
@@ -148,6 +153,8 @@
 
 /* Memo Cards & Hover Actions (G6) */
 .entries { display: flex; flex-direction: column; row-gap: 8px }
+.virtual-entries { flex-grow: 1; min-height: 0; width: 100% }
+.virtual-entries .entry { margin-bottom: 8px }
 .entry { display: flex; flex-direction: column; padding: 12px 16px; border: 1px solid var(--border); border-radius: 10px; background: var(--background) }
 .entry:hover { border-color: var(--ring) }
 .entry.pinned { border-color: var(--ring) }

@@ -190,7 +190,7 @@
       </div>
       <div class="bases-setting-row">
         <span class="bases-field-label">{{ t('indent_properties') }}</span>
-        <input id="list-indent:{{ cb_epoch }}" type="checkbox" {% if list_indent_properties %}checked{% endif %} />
+        <input id="list-indent" type="checkbox" {% if list_indent_properties %}checked{% endif %} />
       </div>
       {% elif view == 'kanban' %}
       <div class="bases-setting-row">
@@ -397,7 +397,7 @@
       {% for p in visible_props %}
       <div class="bases-prop-row">
         <div class="bases-prop-left">
-          <input id="prop-vis:{{ p.col_idx }}:{{ cb_epoch }}" type="checkbox" checked />
+          <input id="prop-vis:{{ p.col_idx }}" type="checkbox" checked />
           <span class="bases-prop-name">{{ p.label }}</span>
         </div>
         <div class="bases-prop-order">
@@ -415,7 +415,7 @@
       {% for p in hidden_props %}
       <div class="bases-prop-row">
         <div class="bases-prop-left">
-          <input id="prop-hid:{{ p.prop_idx }}:{{ cb_epoch }}" type="checkbox" />
+          <input id="prop-hid:{{ p.prop_idx }}" type="checkbox" />
           <span class="bases-prop-name bases-muted">{{ p.label }}</span>
         </div>
       </div>
@@ -471,7 +471,7 @@
           </form>
           {% elif cell.is_bool %}
           <div class="bases-col bases-cell-bool">
-            <input id="cb-bool:{{ cell.row_idx }}:{{ cell.col_idx }}:{{ cb_epoch }}" type="checkbox" {% if cell.checked %}checked{% endif %} {% if not cell.editable %}disabled{% endif %} />
+            <input id="cb-bool:{{ cell.row_idx }}:{{ cell.col_idx }}" type="checkbox" {% if cell.checked %}checked{% endif %} {% if not cell.editable %}disabled{% endif %} />
           </div>
           {% elif cell.editable %}
           <button id="cell:{{ cell.row_idx }}:{{ cell.col_idx }}" class="bases-col bases-cell-btn{% if cell.is_number %} bases-cell-num{% endif %}" title="{{ t('click_to_edit') }}">
@@ -556,7 +556,7 @@
               <button id="cell-cancel" class="bases-icon-btn bases-cell-cancel" type="button" title="{{ t('cancel') }}" aria-label="{{ t('cancel') }}"><refmd-icon name="x"></refmd-icon></button>
             </form>
             {% elif cell.is_bool %}
-            <input id="cb-bool:{{ cell.row_idx }}:{{ cell.col_idx }}:{{ cb_epoch }}" type="checkbox" {% if cell.checked %}checked{% endif %} {% if not cell.editable %}disabled{% endif %} />
+            <input id="cb-bool:{{ cell.row_idx }}:{{ cell.col_idx }}" type="checkbox" {% if cell.checked %}checked{% endif %} {% if not cell.editable %}disabled{% endif %} />
             {% elif cell.editable %}
             <button id="cell:{{ cell.row_idx }}:{{ cell.col_idx }}" class="bases-card-val-btn" title="{{ t('click_to_edit') }}">
               {% if cell.is_list %}

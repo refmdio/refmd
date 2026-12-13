@@ -10,7 +10,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::Hasher as _;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::ActiveTheme as _;
@@ -128,14 +128,96 @@ thread_local! {
         RefCell::new(LruCache::new(128, 16 * 1024 * 1024));
 }
 
-/// Clears cached plugin stylesheets, inline styles, templates, regexes, and
-/// sanitized SVGs (on sign-out or account switch).
+/// Bounded per-plugin diagnostic reports (template failures, markup drops,
+/// stylesheet issues) surfaced in the Plugins settings panel (`docs/plugins.md`).
+static PLUGIN_REPORTS: LazyLock<Mutex<HashMap<String, Vec<String>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+const MAX_REPORT_PLUGINS: usize = 64;
+const MAX_REPORT_LINES_PER_PLUGIN: usize = 200;
+const MAX_REPORT_LINE_BYTES: usize = 512;
+/// Maximum number of `<refmd-list>` rows cached per list (LRU-evicted).
+const MAX_LIST_ROW_CACHE: usize = 128;
+/// Maximum number of `<refmd-list>` row DOM elements allowed per rendered row.
+const MAX_LIST_ROW_ELEMENTS: usize = 2_000;
+/// Maximum number of header actions a plugin view answer may declare.
+const MAX_VIEW_ACTIONS: usize = 8;
+/// Maximum character length of a plugin view's dynamic title.
+const MAX_VIEW_TITLE_CHARS: usize = 120;
+/// Maximum character length of a plugin view header action label.
+const MAX_VIEW_ACTION_LABEL_CHARS: usize = 64;
+/// Maximum number of trigger bounds retained per view.
+const MAX_TRIGGER_BOUNDS: usize = 256;
+
+/// Records deduplicated, byte-bounded diagnostic lines for `plugin` in the
+/// shared report store.
+pub(crate) fn record_plugin_report(plugin: &str, lines: impl IntoIterator<Item = String>) {
+    let Ok(mut reports) = PLUGIN_REPORTS.lock() else {
+        return;
+    };
+    if !reports.contains_key(plugin) && reports.len() >= MAX_REPORT_PLUGINS {
+        return;
+    }
+    let bucket = reports.entry(plugin.to_owned()).or_default();
+    for raw in lines {
+        if bucket.len() >= MAX_REPORT_LINES_PER_PLUGIN {
+            break;
+        }
+        let line = helpers::truncate_report_line(raw, MAX_REPORT_LINE_BYTES);
+        if !bucket.contains(&line) {
+            bucket.push(line);
+        }
+    }
+}
+
+/// Returns recorded diagnostic report lines for `plugin`.
+pub(crate) fn plugin_report(plugin: &str) -> Vec<String> {
+    PLUGIN_REPORTS
+        .lock()
+        .ok()
+        .and_then(|reports| reports.get(plugin).cloned())
+        .unwrap_or_default()
+}
+
+/// Clears recorded diagnostic report lines for `plugin`.
+pub(crate) fn clear_plugin_report(plugin: &str) {
+    if let Ok(mut reports) = PLUGIN_REPORTS.lock() {
+        reports.remove(plugin);
+    }
+}
+
+/// Formats stylesheet report diagnostics into human-readable lines.
+fn format_style_report(report: &crate::shared::theme_style::StyleReport) -> Vec<String> {
+    use crate::shared::theme_style::Issue;
+    let mut lines = Vec::new();
+    for name in &report.unknown_names {
+        lines.push(format!("style.css: unknown part {name:?}"));
+    }
+    for (line, issue) in &report.issues {
+        let msg = match issue {
+            Issue::Selector(s) => format!("style.css:{line}: unsupported selector {s:?}"),
+            Issue::Property(p) => format!("style.css:{line}: unsupported property {p:?}"),
+            Issue::Value(v) => format!("style.css:{line}: unsupported value {v:?}"),
+            Issue::AtRule(r) => format!("style.css:{line}: unsupported at-rule {r:?}"),
+        };
+        lines.push(msg);
+    }
+    lines
+}
+
+/// Clears cached plugin stylesheets, inline styles, templates, regexes,
+/// sanitized SVGs, SVG icons, and recorded diagnostic reports (on sign-out or
+/// account switch).
 pub(crate) fn clear_caches() {
     SHEETS.with(|sheets| sheets.borrow_mut().clear());
     INLINE_STYLES.with(|inline| inline.borrow_mut().clear());
     TEMPLATES.with(|templates| templates.borrow_mut().clear());
     MARKS_REGEX.with(|regexes| regexes.borrow_mut().clear());
     SVG_IMAGE_CACHE.with(|svgs| svgs.borrow_mut().clear());
+    super::icon::clear_svg_icons();
+    if let Ok(mut reports) = PLUGIN_REPORTS.lock() {
+        reports.clear();
+    }
 }
 
 /// Returns a cached compiled regex for `<refmd-markdown marks="...">` with
@@ -477,9 +559,98 @@ pub(super) struct MarkdownEntry {
     pub(super) made: u64,
 }
 
-/// Cache key for `<refmd-list>` rendered item nodes:
-/// `(list_id, index, data_revision, template_hash, lang_hash, theme_hash)`.
-type ListItemCacheKey = (String, usize, u64, u64, u64, u64);
+/// Cached parsed nodes for a single `<refmd-list>` row.
+struct CachedListRow {
+    fingerprint: u64,
+    nodes: Rc<Vec<Node>>,
+}
+
+/// First-class virtualized store for a `<refmd-list>` element: owns the
+/// shared `Rc<Vec<Value>>` slice (no per-frame cloning), stable keys, item
+/// content hashes for minimal `ListState::splice` updates, and LRU key-scoped
+/// row fragment caches.
+struct ListStore {
+    items: Rc<Vec<Value>>,
+    keys: Vec<String>,
+    item_hashes: Vec<u64>,
+    key_to_index: HashMap<String, usize>,
+    state: ListState,
+    row_cache: HashMap<String, CachedListRow>,
+    row_lru: VecDeque<String>,
+}
+
+impl ListStore {
+    fn touch_lru(&mut self, key: &str) {
+        if let Some(pos) = self.row_lru.iter().position(|k| k == key) {
+            self.row_lru.remove(pos);
+        }
+        self.row_lru.push_back(key.to_owned());
+    }
+
+    fn insert_row_cache(&mut self, key: String, row: CachedListRow) -> Vec<String> {
+        let mut evicted = Vec::new();
+        if self.row_cache.contains_key(&key) {
+            if let Some(pos) = self.row_lru.iter().position(|k| k == &key) {
+                self.row_lru.remove(pos);
+            }
+        } else {
+            while self.row_cache.len() >= MAX_LIST_ROW_CACHE {
+                let Some(oldest) = self.row_lru.pop_front() else {
+                    break;
+                };
+                if self.row_cache.remove(&oldest).is_some() {
+                    evicted.push(oldest);
+                }
+            }
+        }
+        self.row_cache.insert(key.clone(), row);
+        self.row_lru.push_back(key);
+        evicted
+    }
+
+    fn remove_row_cache(&mut self, key: &str) {
+        if self.row_cache.remove(key).is_some()
+            && let Some(pos) = self.row_lru.iter().position(|k| k == key)
+        {
+            self.row_lru.remove(pos);
+        }
+    }
+}
+
+/// Overlay of structural metadata discovered inside cached `<refmd-list>`
+/// rows, keyed by `(list_id, item_key)` so cache hits never clone and row
+/// eviction/removal cleans up immediately.
+#[derive(Default)]
+struct RowIndexOverlay {
+    by_row: HashMap<(String, String), Rc<helpers::StructuralIndex>>,
+}
+
+impl RowIndexOverlay {
+    fn clear(&mut self) {
+        self.by_row.clear();
+    }
+
+    fn insert(&mut self, list_id: &str, item_key: &str, index: Rc<helpers::StructuralIndex>) {
+        self.by_row
+            .insert((list_id.to_owned(), item_key.to_owned()), index);
+    }
+
+    fn remove(&mut self, row_key: &(String, String)) {
+        self.by_row.remove(row_key);
+    }
+
+    fn retain_live(&mut self, stores: &HashMap<String, ListStore>) {
+        self.by_row.retain(|(list_id, item_key), _| {
+            stores
+                .get(list_id)
+                .is_some_and(|store| store.key_to_index.contains_key(item_key))
+        });
+    }
+}
+
+/// Cached pre-serialized parent context for `<refmd-list>` row templates:
+/// `(data_revision, markup_revision, minijinja_value, hash)`.
+type ParentListContext = (u64, u64, minijinja::Value, u64);
 
 pub struct PluginView {
     host: Host,
@@ -519,14 +690,21 @@ pub struct PluginView {
     style_memo: RefCell<StyleMemo>,
     /// Structural index rebuilt once per `markup_revision`.
     structural_index: helpers::StructuralIndex,
+    /// Structural overlay populated by rendered `<refmd-list>` rows.
+    row_overlay: RowIndexOverlay,
     markup: Vec<Node>,
     /// Incremented whenever `self.markup` changes (full answer or partial
     /// update) so `sync_fields`, `structural_index`, and `tick` skip full-tree
     /// scans on idle frames.
     markup_revision: u64,
     synced_markup_revision: u64,
-    /// Cached parsed nodes for `<refmd-list>` rows.
-    list_item_cache: RefCell<HashMap<ListItemCacheKey, Vec<Node>>>,
+    /// Cached parent context map for `<refmd-list>` row templates.
+    parent_list_ctx: RefCell<ParentListContext>,
+    /// Field, markdown, and details IDs owned by rendered `<refmd-list>` rows,
+    /// keyed by `(list_id, item_key)` so removed rows clean up cleanly.
+    row_owned_fields: HashMap<(String, String), HashSet<String>>,
+    row_owned_markdowns: HashMap<(String, String), HashSet<String>>,
+    row_owned_details: HashMap<(String, String), HashSet<String>>,
     /// The data of the last whole view, which `refmd-list` draws its items
     /// from.
     data: Value,
@@ -534,9 +712,10 @@ pub struct PluginView {
     /// plugin answer (used by `PluginCanvas` to avoid reverting local edits
     /// against stale data while an async event is in flight).
     pub(super) data_revision: u64,
-    /// A tab's title and the pane header's buttons, from the answer.
+    /// A tab's title and the pane header's buttons, from the answer (parsed
+    /// and sanitized once in `answer()`, never per frame).
     title: Option<String>,
-    actions: Vec<(String, String, Value)>,
+    actions: Vec<(String, String, Option<super::icon::PluginIcon>)>,
     fields: HashMap<String, Field>,
     /// Trailing 100 ms debounce timers for `data-events="input"` fields.
     input_debounce: HashMap<String, (String, Task<()>)>,
@@ -549,7 +728,23 @@ pub struct PluginView {
     fired_timers: HashSet<String>,
     focus: RefCell<HashMap<String, FocusHandle>>,
     scrolls: RefCell<HashMap<String, ScrollHandle>>,
-    lists: RefCell<HashMap<String, ListState>>,
+    list_stores: RefCell<HashMap<String, ListStore>>,
+    /// Click-opened floating popover: `(popover_id, trigger_key, fallback_bounds)`.
+    open_popover: Option<(String, String, Bounds<Pixels>)>,
+    /// Hover-opened floating popover: `(popover_id, trigger_key, fallback_bounds)`.
+    hovered_popover: Option<(String, String, Bounds<Pixels>)>,
+    /// Focus-opened floating popover (`data-hover` while focus is inside trigger).
+    focus_popover: Option<(String, String, Bounds<Pixels>)>,
+    /// Trigger key whose focus-opened popover was explicitly dismissed by Escape.
+    dismissed_focus_popover: Option<String>,
+    /// Recorded trigger bounds for `popovertarget` and `data-hover` elements.
+    trigger_bounds: Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
+    /// Focus handle for active popovers so Escape closes reliably.
+    popover_focus: FocusHandle,
+    /// Guard forbidding recursive nested `<refmd-list>` inside list rows.
+    in_list_row: Cell<bool>,
+    /// Set during `render()` when a one-shot `wanted_scroll` DOM target matched.
+    scroll_matched_this_frame: Cell<bool>,
     /// The element to focus or scroll to once drawn.
     wanted_focus: Option<String>,
     wanted_scroll: Option<String>,
@@ -648,7 +843,14 @@ impl PluginView {
             .iter()
             .map(|(name, error)| format!("the template {name} could not be read: {error}"))
             .collect();
+        if let Some(sheet) = &plugin_sheet {
+            report.extend(format_style_report(sheet.report()));
+        }
         report.dedup();
+        if !report.is_empty() {
+            record_plugin_report(&plugin, report.iter().cloned());
+        }
+        let popover_focus = cx.focus_handle();
         let instance = format!(
             "{}",
             NEXT_INSTANCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
@@ -693,10 +895,14 @@ impl PluginView {
             official_document_view,
             style_memo: RefCell::default(),
             structural_index: helpers::StructuralIndex::default(),
+            row_overlay: RowIndexOverlay::default(),
             markup: Vec::new(),
             markup_revision: 0,
             synced_markup_revision: 0,
-            list_item_cache: RefCell::default(),
+            parent_list_ctx: RefCell::new((u64::MAX, u64::MAX, minijinja::Value::UNDEFINED, 0)),
+            row_owned_fields: HashMap::new(),
+            row_owned_markdowns: HashMap::new(),
+            row_owned_details: HashMap::new(),
             data: Value::Null,
             data_revision: 0,
             title: None,
@@ -710,7 +916,15 @@ impl PluginView {
             fired_timers: HashSet::new(),
             focus: RefCell::default(),
             scrolls: RefCell::default(),
-            lists: RefCell::default(),
+            list_stores: RefCell::default(),
+            open_popover: None,
+            hovered_popover: None,
+            focus_popover: None,
+            dismissed_focus_popover: None,
+            trigger_bounds: Rc::default(),
+            popover_focus,
+            in_list_row: Cell::new(false),
+            scroll_matched_this_frame: Cell::new(false),
             wanted_focus: None,
             wanted_scroll: None,
             drop_children: Rc::default(),
@@ -1009,6 +1223,17 @@ impl PluginView {
         &self.instance
     }
 
+    /// Dynamic title returned by the plugin's view answer (section 5.1).
+    pub fn title(&self) -> Option<&str> {
+        self.title.as_deref()
+    }
+
+    /// Header action buttons returned by the plugin's view answer (section 5.1):
+    /// `(action_id, sanitized_title, parsed_icon)`.
+    pub fn actions(&self) -> &[(String, String, Option<super::icon::PluginIcon>)] {
+        &self.actions
+    }
+
     /// What each request gives the plugin: the view's document, and the
     /// workspace shown for a view of its own.
     fn give(&self, params: &mut Value) {
@@ -1081,6 +1306,15 @@ impl PluginView {
         self.input_debounce.clear();
         self.fired_visible.clear();
         self.fired_timers.clear();
+        self.open_popover = None;
+        self.hovered_popover = None;
+        self.focus_popover = None;
+        self.dismissed_focus_popover = None;
+        self.wanted_focus = None;
+        self.wanted_scroll = None;
+        self.title = None;
+        self.actions.clear();
+        self.row_overlay.clear();
     }
 
     /// Refreshes cached manifest templates, plugin stylesheet, and official
@@ -1108,6 +1342,9 @@ impl PluginView {
             });
         if sheet_changed {
             self.style_memo.borrow_mut().initialized = false;
+            if let Some(sheet) = &self.plugin_sheet {
+                self.note(format_style_report(sheet.report()));
+            }
         }
     }
 
@@ -1125,6 +1362,22 @@ impl PluginView {
     #[cfg(test)]
     pub fn markup(&self) -> &[Node] {
         &self.markup
+    }
+
+    /// Root markup plus all currently cached virtualized `<refmd-list>` row
+    /// nodes, in list order, for integration tests.
+    #[cfg(test)]
+    pub fn all_rendered_nodes(&self) -> Vec<Node> {
+        let mut out = self.markup.clone();
+        let stores = self.list_stores.borrow();
+        for store in stores.values() {
+            for key in &store.keys {
+                if let Some(row) = store.row_cache.get(key) {
+                    out.extend(row.nodes.iter().cloned());
+                }
+            }
+        }
+        out
     }
 
     /// The text of the markup, for tests.
@@ -1180,12 +1433,291 @@ impl PluginView {
         }
     }
 
-    fn note(&mut self, lines: impl IntoIterator<Item = String>) {
-        for line in lines {
-            if !self.report.contains(&line) && self.report.len() < 200 {
-                self.report.push(line);
+    pub(super) fn note(&mut self, lines: impl IntoIterator<Item = String>) {
+        let mut recorded = Vec::new();
+        for raw in lines {
+            let line = helpers::truncate_report_line(raw, MAX_REPORT_LINE_BYTES);
+            if !self.report.contains(&line) && self.report.len() < MAX_REPORT_LINES_PER_PLUGIN {
+                self.report.push(line.clone());
+            }
+            recorded.push(line);
+        }
+        if !recorded.is_empty() {
+            record_plugin_report(&self.plugin, recorded);
+        }
+    }
+
+    /// Resolves a menu's items from either root markup or cached `<refmd-list>` rows.
+    pub(super) fn menu_for(&self, id: &str) -> Option<&Vec<Option<(String, String)>>> {
+        self.structural_index.menus.get(id).or_else(|| {
+            self.row_overlay
+                .by_row
+                .values()
+                .find_map(|idx| idx.menus.get(id))
+        })
+    }
+
+    /// Resolves a popover element from either root markup or cached `<refmd-list>` rows.
+    pub(super) fn popover_for(&self, id: &str) -> Option<&Element> {
+        self.structural_index.popovers.get(id).or_else(|| {
+            self.row_overlay
+                .by_row
+                .values()
+                .find_map(|idx| idx.popovers.get(id))
+        })
+    }
+
+    /// Resolves a control's accessible label from root markup or cached `<refmd-list>` rows.
+    pub(super) fn label_for(&self, id: &str) -> Option<&str> {
+        self.structural_index
+            .labels
+            .get(id)
+            .or_else(|| {
+                self.row_overlay
+                    .by_row
+                    .values()
+                    .find_map(|idx| idx.labels.get(id))
+            })
+            .map(String::as_str)
+    }
+
+    /// Resolves an element's enclosing form from root markup or cached `<refmd-list>` rows.
+    pub(super) fn form_for(&self, id: &str) -> Option<&str> {
+        self.structural_index
+            .forms
+            .get(id)
+            .or_else(|| {
+                self.row_overlay
+                    .by_row
+                    .values()
+                    .find_map(|idx| idx.forms.get(id))
+            })
+            .map(String::as_str)
+    }
+
+    /// Resolves an element's structural path from root markup or cached `<refmd-list>` rows.
+    pub(super) fn id_path_for(&self, id: &str) -> Option<Vec<usize>> {
+        self.structural_index
+            .id_paths
+            .get(id)
+            .or_else(|| {
+                self.row_overlay
+                    .by_row
+                    .values()
+                    .find_map(|idx| idx.id_paths.get(id))
+            })
+            .cloned()
+    }
+
+    /// Resolves radio group peer IDs from root markup and cached `<refmd-list>` rows.
+    pub(super) fn radio_group_for(&self, group: &str) -> Vec<String> {
+        let mut out = self
+            .structural_index
+            .radio_groups
+            .get(group)
+            .cloned()
+            .unwrap_or_default();
+        for idx in self.row_overlay.by_row.values() {
+            if let Some(extra) = idx.radio_groups.get(group) {
+                for id in extra {
+                    if !out.contains(id) {
+                        out.push(id.clone());
+                    }
+                }
             }
         }
+        out
+    }
+
+    /// Whether `id` declared `data-events="input"` in root markup or a cached list row.
+    pub(super) fn has_input_event(&self, id: &str) -> bool {
+        self.structural_index.input_event_ids.contains(id)
+            || self
+                .row_overlay
+                .by_row
+                .values()
+                .any(|idx| idx.input_event_ids.contains(id))
+    }
+
+    /// Returns the cached pre-serialized parent context for `<refmd-list>` row
+    /// templates, stripping each `<refmd-list>` `items` dot-path (preserving
+    /// sibling keys on nested objects) so large collections are never cloned or
+    /// re-serialized per row.
+    pub(super) fn parent_list_context(&self) -> (minijinja::Value, u64) {
+        {
+            let cached = self.parent_list_ctx.borrow();
+            if cached.0 == self.data_revision && cached.1 == self.markup_revision {
+                return (cached.2.clone(), cached.3);
+            }
+        }
+        let mut map = match &self.data {
+            Value::Object(obj) => {
+                let single_roots: HashSet<&str> = self
+                    .structural_index
+                    .list_specs
+                    .iter()
+                    .filter(|s| !s.items_path.contains('.'))
+                    .map(|s| s.items_path.as_str())
+                    .collect();
+                let mut m = serde_json::Map::with_capacity(obj.len());
+                for (k, v) in obj {
+                    if !single_roots.contains(k.as_str()) {
+                        m.insert(k.clone(), v.clone());
+                    }
+                }
+                m
+            }
+            _ => serde_json::Map::new(),
+        };
+        for spec in &self.structural_index.list_specs {
+            if spec.items_path.contains('.') {
+                helpers::remove_dot_path(&mut map, &spec.items_path);
+            }
+        }
+        let hash = helpers::hash_json_map(&map);
+        let mj_value = minijinja::Value::from(minijinja::value::Serde(&map));
+        *self.parent_list_ctx.borrow_mut() = (
+            self.data_revision,
+            self.markup_revision,
+            mj_value.clone(),
+            hash,
+        );
+        (mj_value, hash)
+    }
+
+    /// Records a trigger element's painted bounds with a strict entry cap.
+    pub(super) fn record_trigger_bounds(
+        map: &Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
+        key: &str,
+        bounds: Bounds<Pixels>,
+    ) {
+        let mut m = map.borrow_mut();
+        if !m.contains_key(key) && m.len() >= MAX_TRIGGER_BOUNDS {
+            m.clear();
+        }
+        m.insert(key.to_owned(), bounds);
+    }
+
+    /// Renders an active click-opened or hover/focus-opened floating `popover`
+    /// above the view beside its trigger via GPUI `deferred(anchored(...))`,
+    /// strictly clamped in size and stripped of CSS positioning so untrusted
+    /// plugins cannot spoof or occlude host window chrome (C10 / N20).
+    fn render_active_popover(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (is_click_open, popover_id, trigger_key, fallback) =
+            if let Some((id, tk, bounds)) = &self.open_popover {
+                (true, id.clone(), tk.clone(), *bounds)
+            } else if let Some((id, tk, bounds)) = &self.hovered_popover {
+                (false, id.clone(), tk.clone(), *bounds)
+            } else if let Some((id, tk, bounds)) = &self.focus_popover {
+                (false, id.clone(), tk.clone(), *bounds)
+            } else {
+                return None;
+            };
+        let element = self.popover_for(&popover_id)?.clone();
+        let trigger = self
+            .trigger_bounds
+            .borrow()
+            .get(&trigger_key)
+            .copied()
+            .unwrap_or(fallback);
+        let mut steps = Vec::with_capacity(8);
+        let mut path = vec![usize::MAX - 1, hash_of(&popover_id) as usize];
+        steps.push(self.step(&element, &path, true, true));
+        let style = self.style_of(&steps, BASE_FONT, cx);
+        let font = style
+            .font_size
+            .or(style.font_size_em.map(|em| em * BASE_FONT))
+            .unwrap_or(BASE_FONT);
+        let flex = matches!(style.display, Some(CssDisplay::Flex | CssDisplay::Grid));
+        let children = self.flow_as_with(
+            &element.children,
+            &mut steps,
+            &mut path,
+            font,
+            false,
+            flex,
+            None,
+            cx,
+        );
+        let mut refinement = StyleRefinement::default();
+        crate::shared::theme_parts::refine(&mut refinement, &style, cx);
+        // Strip positioning overrides so plugin CSS cannot escape the anchor.
+        refinement.position = None;
+        refinement.inset = Default::default();
+        let (view_w, view_h) = self.size.get();
+        let max_w = view_w.clamp(240., 480.);
+        let max_h = view_h.clamp(200., 420.);
+        let theme = cx.theme();
+        let mut card = div()
+            .id(SharedString::from(format!(
+                "{}:popover:{popover_id}",
+                self.id
+            )))
+            .test_support()
+            .occlude()
+            .p_2()
+            .rounded(theme.radius)
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.popover)
+            .text_color(theme.popover_foreground)
+            .shadow_md()
+            .role(Role::Dialog)
+            .children(children);
+        card.style().refine(&refinement);
+        // Enforce hard dimension & clip bounds AFTER CSS refinement so no
+        // untrusted popover can occlude host chrome (C10 / N20).
+        card = card
+            .max_w(px(max_w))
+            .max_h(px(max_h))
+            .overflow_hidden()
+            .track_focus(&self.popover_focus)
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape"
+                    && (this.open_popover.is_some()
+                        || this.hovered_popover.is_some()
+                        || this.focus_popover.is_some())
+                {
+                    if let Some((_, tk, _)) = this.focus_popover.take() {
+                        this.dismissed_focus_popover = Some(tk);
+                    }
+                    this.open_popover = None;
+                    this.hovered_popover = None;
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }));
+        if is_click_open {
+            let trigger_rect = trigger;
+            card =
+                card.on_mouse_down_out(cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    if trigger_rect.size.width > px(0.)
+                        && trigger_rect.size.height > px(0.)
+                        && trigger_rect.contains(&event.position)
+                    {
+                        return;
+                    }
+                    if this.open_popover.is_some() {
+                        this.open_popover = None;
+                        cx.notify();
+                    }
+                }));
+        }
+        let anchor_pos = if trigger.size.width > px(0.) || trigger.size.height > px(0.) {
+            point(trigger.origin.x, trigger.bottom() + px(4.))
+        } else {
+            trigger.origin
+        };
+        Some(
+            deferred(
+                anchored()
+                    .position(anchor_pos)
+                    .snap_to_window_with_margin(px(8.))
+                    .child(card),
+            )
+            .with_priority(1)
+            .into_any_element(),
+        )
     }
 }
 
@@ -1201,6 +1733,21 @@ impl Render for PluginView {
         self.ensure_index();
         self.sync_fields(window, cx);
         self.tick(cx);
+        // Dismiss any active popover whose element disappeared after an update.
+        if let Some((id, _, _)) = &self.open_popover
+            && self.popover_for(id).is_none()
+        {
+            self.open_popover = None;
+        }
+        if let Some((id, _, _)) = &self.hovered_popover
+            && self.popover_for(id).is_none()
+        {
+            self.hovered_popover = None;
+        }
+        // Fulfill `scroll` updates targeting a `<refmd-list>` item key or list id
+        // immediately before rendering; DOM element scroll targets are resolved
+        // via a one-shot prepaint bounds hook in `boxed_with`.
+        self.resolve_immediate_scroll();
         self.focused_field = self
             .fields
             .iter()
@@ -1209,24 +1756,73 @@ impl Render for PluginView {
         self.focused_path = self
             .focused_field
             .as_deref()
-            .and_then(|id| self.structural_index.id_paths.get(id).cloned());
+            .and_then(|id| self.id_path_for(id));
         self.prepare_frame_styles(cx);
-        let size = self.size.clone();
-        let resize_view = cx.entity().downgrade();
-        let mut steps = Vec::with_capacity(16);
-        let mut path = Vec::with_capacity(16);
-        let children = self.flow_with(&self.markup, &mut steps, &mut path, BASE_FONT, false, cx);
-        if let Some(target) = self.wanted_scroll.take()
-            && let Some(handle) = self.focus.borrow().get(&target)
-        {
-            let _ = handle;
-        }
-        // Views that fill their place scroll in it, and are measured by it.
         let fills = matches!(
             self.place,
             "document" | "tab" | "sidebar" | "left" | "preview" | "fullscreen" | "attachment"
         );
         let inline_place = matches!(self.place, "status" | "widget" | "inline");
+        let has_virtual_list = self.structural_index.has_virtual_list;
+        let root_scroll = (fills && !has_virtual_list).then_some(&self.scroll);
+        self.scroll_matched_this_frame.set(false);
+        let size = self.size.clone();
+        let resize_view = cx.entity().downgrade();
+        let mut steps = Vec::with_capacity(16);
+        let mut path = Vec::with_capacity(16);
+        let children = self.flow_with(
+            &self.markup,
+            &mut steps,
+            &mut path,
+            BASE_FONT,
+            false,
+            root_scroll,
+            cx,
+        );
+        // If `wanted_scroll` targeted a DOM element that was hidden/collapsed
+        // during this frame, clear it so it doesn't jump unexpectedly later.
+        if self.wanted_scroll.is_some() && !self.scroll_matched_this_frame.get() {
+            self.wanted_scroll = None;
+        }
+        // Update focus-driven `data-hover` popover (`docs/plugins.md`, 5.7).
+        let active_focus_hover: Option<(String, String, Bounds<Pixels>)> = {
+            let focus_map = self.focus.borrow();
+            let bounds_map = self.trigger_bounds.borrow();
+            let check_triggers = |triggers: &[(String, String)]| {
+                triggers.iter().find_map(|(trigger_id, pop_id)| {
+                    let handle = focus_map.get(trigger_id)?;
+                    if !handle.contains_focused(window, cx) {
+                        return None;
+                    }
+                    self.popover_for(pop_id)?;
+                    let bounds = bounds_map.get(trigger_id).copied().unwrap_or_default();
+                    Some((pop_id.clone(), trigger_id.clone(), bounds))
+                })
+            };
+            check_triggers(&self.structural_index.hover_triggers).or_else(|| {
+                self.row_overlay
+                    .by_row
+                    .values()
+                    .find_map(|idx| check_triggers(&idx.hover_triggers))
+            })
+        };
+        match active_focus_hover {
+            Some((pop_id, tk, bounds)) => {
+                if self.dismissed_focus_popover.as_deref() == Some(tk.as_str()) {
+                    self.focus_popover = None;
+                } else {
+                    self.focus_popover = Some((pop_id, tk, bounds));
+                }
+            }
+            None => {
+                self.focus_popover = None;
+                self.dismissed_focus_popover = None;
+            }
+        }
+        let popover = self.render_active_popover(cx);
+        let has_any_popover = self.open_popover.is_some()
+            || self.hovered_popover.is_some()
+            || self.focus_popover.is_some();
         let (uses_vp, media_bps, cur_bucket) = {
             let memo = self.style_memo.borrow();
             (
@@ -1239,10 +1835,30 @@ impl Render for PluginView {
             .id(self.id.clone())
             .test_support()
             .when(!inline_place, |this| this.w_full())
-            .when(fills, |this| {
+            .when(fills && !has_virtual_list, |this| {
                 this.size_full()
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
+            })
+            .when(fills && has_virtual_list, |this| {
+                this.size_full().flex().flex_col().overflow_hidden()
+            })
+            .when(has_any_popover, |this| {
+                this.on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                    if event.keystroke.key == "escape"
+                        && (this.open_popover.is_some()
+                            || this.hovered_popover.is_some()
+                            || this.focus_popover.is_some())
+                    {
+                        if let Some((_, tk, _)) = this.focus_popover.take() {
+                            this.dismissed_focus_popover = Some(tk);
+                        }
+                        this.open_popover = None;
+                        this.hovered_popover = None;
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                }))
             })
             .text_size(px(BASE_FONT * f32::from(cx.theme().font_size) / 16.))
             .child(
@@ -1285,9 +1901,13 @@ impl Render for PluginView {
             .child(
                 div()
                     .when(!inline_place, |this| this.w_full())
-                    .when(fills, |this| this.min_h_full())
+                    .when(fills && !has_virtual_list, |this| this.min_h_full())
+                    .when(fills && has_virtual_list, |this| {
+                        this.flex_1().min_h_0().flex().flex_col()
+                    })
                     .children(children),
             )
+            .when_some(popover, |this, popover| this.child(popover))
             .when_some(self.error.clone(), |this, error| {
                 this.child(
                     div()

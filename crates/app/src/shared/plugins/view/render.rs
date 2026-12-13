@@ -349,6 +349,7 @@ impl PluginView {
 
     /// Draws `nodes` as the content of a box: blocks one under the other,
     /// and runs of text and inline elements as lines.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn flow_with(
         &self,
         nodes: &[Node],
@@ -356,14 +357,16 @@ impl PluginView {
         path: &mut Vec<usize>,
         font: f32,
         pre: bool,
+        scroll_ctx: Option<&ScrollHandle>,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        self.flow_as_with(nodes, steps, path, font, pre, false, cx)
+        self.flow_as_with(nodes, steps, path, font, pre, false, scroll_ctx, cx)
     }
 
     /// Draws the body children of a `<details>` element (skipping `<summary>`)
     /// without cloning nodes or shifting `path` child indices relative to
     /// [`StructuralIndex`].
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn flow_details_body(
         &self,
         nodes: &[Node],
@@ -371,9 +374,10 @@ impl PluginView {
         path: &mut Vec<usize>,
         font: f32,
         pre: bool,
+        scroll_ctx: Option<&ScrollHandle>,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        self.flow_as_inner(nodes, steps, path, font, pre, false, true, cx)
+        self.flow_as_inner(nodes, steps, path, font, pre, false, true, scroll_ctx, cx)
     }
 
     /// Draws `nodes` as the content of a box; in a flex container, each
@@ -387,9 +391,10 @@ impl PluginView {
         font: f32,
         pre: bool,
         items: bool,
+        scroll_ctx: Option<&ScrollHandle>,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        self.flow_as_inner(nodes, steps, path, font, pre, items, false, cx)
+        self.flow_as_inner(nodes, steps, path, font, pre, items, false, scroll_ctx, cx)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -402,9 +407,18 @@ impl PluginView {
         pre: bool,
         items: bool,
         skip_summary: bool,
+        scroll_ctx: Option<&ScrollHandle>,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let skipped = |node: &Node| matches!(node, Node::Element(el) if el.tag == "refmd-menu" || (skip_summary && el.tag == "summary"));
+        let skipped = |node: &Node| {
+            matches!(
+                node,
+                Node::Element(el)
+                    if el.tag == "refmd-menu"
+                        || el.has("popover")
+                        || (skip_summary && el.tag == "summary")
+            )
+        };
         let count = nodes
             .iter()
             .filter(|node| matches!(node, Node::Element(_)) && !skipped(node))
@@ -435,6 +449,7 @@ impl PluginView {
                             position == 0,
                             position.saturating_add(1) == count,
                             ordinal,
+                            scroll_ctx,
                             cx,
                         ));
                         path.pop();
@@ -489,7 +504,7 @@ impl PluginView {
             };
             if block {
                 if !run.is_empty() {
-                    out.extend(self.line_with(&run, steps, path, font, pre, count, cx));
+                    out.extend(self.line_with(&run, steps, path, font, pre, count, scroll_ctx, cx));
                     run.clear();
                 }
                 if let Node::Element(element) = node {
@@ -509,6 +524,7 @@ impl PluginView {
                         elem_pos == 0,
                         elem_pos.saturating_add(1) == count,
                         ordinal,
+                        scroll_ctx,
                         cx,
                     ));
                     path.pop();
@@ -518,7 +534,7 @@ impl PluginView {
             }
         }
         if !run.is_empty() {
-            out.extend(self.line_with(&run, steps, path, font, pre, count, cx));
+            out.extend(self.line_with(&run, steps, path, font, pre, count, scroll_ctx, cx));
         }
         out
     }
@@ -535,6 +551,7 @@ impl PluginView {
         font: f32,
         pre: bool,
         count: usize,
+        scroll_ctx: Option<&ScrollHandle>,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let textual = run.iter().all(|(child_idx, _, node)| match node {
@@ -602,8 +619,11 @@ impl PluginView {
                     let Some(target) = targets.get(index).cloned() else {
                         return;
                     };
-                    view.update(cx, |this, cx| this.activate_link(&target, window, cx))
-                        .ok();
+                    let mods = modifiers_list(&window.modifiers());
+                    view.update(cx, |this, cx| {
+                        this.activate_link_with_modifiers(&target, mods, window, cx)
+                    })
+                    .ok();
                 })
                 .into_any_element(),
             );
@@ -627,6 +647,7 @@ impl PluginView {
                         *position == 0,
                         position.saturating_add(1) == count,
                         0,
+                        scroll_ctx,
                         cx,
                     );
                     path.pop();
@@ -767,15 +788,16 @@ impl PluginView {
     }
 
     /// A link or a clickable span was clicked.
-    pub(super) fn activate_link(
+    pub(super) fn activate_link_with_modifiers(
         &mut self,
         target: &str,
+        modifiers: Vec<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match target.strip_prefix("href:") {
             Some(href) => self.follow(href, window, cx),
-            None => self.press(target, cx),
+            None => self.press_with_modifiers(target, modifiers, cx),
         }
     }
 
@@ -874,11 +896,15 @@ impl PluginView {
         first: bool,
         last: bool,
         li_ordinal: usize,
+        scroll_ctx: Option<&ScrollHandle>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         steps.push(self.step(element, path, first, last));
         let style = self.style_of(steps, parent_font, cx);
-        if style.display == Some(CssDisplay::None) || element.has("hidden") {
+        if style.display == Some(CssDisplay::None)
+            || element.has("hidden")
+            || element.has("popover")
+        {
             steps.pop();
             return div().into_any_element();
         }
@@ -910,6 +936,7 @@ impl PluginView {
                 path,
                 font,
                 pre,
+                scroll_ctx,
                 cx,
             ),
             "input" => self.input(element, refinement, cx),
@@ -939,7 +966,9 @@ impl PluginView {
             "refmd-menu" => div().into_any_element(),
             "refmd-editor" => self.textarea(element, refinement, cx),
             "refmd-canvas" => self.canvas(element, element_id, refinement, cx),
-            "details" => self.details(element, element_id, refinement, steps, path, font, pre, cx),
+            "details" => self.details(
+                element, element_id, refinement, steps, path, font, pre, scroll_ctx, cx,
+            ),
             "hr" => {
                 let mut rule = div().w_full();
                 rule.style().refine(&refinement);
@@ -959,6 +988,7 @@ impl PluginView {
                 pre,
                 &style,
                 li_ordinal,
+                scroll_ctx,
                 cx,
             ),
         };
@@ -1008,6 +1038,7 @@ impl PluginView {
         pre: bool,
         style: &PartStyle,
         li_ordinal: usize,
+        scroll_ctx: Option<&ScrollHandle>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let InteractiveStyles {
@@ -1017,7 +1048,32 @@ impl PluginView {
         } = styles;
         let id = element.id().map(str::to_owned);
         let flex = matches!(style.display, Some(CssDisplay::Flex | CssDisplay::Grid));
-        let mut children = self.flow_as_with(&element.children, steps, path, font, pre, flex, cx);
+        let scroll_x = matches!(
+            style.overflow_x,
+            Some(crate::shared::theme_values::Overflow::Scroll)
+        );
+        let scroll_y = matches!(
+            style.overflow_y,
+            Some(crate::shared::theme_values::Overflow::Scroll)
+        );
+        let own_scroll = (scroll_y || scroll_x)
+            .then(|| id.as_deref().map(|id| self.scroll_handle(id)))
+            .flatten();
+        let child_scroll = if scroll_y {
+            own_scroll.as_ref().or(scroll_ctx)
+        } else {
+            scroll_ctx
+        };
+        let mut children = self.flow_as_with(
+            &element.children,
+            steps,
+            path,
+            font,
+            pre,
+            flex,
+            child_scroll,
+            cx,
+        );
         // A list item's marker.
         if element.tag == "li" && steps.len() >= 2 {
             let parent_style = self.style_of(&steps[..steps.len() - 1], font, cx);
@@ -1095,25 +1151,100 @@ impl PluginView {
         let mut custom_menu_items: Option<Vec<Option<(String, String)>>> = None;
         let mut lazy_drag_menu: Option<(String, String)> = None;
 
+        // Hover & focus-triggered floating popover (`data-hover="<popover-id>"`).
+        if let Some(hover_id) = element
+            .attribute("data-hover")
+            .filter(|target| self.popover_for(target).is_some())
+            .map(str::to_owned)
+        {
+            let tk = id
+                .clone()
+                .unwrap_or_else(|| format!("hover:{}", hash_of(&path)));
+            let bounds_map = self.trigger_bounds.clone();
+            let measured = tk.clone();
+            let bounds_read = self.trigger_bounds.clone();
+            let tk_hover = tk.clone();
+            if let Some(id) = &id {
+                let focus = self.focus_handle(id, cx);
+                container = container.track_focus(&focus);
+            }
+            container = container
+                .relative()
+                .child(
+                    canvas(
+                        |_, _, _| {},
+                        move |bounds, _, _, _| {
+                            Self::record_trigger_bounds(&bounds_map, &measured, bounds);
+                        },
+                    )
+                    .absolute()
+                    .size_full(),
+                )
+                .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                    if *hovered {
+                        let bounds = bounds_read
+                            .borrow()
+                            .get(&tk_hover)
+                            .copied()
+                            .unwrap_or_default();
+                        this.hovered_popover = Some((hover_id.clone(), tk_hover.clone(), bounds));
+                        cx.notify();
+                    } else if this
+                        .hovered_popover
+                        .as_ref()
+                        .is_some_and(|(open, _, _)| open == &hover_id)
+                    {
+                        this.hovered_popover = None;
+                        cx.notify();
+                    }
+                }));
+        }
+
         if let Some(id) = &id {
+            // One-shot `scroll` update targeting this element in its real
+            // enclosing scroll container (nested `overflow-y: scroll` or root).
+            if self.wanted_scroll.as_deref() == Some(id.as_str()) {
+                self.scroll_matched_this_frame.set(true);
+                if let Some(scroll_handle) = scroll_ctx.cloned() {
+                    let view = cx.entity().downgrade();
+                    let target_id = id.clone();
+                    container = container.relative().child(
+                        canvas(
+                            |_, _, _| {},
+                            move |bounds, _, _, cx| {
+                                let container_bounds = scroll_handle.bounds();
+                                let current = scroll_handle.offset();
+                                let delta_y = bounds.origin.y - container_bounds.origin.y;
+                                let next_y = (current.y - delta_y).min(px(0.));
+                                scroll_handle.set_offset(point(current.x, next_y));
+                                let target_id = target_id.clone();
+                                view.update(cx, |this, cx| {
+                                    if this.wanted_scroll.as_deref() == Some(target_id.as_str()) {
+                                        this.wanted_scroll = None;
+                                        cx.notify();
+                                    }
+                                })
+                                .ok();
+                            },
+                        )
+                        .absolute()
+                        .size_full(),
+                    );
+                } else {
+                    // No scrollable ancestor is attached (e.g. non-`fills` dialog
+                    // or unscrollable pane); mark unmatched so `render()` clears it.
+                    self.scroll_matched_this_frame.set(false);
+                }
+            }
             // Scrolling (x, y, or both), kept by identifier.
-            let scroll_x = matches!(
-                style.overflow_x,
-                Some(crate::shared::theme_values::Overflow::Scroll)
-            );
-            let scroll_y = matches!(
-                style.overflow_y,
-                Some(crate::shared::theme_values::Overflow::Scroll)
-            );
-            if scroll_x && scroll_y {
-                let handle = self.scroll_handle(id);
-                container = container.overflow_scroll().track_scroll(&handle);
-            } else if scroll_y {
-                let handle = self.scroll_handle(id);
-                container = container.overflow_y_scroll().track_scroll(&handle);
-            } else if scroll_x {
-                let handle = self.scroll_handle(id);
-                container = container.overflow_x_scroll().track_scroll(&handle);
+            if let Some(handle) = own_scroll {
+                if scroll_x && scroll_y {
+                    container = container.overflow_scroll().track_scroll(&handle);
+                } else if scroll_y {
+                    container = container.overflow_y_scroll().track_scroll(&handle);
+                } else if scroll_x {
+                    container = container.overflow_x_scroll().track_scroll(&handle);
+                }
             }
             let clickable = events.iter().any(|event| event == "click") || element.tag == "summary";
             if clickable {
@@ -1128,12 +1259,24 @@ impl PluginView {
                         this.role(Role::Button)
                     })
                     .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.event(&target, "click", click_val.clone(), cx);
+                    .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                        this.event_with_modifiers(
+                            &target,
+                            "click",
+                            click_val.clone(),
+                            modifiers_list(&event.modifiers()),
+                            cx,
+                        );
                     }))
                     .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
                         if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                            this.event(&keyed, "click", key_val.clone(), cx);
+                            this.event_with_modifiers(
+                                &keyed,
+                                "click",
+                                key_val.clone(),
+                                modifiers_list(&event.keystroke.modifiers),
+                                cx,
+                            );
                             cx.stop_propagation();
                         }
                     }));
@@ -1144,7 +1287,13 @@ impl PluginView {
                 container =
                     container.on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                         if event.click_count() == 2 {
-                            this.event(&target, "dblclick", dbl_val.clone(), cx);
+                            this.event_with_modifiers(
+                                &target,
+                                "dblclick",
+                                dbl_val.clone(),
+                                modifiers_list(&event.modifiers()),
+                                cx,
+                            );
                         }
                     }));
             }
@@ -1157,7 +1306,13 @@ impl PluginView {
                     move |this, event: &KeyDownEvent, _, cx| {
                         let pressed = key_name(&event.keystroke);
                         if keys.iter().any(|key| key.eq_ignore_ascii_case(&pressed)) {
-                            this.event(&target, "key", pressed.into(), cx);
+                            this.event_with_modifiers(
+                                &target,
+                                "key",
+                                pressed.into(),
+                                modifiers_list(&event.keystroke.modifiers),
+                                cx,
+                            );
                             cx.stop_propagation();
                         }
                     },
@@ -1240,7 +1395,13 @@ impl PluginView {
                             });
                             json!({ "drag": dragged.id, "index": index })
                         };
-                        this.event(&target, "drop", value, cx);
+                        this.event_with_modifiers(
+                            &target,
+                            "drop",
+                            value,
+                            modifiers_list(&window.modifiers()),
+                            cx,
+                        );
                     }));
             }
             // A context menu of its own.

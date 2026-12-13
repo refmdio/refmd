@@ -153,7 +153,6 @@ impl ViewState {
             }
         }
         self.ui.notice = None;
-        self.ui.bump_checkboxes();
         self.query_workspace(language);
     }
 
@@ -205,7 +204,6 @@ impl ViewState {
         }
         if let Ok(created) = call::<_, Value>("document.create", &create_params) {
             self.ui.notice = None;
-            self.ui.bump_checkboxes();
             self.query_workspace(language);
             if let Some(doc) = created["document"].as_str() {
                 let _ = call::<_, Value>(
@@ -320,7 +318,6 @@ impl Plugin for BasesPlugin {
                 if let Some(doc) = params["document"].as_str() {
                     state.load_document(doc);
                 }
-                state.ui.bump_checkboxes();
                 state.query_workspace(&self.language);
                 Ok(state.render(&self.language))
             }
@@ -412,7 +409,6 @@ impl Plugin for BasesPlugin {
                         let next = !state.ui.show_views;
                         state.ui.close_popovers();
                         state.ui.show_views = next;
-                        state.ui.bump_checkboxes();
                     }
                     ("toggle-results", "click") => {
                         let next = !state.ui.show_results;
@@ -438,7 +434,6 @@ impl Plugin for BasesPlugin {
                         let next = !state.ui.show_columns;
                         state.ui.close_popovers();
                         state.ui.show_columns = next;
-                        state.ui.bump_checkboxes();
                     }
                     ("toggle-search", "click") => {
                         state.ui.show_search = true;
@@ -446,18 +441,15 @@ impl Plugin for BasesPlugin {
                     ("clear-search", "click") => {
                         state.config.active_mut().search.clear();
                         state.ui.show_search = false;
-                        state.ui.bump_checkboxes();
                         persist = true;
                     }
                     ("search", "input") => {
                         state.config.active_mut().search =
                             event["value"].as_str().unwrap_or_default().to_owned();
-                        state.ui.bump_checkboxes();
                     }
                     ("search", "change") => {
                         state.config.active_mut().search =
                             event["value"].as_str().unwrap_or_default().to_owned();
-                        state.ui.bump_checkboxes();
                         persist = true;
                     }
 
@@ -470,7 +462,6 @@ impl Plugin for BasesPlugin {
                             state.ui.editing_cell = None;
                             state.ui.renaming_lane = None;
                             state.ui.close_popovers();
-                            state.ui.bump_checkboxes();
                             persist = true;
                         }
                     }
@@ -480,7 +471,6 @@ impl Plugin for BasesPlugin {
                         if layout != "kanban" {
                             state.ui.show_group = false;
                         }
-                        state.ui.bump_checkboxes();
                         persist = true;
                     }
                     (
@@ -498,7 +488,6 @@ impl Plugin for BasesPlugin {
                         state.config.active_view = state.config.views.len() - 1;
                         state.ui.confirm_delete_view = false;
                         state.ui.renaming_view = false;
-                        state.ui.bump_checkboxes();
                         persist = true;
                     }
                     ("duplicate-view", "click") if state.editable => {
@@ -511,7 +500,6 @@ impl Plugin for BasesPlugin {
                         state.config.active_view = insert_at;
                         state.ui.confirm_delete_view = false;
                         state.ui.renaming_view = false;
-                        state.ui.bump_checkboxes();
                         persist = true;
                     }
                     ("rename-view-start", "click") if state.editable => {
@@ -548,7 +536,6 @@ impl Plugin for BasesPlugin {
                         state.config.views.remove(idx);
                         state.config.active_view = idx.min(state.config.views.len() - 1);
                         state.ui.confirm_delete_view = false;
-                        state.ui.bump_checkboxes();
                         persist = true;
                     }
                     ("cancel-delete-view", "click") => {
@@ -602,12 +589,11 @@ impl Plugin for BasesPlugin {
                             persist = true;
                         }
                     }
-                    (t, "change") if t.starts_with("list-indent:") => {
+                    ("list-indent", "change") => {
                         let checked = event["value"]
                             .as_bool()
                             .unwrap_or(!state.config.active().list_indent_properties);
                         state.config.active_mut().list_indent_properties = checked;
-                        state.ui.bump_checkboxes();
                         persist = true;
                     }
                     ("view-group-by" | "group-by-select", "change") => {
@@ -633,12 +619,10 @@ impl Plugin for BasesPlugin {
                             .and_then(|s| s.parse::<usize>().ok())
                             .filter(|n| *n > 0);
                         state.config.active_mut().limit = limit;
-                        state.ui.bump_checkboxes();
                         persist = true;
                     }
                     ("refresh", "click") => {
                         state.ui.notice = None;
-                        state.ui.bump_checkboxes();
                         state.query_workspace(&lang);
                     }
 
@@ -664,7 +648,6 @@ impl Plugin for BasesPlugin {
                             desc: false,
                         });
                         v.sync_legacy_sort();
-                        state.ui.bump_checkboxes();
                         persist = true;
                     }
                     (t, "change") if t.starts_with("sort-field:") => {
@@ -676,7 +659,6 @@ impl Plugin for BasesPlugin {
                             if let Some(rule) = v.sorts.get_mut(idx) {
                                 rule.field = val.trim().to_owned();
                                 v.sync_legacy_sort();
-                                state.ui.bump_checkboxes();
                                 persist = true;
                             }
                         }
@@ -687,7 +669,6 @@ impl Plugin for BasesPlugin {
                             if let Some(rule) = v.sorts.get_mut(idx) {
                                 rule.desc = !rule.desc;
                                 v.sync_legacy_sort();
-                                state.ui.bump_checkboxes();
                                 persist = true;
                             }
                         }
@@ -698,7 +679,6 @@ impl Plugin for BasesPlugin {
                             if idx < v.sorts.len() {
                                 v.sorts.remove(idx);
                                 v.sync_legacy_sort();
-                                state.ui.bump_checkboxes();
                                 persist = true;
                             }
                         }
@@ -734,7 +714,6 @@ impl Plugin for BasesPlugin {
                                 );
                             }
                             v.sync_legacy_sort();
-                            state.ui.bump_checkboxes();
                             persist = true;
                         }
                     }
@@ -743,13 +722,11 @@ impl Plugin for BasesPlugin {
                     ("filter-folder-select", "change") => {
                         state.config.active_mut().folder =
                             event["value"].as_str().unwrap_or_default().to_owned();
-                        state.ui.bump_checkboxes();
                         persist = true;
                     }
                     ("filter-tag-select", "change") => {
                         state.config.active_mut().tag =
                             event["value"].as_str().unwrap_or_default().to_owned();
-                        state.ui.bump_checkboxes();
                         persist = true;
                     }
                     ("filter-mode", "click") => {
@@ -759,7 +736,6 @@ impl Plugin for BasesPlugin {
                         } else {
                             "and".to_owned()
                         };
-                        state.ui.bump_checkboxes();
                         persist = true;
                     }
                     ("filter-clear-all", "click") => {
@@ -767,7 +743,6 @@ impl Plugin for BasesPlugin {
                         v.folder.clear();
                         v.tag.clear();
                         v.filters.clear();
-                        state.ui.bump_checkboxes();
                         persist = true;
                     }
                     (t, "change") if t.starts_with("frule-field:") => {
@@ -777,7 +752,6 @@ impl Plugin for BasesPlugin {
                             && let Some(rule) = state.config.active_mut().filters.get_mut(idx)
                         {
                             rule.field = val.trim().to_owned();
-                            state.ui.bump_checkboxes();
                             persist = true;
                         }
                     }
@@ -787,7 +761,6 @@ impl Plugin for BasesPlugin {
                             && let Some(rule) = state.config.active_mut().filters.get_mut(idx)
                         {
                             rule.op = FilterOp::parse(val);
-                            state.ui.bump_checkboxes();
                             persist = true;
                         }
                     }
@@ -797,7 +770,6 @@ impl Plugin for BasesPlugin {
                             && let Some(rule) = state.config.active_mut().filters.get_mut(idx)
                         {
                             rule.value = val.to_owned();
-                            state.ui.bump_checkboxes();
                         }
                     }
                     (t, "change") if t.starts_with("frule-val:") => {
@@ -806,7 +778,6 @@ impl Plugin for BasesPlugin {
                             && let Some(rule) = state.config.active_mut().filters.get_mut(idx)
                         {
                             rule.value = val.to_owned();
-                            state.ui.bump_checkboxes();
                             persist = true;
                         }
                     }
@@ -815,7 +786,6 @@ impl Plugin for BasesPlugin {
                             let filters = &mut state.config.active_mut().filters;
                             if idx < filters.len() {
                                 filters.remove(idx);
-                                state.ui.bump_checkboxes();
                                 persist = true;
                             }
                         }
@@ -861,7 +831,6 @@ impl Plugin for BasesPlugin {
                         if state.ui.draft_filter_field_select == "__custom__" {
                             state.ui.draft_filter_field.clear();
                         }
-                        state.ui.bump_checkboxes();
                         persist = true;
                     }
 
@@ -869,11 +838,9 @@ impl Plugin for BasesPlugin {
                     ("prop-search", "input" | "change") => {
                         state.ui.prop_search =
                             event["value"].as_str().unwrap_or_default().to_owned();
-                        state.ui.bump_checkboxes();
                     }
                     ("col-auto", "click") => {
                         state.config.active_mut().columns.clear();
-                        state.ui.bump_checkboxes();
                         persist = true;
                     }
                     ("col-add", "click") | ("col-add-form", "submit") => {
@@ -885,7 +852,6 @@ impl Plugin for BasesPlugin {
                                 cols.push(name);
                             }
                             state.ui.draft_column.clear();
-                            state.ui.bump_checkboxes();
                             persist = true;
                         }
                     }
@@ -896,7 +862,6 @@ impl Plugin for BasesPlugin {
                             let cols = &mut state.config.active_mut().columns;
                             if col_idx < cols.len() {
                                 cols.remove(col_idx);
-                                state.ui.bump_checkboxes();
                                 persist = true;
                             }
                         }
@@ -911,7 +876,6 @@ impl Plugin for BasesPlugin {
                             if !cols.iter().any(|c| c == &prop) {
                                 cols.push(prop);
                             }
-                            state.ui.bump_checkboxes();
                             persist = true;
                         }
                     }
@@ -921,7 +885,6 @@ impl Plugin for BasesPlugin {
                             let cols = &mut state.config.active_mut().columns;
                             if col_idx > 0 && col_idx < cols.len() {
                                 cols.swap(col_idx, col_idx - 1);
-                                state.ui.bump_checkboxes();
                                 persist = true;
                             }
                         }
@@ -932,7 +895,6 @@ impl Plugin for BasesPlugin {
                             let cols = &mut state.config.active_mut().columns;
                             if col_idx + 1 < cols.len() {
                                 cols.swap(col_idx, col_idx + 1);
-                                state.ui.bump_checkboxes();
                                 persist = true;
                             }
                         }

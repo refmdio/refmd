@@ -691,3 +691,394 @@ fn max_width_exact_breakpoint_and_pending_reopen_after_error(cx: &mut TestAppCon
         vec!["view.event".to_owned(), "view.open".to_owned()]
     );
 }
+
+#[gpui_kit::test]
+fn virtual_list_store_splices_inherits_parent_context_and_scrolls_to_item(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+    });
+    use crate::shared::plugins::{PluginHost, PluginInfo, PluginReply};
+    use refmd_plugins::manifest::Manifest;
+    use std::collections::BTreeMap;
+    use std::rc::Rc;
+
+    struct ListHost {
+        manifest: Manifest,
+    }
+    impl PluginHost for ListHost {
+        fn installed(&self) -> Vec<PluginInfo> {
+            vec![PluginInfo {
+                id: "org.example.list".into(),
+                manifest: self.manifest.clone(),
+                enabled: true,
+                personal_enabled: true,
+                workspace_scoped: false,
+                grants: Default::default(),
+                official: false,
+            }]
+        }
+        fn request(
+            &self,
+            _: &str,
+            _: &str,
+            _: Value,
+            _: Vec<String>,
+            _: &gpui_kit::App,
+        ) -> PluginReply {
+            Box::pin(async { Ok(json!({})) })
+        }
+        fn take_wrote(&self) -> bool {
+            false
+        }
+    }
+
+    let mut manifest = Manifest::from_json(
+        br#"{"id":"org.example.list","name":"List","version":"1.0.0","publisher":"Example","format":1}"#,
+    )
+    .unwrap();
+    let templates: BTreeMap<&str, &str> = [
+        (
+            "main",
+            r#"<div class="shell"><refmd-list id="feed" items="items" template="row" key="id"></refmd-list></div>"#,
+        ),
+        (
+            "row",
+            r#"<article id="entry:{{ item.id }}"><span class="prefix">{{ prefix }}:{{ index }}</span><span>{{ item.text }}</span>{% if item.editing %}<form id="edit-form"><textarea id="edit-text">{{ edit_draft }}</textarea></form>{% endif %}<button id="mbtn:{{ item.id }}" popovertarget="rmenu:{{ item.id }}">...</button><refmd-menu id="rmenu:{{ item.id }}"><button id="del:{{ item.id }}">Delete</button></refmd-menu></article>"#,
+        ),
+    ]
+    .into_iter()
+    .collect();
+    manifest
+        .set_views(
+            Some(serde_json::to_vec(&templates).unwrap().as_slice()),
+            None,
+        )
+        .unwrap();
+    let host: crate::shared::plugins::Host = Rc::new(ListHost { manifest });
+    let (handle, view) = crate::shared::open_test_window(Default::default(), cx, |window, cx| {
+        cx.new(|cx| {
+            PluginView::new(
+                host,
+                "org.example.list",
+                "main",
+                json!({
+                    "template": "main",
+                    "data": {
+                        "prefix": "TAG",
+                        "edit_draft": "hello",
+                        "items": [
+                            { "id": "a", "text": "Alpha", "editing": true },
+                            { "id": "b", "text": "Beta", "editing": false }
+                        ]
+                    }
+                }),
+                window,
+                cx,
+            )
+        })
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+        .unwrap();
+
+    cx.read(|cx| {
+        let v = view.read(cx);
+        assert!(
+            v.structural_index.has_virtual_list,
+            "StructuralIndex should detect <refmd-list>"
+        );
+        let stores = v.list_stores.borrow();
+        let store = stores.get("feed").expect("feed ListStore initialized");
+        assert_eq!(store.keys, vec!["a", "b"]);
+        assert_eq!(store.key_to_index.get("b"), Some(&1));
+        assert_eq!(store.state.item_count(), 2);
+        // Parent context excludes list array `items` while keeping `prefix`.
+        let (parent_ctx, _) = v.parent_list_context();
+        assert!(parent_ctx.get_attr("items").unwrap().is_undefined());
+        assert_eq!(parent_ctx.get_attr("prefix").unwrap().as_str(), Some("TAG"));
+        // Row-scoped menu, form, `:focus-within` path, and field from row `a` work.
+        assert!(v.menu_for("rmenu:a").is_some());
+        assert_eq!(v.form_for("edit-text"), Some("edit-form"));
+        assert!(v.id_path_for("edit-text").is_some());
+        assert!(v.fields.contains_key("edit-text"));
+    });
+
+    // Switching shared `edit-text` field from row `a` to row `b` must NOT
+    // delete `edit-text` when row `a` re-renders without it (P0-1 regression).
+    cx.update(|cx| {
+        view.update(cx, |v, cx| {
+            v.answer(
+                json!({
+                    "template": "main",
+                    "data": {
+                        "prefix": "TAG",
+                        "edit_draft": "editing-b",
+                        "items": [
+                            { "id": "b", "text": "Beta", "editing": true },
+                            { "id": "a", "text": "Alpha", "editing": false }
+                        ]
+                    }
+                }),
+                cx,
+            );
+        });
+    });
+    cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+        .unwrap();
+    cx.read(|cx| {
+        let v = view.read(cx);
+        assert!(
+            v.fields.contains_key("edit-text"),
+            "moving shared field ID from row `a` to row `b` must preserve it"
+        );
+    });
+
+    // Incremental `prepend` + `replace` + `scroll` (including targeting the
+    // `<refmd-list>` element itself!) updates.
+    cx.update(|cx| {
+        view.update(cx, |v, cx| {
+            // Scroll away from top first so `{ action: "scroll", target: "feed" }`
+            // observably resets the list scroll position back to item 0.
+            v.list_stores
+                .borrow()
+                .get("feed")
+                .unwrap()
+                .state
+                .scroll_to_reveal_item(1);
+            v.apply_updates(
+                json!([
+                    { "target": "feed", "action": "prepend", "data": { "id": "z", "text": "Zero", "editing": false } },
+                    { "target": "feed", "action": "replace", "key": "a", "data": { "id": "a", "text": "Alpha-2", "editing": false } },
+                    { "target": "feed", "action": "scroll" }
+                ]),
+                cx,
+            );
+            assert_eq!(
+                v.wanted_scroll.as_deref(),
+                Some("feed"),
+                "scroll targeting <refmd-list> itself must not be swallowed by update_list"
+            );
+        });
+    });
+    cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+        .unwrap();
+    cx.read(|cx| {
+        let v = view.read(cx);
+        let stores = v.list_stores.borrow();
+        let store = stores.get("feed").unwrap();
+        assert_eq!(store.keys, vec!["z", "b", "a"]);
+        assert_eq!(store.items[2]["text"], json!("Alpha-2"));
+        assert_eq!(
+            v.wanted_scroll, None,
+            "scroll targeting list itself should be fulfilled immediately"
+        );
+        assert_eq!(store.state.logical_scroll_top().item_ix, 0);
+        // `index` in row fingerprint reflects new shifted index for `a` (`TAG:2`).
+        let all_text: String = v
+            .all_rendered_nodes()
+            .iter()
+            .map(|n| match n {
+                crate::shared::plugins::markup::Node::Element(e) => e.text(),
+                crate::shared::plugins::markup::Node::Text(t) => t.clone(),
+            })
+            .collect();
+        assert!(
+            all_text.contains("TAG:2"),
+            "shifted list item must reflect updated index: {all_text}"
+        );
+    });
+
+    // Removing row `b` cleans up its row-owned `edit-text` field.
+    cx.update(|cx| {
+        view.update(cx, |v, cx| {
+            v.apply_updates(
+                json!([{ "target": "feed", "action": "remove", "key": "b" }]),
+                cx,
+            );
+        });
+    });
+    cx.read(|cx| {
+        let v = view.read(cx);
+        assert_eq!(
+            v.list_stores.borrow().get("feed").unwrap().keys,
+            vec!["z", "a"]
+        );
+        assert!(
+            !v.fields.contains_key("edit-text"),
+            "removing the sole owning row must clean up its owned fields"
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn popover_modifiers_title_actions_and_report_store_work(cx: &mut gpui_kit::TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+    });
+    use crate::shared::plugins::{PluginHost, PluginInfo, PluginReply};
+    use gpui_kit::Modifiers;
+    use refmd_plugins::manifest::Manifest;
+    use std::cell::RefCell;
+    use std::collections::BTreeMap;
+    use std::rc::Rc;
+
+    struct CaptureHost {
+        events: RefCell<Vec<Value>>,
+        manifest: Manifest,
+    }
+    impl PluginHost for CaptureHost {
+        fn installed(&self) -> Vec<PluginInfo> {
+            vec![PluginInfo {
+                id: "org.example.phase2".into(),
+                manifest: self.manifest.clone(),
+                enabled: true,
+                personal_enabled: true,
+                workspace_scoped: false,
+                grants: Default::default(),
+                official: false,
+            }]
+        }
+        fn request(
+            &self,
+            _: &str,
+            method: &str,
+            params: Value,
+            _: Vec<String>,
+            _: &gpui_kit::App,
+        ) -> PluginReply {
+            if method == "view.event" {
+                self.events.borrow_mut().push(params["event"].clone());
+                return Box::pin(async {
+                    Ok(json!({
+                        "template": "main",
+                        "data": {},
+                        "title": "Updated\n\tTitle",
+                        "actions": []
+                    }))
+                });
+            }
+            Box::pin(async { Ok(json!({})) })
+        }
+        fn take_wrote(&self) -> bool {
+            false
+        }
+    }
+
+    super::clear_plugin_report("org.example.phase2");
+    let mut manifest = Manifest::from_json(
+        br#"{"id":"org.example.phase2","name":"Phase2","version":"1.0.0","publisher":"Example","format":1}"#,
+    )
+    .unwrap();
+    let templates: BTreeMap<&str, &str> = [(
+        "main",
+        r#"<div>
+            <button id="open-pop" popovertarget="my-pop">Open</button>
+            <div id="hover-me" data-hover="my-pop">Hover</div>
+            <div id="my-pop" popover><p>Floating details</p></div>
+        </div>"#,
+    )]
+    .into_iter()
+    .collect();
+    manifest
+        .set_views(
+            Some(serde_json::to_vec(&templates).unwrap().as_slice()),
+            // Include one unsupported CSS property so stylesheet diagnostics record in report.
+            Some(b".x { bogus-prop: 1px }"),
+        )
+        .unwrap();
+    let host_impl = Rc::new(CaptureHost {
+        events: RefCell::default(),
+        manifest,
+    });
+    let host: crate::shared::plugins::Host = host_impl.clone();
+    let (handle, view) = crate::shared::open_test_window(Default::default(), cx, |window, cx| {
+        cx.new(|cx| {
+            PluginView::new(
+                host,
+                "org.example.phase2",
+                "main",
+                json!({
+                    "template": "main",
+                    "data": {},
+                    "title": "Dynamic Board",
+                    "actions": [
+                        { "id": "refresh", "title": "Refresh", "icon": "refresh-cw" }
+                    ]
+                }),
+                window,
+                cx,
+            )
+        })
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+        .unwrap();
+
+    // Verify dynamic title, actions, popover indexing, and stylesheet report recording.
+    cx.read(|cx| {
+        let v = view.read(cx);
+        assert_eq!(v.title(), Some("Dynamic Board"));
+        assert_eq!(v.actions().len(), 1);
+        assert_eq!(v.actions()[0].0, "refresh");
+        assert_eq!(v.actions()[0].1, "Refresh");
+        assert!(v.popover_for("my-pop").is_some());
+    });
+    let report = super::plugin_report("org.example.phase2");
+    assert!(
+        report.iter().any(|line| line.contains("bogus-prop")),
+        "expected stylesheet issue in plugin report: {report:?}"
+    );
+    // Oversized report lines are byte-truncated (`<= 512` bytes).
+    super::record_plugin_report("org.example.phase2", ["X".repeat(2048)]);
+    assert!(
+        super::plugin_report("org.example.phase2")
+            .iter()
+            .all(|line| line.len() <= super::MAX_REPORT_LINE_BYTES),
+        "report lines must be bounded in byte length"
+    );
+    super::clear_plugin_report("org.example.phase2");
+    assert!(super::plugin_report("org.example.phase2").is_empty());
+
+    // Verify `PluginViewEvent::Answered` fires AFTER `answer()` updates title,
+    // and canonical modifier ordering is transmitted in `view.event`.
+    let seen_title_on_answered = Rc::new(RefCell::new(None::<String>));
+    let seen_clone = seen_title_on_answered.clone();
+    let _sub = cx.update(|cx| {
+        cx.subscribe(&view, move |view, event, cx| {
+            if matches!(event, super::PluginViewEvent::Answered) {
+                *seen_clone.borrow_mut() = view.read(cx).title().map(str::to_owned);
+            }
+        })
+    });
+    let mods = super::helpers::modifiers_list(&Modifiers {
+        control: true,
+        alt: true,
+        shift: true,
+        platform: true,
+        function: false,
+    });
+    assert_eq!(mods, vec!["shift", "ctrl", "alt", "meta"]);
+    cx.update(|cx| {
+        view.update(cx, |v, cx| {
+            v.event_with_modifiers("open-pop", "click", Value::Null, mods.clone(), cx);
+        });
+    });
+    cx.run_until_parked();
+    let events = host_impl.events.borrow();
+    assert_eq!(events.len(), 1);
+    assert_eq!(
+        events[0]["modifiers"],
+        json!(["shift", "ctrl", "alt", "meta"])
+    );
+    assert_eq!(
+        seen_title_on_answered.borrow().as_deref(),
+        Some("Updated Title"),
+        "Answered must fire after answer() updates & sanitizes title"
+    );
+}

@@ -787,9 +787,6 @@ pub struct UiState {
     pub edit_cell_value: String,
     pub notice: Option<String>,
     pub embedded: bool,
-    /// Monotonic counter appended to checkbox IDs so GPUI never displays stale
-    /// cached checked state across re-sorts, re-filters, or view switches.
-    pub cb_epoch: u64,
 }
 
 impl UiState {
@@ -803,10 +800,6 @@ impl UiState {
         self.renaming_view = false;
         self.confirm_delete_view = false;
         self.prop_search.clear();
-    }
-
-    pub fn bump_checkboxes(&mut self) {
-        self.cb_epoch = self.cb_epoch.wrapping_add(1);
     }
 }
 
@@ -1549,7 +1542,6 @@ pub fn build_view_data(
     data.insert("draft_column".into(), json!(ui.draft_column));
     data.insert("edit_cell_value".into(), json!(ui.edit_cell_value));
     data.insert("notice".into(), json!(ui.notice));
-    data.insert("cb_epoch".into(), json!(ui.cb_epoch));
 
     let index = ComputedIndex {
         tags: tags_vec,

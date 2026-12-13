@@ -112,10 +112,46 @@ impl Templates {
         };
         context.insert("language".into(), language.into());
         context.insert("theme".into(), theme.clone());
+        self.render_context(&template, Value::from(minijinja::value::Serde(&context)))
+    }
+
+    /// Renders a `<refmd-list>` item template with `item`, `index`, `language`,
+    /// `theme`, and pre-converted inherited parent view context (excluding list
+    /// arrays so large collections are never cloned or re-serialized per row).
+    pub fn fill_list_item(
+        &self,
+        name: &str,
+        parent: &Value,
+        item: &serde_json::Value,
+        index: usize,
+        language: &str,
+        theme: &serde_json::Value,
+    ) -> Result<String, String> {
+        let template = self
+            .env
+            .get_template(name)
+            .map_err(|error| describe(&error))?;
+        let mut overlay = serde_json::Map::with_capacity(4);
+        overlay.insert("item".into(), item.clone());
+        overlay.insert("index".into(), serde_json::Value::from(index));
+        overlay.insert("language".into(), language.into());
+        overlay.insert("theme".into(), theme.clone());
+        // MiniJinja's `merge_maps` gives *latter* sources precedence, so
+        // `overlay` comes last and always shadows identically named keys in `parent`.
+        let merged = minijinja::value::merge_maps([
+            parent.clone(),
+            Value::from(minijinja::value::Serde(&overlay)),
+        ]);
+        self.render_context(&template, merged)
+    }
+
+    fn render_context(
+        &self,
+        template: &minijinja::Template<'_, '_>,
+        context: Value,
+    ) -> Result<String, String> {
         let mut writer = BoundedWriter::new(MAX_OUTPUT);
-        if let Err(error) =
-            template.render_captured_to(Value::from(minijinja::value::Serde(&context)), &mut writer)
-        {
+        if let Err(error) = template.render_captured_to(context, &mut writer) {
             if writer.exceeded {
                 return Err("the template's output is larger than 8 MiB".into());
             }
@@ -799,5 +835,35 @@ mod tests {
                 .fill("list_bomb", &json!({}), "en", &json!(null))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn fill_list_item_overlay_shadows_parent_keys() {
+        let sources: BTreeMap<String, String> = [(
+            "row".to_owned(),
+            "{{ item.name }}|{{ index }}|{{ language }}|{{ theme.mode }}|{{ shared }}".to_owned(),
+        )]
+        .into_iter()
+        .collect();
+        let templates = Templates::new(&sources, &Messages::new());
+        let parent_json = json!({
+            "item": { "name": "WRONG_PARENT" },
+            "index": 999,
+            "language": "xx",
+            "theme": { "mode": "wrong" },
+            "shared": "from-parent",
+        });
+        let parent = minijinja::Value::from(minijinja::value::Serde(&parent_json));
+        let out = templates
+            .fill_list_item(
+                "row",
+                &parent,
+                &json!({ "name": "row-val" }),
+                3,
+                "ja",
+                &json!({ "mode": "dark" }),
+            )
+            .unwrap();
+        assert_eq!(out, "row-val|3|ja|dark|from-parent");
     }
 }

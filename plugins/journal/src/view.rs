@@ -13,8 +13,10 @@ use crate::entries::{self, Entry};
 
 /// How many weeks the activity heatmap shows.
 pub const WEEKS: i64 = 15;
-/// How many entries the timeline shows at first, and more at a time.
+/// How many entries the timeline shows at first in non-virtualized layouts.
 pub const PAGE: usize = 40;
+/// How many entries the virtualized `<refmd-list>` stream exposes per page.
+pub const STREAM_PAGE: usize = 500;
 /// Thresholds for collapsing long entries with "Show more / Show less".
 const COLLAPSE_MAX_LINES: usize = 6;
 const COLLAPSE_MAX_CHARS: usize = 320;
@@ -1361,11 +1363,23 @@ pub fn data_with_meta(
         }
     }
 
+    let virtual_stream = !state.embedded
+        && !state.compact
+        && state.tab != Tab::Trash
+        && state.tab != Tab::Review
+        && state.layout == Layout::Stream;
+    let effective_limit = if virtual_stream {
+        state.limit.max(STREAM_PAGE)
+    } else {
+        state.limit
+    };
+    let page_step = if virtual_stream { STREAM_PAGE } else { PAGE };
+
     let mut pinned_visible_count = 0usize;
     let entries: Vec<Value> = if state.tab == Tab::Review {
         Vec::new()
     } else {
-        let visible_slice: Vec<&Entry> = matching.iter().copied().take(state.limit).collect();
+        let visible_slice: Vec<&Entry> = matching.iter().copied().take(effective_limit).collect();
         let pinned_at_top = state.tab != Tab::Archived && state.layout != Layout::Chat;
         let mut date_counts: BTreeMap<String, usize> = BTreeMap::new();
         let mut has_unpinned = false;
@@ -1467,7 +1481,10 @@ pub fn data_with_meta(
     let more = if state.tab == Tab::Review {
         0
     } else {
-        matching.len().saturating_sub(state.limit).min(PAGE)
+        matching
+            .len()
+            .saturating_sub(effective_limit)
+            .min(page_step)
     };
     let weekdays_raw = crate::locale::t(language, "weekdays");
     let weekdays: Vec<String> = weekdays_raw.split(',').map(str::to_owned).collect();

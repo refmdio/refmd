@@ -481,6 +481,207 @@ pub(super) fn map_range(
     (start < end).then_some(start..end)
 }
 
+/// Deterministic, allocation-free hash of a JSON value for `<refmd-list>` item
+/// change detection and row caching.
+pub(super) fn hash_json_value(value: &Value) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    hash_json_into(value, &mut hasher);
+    hasher.finish()
+}
+
+/// Allocation-free hash of a JSON object map (without cloning into `Value::Object`).
+pub(super) fn hash_json_map(map: &serde_json::Map<String, Value>) -> u64 {
+    use std::hash::Hash as _;
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    5u8.hash(&mut hasher);
+    map.len().hash(&mut hasher);
+    for (k, v) in map {
+        k.hash(&mut hasher);
+        hash_json_into(v, &mut hasher);
+    }
+    hasher.finish()
+}
+
+/// Safely resolves a dot-separated object path (`a.b.c`) in `value` without
+/// JSON Pointer (`~`/`/`) escaping quirks or path traversal.
+pub(super) fn json_dot_get<'a>(value: &'a Value, path: &str) -> Option<&'a Value> {
+    if path.is_empty() {
+        return None;
+    }
+    path.split('.').try_fold(
+        value,
+        |cur, seg| {
+            if seg.is_empty() { None } else { cur.get(seg) }
+        },
+    )
+}
+
+/// Mutably resolves a dot-separated object path (`a.b.c`) in `value`.
+pub(super) fn json_dot_get_mut<'a>(value: &'a mut Value, path: &str) -> Option<&'a mut Value> {
+    if path.is_empty() {
+        return None;
+    }
+    path.split('.').try_fold(value, |cur, seg| {
+        if seg.is_empty() {
+            None
+        } else {
+            cur.get_mut(seg)
+        }
+    })
+}
+
+/// Removes a dot-separated leaf path from a cloned JSON object map (preserving
+/// sibling keys on nested objects, e.g. stripping `section.entries` keeps `section.title`).
+pub(super) fn remove_dot_path(map: &mut serde_json::Map<String, Value>, path: &str) {
+    let mut parts = path.split('.').filter(|s| !s.is_empty());
+    let Some(first) = parts.next() else {
+        return;
+    };
+    let rest: Vec<&str> = parts.collect();
+    if rest.is_empty() {
+        map.remove(first);
+        return;
+    }
+    let Some(mut cur) = map.get_mut(first) else {
+        return;
+    };
+    for &seg in &rest[..rest.len() - 1] {
+        match cur.as_object_mut().and_then(|obj| obj.get_mut(seg)) {
+            Some(next) => cur = next,
+            None => return,
+        }
+    }
+    if let Some(obj) = cur.as_object_mut() {
+        obj.remove(rest[rest.len() - 1]);
+    }
+}
+
+/// Collapses ASCII/Unicode whitespace and control chars and truncates a
+/// plugin-supplied host chrome string (title or action label) to `max_chars`.
+pub(super) fn sanitize_chrome_text(raw: &str, max_chars: usize) -> String {
+    let mut out = String::new();
+    let mut prev_space = true;
+    let mut count = 0usize;
+    let mut truncated = false;
+    for ch in raw.chars() {
+        if ch.is_control() || ch.is_whitespace() {
+            if !prev_space && count < max_chars {
+                out.push(' ');
+                count += 1;
+                prev_space = true;
+            }
+            continue;
+        }
+        if count >= max_chars {
+            truncated = true;
+            break;
+        }
+        out.push(ch);
+        count += 1;
+        prev_space = false;
+    }
+    let trimmed = out.trim_end().to_owned();
+    if truncated && !trimmed.is_empty() {
+        format!("{trimmed}…")
+    } else {
+        trimmed
+    }
+}
+
+/// Validates a plugin view header action identifier (non-empty, bounded, no
+/// control or whitespace characters).
+pub(super) fn valid_action_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 128 && id.chars().all(|c| !c.is_control() && !c.is_whitespace())
+}
+
+/// Truncates a diagnostic report line to at most `max_bytes` UTF-8 bytes so
+/// malicious oversized CSS/template errors cannot freeze the Plugins panel.
+pub(super) fn truncate_report_line(line: String, max_bytes: usize) -> String {
+    if line.len() <= max_bytes {
+        return line;
+    }
+    let mut end = max_bytes.saturating_sub(3);
+    while end > 0 && !line.is_char_boundary(end) {
+        end -= 1;
+    }
+    let mut out = line[..end].to_owned();
+    out.push('…');
+    out
+}
+
+fn hash_json_into(value: &Value, hasher: &mut impl std::hash::Hasher) {
+    use std::hash::Hash as _;
+    match value {
+        Value::Null => 0u8.hash(hasher),
+        Value::Bool(b) => {
+            1u8.hash(hasher);
+            b.hash(hasher);
+        }
+        Value::Number(n) => {
+            2u8.hash(hasher);
+            if let Some(u) = n.as_u64() {
+                0u8.hash(hasher);
+                u.hash(hasher);
+            } else if let Some(i) = n.as_i64() {
+                1u8.hash(hasher);
+                i.hash(hasher);
+            } else if let Some(f) = n.as_f64() {
+                2u8.hash(hasher);
+                f.to_bits().hash(hasher);
+            }
+        }
+        Value::String(s) => {
+            3u8.hash(hasher);
+            s.hash(hasher);
+        }
+        Value::Array(arr) => {
+            4u8.hash(hasher);
+            arr.len().hash(hasher);
+            for item in arr {
+                hash_json_into(item, hasher);
+            }
+        }
+        Value::Object(map) => {
+            5u8.hash(hasher);
+            map.len().hash(hasher);
+            for (k, v) in map {
+                k.hash(hasher);
+                hash_json_into(v, hasher);
+            }
+        }
+    }
+}
+
+/// Stable string key for a `<refmd-list>` item from `key_field`, falling back
+/// to its positional index when missing.
+pub(super) fn list_item_key(item: &Value, key_field: &str, index: usize) -> String {
+    match item.get(key_field) {
+        Some(Value::String(s)) if !s.is_empty() => s.clone(),
+        Some(Value::Number(n)) => n.to_string(),
+        Some(Value::Bool(b)) => b.to_string(),
+        _ => format!("__idx:{index}"),
+    }
+}
+
+/// Converts GPUI keyboard/mouse [`Modifiers`] to the canonical lowercase list
+/// sent in `event.modifiers` (`docs/plugins.md`, section 5.4).
+pub(super) fn modifiers_list(modifiers: &Modifiers) -> Vec<String> {
+    let mut out = Vec::with_capacity(4);
+    if modifiers.shift {
+        out.push("shift".to_owned());
+    }
+    if modifiers.control {
+        out.push("ctrl".to_owned());
+    }
+    if modifiers.alt {
+        out.push("alt".to_owned());
+    }
+    if modifiers.platform {
+        out.push("meta".to_owned());
+    }
+    out
+}
+
 /// Deterministic `ElementId` for an element: uses its explicit `id` if present,
 /// or a structural tree-path hash (never `element.text().len()`).
 pub(super) fn element_id_for(view_id: &str, element: &Element, path: &[usize]) -> ElementId {
@@ -490,9 +691,17 @@ pub(super) fn element_id_for(view_id: &str, element: &Element, path: &[usize]) -
     }
 }
 
+/// Metadata of a `<refmd-list>` element discovered during structural indexing.
+#[derive(Clone, Debug)]
+pub(super) struct ListSpec {
+    pub(super) id: String,
+    pub(super) items_path: String,
+    pub(super) key_field: String,
+}
+
 /// Structural index of a markup tree, built once per `markup_revision` so
 /// per-frame rendering avoids O(N) tree walks for labels, forms, menus,
-/// timers, radio groups, drop kinds, and `:focus-within` ancestor checks.
+/// popovers, timers, radio groups, drop kinds, and `:focus-within` checks.
 #[derive(Default)]
 pub(super) struct StructuralIndex {
     pub(super) revision: u64,
@@ -501,6 +710,10 @@ pub(super) struct StructuralIndex {
     pub(super) forms: HashMap<String, String>,
     pub(super) radio_groups: HashMap<String, Vec<String>>,
     pub(super) menus: HashMap<String, Vec<Option<(String, String)>>>,
+    pub(super) popovers: HashMap<String, Element>,
+    pub(super) hover_triggers: Vec<(String, String)>,
+    pub(super) list_specs: Vec<ListSpec>,
+    pub(super) has_virtual_list: bool,
     pub(super) timers: Vec<(Option<String>, Option<i64>)>,
     pub(super) input_event_ids: HashSet<String>,
     pub(super) drop_kinds: HashSet<String>,
@@ -520,8 +733,8 @@ impl StructuralIndex {
         index
     }
 
-    /// Compiles a markup slice into this index (reusable for `<refmd-list>`
-    /// row fragments in Phase 2).
+    /// Compiles a markup slice into this index (shared by root markup and
+    /// `<refmd-list>` row fragments).
     pub(super) fn compile_fragment(
         &mut self,
         nodes: &[Node],
@@ -551,14 +764,35 @@ impl StructuralIndex {
                     && element.attribute("type") == Some("radio")
                     && let Some(group) = element.attribute("name")
                 {
-                    self.radio_groups
-                        .entry(group.to_owned())
-                        .or_default()
-                        .push(id_owned.clone());
+                    let members = self.radio_groups.entry(group.to_owned()).or_default();
+                    if !members.contains(&id_owned) {
+                        members.push(id_owned.clone());
+                    }
                 }
                 if element.tag == "refmd-menu" {
-                    self.menus.insert(id_owned, menu_items(element));
+                    self.menus.insert(id_owned.clone(), menu_items(element));
                 }
+                if element.has("popover") && element.tag != "refmd-menu" {
+                    self.popovers.insert(id_owned.clone(), element.clone());
+                }
+                if let Some(hover_target) = element.attribute("data-hover")
+                    && !hover_target.is_empty()
+                {
+                    self.hover_triggers
+                        .push((id_owned.clone(), hover_target.to_owned()));
+                }
+                if element.tag == "refmd-list" {
+                    self.has_virtual_list = true;
+                    let items_path = element.attribute("items").unwrap_or_default().to_owned();
+                    let key_field = element.attribute("key").unwrap_or("id").to_owned();
+                    self.list_specs.push(ListSpec {
+                        id: id_owned,
+                        items_path,
+                        key_field,
+                    });
+                }
+            } else if element.tag == "refmd-list" {
+                self.has_virtual_list = true;
             }
             if element.tag == "label"
                 && let Some(target) = element.attribute("for")

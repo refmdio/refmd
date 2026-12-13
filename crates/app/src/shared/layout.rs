@@ -78,6 +78,8 @@ pub struct PluginTab {
     pub plugin: String,
     pub view: String,
     pub title: String,
+    /// Dynamic title returned by the plugin's latest view answer (not persisted).
+    pub dynamic_title: Option<String>,
     pub attachment: Option<(String, String)>,
 }
 
@@ -941,6 +943,7 @@ fn node_from_json(value: &Value, next: &mut u32, depth: usize) -> Option<Node> {
                         plugin: plugin.to_owned(),
                         view: view.to_owned(),
                         title: tab["title"].as_str().unwrap_or_default().to_owned(),
+                        dynamic_title: None,
                         attachment: None,
                     }),
                     _ => None,

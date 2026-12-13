@@ -5,7 +5,7 @@
 //! GPUI's renderer from memory, by a hash of their markup.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, LazyLock, RwLock};
 
 use gpui_kit::SharedString;
@@ -14,11 +14,59 @@ use gpui_kit::component::Icon;
 
 /// The largest SVG icon a plugin may give.
 pub const MAX_SVG_ICON: usize = 32 * 1024;
+/// Maximum number of distinct sanitized SVG icons kept in memory.
+const MAX_SVG_ICONS: usize = 256;
+/// Maximum total bytes of sanitized SVG icons kept in memory.
+const MAX_SVG_ICON_BYTES: usize = 4 * 1024 * 1024;
 
 /// Where plugins' SVG icons are served from.
 const PREFIX: &str = "plugin-icons/";
 
-static SVG_ICONS: LazyLock<RwLock<HashMap<String, Arc<[u8]>>>> = LazyLock::new(Default::default);
+#[derive(Default)]
+struct SvgIconStore {
+    entries: HashMap<String, Arc<[u8]>>,
+    order: VecDeque<String>,
+    total_bytes: usize,
+}
+
+impl SvgIconStore {
+    fn insert(&mut self, path: String, bytes: Arc<[u8]>) {
+        if self.entries.contains_key(&path) {
+            return;
+        }
+        let len = bytes.len();
+        if len > MAX_SVG_ICON_BYTES {
+            return;
+        }
+        while (self.entries.len() >= MAX_SVG_ICONS
+            || self.total_bytes.saturating_add(len) > MAX_SVG_ICON_BYTES)
+            && let Some(oldest) = self.order.pop_front()
+        {
+            if let Some(evicted) = self.entries.remove(&oldest) {
+                self.total_bytes = self.total_bytes.saturating_sub(evicted.len());
+            }
+        }
+        self.total_bytes = self.total_bytes.saturating_add(len);
+        self.entries.insert(path.clone(), bytes);
+        self.order.push_back(path);
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.order.clear();
+        self.total_bytes = 0;
+    }
+}
+
+static SVG_ICONS: LazyLock<RwLock<SvgIconStore>> = LazyLock::new(Default::default);
+
+/// Clears all cached plugin SVG icons (on sign-out or account switch).
+pub(crate) fn clear_svg_icons() {
+    SVG_ICONS
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clear();
+}
 
 /// An icon of a plugin's contribution.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -37,6 +85,15 @@ impl PluginIcon {
             return register(text).map_or(Self::Named(IconName::Puzzle), Self::Svg);
         }
         Self::Named(named(text).unwrap_or(IconName::Puzzle))
+    }
+
+    /// Parses an optional icon value, returning `None` when absent or empty.
+    pub fn parse_optional(value: &serde_json::Value) -> Option<Self> {
+        let text = value.as_str()?.trim();
+        if text.is_empty() {
+            return None;
+        }
+        Some(Self::parse(value))
     }
 
     pub fn icon(&self) -> Icon {
@@ -83,8 +140,7 @@ fn register(svg: &str) -> Option<SharedString> {
     SVG_ICONS
         .write()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .entry(path.clone())
-        .or_insert_with(|| Arc::from(clean.into_bytes()));
+        .insert(path.clone(), Arc::from(clean.into_bytes()));
     Some(path.into())
 }
 
@@ -96,6 +152,7 @@ pub fn load(path: &str) -> Option<Cow<'static, [u8]>> {
     SVG_ICONS
         .read()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .entries
         .get(path)
         .map(|svg| Cow::Owned(svg.to_vec()))
 }
@@ -133,5 +190,38 @@ mod tests {
             PluginIcon::Named(IconName::Puzzle)
         );
         assert!(load("icons/file.svg").is_none());
+        assert_eq!(PluginIcon::parse_optional(&json!("")), None);
+        assert_eq!(PluginIcon::parse_optional(&json!(null)), None);
+        assert!(PluginIcon::parse_optional(&json!("calendar")).is_some());
+    }
+
+    #[test]
+    fn svg_icon_store_is_bounded_and_cleared() {
+        super::clear_svg_icons();
+        let mut first_path = None;
+        for i in 0..(super::MAX_SVG_ICONS + 20) {
+            let svg = format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="{}" height="4"/></svg>"#,
+                i + 1
+            );
+            let PluginIcon::Svg(path) = PluginIcon::parse(&json!(svg)) else {
+                panic!("expected svg icon");
+            };
+            if first_path.is_none() {
+                first_path = Some(path);
+            }
+        }
+        assert!(
+            load(first_path.as_ref().unwrap()).is_none(),
+            "oldest SVG icon should be evicted past MAX_SVG_ICONS"
+        );
+        super::clear_svg_icons();
+        assert!(
+            super::SVG_ICONS
+                .read()
+                .unwrap_or_else(|p| p.into_inner())
+                .entries
+                .is_empty()
+        );
     }
 }
