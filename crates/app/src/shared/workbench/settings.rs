@@ -149,13 +149,14 @@ impl<B: Hooks> Workbench<B> {
     pub(super) fn load_synced_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let reply = self.backend.setting("core_plugins");
         crate::shared::backend::settle_in(self, window, cx, reply, |this, result, _window, cx| {
+            this.core_plugins_loaded = true;
             if let Ok(Some(json)) = result
                 && let Ok(parsed) =
                     serde_json::from_str::<crate::shared::core_plugins::CorePlugins>(&json)
             {
                 this.core_plugins = parsed;
-                cx.notify();
             }
+            cx.notify();
         });
         let bookmarks_reply = self.backend.setting("bookmarks");
         crate::shared::backend::settle_in(
@@ -468,6 +469,13 @@ impl<B: Hooks> Workbench<B> {
         }
     }
 
+    fn save_core_plugins(&mut self, cx: &mut Context<Self>) {
+        if let Ok(json) = serde_json::to_string(&self.core_plugins) {
+            let reply = self.backend.set_setting("core_plugins", json);
+            crate::shared::backend::settle(self, cx, reply, |_, _, _| {});
+        }
+    }
+
     /// Enables or disables a built-in core plugin and persists the setting on
     /// this device.
     pub fn set_core_plugin(
@@ -480,14 +488,39 @@ impl<B: Hooks> Workbench<B> {
             return;
         }
         self.core_plugins.set_enabled(id, enabled);
-        if let Ok(json) = serde_json::to_string(&self.core_plugins) {
-            let reply = self.backend.set_setting("core_plugins", json);
-            crate::shared::backend::settle(self, cx, reply, |_, _, _| {});
-        }
+        self.save_core_plugins(cx);
         if id == crate::shared::core_plugins::CorePluginId::PagePreview && !enabled {
             self.link_preview = None;
         }
         cx.notify();
+    }
+
+    /// Updates Daily notes configuration and persists it with `core_plugins`.
+    pub fn update_daily_notes_config(
+        &mut self,
+        update: impl FnOnce(&mut crate::shared::core_plugins::DailyNotesConfig),
+        cx: &mut Context<Self>,
+    ) {
+        let before = self.core_plugins.daily_notes_config.clone();
+        update(&mut self.core_plugins.daily_notes_config);
+        if self.core_plugins.daily_notes_config != before {
+            self.save_core_plugins(cx);
+            cx.notify();
+        }
+    }
+
+    /// Updates Templates configuration and persists it with `core_plugins`.
+    pub fn update_templates_config(
+        &mut self,
+        update: impl FnOnce(&mut crate::shared::core_plugins::TemplatesConfig),
+        cx: &mut Context<Self>,
+    ) {
+        let before = self.core_plugins.templates_config.clone();
+        update(&mut self.core_plugins.templates_config);
+        if self.core_plugins.templates_config != before {
+            self.save_core_plugins(cx);
+            cx.notify();
+        }
     }
 
     /// Loads the saved Neovim configuration (`init.lua`, Pure Lua plugins, and

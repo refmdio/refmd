@@ -127,12 +127,423 @@ fn inside_markdown_link(text: &str, start: usize, end: usize) -> bool {
     in_brackets || in_url
 }
 
+pub const DEFAULT_DATE_FORMAT: &str = "YYYY-MM-DD";
+pub const DEFAULT_TIME_FORMAT: &str = "HH:mm";
+
+/// Configuration for the built-in Daily notes core plugin.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DailyNotesConfig {
+    /// Moment-style date format used for daily note titles (empty -> `YYYY-MM-DD`).
+    #[serde(default)]
+    pub date_format: String,
+    /// Folder path inside the workspace where daily notes are created
+    /// (e.g. `Daily` or `Journal/Daily`). Empty falls back to the conventional
+    /// `Daily` / `Daily Notes` / `デイリー` folder or the workspace root.
+    #[serde(default)]
+    pub folder: String,
+    /// Path or title of the template note applied when creating a new daily note
+    /// (e.g. `Templates/Daily`). Empty falls back to a matching daily template
+    /// inside the templates folder, or an empty note.
+    #[serde(default)]
+    pub template: String,
+    /// Automatically open (or create) today's daily note when the workbench starts.
+    #[serde(default)]
+    pub open_on_startup: bool,
+}
+
+impl DailyNotesConfig {
+    pub fn effective_date_format(&self) -> &str {
+        let trimmed = self.date_format.trim();
+        if trimmed.is_empty() {
+            DEFAULT_DATE_FORMAT
+        } else {
+            trimmed
+        }
+    }
+}
+
+/// Configuration for the built-in Templates core plugin.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TemplatesConfig {
+    /// Folder path inside the workspace containing template notes
+    /// (e.g. `Templates`). Empty falls back to `Templates` / `Template` / `テンプレート`.
+    #[serde(default)]
+    pub folder: String,
+    /// Moment-style date format used for `{{date}}` and Insert current date
+    /// (empty -> `YYYY-MM-DD`).
+    #[serde(default)]
+    pub date_format: String,
+    /// Moment-style time format used for `{{time}}` and Insert current time
+    /// (empty -> `HH:mm`).
+    #[serde(default)]
+    pub time_format: String,
+}
+
+impl TemplatesConfig {
+    pub fn effective_date_format(&self) -> &str {
+        let trimmed = self.date_format.trim();
+        if trimmed.is_empty() {
+            DEFAULT_DATE_FORMAT
+        } else {
+            trimmed
+        }
+    }
+
+    pub fn effective_time_format(&self) -> &str {
+        let trimmed = self.time_format.trim();
+        if trimmed.is_empty() {
+            DEFAULT_TIME_FORMAT
+        } else {
+            trimmed
+        }
+    }
+}
+
+/// Formats `local_secs` (wall-clock local Unix seconds) using Moment.js-style
+/// date/time tokens (`YYYY`, `YY`, `MMMM`, `MMM`, `MM`, `M`, `DD`, `D`, `dddd`,
+/// `ddd`, `HH`, `H`, `hh`, `h`, `mm`, `m`, `ss`, `s`, `A`, `a`, and `[escaped]`).
+pub fn format_moment_seconds(local_secs: i64, pattern: &str) -> String {
+    const MONTHS_FULL: [&str; 12] = [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ];
+    const MONTHS_SHORT: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    const DAYS_FULL: [&str; 7] = [
+        "Sunday",
+        "Monday",
+        "Tuesday",
+        "Wednesday",
+        "Thursday",
+        "Friday",
+        "Saturday",
+    ];
+    const DAYS_SHORT: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
+    let days = local_secs.div_euclid(86_400);
+    let second_of_day = local_secs.rem_euclid(86_400);
+    let hour = second_of_day / 3600;
+    let minute = second_of_day % 3600 / 60;
+    let second = second_of_day % 60;
+    let hour12 = (hour + 11) % 12 + 1;
+    let (year, month, day) = refmd_web_api::civil_from_days(days);
+    let month_idx = (month.saturating_sub(1) as usize).min(11);
+    let weekday = (days + 4).rem_euclid(7) as usize;
+
+    let bytes = pattern.as_bytes();
+    let mut i = 0usize;
+    let mut out = String::with_capacity(pattern.len() + 8);
+    while i < bytes.len() {
+        if bytes[i] == b'[' {
+            if let Some(rel_end) = pattern[i + 1..].find(']') {
+                out.push_str(&pattern[i + 1..i + 1 + rel_end]);
+                i += rel_end + 2;
+                continue;
+            }
+            out.push('[');
+            i += 1;
+            continue;
+        }
+        let rest = &pattern[i..];
+        if rest.starts_with("YYYY") {
+            out.push_str(&format!("{year:04}"));
+            i += 4;
+        } else if rest.starts_with("YY") {
+            out.push_str(&format!("{:02}", year.rem_euclid(100)));
+            i += 2;
+        } else if rest.starts_with("MMMM") {
+            out.push_str(MONTHS_FULL[month_idx]);
+            i += 4;
+        } else if rest.starts_with("MMM") {
+            out.push_str(MONTHS_SHORT[month_idx]);
+            i += 3;
+        } else if rest.starts_with("MM") {
+            out.push_str(&format!("{month:02}"));
+            i += 2;
+        } else if rest.starts_with('M') {
+            out.push_str(&month.to_string());
+            i += 1;
+        } else if rest.starts_with("DD") {
+            out.push_str(&format!("{day:02}"));
+            i += 2;
+        } else if rest.starts_with('D') {
+            out.push_str(&day.to_string());
+            i += 1;
+        } else if rest.starts_with("dddd") {
+            out.push_str(DAYS_FULL[weekday]);
+            i += 4;
+        } else if rest.starts_with("ddd") {
+            out.push_str(DAYS_SHORT[weekday]);
+            i += 3;
+        } else if rest.starts_with("HH") {
+            out.push_str(&format!("{hour:02}"));
+            i += 2;
+        } else if rest.starts_with('H') {
+            out.push_str(&hour.to_string());
+            i += 1;
+        } else if rest.starts_with("hh") {
+            out.push_str(&format!("{hour12:02}"));
+            i += 2;
+        } else if rest.starts_with('h') {
+            out.push_str(&hour12.to_string());
+            i += 1;
+        } else if rest.starts_with("mm") {
+            out.push_str(&format!("{minute:02}"));
+            i += 2;
+        } else if rest.starts_with('m') {
+            out.push_str(&minute.to_string());
+            i += 1;
+        } else if rest.starts_with("ss") {
+            out.push_str(&format!("{second:02}"));
+            i += 2;
+        } else if rest.starts_with('s') {
+            out.push_str(&second.to_string());
+            i += 1;
+        } else if rest.starts_with('A') {
+            out.push_str(if hour < 12 { "AM" } else { "PM" });
+            i += 1;
+        } else if rest.starts_with('a') {
+            out.push_str(if hour < 12 { "am" } else { "pm" });
+            i += 1;
+        } else if let Some(ch) = rest.chars().next() {
+            out.push(ch);
+            i += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    out
+}
+
+/// Formats a UTC timestamp in milliseconds using the device's local timezone
+/// and a Moment.js-style format string.
+pub fn format_moment_local(now_ms: i64, pattern: &str) -> String {
+    let local_secs = crate::shared::plugins::template::local_seconds(now_ms);
+    format_moment_seconds(local_secs, pattern)
+}
+
+/// Expands template placeholders (`{{title}}`, `{{date}}`, `{{time}}`,
+/// `{{date:FORMAT}}`, and `{{time:FORMAT}}`).
+pub fn expand_template_with_seconds(
+    template: &str,
+    title: &str,
+    local_secs: i64,
+    default_date_format: &str,
+    default_time_format: &str,
+) -> String {
+    let date_fmt = if default_date_format.trim().is_empty() {
+        DEFAULT_DATE_FORMAT
+    } else {
+        default_date_format.trim()
+    };
+    let time_fmt = if default_time_format.trim().is_empty() {
+        DEFAULT_TIME_FORMAT
+    } else {
+        default_time_format.trim()
+    };
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(start) = rest.find("{{") {
+        out.push_str(&rest[..start]);
+        let after_open = &rest[start + 2..];
+        let Some(end) = after_open.find("}}") else {
+            out.push_str(&rest[start..]);
+            return out;
+        };
+        let token = &after_open[..end];
+        let trimmed = token.trim();
+        if trimmed == "title" {
+            out.push_str(title);
+        } else if trimmed == "date" {
+            out.push_str(&format_moment_seconds(local_secs, date_fmt));
+        } else if trimmed == "time" {
+            out.push_str(&format_moment_seconds(local_secs, time_fmt));
+        } else if let Some(fmt) = trimmed.strip_prefix("date:") {
+            let fmt = fmt.trim();
+            out.push_str(&format_moment_seconds(
+                local_secs,
+                if fmt.is_empty() { date_fmt } else { fmt },
+            ));
+        } else if let Some(fmt) = trimmed.strip_prefix("time:") {
+            let fmt = fmt.trim();
+            out.push_str(&format_moment_seconds(
+                local_secs,
+                if fmt.is_empty() { time_fmt } else { fmt },
+            ));
+        } else {
+            // Preserve unknown `{{...}}` sequences verbatim.
+            out.push_str(&rest[start..start + 2 + end + 2]);
+        }
+        rest = &after_open[end + 2..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Expands template placeholders in local time at `now_ms`.
+pub fn expand_template_at(
+    template: &str,
+    title: &str,
+    now_ms: i64,
+    templates_config: &TemplatesConfig,
+) -> String {
+    let local_secs = crate::shared::plugins::template::local_seconds(now_ms);
+    expand_template_with_seconds(
+        template,
+        title,
+        local_secs,
+        templates_config.effective_date_format(),
+        templates_config.effective_time_format(),
+    )
+}
+
 /// Expands template placeholders (`{{title}}`, `{{date}}`, `{{time}}`).
+#[cfg(test)]
 pub fn expand_template(template: &str, title: &str, date: &str, time: &str) -> String {
     template
         .replace("{{title}}", title)
         .replace("{{date}}", date)
         .replace("{{time}}", time)
+}
+
+fn normalize_path(raw: &str) -> String {
+    raw.trim()
+        .trim_matches('/')
+        .split('/')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// Builds the full slash-separated path of `id` inside `documents` (e.g.
+/// `"Templates/Meetings/Standup"`).
+pub fn document_path(documents: &[DocumentItem], id: ItemId) -> String {
+    let mut segments = Vec::new();
+    let mut current = Some(id);
+    for _ in 0..32 {
+        let Some(cur_id) = current else {
+            break;
+        };
+        let Some(doc) = documents.iter().find(|d| d.resource == cur_id) else {
+            break;
+        };
+        segments.push(doc.title.trim().to_owned());
+        current = doc.parent;
+    }
+    segments.reverse();
+    segments.join("/")
+}
+
+/// Returns whether `parent` is `ancestor` or a nested descendant of `ancestor`.
+pub fn is_descendant_of(
+    documents: &[DocumentItem],
+    mut parent: Option<ItemId>,
+    ancestor: ItemId,
+) -> bool {
+    for _ in 0..32 {
+        let Some(p) = parent else {
+            return false;
+        };
+        if p == ancestor {
+            return true;
+        }
+        parent = documents
+            .iter()
+            .find(|d| d.resource == p)
+            .and_then(|d| d.parent);
+    }
+    false
+}
+
+/// Returns all folders in `documents` sorted by their full path.
+pub fn all_folder_paths(documents: &[DocumentItem]) -> Vec<(ItemId, String)> {
+    let mut out: Vec<(ItemId, String)> = documents
+        .iter()
+        .filter(|d| d.is_folder())
+        .map(|d| (d.resource, document_path(documents, d.resource)))
+        .filter(|(_, p)| !p.is_empty())
+        .collect();
+    out.sort_by_key(|a| a.1.to_lowercase());
+    out
+}
+
+/// Returns all Markdown notes in `documents` sorted by their full path.
+pub fn all_note_paths(documents: &[DocumentItem]) -> Vec<(ItemId, String)> {
+    let mut out: Vec<(ItemId, String)> = documents
+        .iter()
+        .filter(|d| !d.is_folder() && d.kind == refmd_web_api::KIND_MARKDOWN)
+        .map(|d| (d.resource, document_path(documents, d.resource)))
+        .filter(|(_, p)| !p.is_empty())
+        .collect();
+    out.sort_by_key(|a| a.1.to_lowercase());
+    out
+}
+
+/// Resolves a folder by slash-separated path (case-insensitive).
+pub fn resolve_folder_by_path(documents: &[DocumentItem], path: &str) -> Option<ItemId> {
+    let needle = normalize_path(path).to_lowercase();
+    if needle.is_empty() {
+        return None;
+    }
+    documents.iter().find_map(|doc| {
+        if !doc.is_folder() {
+            return None;
+        }
+        (normalize_path(&document_path(documents, doc.resource)).to_lowercase() == needle)
+            .then_some(doc.resource)
+    })
+}
+
+/// Resolves a Markdown note by full path (with optional `.md` suffix stripped,
+/// case-insensitive) or bare title fallback.
+pub fn resolve_note_by_path(documents: &[DocumentItem], path: &str) -> Option<ItemId> {
+    let cleaned = normalize_path(path);
+    let stripped = cleaned
+        .strip_suffix(".md")
+        .or_else(|| cleaned.strip_suffix(".MD"))
+        .unwrap_or(&cleaned);
+    let needle = stripped.to_lowercase();
+    if needle.is_empty() {
+        return None;
+    }
+    if let Some(exact) = documents.iter().find(|doc| {
+        !doc.is_folder()
+            && normalize_path(&document_path(documents, doc.resource)).to_lowercase() == needle
+    }) {
+        return Some(exact.resource);
+    }
+    if !needle.contains('/') {
+        return documents
+            .iter()
+            .find(|doc| !doc.is_folder() && doc.title.trim().to_lowercase() == needle)
+            .map(|doc| doc.resource);
+    }
+    None
+}
+
+/// Finds the folder where daily notes should be created/looked up, honoring
+/// `config.folder` first and falling back to the conventional `Daily` / `デイリー`
+/// folder when left empty.
+pub fn find_daily_folder_with_config(
+    documents: &[DocumentItem],
+    config: &DailyNotesConfig,
+) -> Option<ItemId> {
+    if !config.folder.trim().is_empty() {
+        return resolve_folder_by_path(documents, &config.folder);
+    }
+    find_daily_folder(documents)
 }
 
 /// Finds a dedicated daily-notes folder (`Daily`, `Daily Notes`, `デイリー`, `デイリーノート`).
@@ -150,9 +561,14 @@ pub fn find_daily_folder(documents: &[DocumentItem]) -> Option<ItemId> {
     })
 }
 
-/// Finds an existing daily note for `date_title` (preferring one inside the daily folder).
-pub fn find_daily_note(documents: &[DocumentItem], date_title: &str) -> Option<ItemId> {
-    let daily_folder = find_daily_folder(documents);
+/// Finds an existing daily note for `date_title`, preferring the configured
+/// (or conventional) daily folder.
+pub fn find_daily_note_with_config(
+    documents: &[DocumentItem],
+    date_title: &str,
+    config: &DailyNotesConfig,
+) -> Option<ItemId> {
+    let daily_folder = find_daily_folder_with_config(documents, config);
     if let Some(folder) = daily_folder
         && let Some(doc) = documents.iter().find(|doc| {
             !doc.is_folder() && doc.parent == Some(folder) && doc.title.trim() == date_title
@@ -166,9 +582,18 @@ pub fn find_daily_note(documents: &[DocumentItem], date_title: &str) -> Option<I
         .map(|doc| doc.resource)
 }
 
-/// Finds a daily-note template inside a `Templates` / `テンプレート` folder if one exists.
-pub fn find_daily_template(documents: &[DocumentItem]) -> Option<ItemId> {
-    let template_folders: Vec<ItemId> = documents
+/// Finds the template folders for `templates_config` (explicit path if set,
+/// otherwise conventional `Templates` / `Template` / `テンプレート` folders).
+fn resolve_template_folders(
+    documents: &[DocumentItem],
+    templates_config: &TemplatesConfig,
+) -> Vec<ItemId> {
+    if !templates_config.folder.trim().is_empty() {
+        return resolve_folder_by_path(documents, &templates_config.folder)
+            .into_iter()
+            .collect();
+    }
+    documents
         .iter()
         .filter(|doc| {
             doc.is_folder()
@@ -178,17 +603,70 @@ pub fn find_daily_template(documents: &[DocumentItem]) -> Option<ItemId> {
                 )
         })
         .map(|doc| doc.resource)
-        .collect();
-    if template_folders.is_empty() {
+        .collect()
+}
+
+/// Lists candidate template notes for the template picker, recursively
+/// including notes in subfolders of the configured (or conventional) template
+/// folder. Returns `(resource, display_label)` sorted by label.
+pub fn list_templates(
+    documents: &[DocumentItem],
+    templates_config: &TemplatesConfig,
+) -> Vec<(ItemId, String)> {
+    let folders = resolve_template_folders(documents, templates_config);
+    if !folders.is_empty() {
+        let mut in_folder: Vec<(ItemId, String)> = documents
+            .iter()
+            .filter(|doc| {
+                !doc.is_folder()
+                    && doc.kind == refmd_web_api::KIND_MARKDOWN
+                    && folders
+                        .iter()
+                        .any(|&folder| is_descendant_of(documents, doc.parent, folder))
+            })
+            .map(|doc| {
+                let full = document_path(documents, doc.resource);
+                let label = folders
+                    .iter()
+                    .find(|&&f| is_descendant_of(documents, doc.parent, f))
+                    .map(|&f| {
+                        let prefix = format!("{}/", document_path(documents, f));
+                        full.strip_prefix(&prefix).unwrap_or(&full).to_owned()
+                    })
+                    .unwrap_or(full);
+                (doc.resource, label)
+            })
+            .collect();
+        in_folder.sort_by_key(|a| a.1.to_lowercase());
+        if !in_folder.is_empty() || !templates_config.folder.trim().is_empty() {
+            return in_folder;
+        }
+    }
+    all_note_paths(documents)
+}
+
+/// Finds the daily-note template, honoring `daily_config.template` first and
+/// falling back to a note containing `daily` / `デイリー` inside the templates
+/// folder (including subfolders).
+pub fn find_daily_template_with_config(
+    documents: &[DocumentItem],
+    daily_config: &DailyNotesConfig,
+    templates_config: &TemplatesConfig,
+) -> Option<ItemId> {
+    if !daily_config.template.trim().is_empty() {
+        return resolve_note_by_path(documents, &daily_config.template);
+    }
+    let folders = resolve_template_folders(documents, templates_config);
+    if folders.is_empty() {
         return None;
     }
     documents.iter().find_map(|doc| {
         if doc.is_folder() {
             return None;
         }
-        let in_templates = doc
-            .parent
-            .is_some_and(|parent| template_folders.contains(&parent));
+        let in_templates = folders
+            .iter()
+            .any(|&folder| is_descendant_of(documents, doc.parent, folder));
         if !in_templates {
             return None;
         }
@@ -322,6 +800,10 @@ pub struct CorePlugins {
     pub templates: bool,
     #[serde(default)]
     pub workspaces: bool,
+    #[serde(default)]
+    pub daily_notes_config: DailyNotesConfig,
+    #[serde(default)]
+    pub templates_config: TemplatesConfig,
 }
 
 impl Default for CorePlugins {
@@ -338,6 +820,8 @@ impl Default for CorePlugins {
             slash_commands: false,
             templates: false,
             workspaces: false,
+            daily_notes_config: DailyNotesConfig::default(),
+            templates_config: TemplatesConfig::default(),
         }
     }
 }
@@ -538,7 +1022,12 @@ mod tests {
 
     #[test]
     fn template_helpers_work() {
-        use super::{default_extract_title, expand_template};
+        use super::{
+            DailyNotesConfig, TemplatesConfig, default_extract_title, expand_template,
+            expand_template_with_seconds, find_daily_folder_with_config,
+            find_daily_template_with_config, format_moment_seconds, list_templates,
+        };
+        use crate::shared::model::{DocumentItem, ItemId};
 
         assert_eq!(
             expand_template(
@@ -550,5 +1039,95 @@ mod tests {
             "# Daily\n2026-12-10 09:30"
         );
         assert_eq!(default_extract_title("\n## My Section\nbody"), "My Section");
+
+        // 2026-12-13 09:05:07 (Sunday)
+        // Days from 1970-01-01 to 2026-12-13 = 20800 -> 20800 * 86400 + 9*3600 + 5*60 + 7
+        let secs = 20_800 * 86_400 + 9 * 3600 + 5 * 60 + 7;
+        assert_eq!(format_moment_seconds(secs, "YYYY-MM-DD"), "2026-12-13");
+        assert_eq!(
+            format_moment_seconds(secs, "YYYY/M/D (ddd) HH:mm:ss A"),
+            "2026/12/13 (Sun) 09:05:07 AM"
+        );
+        assert_eq!(
+            format_moment_seconds(secs, "[Day] DD MMMM YYYY"),
+            "Day 13 December 2026"
+        );
+        assert_eq!(
+            expand_template_with_seconds(
+                "Title={{title}} | {{date}} | {{date:YYYY/MM/DD}} | {{time}} | {{time:HH:mm:ss}} | {{unknown}}",
+                "Spec",
+                secs,
+                "YYYY-MM-DD",
+                "HH:mm"
+            ),
+            "Title=Spec | 2026-12-13 | 2026/12/13 | 09:05 | 09:05:07 | {{unknown}}"
+        );
+
+        // Nested template folders and explicit config resolution.
+        let f_templates = ItemId([10; 16]);
+        let f_meetings = ItemId([11; 16]);
+        let f_journal = ItemId([12; 16]);
+        let d_standup = ItemId([20; 16]);
+        let d_daily_tpl = ItemId([21; 16]);
+        let docs = vec![
+            DocumentItem {
+                resource: f_templates,
+                title: "Templates".into(),
+                kind: "folder".into(),
+                parent: None,
+                trashed: None,
+            },
+            DocumentItem {
+                resource: f_meetings,
+                title: "Meetings".into(),
+                kind: "folder".into(),
+                parent: Some(f_templates),
+                trashed: None,
+            },
+            DocumentItem {
+                resource: f_journal,
+                title: "Journal".into(),
+                kind: "folder".into(),
+                parent: None,
+                trashed: None,
+            },
+            DocumentItem {
+                resource: d_standup,
+                title: "Standup".into(),
+                kind: "markdown".into(),
+                parent: Some(f_meetings),
+                trashed: None,
+            },
+            DocumentItem {
+                resource: d_daily_tpl,
+                title: "My Day".into(),
+                kind: "markdown".into(),
+                parent: Some(f_templates),
+                trashed: None,
+            },
+        ];
+
+        let listed = list_templates(&docs, &TemplatesConfig::default());
+        assert_eq!(
+            listed,
+            vec![
+                (d_standup, "Meetings/Standup".to_owned()),
+                (d_daily_tpl, "My Day".to_owned()),
+            ]
+        );
+
+        let custom_daily = DailyNotesConfig {
+            folder: "Journal".into(),
+            template: "Templates/My Day".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            find_daily_folder_with_config(&docs, &custom_daily),
+            Some(f_journal)
+        );
+        assert_eq!(
+            find_daily_template_with_config(&docs, &custom_daily, &TemplatesConfig::default()),
+            Some(d_daily_tpl)
+        );
     }
 }

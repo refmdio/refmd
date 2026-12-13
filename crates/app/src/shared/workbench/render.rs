@@ -57,6 +57,17 @@ impl<B: Hooks> Render for Workbench<B> {
         if self.lists_loaded {
             self.notice_documents_changed(cx);
         }
+        if self.startup_daily_note_pending && self.documents_loaded && self.core_plugins_loaded {
+            self.startup_daily_note_pending = false;
+            if self.core_plugins.daily_notes
+                && self.core_plugins.daily_notes_config.open_on_startup
+                && self.pending_route.is_none()
+                && self.pending_open.is_none()
+                && self.editor.is_none()
+            {
+                self.open_daily_note(window, cx);
+            }
+        }
         // Once the lists arrive, focus moves from the window to a control
         // (WCAG 2.4.3), unless something took it meanwhile.
         if self.land_pending && self.lists_loaded {

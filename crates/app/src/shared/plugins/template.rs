@@ -215,11 +215,16 @@ fn date(value: Value, format: Rest<String>, _: Kwargs) -> Result<String, Error> 
     Ok(strftime(local, format))
 }
 
+/// Local Unix seconds (wall-clock adjusted for the device's local timezone)
+/// corresponding to `milliseconds` since 1970-01-01T00:00:00Z.
+pub(crate) fn local_seconds(milliseconds: i64) -> i64 {
+    milliseconds.div_euclid(1000) + local_offset_minutes(milliseconds) * 60
+}
+
 /// A time in milliseconds since 1970-01-01T00:00:00Z in the device's local
 /// time, with the fields of [`date`].
 pub fn format_local(milliseconds: i64, format: &str) -> String {
-    let local = milliseconds.div_euclid(1000) + local_offset_minutes(milliseconds) * 60;
-    strftime(local, format)
+    strftime(local_seconds(milliseconds), format)
 }
 
 /// The offset of the device's local time from UTC at `milliseconds`, in

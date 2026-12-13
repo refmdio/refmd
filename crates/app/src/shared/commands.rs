@@ -39,6 +39,8 @@ pub enum Command {
     SaveWorkspaceLayout,
     LoadWorkspaceLayout,
     InsertTemplate,
+    InsertCurrentDate,
+    InsertCurrentTime,
     OpenDailyNote,
     ExtractToNewNote,
     MergeWithDocument,
@@ -67,7 +69,7 @@ pub enum Command {
 }
 
 impl Command {
-    pub const ALL: [Command; 45] = [
+    pub const ALL: [Command; 47] = [
         Command::ShowCommands,
         Command::KeyboardShortcuts,
         Command::GoToDocument,
@@ -91,6 +93,8 @@ impl Command {
         Command::SaveWorkspaceLayout,
         Command::LoadWorkspaceLayout,
         Command::InsertTemplate,
+        Command::InsertCurrentDate,
+        Command::InsertCurrentTime,
         Command::OpenDailyNote,
         Command::ExtractToNewNote,
         Command::MergeWithDocument,
@@ -141,6 +145,8 @@ impl Command {
             Command::SaveWorkspaceLayout => "save_workspace_layout",
             Command::LoadWorkspaceLayout => "load_workspace_layout",
             Command::InsertTemplate => "insert_template",
+            Command::InsertCurrentDate => "insert_current_date",
+            Command::InsertCurrentTime => "insert_current_time",
             Command::OpenDailyNote => "open_daily_note",
             Command::ExtractToNewNote => "extract_to_new_note",
             Command::MergeWithDocument => "merge_with_document",
@@ -187,6 +193,8 @@ impl Command {
                 | Command::TogglePreview
                 | Command::ToggleBookmark
                 | Command::InsertTemplate
+                | Command::InsertCurrentDate
+                | Command::InsertCurrentTime
                 | Command::ExtractToNewNote
                 | Command::MergeWithDocument
                 | Command::SplitView

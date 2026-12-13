@@ -183,11 +183,13 @@ impl PagedView {
         self.pages.get(self.selected).map(|page| page.id.as_ref())
     }
 
-    /// Shows a page, by its id.
-    #[cfg(any(target_arch = "wasm32", test))]
-    pub fn select(&mut self, id: &str, cx: &mut Context<Self>) {
+    /// Shows a page, by its id. Returns `true` if a matching page exists.
+    pub fn select(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
         if let Some(index) = self.pages.iter().position(|page| page.id.as_ref() == id) {
             self.show(index, cx);
+            true
+        } else {
+            false
         }
     }
 }
@@ -597,6 +599,400 @@ fn open_nvim_plugins_dialog<B: Hooks>(
     );
 }
 
+/// Settings view for the built-in Daily notes core plugin.
+struct DailyNotesSettingsView<B: Hooks> {
+    workbench: WeakEntity<Workbench<B>>,
+    date_format: Entity<gpui_kit::component::input::InputState>,
+    _subs: Vec<Subscription>,
+}
+
+impl<B: Hooks> DailyNotesSettingsView<B> {
+    fn new(
+        workbench: WeakEntity<Workbench<B>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        use gpui_kit::component::input::{InputEvent, InputState};
+        let initial = workbench
+            .upgrade()
+            .map(|wb| {
+                wb.read(cx)
+                    .core_plugins
+                    .daily_notes_config
+                    .date_format
+                    .clone()
+            })
+            .unwrap_or_default();
+        let date_format = cx.new(|cx| {
+            let mut state =
+                InputState::new(window, cx).placeholder(super::core_plugins::DEFAULT_DATE_FORMAT);
+            if !initial.is_empty() {
+                state.set_value(initial, window, cx);
+            }
+            state
+        });
+        let wb_sub = workbench.clone();
+        let sub = cx.subscribe_in(&date_format, window, move |_, input, event, _, cx| {
+            if matches!(event, InputEvent::Change) {
+                let value = input.read(cx).value().to_string();
+                wb_sub
+                    .update(cx, |wb, cx| {
+                        wb.update_daily_notes_config(|cfg| cfg.date_format = value, cx)
+                    })
+                    .ok();
+                cx.notify();
+            }
+        });
+        Self {
+            workbench,
+            date_format,
+            _subs: vec![sub],
+        }
+    }
+}
+
+impl<B: Hooks> Render for DailyNotesSettingsView<B> {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use gpui_kit::component::input::Input;
+        use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+
+        let (cfg, folders, notes) = self
+            .workbench
+            .upgrade()
+            .map(|wb| {
+                let read = wb.read(cx);
+                (
+                    read.core_plugins.daily_notes_config.clone(),
+                    super::core_plugins::all_folder_paths(&read.documents),
+                    super::core_plugins::all_note_paths(&read.documents),
+                )
+            })
+            .unwrap_or_default();
+
+        let now_ms = super::text::now_millis() as i64;
+        let preview = super::core_plugins::format_moment_local(now_ms, cfg.effective_date_format());
+        let date_hint = format!(
+            "{} ({})",
+            tr("daily_notes.date_format_hint"),
+            tr_with("core_plugins.format_preview", &[("value", &preview)])
+        );
+
+        let folder_label: SharedString = if cfg.folder.trim().is_empty() {
+            tr("daily_notes.folder_auto")
+        } else {
+            SharedString::from(cfg.folder.clone())
+        };
+        let current_folder = cfg.folder.clone();
+        let wb_folder = self.workbench.clone();
+        let folder_menu = Button::new("daily-notes-folder")
+            .small()
+            .outline()
+            .label(folder_label)
+            .dropdown_caret(true)
+            .accessibility_label(tr("daily_notes.folder"))
+            .dropdown_menu(move |mut menu, _, _| {
+                let wb_clear = wb_folder.clone();
+                menu = menu.item(
+                    PopupMenuItem::new(tr("daily_notes.folder_auto"))
+                        .checked(current_folder.trim().is_empty())
+                        .on_click(move |_, _, cx| {
+                            wb_clear
+                                .update(cx, |wb, cx| {
+                                    wb.update_daily_notes_config(|c| c.folder.clear(), cx)
+                                })
+                                .ok();
+                        }),
+                );
+                for (_, path) in &folders {
+                    let chosen = path.clone();
+                    let checked = current_folder.trim().eq_ignore_ascii_case(&chosen);
+                    let wb_set = wb_folder.clone();
+                    menu = menu.item(PopupMenuItem::new(path.clone()).checked(checked).on_click(
+                        move |_, _, cx| {
+                            let chosen = chosen.clone();
+                            wb_set
+                                .update(cx, |wb, cx| {
+                                    wb.update_daily_notes_config(|c| c.folder = chosen, cx)
+                                })
+                                .ok();
+                        },
+                    ));
+                }
+                menu
+            });
+
+        let template_label: SharedString = if cfg.template.trim().is_empty() {
+            tr("daily_notes.template_auto")
+        } else {
+            SharedString::from(cfg.template.clone())
+        };
+        let current_template = cfg.template.clone();
+        let wb_template = self.workbench.clone();
+        let template_menu = Button::new("daily-notes-template")
+            .small()
+            .outline()
+            .label(template_label)
+            .dropdown_caret(true)
+            .accessibility_label(tr("daily_notes.template"))
+            .dropdown_menu(move |mut menu, _, _| {
+                let wb_clear = wb_template.clone();
+                menu = menu.item(
+                    PopupMenuItem::new(tr("daily_notes.template_auto"))
+                        .checked(current_template.trim().is_empty())
+                        .on_click(move |_, _, cx| {
+                            wb_clear
+                                .update(cx, |wb, cx| {
+                                    wb.update_daily_notes_config(|c| c.template.clear(), cx)
+                                })
+                                .ok();
+                        }),
+                );
+                for (_, path) in &notes {
+                    let chosen = path.clone();
+                    let checked = current_template.trim().eq_ignore_ascii_case(&chosen);
+                    let wb_set = wb_template.clone();
+                    menu = menu.item(PopupMenuItem::new(path.clone()).checked(checked).on_click(
+                        move |_, _, cx| {
+                            let chosen = chosen.clone();
+                            wb_set
+                                .update(cx, |wb, cx| {
+                                    wb.update_daily_notes_config(|c| c.template = chosen, cx)
+                                })
+                                .ok();
+                        },
+                    ));
+                }
+                menu
+            });
+
+        let wb_startup = self.workbench.clone();
+        v_flex()
+            .gap_5()
+            .child(setting_row(
+                tr("daily_notes.date_format"),
+                Some(SharedString::from(date_hint)),
+                div().w(rems(11.)).child(
+                    Input::new(&self.date_format)
+                        .id("daily-notes-date-format")
+                        .small()
+                        .aria_label(tr("daily_notes.date_format")),
+                ),
+                cx,
+            ))
+            .child(setting_row(
+                tr("daily_notes.folder"),
+                Some(tr("daily_notes.folder_hint")),
+                folder_menu,
+                cx,
+            ))
+            .child(setting_row(
+                tr("daily_notes.template"),
+                Some(tr("daily_notes.template_hint")),
+                template_menu,
+                cx,
+            ))
+            .child(setting_row(
+                tr("daily_notes.open_on_startup"),
+                Some(tr("daily_notes.open_on_startup_hint")),
+                Switch::new("daily-notes-open-on-startup")
+                    .checked(cfg.open_on_startup)
+                    .accessibility_label(tr("daily_notes.open_on_startup"))
+                    .on_click(move |checked, _, cx| {
+                        let enabled = *checked;
+                        wb_startup
+                            .update(cx, |wb, cx| {
+                                wb.update_daily_notes_config(|c| c.open_on_startup = enabled, cx)
+                            })
+                            .ok();
+                    }),
+                cx,
+            ))
+            .into_any_element()
+    }
+}
+
+/// Settings view for the built-in Templates core plugin.
+struct TemplatesSettingsView<B: Hooks> {
+    workbench: WeakEntity<Workbench<B>>,
+    date_format: Entity<gpui_kit::component::input::InputState>,
+    time_format: Entity<gpui_kit::component::input::InputState>,
+    _subs: Vec<Subscription>,
+}
+
+impl<B: Hooks> TemplatesSettingsView<B> {
+    fn new(
+        workbench: WeakEntity<Workbench<B>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        use gpui_kit::component::input::{InputEvent, InputState};
+        let (initial_date, initial_time) = workbench
+            .upgrade()
+            .map(|wb| {
+                let cfg = &wb.read(cx).core_plugins.templates_config;
+                (cfg.date_format.clone(), cfg.time_format.clone())
+            })
+            .unwrap_or_default();
+        let date_format = cx.new(|cx| {
+            let mut state =
+                InputState::new(window, cx).placeholder(super::core_plugins::DEFAULT_DATE_FORMAT);
+            if !initial_date.is_empty() {
+                state.set_value(initial_date, window, cx);
+            }
+            state
+        });
+        let time_format = cx.new(|cx| {
+            let mut state =
+                InputState::new(window, cx).placeholder(super::core_plugins::DEFAULT_TIME_FORMAT);
+            if !initial_time.is_empty() {
+                state.set_value(initial_time, window, cx);
+            }
+            state
+        });
+        let wb_date = workbench.clone();
+        let sub_date = cx.subscribe_in(&date_format, window, move |_, input, event, _, cx| {
+            if matches!(event, InputEvent::Change) {
+                let value = input.read(cx).value().to_string();
+                wb_date
+                    .update(cx, |wb, cx| {
+                        wb.update_templates_config(|cfg| cfg.date_format = value, cx)
+                    })
+                    .ok();
+                cx.notify();
+            }
+        });
+        let wb_time = workbench.clone();
+        let sub_time = cx.subscribe_in(&time_format, window, move |_, input, event, _, cx| {
+            if matches!(event, InputEvent::Change) {
+                let value = input.read(cx).value().to_string();
+                wb_time
+                    .update(cx, |wb, cx| {
+                        wb.update_templates_config(|cfg| cfg.time_format = value, cx)
+                    })
+                    .ok();
+                cx.notify();
+            }
+        });
+        Self {
+            workbench,
+            date_format,
+            time_format,
+            _subs: vec![sub_date, sub_time],
+        }
+    }
+}
+
+impl<B: Hooks> Render for TemplatesSettingsView<B> {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use gpui_kit::component::input::Input;
+        use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+
+        let (cfg, folders) = self
+            .workbench
+            .upgrade()
+            .map(|wb| {
+                let read = wb.read(cx);
+                (
+                    read.core_plugins.templates_config.clone(),
+                    super::core_plugins::all_folder_paths(&read.documents),
+                )
+            })
+            .unwrap_or_default();
+
+        let now_ms = super::text::now_millis() as i64;
+        let date_preview =
+            super::core_plugins::format_moment_local(now_ms, cfg.effective_date_format());
+        let time_preview =
+            super::core_plugins::format_moment_local(now_ms, cfg.effective_time_format());
+        let date_hint = format!(
+            "{} ({})",
+            tr("templates.date_format_hint"),
+            tr_with("core_plugins.format_preview", &[("value", &date_preview)])
+        );
+        let time_hint = format!(
+            "{} ({})",
+            tr("templates.time_format_hint"),
+            tr_with("core_plugins.format_preview", &[("value", &time_preview)])
+        );
+
+        let folder_label: SharedString = if cfg.folder.trim().is_empty() {
+            tr("templates.folder_auto")
+        } else {
+            SharedString::from(cfg.folder.clone())
+        };
+        let current_folder = cfg.folder.clone();
+        let wb_folder = self.workbench.clone();
+        let folder_menu = Button::new("templates-folder")
+            .small()
+            .outline()
+            .label(folder_label)
+            .dropdown_caret(true)
+            .accessibility_label(tr("templates.folder"))
+            .dropdown_menu(move |mut menu, _, _| {
+                let wb_clear = wb_folder.clone();
+                menu = menu.item(
+                    PopupMenuItem::new(tr("templates.folder_auto"))
+                        .checked(current_folder.trim().is_empty())
+                        .on_click(move |_, _, cx| {
+                            wb_clear
+                                .update(cx, |wb, cx| {
+                                    wb.update_templates_config(|c| c.folder.clear(), cx)
+                                })
+                                .ok();
+                        }),
+                );
+                for (_, path) in &folders {
+                    let chosen = path.clone();
+                    let checked = current_folder.trim().eq_ignore_ascii_case(&chosen);
+                    let wb_set = wb_folder.clone();
+                    menu = menu.item(PopupMenuItem::new(path.clone()).checked(checked).on_click(
+                        move |_, _, cx| {
+                            let chosen = chosen.clone();
+                            wb_set
+                                .update(cx, |wb, cx| {
+                                    wb.update_templates_config(|c| c.folder = chosen, cx)
+                                })
+                                .ok();
+                        },
+                    ));
+                }
+                menu
+            });
+
+        v_flex()
+            .gap_5()
+            .child(setting_row(
+                tr("templates.folder"),
+                Some(tr("templates.folder_hint")),
+                folder_menu,
+                cx,
+            ))
+            .child(setting_row(
+                tr("templates.date_format"),
+                Some(SharedString::from(date_hint)),
+                div().w(rems(11.)).child(
+                    Input::new(&self.date_format)
+                        .id("templates-date-format")
+                        .small()
+                        .aria_label(tr("templates.date_format")),
+                ),
+                cx,
+            ))
+            .child(setting_row(
+                tr("templates.time_format"),
+                Some(SharedString::from(time_hint)),
+                div().w(rems(11.)).child(
+                    Input::new(&self.time_format)
+                        .id("templates-time-format")
+                        .small()
+                        .aria_label(tr("templates.time_format")),
+                ),
+                cx,
+            ))
+            .into_any_element()
+    }
+}
+
 /// Built-in core plugins that users can individually toggle on or off.
 fn core_plugins_page<B: Hooks>(workbench: WeakEntity<Workbench<B>>) -> SettingsPage {
     SettingsPage::new(
@@ -618,17 +1014,48 @@ fn core_plugins_page<B: Hooks>(workbench: WeakEntity<Workbench<B>>) -> SettingsP
                 let checked = current.is_enabled(id);
                 let wb = workbench.clone();
                 let switch_id = SharedString::from(format!("core-plugin-{}", id.key()));
+                let settings_page_id = match id {
+                    super::core_plugins::CorePluginId::DailyNotes => Some("core:daily-notes"),
+                    super::core_plugins::CorePluginId::Templates => Some("core:templates"),
+                    _ => None,
+                };
+                let wb_nav = workbench.clone();
+                let control = h_flex()
+                    .items_center()
+                    .gap_2()
+                    .when(checked && settings_page_id.is_some(), |row| {
+                        let page_id = settings_page_id.unwrap();
+                        let btn_id = SharedString::from(format!("core-plugin-config-{}", id.key()));
+                        row.child(
+                            Button::new(btn_id)
+                                .ghost()
+                                .small()
+                                .icon(Icon::new(gpui_kit::assets::IconName::Settings).small())
+                                .tooltip(tr("core_plugins.configure"))
+                                .accessibility_label(tr("core_plugins.configure"))
+                                .on_click(move |_, window, cx| {
+                                    wb_nav
+                                        .update(cx, |this, cx| {
+                                            this.open_core_plugin_settings(page_id, window, cx)
+                                        })
+                                        .ok();
+                                }),
+                        )
+                    })
+                    .child(
+                        gpui_kit::component::switch::Switch::new(switch_id)
+                            .checked(checked)
+                            .accessibility_label(tr(id.title_key()))
+                            .on_click(move |checked, _, cx| {
+                                let enabled = *checked;
+                                wb.update(cx, |this, cx| this.set_core_plugin(id, enabled, cx))
+                                    .ok();
+                            }),
+                    );
                 list = list.child(setting_row(
                     tr(id.title_key()),
                     Some(tr(id.hint_key())),
-                    gpui_kit::component::switch::Switch::new(switch_id)
-                        .checked(checked)
-                        .accessibility_label(tr(id.title_key()))
-                        .on_click(move |checked, _, cx| {
-                            let enabled = *checked;
-                            wb.update(cx, |this, cx| this.set_core_plugin(id, enabled, cx))
-                                .ok();
-                        }),
+                    control,
                     cx,
                 ));
             }
@@ -955,6 +1382,35 @@ impl<B: Hooks> Workbench<B> {
             tr("command.keyboard_shortcuts"),
             shortcuts,
         ));
+        // Mount dedicated settings pages for configurable core plugins under a
+        // "Core plugins" sidebar section (matching Obsidian's Settings structure).
+        let core_section = tr("core_plugins.title");
+        if self.core_plugins.daily_notes {
+            let wb = cx.entity().downgrade();
+            let daily_view = cx.new(|cx| DailyNotesSettingsView::new(wb, window, cx));
+            pages.push(
+                SettingsPage::view(
+                    "core:daily-notes",
+                    Icon::new(gpui_kit::assets::IconName::Calendar),
+                    tr("core_plugins.daily_notes"),
+                    daily_view,
+                )
+                .in_section(core_section.clone()),
+            );
+        }
+        if self.core_plugins.templates {
+            let wb = cx.entity().downgrade();
+            let templates_view = cx.new(|cx| TemplatesSettingsView::new(wb, window, cx));
+            pages.push(
+                SettingsPage::view(
+                    "core:templates",
+                    Icon::new(gpui_kit::assets::IconName::FileText),
+                    tr("core_plugins.templates"),
+                    templates_view,
+                )
+                .in_section(core_section),
+            );
+        }
         // Mount settings panels contributed by enabled personal plugins (section 6.16).
         if let Some(host) = self.plugin_host() {
             let shared_ids: std::collections::BTreeSet<String> = self
@@ -991,6 +1447,24 @@ impl<B: Hooks> Workbench<B> {
         .detach();
         cx.notify();
         view
+    }
+
+    /// Navigates to a core plugin's settings page inside the open Settings
+    /// dialog, rebuilding the dialog pages if the plugin was just toggled on.
+    pub(crate) fn open_core_plugin_settings(
+        &mut self,
+        page_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(view) = self.settings_view.as_ref().and_then(WeakEntity::upgrade) {
+            let selected = view.update(cx, |paged, cx| paged.select(page_id, cx));
+            if selected {
+                return;
+            }
+            window.close_dialog(cx);
+        }
+        self.open_settings(Some(page_id), window, cx);
     }
 
     /// Builds a [`SettingsPage`] backed by a plugin's `"settings"` view

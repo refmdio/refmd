@@ -10,7 +10,7 @@ use gpui_kit::*;
 
 use super::{Hooks, Workbench, notify};
 use crate::i18n::{tr, tr_with};
-use crate::shared::model::{DocumentItem, ItemId};
+use crate::shared::model::ItemId;
 use crate::shared::theme_parts::dialog_part;
 
 impl<B: Hooks> Workbench<B> {
@@ -42,8 +42,9 @@ impl<B: Hooks> Workbench<B> {
         cx.notify();
     }
 
-    /// Opens a template picker (`CorePluginId::Templates`), prioritizing
-    /// documents inside a `Templates` / `テンプレート` folder if one exists.
+    /// Opens a template picker (`CorePluginId::Templates`), recursively
+    /// listing Markdown notes inside the configured (or conventional) template
+    /// folder.
     pub fn open_template_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.core_plugins.templates {
             return;
@@ -51,47 +52,21 @@ impl<B: Hooks> Workbench<B> {
         let Some(workspace) = self.workspace else {
             return;
         };
-        let template_folders: Vec<ItemId> = self
-            .documents
-            .iter()
-            .filter(|d| {
-                d.is_folder()
-                    && matches!(
-                        d.title.trim().to_ascii_lowercase().as_str(),
-                        "templates" | "template" | "テンプレート"
-                    )
-            })
-            .map(|d| d.resource)
-            .collect();
-        let candidates: Vec<&DocumentItem> = if !template_folders.is_empty() {
-            let in_folder: Vec<&DocumentItem> = self
-                .documents
-                .iter()
-                .filter(|d| {
-                    !d.is_folder()
-                        && d.parent
-                            .is_some_and(|parent| template_folders.contains(&parent))
-                })
-                .collect();
-            if in_folder.is_empty() {
-                self.documents.iter().filter(|d| !d.is_folder()).collect()
-            } else {
-                in_folder
-            }
-        } else {
-            self.documents.iter().filter(|d| !d.is_folder()).collect()
-        };
+        let candidates = crate::shared::core_plugins::list_templates(
+            &self.documents,
+            &self.core_plugins.templates_config,
+        );
         if candidates.is_empty() {
             notify(window, tr("templates.none"), cx);
             return;
         }
         let entries = candidates
             .into_iter()
-            .map(|d| {
+            .map(|(resource, label)| {
                 (
-                    SharedString::from(crate::shared::text::display_title(&d.title)),
+                    SharedString::from(crate::shared::text::display_title(&label)),
                     SharedString::default(),
-                    d.resource,
+                    resource,
                 )
             })
             .collect();
@@ -105,6 +80,34 @@ impl<B: Hooks> Workbench<B> {
             window,
             cx,
         );
+    }
+
+    /// Inserts today's date formatted with `templates_config.date_format` at
+    /// the caret (`Command::InsertCurrentDate`).
+    pub fn insert_current_date(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.core_plugins.templates {
+            return;
+        }
+        let now_ms = crate::shared::text::now_millis() as i64;
+        let formatted = crate::shared::core_plugins::format_moment_local(
+            now_ms,
+            self.core_plugins.templates_config.effective_date_format(),
+        );
+        self.insert_text_at_caret(&formatted, 0, window, cx);
+    }
+
+    /// Inserts the current time formatted with `templates_config.time_format`
+    /// at the caret (`Command::InsertCurrentTime`).
+    pub fn insert_current_time(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.core_plugins.templates {
+            return;
+        }
+        let now_ms = crate::shared::text::now_millis() as i64;
+        let formatted = crate::shared::core_plugins::format_moment_local(
+            now_ms,
+            self.core_plugins.templates_config.effective_time_format(),
+        );
+        self.insert_text_at_caret(&formatted, 0, window, cx);
     }
 
     pub(super) fn insert_template(
@@ -126,6 +129,7 @@ impl<B: Hooks> Workbench<B> {
             })
             .unwrap_or_default();
         let target_doc = self.focused_document();
+        let templates_config = self.core_plugins.templates_config.clone();
         let reply = self.backend.document_text(workspace, template_id);
         crate::shared::backend::settle_in(
             self,
@@ -140,21 +144,20 @@ impl<B: Hooks> Workbench<B> {
                     return;
                 };
                 let now_ms = crate::shared::text::now_millis() as i64;
-                let date = crate::shared::plugins::template::format_local(now_ms, "%Y-%m-%d");
-                let time = crate::shared::plugins::template::format_local(now_ms, "%H:%M");
-                let expanded = crate::shared::core_plugins::expand_template(
+                let expanded = crate::shared::core_plugins::expand_template_at(
                     &raw,
                     &current_title,
-                    &date,
-                    &time,
+                    now_ms,
+                    &templates_config,
                 );
                 this.insert_text_at_caret(&expanded, 0, window, cx);
             },
         );
     }
 
-    /// Opens today's daily note (`YYYY-MM-DD`), creating it (with a matching
-    /// daily template if present) when it does not exist yet (`CorePluginId::DailyNotes`).
+    /// Opens today's daily note using the configured date format, folder, and
+    /// template (`CorePluginId::DailyNotes`), creating it when it does not
+    /// exist yet.
     pub fn open_daily_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.core_plugins.daily_notes {
             return;
@@ -162,21 +165,31 @@ impl<B: Hooks> Workbench<B> {
         let Some(workspace) = self.workspace else {
             return;
         };
+        let daily_cfg = self.core_plugins.daily_notes_config.clone();
+        let templates_cfg = self.core_plugins.templates_config.clone();
         let now_ms = crate::shared::text::now_millis() as i64;
-        let today = crate::shared::plugins::template::format_local(now_ms, "%Y-%m-%d");
-        let time = crate::shared::plugins::template::format_local(now_ms, "%H:%M");
-        if let Some(existing) =
-            crate::shared::core_plugins::find_daily_note(&self.documents, &today)
-        {
+        let today = crate::shared::core_plugins::format_moment_local(
+            now_ms,
+            daily_cfg.effective_date_format(),
+        );
+        if let Some(existing) = crate::shared::core_plugins::find_daily_note_with_config(
+            &self.documents,
+            &today,
+            &daily_cfg,
+        ) {
             self.open_document(existing, window, cx);
             return;
         }
         if self.is_guest() || !self.can_edit_in(workspace) {
             return;
         }
-        let parent = crate::shared::core_plugins::find_daily_folder(&self.documents);
-        if let Some(template_id) = crate::shared::core_plugins::find_daily_template(&self.documents)
-        {
+        let parent =
+            crate::shared::core_plugins::find_daily_folder_with_config(&self.documents, &daily_cfg);
+        if let Some(template_id) = crate::shared::core_plugins::find_daily_template_with_config(
+            &self.documents,
+            &daily_cfg,
+            &templates_cfg,
+        ) {
             let reply = self.backend.document_text(workspace, template_id);
             crate::shared::backend::settle_in(
                 self,
@@ -186,18 +199,20 @@ impl<B: Hooks> Workbench<B> {
                 move |this, result, window, cx| {
                     let body = match result {
                         Ok(raw) if !raw.trim().is_empty() => {
-                            crate::shared::core_plugins::expand_template(
-                                &raw, &today, &today, &time,
+                            crate::shared::core_plugins::expand_template_at(
+                                &raw,
+                                &today,
+                                now_ms,
+                                &templates_cfg,
                             )
                         }
-                        _ => format!("# {today}\n\n"),
+                        _ => String::new(),
                     };
                     this.create_daily_note(workspace, parent, today, body, window, cx);
                 },
             );
         } else {
-            let body = format!("# {today}\n\n");
-            self.create_daily_note(workspace, parent, today, body, window, cx);
+            self.create_daily_note(workspace, parent, today, String::new(), window, cx);
         }
     }
 
@@ -225,6 +240,10 @@ impl<B: Hooks> Workbench<B> {
                 let Ok(new_id) = result else {
                     return;
                 };
+                if body.is_empty() {
+                    this.open_item(workspace, new_id, window, cx);
+                    return;
+                }
                 let write = this.backend.set_text(workspace, new_id, body);
                 crate::shared::backend::settle_in(
                     this,

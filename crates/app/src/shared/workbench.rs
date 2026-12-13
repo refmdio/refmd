@@ -138,6 +138,9 @@ pub struct Workbench<B: Hooks> {
     /// when the workbench opens after signing in (WCAG 2.4.3).
     land_pending: bool,
     lists_loaded: bool,
+    documents_loaded: bool,
+    core_plugins_loaded: bool,
+    startup_daily_note_pending: bool,
     /// How many invitations wait for this account, shown while it has no
     /// workspace.
     waiting_invitations: u32,
@@ -274,6 +277,9 @@ impl<B: Hooks> Workbench<B> {
             empty_focus: cx.focus_handle(),
             land_pending: true,
             lists_loaded: false,
+            documents_loaded: false,
+            core_plugins_loaded: false,
+            startup_daily_note_pending: true,
             waiting_invitations: 0,
             _events: events,
             subscriptions,
@@ -970,11 +976,15 @@ impl<B: Hooks> Workbench<B> {
                     settle(this, cx, reply, move |this, result, cx| {
                         if this.workspace == Some(workspace) {
                             this.documents = result.unwrap_or_default();
+                            this.documents_loaded = true;
                             cx.notify();
                         }
                     });
                 }
-                None => this.documents.clear(),
+                None => {
+                    this.documents.clear();
+                    this.documents_loaded = true;
+                }
             }
             this.update_results(cx);
             cx.notify();
