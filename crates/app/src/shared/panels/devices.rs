@@ -19,7 +19,6 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
-use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -41,14 +40,6 @@ pub enum AccountEvent {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum AccountTab {
-    #[default]
-    Overview,
-    SignIn,
-    Recovery,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum DeviceFilter {
     #[default]
     All,
@@ -58,7 +49,6 @@ pub(super) enum DeviceFilter {
 
 pub struct AccountPanel<B: Manage> {
     backend: Rc<B>,
-    active_tab: AccountTab,
     devices: Vec<DeviceItem>,
     device_search: Entity<InputState>,
     device_filter: DeviceFilter,
@@ -225,7 +215,6 @@ impl<B: Manage> AccountPanel<B> {
         ];
         let mut panel = Self {
             backend,
-            active_tab: AccountTab::Overview,
             devices: Vec::new(),
             device_search,
             device_filter: DeviceFilter::All,
@@ -506,6 +495,10 @@ impl<B: Manage> AccountPanel<B> {
         v_flex()
             .w_full()
             .gap_2()
+            .p_3()
+            .rounded(cx.theme().radius)
+            .border_1()
+            .border_color(cx.theme().border)
             .child(
                 Label::new(tr_with("account.removed_device", &[("name", name)]))
                     .font_weight(FontWeight::SEMIBOLD),
@@ -551,6 +544,10 @@ impl<B: Manage> AccountPanel<B> {
         v_flex()
             .w_full()
             .gap_2()
+            .p_3()
+            .rounded(cx.theme().radius)
+            .border_1()
+            .border_color(cx.theme().border)
             .child(
                 Label::new(tr_with(
                     "account.remove_title",
@@ -609,6 +606,10 @@ impl<B: Manage> AccountPanel<B> {
         v_flex()
             .w_full()
             .gap_2()
+            .p_3()
+            .rounded(cx.theme().radius)
+            .border_1()
+            .border_color(cx.theme().border)
             .child(
                 Label::new(tr_with(
                     "account.change_workspaces_title",
@@ -842,77 +843,6 @@ impl<B: Manage> AccountPanel<B> {
     }
 }
 
-impl<B: Manage> AccountPanel<B> {
-    fn available_tabs(&self) -> Vec<(AccountTab, SharedString)> {
-        let mut tabs = vec![(AccountTab::Overview, tr("account.tab_overview"))];
-        let has_sign_in = self.auth_methods.is_some()
-            || !self.sessions.is_empty()
-            || self.backend.can_add_passkey();
-        if has_sign_in {
-            tabs.push((AccountTab::SignIn, tr("account.tab_sign_in")));
-        }
-        if self.backend.can_sign_out_everywhere() {
-            tabs.push((AccountTab::Recovery, tr("account.tab_recovery")));
-        }
-        tabs
-    }
-
-    fn render_profile_section(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        let muted = theme.muted_foreground;
-        v_flex()
-            .id("account-profile-section")
-            .w_full()
-            .px_4()
-            .py_3()
-            .gap_2()
-            .rounded_lg()
-            .border_1()
-            .border_color(theme.border)
-            .child(crate::shared::workbench::section_heading(
-                "heading-account-name",
-                tr("account.your_name"),
-            ))
-            .child(
-                Label::new(tr("account.name_hint"))
-                    .text_sm()
-                    .text_color(muted),
-            )
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        div().flex_1().min_w_0().child(
-                            Input::new(&self.name)
-                                .id("display-name")
-                                .aria_label(tr("account.your_name")),
-                        ),
-                    )
-                    .child(
-                        Button::new("save-display-name")
-                            .label(tr("account.save_name"))
-                            .disabled(self.name.read(cx).value().trim().is_empty())
-                            .on_click(cx.listener(|this, _, _, cx| this.save_name(cx))),
-                    ),
-            )
-            .when_some(self.name_saved.clone(), |this, (message, failed)| {
-                this.child(
-                    div()
-                        .id("display-name-status")
-                        .role(Role::Status)
-                        .aria_label(message.clone())
-                        .test_support()
-                        .child(Label::new(message).text_sm().text_color(if failed {
-                            theme.danger
-                        } else {
-                            muted
-                        })),
-                )
-            })
-            .into_any_element()
-    }
-}
-
 impl<B: Manage> Render for AccountPanel<B> {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some(name) = self.loaded_name.take()
@@ -922,37 +852,6 @@ impl<B: Manage> Render for AccountPanel<B> {
                 .update(cx, |input, cx| input.set_value(name, window, cx));
         }
         let muted = cx.theme().muted_foreground;
-        let tabs = self.available_tabs();
-        let selected_index = tabs
-            .iter()
-            .position(|(tab, _)| *tab == self.active_tab)
-            .unwrap_or(0);
-        let active_tab = tabs
-            .get(selected_index)
-            .map(|(tab, _)| *tab)
-            .unwrap_or(AccountTab::Overview);
-
-        let tab_bar = (tabs.len() > 1).then(|| {
-            let this = cx.entity().downgrade();
-            let tab_ids: Vec<AccountTab> = tabs.iter().map(|(tab, _)| *tab).collect();
-            let mut bar = TabBar::new("account-tabs")
-                .segmented()
-                .selected_index(selected_index)
-                .on_click(move |index: &usize, _, cx| {
-                    if let Some(&tab) = tab_ids.get(*index) {
-                        this.update(cx, |this, cx| {
-                            this.active_tab = tab;
-                            cx.notify();
-                        })
-                        .ok();
-                    }
-                });
-            for (_, label) in &tabs {
-                bar = bar.child(Tab::new().flex_1().label(label.clone()));
-            }
-            bar
-        });
-
         v_flex()
             .id("account-panel")
             // Holds codes, safety numbers, or permission prompts: a protected
@@ -976,33 +875,76 @@ impl<B: Manage> Render for AccountPanel<B> {
             })
             .w_full()
             .min_w_0()
-            .gap_4()
-            .children(tab_bar)
-            .when(active_tab == AccountTab::Overview, |this| {
-                this.child(self.render_profile_section(cx))
-                    .child(self.render_devices_section(cx))
-                    .when(!self.received_invitations.is_empty(), |this| {
-                        this.child(self.render_received_invitations(cx))
-                    })
-                    .when_some(self.usage.clone(), |this, usage| {
-                        this.child(self.render_usage(&usage, cx))
-                    })
+            // Each section's heading with what it heads, the sections set
+            // apart further.
+            .gap_6()
+            .child(
+                v_flex()
+                    .gap_2()
+                    .child(crate::shared::workbench::section_heading(
+                        "heading-account-name",
+                        tr("account.your_name"),
+                    ))
+                    .child(
+                        v_flex()
+                            .gap_1()
+                            .child(
+                                Label::new(tr("account.name_hint"))
+                                    .text_sm()
+                                    .text_color(muted),
+                            )
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .child(
+                                        div().flex_1().min_w_0().child(
+                                            Input::new(&self.name)
+                                                .id("display-name")
+                                                .aria_label(tr("account.your_name")),
+                                        ),
+                                    )
+                                    .child(
+                                        Button::new("save-display-name")
+                                            .label(tr("account.save_name"))
+                                            .disabled(self.name.read(cx).value().trim().is_empty())
+                                            .on_click(
+                                                cx.listener(|this, _, _, cx| this.save_name(cx)),
+                                            ),
+                                    ),
+                            )
+                            .when_some(self.name_saved.clone(), |this, (message, failed)| {
+                                this.child(
+                                    div()
+                                        .id("display-name-status")
+                                        .role(Role::Status)
+                                        .aria_label(message.clone())
+                                        .test_support()
+                                        .child(Label::new(message).text_sm().text_color(
+                                            if failed { cx.theme().danger } else { muted },
+                                        )),
+                                )
+                            }),
+                    ),
+            )
+            .child(self.render_devices_section(cx))
+            .when_some(self.auth_methods.clone(), |this, info| {
+                this.child(self.render_sign_in_methods(&info, cx))
             })
-            .when(active_tab == AccountTab::SignIn, |this| {
-                this.when_some(self.auth_methods.clone(), |this, info| {
-                    this.child(self.render_sign_in_methods(&info, cx))
-                })
-                .when(
-                    self.auth_methods.is_none() && self.backend.can_add_passkey(),
-                    |this| this.child(self.render_passkeys(cx)),
-                )
-                .when(!self.sessions.is_empty(), |this| {
-                    this.child(self.render_sessions(cx))
-                })
+            .when_some(self.usage.clone(), |this, usage| {
+                this.child(self.render_usage(&usage, cx))
             })
-            .when(active_tab == AccountTab::Recovery, |this| {
+            .when(!self.received_invitations.is_empty(), |this| {
+                this.child(self.render_received_invitations(cx))
+            })
+            .when(
+                self.auth_methods.is_none() && self.backend.can_add_passkey(),
+                |this| this.child(self.render_passkeys(cx)),
+            )
+            .when(self.backend.can_sign_out_everywhere(), |this| {
                 this.child(self.render_recovery_key_section(cx))
-                    .child(self.render_delete_account(cx))
+            })
+            .when(self.backend.can_sign_out_everywhere(), |this| {
+                this.child(self.render_delete_account(cx))
             })
             .when_some(self.error.clone(), |this, error| {
                 this.child(Label::new(error).text_color(cx.theme().danger))

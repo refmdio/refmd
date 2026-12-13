@@ -865,7 +865,7 @@ impl Workbench {
             let backend = self.backend.clone();
             let panel = cx.new(|cx| AccountPanel::new(backend, window, cx));
             let subscription = cx.subscribe_in(&panel, window, |_, _, event, window, cx| {
-                window.close_dialog(cx);
+                window.close_all_dialogs(cx);
                 match event {
                     AccountEvent::SignedOutEverywhere => cx.emit(WorkbenchEvent::SignedOut),
                     AccountEvent::ResetAccount(name) => {

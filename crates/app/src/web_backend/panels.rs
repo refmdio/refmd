@@ -393,7 +393,7 @@ fn devices_entity<T: Transport>(
         let backend = this.backend.clone();
         let panel = cx.new(|cx| AccountPanel::new(backend, window, cx));
         let subscription = cx.subscribe_in(&panel, window, |_, _, event, window, cx| {
-            window.close_dialog(cx);
+            window.close_all_dialogs(cx);
             match event {
                 AccountEvent::SignedOutEverywhere => {
                     cx.emit(crate::shared::workbench::WorkbenchEvent::SignedOut)

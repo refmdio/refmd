@@ -1498,6 +1498,8 @@ fn removes_a_full_device_with_the_recovery_key(cx: &mut TestAppContext) {
     });
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
+        window.click("manage-devices", cx);
+        window.render_frame(cx);
         window.click(("remove-device", index), cx);
     })
     .unwrap();
@@ -2366,6 +2368,7 @@ fn adds_an_automation_client_with_limited_access(cx: &mut TestAppContext) {
                 .unwrap();
         }
     };
+    click(cx, "manage-devices".into());
     click(cx, ("change-device-workspaces", 1usize).into());
     assert_eq!(cx.read(|cx| panel.read(cx).changing()), Some(device.into()));
     click(cx, ("change-workspace", 1usize).into());
