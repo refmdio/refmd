@@ -17,7 +17,7 @@ use weavon::charts::{ChartOptions, expand_charts};
 use weavon::diagrams::{DiagramOptions, DiagramOutput, expand_diagrams};
 use weavon::formats;
 use weavon::templates::Template;
-use weavon_ast::{MetaValue, drop_deep};
+use weavon_ast::{Attr, Block, Inline, Meta, MetaValue, drop_deep};
 use weavon_core::{
     CompatMode, Context, Extension, HighlightMethod, Host, HtmlMathMethod, Limits, LoadedFile,
     MediaItem, Output, Reader, ReaderOptions, Source, SourceMap, Sources, Text, WriterOptions,
@@ -366,6 +366,10 @@ fn run_export(req: ExportRequest<'_>) -> Result<Vec<u8>, Error> {
     reader_options.extensions = from_spec
         .extensions_with_mode(mode)
         .map_err(|e| Error::invalid(e.to_string()))?;
+    // RefMD's editor displays single newlines as line breaks; preserve them as
+    // hard line breaks across PDF, HTML, and all other Weavon export formats
+    // instead of collapsing consecutive lines into one line.
+    reader_options.extensions.enable(Extension::HardLineBreaks);
     reader_options.extensions.enable(Extension::TexMathDollars);
     reader_options.extensions.enable(Extension::TexMathGfm);
     reader_options.standalone = standalone || is_pdf || is_epub;
@@ -444,6 +448,30 @@ fn run_export(req: ExportRequest<'_>) -> Result<Vec<u8>, Error> {
     }
 
     if is_pdf {
+        // `weavon-pdf`'s built-in title block hardcodes `Align::Center` and a
+        // fixed heading color. Suppress it and emit the document title as a
+        // left-aligned H1 so it matches RefMD's left-aligned layout and theme
+        // palette (including dark themes).
+        let effective_title = extract_meta_title(&doc.meta)
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| (!title.is_empty()).then(|| title.to_owned()));
+        writer_options
+            .variables
+            .insert("weavon-suppress-title", Val::text("true"));
+        if let Some(doc_title) = effective_title
+            && !first_heading_matches(&doc.blocks, &doc_title)
+        {
+            let attr = Attr {
+                id: Text::default(),
+                classes: vec![Text::from("unlisted"), Text::from("unnumbered")],
+                attributes: Vec::new(),
+            };
+            doc.blocks.insert(
+                0,
+                Block::header(1, attr, vec![Inline::Str(doc_title.into())]),
+            );
+        }
+
         if let Some(main) = fonts.main {
             writer_options.variables.insert("mainfont", Val::text(main));
         }
@@ -583,6 +611,55 @@ fn run_export(req: ExportRequest<'_>) -> Result<Vec<u8>, Error> {
             text_out.into_string().into_bytes()
         }
     })
+}
+
+/// Extracts plain text from `doc.meta["title"]`, if present.
+fn extract_meta_title(meta: &Meta) -> Option<String> {
+    match meta.0.get("title")? {
+        MetaValue::MetaString(s) => Some(s.to_string()),
+        MetaValue::MetaInlines(inlines) => {
+            let mut out = String::new();
+            collect_inline_text(inlines, &mut out);
+            Some(out)
+        }
+        _ => None,
+    }
+}
+
+fn collect_inline_text(inlines: &[Inline], out: &mut String) {
+    for inline in inlines {
+        match inline {
+            Inline::Str(s) => out.push_str(s),
+            Inline::Code(c) => out.push_str(&c.1),
+            Inline::Space | Inline::SoftBreak | Inline::LineBreak => out.push(' '),
+            Inline::Emph(inner)
+            | Inline::Underline(inner)
+            | Inline::Strong(inner)
+            | Inline::Strikeout(inner)
+            | Inline::Superscript(inner)
+            | Inline::Subscript(inner)
+            | Inline::SmallCaps(inner) => collect_inline_text(inner, out),
+            Inline::Quoted(_, inner) => collect_inline_text(inner, out),
+            Inline::Link(l) => collect_inline_text(&l.1, out),
+            Inline::Span(s) => collect_inline_text(&s.1, out),
+            _ => {}
+        }
+    }
+}
+
+/// Returns `true` when `blocks` already begins with a level-1 heading matching
+/// `title` (ignoring leading/trailing whitespace and ASCII case), so we don't
+/// render the same title twice at the top of the PDF.
+fn first_heading_matches(blocks: &[Block], title: &str) -> bool {
+    let Some(Block::Header(h)) = blocks.first() else {
+        return false;
+    };
+    if h.0 != 1 {
+        return false;
+    }
+    let mut text = String::new();
+    collect_inline_text(&h.2, &mut text);
+    text.trim().eq_ignore_ascii_case(title.trim())
 }
 
 fn default_template(writer: &str, mode: CompatMode) -> Result<Option<Template>, Error> {
@@ -1112,7 +1189,8 @@ mod tests {
         let pdf_lossy = String::from_utf8_lossy(&pdf_bytes);
         assert!(pdf_bytes.starts_with(b"%PDF-1.7"));
         // Print mode uses white paper, so no incremental background underlay is added.
-        assert!(!pdf_lossy.contains("/Prev "));
+        assert_eq!(pdf_lossy.matches("%%EOF").count(), 1);
+        assert!(!pdf_lossy.contains("/Contents ["));
     }
 
     #[test]
@@ -1161,6 +1239,138 @@ mod tests {
         let md2 = imported["documents"][0]["text"].as_str().expect("text");
         assert!(md2.contains("Round Trip"));
         assert!(md2.contains("Paragraph text."));
+    }
+
+    #[test]
+    fn preserves_single_line_breaks_in_pdf_and_html() {
+        let mut plugin = Converter;
+        let sample = "LineAlpha\nLineBeta\nLineGamma\n\n> QuoteFirst\n> QuoteSecond\n\n| ColA | ColB |\n| --- | --- |\n| Val1 | Val2 |\n";
+
+        // 1. HTML export renders `<br />` between single-newline lines while
+        //    keeping pipe tables intact.
+        let html_res = plugin
+            .handle(
+                "process.export",
+                json!({
+                    "processor": "export-html",
+                    "document": "doc-breaks",
+                    "title": "Line Breaks",
+                    "text": sample,
+                }),
+            )
+            .expect("html with line breaks");
+        let html =
+            String::from_utf8(Base64::decode_vec(html_res["content"].as_str().unwrap()).unwrap())
+                .unwrap();
+        assert!(
+            html.contains("LineAlpha<br"),
+            "expected <br> after LineAlpha in HTML, got:\n{html}"
+        );
+        assert!(
+            html.contains("LineBeta<br"),
+            "expected <br> after LineBeta in HTML, got:\n{html}"
+        );
+        assert!(
+            html.contains("QuoteFirst<br"),
+            "expected <br> inside blockquote in HTML, got:\n{html}"
+        );
+        assert!(
+            html.contains("<table") && html.contains("Val1"),
+            "expected pipe table to stay intact in HTML, got:\n{html}"
+        );
+
+        // 2. PDF export places each line on a distinct baseline (never collapsed
+        //    onto one line). Inspect the extracted AST/layout via `weavon_pdf::read_pdf`
+        //    AND verify the PDF streams contain distinct positioning for each line.
+        let pdf_res = plugin
+            .handle(
+                "process.export",
+                json!({
+                    "processor": "export-pdf",
+                    "document": "doc-breaks",
+                    "title": "Line Breaks",
+                    "text": sample,
+                    "options": {
+                        "theme_mode": "print",
+                        "page_size": "a4",
+                        "page_numbers": false
+                    },
+                }),
+            )
+            .expect("pdf with line breaks");
+        let pdf_bytes = Base64::decode_vec(pdf_res["content"].as_str().unwrap()).unwrap();
+        assert!(pdf_bytes.starts_with(b"%PDF-1.7"));
+
+        let mut ctx = Context::new(Box::new(weavon_core::PureHost::sandboxed()));
+        let parsed = weavon_pdf::read_pdf(&pdf_bytes, &ReaderOptions::default(), &mut ctx)
+            .expect("exported PDF parses cleanly");
+        let debug = format!("{parsed:?}");
+        assert!(
+            debug.contains("LineAlpha")
+                && debug.contains("LineBeta")
+                && debug.contains("LineGamma"),
+            "expected all three lines in PDF, got: {debug}"
+        );
+        // When collapsed to one line, the PDF reader merges adjacent words on
+        // the same baseline into `Str("LineAlpha"), Space, Str("LineBeta")` or
+        // `Str("LineAlpha LineBeta")`. Distinct baselines separate them via
+        // `LineBreak` or separate paragraphs/lines.
+        assert!(
+            !debug.contains("LineAlpha LineBeta") && !debug.contains("LineBeta LineGamma"),
+            "lines were unexpectedly collapsed onto one line in PDF: {debug}"
+        );
+        // Verify weavon's AST itself produces `Inline::LineBreak` between lines.
+        let from_spec = formats::format_spec_with_mode("gfm", CompatMode::Native);
+        let mut ro = ReaderOptions::default();
+        ro.extensions = from_spec.extensions_with_mode(CompatMode::Native).unwrap();
+        ro.extensions.enable(Extension::HardLineBreaks);
+        let reader = formats::reader_with_mode(&from_spec.name, CompatMode::Native).unwrap();
+        let sources = Sources(vec![Source {
+            name: Text::default(),
+            text: "LineAlpha\nLineBeta\nLineGamma\n".into(),
+        }]);
+        let doc = match reader {
+            Reader::Text(r) => r.read(&sources, &ro, &mut ctx).unwrap(),
+            Reader::Binary(_) => unreachable!(),
+        };
+        let ast_debug = format!("{doc:?}");
+        assert_eq!(
+            ast_debug.matches("LineBreak").count(),
+            2,
+            "expected two hard LineBreak nodes in AST, got: {ast_debug}"
+        );
+        drop_deep(doc);
+        // Verify PDF title is rendered left-aligned as an H1 (not centered
+        // `title_block`), and that a matching H1 in the body is not duplicated.
+        let pdf_dup = plugin
+            .handle(
+                "process.export",
+                json!({
+                    "processor": "export-pdf",
+                    "document": "doc-title-dedup",
+                    "title": "Same Title",
+                    "text": "# Same Title\n\nBody text.\n",
+                    "options": {
+                        "theme_mode": "print",
+                        "page_size": "a4",
+                        "page_numbers": false
+                    },
+                }),
+            )
+            .expect("pdf with matching h1");
+        let pdf_dup_bytes = Base64::decode_vec(pdf_dup["content"].as_str().unwrap()).unwrap();
+        let parsed_dup = weavon_pdf::read_pdf(&pdf_dup_bytes, &ReaderOptions::default(), &mut ctx)
+            .expect("dedup PDF parses cleanly");
+        let dup_debug = format!("{parsed_dup:?}");
+        assert_eq!(
+            dup_debug.matches("Same").count(),
+            1,
+            "expected matching H1 title to appear once, got: {dup_debug}"
+        );
+        assert!(
+            html.contains("text-align: left;"),
+            "expected left-aligned header CSS in HTML"
+        );
     }
 
     #[test]

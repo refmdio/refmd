@@ -460,10 +460,10 @@ pub fn build_pdf_css(theme: &ExportTheme, options: &ExportOptions) -> String {
         "@page {{\n  size: {page_size};\n  margin: {margin};\n  {footer_box}\n}}\n\
          body {{\n  color: {body_color};\n  font-size: 10.5pt;\n  line-height: 1.6;\n  text-align: left;\n}}\n\
          p {{\n  text-align: left;\n}}\n\
-         h1 {{ color: {h1_color}; font-size: 20pt; line-height: 1.3; margin-top: 18pt; margin-bottom: 8pt; }}\n\
-         h2 {{ color: {h2_color}; font-size: 15.5pt; line-height: 1.35; margin-top: 16pt; margin-bottom: 6pt; }}\n\
-         h3 {{ color: {h3_color}; font-size: 12.5pt; line-height: 1.4; margin-top: 12pt; margin-bottom: 4pt; }}\n\
-         h4, h5, h6 {{ color: {h3_color}; font-size: 11pt; line-height: 1.4; margin-top: 10pt; margin-bottom: 4pt; }}\n"
+         h1 {{ color: {h1_color}; font-size: 20pt; line-height: 1.3; margin-top: 18pt; margin-bottom: 8pt; text-align: left; }}\n\
+         h2 {{ color: {h2_color}; font-size: 15.5pt; line-height: 1.35; margin-top: 16pt; margin-bottom: 6pt; text-align: left; }}\n\
+         h3 {{ color: {h3_color}; font-size: 12.5pt; line-height: 1.4; margin-top: 12pt; margin-bottom: 4pt; text-align: left; }}\n\
+         h4, h5, h6 {{ color: {h3_color}; font-size: 11pt; line-height: 1.4; margin-top: 10pt; margin-bottom: 4pt; text-align: left; }}\n"
     )
 }
 
@@ -558,6 +558,7 @@ pub fn build_web_css(theme: &ExportTheme, mode: ThemeMode) -> String {
          \x20 overflow-wrap: break-word;\n\
          }}\n\
          header#title-block-header {{\n\
+         \x20 text-align: left;\n\
          \x20 margin-bottom: 2rem;\n\
          \x20 padding-bottom: 1rem;\n\
          \x20 border-bottom: 1px solid var(--refmd-border);\n\
