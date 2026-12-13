@@ -432,7 +432,8 @@ impl<B: Hooks> Workbench<B> {
                     .min_w_0()
                     .h_full()
                     .when_some(
-                        self.render_missing_shared_plugins_banner(cx),
+                        self.render_missing_shared_plugins_banner(cx)
+                            .or_else(|| self.render_pending_plugin_grants_banner(cx)),
                         |this, banner| this.child(banner),
                     )
                     .child(div().flex_1().min_h_0().w_full().child(main)),
@@ -597,6 +598,101 @@ impl<B: Hooks> Workbench<B> {
                                 .accessibility_label(tr("common.close"))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.dismiss_missing_shared_plugins(workspace, cx);
+                                })),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// A subtle banner at the top of the main area when enabled shared plugins
+    /// in the active workspace still need capability grants on this device.
+    fn render_pending_plugin_grants_banner(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let workspace = self.workspace?;
+        let pending = self.pending_workspace_plugin_grants();
+        if pending.is_empty() {
+            return None;
+        }
+        let names = pending
+            .iter()
+            .map(super::plugins::PluginInfo::name)
+            .collect::<Vec<_>>()
+            .join(", ");
+        let theme = cx.theme().clone();
+        let review_plugins = pending.clone();
+        Some(
+            h_flex()
+                .id("pending-plugin-grants-banner")
+                .w_full()
+                .px_3()
+                .py_1p5()
+                .gap_2()
+                .items_center()
+                .justify_between()
+                .bg(theme.muted)
+                .border_b_1()
+                .border_color(theme.border)
+                .child(
+                    h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_2()
+                        .items_center()
+                        .child(
+                            Icon::new(Lucide::Shield)
+                                .size_4()
+                                .text_color(theme.muted_foreground),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_xs()
+                                .text_color(theme.foreground)
+                                .child(tr_with(
+                                    "plugins.pending_grants_banner",
+                                    &[("names", &names)],
+                                )),
+                        ),
+                )
+                .child(
+                    h_flex()
+                        .flex_none()
+                        .gap_1()
+                        .items_center()
+                        .child(
+                            Button::new("banner-review-plugin-grants")
+                                .primary()
+                                .small()
+                                .label(tr("plugins.review_permissions_ellipsis"))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.open_plugin_grants_dialog(
+                                        review_plugins.clone(),
+                                        None,
+                                        window,
+                                        cx,
+                                    );
+                                })),
+                        )
+                        .child(
+                            Button::new("banner-open-shared-plugins-grants")
+                                .ghost()
+                                .small()
+                                .label(tr("plugins.shared_title"))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_workspace_dialog(Some("shared-plugins"), window, cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("banner-dismiss-plugin-grants")
+                                .ghost()
+                                .small()
+                                .icon(IconName::Close)
+                                .tooltip(tr("common.close"))
+                                .accessibility_label(tr("common.close"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.dismiss_pending_plugin_grants(workspace, cx);
                                 })),
                         ),
                 )
@@ -985,7 +1081,7 @@ impl<B: Hooks> Workbench<B> {
             LeftView::Bookmarks if self.core_plugins.bookmarks => self.render_bookmarks(cx),
             LeftView::Bookmarks => self.render_files(cx),
             LeftView::Plugin => self
-                .render_left_view()
+                .render_left_view(cx)
                 .unwrap_or_else(|| self.render_files(cx)),
         };
         let mobile_counts = full.then(|| {

@@ -1176,7 +1176,7 @@ impl<B: Hooks> Workbench<B> {
         else {
             // A plugin's own view, or a new tab.
             if let Some(view) = pane.active_tab().and_then(|tab| tab.plugin_view.as_ref()) {
-                return self.render_own_view_tab(id, view);
+                return self.render_own_view_tab(id, view, cx);
             }
             return self.render_empty_tab(self.editing.layout.focused == id, cx);
         };
@@ -1186,12 +1186,25 @@ impl<B: Hooks> Workbench<B> {
         if let Some(kind) = open.kind.as_ref().filter(|_| !open.as_text) {
             return match &open.view {
                 // The plugin's view fills the tab, and scrolls in it.
-                Some(view) => div()
-                    .id(ElementId::NamedInteger("typed".into(), u64::from(id.0)))
-                    .test_support()
-                    .size_full()
-                    .child(view.clone())
-                    .into_any_element(),
+                Some(view) => {
+                    let plugin_id = view.read(cx).plugin().to_owned();
+                    if let Some(bar) = self.render_plugin_permission_bar(&plugin_id, cx) {
+                        v_flex()
+                            .id(ElementId::NamedInteger("typed".into(), u64::from(id.0)))
+                            .test_support()
+                            .size_full()
+                            .child(bar)
+                            .child(div().flex_1().min_h_0().w_full().child(view.clone()))
+                            .into_any_element()
+                    } else {
+                        div()
+                            .id(ElementId::NamedInteger("typed".into(), u64::from(id.0)))
+                            .test_support()
+                            .size_full()
+                            .child(view.clone())
+                            .into_any_element()
+                    }
+                }
                 None => Self::render_missing_plugin(kind, id, cx),
             };
         }

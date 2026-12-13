@@ -2735,6 +2735,116 @@ fn recommends_a_plugin_and_installs_it_only_with_its_hash(cx: &mut TestAppContex
     );
 }
 
+/// Opening a workspace whose enabled plugins lack device grants shows a
+/// subtle top banner, and opening a typed document shows an inline permission
+/// bar that grants in place and reloads immediately.
+#[gpui_kit::test]
+fn pending_workspace_plugin_grants_prompt_in_banner_and_document(cx: &mut TestAppContext) {
+    init(cx);
+    let (backend, engine) = local_backend();
+    let (workspace, base_doc) = {
+        let mut engine = engine.lock().unwrap();
+        let workspace = engine.create_workspace("Team", 1).unwrap();
+        let base_doc = engine
+            .create_document(workspace, "Project Base", "org.refmd.bases/base", None, 2)
+            .unwrap();
+        engine
+            .set_document_text(
+                workspace,
+                base_doc,
+                "views:\n  - type: table\n    name: All\n",
+                3,
+            )
+            .unwrap();
+        (workspace, base_doc)
+    };
+    backend.changed();
+    let ws_id = refmd_engine::session::auth::encode_id(&workspace);
+
+    let (handle, workbench) = {
+        let backend = Rc::clone(&backend);
+        crate::shared::open_test_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| Workbench::new(backend, window, cx))
+        })
+        .expect("open test window")
+    };
+    cx.run_until_parked();
+
+    // Default workspace plugins (Bases, Canvas) are enabled but ungranted on
+    // this device, so the top banner lists them.
+    let pending: Vec<String> = cx.read(|cx| {
+        workbench
+            .read(cx)
+            .pending_workspace_plugin_grants()
+            .into_iter()
+            .map(|info| info.id)
+            .collect()
+    });
+    assert!(pending.iter().any(|id| id == "org.refmd.bases"));
+    assert!(pending.iter().any(|id| id == "org.refmd.canvas"));
+
+    // Opening the Bases document shows the inline client-owned permission bar.
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |wb, cx| {
+            wb.open_document(base_doc.into(), window, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("grant-plugin-inline-org.refmd.bases", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    // Clicking the inline allow button grants Bases' capabilities for this
+    // workspace immediately without navigating to Settings.
+    let bases_grants = backend
+        .plugins()
+        .plugin("org.refmd.bases")
+        .unwrap()
+        .workspace_grants(&ws_id);
+    assert!(bases_grants.allows(&refmd_plugins::capability::Capability::ReadDocuments));
+    assert!(bases_grants.allows(&refmd_plugins::capability::Capability::WriteDocuments));
+    assert!(!cx.read(|cx| {
+        workbench
+            .read(cx)
+            .pending_workspace_plugin_grants()
+            .iter()
+            .any(|info| info.id == "org.refmd.bases")
+    }));
+
+    // Clicking the top banner's Review button opens the protected confirmation
+    // dialog for the remaining workspace plugins (Canvas), and confirming
+    // grants them and clears the banner.
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("banner-review-plugin-grants", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("ok", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    let canvas_grants = backend
+        .plugins()
+        .plugin("org.refmd.canvas")
+        .unwrap()
+        .workspace_grants(&ws_id);
+    assert!(canvas_grants.allows(&refmd_plugins::capability::Capability::ReadDocuments));
+    assert!(cx.read(|cx| {
+        workbench
+            .read(cx)
+            .pending_workspace_plugin_grants()
+            .is_empty()
+    }));
+}
+
 /// A device whose data was written by an incompatible version shows so,
 /// rather than an unclear error, and removes the data after a protected
 /// confirmation, returning to signing in.

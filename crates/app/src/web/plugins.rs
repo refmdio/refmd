@@ -590,6 +590,16 @@ impl PluginHost for WebPlugins {
             .set(allows_personal_plugins);
         self.registry.set_active_workspace(workspace, plugins);
     }
+
+    fn grant_capabilities(
+        &self,
+        plugin: &str,
+        workspace: Option<&str>,
+        capabilities: &[refmd_plugins::capability::Capability],
+    ) -> Result<(), String> {
+        self.registry
+            .grant_capabilities(plugin, workspace, capabilities)
+    }
 }
 
 /// One running plugin worker.

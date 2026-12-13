@@ -106,6 +106,9 @@ pub enum PluginsEvent {
         workspace: Option<ItemId>,
         source: Option<SharedPluginSource>,
     },
+    /// A plugin's capability grants changed on this device so open views can
+    /// reload immediately.
+    GrantsChanged { plugin: String },
 }
 
 pub struct PluginsPanel {
@@ -457,8 +460,11 @@ impl PluginsPanel {
                 .set_workspace_grant(id, &ws_id, capability, granted),
             None => self.admin.registry().set_grant(id, capability, granted),
         };
-        if let Err(error) = result {
-            self.message = Some((error.into(), true));
+        match result {
+            Ok(()) => cx.emit(PluginsEvent::GrantsChanged {
+                plugin: id.to_owned(),
+            }),
+            Err(error) => self.message = Some((error.into(), true)),
         }
         self.reload(cx);
     }

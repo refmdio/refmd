@@ -173,6 +173,8 @@ pub struct Workbench<B: Hooks> {
     pending_workspace_plugins: Option<super::plugins::WorkspacePlugins>,
     /// Workspaces for which the user dismissed the "missing shared plugins" banner.
     pub(crate) dismissed_missing_plugins: std::collections::BTreeSet<ItemId>,
+    /// Workspaces for which the user dismissed the "pending plugin permissions" banner.
+    pub(crate) dismissed_pending_grants: std::collections::BTreeSet<ItemId>,
     /// Whether optional Neovim mode is enabled for this device.
     pub nvim_enabled: bool,
     /// Whether relative line numbers are shown in rendered editing when Neovim
@@ -298,6 +300,7 @@ impl<B: Hooks> Workbench<B> {
             workspace_plugins_gen: BTreeMap::new(),
             pending_workspace_plugins: None,
             dismissed_missing_plugins: std::collections::BTreeSet::new(),
+            dismissed_pending_grants: std::collections::BTreeSet::new(),
             nvim_enabled: false,
             nvim_relative_line_numbers: false,
             nvim_init_lua: String::new(),
@@ -1072,6 +1075,7 @@ impl<B: Hooks> Workbench<B> {
             self.workspace = Some(workspace);
             self.folder = None;
             self.place = Place::Nothing;
+            self.apply_active_workspace_plugins(cx);
         }
         self.refresh_lists(cx);
     }

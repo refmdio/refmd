@@ -22,6 +22,7 @@ fn plugin(contributes: Value, enabled: bool) -> PluginInfo {
         manifest,
         enabled,
         personal_enabled: enabled,
+        workspace_scoped: false,
         grants: Default::default(),
         official: false,
     }
@@ -465,6 +466,7 @@ fn editor_ext_wiring_and_payload_schemas(cx: &mut gpui_kit::TestAppContext) {
                 manifest: self.manifest.clone(),
                 enabled: true,
                 personal_enabled: true,
+                workspace_scoped: false,
                 grants: Default::default(),
                 official: false,
             }]

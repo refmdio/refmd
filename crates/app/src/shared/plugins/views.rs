@@ -317,21 +317,42 @@ impl<B: Hooks> Workbench<B> {
     }
 
     /// A pane's tab of a plugin's view, or what says its plugin is missing.
-    pub(crate) fn render_own_view_tab(&self, pane: PaneId, tab: &PluginTab) -> AnyElement {
+    pub(crate) fn render_own_view_tab(
+        &self,
+        pane: PaneId,
+        tab: &PluginTab,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        use gpui_kit::component::v_flex;
         match self
             .plugins
             .tab_views
             .get(&(pane, tab.plugin.clone(), tab.view.clone()))
         {
-            Some(view) => div()
-                .id(ElementId::NamedInteger(
-                    "own-view".into(),
-                    u64::from(pane.0),
-                ))
-                .test_support()
-                .size_full()
-                .child(view.clone())
-                .into_any_element(),
+            Some(view) => {
+                if let Some(bar) = self.render_plugin_permission_bar(&tab.plugin, cx) {
+                    v_flex()
+                        .id(ElementId::NamedInteger(
+                            "own-view".into(),
+                            u64::from(pane.0),
+                        ))
+                        .test_support()
+                        .size_full()
+                        .child(bar)
+                        .child(div().flex_1().min_h_0().w_full().child(view.clone()))
+                        .into_any_element()
+                } else {
+                    div()
+                        .id(ElementId::NamedInteger(
+                            "own-view".into(),
+                            u64::from(pane.0),
+                        ))
+                        .test_support()
+                        .size_full()
+                        .child(view.clone())
+                        .into_any_element()
+                }
+            }
             None => div()
                 .id("plugin-view-missing")
                 .test_support()
@@ -348,28 +369,50 @@ impl<B: Hooks> Workbench<B> {
     }
 
     /// The right sidebar's view of a plugin.
-    pub(crate) fn render_side_view(&self) -> Option<AnyElement> {
-        let (_, view) = self.plugins.side_view.as_ref()?;
+    pub(crate) fn render_side_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        use gpui_kit::component::v_flex;
+        let ((plugin, _), view) = self.plugins.side_view.as_ref()?;
         Some(
-            div()
-                .id("plugin-side-view")
-                .test_support()
-                .size_full()
-                .child(view.clone())
-                .into_any_element(),
+            if let Some(bar) = self.render_plugin_permission_bar(plugin, cx) {
+                v_flex()
+                    .id("plugin-side-view")
+                    .test_support()
+                    .size_full()
+                    .child(bar)
+                    .child(div().flex_1().min_h_0().w_full().child(view.clone()))
+                    .into_any_element()
+            } else {
+                div()
+                    .id("plugin-side-view")
+                    .test_support()
+                    .size_full()
+                    .child(view.clone())
+                    .into_any_element()
+            },
         )
     }
 
     /// The left sidebar's view of a plugin (section 6.10).
-    pub(crate) fn render_left_view(&self) -> Option<AnyElement> {
-        let (_, view) = self.plugins.left_view.as_ref()?;
+    pub(crate) fn render_left_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        use gpui_kit::component::v_flex;
+        let ((plugin, _), view) = self.plugins.left_view.as_ref()?;
         Some(
-            div()
-                .id("plugin-left-view")
-                .test_support()
-                .size_full()
-                .child(view.clone())
-                .into_any_element(),
+            if let Some(bar) = self.render_plugin_permission_bar(plugin, cx) {
+                v_flex()
+                    .id("plugin-left-view")
+                    .test_support()
+                    .size_full()
+                    .child(bar)
+                    .child(div().flex_1().min_h_0().w_full().child(view.clone()))
+                    .into_any_element()
+            } else {
+                div()
+                    .id("plugin-left-view")
+                    .test_support()
+                    .size_full()
+                    .child(view.clone())
+                    .into_any_element()
+            },
         )
     }
 
@@ -590,7 +633,7 @@ impl<B: Hooks> Workbench<B> {
     }
 
     /// Every plugin view currently shown in the workbench.
-    fn all_plugin_views(&self) -> Vec<Entity<PluginView>> {
+    pub(super) fn all_plugin_views(&self) -> Vec<Entity<PluginView>> {
         self.plugins
             .tab_views
             .values()

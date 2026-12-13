@@ -145,6 +145,7 @@ impl Installed {
             manifest: self.manifest.clone(),
             enabled: personal_enabled,
             personal_enabled,
+            workspace_scoped: false,
             grants: self.record.grants.clone(),
             official: self.official,
         }
@@ -444,6 +445,54 @@ impl Registry {
             }
             if entry.0.is_empty() {
                 record.workspace_grants.remove(workspace);
+            }
+        });
+        Ok(())
+    }
+
+    /// Grants multiple manifest-permitted capabilities to `id` in one save and
+    /// plugin restart. When `id` is enabled in the active workspace's shared
+    /// scope and `workspace` is `Some`, grants are stored in `workspace_grants`;
+    /// otherwise they are stored in personal `grants` (and `workspace` is added
+    /// to `record.workspaces` when document capabilities are granted).
+    pub fn grant_capabilities(
+        &self,
+        id: &str,
+        workspace: Option<&str>,
+        capabilities: &[Capability],
+    ) -> Result<(), String> {
+        if capabilities.is_empty() {
+            return Ok(());
+        }
+        let plugin = self
+            .plugin(id)
+            .ok_or_else(|| tr("plugins.not_installed").to_string())?;
+        for capability in capabilities {
+            if !plugin.manifest.permits(capability) {
+                return Err(tr("plugins.not_requested").to_string());
+            }
+        }
+        let workspace_scoped = self.workspace_plugins.borrow().get(id).copied() == Some(true);
+        self.update(id, |record| {
+            if workspace_scoped && let Some(ws_id) = workspace {
+                let entry = record.workspace_grants.entry(ws_id.to_owned()).or_default();
+                for capability in capabilities {
+                    entry.0.insert(capability.clone());
+                }
+            } else {
+                let mut touches_docs = false;
+                for capability in capabilities {
+                    if matches!(
+                        capability,
+                        Capability::ReadDocuments | Capability::WriteDocuments
+                    ) {
+                        touches_docs = true;
+                    }
+                    record.grants.0.insert(capability.clone());
+                }
+                if touches_docs && let Some(ws_id) = workspace {
+                    record.workspaces.insert(ws_id.to_owned());
+                }
             }
         });
         Ok(())
@@ -787,7 +836,7 @@ impl Registry {
 
     /// What the shared interface knows of the installed plugins.
     pub fn infos(&self) -> Vec<super::PluginInfo> {
-        let ws = self.workspace_plugins.borrow();
+        let ws = self.workspace_plugins.borrow().clone();
         let active_ws = self.active_workspace.borrow().clone();
         self.plugins
             .borrow()
@@ -796,12 +845,16 @@ impl Registry {
                 let mut info = plugin.info();
                 let ws_state = ws.get(&plugin.manifest.id).copied();
                 info.enabled = effective_enabled(plugin, &ws);
-                if ws_state == Some(true)
+                info.workspace_scoped = ws_state == Some(true);
+                let mut access = self.effective_access(&plugin.manifest.id);
+                if access.personal
                     && let Some(ws_id) = active_ws.as_deref()
-                    && let Some(ws_grants) = plugin.record.workspace_grants.get(ws_id)
+                    && !access.workspaces.contains(ws_id)
                 {
-                    info.grants = ws_grants.clone();
+                    access.grants.0.remove(&Capability::ReadDocuments);
+                    access.grants.0.remove(&Capability::WriteDocuments);
                 }
+                info.grants = access.grants;
                 info
             })
             .collect()
@@ -1187,5 +1240,97 @@ mod tests {
         let installed = registry.plugin("org.example.ws-only").unwrap();
         assert!(!installed.in_personal());
         assert!(!installed.personal_enabled());
+    }
+
+    #[test]
+    fn grant_capabilities_reports_missing_and_isolates_workspaces() {
+        let bases_manifest = Manifest::from_json(
+            br#"{"id":"org.refmd.bases","name":"Bases","version":"0.1.0","publisher":"RefMD","format":1,"scope":"both","capabilities":["documents:read","documents:write"]}"#,
+        )
+        .unwrap();
+        let git_manifest = Manifest::from_json(
+            br#"{"id":"org.refmd.git","name":"Git","version":"0.1.0","publisher":"RefMD","format":1,"scope":"workspace","capabilities":["documents:read","network:user"]}"#,
+        )
+        .unwrap();
+        let net_manifest = Manifest::from_json(
+            br#"{"id":"org.example.sync","name":"Sync","version":"0.1.0","publisher":"Example","format":1,"scope":"both","capabilities":["documents:read","network:https://sync.example.com"]}"#,
+        )
+        .unwrap();
+        let registry = Registry::load(
+            Box::new(Memory::default()),
+            vec![
+                Official {
+                    manifest: bases_manifest,
+                    hash: "aa".into(),
+                    module: None,
+                    enabled: false,
+                },
+                Official {
+                    manifest: git_manifest,
+                    hash: "bb".into(),
+                    module: None,
+                    enabled: false,
+                },
+                Official {
+                    manifest: net_manifest,
+                    hash: "cc".into(),
+                    module: None,
+                    enabled: false,
+                },
+            ],
+            HashMap::new(),
+            |_| None,
+        );
+        let active = [
+            ("org.refmd.bases".to_owned(), true),
+            ("org.refmd.git".to_owned(), true),
+            ("org.example.sync".to_owned(), true),
+        ]
+        .into_iter()
+        .collect::<std::collections::BTreeMap<_, _>>();
+        registry.set_active_workspace(Some("WS_A".into()), active.clone());
+
+        let infos = registry.infos();
+        let bases = infos.iter().find(|i| i.id == "org.refmd.bases").unwrap();
+        assert!(bases.workspace_scoped);
+        assert_eq!(
+            bases.missing_capabilities(),
+            vec![Capability::ReadDocuments, Capability::WriteDocuments]
+        );
+        assert!(
+            bases
+                .exposed_origins_after(&bases.missing_capabilities())
+                .is_empty()
+        );
+
+        let git = infos.iter().find(|i| i.id == "org.refmd.git").unwrap();
+        assert_eq!(git.missing_capabilities(), vec![Capability::ReadDocuments]);
+        assert!(git.needs_user_network());
+
+        let sync = infos.iter().find(|i| i.id == "org.example.sync").unwrap();
+        assert_eq!(
+            sync.exposed_origins_after(&sync.missing_capabilities()),
+            vec!["https://sync.example.com".to_owned()]
+        );
+
+        // Granting Bases in WS_A satisfies WS_A without affecting WS_B.
+        registry
+            .grant_capabilities(
+                "org.refmd.bases",
+                Some("WS_A"),
+                &[Capability::ReadDocuments, Capability::WriteDocuments],
+            )
+            .unwrap();
+        let infos_a = registry.infos();
+        let bases_a = infos_a.iter().find(|i| i.id == "org.refmd.bases").unwrap();
+        assert!(bases_a.missing_capabilities().is_empty());
+
+        registry.set_active_workspace(Some("WS_B".into()), active);
+        let infos_b = registry.infos();
+        let bases_b = infos_b.iter().find(|i| i.id == "org.refmd.bases").unwrap();
+        assert_eq!(
+            bases_b.missing_capabilities(),
+            vec![Capability::ReadDocuments, Capability::WriteDocuments]
+        );
     }
 }

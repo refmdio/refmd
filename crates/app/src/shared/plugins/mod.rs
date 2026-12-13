@@ -41,7 +41,9 @@ pub struct PluginInfo {
     pub enabled: bool,
     /// Whether this plugin is enabled in the user's personal scope.
     pub personal_enabled: bool,
-    /// The capabilities the user granted it on this device.
+    /// Whether this plugin is enabled via the active workspace's shared scope.
+    pub workspace_scoped: bool,
+    /// The capabilities effectively granted to this plugin in the active context.
     pub grants: refmd_plugins::capability::Grants,
     /// Whether this plugin is bundled with the client.
     pub official: bool,
@@ -50,6 +52,58 @@ pub struct PluginInfo {
 impl PluginInfo {
     pub fn name(&self) -> String {
         localized(&self.manifest.name)
+    }
+
+    /// Capabilities declared by the manifest (excluding `network:user`, which
+    /// requires a user-supplied server origin) that are not yet granted in the
+    /// active context.
+    pub fn missing_capabilities(&self) -> Vec<refmd_plugins::capability::Capability> {
+        self.manifest
+            .capabilities
+            .iter()
+            .filter(|cap| {
+                !matches!(cap, refmd_plugins::capability::Capability::UserNetwork)
+                    && !self.grants.allows(cap)
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// Whether the manifest declares `network:user` and no server origin has
+    /// been allowed yet in the active context.
+    pub fn needs_user_network(&self) -> bool {
+        self.manifest
+            .capabilities
+            .iter()
+            .any(|cap| matches!(cap, refmd_plugins::capability::Capability::UserNetwork))
+            && !self
+                .grants
+                .0
+                .iter()
+                .any(|cap| matches!(cap, refmd_plugins::capability::Capability::Network(_)))
+    }
+
+    /// Network origins that could receive document plaintext (N13) if `added`
+    /// capabilities are granted on top of current grants.
+    pub fn exposed_origins_after(
+        &self,
+        added: &[refmd_plugins::capability::Capability],
+    ) -> Vec<String> {
+        let mut combined = self.grants.clone();
+        for cap in added {
+            combined.0.insert(cap.clone());
+        }
+        if !combined.allows(&refmd_plugins::capability::Capability::ReadDocuments) {
+            return Vec::new();
+        }
+        combined
+            .0
+            .iter()
+            .filter_map(|cap| match cap {
+                refmd_plugins::capability::Capability::Network(origin) => Some(origin.clone()),
+                _ => None,
+            })
+            .collect()
     }
 }
 
@@ -231,6 +285,17 @@ pub trait PluginHost {
         _plugins: std::collections::BTreeMap<String, bool>,
         _allows_personal_plugins: bool,
     ) {
+    }
+
+    /// Grants `capabilities` to `plugin` in `workspace` (or personal scope when
+    /// `workspace` is `None`), restarting the plugin so the new grants apply.
+    fn grant_capabilities(
+        &self,
+        _plugin: &str,
+        _workspace: Option<&str>,
+        _capabilities: &[refmd_plugins::capability::Capability],
+    ) -> Result<(), String> {
+        Ok(())
     }
 }
 

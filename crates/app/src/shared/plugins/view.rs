@@ -709,6 +709,10 @@ impl PluginView {
         }));
     }
 
+    pub fn plugin(&self) -> &str {
+        &self.plugin
+    }
+
     pub fn document(&self) -> Option<&str> {
         self.document.as_deref()
     }

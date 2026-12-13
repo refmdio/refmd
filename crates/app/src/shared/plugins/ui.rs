@@ -3,12 +3,13 @@
 //! documents of their types in tabs, panes beside the editor, decorations
 //! over its text, and the caret after text they insert.
 
-use crate::shared::theme_parts::dialog_part;
+use crate::shared::theme_parts::{SafeTone, dialog_part, protected_alert, safe_text};
 use futures::future::LocalBoxFuture;
 use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde_json::json;
@@ -17,12 +18,13 @@ use super::decorations::{self, Decoration};
 use super::processing;
 use super::view::{PluginView, PluginViewEvent};
 use super::{
-    DocumentType, EditorPane, Host, PluginCommand, Processor, ProcessorKind, commands, document_id,
-    document_types, enabled, inserts, panes, parse_kind, processors,
+    DocumentType, EditorPane, Host, PluginCommand, PluginInfo, Processor, ProcessorKind, commands,
+    document_id, document_types, enabled, inserts, panes, parse_kind, processors,
 };
 use crate::i18n::{count, tr, tr_with};
 use crate::shared::model::ItemId;
 use crate::shared::workbench::{Hooks, Workbench};
+use gpui_kit::assets::IconName as Lucide;
 
 /// What a plugin's command is run on.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -279,7 +281,10 @@ impl<B: Hooks> Workbench<B> {
     }
 
     /// Runs a plugin's command on what it was chosen for: the open document
-    /// and its selection, or a document or folder of the file tree.
+    /// and its selection, or a document or folder of the file tree. If the
+    /// command is denied due to missing capabilities in the active workspace,
+    /// opens a client-protected permission confirmation dialog and retries the
+    /// command right after approval.
     pub fn run_plugin_command_on(
         &mut self,
         plugin: &str,
@@ -288,10 +293,23 @@ impl<B: Hooks> Workbench<B> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.run_plugin_command_now(plugin, command, target, true, window, cx);
+    }
+
+    fn run_plugin_command_now(
+        &mut self,
+        plugin: &str,
+        command: &str,
+        target: CommandTarget,
+        allow_grant_prompt: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(host) = self.plugin_host() else {
             return;
         };
         self.save_editor(cx);
+        let retry_target = target.clone();
         let mut params = json!({ "command": command });
         // The workspace shown, in which the plugin may use the documents of
         // its own types.
@@ -354,6 +372,20 @@ impl<B: Hooks> Workbench<B> {
                     Ok(answer) => this.handle_command_answer(
                         host, plugin, command, title, answer, documents, window, cx,
                     ),
+                    Err(error)
+                        if allow_grant_prompt
+                            && error.code == "denied"
+                            && this.pending_grants_for(&plugin).is_some() =>
+                    {
+                        if let Some((info, _)) = this.pending_grants_for(&plugin) {
+                            this.open_plugin_grants_dialog(
+                                vec![info],
+                                Some((plugin, command, retry_target)),
+                                window,
+                                cx,
+                            );
+                        }
+                    }
                     Err(error) => crate::shared::workbench::notify(
                         window,
                         tr_with(
@@ -442,6 +474,9 @@ impl<B: Hooks> Workbench<B> {
                 plugin,
                 enabled,
             } => {
+                if *enabled {
+                    self.dismissed_pending_grants.remove(workspace);
+                }
                 self.set_shared_plugin_enabled(*workspace, plugin, *enabled, cx);
             }
             PluginsEvent::AddWorkspacePlugin {
@@ -449,6 +484,7 @@ impl<B: Hooks> Workbench<B> {
                 plugin,
                 source,
             } => {
+                self.dismissed_pending_grants.remove(workspace);
                 self.add_workspace_plugin(*workspace, plugin, source.clone(), cx);
             }
             PluginsEvent::RemoveWorkspacePlugin { workspace, plugin } => {
@@ -459,6 +495,9 @@ impl<B: Hooks> Workbench<B> {
                 workspace,
                 source,
             } => {
+                if let Some(workspace) = *workspace {
+                    self.dismissed_pending_grants.remove(&workspace);
+                }
                 if let Some(workspace) = *workspace
                     && self.can_manage_in(workspace)
                 {
@@ -472,6 +511,9 @@ impl<B: Hooks> Workbench<B> {
                     self.apply_active_workspace_plugins(cx);
                     cx.notify();
                 }
+            }
+            PluginsEvent::GrantsChanged { plugin } => {
+                self.reopen_plugin_views(plugin, cx);
             }
         }
     }
@@ -701,6 +743,374 @@ impl<B: Hooks> Workbench<B> {
     pub fn dismiss_missing_shared_plugins(&mut self, workspace: ItemId, cx: &mut Context<Self>) {
         self.dismissed_missing_plugins.insert(workspace);
         cx.notify();
+    }
+
+    /// Returns enabled shared plugins in the active workspace that declare
+    /// capabilities and have not been granted any permissions yet on this
+    /// device (excluding workspaces where the banner was dismissed).
+    pub fn pending_workspace_plugin_grants(&self) -> Vec<PluginInfo> {
+        if self.is_guest() {
+            return Vec::new();
+        }
+        let Some(workspace) = self.workspace else {
+            return Vec::new();
+        };
+        if self.dismissed_pending_grants.contains(&workspace) {
+            return Vec::new();
+        }
+        let Some(host) = self.plugin_host() else {
+            return Vec::new();
+        };
+        let config = self.shared_plugins_for(workspace);
+        host.installed()
+            .into_iter()
+            .filter(|info| {
+                info.enabled
+                    && config.is_enabled(&info.id)
+                    && info.grants.0.is_empty()
+                    && !info.missing_capabilities().is_empty()
+            })
+            .collect()
+    }
+
+    /// Dismisses the pending plugin permissions banner for `workspace` in this session.
+    pub fn dismiss_pending_plugin_grants(&mut self, workspace: ItemId, cx: &mut Context<Self>) {
+        self.dismissed_pending_grants.insert(workspace);
+        cx.notify();
+    }
+
+    /// Returns `(info, missing_capabilities)` if `plugin_id` is enabled in the
+    /// active workspace, has not been granted any permissions yet on this
+    /// device, and can meaningfully be granted permissions here.
+    pub fn pending_grants_for(
+        &self,
+        plugin_id: &str,
+    ) -> Option<(PluginInfo, Vec<refmd_plugins::capability::Capability>)> {
+        if self.is_guest() {
+            return None;
+        }
+        let workspace = self.workspace?;
+        let host = self.plugin_host()?;
+        let info = host
+            .installed()
+            .into_iter()
+            .find(|info| info.id == plugin_id)?;
+        if !info.enabled || !info.grants.0.is_empty() {
+            return None;
+        }
+        if !info.workspace_scoped && !self.can_personal_plugins_in(workspace) {
+            return None;
+        }
+        let missing = info.missing_capabilities();
+        (!missing.is_empty()).then_some((info, missing))
+    }
+
+    /// Grants `grants` on this device for `workspace` (encoded workspace ID),
+    /// restarts affected plugins, and immediately reloads all open views of
+    /// those plugins.
+    pub fn apply_plugin_grants(
+        &mut self,
+        grants: &[(String, Vec<refmd_plugins::capability::Capability>)],
+        workspace: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(host) = self.plugin_host() else {
+            return;
+        };
+        let mut updated = Vec::new();
+        for (plugin_id, capabilities) in grants {
+            if capabilities.is_empty() {
+                continue;
+            }
+            if host
+                .grant_capabilities(plugin_id, workspace, capabilities)
+                .is_ok()
+            {
+                updated.push(plugin_id.clone());
+            }
+        }
+        for plugin_id in &updated {
+            self.reopen_plugin_views(plugin_id, cx);
+        }
+        if let Some(ws) = self.workspace {
+            self.sync_open_workspace_plugins_panel(ws, cx);
+        }
+        self.sync_plugin_previews(cx);
+        cx.notify();
+    }
+
+    /// Reopens every currently displayed [`PluginView`] belonging to `plugin_id`
+    /// so newly granted or revoked capabilities take effect without reopening tabs.
+    pub fn reopen_plugin_views(&mut self, plugin_id: &str, cx: &mut Context<Self>) {
+        for view in self.all_plugin_views() {
+            if view.read(cx).plugin() == plugin_id {
+                view.update(cx, |view, cx| view.reopen(cx));
+            }
+        }
+        cx.notify();
+    }
+
+    /// Opens a client-protected alert dialog confirming capability grants for
+    /// `plugins` in the active workspace. When `then_run` is provided, executes
+    /// that plugin command immediately after approval.
+    pub fn open_plugin_grants_dialog(
+        &mut self,
+        plugins: Vec<PluginInfo>,
+        then_run: Option<(String, String, CommandTarget)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(workspace) = self.workspace else {
+            return;
+        };
+        let ws_id = workspace.encode();
+        let ws_name = self
+            .workspaces
+            .iter()
+            .find(|item| item.workspace == workspace)
+            .and_then(|item| item.name.clone())
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| ws_id.clone());
+        let items: Vec<(PluginInfo, Vec<refmd_plugins::capability::Capability>)> = plugins
+            .into_iter()
+            .filter_map(|info| {
+                let missing = info.missing_capabilities();
+                (!missing.is_empty()).then_some((info, missing))
+            })
+            .collect();
+        if items.is_empty() {
+            return;
+        }
+        let mut exposed: Vec<(String, Vec<String>)> = Vec::new();
+        let mut any_user_network = false;
+        for (info, missing) in &items {
+            let origins = info.exposed_origins_after(missing);
+            if !origins.is_empty() {
+                exposed.push((info.name(), origins));
+            }
+            if info.needs_user_network() {
+                any_user_network = true;
+            }
+        }
+        let exposes_any = !exposed.is_empty();
+        let title: SharedString = if items.len() == 1 {
+            tr_with(
+                "plugins.grant_dialog_title_single",
+                &[("name", &items[0].0.name())],
+            )
+        } else {
+            tr("plugins.grant_dialog_title")
+        };
+        let entries: Vec<(String, Vec<String>)> = items
+            .iter()
+            .map(|(info, missing)| {
+                let header = format!(
+                    "{} ({} · v{})",
+                    info.name(),
+                    info.manifest.publisher,
+                    info.manifest.version
+                );
+                let caps = missing
+                    .iter()
+                    .map(super::panel::describe_capability)
+                    .collect();
+                (header, caps)
+            })
+            .collect();
+        let grants_to_apply: Vec<(String, Vec<refmd_plugins::capability::Capability>)> = items
+            .into_iter()
+            .map(|(info, missing)| (info.id, missing))
+            .collect();
+        let this = cx.entity().downgrade();
+        window.open_alert_dialog(
+            cx,
+            protected_alert(exposes_any, move |alert, _, cx| {
+                let this = this.clone();
+                let grants_to_apply = grants_to_apply.clone();
+                let ws_id = ws_id.clone();
+                let then_run = then_run.clone();
+                let description = v_flex()
+                    .gap_3()
+                    .child(safe_text(
+                        tr_with("plugins.grant_dialog_intro", &[("workspace", &ws_name)]),
+                        SafeTone::Muted,
+                        cx,
+                    ))
+                    .children(entries.iter().map(|(header, caps)| {
+                        v_flex()
+                            .gap_1()
+                            .child(safe_text(header.clone(), SafeTone::Normal, cx))
+                            .children(caps.iter().map(|cap| {
+                                h_flex()
+                                    .gap_2()
+                                    .items_start()
+                                    .child(safe_text("•", SafeTone::Muted, cx))
+                                    .child(div().flex_1().min_w_0().child(safe_text(
+                                        cap.clone(),
+                                        SafeTone::Muted,
+                                        cx,
+                                    )))
+                            }))
+                    }))
+                    .children(exposed.iter().map(|(name, origins)| {
+                        safe_text(
+                            tr_with(
+                                "plugins.exposes_hint",
+                                &[("name", name), ("origins", &origins.join(", "))],
+                            ),
+                            SafeTone::Danger,
+                            cx,
+                        )
+                    }))
+                    .when(any_user_network, |this| {
+                        this.child(safe_text(
+                            tr("plugins.grant_dialog_servers_hint"),
+                            SafeTone::Muted,
+                            cx,
+                        ))
+                    });
+                let alert = alert
+                    .title(title.clone())
+                    .description(description)
+                    .confirm()
+                    .ok_text(tr("plugins.grant_for_workspace"));
+                let alert = if exposes_any {
+                    alert.ok_variant(ButtonVariant::Danger)
+                } else {
+                    alert
+                };
+                alert.on_ok(move |_, window, cx| {
+                    this.update(cx, |this, cx| {
+                        this.apply_plugin_grants(&grants_to_apply, Some(&ws_id), cx);
+                        if let Some((plugin, command, target)) = then_run.clone() {
+                            this.run_plugin_command_now(
+                                &plugin, &command, target, false, window, cx,
+                            );
+                        }
+                    })
+                    .ok();
+                    true
+                })
+            }),
+        );
+    }
+
+    /// Renders a client-owned permission bar directly above an open plugin
+    /// document or view when that plugin needs capability grants in the active
+    /// workspace.
+    pub(crate) fn render_plugin_permission_bar(
+        &self,
+        plugin_id: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let workspace = self.workspace?;
+        let ws_id = workspace.encode();
+        let (info, missing) = self.pending_grants_for(plugin_id)?;
+        let exposes = !info.exposed_origins_after(&missing).is_empty();
+        let capabilities = missing
+            .iter()
+            .map(super::panel::describe_capability)
+            .collect::<Vec<_>>()
+            .join(", ");
+        let name = info.name();
+        let workspace_scoped = info.workspace_scoped;
+        let plugin_key = info.id.clone();
+        let dialog_info = info.clone();
+        let inline_grants = vec![(info.id.clone(), missing)];
+        let theme = cx.theme().clone();
+        Some(
+            h_flex()
+                .id(SharedString::from(format!(
+                    "plugin-permission-bar-{plugin_key}"
+                )))
+                .test_support()
+                .w_full()
+                .px_3()
+                .py_2()
+                .gap_2()
+                .items_center()
+                .justify_between()
+                .bg(theme.muted)
+                .border_b_1()
+                .border_color(theme.border)
+                .child(
+                    h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_2()
+                        .items_center()
+                        .child(Icon::new(Lucide::Shield).size_4().text_color(if exposes {
+                            theme.danger
+                        } else {
+                            theme.muted_foreground
+                        }))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_xs()
+                                .text_color(theme.foreground)
+                                .child(tr_with(
+                                    "plugins.inline_grant_prompt",
+                                    &[("name", &name), ("capabilities", &capabilities)],
+                                )),
+                        ),
+                )
+                .child(
+                    h_flex()
+                        .flex_none()
+                        .gap_1()
+                        .items_center()
+                        .child(
+                            Button::new(SharedString::from(format!(
+                                "grant-plugin-inline-{plugin_key}"
+                            )))
+                            .primary()
+                            .small()
+                            .label(if exposes {
+                                tr("plugins.review_permissions_ellipsis")
+                            } else {
+                                tr("plugins.grant_for_workspace")
+                            })
+                            .on_click(cx.listener(
+                                move |this, _, window, cx| {
+                                    if exposes {
+                                        this.open_plugin_grants_dialog(
+                                            vec![dialog_info.clone()],
+                                            None,
+                                            window,
+                                            cx,
+                                        );
+                                    } else {
+                                        this.apply_plugin_grants(&inline_grants, Some(&ws_id), cx);
+                                    }
+                                },
+                            )),
+                        )
+                        .child(
+                            Button::new(SharedString::from(format!(
+                                "open-plugin-settings-inline-{plugin_key}"
+                            )))
+                            .ghost()
+                            .small()
+                            .label(tr("plugins.show_settings"))
+                            .on_click(cx.listener(
+                                move |this, _, window, cx| {
+                                    if workspace_scoped {
+                                        this.open_workspace_dialog(
+                                            Some("shared-plugins"),
+                                            window,
+                                            cx,
+                                        );
+                                    } else {
+                                        this.open_settings(Some("plugins"), window, cx);
+                                    }
+                                },
+                            )),
+                        ),
+                )
+                .into_any_element(),
+        )
     }
 
     /// Builds recommended shared plugins for a newly created workspace based on

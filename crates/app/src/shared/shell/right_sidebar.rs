@@ -124,7 +124,7 @@ impl<B: Hooks> Workbench<B> {
             ));
         }
         let side = (right == RightView::Plugin)
-            .then(|| self.render_side_view())
+            .then(|| self.render_side_view(cx))
             .flatten();
         let header = (!full).then(|| {
             self.sidebar_header(

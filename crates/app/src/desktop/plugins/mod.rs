@@ -528,6 +528,16 @@ impl crate::shared::plugins::PluginHost for PluginManager {
     ) {
         self.registry.set_active_workspace(workspace, plugins);
     }
+
+    fn grant_capabilities(
+        &self,
+        plugin: &str,
+        workspace: Option<&str>,
+        capabilities: &[refmd_plugins::capability::Capability],
+    ) -> Result<(), String> {
+        self.registry
+            .grant_capabilities(plugin, workspace, capabilities)
+    }
 }
 
 /// How often a pending reply or notification is looked for. Plugins run on
