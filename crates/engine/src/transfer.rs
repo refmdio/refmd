@@ -734,6 +734,12 @@ impl Engine {
     /// Exports a workspace's documents as Markdown files: those beneath the
     /// folder `root`, a single document `root`, or the whole workspace.
     pub fn export_tree(&self, workspace: Id, root: Option<Id>) -> Result<Export, Error> {
+        let allowed = self.permissions(workspace).is_some_and(|permissions| {
+            permissions.contains(refmd_protocol::authorization::Permission::Export)
+        });
+        if !allowed {
+            return Err(Error::Refused("export is not permitted in this workspace"));
+        }
         let documents = self.documents(workspace)?;
         let mut export = Export::default();
         // The path of each exported document and folder.

@@ -255,6 +255,13 @@ impl<T: Transport> Hooks for WebBackend<T> {
         panels::install_shared_plugin(workbench, url, hash, window, cx);
     }
 
+    fn plugin_admin(
+        workbench: &mut Workbench<Self>,
+        _: &mut gpui_kit::Context<Workbench<Self>>,
+    ) -> Option<std::rc::Rc<dyn crate::shared::plugins::panel::PluginAdmin>> {
+        workbench.backend.plugin_admin()
+    }
+
     fn document_menu(
         this: &gpui_kit::WeakEntity<Workbench<Self>>,
         menu: gpui_kit::component::menu::PopupMenu,
@@ -267,10 +274,18 @@ impl<T: Transport> Hooks for WebBackend<T> {
         {
             return menu;
         }
-        let editable = this
+        let (editable, exportable) = this
             .upgrade()
-            .is_none_or(|workbench| workbench.read(cx).can_edit_open(cx));
-        panels::document_menu(this, menu, editable)
+            .map(|workbench| {
+                let wb = workbench.read(cx);
+                let editable = wb.can_edit_open(cx);
+                let exportable = wb
+                    .selected_workspace()
+                    .is_some_and(|ws| wb.can_export_in(ws));
+                (editable, exportable)
+            })
+            .unwrap_or((true, true));
+        panels::document_menu(this, menu, editable, exportable)
     }
 
     fn prepare_side_views(

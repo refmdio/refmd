@@ -549,6 +549,7 @@ pub fn document_menu<T: Transport>(
     this: &WeakEntity<Bench<T>>,
     menu: PopupMenu,
     editable: bool,
+    exportable: bool,
 ) -> PopupMenu {
     let item = |label: SharedString,
                 action: fn(&mut Bench<T>, &mut Window, &mut Context<Bench<T>>)| {
@@ -563,13 +564,15 @@ pub fn document_menu<T: Transport>(
         crate::shared::transfer::confirm_export_document,
     );
     if !editable {
-        return menu.item(history).item(export);
+        let menu = menu.item(history);
+        return if exportable { menu.item(export) } else { menu };
     }
-    menu.item(item(tr("tags.menu"), crate::shared::tags::open_details))
+    let menu = menu
+        .item(item(tr("tags.menu"), crate::shared::tags::open_details))
         .item(item(tr("tree.attach_menu"), attach_file))
-        .item(history)
-        .item(export)
-        .separator()
+        .item(history);
+    let menu = if exportable { menu.item(export) } else { menu };
+    menu.separator()
         .item(item(
             tr("tree.move_menu"),
             crate::shared::moving::choose_move_target,
@@ -781,10 +784,13 @@ pub fn install_shared_plugin<T: Transport>(
     window: &mut Window,
     cx: &mut Context<Bench<T>>,
 ) {
+    let Some(workspace) = this.selected_workspace() else {
+        return;
+    };
     if let Some(panel) = plugins_entity(this, window, cx) {
         let expected = (!hash.is_empty()).then_some(hash);
         panel.update(cx, |panel, cx| {
-            panel.download_checked(&url, expected, window, cx);
+            panel.download_for_workspace(workspace, &url, expected, window, cx);
         });
     }
 }

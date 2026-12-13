@@ -39,14 +39,12 @@ pub struct PluginInfo {
     pub id: String,
     pub manifest: Manifest,
     pub enabled: bool,
+    /// Whether this plugin is enabled in the user's personal scope.
+    pub personal_enabled: bool,
     /// The capabilities the user granted it on this device.
     pub grants: refmd_plugins::capability::Grants,
     /// Whether this plugin is bundled with the client.
     pub official: bool,
-    /// The installed `.wasm` module's SHA-384 hash in hexadecimal.
-    pub hash: String,
-    /// The HTTPS URL the module was installed from, if any.
-    pub source: Option<String>,
 }
 
 impl PluginInfo {
@@ -223,12 +221,17 @@ pub trait PluginHost {
     /// without restarting it.
     fn save_settings(&self, _plugin: &str, _value: Value) {}
 
-    /// Updates the set of plugin IDs enabled by the active workspace's
-    /// shared-plugins configuration.
-    fn set_workspace_enabled(&self, _ids: std::collections::BTreeSet<String>) {}
-
-    /// Enables or disables a plugin in the user's personal (device) scope.
-    fn set_personal_enabled(&self, _plugin: &str, _enabled: bool) {}
+    /// Updates the active workspace, its plugin enablement map
+    /// (`plugin_id -> enabled`, taking precedence over personal settings for
+    /// any listed plugin), and whether the current member holds
+    /// `Permission::PersonalPlugins` in that workspace.
+    fn set_active_workspace(
+        &self,
+        _workspace: Option<String>,
+        _plugins: std::collections::BTreeMap<String, bool>,
+        _allows_personal_plugins: bool,
+    ) {
+    }
 }
 
 /// Reserved workspace plugin-data key storing [`WorkspacePlugins`] as JSON.
@@ -237,7 +240,6 @@ pub const WORKSPACE_PLUGINS_KEY: &str = "org.refmd.workspace.plugins";
 
 /// Official plugins that belong to the personal (device) scope by default
 /// because they provide pure rendering/viewing without workspace-specific UI.
-#[cfg(target_arch = "wasm32")]
 pub fn is_personal_default_official(id: &str) -> bool {
     matches!(
         id,
@@ -300,14 +302,6 @@ impl WorkspacePlugins {
 
     pub fn to_json(&self) -> String {
         serde_json::to_string(self).unwrap_or_else(|_| "{}".to_owned())
-    }
-
-    pub fn enabled_ids(&self) -> std::collections::BTreeSet<String> {
-        self.plugins
-            .iter()
-            .filter(|(_, enabled)| **enabled)
-            .map(|(id, _)| id.clone())
-            .collect()
     }
 
     pub fn is_enabled(&self, id: &str) -> bool {

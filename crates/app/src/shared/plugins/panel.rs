@@ -1,15 +1,12 @@
-//! The plugins sheet: the installed plugins, turning them on and off, the
-//! capabilities granted to each on this device, the workspaces whose
-//! documents they may use, the servers a plugin for self-hosted services may
-//! reach, their settings and commands, and installing plugins from files and
-//! addresses. Each client gives it a [`PluginAdmin`]: the device's registry,
-//! and how it lists workspaces and recommendations, downloads modules, and
-//! lets the user pick a module file.
+//! The plugins sheet: installed plugins, turning them on and off, the
+//! capabilities granted to each on this device, allowed workspaces (for
+//! personal plugins) or per-workspace capabilities (for workspace plugins),
+//! the servers a plugin for self-hosted services may reach, their settings and
+//! commands, and installing plugins from files and addresses. Each client
+//! gives it a [`PluginAdmin`]: the device's registry, and how it lists
+//! workspaces, downloads modules, and lets the user pick a module file.
 
-use crate::shared::theme_parts::{
-    SafeTone, Themed as _, panel_chain, protected_alert, safe_code, safe_text,
-};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 
 use gpui_kit::base::TestSupportExt as _;
@@ -17,6 +14,7 @@ use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::component::label::Label;
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{
@@ -24,12 +22,17 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use refmd_plugins::capability::Capability;
+use refmd_plugins::capability::{Capability, Grants};
 use serde_json::Value;
 
 use super::manager::{Candidate, Installed, Registry, hash_hex, module_url};
+use super::{SharedPluginSource, WorkspacePlugins};
 use crate::i18n::{tr, tr_with};
 use crate::shared::backend::{Reply, settle, settle_in};
+use crate::shared::model::ItemId;
+use crate::shared::theme_parts::{
+    SafeTone, Themed as _, panel_chain, protected_alert, safe_code, safe_text,
+};
 
 /// What the plugins sheet needs of a client.
 pub trait PluginAdmin {
@@ -52,21 +55,62 @@ pub trait PluginAdmin {
     fn clear_logs(&self, _plugin: &str) {}
 }
 
+/// Which scope a [`PluginsPanel`] manages.
+#[derive(Clone, Debug)]
+pub enum PanelScope {
+    /// Personal plugins (Settings → Plugins).
+    Personal {
+        /// Workspaces where this account holds `Permission::PersonalPlugins`.
+        allowed_workspaces: BTreeSet<String>,
+    },
+    /// Workspace plugins (Workspace settings → Plugins).
+    Workspace {
+        workspace: ItemId,
+        workspace_id: String,
+        config: WorkspacePlugins,
+        /// Whether this account holds `Permission::ManageWorkspace`.
+        can_manage: bool,
+    },
+}
+
 pub enum PluginsEvent {
     /// Run a plugin's command for the active workspace and document.
     RunCommand { plugin: String, command: String },
-    /// Open a plugin's settings view (section 6.16).
-    OpenSettings { plugin: String },
-    /// Open the active workspace's Shared plugins page.
+    /// Open a plugin's settings view (section 6.16) in personal settings
+    /// (`workspace: None`) or in the workspace dialog (`workspace: Some(_)`).
+    OpenSettings {
+        plugin: String,
+        workspace: Option<ItemId>,
+    },
+    /// Open the active workspace's Plugins page.
     OpenSharedPlugins,
-    /// Move a plugin from personal scope to the active workspace's shared scope.
-    ShareToWorkspace { plugin: String },
+    /// Open the Personal plugins page in Settings.
+    OpenPersonalPlugins,
+    /// Toggle a plugin ON/OFF in `workspace`'s shared plugins configuration.
+    SetWorkspaceEnabled {
+        workspace: ItemId,
+        plugin: String,
+        enabled: bool,
+    },
+    /// Add a plugin to `workspace`'s shared plugins configuration.
+    AddWorkspacePlugin {
+        workspace: ItemId,
+        plugin: String,
+        source: Option<SharedPluginSource>,
+    },
+    /// Remove a plugin from `workspace`'s shared plugins configuration.
+    RemoveWorkspacePlugin { workspace: ItemId, plugin: String },
     /// A plugin was installed or updated on this device.
-    Installed { plugin: String },
+    Installed {
+        plugin: String,
+        workspace: Option<ItemId>,
+        source: Option<SharedPluginSource>,
+    },
 }
 
 pub struct PluginsPanel {
     admin: Rc<dyn PluginAdmin>,
+    scope: PanelScope,
     plugins: Vec<Installed>,
     workspaces: Vec<(String, String)>,
     settings: HashMap<String, Entity<TextareaState>>,
@@ -75,7 +119,7 @@ pub struct PluginsPanel {
     /// The address of a plugin to install, while its field is open, and
     /// what is wrong with the address typed.
     address: Entity<InputState>,
-    /// Live filter over the installed plugins list.
+    /// Live filter over the plugins list.
     search: Entity<InputState>,
     address_open: bool,
     address_error: Option<SharedString>,
@@ -86,12 +130,8 @@ pub struct PluginsPanel {
     /// secrets on this device are kept.
     uninstalling: Option<String>,
     keep_secrets: bool,
-    /// Plugin IDs assigned to the active workspace's shared scope (excluded
-    /// from the personal plugins list to avoid duplication).
-    shared_ids: std::collections::BTreeSet<String>,
-    /// Whether the active workspace can be edited (enables "Share to workspace").
-    can_share: bool,
-    /// Whether an active workspace is open (shows the link to Shared plugins).
+    /// Whether an active workspace is open (shows the link to Workspace plugins
+    /// when viewing Personal plugins).
     has_workspace: bool,
     _subscriptions: Vec<Subscription>,
 }
@@ -113,12 +153,50 @@ pub fn describe_capability(capability: &Capability) -> String {
 }
 
 impl PluginsPanel {
+    /// Creates a personal-scope plugins panel (Settings → Plugins).
     pub fn new(admin: Rc<dyn PluginAdmin>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::with_scope(
+            admin,
+            PanelScope::Personal {
+                allowed_workspaces: BTreeSet::new(),
+            },
+            window,
+            cx,
+        )
+    }
+
+    /// Creates a workspace-scope plugins panel (Workspace settings → Plugins).
+    pub fn for_workspace(
+        admin: Rc<dyn PluginAdmin>,
+        workspace: ItemId,
+        config: WorkspacePlugins,
+        can_manage: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::with_scope(
+            admin,
+            PanelScope::Workspace {
+                workspace,
+                workspace_id: workspace.encode(),
+                config,
+                can_manage,
+            },
+            window,
+            cx,
+        )
+    }
+
+    fn with_scope(
+        admin: Rc<dyn PluginAdmin>,
+        scope: PanelScope,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let address =
             cx.new(|cx| InputState::new(window, cx).placeholder("https://example.com/plugin.wasm"));
         let search =
             cx.new(|cx| InputState::new(window, cx).placeholder(tr("plugins.search_placeholder")));
-        // Enter installs from the address typed; typing in search filters live.
         let subscriptions = vec![
             cx.subscribe_in(&address, window, |this, _, event, window, cx| {
                 if let gpui_kit::component::input::InputEvent::PressEnter { .. } = event {
@@ -133,6 +211,7 @@ impl PluginsPanel {
         ];
         let mut panel = Self {
             admin,
+            scope,
             plugins: Vec::new(),
             workspaces: Vec::new(),
             settings: HashMap::new(),
@@ -146,8 +225,6 @@ impl PluginsPanel {
             expanded: None,
             uninstalling: None,
             keep_secrets: false,
-            shared_ids: std::collections::BTreeSet::new(),
-            can_share: false,
             has_workspace: false,
             _subscriptions: subscriptions,
         };
@@ -160,29 +237,79 @@ impl PluginsPanel {
         self.message.as_ref().map(|(message, _)| message.as_ref())
     }
 
-    /// Updates which plugins currently belong to the active workspace's shared
-    /// scope so this panel displays only personal plugins and enables moving
-    /// them into the workspace.
-    pub fn set_workspace_scope(
+    /// Updates personal-scope metadata: which workspaces allow personal
+    /// plugins (`Permission::PersonalPlugins`) and whether an active workspace
+    /// is open for the link banner.
+    pub fn set_personal_scope(
         &mut self,
-        shared_ids: std::collections::BTreeSet<String>,
-        can_share: bool,
+        allowed_workspaces: BTreeSet<String>,
         has_workspace: bool,
         cx: &mut Context<Self>,
     ) {
-        self.shared_ids = shared_ids;
-        self.can_share = can_share;
+        if let PanelScope::Personal {
+            allowed_workspaces: current,
+        } = &mut self.scope
+        {
+            *current = allowed_workspaces;
+        }
         self.has_workspace = has_workspace;
         cx.notify();
     }
 
+    /// Updates a workspace-scope panel when the workspace's E2EE-synced plugin
+    /// configuration or management permission changes.
+    pub fn set_workspace_config(
+        &mut self,
+        config: WorkspacePlugins,
+        can_manage: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if let PanelScope::Workspace {
+            config: current,
+            can_manage: current_manage,
+            ..
+        } = &mut self.scope
+        {
+            *current = config;
+            *current_manage = can_manage;
+            self.reload(cx);
+        }
+    }
+
+    fn is_personal_scope(&self) -> bool {
+        matches!(self.scope, PanelScope::Personal { .. })
+    }
+
+    fn workspace_id_str(&self) -> Option<&str> {
+        match &self.scope {
+            PanelScope::Workspace { workspace_id, .. } => Some(workspace_id.as_str()),
+            PanelScope::Personal { .. } => None,
+        }
+    }
+
+    fn workspace_item_id(&self) -> Option<ItemId> {
+        match &self.scope {
+            PanelScope::Workspace { workspace, .. } => Some(*workspace),
+            PanelScope::Personal { .. } => None,
+        }
+    }
+
+    fn grants_for(&self, plugin: &Installed) -> Grants {
+        match &self.scope {
+            PanelScope::Personal { .. } => plugin.record.grants.clone(),
+            PanelScope::Workspace { workspace_id, .. } => plugin.workspace_grants(workspace_id),
+        }
+    }
+
     pub fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.plugins = self.admin.registry().plugins();
-        let workspaces = self.admin.workspaces();
-        settle(self, cx, workspaces, |this, result, cx| {
-            this.workspaces = result.unwrap_or_default();
-            cx.notify();
-        });
+        if self.is_personal_scope() {
+            let workspaces = self.admin.workspaces();
+            settle(self, cx, workspaces, |this, result, cx| {
+                this.workspaces = result.unwrap_or_default();
+                cx.notify();
+            });
+        }
         for plugin in &self.plugins {
             let id = plugin.manifest.id.clone();
             if !self.settings.contains_key(&id) {
@@ -218,17 +345,45 @@ impl PluginsPanel {
     }
 
     fn set_enabled(&mut self, id: &str, enabled: bool, cx: &mut Context<Self>) {
-        self.admin.registry().set_enabled(id, enabled);
-        // A plugin just turned on is shown with what it can be granted.
-        if enabled {
-            self.expanded = Some(id.to_owned());
+        match &mut self.scope {
+            PanelScope::Personal { .. } => {
+                self.admin.registry().set_enabled(id, enabled);
+                if enabled {
+                    self.expanded = Some(id.to_owned());
+                }
+                if let Some(plugin) = self.admin.registry().plugin(id) {
+                    let effective = self.admin.registry().is_enabled(id);
+                    self.admin.enabled_changed(&plugin, effective, cx);
+                }
+                self.message = None;
+                self.reload(cx);
+            }
+            PanelScope::Workspace {
+                workspace,
+                config,
+                can_manage,
+                ..
+            } => {
+                if !*can_manage {
+                    return;
+                }
+                let workspace = *workspace;
+                config.set_enabled(id.to_owned(), enabled);
+                if enabled {
+                    self.expanded = Some(id.to_owned());
+                }
+                if let Some(plugin) = self.admin.registry().plugin(id) {
+                    self.admin.enabled_changed(&plugin, enabled, cx);
+                }
+                self.message = None;
+                cx.emit(PluginsEvent::SetWorkspaceEnabled {
+                    workspace,
+                    plugin: id.to_owned(),
+                    enabled,
+                });
+                self.reload(cx);
+            }
         }
-        // The renderers in the preview follow their plugin.
-        if let Some(plugin) = self.admin.registry().plugin(id) {
-            self.admin.enabled_changed(&plugin, enabled, cx);
-        }
-        self.message = None;
-        self.reload(cx);
     }
 
     /// Grants a capability, first saying so when it would let the plugin
@@ -241,8 +396,9 @@ impl PluginsPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if granted && plugin.record.grants.exposes_documents_with(&capability) {
-            let mut grants = plugin.record.grants.clone();
+        let current = self.grants_for(plugin);
+        if granted && current.exposes_documents_with(&capability) {
+            let mut grants = current;
             grants.0.insert(capability.clone());
             let origins: Vec<String> = grants
                 .0
@@ -294,7 +450,14 @@ impl PluginsPanel {
         granted: bool,
         cx: &mut Context<Self>,
     ) {
-        if let Err(error) = self.admin.registry().set_grant(id, capability, granted) {
+        let result = match self.workspace_id_str().map(str::to_owned) {
+            Some(ws_id) => self
+                .admin
+                .registry()
+                .set_workspace_grant(id, &ws_id, capability, granted),
+            None => self.admin.registry().set_grant(id, capability, granted),
+        };
+        if let Err(error) = result {
             self.message = Some((error.into(), true));
         }
         self.reload(cx);
@@ -344,7 +507,6 @@ impl PluginsPanel {
     fn open_address(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.address_open = true;
         self.address_error = None;
-        // After the menu that asked for it gives focus back to its button.
         let input = self.address.clone();
         window.defer(cx, move |window, cx| {
             input.update(cx, |input, cx| input.focus(window, cx));
@@ -396,11 +558,35 @@ impl PluginsPanel {
     }
 
     /// Downloads a module, refusing it unless its hash is `expected`, as for
-    /// a plugin a workspace recommends.
+    /// a plugin shared in a workspace.
     pub fn download_checked(
         &mut self,
         address: &str,
         expected: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.download_scoped(address, expected, self.workspace_item_id(), window, cx);
+    }
+
+    /// Downloads a workspace-shared module from the missing-plugins banner
+    /// (validating `scope.allows_workspace()` and installing with `personal = false`).
+    pub fn download_for_workspace(
+        &mut self,
+        workspace: ItemId,
+        address: &str,
+        expected: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.download_scoped(address, expected, Some(workspace), window, cx);
+    }
+
+    fn download_scoped(
+        &mut self,
+        address: &str,
+        expected: Option<String>,
+        target_workspace: Option<ItemId>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -429,7 +615,7 @@ impl PluginsPanel {
                 match candidate {
                     Ok(mut candidate) => {
                         candidate.source = Some(url.to_string());
-                        this.offer(candidate, window, cx);
+                        this.offer_scoped(candidate, target_workspace, window, cx);
                     }
                     Err(error) => {
                         this.message = Some((error.into(), true));
@@ -445,7 +631,7 @@ impl PluginsPanel {
     /// Shows what a module is and asks before installing it.
     pub fn offer_module(&mut self, module: Vec<u8>, window: &mut Window, cx: &mut Context<Self>) {
         match self.admin.registry().inspect(module) {
-            Ok(candidate) => self.offer(candidate, window, cx),
+            Ok(candidate) => self.offer_scoped(candidate, self.workspace_item_id(), window, cx),
             Err(error) => {
                 self.message = Some((error.into(), true));
                 cx.notify();
@@ -453,18 +639,85 @@ impl PluginsPanel {
         }
     }
 
-    /// Asks before installing or updating a plugin: what it is, what it may
-    /// ask for, and for an update, what it asks for that is new.
-    fn offer(&mut self, candidate: Candidate, window: &mut Window, cx: &mut Context<Self>) {
-        let installed = self.admin.registry().plugin(&candidate.manifest.id);
-        if installed
-            .as_ref()
-            .is_some_and(|installed| installed.hash == candidate.hash)
-        {
-            self.message = Some((tr("plugins.already_installed"), false));
+    /// Asks before installing or updating a plugin: validates its declared
+    /// `manifest.scope`, shows what it may ask for, and for an update, what
+    /// it asks for that is new.
+    fn offer_scoped(
+        &mut self,
+        candidate: Candidate,
+        target_workspace: Option<ItemId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let personal_install = target_workspace.is_none();
+        // Validate manifest scope against the target scope.
+        if personal_install && !candidate.manifest.scope.allows_personal() {
+            self.message = Some((tr("plugins.scope_workspace_only"), true));
             cx.notify();
             return;
         }
+        if !personal_install && !candidate.manifest.scope.allows_workspace() {
+            self.message = Some((tr("plugins.scope_personal_only"), true));
+            cx.notify();
+            return;
+        }
+
+        let installed = self.admin.registry().plugin(&candidate.manifest.id);
+        if let Some(existing) = &installed
+            && existing.hash == candidate.hash
+        {
+            // Module binary is already on this device: if it is not yet listed
+            // in the target scope, attach it cleanly without re-installing.
+            match &mut self.scope {
+                PanelScope::Personal { .. } if personal_install && !existing.in_personal() => {
+                    self.admin
+                        .registry()
+                        .set_personal(&existing.manifest.id, true, true);
+                    self.message = Some((
+                        tr_with("plugins.installed", &[("name", &existing.name())]),
+                        false,
+                    ));
+                    self.reload(cx);
+                    return;
+                }
+                PanelScope::Workspace {
+                    workspace,
+                    config,
+                    can_manage,
+                    ..
+                } if *can_manage && !config.contains(&existing.manifest.id) => {
+                    let workspace = *workspace;
+                    let source = SharedPluginSource {
+                        name: existing.name(),
+                        url: candidate
+                            .source
+                            .clone()
+                            .or_else(|| existing.record.source.clone())
+                            .unwrap_or_default(),
+                        hash: existing.hash.clone(),
+                    };
+                    config.set_enabled(existing.manifest.id.clone(), true);
+                    config.set_source(existing.manifest.id.clone(), source.clone());
+                    cx.emit(PluginsEvent::AddWorkspacePlugin {
+                        workspace,
+                        plugin: existing.manifest.id.clone(),
+                        source: Some(source),
+                    });
+                    self.message = Some((
+                        tr_with("plugins.installed", &[("name", &existing.name())]),
+                        false,
+                    ));
+                    self.reload(cx);
+                    return;
+                }
+                _ => {
+                    self.message = Some((tr("plugins.already_installed"), false));
+                    cx.notify();
+                    return;
+                }
+            }
+        }
+
         let manifest = &candidate.manifest;
         let capabilities: Vec<String> = manifest
             .capabilities
@@ -485,7 +738,6 @@ impl PluginsPanel {
         )
         .to_string();
         let hash = candidate.hash.clone();
-        // What differs from the installed version, for an update.
         let mut notes: Vec<String> = Vec::new();
         if let Some(installed) = &installed {
             let new_capabilities: Vec<String> = manifest
@@ -494,7 +746,6 @@ impl PluginsPanel {
                 .filter(|capability| !installed.manifest.capabilities.contains(capability))
                 .map(describe_capability)
                 .collect();
-            // The same version with another module is another build of it.
             let key = if installed.manifest.version == manifest.version {
                 "plugins.replaces_build"
             } else {
@@ -538,10 +789,6 @@ impl PluginsPanel {
                 tr("plugins.install"),
             ),
         };
-        // A module that claims an installed plugin's identifier without
-        // coming from where that plugin came from is another plugin: it
-        // replaces it only if the user says so, and inherits nothing on this
-        // device (M7).
         let replacing = self.admin.registry().collides(&candidate);
         let (title, action) = if replacing {
             notes.insert(
@@ -565,8 +812,6 @@ impl PluginsPanel {
             protected_alert(replacing, move |alert, _, cx| {
                 let this = this.clone();
                 let candidate = candidate.clone();
-                // What the plugin is, what it may ask for, one capability a
-                // line, and its module's hash in the pinned monospace face.
                 let description = v_flex()
                     .gap_3()
                     .children(
@@ -615,26 +860,43 @@ impl PluginsPanel {
                     let candidate: Candidate = candidate.clone();
                     let plugin_id = candidate.manifest.id.clone();
                     let name = crate::shared::plugins::localized(&candidate.manifest.name);
+                    let source = SharedPluginSource {
+                        name: name.clone(),
+                        url: candidate.source.clone().unwrap_or_default(),
+                        hash: candidate.hash.clone(),
+                    };
                     this.update(cx, |this, cx| {
+                        let personal = personal_install;
                         let result = if replacing {
-                            this.admin.registry().replace(candidate);
+                            this.admin.registry().replace_for(candidate, personal);
                             Ok(())
                         } else {
-                            this.admin.registry().install(candidate)
+                            this.admin.registry().install_for(candidate, personal)
                         };
                         let installed = result.is_ok();
                         this.message = Some(match result {
                             Ok(()) => {
-                                // The address is done with.
                                 this.address
                                     .update(cx, |input, cx| input.set_value("", window, cx));
+                                if let PanelScope::Workspace {
+                                    config, can_manage, ..
+                                } = &mut this.scope
+                                    && *can_manage
+                                {
+                                    config.plugins.entry(plugin_id.clone()).or_insert(true);
+                                    config.set_source(plugin_id.clone(), source.clone());
+                                }
                                 (tr_with("plugins.installed", &[("name", &name)]), false)
                             }
                             Err(error) => (error.into(), true),
                         });
                         this.refresh(window, cx);
                         if installed {
-                            cx.emit(PluginsEvent::Installed { plugin: plugin_id });
+                            cx.emit(PluginsEvent::Installed {
+                                plugin: plugin_id,
+                                workspace: target_workspace,
+                                source: Some(source),
+                            });
                         }
                     })
                     .ok();
@@ -644,12 +906,88 @@ impl PluginsPanel {
         );
     }
 
-    /// Removes a plugin after the user confirmed it in its card.
+    /// Removes a third-party plugin from this device after confirmation.
     pub fn uninstall(&mut self, id: &str, cx: &mut Context<Self>) {
         self.admin.registry().uninstall(id, self.keep_secrets);
         self.uninstalling = None;
         self.keep_secrets = false;
         self.reload(cx);
+    }
+
+    /// Adds a bundled official plugin to this scope (personal or workspace).
+    fn add_bundled(&mut self, id: &str, cx: &mut Context<Self>) {
+        match &mut self.scope {
+            PanelScope::Personal { .. } => {
+                self.admin.registry().set_personal(id, true, true);
+                if let Some(plugin) = self.admin.registry().plugin(id) {
+                    let effective = self.admin.registry().is_enabled(id);
+                    self.admin.enabled_changed(&plugin, effective, cx);
+                }
+                self.reload(cx);
+            }
+            PanelScope::Workspace {
+                workspace,
+                config,
+                can_manage,
+                ..
+            } => {
+                if !*can_manage {
+                    return;
+                }
+                let workspace = *workspace;
+                config.set_enabled(id.to_owned(), true);
+                if let Some(plugin) = self.admin.registry().plugin(id) {
+                    self.admin.enabled_changed(&plugin, true, cx);
+                }
+                cx.emit(PluginsEvent::AddWorkspacePlugin {
+                    workspace,
+                    plugin: id.to_owned(),
+                    source: None,
+                });
+                self.reload(cx);
+            }
+        }
+    }
+
+    /// Removes a plugin from this scope (personal list or workspace list).
+    fn remove_from_scope(&mut self, id: &str, cx: &mut Context<Self>) {
+        match &mut self.scope {
+            PanelScope::Personal { .. } => {
+                self.admin.registry().set_personal(id, false, false);
+                if let Some(plugin) = self.admin.registry().plugin(id) {
+                    let effective = self.admin.registry().is_enabled(id);
+                    self.admin.enabled_changed(&plugin, effective, cx);
+                }
+                if self.expanded.as_deref() == Some(id) {
+                    self.expanded = None;
+                }
+                self.reload(cx);
+            }
+            PanelScope::Workspace {
+                workspace,
+                config,
+                can_manage,
+                ..
+            } => {
+                if !*can_manage {
+                    return;
+                }
+                let workspace = *workspace;
+                config.remove(id);
+                if let Some(plugin) = self.admin.registry().plugin(id) {
+                    self.admin
+                        .enabled_changed(&plugin, plugin.personal_enabled(), cx);
+                }
+                if self.expanded.as_deref() == Some(id) {
+                    self.expanded = None;
+                }
+                cx.emit(PluginsEvent::RemoveWorkspacePlugin {
+                    workspace,
+                    plugin: id.to_owned(),
+                });
+                self.reload(cx);
+            }
+        }
     }
 
     fn render_uninstall(
@@ -712,6 +1050,7 @@ impl PluginsPanel {
             .into_any_element()
     }
 
+    /// Renders an installed plugin row (shared across personal and workspace scopes).
     fn render_plugin(
         &self,
         index: usize,
@@ -720,8 +1059,24 @@ impl PluginsPanel {
     ) -> AnyElement {
         let muted = cx.theme().muted_foreground;
         let id = plugin.manifest.id.clone();
-        let enabled = plugin.record.enabled;
-        let grants = &plugin.record.grants;
+        let (enabled, can_toggle, can_remove, workspace_update) = match &self.scope {
+            PanelScope::Personal { .. } => (plugin.personal_enabled(), true, true, None),
+            PanelScope::Workspace {
+                config, can_manage, ..
+            } => {
+                let source = config.source(&id);
+                let update = (!plugin.official
+                    && source.is_some_and(|s| !s.hash.is_empty() && s.hash != plugin.hash))
+                .then(|| {
+                    source
+                        .filter(|s| !s.url.is_empty())
+                        .map(|s| (s.url.clone(), s.hash.clone()))
+                })
+                .flatten();
+                (config.is_enabled(&id), *can_manage, *can_manage, update)
+            }
+        };
+        let grants = self.grants_for(plugin);
         let fixed: Vec<Capability> = plugin
             .manifest
             .capabilities
@@ -758,17 +1113,23 @@ impl PluginsPanel {
                 .any(|capability| matches!(capability, Capability::Network(_)));
         let toggle_id = id.clone();
         let expanded = self.expanded.as_deref() == Some(id.as_str());
-        let has_details = enabled
+        let has_details = (enabled
             && (!plugin.manifest.capabilities.is_empty()
                 || !plugin.commands().is_empty()
-                || !plugin.manifest.contributes.tasks.is_empty()
-                || !plugin.official);
+                || !plugin.manifest.contributes.tasks.is_empty()))
+            || !plugin.official
+            || can_remove;
         let open = enabled && expanded;
         let details_id = id.clone();
         let settings_id = id.clone();
-        let share_id = id.clone();
-        let can_share = self.can_share;
+        let settings_workspace = self.workspace_item_id();
+        let remove_id = id.clone();
         let has_settings_view = enabled && plugin.manifest.contributes.settings;
+        let allowed_personal_workspaces = match &self.scope {
+            PanelScope::Personal { allowed_workspaces } => Some(allowed_workspaces.clone()),
+            PanelScope::Workspace { .. } => None,
+        };
+
         v_flex()
             .id(("plugin", index))
             .gap_2()
@@ -822,20 +1183,22 @@ impl PluginsPanel {
                             .flex_none()
                             .gap_1()
                             .items_center()
-                            .when(can_share, |this| {
+                            .when_some(workspace_update, |this, (url, hash)| {
                                 this.child(
                                     Button::new(SharedString::from(format!(
-                                        "plugin-share-{index}"
+                                        "shared-plugin-update-{index}"
                                     )))
-                                    .ghost()
+                                    .primary()
                                     .xsmall()
-                                    .label(tr("plugins.move_to_shared"))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.shared_ids.insert(share_id.clone());
-                                        cx.emit(PluginsEvent::ShareToWorkspace {
-                                            plugin: share_id.clone(),
-                                        });
-                                        cx.notify();
+                                    .label(tr("plugins.update"))
+                                    .disabled(self.downloading)
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.download_checked(
+                                            &url,
+                                            (!hash.is_empty()).then_some(hash.clone()),
+                                            window,
+                                            cx,
+                                        );
                                     })),
                                 )
                             })
@@ -852,11 +1215,12 @@ impl PluginsPanel {
                                     .on_click(cx.listener(move |_, _, _, cx| {
                                         cx.emit(PluginsEvent::OpenSettings {
                                             plugin: settings_id.clone(),
+                                            workspace: settings_workspace,
                                         });
                                     })),
                                 )
                             })
-                            .when(has_details || !plugin.official, |this| {
+                            .when(has_details, |this| {
                                 let label = if expanded {
                                     tr("plugins.hide_settings")
                                 } else {
@@ -893,6 +1257,7 @@ impl PluginsPanel {
                                         &[("name", &plugin.name())],
                                     ))
                                     .checked(enabled)
+                                    .disabled(!can_toggle)
                                     .on_click(cx.listener(move |this, checked: &bool, _, cx| {
                                         this.set_enabled(&toggle_id, *checked, cx)
                                     })),
@@ -922,10 +1287,11 @@ impl PluginsPanel {
                 ))
             })
             .when(open && (!fixed.is_empty() || user_network), |this| {
+                let grants_check = grants.clone();
                 this.child(subheading(tr("plugins.access"))).children(
                     fixed.into_iter().enumerate().map(|(position, capability)| {
                         let plugin = plugin.clone();
-                        let granted = plugin.record.grants.allows(&capability);
+                        let granted = grants_check.allows(&capability);
                         Checkbox::new(SharedString::from(format!("grant-{index}-{position}")))
                             .label(describe_capability(&capability))
                             .checked(granted)
@@ -935,29 +1301,46 @@ impl PluginsPanel {
                     }),
                 )
             })
-            .when(open && documents, |this| {
-                this.child(subheading(tr("plugins.workspaces"))).children(
-                    self.workspaces
-                        .iter()
-                        .enumerate()
-                        .map(|(position, (workspace, name))| {
-                            let (id, workspace) = (id.clone(), workspace.clone());
-                            Checkbox::new(SharedString::from(format!(
-                                "plugin-workspace-{index}-{position}"
-                            )))
-                            .label(name.clone())
-                            .checked(plugin.record.workspaces.contains(&workspace))
-                            .on_click(cx.listener(
-                                move |this, checked: &bool, _, cx| {
-                                    this.admin
-                                        .registry()
-                                        .set_workspace(&id, &workspace, *checked);
-                                    this.reload(cx);
-                                },
-                            ))
-                        }),
-                )
-            })
+            // Personal scope only: let the user choose which permitted workspaces
+            // a personal plugin with document access may read/write. Workspace-scoped
+            // plugins are automatically scoped to their own workspace.
+            .when(
+                open && documents && allowed_personal_workspaces.is_some(),
+                |this| {
+                    let allowed_ws = allowed_personal_workspaces.clone().unwrap_or_default();
+                    this.child(subheading(tr("plugins.workspaces"))).children(
+                        self.workspaces
+                            .iter()
+                            .enumerate()
+                            .map(|(position, (workspace, name))| {
+                                let (id, workspace_id) = (id.clone(), workspace.clone());
+                                let permitted = allowed_ws.contains(workspace);
+                                let label = if permitted {
+                                    name.clone()
+                                } else {
+                                    tr_with("plugins.workspace_restricted", &[("name", name)])
+                                        .to_string()
+                                };
+                                Checkbox::new(SharedString::from(format!(
+                                    "plugin-workspace-{index}-{position}"
+                                )))
+                                .label(label)
+                                .checked(permitted && plugin.record.workspaces.contains(workspace))
+                                .disabled(!permitted)
+                                .on_click(cx.listener(
+                                    move |this, checked: &bool, _, cx| {
+                                        this.admin.registry().set_workspace(
+                                            &id,
+                                            &workspace_id,
+                                            *checked,
+                                        );
+                                        this.reload(cx);
+                                    },
+                                ))
+                            }),
+                    )
+                },
+            )
             .when(open && user_network, |this| {
                 let input = self.origins.get(&id).cloned();
                 let adding = plugin.clone();
@@ -1018,8 +1401,6 @@ impl PluginsPanel {
             })
             .when_some(
                 self.settings.get(&id).cloned().filter(|_| {
-                    // Renderers have no settings; plugins with commands or tasks
-                    // may.
                     open && (!plugin.official
                         || !plugin.commands().is_empty()
                         || !plugin.manifest.contributes.tasks.is_empty())
@@ -1049,16 +1430,19 @@ impl PluginsPanel {
                         )
                 },
             )
-            .when(!plugin.official && expanded, |this| {
+            .when(expanded && (!plugin.official || can_remove), |this| {
                 let plugin = plugin.clone();
                 let source = plugin.record.source.clone();
                 this.child(
                     h_flex()
                         .justify_end()
                         .gap_2()
-                        .when_some(source, |this, source| {
-                            this.child(
-                                Button::new(SharedString::from(format!("update-plugin-{index}")))
+                        .when(!plugin.official, |this| {
+                            this.when_some(source, |this, source| {
+                                this.child(
+                                    Button::new(SharedString::from(format!(
+                                        "update-plugin-{index}"
+                                    )))
                                     .ghost()
                                     .small()
                                     .label(tr("plugins.check_update"))
@@ -1066,19 +1450,39 @@ impl PluginsPanel {
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.download(&source, window, cx)
                                     })),
-                            )
-                        })
-                        .child(
-                            Button::new(SharedString::from(format!("uninstall-plugin-{index}")))
+                                )
+                            })
+                            .child(
+                                Button::new(SharedString::from(format!(
+                                    "uninstall-plugin-{index}"
+                                )))
                                 .ghost()
                                 .small()
                                 .label(tr("plugins.uninstall_ellipsis"))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.uninstalling = Some(plugin.manifest.id.clone());
-                                    this.keep_secrets = false;
-                                    cx.notify();
-                                })),
-                        ),
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.uninstalling = Some(plugin.manifest.id.clone());
+                                        this.keep_secrets = false;
+                                        cx.notify();
+                                    },
+                                )),
+                            )
+                        })
+                        .when(can_remove, |this| {
+                            this.child(
+                                Button::new(SharedString::from(format!(
+                                    "remove-plugin-scope-{index}"
+                                )))
+                                .ghost()
+                                .small()
+                                .label(tr("common.remove"))
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.remove_from_scope(&remove_id, cx);
+                                    },
+                                )),
+                            )
+                        }),
                 )
             })
             .when(
@@ -1150,6 +1554,164 @@ impl PluginsPanel {
             )
             .into_any_element()
     }
+
+    /// Renders a workspace-shared third-party plugin that is not yet installed
+    /// on this device.
+    fn render_missing_workspace_plugin(
+        &self,
+        row_index: usize,
+        plugin_id: String,
+        enabled: bool,
+        source: Option<SharedPluginSource>,
+        can_manage: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let title = source
+            .as_ref()
+            .filter(|s| !s.name.is_empty())
+            .map(|s| s.name.clone())
+            .unwrap_or_else(|| plugin_id.clone());
+        let desc = if source.as_ref().is_some_and(|s| !s.url.is_empty()) {
+            tr("plugins.shared_not_installed").to_string()
+        } else {
+            tr("plugins.shared_local_file_hint").to_string()
+        };
+        let installable = source
+            .filter(|s| !s.url.is_empty())
+            .map(|s| (s.url, s.hash));
+        let toggle_id = plugin_id.clone();
+        let remove_id = plugin_id;
+        h_flex()
+            .id(("shared-plugin-missing", row_index))
+            .w_full()
+            .py_3()
+            .gap_3()
+            .items_center()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_0p5()
+                    .child(
+                        Label::new(title)
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD),
+                    )
+                    .child(
+                        Label::new(desc)
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .flex_none()
+                    .gap_2()
+                    .items_center()
+                    .when_some(installable, |this, (url, hash)| {
+                        this.child(
+                            Button::new(SharedString::from(format!(
+                                "shared-plugin-install-{row_index}"
+                            )))
+                            .primary()
+                            .xsmall()
+                            .label(tr("plugins.install_ellipsis"))
+                            .disabled(self.downloading)
+                            .on_click(cx.listener(
+                                move |this, _, window, cx| {
+                                    this.download_checked(
+                                        &url,
+                                        (!hash.is_empty()).then_some(hash.clone()),
+                                        window,
+                                        cx,
+                                    );
+                                },
+                            )),
+                        )
+                    })
+                    .when(can_manage, |this| {
+                        this.child(
+                            Button::new(SharedString::from(format!(
+                                "shared-plugin-remove-missing-{row_index}"
+                            )))
+                            .ghost()
+                            .xsmall()
+                            .label(tr("common.remove"))
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.remove_from_scope(&remove_id, cx);
+                                },
+                            )),
+                        )
+                    })
+                    .child(
+                        Switch::new(SharedString::from(format!(
+                            "shared-plugin-toggle-missing-{row_index}"
+                        )))
+                        .checked(enabled)
+                        .disabled(!can_manage)
+                        .on_click(cx.listener(
+                            move |this, checked: &bool, _, cx| {
+                                this.set_enabled(&toggle_id, *checked, cx);
+                            },
+                        )),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// Dropdown button to add a plugin into this scope: install from file/URL
+    /// or add an available bundled plugin whose `manifest.scope` allows this scope.
+    fn render_add_button(
+        &self,
+        available_bundled: Vec<(String, String)>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let file = cx.entity().downgrade();
+        let address = cx.entity().downgrade();
+        let bundled_entity = cx.entity().downgrade();
+        let busy = self.downloading;
+        Button::new("install-plugin")
+            .small()
+            .outline()
+            .label(tr("install.button"))
+            .dropdown_caret(true)
+            .loading(busy)
+            .disabled(busy)
+            .dropdown_menu(move |mut menu, _, _| {
+                let (file, address) = (file.clone(), address.clone());
+                menu = menu
+                    .item(PopupMenuItem::new(tr("install.from_file")).on_click(
+                        move |_, window, cx| {
+                            file.update(cx, |this, cx| this.choose_file(window, cx))
+                                .ok();
+                        },
+                    ))
+                    .item(PopupMenuItem::new(tr("install.from_address")).on_click(
+                        move |_, window, cx| {
+                            address
+                                .update(cx, |this, cx| this.open_address(window, cx))
+                                .ok();
+                        },
+                    ));
+                if !available_bundled.is_empty() {
+                    menu = menu.separator();
+                    for (id, name) in &available_bundled {
+                        let id = id.clone();
+                        let entity = bundled_entity.clone();
+                        menu = menu.item(
+                            PopupMenuItem::new(tr_with("plugins.add_bundled", &[("name", name)]))
+                                .on_click(move |_, _, cx| {
+                                    entity.update(cx, |this, cx| this.add_bundled(&id, cx)).ok();
+                                }),
+                        );
+                    }
+                }
+                menu
+            })
+    }
 }
 
 impl Render for PluginsPanel {
@@ -1165,31 +1727,89 @@ impl Render for PluginsPanel {
                     .to_lowercase()
                     .contains(&query)
         };
-        // Hide workspace-shared plugins that don't require per-device capability
-        // grants; plugins with capabilities (e.g. Git, Bases) must stay visible
-        // here so users can grant permissions, workspaces, and network origins.
-        let is_personal = |plugin: &Installed| {
-            !self.shared_ids.contains(&plugin.manifest.id)
-                || !plugin.manifest.capabilities.is_empty()
+
+        let in_scope = |plugin: &Installed| match &self.scope {
+            PanelScope::Personal { .. } => plugin.in_personal(),
+            PanelScope::Workspace { config, .. } => {
+                plugin.manifest.scope.allows_workspace() && config.contains(&plugin.manifest.id)
+            }
         };
-        let official_total = plugins
+
+        let available_bundled: Vec<(String, String)> = plugins
             .iter()
-            .filter(|p| p.official && is_personal(p))
-            .count();
-        let third_party_total = plugins
+            .filter(|p| {
+                p.official
+                    && !in_scope(p)
+                    && match &self.scope {
+                        PanelScope::Personal { .. } => p.manifest.scope.allows_personal(),
+                        PanelScope::Workspace { .. } => p.manifest.scope.allows_workspace(),
+                    }
+            })
+            .map(|p| (p.manifest.id.clone(), p.name()))
+            .collect();
+
+        let official_total = plugins.iter().filter(|p| p.official && in_scope(p)).count();
+        let installed_third_party_total = plugins
             .iter()
-            .filter(|p| !p.official && is_personal(p))
+            .filter(|p| !p.official && in_scope(p))
             .count();
         let official: Vec<(usize, &Installed)> = plugins
             .iter()
             .enumerate()
-            .filter(|(_, p)| p.official && is_personal(p) && matches(p))
+            .filter(|(_, p)| p.official && in_scope(p) && matches(p))
             .collect();
         let third_party: Vec<(usize, &Installed)> = plugins
             .iter()
             .enumerate()
-            .filter(|(_, p)| !p.official && is_personal(p) && matches(p))
+            .filter(|(_, p)| !p.official && in_scope(p) && matches(p))
             .collect();
+
+        // In workspace scope, include third-party shared plugins not yet
+        // installed on this device.
+        let (missing_third_party, can_add) = match &self.scope {
+            PanelScope::Personal { .. } => (Vec::new(), true),
+            PanelScope::Workspace {
+                config, can_manage, ..
+            } => {
+                let missing: Vec<(String, bool, Option<SharedPluginSource>)> = config
+                    .plugins
+                    .iter()
+                    .filter(|(id, _)| !plugins.iter().any(|p| p.manifest.id == **id))
+                    .filter(|(id, _)| {
+                        query.is_empty()
+                            || id.to_lowercase().contains(&query)
+                            || config
+                                .source(id)
+                                .is_some_and(|s| s.name.to_lowercase().contains(&query))
+                    })
+                    .map(|(id, enabled)| (id.clone(), *enabled, config.source(id).cloned()))
+                    .collect();
+                (missing, *can_manage)
+            }
+        };
+        let third_party_total = installed_third_party_total + missing_third_party.len();
+        let show_scope_banner = match &self.scope {
+            PanelScope::Personal { .. } => self.has_workspace,
+            PanelScope::Workspace { .. } => true,
+        };
+        let (banner_hint, banner_btn_id, banner_btn_label, banner_to_shared) = match &self.scope {
+            PanelScope::Personal { .. } => (
+                tr("plugins.personal_scope_hint"),
+                "open-shared-plugins",
+                tr("plugins.open_shared_link"),
+                true,
+            ),
+            PanelScope::Workspace { .. } => (
+                tr("plugins.shared_scope_hint"),
+                "open-personal-plugins",
+                tr("plugins.open_personal_link"),
+                false,
+            ),
+        };
+        let can_manage_ws = match &self.scope {
+            PanelScope::Workspace { can_manage, .. } => *can_manage,
+            PanelScope::Personal { .. } => true,
+        };
 
         v_flex()
             .id("plugins-panel")
@@ -1200,7 +1820,7 @@ impl Render for PluginsPanel {
             .w_full()
             .min_w_0()
             .gap_4()
-            .when(self.has_workspace, |this| {
+            .when(show_scope_banner, |this| {
                 this.child(
                     h_flex()
                         .w_full()
@@ -1215,27 +1835,31 @@ impl Render for PluginsPanel {
                             div()
                                 .text_xs()
                                 .text_color(cx.theme().muted_foreground)
-                                .child(tr("plugins.personal_scope_hint")),
+                                .child(banner_hint),
                         )
                         .child(
-                            Button::new("open-shared-plugins")
+                            Button::new(banner_btn_id)
                                 .ghost()
                                 .xsmall()
-                                .label(tr("plugins.open_shared_link"))
-                                .on_click(cx.listener(|_, _, _, cx| {
-                                    cx.emit(PluginsEvent::OpenSharedPlugins);
+                                .label(banner_btn_label)
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    if banner_to_shared {
+                                        cx.emit(PluginsEvent::OpenSharedPlugins);
+                                    } else {
+                                        cx.emit(PluginsEvent::OpenPersonalPlugins);
+                                    }
                                 })),
                         ),
                 )
             })
-            .when(!plugins.is_empty(), |this| {
+            .when(official_total + third_party_total > 0, |this| {
                 this.child(
                     Input::new(&self.search)
                         .small()
                         .aria_label(tr("plugins.search_placeholder")),
                 )
             })
-            // Section 1: Built-in (official) plugins.
+            // Section 1: Built-in (official) plugins in this scope.
             .when(official_total > 0, |this| {
                 this.child(
                     v_flex()
@@ -1263,7 +1887,7 @@ impl Render for PluginsPanel {
                         ),
                 )
             })
-            // Section 2: Third-party plugins (install + recommendations + installed).
+            // Section 2: Third-party plugins (and Add plugin button for bundled/file/URL).
             .child(
                 v_flex()
                     .when(official_total > 0, |this| {
@@ -1298,22 +1922,8 @@ impl Render for PluginsPanel {
                                             .child(tr("plugins.hint")),
                                     ),
                             )
-                            .child({
-                                let (file, address) =
-                                    (cx.entity().downgrade(), cx.entity().downgrade());
-                                crate::shared::install_ui::install_button(
-                                    "install-plugin",
-                                    self.downloading,
-                                    move |window, cx| {
-                                        file.update(cx, |this, cx| this.choose_file(window, cx))
-                                            .ok();
-                                    },
-                                    move |window, cx| {
-                                        address
-                                            .update(cx, |this, cx| this.open_address(window, cx))
-                                            .ok();
-                                    },
-                                )
+                            .when(can_add, |this| {
+                                this.child(self.render_add_button(available_bundled, cx))
                             }),
                     )
                     .when(self.address_open, |this| {
@@ -1343,20 +1953,37 @@ impl Render for PluginsPanel {
                                 .text_color(cx.theme().muted_foreground),
                         )
                     })
-                    .when(third_party_total > 0 && third_party.is_empty(), |this| {
-                        this.child(
-                            div()
-                                .py_3()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(tr("plugins.no_matches")),
-                        )
-                    })
+                    .when(
+                        third_party_total > 0
+                            && third_party.is_empty()
+                            && missing_third_party.is_empty(),
+                        |this| {
+                            this.child(
+                                div()
+                                    .py_3()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(tr("plugins.no_matches")),
+                            )
+                        },
+                    )
                     .children(
                         third_party
                             .into_iter()
                             .map(|(index, plugin)| self.render_plugin(index, plugin, cx)),
-                    ),
+                    )
+                    .children(missing_third_party.into_iter().enumerate().map(
+                        |(row_index, (plugin_id, enabled, source))| {
+                            self.render_missing_workspace_plugin(
+                                row_index,
+                                plugin_id,
+                                enabled,
+                                source,
+                                can_manage_ws,
+                                cx,
+                            )
+                        },
+                    )),
             )
     }
 }

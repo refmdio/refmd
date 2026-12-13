@@ -33,6 +33,32 @@ pub const MAX_SCRIPT_SIZE: usize = 4 * 1024 * 1024;
 /// The version of views and contributions this client knows (section 4).
 pub const FORMAT: u32 = 1;
 
+/// Where a plugin may be installed and managed (docs/plugins.md, section 4).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Scope {
+    /// Personal settings only (applies across the user's workspaces; not shared
+    /// with workspace members).
+    Personal,
+    /// Workspace settings only (configured per workspace for its members;
+    /// never listed in personal plugins).
+    Workspace,
+    /// May be installed and managed independently in personal settings and/or
+    /// in any workspace's settings.
+    #[default]
+    Both,
+}
+
+impl Scope {
+    pub const fn allows_personal(self) -> bool {
+        matches!(self, Self::Personal | Self::Both)
+    }
+
+    pub const fn allows_workspace(self) -> bool {
+        matches!(self, Self::Workspace | Self::Both)
+    }
+}
+
 /// A plugin's manifest.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -49,6 +75,10 @@ pub struct Manifest {
     /// The version of this specification's views and contributions the
     /// plugin is written for.
     pub format: u32,
+    /// Which scopes this plugin may be installed into (`personal`, `workspace`,
+    /// or `both`; defaults to `both` for compatibility).
+    #[serde(default)]
+    pub scope: Scope,
     #[serde(default)]
     pub capabilities: Vec<Capability>,
     /// The plugin's texts by language tag, which its templates show.
@@ -550,5 +580,23 @@ mod tests {
             manifest.schema.as_deref(),
             Some("https://refmd.io/schemas/plugin-manifest.v1.json")
         );
+        assert_eq!(manifest.scope, Scope::Both);
+    }
+
+    #[test]
+    fn scope_field_parses_and_rejects_unknown_values() {
+        for (raw_scope, expected) in [
+            ("personal", Scope::Personal),
+            ("workspace", Scope::Workspace),
+            ("both", Scope::Both),
+        ] {
+            let raw = format!(
+                r#"{{"id":"example.scoped","name":"Scoped","version":"1.0.0","publisher":"Example","format":1,"scope":"{raw_scope}"}}"#
+            );
+            let manifest = Manifest::from_json(raw.as_bytes()).unwrap();
+            assert_eq!(manifest.scope, expected);
+        }
+        let invalid = br#"{"id":"example.bad","name":"Bad","version":"1.0.0","publisher":"Example","format":1,"scope":"global"}"#;
+        assert!(Manifest::from_json(invalid).is_err());
     }
 }

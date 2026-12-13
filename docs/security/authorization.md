@@ -36,8 +36,10 @@ of holding a share link. All other operations require the permissions below.
 | `view_audit` | Reading the workspace audit log; recording a new audit key | Keys |
 | `manage_members` | Inviting and removing members; assigning roles within one's own permissions; replacing workspace keys at any time | Clients |
 | `manage_roles` | Creating, changing, and deleting roles within one's own permissions | Clients |
-| `manage_workspace` | Changing workspace settings, such as its name, retention periods, and recommended plugins | Clients |
+| `manage_workspace` | Changing workspace settings, such as its name, retention periods, and workspace plugins | Clients |
 | `automation` | Enrolling restricted devices (CLI / MCP agents) for the workspace, delivering scoped keys to them, and accessing the workspace via CLI / MCP | Clients |
+| `personal_plugins` | Allowing personal plugins with document or network capabilities to access this workspace | Clients |
+| `export` | Exporting documents and workspaces as Markdown, PDF, or other files | Clients |
 
 **Enforced by clients** means that the change is signed, and every client
 rejects it unless its signer holds the permission (section 7). A malicious
@@ -56,9 +58,9 @@ has been given plaintext, and permanent deletion is equivalent to the
 withholding and deletion that a malicious server can always perform (threat
 model N1).
 
-Exporting content and granting plugins network access are not permissions.
-Any principal who can read content can copy it (threat model N4), so neither
-can be enforced.
+`personal_plugins` and `export` are client-enforced guardrails for workspace
+policy; they cannot cryptographically prevent an authorized member who holds
+decryption keys from manually copying plaintext (threat model N4).
 
 ## 3. Roles
 
@@ -85,8 +87,8 @@ roles, which can later be changed or deleted like any other:
 
 | Role | Permissions |
 | --- | --- |
-| Admin | All thirteen permissions |
-| Editor | `edit`, `delete`, `comment`, `share` |
+| Admin | All fifteen permissions |
+| Editor | `edit`, `delete`, `comment`, `share`, `export` |
 | Viewer | None |
 
 The creating member holds the owner role.

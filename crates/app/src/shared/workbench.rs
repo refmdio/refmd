@@ -195,6 +195,10 @@ pub struct Workbench<B: Hooks> {
     pending_route: Option<AppRoute>,
     /// The currently open settings dialog view, if any (used for URL sync).
     pub(crate) settings_view: Option<WeakEntity<super::settings_view::PagedView>>,
+    /// The currently open workspace plugins panel, if any, kept in sync with
+    /// E2EE workspace plugin changes.
+    pub(crate) workspace_plugins_panel:
+        Option<(ItemId, WeakEntity<super::plugins::panel::PluginsPanel>)>,
     /// Live status of the current or most recent import, shown in Settings.
     pub(crate) import_status: super::transfer::ImportStatus,
     /// The last route emitted via [`WorkbenchEvent::RouteChanged`].
@@ -304,6 +308,7 @@ impl<B: Hooks> Workbench<B> {
             pending_open: None,
             pending_route: None,
             settings_view: None,
+            workspace_plugins_panel: None,
             import_status: super::transfer::ImportStatus::Idle,
             last_emitted_route: None,
             pending_plugin_attach: None,
@@ -797,6 +802,36 @@ impl<B: Hooks> Workbench<B> {
             .iter()
             .find(|item| item.workspace == workspace)
             .is_none_or(|item| item.can_edit)
+    }
+
+    /// Whether this account holds `Permission::ManageWorkspace` in `workspace`.
+    pub fn can_manage_in(&self, workspace: ItemId) -> bool {
+        !self.is_guest()
+            && self
+                .workspaces
+                .iter()
+                .find(|item| item.workspace == workspace)
+                .is_some_and(|item| item.has_permission(refmd_web_api::Permission::ManageWorkspace))
+    }
+
+    /// Whether this account holds `Permission::Export` in `workspace`.
+    pub fn can_export_in(&self, workspace: ItemId) -> bool {
+        !self.is_guest()
+            && self
+                .workspaces
+                .iter()
+                .find(|item| item.workspace == workspace)
+                .is_some_and(|item| item.has_permission(refmd_web_api::Permission::Export))
+    }
+
+    /// Whether this account holds `Permission::PersonalPlugins` in `workspace`.
+    pub fn can_personal_plugins_in(&self, workspace: ItemId) -> bool {
+        !self.is_guest()
+            && self
+                .workspaces
+                .iter()
+                .find(|item| item.workspace == workspace)
+                .is_some_and(|item| item.has_permission(refmd_web_api::Permission::PersonalPlugins))
     }
 
     /// Whether the open document may be changed on this device.
@@ -1641,6 +1676,7 @@ mod default_workspace_tests {
             pending: false,
             can_edit: true,
             personal,
+            permissions: refmd_web_api::Permission::bits_of(&refmd_web_api::Permission::ALL),
         }
     }
 

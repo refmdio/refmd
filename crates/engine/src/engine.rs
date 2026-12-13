@@ -440,6 +440,7 @@ impl Engine {
                             Permission::Delete,
                             Permission::Comment,
                             Permission::Share,
+                            Permission::Export,
                         ]),
                         &mut metadata,
                     )?,

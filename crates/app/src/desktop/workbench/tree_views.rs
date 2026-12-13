@@ -200,6 +200,7 @@ impl Workbench {
         this: &WeakEntity<Self>,
         menu: PopupMenu,
         editable: bool,
+        exportable: bool,
     ) -> PopupMenu {
         let item =
             |label: SharedString, run: fn(&mut Workbench, &mut Window, &mut Context<Workbench>)| {
@@ -215,15 +216,17 @@ impl Workbench {
             crate::shared::transfer::confirm_export_document(this, window, cx)
         });
         if !editable {
-            return menu.item(history).item(export);
+            let menu = menu.item(history);
+            return if exportable { menu.item(export) } else { menu };
         }
-        menu.item(item(tr("tags.menu"), crate::shared::tags::open_details))
+        let menu = menu
+            .item(item(tr("tags.menu"), crate::shared::tags::open_details))
             .item(item(tr("tree.attach_menu"), |this, window, cx| {
                 this.attach_file(window, cx)
             }))
-            .item(history)
-            .item(export)
-            .separator()
+            .item(history);
+        let menu = if exportable { menu.item(export) } else { menu };
+        menu.separator()
             .item(item(tr("tree.move_menu"), |this, window, cx| {
                 crate::shared::moving::choose_move_target(this, window, cx)
             }))

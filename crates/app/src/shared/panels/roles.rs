@@ -29,7 +29,12 @@ use crate::shared::theme_parts::{Themed as _, alert_part, panel_chain};
 const GROUPS: &[(&str, &[Permission])] = &[
     (
         "roles.group_documents",
-        &[Permission::Edit, Permission::Delete, Permission::Purge],
+        &[
+            Permission::Edit,
+            Permission::Delete,
+            Permission::Purge,
+            Permission::Export,
+        ],
     ),
     (
         "roles.group_collaboration",
@@ -50,7 +55,10 @@ const GROUPS: &[(&str, &[Permission])] = &[
             Permission::ManageWorkspace,
         ],
     ),
-    ("roles.group_automation", &[Permission::Automation]),
+    (
+        "roles.group_automation",
+        &[Permission::PersonalPlugins, Permission::Automation],
+    ),
 ];
 
 fn permission_copy(permission: Permission) -> (SharedString, SharedString) {
@@ -89,6 +97,11 @@ fn permission_copy(permission: Permission) -> (SharedString, SharedString) {
             tr("roles.perm.automation"),
             tr("roles.perm.automation_desc"),
         ),
+        Permission::PersonalPlugins => (
+            tr("roles.perm.personal_plugins"),
+            tr("roles.perm.personal_plugins_desc"),
+        ),
+        Permission::Export => (tr("roles.perm.export"), tr("roles.perm.export_desc")),
     }
 }
 

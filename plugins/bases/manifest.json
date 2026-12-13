@@ -6,6 +6,7 @@
   "publisher": "RefMD",
   "description": "$manifest.description",
   "format": 1,
+  "scope": "both",
   "capabilities": ["documents:read", "documents:write"],
   "contributes": {
     "document_types": [

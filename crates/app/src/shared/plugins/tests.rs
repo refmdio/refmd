@@ -21,10 +21,9 @@ fn plugin(contributes: Value, enabled: bool) -> PluginInfo {
         id: manifest.id.clone(),
         manifest,
         enabled,
+        personal_enabled: enabled,
         grants: Default::default(),
         official: false,
-        hash: String::new(),
-        source: None,
     }
 }
 
@@ -465,10 +464,9 @@ fn editor_ext_wiring_and_payload_schemas(cx: &mut gpui_kit::TestAppContext) {
                 id: self.manifest.id.clone(),
                 manifest: self.manifest.clone(),
                 enabled: true,
+                personal_enabled: true,
                 grants: Default::default(),
                 official: false,
-                hash: String::new(),
-                source: None,
             }]
         }
 
@@ -517,6 +515,7 @@ fn editor_ext_wiring_and_payload_schemas(cx: &mut gpui_kit::TestAppContext) {
                 pending: false,
                 can_edit: true,
                 personal: true,
+                permissions: refmd_web_api::Permission::bits_of(&refmd_web_api::Permission::ALL),
             }])
         }
         fn documents(&self, _: ItemId) -> Reply<Vec<DocumentItem>> {

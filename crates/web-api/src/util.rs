@@ -156,11 +156,13 @@ pub enum Permission {
     ManageRoles = 10,
     ManageWorkspace = 11,
     Automation = 12,
+    PersonalPlugins = 13,
+    Export = 14,
 }
 
 impl Permission {
     /// Every permission, in bit order.
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 15] = [
         Self::Edit,
         Self::Delete,
         Self::Purge,
@@ -174,6 +176,8 @@ impl Permission {
         Self::ManageRoles,
         Self::ManageWorkspace,
         Self::Automation,
+        Self::PersonalPlugins,
+        Self::Export,
     ];
 
     /// The single-bit mask of this permission.

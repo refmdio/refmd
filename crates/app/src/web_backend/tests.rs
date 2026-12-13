@@ -103,6 +103,9 @@ impl Worker {
                     pending: true,
                     can_edit: true,
                     personal: true,
+                    permissions: refmd_web_api::Permission::bits_of(
+                        &refmd_web_api::Permission::ALL,
+                    ),
                 });
                 Answer::Created { id }
             }
@@ -682,6 +685,7 @@ fn a_preview_shows_text_that_arrives_after_it_opens(cx: &mut TestAppContext) {
             pending: false,
             can_edit: true,
             personal: true,
+            permissions: refmd_web_api::Permission::bits_of(&refmd_web_api::Permission::ALL),
         });
         state.documents.insert(
             workspace.clone(),
@@ -803,6 +807,7 @@ fn members_and_the_trash_open_from_the_workbench(cx: &mut TestAppContext) {
             pending: false,
             can_edit: true,
             personal: true,
+            permissions: refmd_web_api::Permission::bits_of(&refmd_web_api::Permission::ALL),
         });
         state.documents.insert(
             workspace.clone(),
@@ -1271,6 +1276,7 @@ fn the_palette_lists_and_runs_the_web_clients_commands(cx: &mut TestAppContext) 
             pending: false,
             can_edit: true,
             personal: true,
+            permissions: refmd_web_api::Permission::bits_of(&refmd_web_api::Permission::ALL),
         });
         state.documents.insert(
             workspace.clone(),
@@ -1514,6 +1520,7 @@ fn dialogs_are_named_and_take_focus(cx: &mut TestAppContext) {
         pending: false,
         can_edit: true,
         personal: true,
+        permissions: refmd_web_api::Permission::bits_of(&refmd_web_api::Permission::ALL),
     });
     let backend = Rc::new(WebBackend::new(
         worker.clone(),
@@ -1624,6 +1631,7 @@ fn members_are_named_and_the_own_name_is_saved(cx: &mut TestAppContext) {
         pending: false,
         can_edit: true,
         personal: true,
+        permissions: refmd_web_api::Permission::bits_of(&refmd_web_api::Permission::ALL),
     });
     let backend = Rc::new(WebBackend::new(
         worker.clone(),
@@ -1697,6 +1705,7 @@ fn guest_workbench_opens_shared_document_and_navigates_with_arrows(cx: &mut Test
             pending: false,
             can_edit: true,
             personal: true,
+            permissions: refmd_web_api::Permission::bits_of(&refmd_web_api::Permission::ALL),
         });
         w.documents.insert(
             workspace.clone(),
@@ -1804,6 +1813,7 @@ fn live_remote_document_change_updates_rendered_and_preview_workbench(cx: &mut T
             pending: false,
             can_edit: true,
             personal: true,
+            permissions: refmd_web_api::Permission::bits_of(&refmd_web_api::Permission::ALL),
         });
         w.documents.insert(
             workspace.clone(),
@@ -1907,6 +1917,7 @@ fn pasting_clipboard_image_attaches_and_inserts_link_in_rendered_editor(cx: &mut
             pending: false,
             can_edit: true,
             personal: true,
+            permissions: refmd_web_api::Permission::bits_of(&refmd_web_api::Permission::ALL),
         });
         w.documents.insert(
             workspace.clone(),

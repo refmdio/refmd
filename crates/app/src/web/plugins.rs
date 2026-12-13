@@ -158,6 +158,7 @@ pub struct WebPlugins {
     notice_receiver: RefCell<Option<mpsc::UnboundedReceiver<Notice>>>,
     client_calls: crate::shared::plugins::client::ClientCalls,
     logs: RefCell<HashMap<String, std::collections::VecDeque<refmd_plugins::wasi::LogEntry>>>,
+    active_workspace_allows_personal: Cell<bool>,
 }
 
 impl WebPlugins {
@@ -184,6 +185,7 @@ impl WebPlugins {
             notice_receiver: RefCell::new(Some(notice_receiver)),
             client_calls: Default::default(),
             logs: RefCell::default(),
+            active_workspace_allows_personal: Cell::new(true),
         })
     }
 
@@ -378,12 +380,13 @@ impl WebPlugins {
         };
         let module = refmd_plugins::browser::limit_memory(&bytes)?;
         drop(bytes);
-        let info = plugin.info();
+        let access = self.registry.effective_access(&plugin.manifest.id);
+        let mut info = plugin.info();
+        info.grants = access.grants.clone();
         let instance = Instance::start(self, &info, &module).await?;
         drop(module);
         let activate = json!({
-            "capabilities": plugin
-                .record
+            "capabilities": access
                 .grants
                 .0
                 .iter()
@@ -421,10 +424,19 @@ impl WebPlugins {
         let Some(entry) = self.registry.plugin(&plugin) else {
             return failed(PluginError::new("not_found", "no such plugin"));
         };
+        let access = self.registry.effective_access(&plugin);
         if matches!(
             method.as_str(),
             "network.fetch" | "network.ssh_exec" | "ssh.keygen"
         ) {
+            if access.personal
+                && matches!(method.as_str(), "network.fetch" | "network.ssh_exec")
+                && !self.active_workspace_allows_personal.get()
+            {
+                return failed(PluginError::denied(
+                    "personal plugins with network access are not permitted in this workspace",
+                ));
+            }
             let client = match self.ensure_git_transport().await {
                 Ok(client) => client,
                 Err(error) => return failed(error),
@@ -454,7 +466,7 @@ impl WebPlugins {
             let caller = crate::shared::plugins::client::Caller {
                 plugin: &plugin,
                 types: &types,
-                workspaces: &entry.record.workspaces,
+                workspaces: &access.workspaces,
                 context: &context,
                 reads: call["params"]["reads"].as_bool().unwrap_or(false),
             };
@@ -469,13 +481,14 @@ impl WebPlugins {
         let Some(bridge) = self.bridge.borrow().clone() else {
             return failed(PluginError::failed("the account is closed"));
         };
-        let grants = &entry.record.grants;
+        let grants = &access.grants;
         let request = refmd_web_api::Call::PluginHost {
             plugin: plugin.clone(),
             types: entry.document_types(),
-            workspaces: entry.record.workspaces.iter().cloned().collect(),
+            workspaces: access.workspaces.iter().cloned().collect(),
             reads: grants.allows(&refmd_plugins::capability::Capability::ReadDocuments),
             writes: grants.allows(&refmd_plugins::capability::Capability::WriteDocuments),
+            personal: access.personal,
             context,
             method,
             params: call["params"].to_string(),
@@ -567,12 +580,15 @@ impl PluginHost for WebPlugins {
         self.registry.keep_settings(plugin, value);
     }
 
-    fn set_workspace_enabled(&self, ids: std::collections::BTreeSet<String>) {
-        self.registry.set_workspace_enabled(ids);
-    }
-
-    fn set_personal_enabled(&self, plugin: &str, enabled: bool) {
-        self.registry.set_enabled(plugin, enabled);
+    fn set_active_workspace(
+        &self,
+        workspace: Option<String>,
+        plugins: std::collections::BTreeMap<String, bool>,
+        allows_personal_plugins: bool,
+    ) {
+        self.active_workspace_allows_personal
+            .set(allows_personal_plugins);
+        self.registry.set_active_workspace(workspace, plugins);
     }
 }
 

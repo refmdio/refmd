@@ -24,6 +24,9 @@ pub struct WorkspaceSummary {
     pub can_edit: bool,
     /// Whether this workspace has no other members besides this account.
     pub personal: bool,
+    /// Bitmask of [`refmd_protocol::authorization::Permission`] granted to this
+    /// device in the workspace.
+    pub permissions: u16,
 }
 
 /// A document or folder of a workspace.
@@ -71,14 +74,16 @@ impl Engine {
                 let personal = self
                     .workspace(&workspace)
                     .is_some_and(|view| view.log().current().members().len() <= 1);
+                let perms = self
+                    .permissions(workspace)
+                    .unwrap_or(refmd_protocol::authorization::Permissions::NONE);
                 WorkspaceSummary {
                     workspace,
                     name: self.workspace_name(workspace),
                     pending: false,
-                    can_edit: self.permissions(workspace).is_some_and(|permissions| {
-                        permissions.contains(refmd_protocol::authorization::Permission::Edit)
-                    }),
+                    can_edit: perms.contains(refmd_protocol::authorization::Permission::Edit),
                     personal,
+                    permissions: perms.bits(),
                 }
             })
             .collect();
@@ -90,6 +95,7 @@ impl Engine {
                     pending: true,
                     can_edit: true,
                     personal: true,
+                    permissions: refmd_protocol::authorization::Permissions::ALL.bits(),
                 });
             }
         }

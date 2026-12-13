@@ -6,6 +6,7 @@
   "publisher": "RefMD",
   "description": "$manifest.description",
   "format": 1,
+  "scope": "both",
   "contributes": {
     "processing": [
       { "id": "export-html", "kind": "export", "extension": "html", "title": "$format.html" },

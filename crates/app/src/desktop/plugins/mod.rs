@@ -25,7 +25,7 @@ use refmd_plugins::native::{Instance, Runtime};
 use serde_json::{Value, json};
 
 use crate::i18n::tr_with;
-pub use crate::shared::plugins::manager::{Installed, Record, Registry, hash_hex};
+pub use crate::shared::plugins::manager::{Installed, Registry, hash_hex};
 use crate::shared::plugins::manager::{Official, PluginStore, SETTING, module_setting};
 use host::{HostServices, Notice};
 
@@ -300,8 +300,14 @@ impl PluginManager {
         let module = plugin.module.clone().unwrap_or_default();
         let record = plugin.record.clone();
         client_calls.set_settings(&id, record.settings.clone());
-        let grants = record.grants.clone();
-        let workspaces: BTreeSet<Id> = record
+        let access = self.registry.effective_access(&id);
+        let grants = access.grants;
+        let personal = access.personal;
+        let active_workspace = self
+            .registry
+            .active_workspace()
+            .and_then(|ws| decode_id(&ws));
+        let workspaces: BTreeSet<Id> = access
             .workspaces
             .iter()
             .filter_map(|workspace| decode_id(workspace))
@@ -315,7 +321,8 @@ impl PluginManager {
                         let started = start(
                             &runtime,
                             &module,
-                            &record,
+                            &grants,
+                            &record.settings,
                             HostServices::new(
                                 engine.clone(),
                                 workspaces.clone(),
@@ -329,7 +336,8 @@ impl PluginManager {
                                 insertions.clone(),
                                 openings.clone(),
                                 client_calls.clone(),
-                            ),
+                            )
+                            .with_scope(personal, active_workspace),
                         );
                         match started {
                             Ok(mut started) => {
@@ -512,12 +520,13 @@ impl crate::shared::plugins::PluginHost for PluginManager {
         self.registry.keep_settings(plugin, value);
     }
 
-    fn set_workspace_enabled(&self, ids: std::collections::BTreeSet<String>) {
-        self.registry.set_workspace_enabled(ids);
-    }
-
-    fn set_personal_enabled(&self, plugin: &str, enabled: bool) {
-        self.registry.set_enabled(plugin, enabled);
+    fn set_active_workspace(
+        &self,
+        workspace: Option<String>,
+        plugins: std::collections::BTreeMap<String, bool>,
+        _allows_personal_plugins: bool,
+    ) {
+        self.registry.set_active_workspace(workspace, plugins);
     }
 }
 
@@ -552,17 +561,18 @@ pub fn pending_notices(notices: &mut UnboundedReceiver<Notice>) -> Vec<Notice> {
 fn start(
     runtime: &Runtime,
     module: &[u8],
-    record: &Record,
+    grants: &refmd_plugins::capability::Grants,
+    settings: &Value,
     services: HostServices,
 ) -> Result<Instance<HostServices>, PluginError> {
     let loaded = runtime.load(module)?;
-    let mut instance = Instance::new(runtime, &loaded, record.grants.clone(), services)?;
-    let capabilities: Vec<String> = record.grants.0.iter().cloned().map(String::from).collect();
+    let mut instance = Instance::new(runtime, &loaded, grants.clone(), services)?;
+    let capabilities: Vec<String> = grants.0.iter().cloned().map(String::from).collect();
     instance.request(
         "plugin.activate",
         json!({
             "capabilities": capabilities,
-            "settings": record.settings,
+            "settings": settings,
             "language": crate::i18n::current().tag(),
         }),
         Vec::new(),

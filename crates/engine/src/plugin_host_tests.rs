@@ -35,6 +35,7 @@ fn plugins_read_and_change_only_what_the_user_lets_them() {
         workspaces: BTreeSet::from([granted]),
         reads: true,
         writes: true,
+        personal: false,
         context: BTreeSet::new(),
     };
     let call = |engine: &mut Engine, scope: &PluginScope, method: &str, params| {
@@ -453,6 +454,7 @@ fn granted(workspace: crate::Id) -> PluginScope {
         workspaces: BTreeSet::from([workspace]),
         reads: true,
         writes: true,
+        personal: false,
         context: BTreeSet::new(),
     }
 }
@@ -850,4 +852,99 @@ fn plugins_open_documents_at_positions() {
         )
         .is_ok()
     );
+}
+
+/// `Permission::PersonalPlugins` gates personal-scope plugin access to a
+/// workspace's documents, while workspace-approved plugins (`personal = false`)
+/// continue working for every member. `Permission::Export` gates `export_tree`.
+#[test]
+fn personal_plugins_and_export_permissions_are_enforced_by_role() {
+    let mut server = LocalServer::default();
+    let mut alice =
+        Engine::open(Store::open_in_memory(&DatabaseKey::generate().unwrap()).unwrap()).unwrap();
+    let mut bob =
+        Engine::open(Store::open_in_memory(&DatabaseKey::generate().unwrap()).unwrap()).unwrap();
+    let mut carol =
+        Engine::open(Store::open_in_memory(&DatabaseKey::generate().unwrap()).unwrap()).unwrap();
+    alice.create_account(1).unwrap();
+    let b = bob.create_account(1).unwrap().account;
+    let c = carol.create_account(1).unwrap().account;
+    server.sync(&mut alice).unwrap();
+    server.sync(&mut bob).unwrap();
+    server.sync(&mut carol).unwrap();
+
+    for record in server.account_records(b) {
+        alice.add_account_record(b, &record).unwrap();
+    }
+    for record in server.account_records(c) {
+        alice.add_account_record(c, &record).unwrap();
+    }
+
+    let workspace = alice.create_workspace("Confidential", 2).unwrap();
+    server.sync(&mut alice).unwrap();
+    let doc = alice
+        .create_document(workspace, "Secret", KIND_MARKDOWN, None, 3)
+        .unwrap();
+    let editor_role = alice
+        .roles(workspace)
+        .unwrap()
+        .into_iter()
+        .find(|(_, name, _)| name == "Editor")
+        .unwrap()
+        .0;
+    let viewer_role = alice
+        .roles(workspace)
+        .unwrap()
+        .into_iter()
+        .find(|(_, name, _)| name == "Viewer")
+        .unwrap()
+        .0;
+    alice
+        .add_member_by_address(workspace, b, "bob@example.com", editor_role, 4)
+        .unwrap();
+    alice
+        .add_member_by_address(workspace, c, "carol@example.com", viewer_role, 5)
+        .unwrap();
+    server.sync(&mut alice).unwrap();
+    for _ in 0..3 {
+        server.sync(&mut bob).unwrap();
+        server.sync(&mut carol).unwrap();
+    }
+
+    let doc_ref = document_id(workspace, doc);
+    let mut personal_scope = granted(workspace);
+    personal_scope.personal = true;
+    let ws_scope = granted(workspace);
+
+    // Owner (Alice) holds PersonalPlugins: personal plugin can read documents.
+    let alice_list = alice
+        .plugin_host_call(&personal_scope, "documents.list", &json!({}), 6)
+        .unwrap();
+    assert_eq!(alice_list.value.as_array().unwrap().len(), 1);
+
+    // Editor (Bob) does NOT hold PersonalPlugins: personal plugin cannot read
+    // the workspace's documents, while a workspace-approved plugin still can.
+    let bob_personal_list = bob
+        .plugin_host_call(&personal_scope, "documents.list", &json!({}), 6)
+        .unwrap();
+    assert!(bob_personal_list.value.as_array().unwrap().is_empty());
+    assert_eq!(
+        bob.plugin_host_call(
+            &personal_scope,
+            "document.get",
+            &json!({ "document": doc_ref }),
+            6,
+        )
+        .unwrap_err()
+        .code,
+        "denied"
+    );
+    let bob_ws_list = bob
+        .plugin_host_call(&ws_scope, "documents.list", &json!({}), 6)
+        .unwrap();
+    assert_eq!(bob_ws_list.value.as_array().unwrap().len(), 1);
+
+    // Editor (Bob) holds Export by default; Viewer (Carol) does not.
+    assert!(bob.export_tree(workspace, None).is_ok());
+    assert!(carol.export_tree(workspace, None).is_err());
 }

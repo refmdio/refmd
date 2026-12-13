@@ -19,11 +19,13 @@ pub enum Permission {
     ManageRoles = 10,
     ManageWorkspace = 11,
     Automation = 12,
+    PersonalPlugins = 13,
+    Export = 14,
 }
 
 impl Permission {
     /// Every permission, in bit order.
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 15] = [
         Self::Edit,
         Self::Delete,
         Self::Purge,
@@ -37,6 +39,8 @@ impl Permission {
         Self::ManageRoles,
         Self::ManageWorkspace,
         Self::Automation,
+        Self::PersonalPlugins,
+        Self::Export,
     ];
 
     /// The name used in the specifications.
@@ -55,6 +59,8 @@ impl Permission {
             Self::ManageRoles => "manage_roles",
             Self::ManageWorkspace => "manage_workspace",
             Self::Automation => "automation",
+            Self::PersonalPlugins => "personal_plugins",
+            Self::Export => "export",
         }
     }
 
@@ -68,15 +74,15 @@ impl Permission {
 pub struct Permissions(u16);
 
 impl Permissions {
-    /// The bits that name permissions; bits 13 to 15 are zero.
-    const DEFINED: u16 = 0x1fff;
+    /// The bits that name permissions; bit 15 is reserved and must be zero.
+    const DEFINED: u16 = 0x7fff;
 
     /// No permissions.
     pub const NONE: Self = Self(0);
     /// Every permission.
     pub const ALL: Self = Self(Self::DEFINED);
 
-    /// The set encoded as `bits`, which must not set bits 13 to 15.
+    /// The set encoded as `bits`, which must not set reserved bit 15.
     pub const fn from_bits(bits: u16) -> Result<Self, Error> {
         if bits & !Self::DEFINED == 0 {
             Ok(Self(bits))

@@ -48,6 +48,10 @@ pub struct PluginScope {
     /// Whether `documents:read` and `documents:write` are granted.
     pub reads: bool,
     pub writes: bool,
+    /// Whether this plugin is executing in personal scope rather than as a
+    /// workspace-enabled plugin. When `true`, `workspaces` is filtered to
+    /// workspaces where the account holds `Permission::PersonalPlugins`.
+    pub personal: bool,
     /// The documents given to the plugin in the request, and the workspace
     /// shown, by its identifier, in which the plugin may use documents of
     /// its own types; documents it may also change are named again with
@@ -389,6 +393,26 @@ impl Engine {
         params: &Value,
         created: Timestamp,
     ) -> Result<HostAnswer, HostError> {
+        let filtered;
+        let scope = if scope.personal {
+            let allowed: BTreeSet<Id> = scope
+                .workspaces
+                .iter()
+                .copied()
+                .filter(|workspace| {
+                    self.permissions(*workspace).is_some_and(|perms| {
+                        perms.contains(refmd_protocol::authorization::Permission::PersonalPlugins)
+                    })
+                })
+                .collect();
+            filtered = PluginScope {
+                workspaces: allowed,
+                ..scope.clone()
+            };
+            &filtered
+        } else {
+            scope
+        };
         match method {
             "documents.list" => self.plugin_list(scope, params, false),
             "folders.list" => {

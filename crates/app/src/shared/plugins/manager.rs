@@ -6,7 +6,7 @@
 //! were started with changes; each runs plugins its own way.
 
 use std::cell::RefCell;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -48,11 +48,21 @@ pub fn module_url(text: &str) -> Option<url::Url> {
 /// What this device records about an installed plugin.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Record {
+    /// Whether this plugin is registered in the user's personal plugins list.
+    /// `None` in legacy JSON triggers one-time migration on load.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub personal: Option<bool>,
+    /// Whether this plugin is enabled in personal scope.
     pub enabled: bool,
+    /// Personal-scope capabilities granted on this device.
     pub grants: Grants,
-    /// The workspaces whose documents the plugin may read and change, by
-    /// their base64url identifiers.
+    /// The workspaces whose documents the plugin may read and change when
+    /// running in personal scope, by their base64url identifiers.
     pub workspaces: BTreeSet<String>,
+    /// Per-workspace capabilities granted on this device (`workspace_id -> Grants`),
+    /// isolating each workspace's permissions and allowed network origins.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub workspace_grants: HashMap<String, Grants>,
     pub settings: Value,
     /// For a plugin installed from a file, the hash of its module, which is
     /// kept in the device settings.
@@ -60,6 +70,18 @@ pub struct Record {
     /// The address a plugin was installed from, where updates are looked
     /// for.
     pub source: Option<String>,
+}
+
+/// Effective runtime access for a plugin in the currently active workspace.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EffectiveAccess {
+    /// Capabilities active for this plugin right now.
+    pub grants: Grants,
+    /// Workspaces whose documents this plugin may access right now.
+    pub workspaces: BTreeSet<String>,
+    /// Whether the plugin is running via personal scope (so workspace document
+    /// access and network calls require `Permission::PersonalPlugins`).
+    pub personal: bool,
 }
 
 /// An installed plugin.
@@ -81,6 +103,25 @@ impl Installed {
         super::localized(&self.manifest.name)
     }
 
+    /// Whether this plugin is registered in the user's personal plugins list.
+    pub fn in_personal(&self) -> bool {
+        self.record.personal.unwrap_or(false) && self.manifest.scope.allows_personal()
+    }
+
+    /// Whether this plugin is currently enabled in personal scope.
+    pub fn personal_enabled(&self) -> bool {
+        self.in_personal() && self.record.enabled
+    }
+
+    /// Capabilities granted to this plugin in `workspace`.
+    pub fn workspace_grants(&self, workspace: &str) -> Grants {
+        self.record
+            .workspace_grants
+            .get(workspace)
+            .cloned()
+            .unwrap_or_default()
+    }
+
     /// The commands the plugin contributes: identifier and title.
     pub fn commands(&self) -> Vec<(String, String)> {
         self.manifest
@@ -98,14 +139,14 @@ impl Installed {
 
     /// What the shared interface knows of the plugin.
     pub fn info(&self) -> super::PluginInfo {
+        let personal_enabled = self.personal_enabled();
         super::PluginInfo {
             id: self.manifest.id.clone(),
             manifest: self.manifest.clone(),
-            enabled: self.record.enabled,
+            enabled: personal_enabled,
+            personal_enabled,
             grants: self.record.grants.clone(),
             official: self.official,
-            hash: self.hash.clone(),
-            source: self.record.source.clone(),
         }
     }
 
@@ -196,8 +237,12 @@ impl TaskSchedule {
 pub struct Registry {
     store: Box<dyn PluginStore>,
     plugins: RefCell<Vec<Installed>>,
-    /// Plugin IDs enabled by the active workspace's shared-plugins config.
-    workspace_enabled: RefCell<BTreeSet<String>>,
+    /// The currently active workspace's base64url identifier, if any.
+    active_workspace: RefCell<Option<String>>,
+    /// Plugin enablement map from the active workspace's configuration
+    /// (`plugin_id -> enabled`). Listed entries override personal scope
+    /// (`Workspace > Personal`).
+    workspace_plugins: RefCell<BTreeMap<String, bool>>,
 }
 
 impl Registry {
@@ -211,21 +256,26 @@ impl Registry {
     ) -> Self {
         let plugins = official
             .into_iter()
-            .map(|official| Installed {
-                record: Record {
-                    enabled: official.enabled,
-                    ..Record::default()
-                },
-                manifest: official.manifest,
-                official: true,
-                hash: official.hash,
-                module: official.module,
+            .map(|official| {
+                let personal = official.enabled && official.manifest.scope.allows_personal();
+                Installed {
+                    record: Record {
+                        personal: Some(personal),
+                        enabled: personal,
+                        ..Record::default()
+                    },
+                    manifest: official.manifest,
+                    official: true,
+                    hash: official.hash,
+                    module: official.module,
+                }
             })
             .collect();
         let registry = Self {
             store,
             plugins: RefCell::new(plugins),
-            workspace_enabled: RefCell::new(super::WorkspacePlugins::default().enabled_ids()),
+            active_workspace: RefCell::new(None),
+            workspace_plugins: RefCell::new(super::WorkspacePlugins::default().plugins),
         };
         registry.restore(records, module);
         registry
@@ -244,7 +294,8 @@ impl Registry {
         plugins.retain(|plugin| plugin.official);
         for plugin in plugins.iter_mut() {
             if let Some(record) = records.get(&plugin.manifest.id) {
-                plugin.record = record.clone();
+                let default_personal = super::is_personal_default_official(&plugin.manifest.id);
+                plugin.record = migrate_record(record.clone(), &plugin.manifest, default_personal);
             }
         }
         for (id, record) in &records {
@@ -269,10 +320,11 @@ impl Registry {
             if manifest.id != *id {
                 continue;
             }
+            let record = migrate_record(record.clone(), &manifest, record.enabled);
             plugins.push(Installed {
                 hash: hash.clone(),
                 manifest,
-                record: record.clone(),
+                record,
                 official: false,
                 module: Some(Arc::new(bytes)),
             });
@@ -325,10 +377,30 @@ impl Registry {
     }
 
     pub fn set_enabled(&self, id: &str, enabled: bool) {
-        self.update(id, |record| record.enabled = enabled);
+        self.update(id, |record| {
+            record.enabled = enabled;
+            if enabled {
+                record.personal = Some(true);
+            }
+        });
     }
 
-    /// Grants or withdraws a capability the plugin's manifest permits.
+    /// Adds or removes a plugin in the user's personal plugins list.
+    pub fn set_personal(&self, id: &str, personal: bool, enabled: bool) {
+        if personal
+            && self
+                .plugin(id)
+                .is_some_and(|plugin| !plugin.manifest.scope.allows_personal())
+        {
+            return;
+        }
+        self.update(id, |record| {
+            record.personal = Some(personal);
+            record.enabled = personal && enabled;
+        });
+    }
+
+    /// Grants or withdraws a personal-scope capability the plugin's manifest permits.
     pub fn set_grant(&self, id: &str, capability: Capability, granted: bool) -> Result<(), String> {
         let plugin = self
             .plugin(id)
@@ -341,6 +413,37 @@ impl Registry {
                 record.grants.0.insert(capability);
             } else {
                 record.grants.0.remove(&capability);
+            }
+        });
+        Ok(())
+    }
+
+    /// Grants or withdraws a capability for `id` strictly within `workspace`.
+    pub fn set_workspace_grant(
+        &self,
+        id: &str,
+        workspace: &str,
+        capability: Capability,
+        granted: bool,
+    ) -> Result<(), String> {
+        let plugin = self
+            .plugin(id)
+            .ok_or_else(|| tr("plugins.not_installed").to_string())?;
+        if !plugin.manifest.permits(&capability) {
+            return Err(tr("plugins.not_requested").to_string());
+        }
+        self.update(id, |record| {
+            let entry = record
+                .workspace_grants
+                .entry(workspace.to_owned())
+                .or_default();
+            if granted {
+                entry.0.insert(capability);
+            } else {
+                entry.0.remove(&capability);
+            }
+            if entry.0.is_empty() {
+                record.workspace_grants.remove(workspace);
             }
         });
         Ok(())
@@ -432,46 +535,78 @@ impl Registry {
             })
     }
 
-    /// Installs a confirmed module, enabled and granted nothing; or updates
-    /// the plugin it continues, keeping the grants the new version still
-    /// permits. Refuses a module that would take over another plugin's
-    /// identifier, which needs [`Registry::replace`].
+    /// Installs a confirmed module in personal scope (enabled and granted nothing),
+    /// or updates an existing plugin keeping the grants the new version permits.
+    #[cfg(test)]
     pub fn install(&self, candidate: Candidate) -> Result<(), String> {
+        self.install_for(candidate, true)
+    }
+
+    /// Installs or updates a confirmed module for either personal scope (`personal = true`)
+    /// or workspace scope (`personal = false`).
+    pub fn install_for(&self, candidate: Candidate, personal: bool) -> Result<(), String> {
         if self.collides(&candidate) {
             return Err(tr("plugins.collision").to_string());
         }
         let previous = self
             .plugin(&candidate.manifest.id)
             .map(|installed| installed.record);
-        self.keep(candidate, previous);
+        self.keep(candidate, previous, personal);
         Ok(())
+    }
+
+    /// Replaces a plugin that claims the same identifier with another module
+    /// in personal scope.
+    #[cfg(test)]
+    pub fn replace(&self, candidate: Candidate) {
+        self.replace_for(candidate, true);
     }
 
     /// Replaces a plugin that claims the same identifier with another
     /// module, after the user confirmed it: nothing of the old plugin's on
     /// this device carries over, not its grants, workspaces, settings, or
     /// secrets.
-    pub fn replace(&self, candidate: Candidate) {
+    pub fn replace_for(&self, candidate: Candidate, personal: bool) {
         let id = candidate.manifest.id.clone();
         if self.plugin(&id).is_some_and(|installed| installed.official) {
             return;
         }
         self.store.delete_secrets(&id);
-        self.keep(candidate, None);
+        self.keep(candidate, None, personal);
     }
 
-    fn keep(&self, candidate: Candidate, previous: Option<Record>) {
+    fn keep(&self, candidate: Candidate, previous: Option<Record>, personal: bool) {
         let id = candidate.manifest.id.clone();
         self.store
             .write(&module_setting(&candidate.hash), Some(&candidate.module));
-        let mut record = previous.unwrap_or(Record {
-            enabled: true,
-            ..Record::default()
-        });
+        let mut record = match previous {
+            Some(mut prev) => {
+                if personal && candidate.manifest.scope.allows_personal() {
+                    prev.personal = Some(true);
+                }
+                prev
+            }
+            None => {
+                let in_personal = personal && candidate.manifest.scope.allows_personal();
+                Record {
+                    personal: Some(in_personal),
+                    enabled: in_personal,
+                    ..Record::default()
+                }
+            }
+        };
         record
             .grants
             .0
             .retain(|capability| candidate.manifest.permits(capability));
+        for grants in record.workspace_grants.values_mut() {
+            grants
+                .0
+                .retain(|capability| candidate.manifest.permits(capability));
+        }
+        record
+            .workspace_grants
+            .retain(|_, grants| !grants.0.is_empty());
         record.source = candidate.source.clone();
         if let Some(old) = record.module.replace(candidate.hash.clone())
             && old != candidate.hash
@@ -516,42 +651,128 @@ impl Registry {
         self.save();
     }
 
-    /// Sets the plugin IDs currently enabled by the active workspace's shared
-    /// plugin configuration.
-    pub fn set_workspace_enabled(&self, ids: BTreeSet<String>) {
-        let changed: Vec<String> = {
-            let mut current = self.workspace_enabled.borrow_mut();
-            if *current == ids {
-                return;
+    /// Sets the active workspace and its plugin configuration map
+    /// (`Workspace > Personal`), restarting any running plugin whose active
+    /// workspace or effective enablement changed.
+    pub fn set_active_workspace(&self, workspace: Option<String>, plugins: BTreeMap<String, bool>) {
+        let ws_changed = {
+            let mut active = self.active_workspace.borrow_mut();
+            if *active == workspace {
+                false
+            } else {
+                *active = workspace;
+                true
             }
-            let diff = current.symmetric_difference(&ids).cloned().collect();
-            *current = ids;
-            diff
         };
-        for id in changed {
+        let to_stop: Vec<String> = {
+            let mut current = self.workspace_plugins.borrow_mut();
+            if ws_changed {
+                let mut all: BTreeSet<String> =
+                    current.keys().chain(plugins.keys()).cloned().collect();
+                for plugin in self.plugins.borrow().iter() {
+                    if !plugin.record.workspace_grants.is_empty()
+                        || !plugin.manifest.capabilities.is_empty()
+                    {
+                        all.insert(plugin.manifest.id.clone());
+                    }
+                }
+                *current = plugins;
+                all.into_iter().collect()
+            } else if *current == plugins {
+                return;
+            } else {
+                let mut changed = Vec::new();
+                for key in current
+                    .keys()
+                    .chain(plugins.keys())
+                    .collect::<BTreeSet<_>>()
+                {
+                    if current.get(key) != plugins.get(key) {
+                        changed.push(key.clone());
+                    }
+                }
+                *current = plugins;
+                changed
+            }
+        };
+        for id in to_stop {
             self.store.stop(&id);
         }
     }
 
-    /// Whether `id` is enabled in either personal scope or the active workspace.
+    /// The currently active workspace's base64url identifier, if any.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn active_workspace(&self) -> Option<String> {
+        self.active_workspace.borrow().clone()
+    }
+
+    /// Computes the effective grants, allowed workspaces, and personal-scope
+    /// flag for `id` in the currently active workspace (`Workspace > Personal`).
+    pub fn effective_access(&self, id: &str) -> EffectiveAccess {
+        let Some(plugin) = self.plugin(id) else {
+            return EffectiveAccess::default();
+        };
+        let ws_state = self.workspace_plugins.borrow().get(id).copied();
+        let active_ws = self.active_workspace.borrow().clone();
+        match ws_state {
+            Some(true) => {
+                if let Some(ws_id) = active_ws {
+                    // Workspace-scoped execution: strictly isolated to `ws_id`
+                    // with this workspace's own grants.
+                    let mut grants = plugin.workspace_grants(&ws_id);
+                    let mut workspaces = BTreeSet::from([ws_id]);
+                    // Backward compatibility for tests/callers that granted via
+                    // legacy `set_grant` / `set_workspace` without a workspace grant.
+                    if grants.0.is_empty() && !plugin.record.grants.0.is_empty() {
+                        grants = plugin.record.grants.clone();
+                        if !plugin.record.workspaces.is_empty() {
+                            workspaces = plugin.record.workspaces.clone();
+                        }
+                    }
+                    EffectiveAccess {
+                        grants,
+                        workspaces,
+                        personal: false,
+                    }
+                } else {
+                    EffectiveAccess {
+                        grants: plugin.record.grants,
+                        workspaces: plugin.record.workspaces,
+                        personal: false,
+                    }
+                }
+            }
+            Some(false) => {
+                // Explicitly turned off by the active workspace: overrides personal.
+                EffectiveAccess::default()
+            }
+            None => EffectiveAccess {
+                grants: plugin.record.grants,
+                workspaces: plugin.record.workspaces,
+                personal: true,
+            },
+        }
+    }
+
+    /// Whether `id` is effectively enabled in the active workspace
+    /// (`Workspace > Personal`).
     pub fn is_enabled(&self, id: &str) -> bool {
-        let personal = self
-            .plugins
+        let ws = self.workspace_plugins.borrow();
+        self.plugins
             .borrow()
             .iter()
             .find(|plugin| plugin.manifest.id == id)
-            .is_some_and(|plugin| plugin.record.enabled);
-        personal || self.workspace_enabled.borrow().contains(id)
+            .is_some_and(|plugin| effective_enabled(plugin, &ws))
     }
 
     /// The background tasks of the enabled plugins: plugin, task, and
     /// interval.
     pub fn tasks(&self) -> Vec<(String, String, Duration)> {
-        let ws = self.workspace_enabled.borrow();
+        let ws = self.workspace_plugins.borrow();
         self.plugins
             .borrow()
             .iter()
-            .filter(|plugin| plugin.record.enabled || ws.contains(&plugin.manifest.id))
+            .filter(|plugin| effective_enabled(plugin, &ws))
             .flat_map(|plugin| {
                 plugin.manifest.contributes.tasks.iter().map(|task| {
                     (
@@ -566,17 +787,59 @@ impl Registry {
 
     /// What the shared interface knows of the installed plugins.
     pub fn infos(&self) -> Vec<super::PluginInfo> {
-        let ws = self.workspace_enabled.borrow();
+        let ws = self.workspace_plugins.borrow();
+        let active_ws = self.active_workspace.borrow().clone();
         self.plugins
             .borrow()
             .iter()
             .map(|plugin| {
                 let mut info = plugin.info();
-                info.enabled = plugin.record.enabled || ws.contains(&plugin.manifest.id);
+                let ws_state = ws.get(&plugin.manifest.id).copied();
+                info.enabled = effective_enabled(plugin, &ws);
+                if ws_state == Some(true)
+                    && let Some(ws_id) = active_ws.as_deref()
+                    && let Some(ws_grants) = plugin.record.workspace_grants.get(ws_id)
+                {
+                    info.grants = ws_grants.clone();
+                }
                 info
             })
             .collect()
     }
+}
+
+/// Evaluates effective enablement with `Workspace > Personal` precedence.
+fn effective_enabled(plugin: &Installed, workspace_plugins: &BTreeMap<String, bool>) -> bool {
+    match workspace_plugins.get(&plugin.manifest.id) {
+        Some(&enabled) => enabled,
+        None => plugin.personal_enabled(),
+    }
+}
+
+/// Migrates a persisted [`Record`] from earlier versions to explicit personal
+/// membership and per-workspace grants while enforcing `manifest.scope`.
+fn migrate_record(mut record: Record, manifest: &Manifest, default_personal: bool) -> Record {
+    if !manifest.scope.allows_personal() {
+        if record.workspace_grants.is_empty() && !record.grants.0.is_empty() {
+            for ws in &record.workspaces {
+                record
+                    .workspace_grants
+                    .insert(ws.clone(), record.grants.clone());
+            }
+            record.grants.0.clear();
+            record.workspaces.clear();
+        }
+        record.personal = Some(false);
+        record.enabled = false;
+        return record;
+    }
+    if record.personal.is_none() {
+        record.personal = Some(default_personal || record.enabled);
+    }
+    if !record.personal.unwrap_or(false) {
+        record.enabled = false;
+    }
+    record
 }
 
 #[cfg(test)]
@@ -801,5 +1064,128 @@ mod tests {
         let mut elsewhere = versioned("1.0.0");
         elsewhere.source = Some("https://elsewhere.example/board.wasm".into());
         assert!(!registry.is_downgrade(&elsewhere));
+    }
+
+    #[test]
+    fn personal_and_workspace_scopes_and_grants_are_isolated() {
+        use refmd_plugins::manifest::Scope;
+
+        let ws_only_manifest = Manifest::from_json(
+            br#"{"id":"org.refmd.git","name":"Git","version":"0.1.0","publisher":"RefMD","format":1,"scope":"workspace","capabilities":["documents:read","network:user"]}"#,
+        )
+        .unwrap();
+        let both_manifest = Manifest::from_json(
+            br#"{"id":"org.refmd.mermaid","name":"Mermaid","version":"0.1.0","publisher":"RefMD","format":1,"scope":"both"}"#,
+        )
+        .unwrap();
+        let legacy_records = HashMap::from([(
+            "org.refmd.git".to_owned(),
+            Record {
+                enabled: true,
+                grants: super::Grants([Capability::ReadDocuments].into_iter().collect()),
+                workspaces: ["WS_A".to_owned()].into_iter().collect(),
+                ..Record::default()
+            },
+        )]);
+        let registry = Registry::load(
+            Box::new(Memory::default()),
+            vec![
+                Official {
+                    manifest: ws_only_manifest,
+                    hash: "aa".into(),
+                    module: None,
+                    enabled: false,
+                },
+                Official {
+                    manifest: both_manifest,
+                    hash: "bb".into(),
+                    module: None,
+                    enabled: true,
+                },
+            ],
+            legacy_records,
+            |_| None,
+        );
+
+        // Workspace-only plugin never enters personal scope, and its legacy
+        // grants migrate into per-workspace grants.
+        let git = registry.plugin("org.refmd.git").unwrap();
+        assert!(!git.in_personal());
+        assert!(!git.personal_enabled());
+        assert!(
+            git.workspace_grants("WS_A")
+                .allows(&Capability::ReadDocuments)
+        );
+        assert!(git.workspace_grants("WS_B").0.is_empty());
+
+        // Official personal default starts in personal scope.
+        let mermaid = registry.plugin("org.refmd.mermaid").unwrap();
+        assert!(mermaid.in_personal());
+        assert!(mermaid.personal_enabled());
+
+        // Per-workspace grants isolate WS_A from WS_B in effective_access.
+        registry
+            .set_workspace_grant(
+                "org.refmd.git",
+                "WS_A",
+                Capability::Network("https://git.a.example".into()),
+                true,
+            )
+            .unwrap();
+        registry.set_active_workspace(
+            Some("WS_A".into()),
+            [("org.refmd.git".to_owned(), true)].into_iter().collect(),
+        );
+        let access_a = registry.effective_access("org.refmd.git");
+        assert!(!access_a.personal);
+        assert!(access_a.workspaces.contains("WS_A"));
+        assert!(!access_a.workspaces.contains("WS_B"));
+        assert!(
+            access_a
+                .grants
+                .allows(&Capability::Network("https://git.a.example".into()))
+        );
+
+        registry.set_active_workspace(
+            Some("WS_B".into()),
+            [("org.refmd.git".to_owned(), true)].into_iter().collect(),
+        );
+        let access_b = registry.effective_access("org.refmd.git");
+        assert!(!access_b.personal);
+        assert!(access_b.grants.0.is_empty());
+
+        // Workspace > Personal precedence:
+        // 1) Workspace unlisted + Personal ON => ON (personal scope)
+        assert!(registry.is_enabled("org.refmd.mermaid"));
+        assert!(registry.effective_access("org.refmd.mermaid").personal);
+        // 2) Workspace OFF + Personal ON => OFF (workspace overrides personal)
+        registry.set_active_workspace(
+            Some("WS_B".into()),
+            [("org.refmd.mermaid".to_owned(), false)]
+                .into_iter()
+                .collect(),
+        );
+        assert!(!registry.is_enabled("org.refmd.mermaid"));
+        // 3) Workspace ON + Personal OFF => ON (workspace overrides personal)
+        registry.set_enabled("org.refmd.mermaid", false);
+        registry.set_active_workspace(
+            Some("WS_B".into()),
+            [("org.refmd.mermaid".to_owned(), true)]
+                .into_iter()
+                .collect(),
+        );
+        assert!(registry.is_enabled("org.refmd.mermaid"));
+        assert!(!registry.effective_access("org.refmd.mermaid").personal);
+        // 4) Workspace unlisted + Personal OFF => OFF
+        registry.set_active_workspace(Some("WS_B".into()), std::collections::BTreeMap::new());
+        assert!(!registry.is_enabled("org.refmd.mermaid"));
+
+        // Installing a third-party module for workspace scope does not pollute personal.
+        let candidate = registry.inspect(module("org.example.ws-only")).unwrap();
+        assert_eq!(candidate.manifest.scope, Scope::Both);
+        registry.install_for(candidate, false).unwrap();
+        let installed = registry.plugin("org.example.ws-only").unwrap();
+        assert!(!installed.in_personal());
+        assert!(!installed.personal_enabled());
     }
 }

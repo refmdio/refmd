@@ -111,6 +111,7 @@ impl Backend for Memory {
             pending: false,
             can_edit: true,
             personal: true,
+            permissions: refmd_web_api::Permission::bits_of(&refmd_web_api::Permission::ALL),
         }])
     }
 

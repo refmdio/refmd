@@ -963,6 +963,7 @@ pub(super) async fn answer(call: Call) -> Result<Reply, String> {
             workspaces,
             reads,
             writes,
+            personal,
             context,
             method,
             params,
@@ -976,6 +977,7 @@ pub(super) async fn answer(call: Call) -> Result<Reply, String> {
                     .collect::<Result<_, _>>()?,
                 reads,
                 writes,
+                personal,
                 context: context.into_iter().collect(),
             };
             let params: serde_json::Value =

@@ -655,6 +655,10 @@ pub enum Call {
         reads: bool,
         #[serde(default)]
         writes: bool,
+        /// Whether the request comes from a plugin running in personal scope
+        /// (enforces `Permission::PersonalPlugins` per workspace).
+        #[serde(default)]
+        personal: bool,
         /// The documents given to the plugin in the request.
         context: Vec<String>,
         method: String,

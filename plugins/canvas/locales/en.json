@@ -9,5 +9,5 @@
   "search_notes": "Search notes…",
   "close": "Close",
   "no_notes": "No matching notes in this workspace.",
-  "grant_read_hint": "Grant \"Read documents\" to Canvas in Settings → Plugins to embed workspace notes."
+  "grant_read_hint": "Grant \"Read documents\" to Canvas in Workspace settings → Plugins to embed workspace notes."
 }

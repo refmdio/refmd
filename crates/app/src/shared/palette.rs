@@ -54,14 +54,21 @@ pub fn shared_commands<B: Hooks + super::tags::References + super::transfer::Tra
             command(tr("tree.move_to_trash"), super::moving::trash_target),
         ]);
     }
-    if workbench.workspace.is_some() {
+    if let Some(workspace) = workbench.workspace {
         commands.extend([
             command(tr("members.menu"), handlers.members),
             command(tr("audit.menu"), |this: &mut Workbench<B>, window, cx| {
                 this.open_workspace_dialog(Some("audit"), window, cx);
             }),
             command(tr("transfer.import_menu"), super::transfer::start_import),
-            command(tr("transfer.export_menu"), super::transfer::confirm_export),
+        ]);
+        if workbench.can_export_in(workspace) {
+            commands.push(command(
+                tr("transfer.export_menu"),
+                super::transfer::confirm_export,
+            ));
+        }
+        commands.extend([
             command(tr("tree.trash"), handlers.show_trash),
             command(
                 tr("workspace.settings"),

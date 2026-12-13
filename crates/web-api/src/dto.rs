@@ -402,6 +402,9 @@ pub struct Workspace {
     /// Whether this workspace has no other members besides this account.
     #[serde(default)]
     pub personal: bool,
+    /// Bitmask of [`crate::Permission`] granted to this account in the workspace.
+    #[serde(default)]
+    pub permissions: u16,
 }
 
 /// A document or folder for display.

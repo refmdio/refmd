@@ -113,5 +113,5 @@
   "refresh": "Refresh",
   "count": "items",
   "empty": "No matching documents.",
-  "grant_hint": "Grant \"Read documents\" to Bases in Settings → Plugins to query workspace documents."
+  "grant_hint": "Grant \"Read documents\" to Bases in Workspace settings → Plugins to query workspace documents."
 }

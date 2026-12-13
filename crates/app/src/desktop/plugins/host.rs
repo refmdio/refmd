@@ -55,6 +55,12 @@ pub struct HostServices {
     /// the engine checks again.
     reads: bool,
     writes: bool,
+    /// Whether this plugin instance runs in personal scope (so document access
+    /// and network calls are gated by `Permission::PersonalPlugins`).
+    personal: bool,
+    /// The active workspace when this instance was started, used to enforce
+    /// `Permission::PersonalPlugins` on personal-plugin network requests.
+    active_workspace: Option<Id>,
     /// What the interface shares with plugins.
     client_calls: crate::shared::plugins::client::ClientCalls,
 }
@@ -82,8 +88,18 @@ impl HostServices {
             openings: Arc::default(),
             reads: false,
             writes: false,
+            personal: false,
+            active_workspace: None,
             client_calls: Default::default(),
         }
+    }
+
+    /// Marks whether this plugin instance executes in personal scope and which
+    /// workspace is currently active.
+    pub fn with_scope(mut self, personal: bool, active_workspace: Option<Id>) -> Self {
+        self.personal = personal;
+        self.active_workspace = active_workspace;
+        self
     }
 
     /// The services of one plugin, with its document types, its document
@@ -120,6 +136,7 @@ impl HostServices {
             workspaces: self.workspaces.clone(),
             reads: self.reads,
             writes: self.writes,
+            personal: self.personal,
             context: self.context.clone(),
         };
         let answer = engine
@@ -178,6 +195,24 @@ impl Services for HostServices {
     }
 
     fn fetch(&mut self, request: &Value) -> Result<Value, PluginError> {
+        if self.personal
+            && let Some(workspace) = self.active_workspace
+        {
+            let allowed = self.engine.upgrade().is_some_and(|engine| {
+                engine
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .permissions(workspace)
+                    .is_some_and(|perms| {
+                        perms.contains(refmd_protocol::authorization::Permission::PersonalPlugins)
+                    })
+            });
+            if !allowed {
+                return Err(PluginError::denied(
+                    "personal plugins with network access are not permitted in this workspace",
+                ));
+            }
+        }
         let url: url::Url = request["url"]
             .as_str()
             .unwrap_or_default()

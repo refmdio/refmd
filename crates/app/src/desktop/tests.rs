@@ -2114,8 +2114,8 @@ fn turns_on_the_git_plugin_grants_it_access_and_configures_it(cx: &mut TestAppCo
         return;
     };
     assert!(
-        !manager.plugins()[index].record.enabled,
-        "off until turned on"
+        !manager.plugins()[index].in_personal() && !manager.plugins()[index].record.enabled,
+        "git is workspace-scoped and off until turned on"
     );
     let (handle, workbench) = {
         crate::shared::open_test_window(window_options(), cx, |window, cx| {
@@ -2124,9 +2124,13 @@ fn turns_on_the_git_plugin_grants_it_access_and_configures_it(cx: &mut TestAppCo
         .expect("open test window")
     };
     cx.run_until_parked();
+    // Open Workspace settings -> Plugins (Git is workspace-only and never
+    // duplicated into Personal plugins).
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        crate::shared::open_settings_page(window, &crate::i18n::tr("plugins.personal_title"), cx);
+        workbench.update(cx, |wb, cx| {
+            wb.open_workspace_dialog(Some("shared-plugins"), window, cx);
+        });
     })
     .unwrap();
     cx.run_until_parked();
@@ -2140,7 +2144,8 @@ fn turns_on_the_git_plugin_grants_it_access_and_configures_it(cx: &mut TestAppCo
         cx.run_until_parked();
     };
     click(cx, format!("plugin-enabled-{index}"));
-    // Reading and changing documents, secrets, and notifications.
+    // Reading and changing documents, secrets, and notifications — scoped
+    // automatically to this workspace without a cross-workspace checklist.
     for position in 0..4 {
         click(cx, format!("grant-{index}-{position}"));
     }
@@ -2155,7 +2160,6 @@ fn turns_on_the_git_plugin_grants_it_access_and_configures_it(cx: &mut TestAppCo
     })
     .unwrap();
     cx.run_until_parked();
-    click(cx, format!("plugin-workspace-{index}-0"));
     // The repository's server, which together with reading documents lets
     // the plugin send their text there: the client asks first.
     click(cx, format!("origin-input-{index}"));
@@ -2165,14 +2169,20 @@ fn turns_on_the_git_plugin_grants_it_access_and_configures_it(cx: &mut TestAppCo
     .unwrap();
     click(cx, format!("add-origin-{index}"));
     click(cx, "ok".to_owned());
-    let record = manager.plugin("org.refmd.git").unwrap().record;
-    assert!(record.enabled);
-    assert!(record.grants.allows(&Capability::ReadDocuments));
-    assert!(record.grants.allows(&Capability::Credentials));
+    let ws_id = refmd_engine::session::auth::encode_id(&workspace);
+    let installed = manager.plugin("org.refmd.git").unwrap();
     assert!(
-        record
-            .grants
-            .allows(&Capability::Network("https://git.example.com".into()))
+        !installed.in_personal(),
+        "must remain out of personal scope"
+    );
+    assert!(manager.is_enabled("org.refmd.git"));
+    let ws_grants = installed.workspace_grants(&ws_id);
+    assert!(ws_grants.allows(&Capability::ReadDocuments));
+    assert!(ws_grants.allows(&Capability::Credentials));
+    assert!(ws_grants.allows(&Capability::Network("https://git.example.com".into())));
+    assert!(
+        installed.workspace_grants("other-workspace").0.is_empty(),
+        "grants are isolated per workspace"
     );
 
     // Configuring opens the plugin's own dialog, drawn by the client.

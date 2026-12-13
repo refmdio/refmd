@@ -291,6 +291,16 @@ pub trait Hooks:
         _: &mut Context<Workbench<Self>>,
     ) {
     }
+
+    /// Returns the client's [`PluginAdmin`] when plugins are available on this
+    /// client, used by the workspace Plugins page so personal and workspace
+    /// plugins share one unified [`PluginsPanel`].
+    fn plugin_admin(
+        _: &mut Workbench<Self>,
+        _: &mut Context<Workbench<Self>>,
+    ) -> Option<Rc<dyn crate::shared::plugins::panel::PluginAdmin>> {
+        None
+    }
 }
 
 /// A command of a client, for the command palette: its title, and what it

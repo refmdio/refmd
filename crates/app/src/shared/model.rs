@@ -29,6 +29,16 @@ pub struct WorkspaceItem {
     pub can_edit: bool,
     /// Whether this workspace has no other members besides this account.
     pub personal: bool,
+    /// Bitmask of [`refmd_web_api::Permission`] granted to this account in
+    /// the workspace.
+    pub permissions: u16,
+}
+
+impl WorkspaceItem {
+    /// Whether this account holds `permission` in the workspace.
+    pub fn has_permission(&self, permission: refmd_web_api::Permission) -> bool {
+        (self.permissions & permission.bit()) != 0
+    }
 }
 
 /// A document or folder.

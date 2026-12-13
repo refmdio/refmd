@@ -323,10 +323,18 @@ impl Hooks for Backend {
         _: &mut Window,
         cx: &mut Context<PopupMenu>,
     ) -> PopupMenu {
-        let editable = this
+        let (editable, exportable) = this
             .upgrade()
-            .is_none_or(|workbench| workbench.read(cx).can_edit_open(cx));
-        Workbench::document_menu(this, menu, editable)
+            .map(|workbench| {
+                let wb = workbench.read(cx);
+                let editable = wb.can_edit_open(cx);
+                let exportable = wb
+                    .selected_workspace()
+                    .is_some_and(|ws| wb.can_export_in(ws));
+                (editable, exportable)
+            })
+            .unwrap_or((true, true));
+        Workbench::document_menu(this, menu, editable, exportable)
     }
 
     fn start_nvim(
@@ -649,11 +657,24 @@ impl Hooks for Backend {
         window: &mut Window,
         cx: &mut Context<Workbench>,
     ) {
+        let Some(workspace) = workbench.selected_workspace() else {
+            return;
+        };
         let panel = workbench.plugins_entity(window, cx);
         let expected = (!hash.is_empty()).then_some(hash);
         panel.update(cx, |panel, cx| {
-            panel.download_checked(&url, expected, window, cx);
+            panel.download_for_workspace(workspace, &url, expected, window, cx);
         });
+    }
+
+    fn plugin_admin(
+        workbench: &mut Workbench,
+        _: &mut Context<Workbench>,
+    ) -> Option<std::rc::Rc<dyn crate::shared::plugins::panel::PluginAdmin>> {
+        Some(std::rc::Rc::new(super::plugins::DesktopAdmin {
+            backend: workbench.backend.clone(),
+            manager: workbench.backend.plugins(),
+        }))
     }
 
     fn changed(

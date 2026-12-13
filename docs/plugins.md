@@ -285,6 +285,7 @@ second of the two (threat model, N13).
   "publisher": "Example",
   "description": "Boards made of Markdown lists.",
   "format": 1,
+  "scope": "both",
   "capabilities": ["documents:read", "documents:write"],
   "messages": { "en": { "add-card": "Add a card" }, "ja": { "add-card": "カードを追加" } },
   "contributes": { ... }
@@ -292,8 +293,18 @@ second of the two (threat model, N13).
 ```
 
 `id` is a reverse domain name, `version` follows Semantic Versioning, and
+`scope` declares where the plugin may be installed and managed: `"personal"`
+(Settings → Plugins only), `"workspace"` (Workspace settings → Plugins only),
+or `"both"` (default; independently installable in either scope). When a plugin
+is listed in the active workspace's configuration, the workspace setting (ON or
+OFF) and its per-workspace grants take precedence over personal settings
+(`Workspace > Personal`); unlisted plugins fall back to personal settings.
 `capabilities` lists the capabilities the plugin may ask for, where
-`network:user` stands for origins the user chooses (section 3). `format` is
+`network:user` stands for origins the user chooses (section 3). For workspace
+plugins, capabilities and allowed servers are granted per workspace; for
+personal plugins, workspace document access (`documents:read` /
+`documents:write`) and network access additionally require the member's role
+to hold `personal_plugins` in that workspace. `format` is
 the version of this specification's views and contributions the plugin is
 written for; this document specifies format 1, and a client refuses to
 install a plugin of a format it does not know. `contributes` declares the

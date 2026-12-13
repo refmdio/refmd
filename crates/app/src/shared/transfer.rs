@@ -177,9 +177,15 @@ pub fn transfer_page<B: Hooks + Transfer>(
         gpui_kit::component::Icon::new(gpui_kit::assets::IconName::ArrowUpDown),
         tr("transfer.title"),
         move |_, cx| {
-            let status = workbench
+            let (status, can_export) = workbench
                 .upgrade()
-                .map(|wb| wb.read(cx).import_status.clone())
+                .map(|wb| {
+                    let read = wb.read(cx);
+                    let can_export = read
+                        .selected_workspace()
+                        .is_some_and(|ws| read.can_export_in(ws));
+                    (read.import_status.clone(), can_export)
+                })
                 .unwrap_or_default();
             let is_running = matches!(status, ImportStatus::Running(_));
             let (importing, importing_zip, exporting, dismiss_wb) = (
@@ -227,6 +233,7 @@ pub fn transfer_page<B: Hooks + Transfer>(
                     Some(tr("transfer.export_what")),
                     Button::new("transfer-export")
                         .label(tr("transfer.export_menu"))
+                        .disabled(!can_export)
                         .on_click(move |_, window, cx| {
                             exporting
                                 .update(cx, |this, cx| confirm_export(this, window, cx))
@@ -770,6 +777,10 @@ pub fn confirm_export_document<B: Hooks + Transfer>(
     let Some(workspace) = workbench.workspace else {
         return;
     };
+    if !workbench.can_export_in(workspace) {
+        crate::shared::workbench::notify(window, tr("transfer.export_forbidden"), cx);
+        return;
+    }
     let Some(editor) = &workbench.editor else {
         confirm_export(workbench, window, cx);
         return;
@@ -793,6 +804,10 @@ pub fn confirm_export<B: Hooks + Transfer>(
     let Some(workspace) = workbench.workspace else {
         return;
     };
+    if !workbench.can_export_in(workspace) {
+        crate::shared::workbench::notify(window, tr("transfer.export_forbidden"), cx);
+        return;
+    }
     let (root, name) = export_target(workbench, cx);
     open_export_dialog(workbench, workspace, root, name, window, cx);
 }

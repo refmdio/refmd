@@ -215,12 +215,13 @@ impl<B: Hooks> Workbench<B> {
             self.kind_of(document)
                 .is_none_or(|kind| parse_kind(kind).is_none())
         });
+        let can_export = self.workspace.is_some_and(|ws| self.can_export_in(ws));
         for processor in processors(&plugins) {
             match &processor.kind {
                 ProcessorKind::Convert if markdown => {
                     actions.push(PluginAction::Convert(processor))
                 }
-                ProcessorKind::Export { .. } if markdown => {
+                ProcessorKind::Export { .. } if markdown && can_export => {
                     actions.push(PluginAction::Export(processor))
                 }
                 ProcessorKind::Import { .. } if self.workspace.is_some() => {
@@ -419,54 +420,98 @@ impl<B: Hooks> Workbench<B> {
             PluginsEvent::RunCommand { plugin, command } => {
                 self.run_plugin_command(plugin, command, window, cx);
             }
-            PluginsEvent::OpenSettings { plugin } => {
+            PluginsEvent::OpenSettings { plugin, workspace } => {
                 window.close_dialog(cx);
                 let page = format!("plugin:{plugin}");
-                self.open_settings(Some(&page), window, cx);
+                if workspace.is_some() {
+                    self.open_workspace_dialog(Some(&page), window, cx);
+                } else {
+                    self.open_settings(Some(&page), window, cx);
+                }
             }
             PluginsEvent::OpenSharedPlugins => {
                 window.close_dialog(cx);
                 self.open_workspace_dialog(Some("shared-plugins"), window, cx);
             }
-            PluginsEvent::ShareToWorkspace { plugin } => {
-                if let Some(workspace) = self.selected_workspace() {
-                    self.move_plugin_to_shared(workspace, plugin, cx);
-                }
+            PluginsEvent::OpenPersonalPlugins => {
+                window.close_dialog(cx);
+                self.open_settings(Some("plugins"), window, cx);
             }
-            PluginsEvent::Installed { plugin } => {
-                if self.active_shared_plugins().contains(plugin)
-                    && let Some(host) = self.plugin_host()
+            PluginsEvent::SetWorkspaceEnabled {
+                workspace,
+                plugin,
+                enabled,
+            } => {
+                self.set_shared_plugin_enabled(*workspace, plugin, *enabled, cx);
+            }
+            PluginsEvent::AddWorkspacePlugin {
+                workspace,
+                plugin,
+                source,
+            } => {
+                self.add_workspace_plugin(*workspace, plugin, source.clone(), cx);
+            }
+            PluginsEvent::RemoveWorkspacePlugin { workspace, plugin } => {
+                self.remove_workspace_plugin(*workspace, plugin, cx);
+            }
+            PluginsEvent::Installed {
+                plugin,
+                workspace,
+                source,
+            } => {
+                if let Some(workspace) = *workspace
+                    && self.can_manage_in(workspace)
                 {
-                    host.set_personal_enabled(plugin, false);
+                    let mut config = self.shared_plugins_for(workspace);
+                    config.plugins.entry(plugin.clone()).or_insert(true);
+                    if let Some(source) = source.clone() {
+                        config.set_source(plugin.clone(), source);
+                    }
+                    self.save_workspace_plugins(workspace, config, cx);
+                } else {
+                    self.apply_active_workspace_plugins(cx);
+                    cx.notify();
                 }
-                self.apply_active_workspace_plugins(cx);
-                cx.notify();
             }
         }
     }
 
-    /// Synchronizes [`super::panel::PluginsPanel`] with the active workspace's
-    /// shared-plugin scope and refreshes its contents.
+    /// Synchronizes a personal-scope [`super::panel::PluginsPanel`] with the
+    /// account's permitted workspaces and refreshes its contents.
     pub fn sync_plugins_panel(
         &self,
         panel: &Entity<super::panel::PluginsPanel>,
         window: &mut Window,
         cx: &mut App,
     ) {
-        let shared_ids: std::collections::BTreeSet<String> = self
-            .active_shared_plugins()
-            .plugins
-            .keys()
-            .cloned()
+        let allowed_workspaces: std::collections::BTreeSet<String> = self
+            .workspaces
+            .iter()
+            .filter(|ws| {
+                !self.is_guest() && ws.has_permission(refmd_web_api::Permission::PersonalPlugins)
+            })
+            .map(|ws| ws.workspace.encode())
             .collect();
         let has_workspace = self.selected_workspace().is_some() && !self.is_guest();
-        let can_share = self
-            .selected_workspace()
-            .is_some_and(|ws| !self.is_guest() && self.can_edit_in(ws));
         panel.update(cx, |panel, cx| {
-            panel.set_workspace_scope(shared_ids, can_share, has_workspace, cx);
+            panel.set_personal_scope(allowed_workspaces, has_workspace, cx);
             panel.refresh(window, cx);
         });
+    }
+
+    /// Synchronizes an open workspace-scope [`super::panel::PluginsPanel`] if
+    /// it is displaying `workspace`.
+    fn sync_open_workspace_plugins_panel(&self, workspace: ItemId, cx: &mut Context<Self>) {
+        if let Some((panel_ws, weak)) = &self.workspace_plugins_panel
+            && *panel_ws == workspace
+            && let Some(panel) = weak.upgrade()
+        {
+            let config = self.shared_plugins_for(workspace);
+            let can_manage = self.can_manage_in(workspace);
+            panel.update(cx, |panel, cx| {
+                panel.set_workspace_config(config, can_manage, cx);
+            });
+        }
     }
 
     /// Returns the shared plugins configuration for `workspace` (falling back
@@ -503,6 +548,7 @@ impl<B: Hooks> Workbench<B> {
             };
             let parsed = super::WorkspacePlugins::from_json(raw.as_deref());
             this.workspace_plugins.insert(workspace, parsed);
+            this.sync_open_workspace_plugins_panel(workspace, cx);
             if this.workspace == Some(workspace) {
                 this.apply_active_workspace_plugins(cx);
             }
@@ -510,12 +556,18 @@ impl<B: Hooks> Workbench<B> {
         });
     }
 
-    /// Applies the active workspace's shared plugins to the plugin host so the
-    /// ribbon, new-document menu, renderers, and previews follow workspace changes.
+    /// Applies the active workspace's shared plugins and permission scope to
+    /// the plugin host (`Workspace > Personal` precedence) so the ribbon,
+    /// new-document menu, renderers, previews, and per-workspace grants follow
+    /// workspace changes.
     pub fn apply_active_workspace_plugins(&mut self, cx: &mut Context<Self>) {
-        let enabled = self.active_shared_plugins().enabled_ids();
+        let plugins = self.active_shared_plugins().plugins;
+        let active_ws = self.workspace.map(|ws| ws.encode());
+        let allows_personal = self
+            .workspace
+            .is_some_and(|ws| self.can_personal_plugins_in(ws));
         if let Some(host) = self.plugin_host() {
-            host.set_workspace_enabled(enabled);
+            host.set_active_workspace(active_ws, plugins, allows_personal);
         }
         self.sync_plugin_previews(cx);
         cx.notify();
@@ -531,6 +583,7 @@ impl<B: Hooks> Workbench<B> {
         let entry = self.workspace_plugins_gen.entry(workspace).or_insert(0);
         *entry = entry.wrapping_add(1);
         self.workspace_plugins.insert(workspace, config.clone());
+        self.sync_open_workspace_plugins_panel(workspace, cx);
         if self.workspace == Some(workspace) {
             self.apply_active_workspace_plugins(cx);
         }
@@ -541,7 +594,8 @@ impl<B: Hooks> Workbench<B> {
         cx.notify();
     }
 
-    /// Toggles a plugin in `workspace`'s shared plugins scope.
+    /// Toggles a plugin in `workspace`'s shared plugins scope (requires
+    /// `Permission::ManageWorkspace`).
     pub fn set_shared_plugin_enabled(
         &mut self,
         workspace: ItemId,
@@ -549,7 +603,7 @@ impl<B: Hooks> Workbench<B> {
         enabled: bool,
         cx: &mut Context<Self>,
     ) {
-        if self.is_guest() || !self.can_edit_in(workspace) {
+        if !self.can_manage_in(workspace) {
             return;
         }
         let mut config = self.shared_plugins_for(workspace);
@@ -557,34 +611,39 @@ impl<B: Hooks> Workbench<B> {
         self.save_workspace_plugins(workspace, config, cx);
     }
 
-    /// Moves a plugin from personal scope into `workspace`'s shared plugins scope.
-    pub fn move_plugin_to_shared(
+    /// Adds a plugin to `workspace`'s shared plugins scope (requires
+    /// `Permission::ManageWorkspace`).
+    pub fn add_workspace_plugin(
+        &mut self,
+        workspace: ItemId,
+        plugin_id: &str,
+        source: Option<super::SharedPluginSource>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.can_manage_in(workspace) {
+            return;
+        }
+        let mut config = self.shared_plugins_for(workspace);
+        config.set_enabled(plugin_id.to_owned(), true);
+        if let Some(source) = source {
+            config.set_source(plugin_id.to_owned(), source);
+        }
+        self.save_workspace_plugins(workspace, config, cx);
+    }
+
+    /// Removes a plugin from `workspace`'s shared plugins scope (requires
+    /// `Permission::ManageWorkspace`).
+    pub fn remove_workspace_plugin(
         &mut self,
         workspace: ItemId,
         plugin_id: &str,
         cx: &mut Context<Self>,
     ) {
-        if self.is_guest() || !self.can_edit_in(workspace) {
+        if !self.can_manage_in(workspace) {
             return;
         }
-        let third_party_source = self.plugin_host().and_then(|host| {
-            host.installed()
-                .into_iter()
-                .find(|info| info.id == plugin_id && !info.official)
-                .map(|info| super::SharedPluginSource {
-                    name: info.name(),
-                    url: info.source.unwrap_or_default(),
-                    hash: info.hash,
-                })
-        });
-        if let Some(host) = self.plugin_host() {
-            host.set_personal_enabled(plugin_id, false);
-        }
         let mut config = self.shared_plugins_for(workspace);
-        config.set_enabled(plugin_id.to_owned(), true);
-        if let Some(source) = third_party_source {
-            config.set_source(plugin_id.to_owned(), source);
-        }
+        config.remove(plugin_id);
         self.save_workspace_plugins(workspace, config, cx);
     }
 
@@ -642,25 +701,6 @@ impl<B: Hooks> Workbench<B> {
     pub fn dismiss_missing_shared_plugins(&mut self, workspace: ItemId, cx: &mut Context<Self>) {
         self.dismissed_missing_plugins.insert(workspace);
         cx.notify();
-    }
-
-    /// Moves a plugin from `workspace`'s shared plugins scope into personal scope.
-    pub fn move_plugin_to_personal(
-        &mut self,
-        workspace: ItemId,
-        plugin_id: &str,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(host) = self.plugin_host() {
-            host.set_personal_enabled(plugin_id, true);
-        }
-        if !self.is_guest() && self.can_edit_in(workspace) {
-            let mut config = self.shared_plugins_for(workspace);
-            config.remove(plugin_id);
-            self.save_workspace_plugins(workspace, config, cx);
-        } else {
-            self.apply_active_workspace_plugins(cx);
-        }
     }
 
     /// Builds recommended shared plugins for a newly created workspace based on
@@ -1368,6 +1408,10 @@ impl<B: Hooks> Workbench<B> {
                 editor.body().read(cx).value().to_string(),
             )
         };
+        if !self.can_export_in(workspace) {
+            crate::shared::workbench::notify(window, tr("transfer.export_forbidden"), cx);
+            return;
+        }
         let ext = match &processor.kind {
             ProcessorKind::Export { extension } => extension.to_ascii_lowercase(),
             _ => String::new(),

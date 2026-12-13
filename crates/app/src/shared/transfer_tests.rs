@@ -41,6 +41,7 @@ impl Backend for Fake {
             pending: false,
             can_edit: true,
             personal: true,
+            permissions: refmd_web_api::Permission::bits_of(&refmd_web_api::Permission::ALL),
         }]))
     }
     fn documents(&self, _: ItemId) -> Reply<Vec<DocumentItem>> {

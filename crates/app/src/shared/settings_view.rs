@@ -8,11 +8,8 @@ use std::rc::Rc;
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::label::Label;
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex,
-};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -1403,19 +1400,9 @@ impl<B: Hooks> Workbench<B> {
         }
         // Mount settings panels contributed by enabled personal plugins (section 6.16).
         if let Some(host) = self.plugin_host() {
-            let shared_ids: std::collections::BTreeSet<String> = self
-                .workspace
-                .map(|ws| {
-                    self.shared_plugins_for(ws)
-                        .plugins
-                        .keys()
-                        .cloned()
-                        .collect()
-                })
-                .unwrap_or_default();
             let section = tr("plugins.title");
-            for info in super::plugins::enabled(host.as_ref()) {
-                if super::plugins::has_settings(&info) && !shared_ids.contains(&info.id) {
+            for info in host.installed() {
+                if info.personal_enabled && super::plugins::has_settings(&info) {
                     pages.push(self.plugin_settings_page(&host, &info, section.clone(), cx));
                 }
             }
@@ -1504,14 +1491,38 @@ impl<B: Hooks> Workbench<B> {
             .unwrap_or_default();
         let mut pages = B::workspace_pages(self, workspace, window, cx);
         if let Some(host) = self.plugin_host() {
-            let shared = shared_plugins_page(cx.entity().downgrade(), workspace);
-            let insert_at = pages
-                .iter()
-                .position(|p| p.id == "trash")
-                .unwrap_or(pages.len());
-            pages.insert(insert_at, shared);
-            // Mount settings panels contributed by enabled shared plugins (section 6.16).
             let shared_cfg = self.shared_plugins_for(workspace);
+            let can_manage = self.can_manage_in(workspace);
+            if let Some(admin) = B::plugin_admin(self, cx) {
+                let panel = cx.new(|cx| {
+                    super::plugins::panel::PluginsPanel::for_workspace(
+                        admin,
+                        workspace,
+                        shared_cfg.clone(),
+                        can_manage,
+                        window,
+                        cx,
+                    )
+                });
+                let sub = cx.subscribe_in(&panel, window, |this, _, event, window, cx| {
+                    this.handle_plugins_event(event, window, cx);
+                });
+                self.subscriptions.push(sub);
+                self.workspace_plugins_panel = Some((workspace, panel.downgrade()));
+                let shared = SettingsPage::view(
+                    "shared-plugins",
+                    Icon::new(gpui_kit::assets::IconName::Puzzle),
+                    tr("plugins.shared_title"),
+                    panel,
+                )
+                .protected();
+                let insert_at = pages
+                    .iter()
+                    .position(|p| p.id == "trash")
+                    .unwrap_or(pages.len());
+                pages.insert(insert_at, shared);
+            }
+            // Mount settings panels contributed by enabled shared plugins (section 6.16).
             let section = tr("plugins.shared_title");
             for info in super::plugins::enabled(host.as_ref()) {
                 if super::plugins::has_settings(&info) && shared_cfg.is_enabled(&info.id) {
@@ -1524,263 +1535,4 @@ impl<B: Hooks> Workbench<B> {
         }
         Some(open_paged_dialog(name, None, pages, page, window, cx))
     }
-}
-
-/// Workspace-scoped shared plugins page, synchronized E2EE across all members.
-fn shared_plugins_page<B: Hooks>(
-    workbench: WeakEntity<Workbench<B>>,
-    workspace: super::model::ItemId,
-) -> SettingsPage {
-    SettingsPage::new(
-        "shared-plugins",
-        Icon::new(gpui_kit::assets::IconName::Puzzle),
-        tr("plugins.shared_title"),
-        move |_, cx| {
-            let Some(wb) = workbench.upgrade() else {
-                return div().into_any_element();
-            };
-            let (config, installed, can_edit) = {
-                let read = wb.read(cx);
-                let config = read.shared_plugins_for(workspace);
-                let installed = read
-                    .plugin_host()
-                    .map(|h| h.installed())
-                    .unwrap_or_default();
-                let can_edit = !read.is_guest() && read.can_edit_in(workspace);
-                (config, installed, can_edit)
-            };
-            let wb_link = workbench.clone();
-            let sources = config.sources;
-            let mut rows = Vec::new();
-            for (index, (plugin_id, enabled)) in config.plugins.into_iter().enumerate() {
-                let info = installed.iter().find(|p| p.id == plugin_id);
-                let source = sources.get(&plugin_id);
-                let title = info
-                    .map(|p| super::plugins::localized(&p.manifest.name))
-                    .or_else(|| {
-                        source
-                            .filter(|s| !s.name.is_empty())
-                            .map(|s| s.name.clone())
-                    })
-                    .unwrap_or_else(|| plugin_id.clone());
-                let desc = info
-                    .map(|p| super::plugins::localized(&p.manifest.description))
-                    .unwrap_or_else(|| {
-                        if source.is_some_and(|s| !s.url.is_empty()) {
-                            tr("plugins.shared_not_installed").to_string()
-                        } else {
-                            tr("plugins.shared_local_file_hint").to_string()
-                        }
-                    });
-                let version = info.map(|p| p.manifest.version.clone()).unwrap_or_default();
-                let is_installed = info.is_some();
-                let has_settings_view = enabled && info.is_some_and(super::plugins::has_settings);
-                let installable = (!is_installed
-                    || info.is_some_and(|p| {
-                        !p.official
-                            && source.is_some_and(|s| !s.hash.is_empty() && s.hash != p.hash)
-                    }))
-                .then(|| {
-                    source
-                        .filter(|s| !s.url.is_empty())
-                        .map(|s| (s.url.clone(), s.hash.clone()))
-                })
-                .flatten();
-                let wb_toggle = workbench.clone();
-                let wb_move = workbench.clone();
-                let wb_install = workbench.clone();
-                let wb_settings = workbench.clone();
-                let toggle_id = plugin_id.clone();
-                let move_id = plugin_id.clone();
-                let settings_page_id = format!("plugin:{plugin_id}");
-                rows.push(
-                    h_flex()
-                        .id(("shared-plugin-row", index))
-                        .w_full()
-                        .py_3()
-                        .gap_3()
-                        .items_center()
-                        .border_b_1()
-                        .border_color(cx.theme().border)
-                        .child(
-                            v_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .gap_0p5()
-                                .child(
-                                    h_flex()
-                                        .gap_2()
-                                        .items_baseline()
-                                        .child(
-                                            Label::new(title)
-                                                .text_sm()
-                                                .font_weight(FontWeight::SEMIBOLD),
-                                        )
-                                        .when(!version.is_empty(), |this| {
-                                            this.child(
-                                                Label::new(version)
-                                                    .text_xs()
-                                                    .text_color(cx.theme().muted_foreground),
-                                            )
-                                        }),
-                                )
-                                .when(!desc.is_empty(), |this| {
-                                    this.child(
-                                        Label::new(desc)
-                                            .text_xs()
-                                            .text_color(cx.theme().muted_foreground),
-                                    )
-                                }),
-                        )
-                        .child(
-                            h_flex()
-                                .flex_none()
-                                .gap_2()
-                                .items_center()
-                                .when_some(installable, |this, (url, hash)| {
-                                    let label = if is_installed {
-                                        tr("plugins.update")
-                                    } else {
-                                        tr("plugins.install_ellipsis")
-                                    };
-                                    this.child(
-                                        Button::new(SharedString::from(format!(
-                                            "shared-plugin-install-{index}"
-                                        )))
-                                        .primary()
-                                        .xsmall()
-                                        .label(label)
-                                        .on_click(
-                                            move |_, window, cx| {
-                                                wb_install
-                                                    .update(cx, |wb, cx| {
-                                                        wb.install_shared_plugin(
-                                                            url.clone(),
-                                                            hash.clone(),
-                                                            window,
-                                                            cx,
-                                                        );
-                                                    })
-                                                    .ok();
-                                            },
-                                        ),
-                                    )
-                                })
-                                .when(has_settings_view, |this| {
-                                    this.child(
-                                        Button::new(SharedString::from(format!(
-                                            "shared-plugin-settings-{index}"
-                                        )))
-                                        .ghost()
-                                        .xsmall()
-                                        .icon(gpui_kit::assets::IconName::Settings)
-                                        .tooltip(tr("plugins.settings"))
-                                        .accessibility_label(tr("plugins.settings"))
-                                        .on_click(
-                                            move |_, window, cx| {
-                                                window.close_dialog(cx);
-                                                wb_settings
-                                                    .update(cx, |wb, cx| {
-                                                        wb.open_workspace_dialog(
-                                                            Some(&settings_page_id),
-                                                            window,
-                                                            cx,
-                                                        );
-                                                    })
-                                                    .ok();
-                                            },
-                                        ),
-                                    )
-                                })
-                                .when(is_installed, |this| {
-                                    this.child(
-                                        Button::new(SharedString::from(format!(
-                                            "shared-plugin-personal-{index}"
-                                        )))
-                                        .ghost()
-                                        .xsmall()
-                                        .label(tr("plugins.move_to_personal"))
-                                        .on_click(
-                                            move |_, _, cx| {
-                                                wb_move
-                                                    .update(cx, |wb, cx| {
-                                                        wb.move_plugin_to_personal(
-                                                            workspace, &move_id, cx,
-                                                        );
-                                                    })
-                                                    .ok();
-                                            },
-                                        ),
-                                    )
-                                })
-                                .child(
-                                    Switch::new(SharedString::from(format!(
-                                        "shared-plugin-toggle-{index}"
-                                    )))
-                                    .checked(enabled)
-                                    .disabled(!can_edit)
-                                    .on_click(
-                                        move |checked, _, cx| {
-                                            wb_toggle
-                                                .update(cx, |wb, cx| {
-                                                    wb.set_shared_plugin_enabled(
-                                                        workspace, &toggle_id, *checked, cx,
-                                                    );
-                                                })
-                                                .ok();
-                                        },
-                                    ),
-                                ),
-                        )
-                        .into_any_element(),
-                );
-            }
-            v_flex()
-                .id("shared-plugins-page")
-                .w_full()
-                .gap_3()
-                .child(
-                    h_flex()
-                        .w_full()
-                        .items_center()
-                        .justify_between()
-                        .gap_3()
-                        .px_3()
-                        .py_2()
-                        .rounded(cx.theme().radius)
-                        .bg(cx.theme().muted)
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(tr("plugins.shared_scope_hint")),
-                        )
-                        .child(
-                            Button::new("open-personal-plugins")
-                                .ghost()
-                                .xsmall()
-                                .label(tr("plugins.open_personal_link"))
-                                .on_click(move |_, window, cx| {
-                                    window.close_dialog(cx);
-                                    wb_link
-                                        .update(cx, |wb, cx| {
-                                            wb.open_settings(Some("plugins"), window, cx);
-                                        })
-                                        .ok();
-                                }),
-                        ),
-                )
-                .when(rows.is_empty(), |this| {
-                    this.child(
-                        div()
-                            .py_4()
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(tr("plugins.shared_empty")),
-                    )
-                })
-                .children(rows)
-                .into_any_element()
-        },
-    )
 }

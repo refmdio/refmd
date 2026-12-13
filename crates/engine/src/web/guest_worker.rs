@@ -337,6 +337,12 @@ pub async fn answer(call: Call) -> Result<Reply, String> {
                     pending: false,
                     can_edit: guest.level() == refmd_protocol::authorization::ShareLevel::Edit,
                     personal: false,
+                    permissions: if guest.level() == refmd_protocol::authorization::ShareLevel::Edit
+                    {
+                        refmd_web_api::Permission::Edit.bit()
+                    } else {
+                        0
+                    },
                 }],
             })
         }),
