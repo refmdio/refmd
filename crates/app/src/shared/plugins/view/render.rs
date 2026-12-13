@@ -801,19 +801,25 @@ impl PluginView {
         }
     }
 
-    /// Follows a link inside `<refmd-markdown>` (section 5.7). Official
-    /// bundled document-type views (Journal, Slides, Canvas) follow the normal
-    /// document policy (external links with confirmation dialog, wikilinks,
-    /// and attachments of the open document); all other plugin views keep
-    /// strict C11 origin-grant confinement via [`Self::follow`].
+    /// Follows a link inside `<refmd-markdown>` (section 5.7):
+    /// - `[[wikilink]]`s resolve for official document/preview views and
+    ///   plugins granted `documents:read`.
+    /// - `refmd:` document links open inside RefMD.
+    /// - `./attachments/...` links resolve for views bound to `self.document`
+    ///   (`document` / `preview` / `attachment` places or official doc views).
+    /// - External `http`/`https`/`mailto` links follow standard confirmation
+    ///   policy for official bundled document/preview views (Journal, Slides,
+    ///   Canvas), while ALL third-party plugins remain strictly confined to
+    ///   granted `Capability::Network(origin)` origins (C11).
     pub(super) fn follow_markdown(
         &mut self,
         href: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let official_doc = self.is_official_document_view();
-        if official_doc && let Some(encoded) = href.strip_prefix(WIKILINK_LINK) {
+        if self.can_resolve_wikilinks()
+            && let Some(encoded) = href.strip_prefix(WIKILINK_LINK)
+        {
             let target = unmark(encoded);
             crate::shared::links::activate_wikilink(&target, window, cx);
             return;
@@ -828,7 +834,29 @@ impl PluginView {
             );
             return;
         }
-        if official_doc {
+        if self.can_render_document_attachments()
+            && let crate::shared::links::LinkTarget::Attachment(key) =
+                crate::shared::links::classify(href)
+        {
+            if let Some((workspace, resource)) = self
+                .document
+                .as_deref()
+                .and_then(crate::shared::plugins::parse_document_id)
+            {
+                crate::shared::attachments::activate_by_key_in(
+                    workspace,
+                    resource,
+                    key,
+                    crate::shared::attachments::Request::Choose,
+                    window,
+                    cx,
+                );
+            } else if self.is_official_document_view() {
+                crate::shared::links::activate(href, window, cx);
+            }
+            return;
+        }
+        if self.is_official_document_view() {
             crate::shared::links::activate(href, window, cx);
         } else {
             self.follow(href, window, cx);
@@ -1305,6 +1333,14 @@ impl PluginView {
                 container = container.track_focus(&focus).on_key_down(cx.listener(
                     move |this, event: &KeyDownEvent, _, cx| {
                         let pressed = key_name(&event.keystroke);
+                        // N20: Never allow a third-party fullscreen view to
+                        // hijack Escape and trap the user inside fullscreen.
+                        if this.place == "fullscreen"
+                            && !this.is_official
+                            && pressed.eq_ignore_ascii_case("escape")
+                        {
+                            return;
+                        }
                         if keys.iter().any(|key| key.eq_ignore_ascii_case(&pressed)) {
                             this.event_with_modifiers(
                                 &target,

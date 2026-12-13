@@ -422,7 +422,7 @@ pub enum Request {
 type Handler = Rc<dyn Fn(Option<ItemId>, ItemId, Option<String>, Request, &mut Window, &mut App)>;
 
 /// Handles requests about attachments addressed by relative key (`attachments/<name>`).
-type KeyHandler = Rc<dyn Fn(String, Request, &mut Window, &mut App)>;
+type KeyHandler = Rc<dyn Fn(Option<(ItemId, ItemId)>, String, Request, &mut Window, &mut App)>;
 
 /// The request handlers of the windows' workbenches.
 #[derive(Default)]
@@ -452,7 +452,7 @@ pub fn on_attachment(
 pub fn on_attachment_key(
     window: &Window,
     cx: &mut App,
-    handle: impl Fn(String, Request, &mut Window, &mut App) + 'static,
+    handle: impl Fn(Option<(ItemId, ItemId)>, String, Request, &mut Window, &mut App) + 'static,
 ) {
     let id = window.window_handle().window_id();
     cx.default_global::<KeyHandlers>()
@@ -491,12 +491,36 @@ pub fn activate(
 /// Asks for an attachment of the open document by its normalized relative key
 /// (`attachments/<name>`).
 pub fn activate_by_key(key: String, request: Request, window: &mut Window, cx: &mut App) {
+    activate_by_key_for(None, key, request, window, cx);
+}
+
+/// Asks for an attachment of a specific `(workspace, resource)` document by its
+/// normalized relative key (`attachments/<name>`), without falling back to a
+/// different active editor tab.
+pub fn activate_by_key_in(
+    workspace: ItemId,
+    resource: ItemId,
+    key: String,
+    request: Request,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    activate_by_key_for(Some((workspace, resource)), key, request, window, cx);
+}
+
+fn activate_by_key_for(
+    target: Option<(ItemId, ItemId)>,
+    key: String,
+    request: Request,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let id = window.window_handle().window_id();
     match cx
         .try_global::<KeyHandlers>()
         .and_then(|handlers| handlers.0.get(&id).cloned())
     {
-        Some(handle) => handle(key, request, window, cx),
+        Some(handle) => handle(target, key, request, window, cx),
         None => window.push_notification(tr("attachments.unavailable"), cx),
     }
 }
@@ -509,15 +533,17 @@ pub fn register<B: Hooks>(window: &Window, cx: &mut Context<Workbench<B>>) {
         cx,
         move |workspace, attachment, name, request, window, cx| {
             this.update(cx, |this, cx| {
-                handle(this, workspace, attachment, name, request, window, cx)
+                handle(this, workspace, None, attachment, name, request, window, cx)
             })
             .ok();
         },
     );
     let this = cx.entity().downgrade();
-    on_attachment_key(window, cx, move |key, request, window, cx| {
-        this.update(cx, |this, cx| handle_key(this, key, request, window, cx))
-            .ok();
+    on_attachment_key(window, cx, move |target, key, request, window, cx| {
+        this.update(cx, |this, cx| {
+            handle_key(this, target, key, request, window, cx)
+        })
+        .ok();
     });
 }
 
@@ -539,18 +565,25 @@ pub fn name_in(text: &str, key: &str) -> Option<String> {
 
 fn handle_key<B: Hooks>(
     this: &mut Workbench<B>,
+    target: Option<(ItemId, ItemId)>,
     key: String,
     request: Request,
     window: &mut Window,
     cx: &mut Context<Workbench<B>>,
 ) {
-    let Some(editor) = this.editor().cloned() else {
+    let editor = this.editor().cloned();
+    let Some((workspace, resource)) = target.or_else(|| {
+        editor
+            .as_ref()
+            .map(|ed| (ed.read(cx).workspace(), ed.read(cx).resource()))
+    }) else {
         return;
     };
-    let workspace = editor.read(cx).workspace();
-    let resource = editor.read(cx).resource();
     let key_name = key.strip_prefix("attachments/").map(str::to_owned);
-    let link_name = name_in(&editor.read(cx).body().read(cx).value(), &key);
+    let link_name = editor
+        .as_ref()
+        .filter(|ed| ed.read(cx).workspace() == workspace && ed.read(cx).resource() == resource)
+        .and_then(|ed| name_in(&ed.read(cx).body().read(cx).value(), &key));
     let name = match (link_name, key_name) {
         (Some(link), Some(key_file))
             if media_type(&link) == "application/octet-stream"
@@ -570,6 +603,7 @@ fn handle_key<B: Hooks>(
         handle(
             this,
             Some(workspace),
+            Some(resource),
             attachment,
             name.clone(),
             request,
@@ -579,9 +613,11 @@ fn handle_key<B: Hooks>(
     });
 }
 
+#[allow(clippy::too_many_arguments)]
 fn handle<B: Hooks>(
     this: &mut Workbench<B>,
     workspace: Option<ItemId>,
+    document: Option<ItemId>,
     attachment: ItemId,
     name: Option<String>,
     request: Request,
@@ -598,7 +634,7 @@ fn handle<B: Hooks>(
     else {
         return;
     };
-    let document = editor.as_ref().map(|editor| editor.read(cx).resource());
+    let document = document.or_else(|| editor.as_ref().map(|editor| editor.read(cx).resource()));
     let name = name.unwrap_or_else(|| tr("attachments.unnamed").to_string());
     let file = File {
         source,

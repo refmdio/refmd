@@ -683,9 +683,14 @@ pub struct PluginView {
     /// Cached plugin stylesheet parsed once per view.
     plugin_sheet: Option<Rc<Stylesheet>>,
     /// Whether this view renders a user document via an official bundled
-    /// document-type plugin (cached once instead of scanning installed plugins
-    /// on every `<refmd-markdown>` node).
+    /// document-type or preview plugin (Journal, Slides, Canvas, etc.), cached
+    /// once instead of scanning installed plugins on every `<refmd-markdown>`.
     official_document_view: bool,
+    /// Whether this plugin is an official bundled plugin (used for N20 host
+    /// attribution banners on third-party dialogs and fullscreen views).
+    is_official: bool,
+    /// Localized display name of the plugin for host attribution chrome.
+    plugin_display_name: String,
     /// Cross-frame memoized style resolution for this view.
     style_memo: RefCell<StyleMemo>,
     /// Structural index rebuilt once per `markup_revision`.
@@ -834,10 +839,13 @@ impl PluginView {
             .as_ref()
             .and_then(|installed| installed.manifest.style.as_deref())
             .map(|text| sheet(&plugin, text));
-        let official_document_view = (document.is_some() || place == "pane")
-            && installed_self.as_ref().is_some_and(|installed| {
-                installed.official && !installed.manifest.contributes.document_types.is_empty()
-            });
+        let (official_document_view, is_official, plugin_display_name) =
+            Self::compute_plugin_policy(
+                installed_self.as_ref(),
+                &plugin,
+                place,
+                document.is_some(),
+            );
         let mut report: Vec<String> = templates
             .errors
             .iter()
@@ -893,6 +901,8 @@ impl PluginView {
             default_sheet,
             plugin_sheet,
             official_document_view,
+            is_official,
+            plugin_display_name,
             style_memo: RefCell::default(),
             structural_index: helpers::StructuralIndex::default(),
             row_overlay: RowIndexOverlay::default(),
@@ -1126,12 +1136,85 @@ impl PluginView {
         cx.notify();
     }
 
+    /// Clears cached decrypted image attachments (e.g. when this view switches
+    /// to another document) and bumps `attachment_generation` so cached
+    /// `<refmd-markdown>` views immediately drop previous-document images.
+    fn clear_attachment_images(&mut self) {
+        if let Ok(mut map) = self.attachment_images.lock() {
+            map.clear();
+        }
+        self.attachment_generation = self.attachment_generation.wrapping_add(1);
+    }
+
     /// Whether this view renders a user document through an official bundled
-    /// document-type plugin (e.g. Journal, Slides, Canvas), so its
+    /// document-type or preview plugin (e.g. Journal, Slides, Canvas), so its
     /// `<refmd-markdown>` follows the standard document link policy (C11:
     /// confirmation dialog on external links + document attachments).
     pub(crate) fn is_official_document_view(&self) -> bool {
         self.official_document_view
+    }
+
+    /// Whether this view's plugin is an official bundled RefMD plugin.
+    pub fn is_official(&self) -> bool {
+        self.is_official
+    }
+
+    /// Sanitized display name of this view's plugin for host attribution chrome.
+    pub fn plugin_display_name(&self) -> &str {
+        &self.plugin_display_name
+    }
+
+    /// Live check against `self.host.installed()` for whether this plugin is
+    /// currently enabled and granted `documents:read` (so revocations and
+    /// workspace switches take effect immediately without stale caching).
+    fn live_can_read_documents(&self) -> bool {
+        self.host.installed().into_iter().any(|info| {
+            info.id == self.plugin
+                && info.enabled
+                && info
+                    .grants
+                    .allows(&refmd_plugins::capability::Capability::ReadDocuments)
+        })
+    }
+
+    /// Whether `<refmd-markdown>` in this view may resolve `[[wikilink]]`s
+    /// (official document/preview views, or plugins currently granted `documents:read`).
+    pub(crate) fn can_resolve_wikilinks(&self) -> bool {
+        self.official_document_view || self.live_can_read_documents()
+    }
+
+    /// Whether `<refmd-markdown>` in this view may render and open attachments
+    /// strictly scoped to `self.document` (independent of C11 external-link
+    /// origin grants).
+    pub(crate) fn can_render_document_attachments(&self) -> bool {
+        self.document.is_some()
+            && (self.official_document_view
+                || matches!(
+                    self.place,
+                    "document" | "preview" | "attachment" | "fullscreen"
+                ))
+    }
+
+    fn compute_plugin_policy(
+        installed: Option<&super::PluginInfo>,
+        plugin_id: &str,
+        place: &str,
+        has_document: bool,
+    ) -> (bool, bool, String) {
+        let is_official = installed.is_some_and(|info| info.official);
+        let official_document_view = (has_document || place == "pane")
+            && installed.is_some_and(|info| {
+                info.official
+                    && (!info.manifest.contributes.document_types.is_empty()
+                        || (matches!(place, "preview" | "fullscreen")
+                            && !info.manifest.contributes.previews.is_empty()))
+            });
+        let raw_name = installed
+            .map(|info| localized(&info.manifest.name))
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| plugin_id.to_owned());
+        let display_name = helpers::sanitize_chrome_text(&raw_name, MAX_VIEW_ACTION_LABEL_CHARS);
+        (official_document_view, is_official, display_name)
     }
 
     /// Delivers a host-created E2EE attachment Markdown link (e.g. from the
@@ -1256,11 +1339,21 @@ impl PluginView {
     }
 
     fn context(&self) -> Vec<String> {
-        self.document
-            .iter()
-            .chain(self.workspace.iter())
-            .chain(self.attachment.iter())
-            .cloned()
+        // C10: Passive ambient chrome views (`header` and `status`) open
+        // automatically on every viewed document; mark `self.document` as
+        // `DATA_ONLY` so plugins without `documents:read` can still store/read
+        // plugin data (`data.get` / `data.set`) without gaining implicit
+        // plaintext `document.get` / `attachments.*` reads.
+        let passive_chrome = matches!(self.place, "header" | "status");
+        let doc = self.document.iter().map(|id| {
+            if passive_chrome {
+                format!("{}{id}", super::DATA_ONLY)
+            } else {
+                id.clone()
+            }
+        });
+        doc.chain(self.workspace.iter().cloned())
+            .chain(self.attachment.iter().cloned())
             .collect()
     }
 
@@ -1282,9 +1375,13 @@ impl PluginView {
         cx: &mut Context<Self>,
     ) {
         if self.workspace != workspace || self.document != document || self.editable != editable {
+            let document_changed = self.document != document;
             self.workspace = workspace;
             self.document = document;
             self.editable = editable;
+            if document_changed {
+                self.clear_attachment_images();
+            }
             self.reset_transient_session();
             self.reopen(cx);
         }
@@ -1295,6 +1392,7 @@ impl PluginView {
     pub fn set_document(&mut self, document: Option<String>, cx: &mut Context<Self>) {
         if self.document != document {
             self.document = document;
+            self.clear_attachment_images();
             self.reset_transient_session();
             self.reopen(cx);
         }
@@ -1336,10 +1434,16 @@ impl PluginView {
             _ => true,
         };
         self.plugin_sheet = next_sheet;
-        self.official_document_view = (self.document.is_some() || self.place == "pane")
-            && installed_self.as_ref().is_some_and(|installed| {
-                installed.official && !installed.manifest.contributes.document_types.is_empty()
-            });
+        let (official_document_view, is_official, plugin_display_name) =
+            Self::compute_plugin_policy(
+                installed_self.as_ref(),
+                &self.plugin,
+                self.place,
+                self.document.is_some(),
+            );
+        self.official_document_view = official_document_view;
+        self.is_official = is_official;
+        self.plugin_display_name = plugin_display_name;
         if sheet_changed {
             self.style_memo.borrow_mut().initialized = false;
             if let Some(sheet) = &self.plugin_sheet {
@@ -1727,6 +1831,7 @@ mod state;
 
 #[path = "view_helpers.rs"]
 mod helpers;
+pub(crate) use helpers::sanitize_chrome_text;
 
 impl Render for PluginView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {

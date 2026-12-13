@@ -420,20 +420,53 @@ impl<B: Hooks> Workbench<B> {
             return;
         }
         if answer.is_object() {
-            let shown =
-                cx.new(|cx| PluginView::new(host.clone(), plugin, view_id, answer, window, cx));
+            let shown = cx.new(|cx| {
+                PluginView::new(host.clone(), plugin.clone(), view_id, answer, window, cx)
+            });
             self.watch_view(&shown, cx);
             self.plugins.dialog = Some(shown.clone());
+            let (is_official, plugin_id, plugin_name, fallback_title) = {
+                let read = shown.read(cx);
+                let fallback = super::view::sanitize_chrome_text(&title, 120);
+                (
+                    read.is_official(),
+                    read.plugin().to_owned(),
+                    read.plugin_display_name().to_owned(),
+                    fallback,
+                )
+            };
             window.open_dialog(
                 cx,
-                dialog_part(move |dialog, window, _| {
+                dialog_part(move |dialog, window, cx| {
+                    let dialog_title = shown
+                        .read(cx)
+                        .title()
+                        .filter(|t| !t.is_empty())
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| fallback_title.clone());
+                    let attribution = (!is_official).then(|| {
+                        Self::render_third_party_attribution(&plugin_id, &plugin_name, cx)
+                    });
+                    let actions_header = Self::render_plugin_view_header(&shown, false, None, cx);
+                    let clipped_view = div().w_full().overflow_hidden().child(shown.clone());
+                    let content = if attribution.is_some() || actions_header.is_some() {
+                        v_flex()
+                            .w_full()
+                            .gap_2()
+                            .children(attribution)
+                            .children(actions_header)
+                            .child(clipped_view)
+                            .into_any_element()
+                    } else {
+                        clipped_view.into_any_element()
+                    };
                     dialog
-                        .title(title.clone())
+                        .title(dialog_title)
                         .w(crate::shared::settings_view::clamp_dialog_width(
                             px(520.),
                             window,
                         ))
-                        .child(shown.clone())
+                        .child(content)
                 }),
             );
         }
@@ -612,6 +645,9 @@ impl<B: Hooks> Workbench<B> {
             host.set_active_workspace(active_ws, plugins, allows_personal);
         }
         self.sync_plugin_previews(cx);
+        for view in self.all_plugin_views() {
+            view.update(cx, |_, cx| cx.notify());
+        }
         cx.notify();
     }
 
@@ -836,6 +872,9 @@ impl<B: Hooks> Workbench<B> {
             self.sync_open_workspace_plugins_panel(ws, cx);
         }
         self.sync_plugin_previews(cx);
+        for view in self.all_plugin_views() {
+            view.update(cx, |_, cx| cx.notify());
+        }
         cx.notify();
     }
 
@@ -1328,12 +1367,13 @@ impl<B: Hooks> Workbench<B> {
         view: &Entity<PluginView>,
         cx: &mut Context<Self>,
     ) {
-        if !view.read(cx).is_official_document_view() {
+        if !view.read(cx).can_render_document_attachments() {
             return;
         }
         let Some(source) = B::attachment_source(&self.backend) else {
             return;
         };
+        let expected_doc = document_id(workspace, resource);
         let reply = self.backend.document_attachments(workspace, resource);
         let target = view.clone();
         crate::shared::backend::settle(self, cx, reply, move |this, result, cx| {
@@ -1351,13 +1391,16 @@ impl<B: Hooks> Workbench<B> {
                 }
                 let data_reply = source.data(workspace, attachment_id);
                 let target = target.clone();
+                let expected_doc = expected_doc.clone();
                 crate::shared::backend::settle(this, cx, data_reply, move |_, bytes, cx| {
                     if let Ok(Some(bytes)) = bytes
                         && let crate::shared::preview::Rendered::Image(image, _, _) =
                             crate::shared::preview::attached_image(bytes)
                     {
                         target.update(cx, |view, cx| {
-                            view.insert_attachment_image(key, image, cx);
+                            if view.document() == Some(expected_doc.as_str()) {
+                                view.insert_attachment_image(key, image, cx);
+                            }
                         });
                     }
                 });
@@ -1507,14 +1550,37 @@ impl<B: Hooks> Workbench<B> {
         let workspace_id = self.workspace.map(|ws| ws.encode());
         let editable = self.workspace.is_some_and(|ws| self.can_edit_in(ws));
         let document = self.active_document(cx).map(|(_, document)| document);
-        for (_, view) in self.plugins.panes.clone() {
-            view.update(cx, |view, cx| {
+        let panes = self.plugins.panes.clone();
+        for (_, view) in &panes {
+            let changed = view.update(cx, |view, cx| {
                 if saved && view.document() == document.as_deref() {
                     view.reopen(cx);
+                    true
                 } else {
+                    let prev = view.document().map(str::to_owned);
                     view.set_pane_context(workspace_id.clone(), document.clone(), editable, cx);
+                    prev != document
                 }
             });
+            if changed && let Some((workspace, resource)) = active {
+                self.refresh_plugin_view_attachments(workspace, resource, view, cx);
+            }
+        }
+        if saved && let Some((workspace, resource)) = active {
+            let previews: Vec<Entity<PluginView>> = self
+                .editing
+                .open
+                .iter()
+                .filter(|((_, ws, res), _)| *ws == workspace && *res == resource)
+                .filter_map(|(_, open)| {
+                    open.plugin_preview
+                        .as_ref()
+                        .map(|(_, _, view)| view.clone())
+                })
+                .collect();
+            for preview in previews {
+                self.refresh_plugin_view_attachments(workspace, resource, &preview, cx);
+            }
         }
         self.redecorate(window, cx);
         self.refresh_inline_parts(window, cx);
@@ -1558,7 +1624,18 @@ impl<B: Hooks> Workbench<B> {
             if let Some((workspace, resource)) = document {
                 let id = document_id(workspace, resource);
                 params["document"] = id.clone().into();
-                documents.push(id);
+                // Passive lifecycle events (`document.opened`, `document.saved`,
+                // `document.created`) allow plugin data (`DATA_ONLY`) without
+                // granting implicit plaintext `document.get` to plugins that
+                // lack `documents:read` (C10).
+                if matches!(
+                    event,
+                    "document.opened" | "document.saved" | "document.created"
+                ) {
+                    documents.push(format!("{}{id}", super::DATA_ONLY));
+                } else {
+                    documents.push(id);
+                }
             }
             if let Some(changes) = &changes {
                 params["changes"] = serde_json::Value::Array(changes.clone());

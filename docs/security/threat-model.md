@@ -223,9 +223,15 @@ guest only if the share link is still valid.
 A plugin runs isolated from the application, from other plugins, and from the
 device's keys. It can read or change protected content, and can contact a
 network origin, only through capabilities that a user has granted to it. A
-plugin never receives private keys or symmetric keys. Protected content leaves
-end-to-end encryption through a plugin only when a user has granted that plugin
-both access to the content and access to a network origin (N13).
+plugin never receives private keys or symmetric keys. Personal plugins are
+restricted in both workspace scope and request context to workspaces where the
+account holds `Permission::PersonalPlugins`. Passive lifecycle events
+(`document.opened`, `document.saved`, `document.created`) and passive ambient
+chrome hooks (`tree.decorate`, document headers, and status bar items) allow
+plugin data on the named documents without granting implicit plaintext reads
+when `documents:read` has not been granted. Protected content leaves end-to-end
+encryption through a plugin only when a user has granted that plugin both
+access to the content and access to a network origin (N13).
 
 ### C11. Content does not act on the device — enforced
 
@@ -237,8 +243,11 @@ plugins, so the clients treat what they contain as untrusted:
   shows the whole address; addresses with user information, control
   characters, or invisible formatting characters are refused. Every other
   link, such as `javascript:` or `file:`, is refused. A third-party plugin's
-  view opens only addresses of origins the plugin was granted; official
-  bundled document-type plugins rendering user documents inside
+  view opens only addresses of origins the plugin was granted; `[[wikilink]]`
+  resolution inside a third-party view's `refmd-markdown` requires
+  `documents:read`, and inline attachment rendering/opening is strictly scoped
+  to the view's bound document. Official bundled document-type and preview
+  plugins (such as Journal, Slides, and Canvas) rendering user documents inside
   `refmd-markdown` follow the same confirmation-dialog and attachment policy
   as standard Markdown views.
 - Images are drawn only from data carried in the content or in attachments,
@@ -312,8 +321,14 @@ plugins, so the clients treat what they contain as untrusted:
   shows the emoji, and denying offers to sign out every device.
 - **N20. Plugin interfaces.** A plugin's views are drawn in the client's
   window, and a plugin can make them look like the client's own interface,
-  including its prompts. Installing a plugin is the user's decision to trust
-  its publisher.
+  including its prompts. To mitigate spoofing, third-party plugin dialogs,
+  choice dialogs, and full-screen overlays always display a host-owned,
+  non-overrideable attribution bar identifying the plugin (with control and
+  bidirectional formatting characters stripped, clipped content containers so
+  negative margins cannot cover host chrome, and non-interceptable `Escape`
+  exit in full-screen mode), and floating popovers are size-clamped and
+  stripped of arbitrary positioning. Installing a
+  plugin remains the user's decision to trust its publisher.
 
 ## 5. Assumptions
 

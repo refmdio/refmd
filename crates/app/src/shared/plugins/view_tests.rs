@@ -264,11 +264,11 @@ fn template_views_send_events_and_keep_what_the_user_did(cx: &mut TestAppContext
     });
 }
 
-/// Phase 1 end-to-end regressions: `<button value>`, 100 ms `input` debounce
+/// End-to-end regressions for `<button value>`, 100 ms `input` debounce
 /// + commit cancellation, failed-event rollback, IME composition guard,
 /// boolean attribute updates, and cross-ID `StyleMemo` sharing.
 #[gpui_kit::test]
-fn phase1_controls_debounce_rollback_ime_and_style_memo(cx: &mut TestAppContext) {
+fn controls_debounce_rollback_ime_and_style_memo(cx: &mut TestAppContext) {
     use gpui_kit::EntityInputHandler as _;
     use std::time::Duration;
 
@@ -320,7 +320,7 @@ fn phase1_controls_debounce_rollback_ime_and_style_memo(cx: &mut TestAppContext)
     }
 
     let mut manifest = Manifest::from_json(
-        br#"{"id":"org.example.phase1","name":"Phase1","version":"1.0.0","publisher":"Example","format":1}"#,
+        br#"{"id":"org.example.controls","name":"Controls","version":"1.0.0","publisher":"Example","format":1}"#,
     )
     .unwrap();
     let templates: BTreeMap<&str, &str> = [(
@@ -365,7 +365,7 @@ fn phase1_controls_debounce_rollback_ime_and_style_memo(cx: &mut TestAppContext)
         cx.new(|cx| {
             PluginView::new(
                 host,
-                "org.example.phase1",
+                "org.example.controls",
                 "form",
                 page("init", false),
                 window,
@@ -808,7 +808,7 @@ fn virtual_list_store_splices_inherits_parent_context_and_scrolls_to_item(
     });
 
     // Switching shared `edit-text` field from row `a` to row `b` must NOT
-    // delete `edit-text` when row `a` re-renders without it (P0-1 regression).
+    // delete `edit-text` when row `a` re-renders without it.
     cx.update(|cx| {
         view.update(cx, |v, cx| {
             v.answer(
@@ -934,7 +934,7 @@ fn popover_modifiers_title_actions_and_report_store_work(cx: &mut gpui_kit::Test
     impl PluginHost for CaptureHost {
         fn installed(&self) -> Vec<PluginInfo> {
             vec![PluginInfo {
-                id: "org.example.phase2".into(),
+                id: "org.example.popovers".into(),
                 manifest: self.manifest.clone(),
                 enabled: true,
                 personal_enabled: true,
@@ -969,9 +969,9 @@ fn popover_modifiers_title_actions_and_report_store_work(cx: &mut gpui_kit::Test
         }
     }
 
-    super::clear_plugin_report("org.example.phase2");
+    super::clear_plugin_report("org.example.popovers");
     let mut manifest = Manifest::from_json(
-        br#"{"id":"org.example.phase2","name":"Phase2","version":"1.0.0","publisher":"Example","format":1}"#,
+        br#"{"id":"org.example.popovers","name":"Popovers","version":"1.0.0","publisher":"Example","format":1}"#,
     )
     .unwrap();
     let templates: BTreeMap<&str, &str> = [(
@@ -1000,7 +1000,7 @@ fn popover_modifiers_title_actions_and_report_store_work(cx: &mut gpui_kit::Test
         cx.new(|cx| {
             PluginView::new(
                 host,
-                "org.example.phase2",
+                "org.example.popovers",
                 "main",
                 json!({
                     "template": "main",
@@ -1029,21 +1029,21 @@ fn popover_modifiers_title_actions_and_report_store_work(cx: &mut gpui_kit::Test
         assert_eq!(v.actions()[0].1, "Refresh");
         assert!(v.popover_for("my-pop").is_some());
     });
-    let report = super::plugin_report("org.example.phase2");
+    let report = super::plugin_report("org.example.popovers");
     assert!(
         report.iter().any(|line| line.contains("bogus-prop")),
         "expected stylesheet issue in plugin report: {report:?}"
     );
     // Oversized report lines are byte-truncated (`<= 512` bytes).
-    super::record_plugin_report("org.example.phase2", ["X".repeat(2048)]);
+    super::record_plugin_report("org.example.popovers", ["X".repeat(2048)]);
     assert!(
-        super::plugin_report("org.example.phase2")
+        super::plugin_report("org.example.popovers")
             .iter()
             .all(|line| line.len() <= super::MAX_REPORT_LINE_BYTES),
         "report lines must be bounded in byte length"
     );
-    super::clear_plugin_report("org.example.phase2");
-    assert!(super::plugin_report("org.example.phase2").is_empty());
+    super::clear_plugin_report("org.example.popovers");
+    assert!(super::plugin_report("org.example.popovers").is_empty());
 
     // Verify `PluginViewEvent::Answered` fires AFTER `answer()` updates title,
     // and canonical modifier ordering is transmitted in `view.event`.
@@ -1080,5 +1080,339 @@ fn popover_modifiers_title_actions_and_report_store_work(cx: &mut gpui_kit::Test
         seen_title_on_answered.borrow().as_deref(),
         Some("Updated Title"),
         "Answered must fire after answer() updates & sanitizes title"
+    );
+}
+
+#[gpui_kit::test]
+fn slides_wikilink_attachment_and_attribution_policies(cx: &mut gpui_kit::TestAppContext) {
+    use crate::shared::plugins::{PluginHost, PluginInfo, PluginReply};
+    use refmd_plugins::capability::{Capability, Grants};
+    use refmd_plugins::manifest::Manifest;
+    use std::collections::BTreeMap;
+    use std::rc::Rc;
+
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+    });
+
+    struct PolicyHost {
+        plugins: std::cell::RefCell<Vec<PluginInfo>>,
+        contexts: std::cell::RefCell<Vec<(String, Vec<String>)>>,
+    }
+    impl PluginHost for PolicyHost {
+        fn installed(&self) -> Vec<PluginInfo> {
+            self.plugins.borrow().clone()
+        }
+        fn request(
+            &self,
+            plugin: &str,
+            _: &str,
+            _: Value,
+            documents: Vec<String>,
+            _: &gpui_kit::App,
+        ) -> PluginReply {
+            self.contexts
+                .borrow_mut()
+                .push((plugin.to_owned(), documents));
+            Box::pin(async { Ok(json!({ "template": "main", "data": {} })) })
+        }
+        fn take_wrote(&self) -> bool {
+            false
+        }
+    }
+
+    let make_manifest = |json_str: &str| {
+        let mut m = Manifest::from_json(json_str.as_bytes()).unwrap();
+        let templates: BTreeMap<&str, &str> = [("main", "<div>ok</div>")].into_iter().collect();
+        m.set_views(
+            Some(serde_json::to_vec(&templates).unwrap().as_slice()),
+            None,
+        )
+        .unwrap();
+        m
+    };
+
+    // 1. Official bundled Slides preview plugin (contributes previews, NOT document_types).
+    let slides_manifest = make_manifest(
+        r#"{"id":"org.refmd.slides","name":"Slides","version":"0.1.0","publisher":"RefMD","format":1,"contributes":{"previews":[{"id":"slides","title":"Slides"}]}}"#,
+    );
+    // 2. Third-party plugin WITHOUT `documents:read` and with control + bidi chars in name.
+    let tp_no_read = make_manifest(
+        "{\"id\":\"org.example.untrusted\",\"name\":\"Evil\\n\\t\u{202E}Spoof\u{2066}\",\"version\":\"1.0.0\",\"publisher\":\"Third\",\"format\":1}",
+    );
+    // 3. Third-party plugin WITH `documents:read`.
+    let tp_with_read = make_manifest(
+        r#"{"id":"org.example.reader","name":"Reader","version":"1.0.0","publisher":"Third","format":1,"capabilities":["documents:read"]}"#,
+    );
+    let mut read_grants = Grants::default();
+    read_grants.0.insert(Capability::ReadDocuments);
+
+    let policy_host = Rc::new(PolicyHost {
+        plugins: std::cell::RefCell::new(vec![
+            PluginInfo {
+                id: "org.refmd.slides".into(),
+                manifest: slides_manifest,
+                enabled: true,
+                personal_enabled: true,
+                workspace_scoped: false,
+                grants: Grants::default(),
+                official: true,
+            },
+            PluginInfo {
+                id: "org.example.untrusted".into(),
+                manifest: tp_no_read,
+                enabled: true,
+                personal_enabled: true,
+                workspace_scoped: false,
+                grants: Grants::default(),
+                official: false,
+            },
+            PluginInfo {
+                id: "org.example.reader".into(),
+                manifest: tp_with_read,
+                enabled: true,
+                personal_enabled: true,
+                workspace_scoped: false,
+                grants: read_grants,
+                official: false,
+            },
+        ]),
+        contexts: std::cell::RefCell::default(),
+    });
+    let host: crate::shared::plugins::Host = policy_host.clone();
+
+    struct Holder {
+        slides_preview: gpui_kit::Entity<PluginView>,
+        slides_fullscreen: gpui_kit::Entity<PluginView>,
+        tp_dialog: gpui_kit::Entity<PluginView>,
+        tp_doc: gpui_kit::Entity<PluginView>,
+        tp_fullscreen_doc: gpui_kit::Entity<PluginView>,
+        tp_reader: gpui_kit::Entity<PluginView>,
+        tp_header: gpui_kit::Entity<PluginView>,
+    }
+    impl gpui_kit::Render for Holder {
+        fn render(
+            &mut self,
+            _: &mut gpui_kit::Window,
+            _: &mut gpui_kit::Context<Self>,
+        ) -> impl gpui_kit::IntoElement {
+            gpui_kit::div()
+        }
+    }
+
+    let (_, views) = crate::shared::open_test_window(Default::default(), cx, |window, cx| {
+        let slides_preview = cx.new(|cx| {
+            PluginView::open(
+                host.clone(),
+                "org.refmd.slides",
+                "slides",
+                "preview",
+                Some("ws.doc1".into()),
+                "slides-preview",
+                cx,
+            )
+        });
+        let slides_fullscreen = cx.new(|cx| {
+            PluginView::open(
+                host.clone(),
+                "org.refmd.slides",
+                "slides",
+                "fullscreen",
+                Some("ws.doc1".into()),
+                "slides-fullscreen",
+                cx,
+            )
+        });
+        let tp_dialog = cx.new(|cx| {
+            PluginView::new(
+                host.clone(),
+                "org.example.untrusted",
+                "dlg",
+                json!({ "template": "main", "data": {} }),
+                window,
+                cx,
+            )
+        });
+        let tp_doc = cx.new(|cx| {
+            PluginView::open_document(
+                host.clone(),
+                "org.example.untrusted",
+                "doc",
+                "ws.doc2".into(),
+                None,
+                true,
+                "tp-doc",
+                cx,
+            )
+        });
+        let tp_fullscreen_doc = cx.new(|cx| {
+            PluginView::open(
+                host.clone(),
+                "org.example.untrusted",
+                "doc",
+                "fullscreen",
+                Some("ws.doc2".into()),
+                "tp-fs-doc",
+                cx,
+            )
+        });
+        let tp_reader = cx.new(|cx| {
+            PluginView::new(
+                host.clone(),
+                "org.example.reader",
+                "dlg",
+                json!({ "template": "main", "data": {} }),
+                window,
+                cx,
+            )
+        });
+        let tp_header = cx.new(|cx| {
+            PluginView::open(
+                host.clone(),
+                "org.example.untrusted",
+                "hdr",
+                "header",
+                Some("ws.secret".into()),
+                "tp-header",
+                cx,
+            )
+        });
+        cx.new(|_| Holder {
+            slides_preview,
+            slides_fullscreen,
+            tp_dialog,
+            tp_doc,
+            tp_fullscreen_doc,
+            tp_reader,
+            tp_header,
+        })
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    cx.read(|cx| {
+        let holder = views.read(cx);
+        let slides = holder.slides_preview.read(cx);
+        assert!(
+            slides.is_official_document_view(),
+            "official bundled Slides preview must qualify as official_document_view"
+        );
+        assert!(slides.is_official());
+        assert!(slides.can_resolve_wikilinks());
+        assert!(slides.can_render_document_attachments());
+
+        let slides_fs = holder.slides_fullscreen.read(cx);
+        assert!(
+            slides_fs.is_official_document_view(),
+            "Slides in fullscreen presentation mode must keep official_document_view"
+        );
+        assert!(slides_fs.can_render_document_attachments());
+
+        let tp_dialog = holder.tp_dialog.read(cx);
+        assert!(!tp_dialog.is_official());
+        assert!(!tp_dialog.is_official_document_view());
+        assert!(
+            !tp_dialog.can_resolve_wikilinks(),
+            "3rd-party plugin without documents:read must not resolve wikilinks"
+        );
+        assert!(
+            !tp_dialog.can_render_document_attachments(),
+            "dialog without bound document must not access document attachments"
+        );
+        assert_eq!(
+            tp_dialog.plugin_display_name(),
+            "Evil Spoof",
+            "control and bidi characters in plugin display name must be sanitized for N20 chrome"
+        );
+
+        let tp_doc = holder.tp_doc.read(cx);
+        assert!(!tp_doc.is_official_document_view());
+        assert!(
+            tp_doc.can_render_document_attachments(),
+            "3rd-party document-bound view may render its own document's inline attachments"
+        );
+        assert!(
+            !tp_doc.can_resolve_wikilinks(),
+            "3rd-party document view without documents:read must still gate wikilinks"
+        );
+
+        let tp_fs = holder.tp_fullscreen_doc.read(cx);
+        assert!(!tp_fs.is_official_document_view());
+        assert!(
+            tp_fs.can_render_document_attachments(),
+            "3rd-party fullscreen document view may render its bound document's attachments"
+        );
+
+        let tp_reader = holder.tp_reader.read(cx);
+        assert!(!tp_reader.is_official_document_view());
+        assert!(
+            tp_reader.can_resolve_wikilinks(),
+            "3rd-party plugin granted documents:read may resolve wikilinks"
+        );
+
+        // C10: Passive `header` view must pass `DATA_ONLY` document context,
+        // never unprefixed `ws.secret`.
+        let header_contexts: Vec<Vec<String>> = policy_host
+            .contexts
+            .borrow()
+            .iter()
+            .filter(|(p, docs)| {
+                p == "org.example.untrusted" && docs.iter().any(|d| d.contains("ws.secret"))
+            })
+            .map(|(_, docs)| docs.clone())
+            .collect();
+        assert!(!header_contexts.is_empty());
+        assert!(
+            header_contexts
+                .iter()
+                .all(|docs| docs.iter().all(|d| d == "data:ws.secret")),
+            "passive header context must prefix document IDs with DATA_ONLY: {header_contexts:?}"
+        );
+        let _ = holder.tp_header.read(cx);
+    });
+
+    // Live grant revocation: revoking `documents:read` must immediately disable
+    // `can_resolve_wikilinks()` without reopening the view.
+    for info in policy_host.plugins.borrow_mut().iter_mut() {
+        if info.id == "org.example.reader" {
+            info.grants.0.clear();
+        }
+    }
+    cx.read(|cx| {
+        let holder = views.read(cx);
+        assert!(
+            !holder.tp_reader.read(cx).can_resolve_wikilinks(),
+            "revoking documents:read must immediately disable wikilink resolution"
+        );
+    });
+
+    // Switching a view's document must clear cached decrypted attachment images
+    // and bump `attachment_generation` so Doc A's images cannot leak into Doc B.
+    let tp_doc = cx.read(|cx| views.read(cx).tp_doc.clone());
+    let dummy_image = std::sync::Arc::new(gpui_kit::Image::from_bytes(
+        gpui_kit::ImageFormat::Png,
+        Vec::new(),
+    ));
+    tp_doc.update(cx, |view, cx| {
+        view.insert_attachment_image("attachments/diagram.png".into(), dummy_image, cx);
+        assert!(!view.attachment_images.lock().unwrap().is_empty());
+        let gen_before = view.attachment_generation;
+        view.set_document(Some("ws.doc3".into()), cx);
+        assert!(
+            view.attachment_images.lock().unwrap().is_empty(),
+            "switching document must clear cached attachment images"
+        );
+        assert_ne!(
+            view.attachment_generation, gen_before,
+            "switching document must advance attachment_generation"
+        );
+    });
+
+    #[cfg(not(target_arch = "wasm32"))]
+    assert_eq!(
+        crate::shared::plugins::DATA_ONLY,
+        refmd_engine::plugin_host::DATA_ONLY,
+        "app DATA_ONLY prefix must match engine plugin_host::DATA_ONLY"
     );
 }

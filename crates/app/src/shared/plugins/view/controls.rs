@@ -792,7 +792,8 @@ impl PluginView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let text = element.text();
-        let official_doc = self.is_official_document_view();
+        let can_wikilink = self.can_resolve_wikilinks();
+        let can_attachments = self.can_render_document_attachments();
         let has_checkbox_events = self.editable
             && element.words("data-events").any(|word| word == "checkbox")
             && element.id().is_some();
@@ -801,7 +802,7 @@ impl PluginView {
         let marks_pattern = element
             .attribute("marks")
             .filter(|pattern| pattern.len() <= 1024);
-        let flags = u8::from(official_doc);
+        let flags = u8::from(can_wikilink) | (u8::from(can_attachments) << 1);
         let key = format!("{element_id:?}");
         // Made anew when fonts or attachment images were added since.
         let generation = crate::shared::late_fonts::generation(cx)
@@ -822,7 +823,7 @@ impl PluginView {
                 )
             } else {
                 let marks = marks_pattern.and_then(marks_regex);
-                let step1 = if official_doc {
+                let step1 = if can_wikilink {
                     wikilink_links(&text)
                 } else {
                     text.clone()
@@ -948,7 +949,7 @@ impl PluginView {
                     .ok();
             })
             .image_source(move |uri| {
-                if official_doc
+                if can_attachments
                     && let Some(key) = crate::shared::preview::attachment_key(uri.as_ref())
                     && let Ok(map) = attachment_images.lock()
                     && let Some(image) = map.get(key).cloned()

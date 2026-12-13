@@ -114,12 +114,25 @@ impl<B: Hooks> Workbench<B> {
             }
         }
         if let Some((doc, text, selection)) = active {
+            let readable_plugins: std::collections::HashSet<String> = enabled(host.as_ref())
+                .into_iter()
+                .filter(|info| {
+                    info.grants
+                        .allows(&refmd_plugins::capability::Capability::ReadDocuments)
+                })
+                .map(|info| info.id)
+                .collect();
             let views: Vec<(StatusBarItem, Entity<PluginView>)> = self.plugins.status_items.clone();
             for (item, view) in views {
                 if item.follows_selection {
+                    let can_read = readable_plugins.contains(&item.plugin);
                     view.update(cx, |view, cx| {
                         view.set_document(Some(doc.clone()), cx);
-                        view.send_text(&text, selection, cx);
+                        // C10: Only push active document plaintext to ambient
+                        // status bar widgets whose plugin holds `documents:read`.
+                        if can_read {
+                            view.send_text(&text, selection, cx);
+                        }
                     });
                 }
             }
@@ -275,7 +288,14 @@ impl<B: Hooks> Workbench<B> {
         }
         self.plugins.tree_decorations_key = key;
         let workspace = self.workspace.map(|ws| ws.encode());
-        let mut context = items.clone();
+        // C10: `tree.decorate` runs automatically for every document in the
+        // workspace; mark document IDs `DATA_ONLY` so plugins without
+        // `documents:read` can read plugin data (`data.get`) without gaining
+        // implicit plaintext `document.get` / `attachments.*` reads.
+        let mut context: Vec<String> = items
+            .iter()
+            .map(|id| format!("{}{id}", super::DATA_ONLY))
+            .collect();
         if let Some(ws) = &workspace {
             context.push(ws.clone());
         }

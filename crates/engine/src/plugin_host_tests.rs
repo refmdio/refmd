@@ -947,4 +947,100 @@ fn personal_plugins_and_export_permissions_are_enforced_by_role() {
     // Editor (Bob) holds Export by default; Viewer (Carol) does not.
     assert!(bob.export_tree(workspace, None).is_ok());
     assert!(carol.export_tree(workspace, None).is_err());
+
+    // C10: Even if a document or workspace is placed in `scope.context`, a
+    // personal plugin in a workspace where Bob lacks `PersonalPlugins` must
+    // NOT be able to read that document or write plugin data on it.
+    let personal_with_context = PluginScope {
+        context: BTreeSet::from([
+            workspace_id(workspace),
+            doc_ref.clone(),
+            format!("{}{doc_ref}", crate::plugin_host::DATA_ONLY),
+        ]),
+        ..personal_scope.clone()
+    };
+    assert_eq!(
+        bob.plugin_host_call(
+            &personal_with_context,
+            "document.get",
+            &json!({ "document": doc_ref }),
+            7,
+        )
+        .unwrap_err()
+        .code,
+        "denied"
+    );
+    assert_eq!(
+        bob.plugin_host_call(
+            &personal_with_context,
+            "data.set",
+            &json!({ "place": { "document": doc_ref }, "value": "leak" }),
+            7,
+        )
+        .unwrap_err()
+        .code,
+        "denied"
+    );
+
+    // C10: Passive lifecycle `DATA_ONLY` context allows `data.set`/`data.get`
+    // on the document without granting implicit `document.get` plaintext read
+    // when `documents:read` is not granted.
+    let passive_event_scope = PluginScope {
+        plugin: "org.example.tracker".into(),
+        types: Vec::new(),
+        workspaces: BTreeSet::new(),
+        reads: false,
+        writes: false,
+        personal: false,
+        context: BTreeSet::from([
+            workspace_id(workspace),
+            format!("{}{doc_ref}", crate::plugin_host::DATA_ONLY),
+        ]),
+    };
+    assert!(
+        alice
+            .plugin_host_call(
+                &passive_event_scope,
+                "data.set",
+                &json!({ "place": { "document": doc_ref }, "value": "opened" }),
+                8,
+            )
+            .is_ok()
+    );
+    assert_eq!(
+        alice
+            .plugin_host_call(
+                &passive_event_scope,
+                "document.get",
+                &json!({ "document": doc_ref }),
+                8,
+            )
+            .unwrap_err()
+            .code,
+        "denied"
+    );
+
+    // C10: Even for a plugin's own document type, `document.delete` must be
+    // denied when the workspace is outside `scope.workspaces` and `scope.context`
+    // (including when stripped by `scope.personal` without `PersonalPlugins`).
+    let own_kind = crate::plugin_host::plugin_kind(&personal_with_context.plugin, "board");
+    let own_doc = bob
+        .create_document(workspace, "Board", &own_kind, None, 9)
+        .unwrap();
+    let own_doc_ref = document_id(workspace, own_doc);
+    let bob_personal_own = PluginScope {
+        types: vec!["board".into()],
+        ..personal_with_context
+    };
+    assert_eq!(
+        bob.plugin_host_call(
+            &bob_personal_own,
+            "document.delete",
+            &json!({ "document": own_doc_ref }),
+            10,
+        )
+        .unwrap_err()
+        .code,
+        "denied"
+    );
 }

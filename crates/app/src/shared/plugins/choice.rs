@@ -119,6 +119,20 @@ impl<B: Hooks> Workbench<B> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let (is_official, plugin_display_name) = host
+            .installed()
+            .into_iter()
+            .find(|info| info.id == plugin)
+            .map(|info| {
+                let name = super::localized(&info.manifest.name);
+                let display = if name.trim().is_empty() {
+                    plugin.clone()
+                } else {
+                    name
+                };
+                (info.official, display)
+            })
+            .unwrap_or_else(|| (false, plugin.clone()));
         let previous = window.focused(cx);
         let state = cx.new(|cx| CommandState::new(window, cx));
         state.update(cx, |state, cx| state.focus(window, cx));
@@ -238,98 +252,109 @@ impl<B: Hooks> Workbench<B> {
                 let confirm_title = title.clone();
                 let (previous, cancel_previous) = (previous.clone(), previous.clone());
 
+                let palette = Palette::new(&state)
+                    .themed(&chain(&["window", "dialog", "command-palette"]), cx)
+                    .placeholder(placeholder.clone())
+                    .filterable(false)
+                    .items(items)
+                    .on_query(move |query, window, cx| {
+                        window.refresh();
+                        if is_dynamic {
+                            schedule_choice_query(
+                                query_host.clone(),
+                                query_plugin.clone(),
+                                query_choice.clone(),
+                                query_docs.clone(),
+                                query.to_string(),
+                                query_dynamic.clone(),
+                                window,
+                                cx,
+                            );
+                        }
+                    })
+                    .on_confirm(move |path, window, cx| {
+                        let Some(pick) = picks.get(path.row).cloned() else {
+                            return;
+                        };
+                        close_dynamic.borrow_mut().closed = true;
+                        window.close_dialog(cx);
+                        let params = match pick {
+                            Pick::Item(id) => json!({ "choice": confirm_choice, "id": id }),
+                            Pick::Text(text) => {
+                                json!({ "choice": confirm_choice, "text": text })
+                            }
+                        };
+                        let reply = confirm_host.request(
+                            &confirm_plugin,
+                            "choice.chosen",
+                            params,
+                            confirm_docs.clone(),
+                            cx,
+                        );
+                        let host = confirm_host.clone();
+                        let plugin = confirm_plugin.clone();
+                        let view_id = confirm_choice.clone();
+                        let title = confirm_title.clone();
+                        let docs = confirm_docs.clone();
+                        let previous = previous.clone();
+                        confirm_this
+                            .update(cx, |this, cx| {
+                                this.return_focus(previous, window, cx);
+                                cx.spawn_in(window, async move |this, cx| {
+                                    let answer = reply.await;
+                                    let _ = this.update_in(cx, |this, window, cx| {
+                                        this.after_plugin_request(window, cx);
+                                        match answer {
+                                            Ok(value) => this.handle_command_answer(
+                                                host, plugin, view_id, title, value, docs, window,
+                                                cx,
+                                            ),
+                                            Err(error) => crate::shared::workbench::notify(
+                                                window,
+                                                crate::i18n::tr_with(
+                                                    "plugins.request_failed",
+                                                    &[("title", &title), ("error", &error.message)],
+                                                ),
+                                                cx,
+                                            ),
+                                        }
+                                    });
+                                })
+                                .detach();
+                            })
+                            .ok();
+                    })
+                    .on_cancel(move |window, cx| {
+                        cancel_dynamic.borrow_mut().closed = true;
+                        window.close_dialog(cx);
+                        cancel_this
+                            .update(cx, |this, cx| {
+                                this.return_focus(cancel_previous.clone(), window, cx)
+                            })
+                            .ok();
+                    });
+                let body = if !is_official {
+                    gpui_kit::component::v_flex()
+                        .w_full()
+                        .gap_2()
+                        .child(Self::render_third_party_attribution(
+                            &plugin,
+                            &plugin_display_name,
+                            cx,
+                        ))
+                        .child(palette)
+                        .into_any_element()
+                } else {
+                    palette.into_any_element()
+                };
+                let safe_title = super::view::sanitize_chrome_text(&title, 120);
                 dialog
-                    .title(title.clone())
+                    .title(safe_title)
                     .w(cx.theme().font_size * super::super::panes::READABLE)
                     .margin_top(px(135.))
                     .close_button(false)
                     .themed(&chain(&["window", "dialog"]), cx)
-                    .child(
-                        Palette::new(&state)
-                            .themed(&chain(&["window", "dialog", "command-palette"]), cx)
-                            .placeholder(placeholder.clone())
-                            .filterable(false)
-                            .items(items)
-                            .on_query(move |query, window, cx| {
-                                window.refresh();
-                                if is_dynamic {
-                                    schedule_choice_query(
-                                        query_host.clone(),
-                                        query_plugin.clone(),
-                                        query_choice.clone(),
-                                        query_docs.clone(),
-                                        query.to_string(),
-                                        query_dynamic.clone(),
-                                        window,
-                                        cx,
-                                    );
-                                }
-                            })
-                            .on_confirm(move |path, window, cx| {
-                                let Some(pick) = picks.get(path.row).cloned() else {
-                                    return;
-                                };
-                                close_dynamic.borrow_mut().closed = true;
-                                window.close_dialog(cx);
-                                let params = match pick {
-                                    Pick::Item(id) => json!({ "choice": confirm_choice, "id": id }),
-                                    Pick::Text(text) => {
-                                        json!({ "choice": confirm_choice, "text": text })
-                                    }
-                                };
-                                let reply = confirm_host.request(
-                                    &confirm_plugin,
-                                    "choice.chosen",
-                                    params,
-                                    confirm_docs.clone(),
-                                    cx,
-                                );
-                                let host = confirm_host.clone();
-                                let plugin = confirm_plugin.clone();
-                                let view_id = confirm_choice.clone();
-                                let title = confirm_title.clone();
-                                let docs = confirm_docs.clone();
-                                let previous = previous.clone();
-                                confirm_this
-                                    .update(cx, |this, cx| {
-                                        this.return_focus(previous, window, cx);
-                                        cx.spawn_in(window, async move |this, cx| {
-                                            let answer = reply.await;
-                                            let _ = this.update_in(cx, |this, window, cx| {
-                                                this.after_plugin_request(window, cx);
-                                                match answer {
-                                                    Ok(value) => this.handle_command_answer(
-                                                        host, plugin, view_id, title, value, docs,
-                                                        window, cx,
-                                                    ),
-                                                    Err(error) => crate::shared::workbench::notify(
-                                                        window,
-                                                        crate::i18n::tr_with(
-                                                            "plugins.request_failed",
-                                                            &[
-                                                                ("title", &title),
-                                                                ("error", &error.message),
-                                                            ],
-                                                        ),
-                                                        cx,
-                                                    ),
-                                                }
-                                            });
-                                        })
-                                        .detach();
-                                    })
-                                    .ok();
-                            })
-                            .on_cancel(move |window, cx| {
-                                cancel_dynamic.borrow_mut().closed = true;
-                                window.close_dialog(cx);
-                                cancel_this
-                                    .update(cx, |this, cx| {
-                                        this.return_focus(cancel_previous.clone(), window, cx)
-                                    })
-                                    .ok();
-                            }),
-                    )
+                    .child(body)
             }),
         );
     }

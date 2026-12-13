@@ -33,6 +33,13 @@ use super::model::ItemId;
 /// The reply to a request to a plugin.
 pub type PluginReply = LocalBoxFuture<'static, Result<Value, PluginError>>;
 
+/// Context-token prefix marking a passive lifecycle event document
+/// (`document.opened`, `document.saved`, `document.created`) as eligible for
+/// `data.get` / `data.set` without granting implicit plaintext `document.get`
+/// reads when `documents:read` is absent. Must match
+/// `refmd_engine::plugin_host::DATA_ONLY`.
+pub(crate) const DATA_ONLY: &str = "data:";
+
 /// An installed plugin.
 #[derive(Clone, Debug)]
 pub struct PluginInfo {

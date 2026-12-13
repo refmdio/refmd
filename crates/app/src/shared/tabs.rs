@@ -636,6 +636,7 @@ impl<B: Hooks> Workbench<B> {
         }
         for (key, plugin, id, view, opens) in created {
             self.watch_view(&view, cx);
+            self.refresh_plugin_view_attachments(key.1, key.2, &view, cx);
             if let Some(open) = self.editing.open.get_mut(&key) {
                 open.plugin_preview = Some((plugin, id, view));
             }

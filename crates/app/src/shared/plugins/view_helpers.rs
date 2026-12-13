@@ -556,14 +556,39 @@ pub(super) fn remove_dot_path(map: &mut serde_json::Map<String, Value>, path: &s
     }
 }
 
-/// Collapses ASCII/Unicode whitespace and control chars and truncates a
-/// plugin-supplied host chrome string (title or action label) to `max_chars`.
-pub(super) fn sanitize_chrome_text(raw: &str, max_chars: usize) -> String {
+/// Unicode bidi override/isolate and zero-width/invisible formatting characters
+/// that can visually spoof or reorder host chrome labels (N20).
+fn is_invisible_or_bidi(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{00ad}'
+            | '\u{061c}'
+            | '\u{115f}'
+            | '\u{1160}'
+            | '\u{180e}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{2069}'
+            | '\u{3164}'
+            | '\u{fe00}'..='\u{fe0f}'
+            | '\u{feff}'
+            | '\u{ffa0}'
+            | '\u{fff9}'..='\u{fffb}'
+    )
+}
+
+/// Collapses ASCII/Unicode whitespace, strips control/bidi/invisible formatting
+/// characters, and truncates a plugin-supplied host chrome string (title,
+/// attribution label, or action label) to `max_chars`.
+pub(crate) fn sanitize_chrome_text(raw: &str, max_chars: usize) -> String {
     let mut out = String::new();
     let mut prev_space = true;
     let mut count = 0usize;
     let mut truncated = false;
     for ch in raw.chars() {
+        if is_invisible_or_bidi(ch) {
+            continue;
+        }
         if ch.is_control() || ch.is_whitespace() {
             if !prev_space && count < max_chars {
                 out.push(' ');

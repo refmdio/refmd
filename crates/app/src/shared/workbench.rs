@@ -725,6 +725,11 @@ impl<B: Hooks> Workbench<B> {
                                 view.update(cx, |view, cx| {
                                     view.deliver_attachment("composer", link, cx)
                                 });
+                                let _ = this.update(cx, |this, cx| {
+                                    this.refresh_plugin_view_attachments(
+                                        workspace, resource, &view, cx,
+                                    );
+                                });
                             }
                             Err(error) => notify(window, error, cx),
                         })
@@ -780,6 +785,26 @@ impl<B: Hooks> Workbench<B> {
                                     );
                                     let added = editor.text_len(cx).saturating_sub(before_len);
                                     next_offset = next_offset.saturating_add(added);
+                                });
+                                let _ = this.update(cx, |this, cx| {
+                                    let previews: Vec<_> = this
+                                        .editing
+                                        .open
+                                        .iter()
+                                        .filter(|((_, ws, res), _)| {
+                                            *ws == workspace && *res == resource
+                                        })
+                                        .filter_map(|(_, open)| {
+                                            open.plugin_preview
+                                                .as_ref()
+                                                .map(|(_, _, view)| view.clone())
+                                        })
+                                        .collect();
+                                    for preview in previews {
+                                        this.refresh_plugin_view_attachments(
+                                            workspace, resource, &preview, cx,
+                                        );
+                                    }
                                 });
                             }
                             Err(error) => notify(window, error, cx),

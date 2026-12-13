@@ -30,6 +30,23 @@ use crate::{DocumentSummary, Engine, Error};
 /// with this prefix.
 pub const EDITABLE: &str = "editable:";
 
+/// The prefix that marks a document given by a passive lifecycle event
+/// (`document.opened`, `document.saved`, `document.created`) as eligible for
+/// plugin data (`data.get` / `data.set`) WITHOUT granting implicit plaintext
+/// `document.get` / `attachments.list` access when `documents:read` is absent.
+pub const DATA_ONLY: &str = "data:";
+
+/// Extracts the workspace `Id` from a `PluginScope::context` token (`{ws}`,
+/// `{ws}.{doc}`, `{ws}.{doc}.{att}`, `editable:{ws}.{doc}`, or `data:{ws}.{doc}`).
+fn context_workspace(token: &str) -> Option<Id> {
+    let bare = token
+        .strip_prefix(EDITABLE)
+        .or_else(|| token.strip_prefix(DATA_ONLY))
+        .unwrap_or(token);
+    let ws = bare.split('.').next()?;
+    parse_workspace(ws).ok()
+}
+
 /// The most results of a search.
 const MAX_SEARCH: usize = 1000;
 /// The characters of a search result's excerpt.
@@ -338,11 +355,12 @@ impl PluginScope {
         Ok((given, true))
     }
 
-    /// A document named in a place of plugin data: given in the request, or
-    /// in a workspace the user chose.
+    /// A document named in a place of plugin data: given in the request
+    /// (including passive `DATA_ONLY` lifecycle events), or in a workspace the
+    /// user chose.
     fn data_document(&self, text: &str) -> Result<(Id, Id), HostError> {
         let (workspace, resource) = parse_document(text)?;
-        if !self.context.contains(text) {
+        if !self.context.contains(text) && !self.context.contains(&format!("{DATA_ONLY}{text}")) {
             self.allowed(workspace)?;
         }
         Ok((workspace, resource))
@@ -395,18 +413,26 @@ impl Engine {
     ) -> Result<HostAnswer, HostError> {
         let filtered;
         let scope = if scope.personal {
+            let allows_personal = |workspace: Id| {
+                self.permissions(workspace).is_some_and(|perms| {
+                    perms.contains(refmd_protocol::authorization::Permission::PersonalPlugins)
+                })
+            };
             let allowed: BTreeSet<Id> = scope
                 .workspaces
                 .iter()
                 .copied()
-                .filter(|workspace| {
-                    self.permissions(*workspace).is_some_and(|perms| {
-                        perms.contains(refmd_protocol::authorization::Permission::PersonalPlugins)
-                    })
-                })
+                .filter(|workspace| allows_personal(*workspace))
+                .collect();
+            let allowed_context: BTreeSet<String> = scope
+                .context
+                .iter()
+                .filter(|token| context_workspace(token).is_some_and(&allows_personal))
+                .cloned()
                 .collect();
             filtered = PluginScope {
                 workspaces: allowed,
+                context: allowed_context,
                 ..scope.clone()
             };
             &filtered
@@ -453,8 +479,16 @@ impl Engine {
             "document.delete" | "folder.delete" => {
                 let folder = method == "folder.delete";
                 let (workspace, resource) = self.plugin_item(scope, params, folder)?;
+                let doc = document_id(workspace, resource);
                 if folder || !self.own_document(scope, workspace, resource)? {
                     self.organizable(scope, workspace)?;
+                } else if !scope.given_workspace(workspace)
+                    && !scope.context.contains(&doc)
+                    && !scope.workspaces.contains(&workspace)
+                {
+                    return Err(HostError::denied(
+                        "the plugin may not use the documents of this workspace",
+                    ));
                 }
                 self.trash_document(workspace, resource, created)?;
                 Ok(HostAnswer::written(Value::Null))

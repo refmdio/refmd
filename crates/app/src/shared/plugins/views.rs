@@ -411,6 +411,7 @@ impl<B: Hooks> Workbench<B> {
             h_flex()
                 .id(SharedString::from(format!("plugin-view-header-{instance}")))
                 .test_support()
+                .flex_shrink_0()
                 .w_full()
                 .items_center()
                 .justify_between()
@@ -524,7 +525,14 @@ impl<B: Hooks> Workbench<B> {
                 .size_full()
                 .children(bar)
                 .children(header)
-                .child(div().flex_1().min_h_0().w_full().child(view.clone()))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .overflow_hidden()
+                        .child(view.clone()),
+                )
                 .into_any_element()
         } else {
             div()
@@ -549,7 +557,14 @@ impl<B: Hooks> Workbench<B> {
                 .size_full()
                 .children(bar)
                 .children(header)
-                .child(div().flex_1().min_h_0().w_full().child(view.clone()))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .overflow_hidden()
+                        .child(view.clone()),
+                )
                 .into_any_element()
         } else {
             div()
@@ -561,25 +576,179 @@ impl<B: Hooks> Workbench<B> {
         })
     }
 
+    /// Host-owned, non-overrideable attribution badge rendered above third-party
+    /// plugin dialogs and fullscreen overlays so a plugin cannot spoof RefMD's
+    /// own authentication, recovery, or permission prompts (threat model N20).
+    pub(crate) fn render_third_party_attribution(
+        plugin_id: &str,
+        plugin_name: &str,
+        cx: &App,
+    ) -> AnyElement {
+        use gpui_kit::assets::IconName;
+        use gpui_kit::component::label::Label;
+        use gpui_kit::component::{ActiveTheme as _, Icon, h_flex};
+        let clean_name = super::view::sanitize_chrome_text(plugin_name, 64);
+        let clean_id = super::view::sanitize_chrome_text(plugin_id, 64);
+        let label = if clean_name.is_empty() || clean_name == clean_id {
+            clean_id.clone()
+        } else {
+            format!("{clean_name} ({clean_id})")
+        };
+        h_flex()
+            .id(SharedString::from(format!(
+                "plugin-attribution-{plugin_id}"
+            )))
+            .test_support()
+            .flex_shrink_0()
+            .w_full()
+            .items_center()
+            .gap_2()
+            .px_2p5()
+            .py_1()
+            .rounded(cx.theme().radius)
+            .border_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().secondary)
+            .child(
+                Icon::new(IconName::Puzzle)
+                    .size(px(13.))
+                    .text_color(cx.theme().muted_foreground),
+            )
+            .child(
+                Label::new(crate::i18n::tr("plugins.third_party_badge"))
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(cx.theme().foreground),
+            )
+            .child(
+                div().flex_1().min_w_0().overflow_hidden().child(
+                    Label::new(label)
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .truncate(),
+                ),
+            )
+            .into_any_element()
+    }
+
     /// A plugin's full-screen view over the whole window; Escape returns to
-    /// the window (section 6.18).
+    /// the window (section 6.18). Third-party plugins always show a protected
+    /// host attribution chrome bar (threat model N20).
     pub(crate) fn render_fullscreen(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        use gpui_kit::assets::IconName as AssetIconName;
         use gpui_kit::component::button::{Button, ButtonVariants as _};
-        use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, v_flex};
+        use gpui_kit::component::label::Label;
+        use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_flex};
         use gpui_kit::prelude::FluentBuilder as _;
         let view = self.plugins.fullscreen.as_ref()?;
-        let close_btn = Button::new("close-plugin-fullscreen")
-            .ghost()
-            .small()
-            .icon(IconName::Close)
-            .tooltip(crate::i18n::tr("common.close"))
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.plugins.fullscreen = None;
-                cx.notify();
-            }))
-            .into_any_element();
-        let header =
-            Self::render_plugin_view_header_with_trailing(view, true, None, Some(close_btn), cx);
+        let (is_official, plugin_id, plugin_name, dynamic_title) = {
+            let read = view.read(cx);
+            (
+                read.is_official(),
+                read.plugin().to_owned(),
+                read.plugin_display_name().to_owned(),
+                read.title().filter(|t| !t.is_empty()).map(str::to_owned),
+            )
+        };
+        let header = if !is_official {
+            let buttons = Self::render_plugin_action_buttons(view, "plugin-action", false, cx);
+            let clean_name = super::view::sanitize_chrome_text(&plugin_name, 64);
+            let clean_id = super::view::sanitize_chrome_text(&plugin_id, 64);
+            let source_label = if clean_name.is_empty() || clean_name == clean_id {
+                clean_id.clone()
+            } else {
+                format!("{clean_name} ({clean_id})")
+            };
+            Some(
+                h_flex()
+                    .id(SharedString::from(format!(
+                        "plugin-fullscreen-attribution-{plugin_id}"
+                    )))
+                    .test_support()
+                    .flex_shrink_0()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .px_3()
+                    .py_1p5()
+                    .bg(cx.theme().secondary)
+                    .border_b_1()
+                    .border_color(cx.theme().border)
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                Icon::new(AssetIconName::Puzzle)
+                                    .size(px(14.))
+                                    .text_color(cx.theme().muted_foreground),
+                            )
+                            .child(
+                                Label::new(crate::i18n::tr("plugins.third_party_badge"))
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(cx.theme().foreground),
+                            )
+                            .child(
+                                div().min_w_0().overflow_hidden().child(
+                                    Label::new(source_label)
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .truncate(),
+                                ),
+                            )
+                            .when_some(dynamic_title, |row, title| {
+                                row.child(
+                                    Label::new("·")
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground),
+                                )
+                                .child(
+                                    div().min_w_0().overflow_hidden().child(
+                                        Label::new(title)
+                                            .text_sm()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .truncate(),
+                                    ),
+                                )
+                            }),
+                    )
+                    .child(
+                        h_flex()
+                            .flex_shrink_0()
+                            .items_center()
+                            .gap_1()
+                            .children(buttons)
+                            .child(
+                                Button::new("close-plugin-fullscreen")
+                                    .ghost()
+                                    .small()
+                                    .icon(IconName::Close)
+                                    .label(crate::i18n::tr("plugins.exit_fullscreen"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.plugins.fullscreen = None;
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                    .into_any_element(),
+            )
+        } else {
+            let close_btn = Button::new("close-plugin-fullscreen")
+                .ghost()
+                .small()
+                .icon(IconName::Close)
+                .tooltip(crate::i18n::tr("common.close"))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.plugins.fullscreen = None;
+                    cx.notify();
+                }))
+                .into_any_element();
+            Self::render_plugin_view_header_with_trailing(view, true, None, Some(close_btn), cx)
+        };
         let has_header = header.is_some();
         Some(
             v_flex()
@@ -596,7 +765,14 @@ impl<B: Hooks> Workbench<B> {
                     }
                 }))
                 .children(header)
-                .child(div().flex_1().min_h_0().w_full().child(view.clone()))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .overflow_hidden()
+                        .child(view.clone()),
+                )
                 .when(!has_header, |this| {
                     this.child(
                         div().absolute().top_3().right_3().child(
@@ -655,6 +831,9 @@ impl<B: Hooks> Workbench<B> {
                                     )
                                 });
                                 self.watch_view(&view, cx);
+                                self.refresh_plugin_view_attachments(
+                                    workspace, resource, &view, cx,
+                                );
                                 self.plugins.fullscreen = Some(view);
                                 cx.notify();
                             } else {

@@ -1152,17 +1152,20 @@ The client tells a plugin that declares them what happens, with `event`:
 - `folder.opened`: section 6.15.
 
 The request gives the plugin the workspace shown, and the document the
-event is about, which it may read and keep plugin data in, as for a
-document given in any request (section 3). The plugin answers `null`; what
-it changes is sent, and it opens nothing, except in `workspace.opened` and
-`folder.opened` (section 2.4).
+event is about, which it may keep plugin data in. Reading or editing the
+document's text requires `documents:read` or `documents:write` on that
+workspace unless the document is of one of the plugin's own types. The plugin
+answers `null`; what it changes is sent, and it opens nothing, except in
+`workspace.opened` and `folder.opened` (section 2.4).
 
 ### 6.18 Full screen
 
 `workspace.open` with `place` `fullscreen` shows a view of the plugin's own,
 a document of its type, or a preview over the whole window, as slides being
-presented; Escape returns to the window. Keys reach the view through
-`data-keys` (section 5.4), as the arrow keys that move between slides.
+presented; Escape returns to the window. Third-party full-screen views always
+show a host-owned attribution bar identifying the plugin with an exit control.
+Keys reach the view through `data-keys` (section 5.4), as the arrow keys that
+move between slides.
 
 ### 6.19 Attachment viewers
 
