@@ -317,27 +317,25 @@ pub async fn prepare_with_theme(
         None => Vec::new(),
     };
     let drawn = match &renderer {
-        Some(renderer) if !blocks.is_empty() => {
-            wait_for_rendered_blocks(
-                &blocks,
-                renderer,
-                &theme,
-                diagram_bg,
-                false,
-                RENDER_STEPS,
-                RENDER_STEP,
-                cx,
-            )
-            .await
-            .into_iter()
-            .map(|res| {
-                res.and_then(|asset| match asset {
-                    RenderedAsset::Png(png) => Ok(png),
-                    RenderedAsset::Svg(_) => Err("the drawing isn't PNG".to_owned()),
-                })
+        Some(renderer) if !blocks.is_empty() => wait_for_rendered_blocks(
+            &blocks,
+            renderer,
+            &theme,
+            diagram_bg,
+            false,
+            RENDER_STEPS,
+            RENDER_STEP,
+            cx,
+        )
+        .await
+        .into_iter()
+        .map(|res| {
+            res.and_then(|asset| match asset {
+                RenderedAsset::Png(png) => Ok(png),
+                RenderedAsset::Svg(_) => Err("the drawing isn't PNG".to_owned()),
             })
-            .collect()
-        }
+        })
+        .collect(),
         _ => vec![Err("not drawn".to_owned()); blocks.len()],
     };
     let drawn = blocks.into_iter().zip(drawn).collect();

@@ -89,39 +89,35 @@ impl Engine {
         // Events of this device that the server has not stored yet.
         append_pending_comment_events(self.store().connection(), workspace, resource, &mut events)?;
 
-        let folded = fold_comment_events(
-            &document,
-            events,
-            |event| {
-                let header = &event.tbs.header;
-                let Some(key) = document::resource_key(
-                    self.store().connection(),
-                    workspace,
-                    resource,
-                    header.key_version,
-                )?
-                else {
-                    return Ok(None);
-                };
-                let (signing_key, author) = if header.signer.certificate == own_certificate {
-                    (own_key.clone(), own)
-                } else {
-                    match context.signer(&header.signer) {
-                        Ok(signer) => (
-                            signer.signing_key.clone(),
-                            match signer.principal {
-                                Principal::Account(account) => Some(account),
-                                Principal::Guest { .. } => None,
-                            },
-                        ),
-                        Err(_) => return Ok(None),
-                    }
-                };
-                Ok(open_comment_event(event, &signing_key, &key)
-                    .ok()
-                    .map(|body| (body, author)))
-            },
-        )?;
+        let folded = fold_comment_events(&document, events, |event| {
+            let header = &event.tbs.header;
+            let Some(key) = document::resource_key(
+                self.store().connection(),
+                workspace,
+                resource,
+                header.key_version,
+            )?
+            else {
+                return Ok(None);
+            };
+            let (signing_key, author) = if header.signer.certificate == own_certificate {
+                (own_key.clone(), own)
+            } else {
+                match context.signer(&header.signer) {
+                    Ok(signer) => (
+                        signer.signing_key.clone(),
+                        match signer.principal {
+                            Principal::Account(account) => Some(account),
+                            Principal::Guest { .. } => None,
+                        },
+                    ),
+                    Err(_) => return Ok(None),
+                }
+            };
+            Ok(open_comment_event(event, &signing_key, &key)
+                .ok()
+                .map(|body| (body, author)))
+        })?;
         Ok(folded
             .into_iter()
             .map(|thread| CommentThread {

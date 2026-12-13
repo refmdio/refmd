@@ -324,11 +324,10 @@ fn run(cli: Cli) -> Result<Report, CliError> {
                 commands::workspace_leave(remote, &workspace)
             })
         }
-        Command::Workspace(WorkspaceCommand::Members { workspace, read }) => {
-            context.read_with(&read, |remote| {
+        Command::Workspace(WorkspaceCommand::Members { workspace, read }) => context
+            .read_with(&read, |remote| {
                 commands::workspace_members(remote, &workspace)
-            })
-        }
+            }),
         Command::Workspace(WorkspaceCommand::PromoteOwner { workspace, account }) => {
             change(&context, &Change { offline: false }, |remote| {
                 commands::workspace_promote_owner(remote, &workspace, &account)
@@ -416,11 +415,10 @@ fn run(cli: Cli) -> Result<Report, CliError> {
             path,
             change: options,
         } => change(&context, &options, |remote| commands::rm(remote, &path)),
-        Command::Trash(TrashCommand::List { workspace, read }) => {
-            context.read_with(&read, |remote| {
+        Command::Trash(TrashCommand::List { workspace, read }) => context
+            .read_with(&read, |remote| {
                 commands::trash_list(remote, workspace.as_deref())
-            })
-        }
+            }),
         Command::Trash(TrashCommand::Restore {
             path,
             change: options,

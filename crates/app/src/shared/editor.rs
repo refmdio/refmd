@@ -176,7 +176,6 @@ impl<B: Backend> DocumentEditor<B> {
     pub fn set_paste_handler(&mut self, handler: PasteHandler) {
         self.paste_handler = Some(handler);
     }
-
 }
 
 impl<B: Backend> DocumentEditor<B> {

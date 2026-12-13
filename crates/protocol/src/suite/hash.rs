@@ -36,11 +36,7 @@ pub fn hkdf_sha384(
 
 /// PBKDF2-HMAC-SHA256 deriving a 32-byte key (used for password-protected share
 /// link URLs).
-pub fn pbkdf2_hmac_sha256(
-    password: &[u8],
-    salt: &[u8],
-    iterations: u32,
-) -> Zeroizing<[u8; 32]> {
+pub fn pbkdf2_hmac_sha256(password: &[u8], salt: &[u8], iterations: u32) -> Zeroizing<[u8; 32]> {
     type HmacSha256 = hmac::Hmac<Sha256>;
     let mut mac = HmacSha256::new_from_slice(password).expect("HMAC accepts keys of any length");
     mac.update(salt);
@@ -48,7 +44,8 @@ pub fn pbkdf2_hmac_sha256(
     let mut u: [u8; 32] = mac.finalize().into_bytes().into();
     let mut out = Zeroizing::new(u);
     for _ in 1..iterations {
-        let mut mac = HmacSha256::new_from_slice(password).expect("HMAC accepts keys of any length");
+        let mut mac =
+            HmacSha256::new_from_slice(password).expect("HMAC accepts keys of any length");
         mac.update(&u);
         u = mac.finalize().into_bytes().into();
         for (dst, src) in out.iter_mut().zip(u.iter()) {

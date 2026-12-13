@@ -260,7 +260,6 @@ impl<B: Manage> AccountPanel<B> {
         });
     }
 
-
     pub(super) fn render_delete_account(&self, cx: &mut Context<Self>) -> AnyElement {
         let muted = cx.theme().muted_foreground;
         let ready = self.delete_account_ready(cx);

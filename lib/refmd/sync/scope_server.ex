@@ -573,10 +573,12 @@ defmodule Refmd.Sync.ScopeServer do
 
   defp subscribe_accounts(state, accounts) do
     new = MapSet.difference(accounts, state.subscribed)
+
     Enum.each(
       new,
       &Phoenix.PubSub.subscribe(Refmd.PubSub, Refmd.Sync.Memberships.account_log_topic(&1))
     )
+
     %{state | subscribed: MapSet.union(state.subscribed, new)}
   end
 

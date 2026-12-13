@@ -239,4 +239,3 @@ fn is_loopback_host(host: &str) -> bool {
     };
     matches!(name, "localhost" | "::1") || name.starts_with("127.") && name.split('.').count() == 4
 }
-

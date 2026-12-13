@@ -2,8 +2,8 @@
 
 use std::rc::Rc;
 
-use gpui_kit::component::input::TextDecoration;
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::input::TextDecoration;
 use gpui_kit::*;
 
 use super::{DisplayMotionResolver, DocumentEditor, EditorEvent, position};
@@ -31,7 +31,10 @@ impl<B: Backend> DocumentEditor<B> {
         if let Some(rt) = &self.nvim {
             if self.nvim_ready && !self.pending {
                 let text = self.body.read(cx).value().to_string();
-                let pos = crate::shared::nvim::byte_offset_to_nvim_pos(&text, self.body.read(cx).cursor());
+                let pos = crate::shared::nvim::byte_offset_to_nvim_pos(
+                    &text,
+                    self.body.read(cx).cursor(),
+                );
                 rt.switch_document(&self.resource.encode(), &text, Some(pos));
             }
             let mut wake = rt.subscribe_wake();
@@ -151,7 +154,8 @@ impl<B: Backend> DocumentEditor<B> {
             && self.nvim_ready
         {
             let text = self.body.read(cx).value().to_string();
-            let (line, col) = crate::shared::nvim::byte_offset_to_nvim_pos(&text, offset.min(text.len()));
+            let (line, col) =
+                crate::shared::nvim::byte_offset_to_nvim_pos(&text, offset.min(text.len()));
             rt.set_cursor(line, col);
         }
     }
@@ -303,9 +307,10 @@ impl<B: Backend> DocumentEditor<B> {
                     self.nvim_state.line,
                     self.nvim_state.col,
                 );
-                for range in
-                    crate::shared::nvim::search_match_byte_ranges(&text, &self.nvim_state.search_matches)
-                {
+                for range in crate::shared::nvim::search_match_byte_ranges(
+                    &text,
+                    &self.nvim_state.search_matches,
+                ) {
                     let active = cursor_off >= range.start && cursor_off < range.end;
                     decorations.push(TextDecoration::new(
                         range,
@@ -353,7 +358,8 @@ impl<B: Backend> DocumentEditor<B> {
             && !self.pending
         {
             let text = self.body.read(cx).value().to_string();
-            let pos = crate::shared::nvim::byte_offset_to_nvim_pos(&text, self.body.read(cx).cursor());
+            let pos =
+                crate::shared::nvim::byte_offset_to_nvim_pos(&text, self.body.read(cx).cursor());
             rt.switch_document(&self.resource.encode(), &text, Some(pos));
         }
     }
@@ -529,7 +535,8 @@ impl<B: Backend> DocumentEditor<B> {
                     let (line, col) = (state.line, state.col);
                     self.nvim_state = state;
                     let was_insert = matches!(prev_mode, crate::shared::nvim::NvimMode::Insert);
-                    let is_insert = matches!(self.nvim_state.mode, crate::shared::nvim::NvimMode::Insert);
+                    let is_insert =
+                        matches!(self.nvim_state.mode, crate::shared::nvim::NvimMode::Insert);
                     if !is_insert {
                         self.nvim_insert_pending_keys = 0;
                     }
@@ -611,7 +618,8 @@ impl<B: Backend> DocumentEditor<B> {
             // Reconcile focus AFTER any `body.set_value` / `set_cursor_position`
             // calls (which focus `body` internally).
             if self.nvim_ready && source_focused {
-                let is_insert = matches!(self.nvim_state.mode, crate::shared::nvim::NvimMode::Insert);
+                let is_insert =
+                    matches!(self.nvim_state.mode, crate::shared::nvim::NvimMode::Insert);
                 if is_insert && !self.body.focus_handle(cx).is_focused(window) {
                     self.body.update(cx, |body, cx| body.focus(window, cx));
                 } else if !is_insert && self.body.focus_handle(cx).is_focused(window) {
@@ -621,7 +629,8 @@ impl<B: Backend> DocumentEditor<B> {
                 && external_focused
                 && let Some((outer, input)) = self.nvim_external_focus.clone()
             {
-                let is_insert = matches!(self.nvim_state.mode, crate::shared::nvim::NvimMode::Insert);
+                let is_insert =
+                    matches!(self.nvim_state.mode, crate::shared::nvim::NvimMode::Insert);
                 if is_insert && !input.is_focused(window) {
                     window.focus(&input, cx);
                 } else if !is_insert && !outer.is_focused(window) {
@@ -828,7 +837,8 @@ impl<B: Backend> DocumentEditor<B> {
     /// the caret sits on an empty line.
     pub(super) fn render_empty_line_nvim_cursor(&self, cx: &App) -> Option<AnyElement> {
         self.nvim.as_ref()?;
-        if !self.nvim_ready || matches!(self.nvim_state.mode, crate::shared::nvim::NvimMode::Insert) {
+        if !self.nvim_ready || matches!(self.nvim_state.mode, crate::shared::nvim::NvimMode::Insert)
+        {
             return None;
         }
         let body = self.body.clone();

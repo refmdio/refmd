@@ -134,9 +134,13 @@ pub fn run(
             }
         }
         ShareCommand::Comments { doc } => comments_report(session.engine(), doc.as_deref()),
-        ShareCommand::Comment { text, doc, thread } => {
-            comment_report(&mut session, timeout, doc.as_deref(), &text, thread.as_deref())
-        }
+        ShareCommand::Comment { text, doc, thread } => comment_report(
+            &mut session,
+            timeout,
+            doc.as_deref(),
+            &text,
+            thread.as_deref(),
+        ),
         ShareCommand::Mcp => {
             crate::mcp::share::serve(&mut session, timeout)?;
             Ok(Report {

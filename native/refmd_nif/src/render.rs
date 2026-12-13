@@ -46,16 +46,15 @@ fn font_resolver(fonts_dir: &str) -> &'static usvg::FontdbResolver {
         return resolver;
     }
     let dir = fonts_dir.to_owned();
-    let resolver: &'static usvg::FontdbResolver = Box::leak(Box::new(usvg::FontdbResolver::new(
-        move || {
+    let resolver: &'static usvg::FontdbResolver =
+        Box::leak(Box::new(usvg::FontdbResolver::new(move || {
             let mut db = usvg::fontdb::Database::new();
             if !dir.is_empty() {
                 load_fonts_from_dir(&mut db, Path::new(&dir));
             }
             db.set_sans_serif_family("IBM Plex Sans");
             db
-        },
-    )));
+        })));
     map.insert(fonts_dir.to_owned(), resolver);
     resolver
 }
@@ -75,8 +74,8 @@ pub(crate) fn svg_to_png(svg: &str, fonts_dir: &str) -> Result<Vec<u8>, String> 
     let size = tree.size();
     let width = size.width().ceil().clamp(1.0, 2400.0) as u32;
     let height = size.height().ceil().clamp(1.0, 2400.0) as u32;
-    let mut pixmap =
-        resvg::tiny_skia::Pixmap::new(width, height).ok_or_else(|| "invalid dimensions".to_owned())?;
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(width, height)
+        .ok_or_else(|| "invalid dimensions".to_owned())?;
     resvg::render(
         &tree,
         resvg::tiny_skia::Transform::identity(),

@@ -380,7 +380,10 @@ pub(crate) fn account_usage(context: &Context) -> Result<Report, CliError> {
 }
 
 /// `account sign-out-everywhere --yes`.
-pub(crate) fn account_sign_out_everywhere(context: &Context, yes: bool) -> Result<Report, CliError> {
+pub(crate) fn account_sign_out_everywhere(
+    context: &Context,
+    yes: bool,
+) -> Result<Report, CliError> {
     if !yes {
         return Err(CliError::usage(
             "pass --yes to sign out every device and delete local data",

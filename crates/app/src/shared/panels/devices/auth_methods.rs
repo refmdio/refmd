@@ -406,7 +406,11 @@ impl<B: Manage> AccountPanel<B> {
         .detach();
     }
 
-    pub(super) fn render_sign_in_methods(&self, info: &AuthMethods, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_sign_in_methods(
+        &self,
+        info: &AuthMethods,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = cx.theme().clone();
         let muted = theme.muted_foreground;
         let password_enabled = info.methods.iter().any(|m| m == "password");

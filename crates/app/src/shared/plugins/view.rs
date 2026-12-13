@@ -1634,14 +1634,7 @@ impl PluginView {
                 };
                 let count = element.children.len();
                 for (index, child) in element.children.iter().enumerate() {
-                    self.collect_spans(
-                        child,
-                        &inner,
-                        index == 0,
-                        index + 1 == count,
-                        out,
-                        cx,
-                    );
+                    self.collect_spans(child, &inner, index == 0, index + 1 == count, out, cx);
                 }
                 let content = out.text[start..].to_owned();
                 out.spans

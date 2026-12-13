@@ -663,7 +663,6 @@ pub enum Call {
     },
 }
 
-
 /// The answer to a request.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "reply", rename_all = "snake_case")]
@@ -881,7 +880,6 @@ pub enum Reply {
     },
 }
 
-
 /// A message of the worker.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -961,4 +959,3 @@ pub enum PresenceSender {
     /// A member as a guest sees it, with the name it calls itself.
     StatedMember { account: String, name: String },
 }
-

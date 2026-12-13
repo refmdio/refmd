@@ -316,7 +316,10 @@ impl Engine {
             .ok()?;
         let rows = statement
             .query_map(
-                rusqlite::params![workspace.0.to_vec(), ObjectType::GuestProfile.value() as i64],
+                rusqlite::params![
+                    workspace.0.to_vec(),
+                    ObjectType::GuestProfile.value() as i64
+                ],
                 |row| row.get::<_, Vec<u8>>(0),
             )
             .ok()?;

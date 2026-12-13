@@ -252,7 +252,10 @@ impl Plugin for PdfViewer {
                 }
                 Ok(state.view())
             }
-            _ => Err(Error::new("not_found", format!("unknown method `{method}`"))),
+            _ => Err(Error::new(
+                "not_found",
+                format!("unknown method `{method}`"),
+            )),
         }
     }
 }
@@ -327,12 +330,7 @@ mod tests {
         let mut state = PdfViewState::default();
         state.load_bytes("bad.pdf".into(), b"not a pdf".to_vec());
         assert!(state.error.is_some());
-        assert!(
-            state.view()["data"]["pages"]
-                .as_array()
-                .unwrap()
-                .is_empty()
-        );
+        assert!(state.view()["data"]["pages"].as_array().unwrap().is_empty());
     }
 
     #[test]

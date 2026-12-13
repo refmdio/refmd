@@ -334,8 +334,9 @@ impl Host for ClientHost {
 fn decode_response(fetched: sdk_host::FetchResponse) -> Result<HttpResponse, GitError> {
     let headers = fetched.header_pairs();
     let body = match fetched.body {
-        Some(body) => Base64::decode_vec(&body)
-            .map_err(|_| GitError::Host("invalid response body".into()))?,
+        Some(body) => {
+            Base64::decode_vec(&body).map_err(|_| GitError::Host("invalid response body".into()))?
+        }
         None => Vec::new(),
     };
     Ok(HttpResponse {

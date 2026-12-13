@@ -168,13 +168,13 @@ fn pack_plugin(
         }
     }
 
-    let style = match style_path {
-        Some(path) => Some(
-            fs::read_to_string(path)
-                .map_err(|e| CliError::failure(format!("could not read {}: {e}", path.display())))?,
-        ),
-        None => None,
-    };
+    let style =
+        match style_path {
+            Some(path) => Some(fs::read_to_string(path).map_err(|e| {
+                CliError::failure(format!("could not read {}: {e}", path.display()))
+            })?),
+            None => None,
+        };
 
     let mut locales = BTreeMap::new();
     if let Some(dir) = locales_dir {
@@ -197,13 +197,13 @@ fn pack_plugin(
         }
     }
 
-    let script = match script_path {
-        Some(path) => Some(
-            fs::read_to_string(path)
-                .map_err(|e| CliError::failure(format!("could not read {}: {e}", path.display())))?,
-        ),
-        None => None,
-    };
+    let script =
+        match script_path {
+            Some(path) => Some(fs::read_to_string(path).map_err(|e| {
+                CliError::failure(format!("could not read {}: {e}", path.display()))
+            })?),
+            None => None,
+        };
 
     let packed = pack_module(
         &wasm,

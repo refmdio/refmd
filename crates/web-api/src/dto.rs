@@ -537,7 +537,6 @@ pub enum AuditKind {
     ReplacedIdentityKey,
 }
 
-
 /// The settings of a workspace that its members change.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkspaceSettings {
@@ -573,4 +572,3 @@ pub enum Status {
     /// This device was revoked from another device and must wipe local data.
     Revoked,
 }
-
