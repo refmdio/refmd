@@ -434,6 +434,7 @@ impl Manage for Backend {
         if let Err(error) = self.require_connection() {
             return answer(Err(error));
         }
+        let password = settings.password;
         let options = refmd_engine::LinkOptions {
             expires: settings.expires,
             guest_limit: settings.guest_limit,
@@ -450,8 +451,27 @@ impl Manage for Backend {
                     now(),
                 )
                 .and_then(|link| {
-                    let url = engine.share_link_url(workspace.into(), link, self.label())?;
-                    Ok((ItemId::from(link), url.map(|url| url.to_string())))
+                    let url = match engine.share_link_url(workspace.into(), link, self.label())? {
+                        Some(url) => {
+                            let url_text = url.to_string();
+                            match password.as_deref().filter(|p| !p.is_empty()) {
+                                Some(pw) => {
+                                    let wrapped =
+                                        refmd_protocol::keys::ShareLinkUrl::parse(&url_text)
+                                            .and_then(|parsed| parsed.to_password_url(pw))
+                                            .map_err(|_| {
+                                                refmd_engine::Error::Internal(
+                                                    "password wrap failed",
+                                                )
+                                            })?;
+                                    Some((*wrapped).clone())
+                                }
+                                None => Some(url_text),
+                            }
+                        }
+                        None => None,
+                    };
+                    Ok((ItemId::from(link), url))
                 })
                 .map_err(|error| describe(&error))
         };
@@ -1059,6 +1079,76 @@ impl Manage for Backend {
 
     fn purge(&self, workspace: ItemId, resource: ItemId) -> Reply<()> {
         self.change(|engine| engine.purge_document(workspace.into(), resource.into()))
+    }
+
+    fn notifications(&self) -> Reply<Vec<refmd_web_api::NotificationItem>> {
+        use refmd_engine::NotificationKind;
+
+        let engine = self.engine();
+        let own = engine.account().ok().flatten();
+        let result = engine
+            .notifications()
+            .map(|items| {
+                items
+                    .into_iter()
+                    .map(|item| {
+                        let kind = match item.kind {
+                            NotificationKind::Mention => "mention",
+                            NotificationKind::Reply => "reply",
+                            NotificationKind::Share => "share",
+                            NotificationKind::DeviceAdded => "device_added",
+                            NotificationKind::DeviceRemoved => "device_removed",
+                            NotificationKind::KeysReplaced => "keys_replaced",
+                            NotificationKind::RemovedFromWorkspace => "removed_from_workspace",
+                            NotificationKind::WorkspaceDeleted => "workspace_deleted",
+                        }
+                        .to_owned();
+                        let is_own = item.account.is_some() && item.account == own;
+                        let who = item.account.map(|account| {
+                            engine.person_name(account).unwrap_or_else(|| {
+                                let short = crate::shared::text::short_id(&account.0);
+                                crate::i18n::tr_with("common.account_named", &[("short", &short)])
+                                    .to_string()
+                            })
+                        });
+                        let subject = match (item.workspace, item.resource) {
+                            (Some(ws), Some(res)) if res == ws => engine
+                                .workspace_name(ws)
+                                .unwrap_or_else(|| item.excerpt.clone()),
+                            (Some(ws), Some(res)) => engine
+                                .documents(ws)
+                                .ok()
+                                .and_then(|docs| docs.into_iter().find(|d| d.resource == res))
+                                .map(|d| crate::shared::text::display_title(&d.title))
+                                .unwrap_or_default(),
+                            _ => String::new(),
+                        };
+                        refmd_web_api::NotificationItem {
+                            id: item.id,
+                            kind,
+                            workspace: item.workspace.map(|w| refmd_web_api::encode_id(&w.0)),
+                            resource: item.resource.map(|r| refmd_web_api::encode_id(&r.0)),
+                            has_comment: item.comment.is_some(),
+                            who,
+                            is_own,
+                            subject,
+                            excerpt: item.excerpt,
+                            at: item.at,
+                            read: item.read,
+                        }
+                    })
+                    .collect()
+            })
+            .map_err(|error| describe(&error));
+        answer(result)
+    }
+
+    fn mark_notifications_read(&self, ids: Vec<String>) -> Reply<()> {
+        let result = self
+            .engine()
+            .mark_notifications_read(&ids)
+            .map_err(|error| describe(&error));
+        answer(result)
     }
 }
 

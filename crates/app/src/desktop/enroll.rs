@@ -93,14 +93,6 @@ impl EnrollView {
         }
     }
 
-    pub fn progress(&self) -> &Enrolling {
-        &self.progress
-    }
-
-    pub fn error(&self) -> Option<&SharedString> {
-        self.error.as_ref()
-    }
-
     /// Shows what the session reports.
     pub fn on_session_event(&mut self, event: SessionEvent, cx: &mut Context<Self>) {
         match event {
@@ -160,7 +152,9 @@ impl EnrollView {
 
 impl Render for EnrollView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        use crate::shared::enrollment::{EnrollHandlers, EnrollProgress, render_enroll_screen};
+        use crate::shared::enrollment::{
+            EnrollHandlers, EnrollProgress, EnrollScreenProps, render_enroll_screen,
+        };
         if std::mem::take(&mut self.refocus) && !self.using_recovery_key {
             window.focus(&self.main_focus, cx);
         }
@@ -175,17 +169,19 @@ impl Render for EnrollView {
             },
         };
         render_enroll_screen(
-            tr("enroll.title"),
-            tr("enroll.hint"),
-            tr("enroll.added"),
-            tr("enroll.offline"),
-            progress,
-            &self.main_focus,
-            &self.recovery,
-            self.using_recovery_key,
-            false,
-            self.error.clone(),
-            self.reset.clone(),
+            EnrollScreenProps {
+                title: tr("enroll.title"),
+                hint: tr("enroll.hint"),
+                added_label: tr("enroll.added"),
+                offline_label: tr("enroll.offline"),
+                progress,
+                main_focus: &self.main_focus,
+                recovery_input: &self.recovery,
+                using_recovery_key: self.using_recovery_key,
+                restoring: false,
+                error: self.error.clone(),
+                reset: self.reset.clone(),
+            },
             EnrollHandlers {
                 on_ask_again: Box::new(cx.listener(|this, _, _, cx| this.ask_again(cx))),
                 on_back: Box::new(cx.listener(|this, _, _, cx| {

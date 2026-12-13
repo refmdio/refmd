@@ -502,8 +502,12 @@ impl Engine {
             )?;
             connection.execute(
                 "DELETE FROM objects WHERE scope_kind = 1 AND scope_id = ?1
-                 AND object_type = 30 AND stored_at < ?2",
-                params![workspace, cutoff],
+                 AND object_type = ?2 AND stored_at < ?3",
+                params![
+                    workspace,
+                    refmd_protocol::sync::ObjectType::Notification.value() as i64,
+                    cutoff,
+                ],
             )?;
         }
         Ok(())
@@ -597,15 +601,21 @@ impl Engine {
         let connection = self.store().connection();
         let mut statement = connection.prepare(
             "SELECT o.scope_id, o.stored_at, o.object FROM objects o
-             WHERE o.scope_kind = 1 AND o.object_type = 30 AND o.status = ?1",
+             WHERE o.scope_kind = 1 AND o.object_type = ?1 AND o.status = ?2",
         )?;
-        let rows = statement.query_map(params![crate::engine::Status::Accepted as i64], |row| {
-            Ok((
-                row.get::<_, Vec<u8>>(0)?,
-                row.get::<_, i64>(1)?,
-                row.get::<_, Vec<u8>>(2)?,
-            ))
-        })?;
+        let rows = statement.query_map(
+            params![
+                refmd_protocol::sync::ObjectType::Notification.value() as i64,
+                crate::engine::Status::Accepted as i64,
+            ],
+            |row| {
+                Ok((
+                    row.get::<_, Vec<u8>>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, Vec<u8>>(2)?,
+                ))
+            },
+        )?;
         let mut opened: Vec<(Hash, Id, NotificationBody, Option<Id>, i64)> = Vec::new();
         let mut seen: BTreeSet<Hash> = BTreeSet::new();
         // Notifications whose comment has not arrived stay unopened and are
@@ -724,13 +734,14 @@ impl Engine {
         let connection = self.store().connection();
         let mut statement = connection.prepare(
             "SELECT object FROM objects WHERE scope_kind = 1 AND scope_id = ?1
-             AND resource = ?2 AND object_type = 28 AND status = ?3 ORDER BY position",
+             AND resource = ?2 AND object_type = ?3 AND status = ?4 ORDER BY position",
         )?;
         let rows = statement.query_map(
             params![
                 workspace.0.to_vec(),
                 resource.0.to_vec(),
-                crate::engine::Status::Accepted as i64
+                refmd_protocol::sync::ObjectType::CommentEvent.value() as i64,
+                crate::engine::Status::Accepted as i64,
             ],
             |row| row.get::<_, Vec<u8>>(0),
         )?;

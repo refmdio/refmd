@@ -1150,6 +1150,7 @@ fn share_links_carry_their_guest_limit_and_invitee() {
             expires: None,
             guest_limit: Some(1),
             invitee_name: Some("Ada".into()),
+            password: None,
         },
     ))
     .ok();

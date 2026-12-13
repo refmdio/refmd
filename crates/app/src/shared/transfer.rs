@@ -114,6 +114,7 @@ pub trait Transfer: Backend {
     /// Imports files or folders dropped from the system, as [`Transfer::import`]
     /// does those the user picks. A client that is given no paths, as in a
     /// browser, imports nothing.
+    #[cfg(any(not(target_arch = "wasm32"), test))]
     fn import_paths(
         self: std::rc::Rc<Self>,
         _workspace: ItemId,
@@ -473,6 +474,7 @@ pub fn start_import_zip<B: Hooks + Transfer>(
 
 /// Imports files or folders dropped from the system into the folder
 /// `parent`, or the workspace's top level.
+#[cfg(any(not(target_arch = "wasm32"), test))]
 pub fn import_dropped<B: Hooks + Transfer>(
     workbench: &mut Workbench<B>,
     parent: Option<ItemId>,
@@ -556,6 +558,7 @@ fn extension_of(name: &str) -> Option<String> {
 
 /// Returns the set of lowercase file extensions accepted by enabled import
 /// plugins (used by both desktop and web transfer backends).
+#[cfg(any(target_arch = "wasm32", test))]
 pub fn plugin_import_extensions(
     host: Option<&super::plugins::Host>,
 ) -> std::collections::BTreeSet<String> {
@@ -570,6 +573,7 @@ pub fn plugin_import_extensions(
 }
 
 /// Whether `name` has an extension handled by an enabled import plugin.
+#[cfg(any(target_arch = "wasm32", test))]
 pub fn is_plugin_import_file(name: &str, extensions: &std::collections::BTreeSet<String>) -> bool {
     extension_of(name).is_some_and(|ext| extensions.contains(&ext))
 }

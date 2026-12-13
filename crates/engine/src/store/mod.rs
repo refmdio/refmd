@@ -1,6 +1,6 @@
 //! The encrypted local database (docs/storage.md).
 
-mod schema;
+pub(crate) mod schema;
 
 use std::path::Path;
 

@@ -2,8 +2,6 @@
 //! and devices sheets, the trash, and the open document's comments, history,
 //! and attachments.
 
-use std::rc::Rc;
-
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
@@ -265,225 +263,16 @@ pub fn open_members<T: Transport>(
     this.open_workspace_dialog(Some("members"), window, cx);
 }
 
-/// Notifications panel for the web client (matching Desktop's `NotificationsPanel`).
-pub struct WebNotificationsPanel<T: Transport> {
-    backend: Rc<WebBackend<T>>,
-    items: Vec<refmd_web_api::NotificationItem>,
-}
-
-pub enum WebNotificationsEvent {
-    Open(refmd_web_api::NotificationItem),
-}
-
-impl<T: Transport> EventEmitter<WebNotificationsEvent> for WebNotificationsPanel<T> {}
-
-impl<T: Transport> WebNotificationsPanel<T> {
-    pub fn new(backend: Rc<WebBackend<T>>, cx: &mut Context<Self>) -> Self {
-        let mut panel = Self {
-            backend,
-            items: Vec::new(),
-        };
-        panel.refresh(cx);
-        panel
-    }
-
-    pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        let reply = self.backend.notifications();
-        crate::shared::backend::settle(self, cx, reply, |this, result, cx| {
-            if let Ok(items) = result {
-                this.items = items;
-                cx.notify();
-            }
-        });
-    }
-
-    fn mark_all_read(&mut self, cx: &mut Context<Self>) {
-        let ids: Vec<String> = self
-            .items
-            .iter()
-            .filter(|i| !i.read)
-            .map(|i| i.id.clone())
-            .collect();
-        if ids.is_empty() {
-            return;
-        }
-        let reply = self.backend.mark_notifications_read(ids);
-        crate::shared::backend::settle(self, cx, reply, |this, _, cx| {
-            this.refresh(cx);
-        });
-    }
-
-    fn open(&mut self, item: refmd_web_api::NotificationItem, cx: &mut Context<Self>) {
-        let reply = self.backend.mark_notifications_read(vec![item.id.clone()]);
-        crate::shared::backend::settle(self, cx, reply, |this, _, cx| {
-            this.refresh(cx);
-        });
-        cx.emit(WebNotificationsEvent::Open(item));
-    }
-
-    fn describe(item: &refmd_web_api::NotificationItem) -> String {
-        let who = if item.is_own {
-            tr("common.you").to_string()
-        } else {
-            item.who
-                .clone()
-                .unwrap_or_else(|| tr("notifications.a_guest").to_string())
-        };
-        let subject = if item.subject.trim().is_empty() {
-            tr("notifications.a_document").to_string()
-        } else {
-            item.subject.clone()
-        };
-        match item.kind.as_str() {
-            "mention" => tr_with(
-                "notifications.mention",
-                &[("who", &who), ("subject", &subject)],
-            )
-            .to_string(),
-            "reply" => tr_with(
-                "notifications.reply",
-                &[("who", &who), ("subject", &subject)],
-            )
-            .to_string(),
-            "share" => tr_with(
-                "notifications.share",
-                &[("who", &who), ("subject", &subject)],
-            )
-            .to_string(),
-            "device_added" => tr("notifications.device_added").to_string(),
-            "device_removed" => tr("notifications.device_removed").to_string(),
-            "keys_replaced" if item.is_own => tr("notifications.own_keys_replaced").to_string(),
-            "keys_replaced" => tr_with("notifications.keys_replaced", &[("who", &who)]).to_string(),
-            "removed_from_workspace" if item.excerpt.is_empty() => {
-                tr("notifications.removed_from_unnamed").to_string()
-            }
-            "removed_from_workspace" => tr_with(
-                "notifications.removed_from_workspace",
-                &[("name", &item.excerpt)],
-            )
-            .to_string(),
-            "workspace_deleted" if item.excerpt.is_empty() => {
-                tr("notifications.workspace_deleted_unnamed").to_string()
-            }
-            "workspace_deleted" => tr_with(
-                "notifications.workspace_deleted",
-                &[("name", &item.excerpt)],
-            )
-            .to_string(),
-            _ => item.excerpt.clone(),
-        }
-    }
-}
-
-impl<T: Transport> Render for WebNotificationsPanel<T> {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        use crate::shared::theme_parts::{Themed as _, panel_chain};
-        use gpui_kit::base::TestSupportExt as _;
-        use gpui_kit::component::ActiveTheme as _;
-        use gpui_kit::component::button::{Button, ButtonVariants as _};
-        use gpui_kit::component::label::Label;
-        use gpui_kit::component::{Sizable as _, h_flex, v_flex};
-        use gpui_kit::prelude::FluentBuilder as _;
-
-        let muted = cx.theme().muted_foreground;
-        let unread = self.items.iter().filter(|i| !i.read).count();
-        let items = self.items.clone();
-        v_flex()
-            .id("notifications-panel")
-            .themed(&panel_chain(false), cx)
-            .test_support()
-            .w_full()
-            .min_w_0()
-            .gap_3()
-            .when(unread > 0, |this| {
-                this.child(
-                    h_flex().justify_end().child(
-                        Button::new("mark-all-notifications-read")
-                            .ghost()
-                            .small()
-                            .label(tr("notifications.mark_all"))
-                            .on_click(cx.listener(|this, _, _, cx| this.mark_all_read(cx))),
-                    ),
-                )
-            })
-            .when(items.is_empty(), |this| {
-                this.child(
-                    Label::new(tr("notifications.empty"))
-                        .text_sm()
-                        .text_color(muted),
-                )
-            })
-            .children(items.into_iter().enumerate().map(|(index, item)| {
-                let sentence = Self::describe(&item);
-                let when = crate::shared::text::format_time(item.at);
-                let unread_item = !item.read;
-                let clicked = item.clone();
-                Button::new(("notification", index))
-                    .ghost()
-                    .w_full()
-                    .h_auto()
-                    .py_2()
-                    .px_3()
-                    .child(
-                        v_flex()
-                            .w_full()
-                            .gap_1()
-                            .items_start()
-                            .child(
-                                Label::new(sentence)
-                                    .text_sm()
-                                    .when(unread_item, |l| l.font_weight(FontWeight::SEMIBOLD)),
-                            )
-                            .child(Label::new(when).text_xs().text_color(muted)),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.open(clicked.clone(), cx);
-                    }))
-            }))
-    }
-}
-
 /// Opens the notifications dialog on the web client.
 pub fn open_notifications<T: Transport>(
     this: &mut Bench<T>,
     window: &mut Window,
     cx: &mut Context<Bench<T>>,
 ) {
-    use gpui_kit::component::WindowExt as _;
-
-    let panel = cx.new(|cx| WebNotificationsPanel::new(this.backend.clone(), cx));
-    let sub = cx.subscribe_in(&panel, window, |this, _, event, window, cx| {
-        let WebNotificationsEvent::Open(item) = event;
-        window.close_dialog(cx);
-        let ws = item
-            .workspace
-            .as_deref()
-            .and_then(refmd_web_api::decode_id)
-            .map(crate::shared::ItemId);
-        let res = item
-            .resource
-            .as_deref()
-            .and_then(refmd_web_api::decode_id)
-            .map(crate::shared::ItemId);
-        match item.kind.as_str() {
-            "mention" | "reply" | "share" => {
-                if let Some(workspace) = ws {
-                    this.select_workspace(workspace, cx);
-                    if let Some(resource) = res
-                        && resource != workspace
-                    {
-                        this.open_document(resource, window, cx);
-                    }
-                }
-            }
-            "removed_from_workspace" | "workspace_deleted" => {}
-            _ => open_devices(this, window, cx),
-        }
-    });
-    this.subscriptions.push(sub);
-    crate::shared::theme_parts::open_panel_dialog(
-        tr("notifications.title"),
-        panel.into(),
+    crate::shared::notifications::open_notifications_dialog(
+        this,
+        |_| {},
+        |this, window, cx| open_devices(this, window, cx),
         window,
         cx,
     );

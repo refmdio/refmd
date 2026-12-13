@@ -36,6 +36,7 @@ impl IncompatibleView {
     }
 
     /// Whether the removal was confirmed and is under way.
+    #[cfg(test)]
     pub fn removing(&self) -> bool {
         self.removing
     }

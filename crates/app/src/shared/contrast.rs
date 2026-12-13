@@ -30,6 +30,7 @@ impl Adjustment {
     }
 
     /// The theme's color.
+    #[cfg(test)]
     pub fn before(&self) -> Hsla {
         self.before
     }

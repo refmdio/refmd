@@ -2466,7 +2466,7 @@ fn shows_a_mention_and_opens_its_document(cx: &mut TestAppContext) {
         let index = panel
             .items()
             .iter()
-            .position(|item| item.kind == NotificationKind::Mention)
+            .position(|item| item.kind == "mention")
             .unwrap();
         (index, panel.describe(&panel.items()[index]))
     });

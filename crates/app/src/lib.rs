@@ -2,9 +2,14 @@
 //! client's shell in the browser.
 
 #[cfg(not(target_arch = "wasm32"))]
-pub mod desktop;
-pub mod i18n;
-pub mod shared;
+pub(crate) mod desktop;
+pub(crate) mod i18n;
+pub(crate) mod shared;
+
+#[cfg(not(target_arch = "wasm32"))]
+pub use shared::icons::DesktopAssets;
+pub use shared::icons::AppIcons;
+pub use shared::plugins::icon::load as load_plugin_icon;
 
 // The interface's messages, one catalog per language (locales/<tag>.yml),
 // with English for any missing.

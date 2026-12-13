@@ -207,12 +207,6 @@ impl Vocabulary {
         }
     }
 
-    /// The vocabulary with more names, such as those a plugin declares.
-    pub fn with_names(mut self, names: impl IntoIterator<Item = String>) -> Self {
-        self.names.extend(names);
-        self
-    }
-
     pub fn knows(&self, name: &str) -> bool {
         self.names.contains(name)
     }
@@ -371,8 +365,6 @@ pub enum Issue {
     Property(String),
     /// A value that is not understood.
     Value(String),
-    /// A selector of a plugin's stylesheet outside the plugin's own views.
-    Outside(String),
     /// An at-rule, or a media query, the subset does not support.
     AtRule(String),
 }
@@ -395,8 +387,6 @@ impl StyleReport {
 /// A parsed stylesheet.
 #[derive(Clone, Debug, Default)]
 pub struct Stylesheet {
-    /// Distinguishes stylesheets, for caches of computed styles.
-    id: u64,
     /// Whether it is a plugin's, which takes lengths relative to the font
     /// size and the view.
     plugin: bool,
@@ -602,6 +592,7 @@ pub struct Variables {
 }
 
 impl Variables {
+    #[cfg(test)]
     pub fn new() -> Self {
         Self::default()
     }
@@ -889,9 +880,7 @@ impl Stylesheet {
                     .push((rule_index, selector_index));
             }
         }
-        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         Self {
-            id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             plugin: plugin.is_some(),
             rules,
             by_name,
@@ -901,12 +890,6 @@ impl Stylesheet {
 
     pub fn report(&self) -> &StyleReport {
         &self.report
-    }
-
-    /// The stylesheet's identity, distinct from every other parsed in this
-    /// run.
-    pub fn id(&self) -> u64 {
-        self.id
     }
 
     /// Whether a rule styles parts named `name`.
@@ -1985,10 +1968,6 @@ mod tests {
             stylesheet.style(&card, false, &none).border_radius,
             Some([8.; 4])
         );
-
-        // Names can be added to the vocabulary, as a plugin's would be.
-        let vocabulary = Vocabulary::version(1).with_names(["lane-title".to_owned()]);
-        assert!(Stylesheet::parse(text, &vocabulary).report().is_empty());
     }
 
     #[test]

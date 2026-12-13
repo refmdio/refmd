@@ -67,13 +67,14 @@ impl Engine {
         {
             let mut statement = self.store().connection().prepare(
                 "SELECT object FROM objects WHERE scope_kind = 1 AND scope_id = ?1
-                 AND resource = ?2 AND object_type = 28 AND status = ?3 ORDER BY position",
+                 AND resource = ?2 AND object_type = ?3 AND status = ?4 ORDER BY position",
             )?;
             let rows = statement.query_map(
                 params![
                     workspace.0.to_vec(),
                     resource.0.to_vec(),
-                    crate::engine::Status::Accepted as i64
+                    refmd_protocol::sync::ObjectType::CommentEvent.value() as i64,
+                    crate::engine::Status::Accepted as i64,
                 ],
                 |row| row.get::<_, Vec<u8>>(0),
             )?;
@@ -86,101 +87,63 @@ impl Engine {
             }
         }
         // Events of this device that the server has not stored yet.
-        for queued in outbox::pending(self.store().connection(), Scope::Workspace(workspace))? {
-            for object in &queued.submission.objects {
-                if let Ok(AnyObject::CommentEvent(event)) = object.parse()
-                    && event.tbs.header.resource == resource
-                    && !events.iter().any(|(stored, _)| stored == &event)
-                {
-                    events.push((event, true));
-                }
-            }
-        }
+        append_pending_comment_events(self.store().connection(), workspace, resource, &mut events)?;
 
-        let mut threads: Vec<CommentThread> = Vec::new();
-        let mut index: BTreeMap<Id, (usize, usize)> = BTreeMap::new();
-        for (event, pending) in events {
-            let header = &event.tbs.header;
-            let Some(key) = document::resource_key(
-                self.store().connection(),
-                workspace,
-                resource,
-                header.key_version,
-            )?
-            else {
-                continue;
-            };
-            let (signing_key, author) = if header.signer.certificate == own_certificate {
-                (own_key.clone(), own)
-            } else {
-                match context.signer(&header.signer) {
-                    Ok(signer) => (
-                        signer.signing_key.clone(),
-                        match signer.principal {
-                            Principal::Account(account) => Some(account),
-                            Principal::Guest { .. } => None,
-                        },
-                    ),
-                    Err(_) => continue,
-                }
-            };
-            let Ok(body) = open_comment_event(&event, &signing_key, &key) else {
-                continue;
-            };
-            let comment = event.tbs.comment;
-            match (event.tbs.kind, body) {
-                (CommentEventType::Post, Some(body)) => {
-                    let text = String::from_utf8_lossy(&body.text).into_owned();
-                    let entry = Comment {
-                        comment,
-                        author,
-                        text,
-                        created: body.created,
-                        edited: None,
-                        deleted: false,
-                        mine: author.is_some() && author == own,
-                        pending,
-                    };
-                    if let Some((thread, _)) = index.get(&body.thread).copied() {
-                        index.insert(comment, (thread, threads[thread].comments.len()));
-                        threads[thread].comments.push(entry);
-                    } else {
-                        index.insert(comment, (threads.len(), 0));
-                        let range = (!body.start.is_empty())
-                            .then(|| document.cursor_range(&body.start, &body.end))
-                            // A range that cannot be read is taken as deleted.
-                            .map(|range| range.unwrap_or(0..0));
-                        threads.push(CommentThread {
-                            thread: comment,
-                            comments: vec![entry],
-                            resolved: false,
-                            range,
-                        });
+        let folded = fold_comment_events(
+            &document,
+            events,
+            |event| {
+                let header = &event.tbs.header;
+                let Some(key) = document::resource_key(
+                    self.store().connection(),
+                    workspace,
+                    resource,
+                    header.key_version,
+                )?
+                else {
+                    return Ok(None);
+                };
+                let (signing_key, author) = if header.signer.certificate == own_certificate {
+                    (own_key.clone(), own)
+                } else {
+                    match context.signer(&header.signer) {
+                        Ok(signer) => (
+                            signer.signing_key.clone(),
+                            match signer.principal {
+                                Principal::Account(account) => Some(account),
+                                Principal::Guest { .. } => None,
+                            },
+                        ),
+                        Err(_) => return Ok(None),
                     }
-                }
-                (CommentEventType::Edit, Some(body)) => {
-                    if let Some((thread, position)) = index.get(&comment).copied() {
-                        let entry = &mut threads[thread].comments[position];
-                        entry.text = String::from_utf8_lossy(&body.text).into_owned();
-                        entry.edited = Some(body.created);
-                    }
-                }
-                (CommentEventType::Delete, None) => {
-                    if let Some((thread, position)) = index.get(&comment).copied() {
-                        let entry = &mut threads[thread].comments[position];
-                        entry.deleted = true;
-                        entry.text.clear();
-                    }
-                }
-                (kind @ (CommentEventType::Resolve | CommentEventType::Reopen), None) => {
-                    if let Some((thread, _)) = index.get(&comment).copied() {
-                        threads[thread].resolved = kind == CommentEventType::Resolve;
-                    }
-                }
-                _ => {}
-            }
-        }
-        Ok(threads)
+                };
+                Ok(open_comment_event(event, &signing_key, &key)
+                    .ok()
+                    .map(|body| (body, author)))
+            },
+        )?;
+        Ok(folded
+            .into_iter()
+            .map(|thread| CommentThread {
+                thread: thread.thread,
+                resolved: thread.resolved,
+                range: thread.range,
+                comments: thread
+                    .comments
+                    .into_iter()
+                    .map(|entry| Comment {
+                        comment: entry.comment,
+                        author: entry.author,
+                        text: entry.text,
+                        created: entry.created,
+                        edited: entry.edited,
+                        deleted: entry.deleted,
+                        mine: entry.author.is_some() && entry.author == own,
+                        pending: entry.pending,
+                    })
+                    .collect(),
+            })
+            .collect())
     }
 
     /// Posts a comment: a new thread on a range of the document's
@@ -422,6 +385,111 @@ pub(crate) fn queue_comment_event(
         return Err(Error::Refused(rejection.reason()));
     }
     Ok(())
+}
+
+pub(crate) struct FoldedComment<A> {
+    pub comment: Id,
+    pub author: A,
+    pub text: String,
+    pub created: Timestamp,
+    pub edited: Option<Timestamp>,
+    pub deleted: bool,
+    pub pending: bool,
+}
+
+pub(crate) struct FoldedThread<A> {
+    pub thread: Id,
+    pub comments: Vec<FoldedComment<A>>,
+    pub resolved: bool,
+    pub range: Option<std::ops::Range<usize>>,
+}
+
+/// Appends queued-but-unaccepted outbox comment events for `resource` onto
+/// `events`, deduplicating against already-stored events.
+pub(crate) fn append_pending_comment_events(
+    connection: &rusqlite::Connection,
+    workspace: Id,
+    resource: Id,
+    events: &mut Vec<(CommentEvent, bool)>,
+) -> Result<(), Error> {
+    for queued in outbox::pending(connection, Scope::Workspace(workspace))? {
+        for object in &queued.submission.objects {
+            if let Ok(AnyObject::CommentEvent(event)) = object.parse()
+                && event.tbs.header.resource == resource
+                && !events.iter().any(|(stored, _)| stored == &event)
+            {
+                events.push((event, true));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Folds chronological comment events (Post, Edit, Delete, Resolve, Reopen)
+/// into threads anchored against `document`, shared by member and guest views.
+pub(crate) fn fold_comment_events<A>(
+    document: &document::Document,
+    events: Vec<(CommentEvent, bool)>,
+    mut open: impl FnMut(&CommentEvent) -> Result<Option<(Option<CommentBody>, A)>, Error>,
+) -> Result<Vec<FoldedThread<A>>, Error> {
+    let mut threads: Vec<FoldedThread<A>> = Vec::new();
+    let mut index: BTreeMap<Id, (usize, usize)> = BTreeMap::new();
+    for (event, pending) in events {
+        let Some((body, author)) = open(&event)? else {
+            continue;
+        };
+        let comment = event.tbs.comment;
+        match (event.tbs.kind, body) {
+            (CommentEventType::Post, Some(body)) => {
+                let entry = FoldedComment {
+                    comment,
+                    author,
+                    text: String::from_utf8_lossy(&body.text).into_owned(),
+                    created: body.created,
+                    edited: None,
+                    deleted: false,
+                    pending,
+                };
+                if let Some((thread, _)) = index.get(&body.thread).copied() {
+                    index.insert(comment, (thread, threads[thread].comments.len()));
+                    threads[thread].comments.push(entry);
+                } else {
+                    index.insert(comment, (threads.len(), 0));
+                    let range = (!body.start.is_empty())
+                        .then(|| document.cursor_range(&body.start, &body.end))
+                        // A range that cannot be read is taken as deleted.
+                        .map(|range| range.unwrap_or(0..0));
+                    threads.push(FoldedThread {
+                        thread: comment,
+                        comments: vec![entry],
+                        resolved: false,
+                        range,
+                    });
+                }
+            }
+            (CommentEventType::Edit, Some(body)) => {
+                if let Some((thread, position)) = index.get(&comment).copied() {
+                    let entry = &mut threads[thread].comments[position];
+                    entry.text = String::from_utf8_lossy(&body.text).into_owned();
+                    entry.edited = Some(body.created);
+                }
+            }
+            (CommentEventType::Delete, None) => {
+                if let Some((thread, position)) = index.get(&comment).copied() {
+                    let entry = &mut threads[thread].comments[position];
+                    entry.deleted = true;
+                    entry.text.clear();
+                }
+            }
+            (kind @ (CommentEventType::Resolve | CommentEventType::Reopen), None) => {
+                if let Some((thread, _)) = index.get(&comment).copied() {
+                    threads[thread].resolved = kind == CommentEventType::Resolve;
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(threads)
 }
 
 #[cfg(test)]

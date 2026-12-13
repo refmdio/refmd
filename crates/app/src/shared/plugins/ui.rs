@@ -43,11 +43,6 @@ pub enum CommandTarget {
         document: Option<(ItemId, ItemId)>,
         link: String,
     },
-    /// An attachment and the document it is attached to.
-    Attachment {
-        document: (ItemId, ItemId),
-        attachment: String,
-    },
 }
 
 /// Something a plugin contributes that the user can do.
@@ -340,19 +335,6 @@ impl<B: Hooks> Workbench<B> {
                     params["document"] = doc.clone().into();
                     documents.push(doc);
                 }
-            }
-            (
-                CommandTarget::Attachment {
-                    document: (workspace, resource),
-                    attachment,
-                },
-                _,
-            ) => {
-                let doc = document_id(workspace, resource);
-                params["document"] = doc.clone().into();
-                params["attachment"] = attachment.clone().into();
-                documents.push(doc);
-                documents.push(attachment);
             }
             _ => {}
         }
@@ -1331,8 +1313,10 @@ impl<B: Hooks> Workbench<B> {
             crate::shared::export_context::diagram_bg_rgb(export_options.theme_mode, cx);
         let plugin_theme =
             crate::shared::export_context::plugin_render_theme(export_options.theme_mode, cx);
-        let fonts_fut =
-            is_pdf.then(|| crate::shared::export_context::collect_pdf_fonts(&title, &text, cx));
+        let fonts_fut = is_pdf.then(|| {
+            let combined = format!("{title}\n{text}");
+            crate::shared::export_context::collect_pdf_fonts(B::pdf_fallback_fonts(&combined, cx))
+        });
         let backend = self.backend.clone();
         let attachment_source = B::attachment_source(&self.backend);
         let block_renderer = (!is_text_only)

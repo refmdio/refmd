@@ -81,7 +81,6 @@ pub fn within(parent: &[PartName], part: PartName) -> Chain {
 #[derive(Default)]
 struct StyleCache {
     styles: RefCell<HashMap<(Chain, bool), Rc<PartStyle>>>,
-    plugin_styles: RefCell<HashMap<PluginKey, Rc<PartStyle>>>,
     fonts: RefCell<Option<HashSet<String>>>,
     adjustments: RefCell<Vec<RuleAdjustment>>,
 }
@@ -159,92 +158,25 @@ pub fn observe_rules(changed: fn(&mut App), cx: &mut App) {
     cx.observe_global::<StyleCache>(changed).detach();
 }
 
-/// A plugin's part: its name and attributes, such as `variant`.
-pub type PluginPart = (SharedString, Vec<(SharedString, SharedString)>);
-
-/// The key of a plugin part's computed style.
-type PluginKey = (Chain, Vec<PluginPart>, Option<u64>, bool);
-
-/// The style of the last of a plugin view's parts (themes section 10):
-/// `chain` is the client's parts down to `plugin-view[id]`, `parts` the
-/// plugin's own below it, by name with their attributes. The plugin's
-/// stylesheet applies first, then the theme's rules (the values of its
-/// settings among their variables); colors are measured, and raised when
-/// the user enforces the minimum contrast, as for the client's parts.
-/// Plugin views hold no protected parts.
-pub fn plugin_style_of(
-    chain: &[PartName],
-    parts: &[PluginPart],
-    plugin_sheet: Option<&Stylesheet>,
-    cx: &App,
-) -> Rc<PartStyle> {
-    let theme_sheet = Appearance::stylesheet(cx).filter(|sheet| !sheet.is_empty());
-    let plugin_sheet = plugin_sheet.filter(|sheet| !sheet.is_empty());
-    if (theme_sheet.is_none() && plugin_sheet.is_none()) || parts.is_empty() {
-        return Rc::new(PartStyle::default());
-    }
-    let dark = cx.theme_mode_is_dark();
-    let key: PluginKey = (
-        chain.to_vec(),
-        parts.to_vec(),
-        plugin_sheet.map(Stylesheet::id),
-        dark,
-    );
-    if let Some(cache) = cx.try_global::<StyleCache>()
-        && let Some(style) = cache.plugin_styles.borrow().get(&key)
-    {
-        return style.clone();
-    }
-    let attributes: Vec<Vec<(&str, &str)>> = chain
-        .iter()
-        .map(|part| {
-            part.attributes
-                .iter()
-                .map(|(name, value)| (*name, value.as_ref()))
-                .collect()
-        })
-        .chain(parts.iter().map(|(_, attributes)| {
-            attributes
-                .iter()
-                .map(|(name, value)| (name.as_ref(), value.as_ref()))
-                .collect()
-        }))
-        .collect();
-    let names: Vec<(&str, States)> = chain
-        .iter()
-        .map(|part| (part.name, part.states))
-        .chain(parts.iter().map(|(name, _)| (name.as_ref(), States::NONE)))
-        .collect();
-    let all: Vec<Part> = names
-        .iter()
-        .zip(&attributes)
-        .map(|((name, states), attributes)| Part::new(name).states(*states).attributes(attributes))
-        .collect();
-    let variables = Appearance::variables(cx);
-    let mut style = plugin_sheet
-        .map(|sheet| sheet.style(&all, dark, &variables))
-        .unwrap_or_default();
-    if let Some(theme) = &theme_sheet {
-        style.overlay(&theme.style(&all, dark, &variables));
-    }
+/// Applies the contrast requirement of themes section 8/10 to a computed
+/// plugin-view style and records any shortfall under `"plugin-view"`.
+pub(crate) fn check_plugin_contrast(style: &mut PartStyle, cx: &App) {
     let apply = Appearance::enforce_contrast(cx);
-    let shortfall = check_contrast(&mut style, chain, apply, cx);
-    let style = Rc::new(style);
-    if let Some(cache) = cx.try_global::<StyleCache>() {
-        if let Some(ratio) = shortfall {
-            let adjustment = RuleAdjustment {
-                part: PLUGIN_PART,
-                ratio,
-                applied: apply,
-            };
-            let mut adjustments = cache.adjustments.borrow_mut();
-            if !adjustments.contains(&adjustment) {
-                adjustments.push(adjustment);
-            }
+    let chain = [PartName::new("window"), PartName::new(PLUGIN_PART)];
+    let shortfall = check_contrast(style, &chain, apply, cx);
+    if let Some(ratio) = shortfall
+        && let Some(cache) = cx.try_global::<StyleCache>()
+    {
+        let adjustment = RuleAdjustment {
+            part: PLUGIN_PART,
+            ratio,
+            applied: apply,
+        };
+        let mut adjustments = cache.adjustments.borrow_mut();
+        if !adjustments.contains(&adjustment) {
+            adjustments.push(adjustment);
         }
-        cache.plugin_styles.borrow_mut().insert(key, style.clone());
     }
-    style
 }
 
 /// The name under which shortfalls in plugin views are listed.
@@ -878,20 +810,6 @@ pub fn refine(target: &mut StyleRefinement, style: &PartStyle, cx: &App) {
     }
 }
 
-/// The style of a part in a state, minus what it has without the state: the
-/// refinement to apply while the state holds.
-fn state_style(chain: &[PartName], state: States, cx: &App) -> Option<Rc<PartStyle>> {
-    let mut stated = chain.to_vec();
-    let last = stated.last_mut()?;
-    if last.states.with(state) == last.states {
-        return None;
-    }
-    last.states = last.states.with(state);
-    let style = style_of(&stated, cx);
-    let base = style_of(chain, cx);
-    (*style != *base).then_some(style)
-}
-
 /// Theme styles for elements that name their part.
 pub trait Themed: Styled + Sized {
     /// Applies the style the theme's rules give `chain`'s last part.
@@ -1108,27 +1026,6 @@ pub fn text_view(
     }
     view
 }
-
-/// Theme styles for interactive elements: also their `:hover` and `:active`
-/// rules, which GPUI applies while the pointer is over or pressing them.
-pub trait ThemedInteractive: Themed + StatefulInteractiveElement {
-    fn themed_interactive(self, chain: &[PartName], cx: &App) -> Self {
-        let mut element = self.themed(chain, cx);
-        if let Some(hover) = state_style(chain, States::HOVER, cx) {
-            let mut refinement = StyleRefinement::default();
-            refine(&mut refinement, &hover, cx);
-            element = element.hover(move |style| style.refined(refinement.clone()));
-        }
-        if let Some(active) = state_style(chain, States::ACTIVE, cx) {
-            let mut refinement = StyleRefinement::default();
-            refine(&mut refinement, &active, cx);
-            element = element.active(move |style| style.refined(refinement.clone()));
-        }
-        element
-    }
-}
-
-impl<T: Themed + StatefulInteractiveElement> ThemedInteractive for T {}
 
 /// The colors of protected surfaces (themes section 8): the theme's own,
 /// raised to the minimum contrast, whatever the theme and the user's
@@ -1535,6 +1432,7 @@ fn theme_button_legible(kind: SafeButton, cx: &App) -> bool {
 /// How a protected surface's button of `kind` is painted, as its text and
 /// its fills at rest, hovered, and pressed, which may be translucent over
 /// what is behind the button.
+#[cfg(test)]
 pub fn safe_button_look(kind: SafeButton, cx: &App) -> (Hsla, [Hsla; 3]) {
     if theme_button_legible(kind, cx)
         && let Some(look) = theme_button(kind, cx)
@@ -1634,7 +1532,7 @@ mod tests {
     use super::super::theme_package::testing::{archive, manifest};
     use super::super::theme_store::Source;
     use super::super::theme_style::States;
-    use super::{Chain, PartName, TEXT, adjustments, refine, state_style, style_of};
+    use super::{Chain, PartName, TEXT, adjustments, refine, style_of};
 
     #[derive(Default)]
     struct Memory(std::cell::RefCell<HashMap<String, Vec<u8>>>);
@@ -1780,9 +1678,6 @@ mod tests {
             let zoom = f32::from(Theme::global(cx).font_size) / 16.;
             assert_eq!(refinement.text.font_size, Some(px(20. * zoom).into()));
             assert!(refinement.background.is_some());
-            // The hover rule differs from the base: a refinement for it.
-            assert!(state_style(&tree_item(false), States::HOVER, cx).is_some());
-            assert!(state_style(&tree_item(false), States::ACTIVE, cx).is_none());
             // Computed once per chain.
             let again = style_of(&tree_item(true), cx);
             assert!(Rc::ptr_eq(&style, &again));
@@ -1933,44 +1828,6 @@ mod tests {
             );
             assert!(super::super::theme_fonts::reserved(super::PINNED_SANS));
             assert!(super::super::theme_fonts::reserved(super::PINNED_MONO));
-        });
-    }
-
-    #[gpui_kit::test]
-    async fn plugin_parts_take_the_plugin_sheet_then_the_theme(cx: &mut TestAppContext) {
-        use super::super::theme_style::{Stylesheet, Vocabulary};
-        use super::plugin_style_of;
-        with_style(
-            r#"plugin-view[id="org.example.kanban"] card { color: #123456 }"#,
-            cx,
-        )
-        .await;
-        let plugin = Stylesheet::parse_for_plugin(
-            r#"card[variant="badge"] { border-radius: 9px; color: #654321 }
-               sidebar { display: none }"#,
-            &Vocabulary::version(1),
-            "org.example.kanban",
-        );
-        cx.update(|cx| {
-            let chain = vec![
-                PartName::new("window"),
-                PartName::new("plugin-view").attribute("id", "org.example.kanban"),
-            ];
-            let parts = vec![("card".into(), vec![("variant".into(), "badge".into())])];
-            let style = plugin_style_of(&chain, &parts, Some(&plugin), cx);
-            // The plugin's radius, and the theme's color over the plugin's.
-            assert_eq!(style.border_radius, Some([9.; 4]));
-            let expected = super::super::theme_values::parse_color("#123456");
-            assert_eq!(style.color, expected);
-            // Computed once.
-            let again = plugin_style_of(&chain, &parts, Some(&plugin), cx);
-            assert!(Rc::ptr_eq(&style, &again));
-            // The plugin's sheet reaches nothing of the client's.
-            assert!(
-                style_of(&[PartName::new("window"), PartName::new("sidebar")], cx)
-                    .display
-                    .is_none()
-            );
         });
     }
 

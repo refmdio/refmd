@@ -482,6 +482,7 @@ impl NvimBridge {
         id
     }
 
+    #[cfg(test)]
     pub fn state(&self) -> &NvimState {
         &self.state
     }

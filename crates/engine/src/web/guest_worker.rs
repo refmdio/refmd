@@ -206,6 +206,7 @@ fn document(summary: crate::DocumentSummary) -> Document {
 pub fn handles(call: &Call) -> bool {
     match call {
         Call::OpenLink { .. }
+        | Call::UnlockLink { .. }
         | Call::GuestInfo
         | Call::SetDisplayName { .. }
         | Call::GuestComments { .. }
@@ -236,6 +237,13 @@ pub fn handles(call: &Call) -> bool {
 pub async fn answer(call: Call) -> Result<Reply, String> {
     match call {
         Call::OpenLink { url } => open_link(&url).await,
+        Call::UnlockLink { url, password } => {
+            refmd_protocol::keys::ShareLinkUrl::parse_with_password(&url, &password)
+                .map(|parsed| Reply::Url {
+                    url: Some((*parsed.to_url()).clone()),
+                })
+                .map_err(|_| "wrong password".into())
+        }
         Call::GuestInfo => info(),
         Call::SetDisplayName { name } => {
             let name = name.trim().to_owned();

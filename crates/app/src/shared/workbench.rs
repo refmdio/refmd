@@ -36,8 +36,8 @@ mod widgets;
 
 pub use route::AppRoute;
 pub use widgets::{
-    announcer, clear_announcement, clear_session_globals, language_menu, list_row, list_rows,
-    notify, section_heading, segment, segmented,
+    announcer, clear_session_globals, language_menu, list_row, list_rows, notify, section_heading,
+    segment, segmented,
 };
 
 pub enum WorkbenchEvent {
@@ -53,6 +53,7 @@ pub enum WorkbenchEvent {
     /// settings on an enrolled full device, with a new display name.
     ResetAccount(String),
     /// The active route changed; `replace` is true for initial normalization.
+    #[cfg(target_arch = "wasm32")]
     RouteChanged { route: AppRoute, replace: bool },
 }
 
@@ -251,8 +252,6 @@ pub trait Hooks: Backend + super::manage::Manage + super::comments::Comments + S
     }
 
     /// Shows new text in a view from [`Hooks::markdown_view`].
-    fn update_markdown_view(_view: &AnyView, _text: SharedString, _cx: &mut App) {}
-
     /// Updates the relative-path attachment map for a view from [`Hooks::markdown_view`].
     fn set_markdown_attachments(
         _view: &AnyView,
@@ -280,6 +279,15 @@ pub trait Hooks: Backend + super::manage::Manage + super::comments::Comments + S
         _cx: &mut App,
     ) -> Option<std::sync::Arc<dyn super::preview::BlockRenderer>> {
         None
+    }
+
+    /// Resolves platform-appropriate fallback font entries (e.g. CJK system
+    /// fonts on Desktop or on-demand font subsets on Web) for PDF export.
+    fn pdf_fallback_fonts(
+        _text: &str,
+        _cx: &mut App,
+    ) -> futures::future::LocalBoxFuture<'static, Vec<serde_json::Value>> {
+        Box::pin(futures::future::ready(Vec::new()))
     }
 
     /// Saves an attachment's contents, which the user agreed to write
@@ -647,6 +655,7 @@ impl<B: Hooks> Workbench<B> {
 
     /// Sets a deep-linked initial route (from the browser URL) to open once
     /// the workspace list has loaded.
+    #[cfg(target_arch = "wasm32")]
     pub fn set_initial_route(
         &mut self,
         route: AppRoute,
@@ -669,6 +678,7 @@ impl<B: Hooks> Workbench<B> {
 
     /// Applies a route from browser Back / Forward (`popstate`) without
     /// pushing a duplicate history entry.
+    #[cfg(target_arch = "wasm32")]
     pub fn navigate_route(&mut self, route: AppRoute, window: &mut Window, cx: &mut Context<Self>) {
         self.last_emitted_route = Some(route.clone());
         match route {
@@ -779,9 +789,13 @@ impl<B: Hooks> Workbench<B> {
         if self.last_emitted_route.as_ref() == Some(&route) {
             return;
         }
+        #[cfg(target_arch = "wasm32")]
         let replace = self.last_emitted_route.is_none();
         self.last_emitted_route = Some(route.clone());
+        #[cfg(target_arch = "wasm32")]
         cx.emit(WorkbenchEvent::RouteChanged { route, replace });
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = (route, cx);
     }
 
     pub(crate) fn active_plugin_view(
@@ -1007,6 +1021,7 @@ impl<B: Hooks> Workbench<B> {
             .is_none_or(|editor| editor.read(cx).editable())
     }
 
+    #[cfg(test)]
     pub fn workspaces(&self) -> &[WorkspaceItem] {
         &self.workspaces
     }
@@ -1015,6 +1030,7 @@ impl<B: Hooks> Workbench<B> {
         self.workspace
     }
 
+    #[cfg(test)]
     pub fn documents(&self) -> &[DocumentItem] {
         &self.documents
     }
@@ -1024,6 +1040,7 @@ impl<B: Hooks> Workbench<B> {
     }
 
     /// The titles of the current search results.
+    #[cfg(test)]
     pub fn result_titles(&self) -> Vec<String> {
         self.results
             .iter()
@@ -1031,16 +1048,9 @@ impl<B: Hooks> Workbench<B> {
             .collect()
     }
 
+    #[cfg(test)]
     pub fn search_input(&self) -> &Entity<InputState> {
         &self.search
-    }
-
-    pub fn status(&self) -> &Status {
-        &self.status
-    }
-
-    pub fn place(&self) -> Place {
-        self.place
     }
 
     /// Handles what the backend reports.

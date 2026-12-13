@@ -8,7 +8,6 @@
 use std::ops::Range;
 use std::rc::Rc;
 
-use crate::i18n::tr;
 use crate::shared::backend::{Backend, Reply};
 use crate::shared::model::ItemId;
 
@@ -24,6 +23,7 @@ pub enum Author {
     /// it.
     Guest { name: Option<String> },
     /// A member, whom the reader, a guest, does not see named.
+    #[cfg(any(target_arch = "wasm32", test))]
     Member,
 }
 
@@ -62,11 +62,7 @@ impl CommentThread {
     }
 }
 
-fn unsupported<T: 'static>() -> Reply<T> {
-    Box::pin(futures::future::ready(Err(
-        tr("manage.unavailable").to_string()
-    )))
-}
+use super::backend::unsupported;
 
 /// The comments of documents for members, which every method answers as
 /// unavailable until a client implements it.

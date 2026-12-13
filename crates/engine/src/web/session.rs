@@ -839,14 +839,7 @@ async fn handle(
                     join_workspace(context, client, joined, sender, workspace).await;
                 }
             }
-            let live_doc_only = matches!(scope, Scope::Workspace(_))
-                && !lost
-                && !changes.documents.is_empty()
-                && changes.workspaces.is_empty()
-                && changes.accounts.is_empty()
-                && !changes.account_messages
-                && changes.forks.is_empty();
-            if live_doc_only {
+            if changes.is_live_doc_only(scope, lost) {
                 // Deliver live document edits to the UI immediately before
                 // running background workspace maintenance.
                 context.changed(changes.clone());
@@ -862,18 +855,7 @@ async fn handle(
                 && !lost
             {
                 changes.extend(fetch_missing_accounts(context, client, joined, workspace).await?);
-                // A member's departure leaves a key replacement to the
-                // remaining members.
-                context.with(|engine| engine.replace_pending_keys(workspace, now()))?;
-                // Members this browser added are told once they are members.
-                context.with(|engine| engine.send_share_notifications(workspace, now()))?;
-                // This account's name reaches a workspace it joined.
-                context.with(|engine| engine.publish_display_name(workspace, now()))?;
-                // Documents that others added to a folder this browser shared
-                // are wrapped for its links.
-                context.with(|engine| engine.wrap_uncovered(workspace, now()))?;
-                // The audit key is recorded, replaced, and delivered.
-                context.with(|engine| engine.maintain_audit(workspace, now()))?;
+                context.with(|engine| engine.maintain_workspace(workspace, now()))?;
                 // A change refused for a conflict can be built again now.
                 if context.with(|engine| engine.has_outbox(scope))? {
                     flush_scope(context, client, joined, scope).await?;

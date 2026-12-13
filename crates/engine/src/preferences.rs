@@ -20,6 +20,8 @@ use crate::outbox;
 use crate::secrets::{self, name};
 use crate::{Error, Scope};
 
+pub use refmd_web_api::MAX_SYNCED_THEME_BYTES;
+
 /// All UI setting keys (without the `"ui."` prefix) synchronized across an
 /// account's full devices, in alphabetical order.
 pub const SYNCED_UI_SETTING_KEYS: [&str; 11] = [

@@ -43,7 +43,7 @@ impl GuestEngine {
     /// The comment threads of a shared document, in the order they started.
     pub fn comments(&self, resource: Id) -> Result<Vec<GuestThread>, Error> {
         use refmd_protocol::acceptance::Principal;
-        use refmd_protocol::content::{CommentEventType, open_comment_event};
+        use refmd_protocol::content::open_comment_event;
         if !self.anchored {
             return Ok(Vec::new());
         }
@@ -52,33 +52,30 @@ impl GuestEngine {
         let connection = self.store.connection();
         let text = document::load(connection, self.workspace, resource, &self.certificate_hash)?;
         let mut events = Vec::new();
-        for (_, object) in self.objects_with_status(Status::Accepted, Some(28))? {
+        for (_, object) in self.objects_with_status(
+            Status::Accepted,
+            Some(refmd_protocol::sync::ObjectType::CommentEvent.value()),
+        )? {
             if let Ok(AnyObject::CommentEvent(event)) = object.parse()
                 && event.tbs.header.resource == resource
             {
                 events.push((event, false));
             }
         }
-        for queued in outbox::pending(connection, Scope::Workspace(self.workspace))? {
-            for object in &queued.submission.objects {
-                if let Ok(AnyObject::CommentEvent(event)) = object.parse()
-                    && event.tbs.header.resource == resource
-                    && !events.iter().any(|(stored, _)| stored == &event)
-                {
-                    events.push((event, true));
-                }
-            }
-        }
+        crate::comments::append_pending_comment_events(
+            connection,
+            self.workspace,
+            resource,
+            &mut events,
+        )?;
         let names = self.guest_names()?;
         let own_key = SignaturePublicKey(self.signing.verifying_key());
-        let mut threads: Vec<GuestThread> = Vec::new();
-        let mut index: BTreeMap<Id, (usize, usize)> = BTreeMap::new();
-        for (event, pending) in events {
+        let folded = crate::comments::fold_comment_events(&text, events, |event| {
             let header = &event.tbs.header;
             let Some(key) =
                 document::resource_key(connection, self.workspace, resource, header.key_version)?
             else {
-                continue;
+                return Ok(None);
             };
             let mine = header.signer.certificate == self.certificate_hash;
             let (signing_key, member, guest_name) = if mine {
@@ -93,65 +90,39 @@ impl GuestEngine {
                             names.get(&certificate).cloned(),
                         ),
                     },
-                    Err(_) => continue,
+                    Err(_) => return Ok(None),
                 }
             };
-            let Ok(body) = open_comment_event(&event, &signing_key, &key) else {
-                continue;
-            };
-            let comment = event.tbs.comment;
-            match (event.tbs.kind, body) {
-                (CommentEventType::Post, Some(body)) => {
-                    let entry = GuestComment {
-                        comment,
-                        guest_name,
-                        member,
-                        text: String::from_utf8_lossy(&body.text).into_owned(),
-                        created: body.created,
-                        edited: None,
-                        deleted: false,
-                        mine,
-                        pending,
-                    };
-                    if let Some((thread, _)) = index.get(&body.thread).copied() {
-                        index.insert(comment, (thread, threads[thread].comments.len()));
-                        threads[thread].comments.push(entry);
-                    } else {
-                        index.insert(comment, (threads.len(), 0));
-                        let range = (!body.start.is_empty())
-                            .then(|| text.cursor_range(&body.start, &body.end))
-                            .map(|range| range.unwrap_or(0..0));
-                        threads.push(GuestThread {
-                            thread: comment,
-                            comments: vec![entry],
-                            resolved: false,
-                            range,
-                        });
-                    }
-                }
-                (CommentEventType::Edit, Some(body)) => {
-                    if let Some((thread, position)) = index.get(&comment).copied() {
-                        let entry = &mut threads[thread].comments[position];
-                        entry.text = String::from_utf8_lossy(&body.text).into_owned();
-                        entry.edited = Some(body.created);
-                    }
-                }
-                (CommentEventType::Delete, None) => {
-                    if let Some((thread, position)) = index.get(&comment).copied() {
-                        let entry = &mut threads[thread].comments[position];
-                        entry.deleted = true;
-                        entry.text.clear();
-                    }
-                }
-                (kind @ (CommentEventType::Resolve | CommentEventType::Reopen), None) => {
-                    if let Some((thread, _)) = index.get(&comment).copied() {
-                        threads[thread].resolved = kind == CommentEventType::Resolve;
-                    }
-                }
-                _ => {}
-            }
-        }
-        Ok(threads)
+            Ok(open_comment_event(event, &signing_key, &key)
+                .ok()
+                .map(|body| (body, (mine, member, guest_name))))
+        })?;
+        Ok(folded
+            .into_iter()
+            .map(|thread| GuestThread {
+                thread: thread.thread,
+                resolved: thread.resolved,
+                range: thread.range,
+                comments: thread
+                    .comments
+                    .into_iter()
+                    .map(|entry| {
+                        let (mine, member, guest_name) = entry.author;
+                        GuestComment {
+                            comment: entry.comment,
+                            guest_name,
+                            member,
+                            text: entry.text,
+                            created: entry.created,
+                            edited: entry.edited,
+                            deleted: entry.deleted,
+                            mine,
+                            pending: entry.pending,
+                        }
+                    })
+                    .collect(),
+            })
+            .collect())
     }
 
     /// Posts a comment at the comment or edit level: a new thread anchored at

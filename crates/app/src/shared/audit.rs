@@ -85,10 +85,6 @@ impl<B: Audit> AuditPanel<B> {
         panel
     }
 
-    pub fn workspace(&self) -> ItemId {
-        self.workspace
-    }
-
     /// The items shown now, after the filter.
     pub fn rows(&self) -> Vec<&AuditRow> {
         let Some(log) = &self.log else {
@@ -104,11 +100,8 @@ impl<B: Audit> AuditPanel<B> {
             .collect()
     }
 
-    pub fn error(&self) -> Option<&SharedString> {
-        self.error.as_ref()
-    }
-
     /// Shows only the items about one resource, or every item.
+    #[cfg(test)]
     pub fn set_filter(
         &mut self,
         resource: Option<ItemId>,

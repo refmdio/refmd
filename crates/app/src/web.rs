@@ -323,7 +323,7 @@ impl WebShell {
     }
 
     fn open_link(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
-        if refmd_protocol::keys::ShareLinkUrl::is_password_protected(&url) {
+        if refmd_web_api::is_password_protected_share_url(&url) {
             let password = cx.new(|cx| {
                 InputState::new(window, cx)
                     .masked(true)
@@ -379,18 +379,28 @@ impl WebShell {
         if entered.is_empty() {
             return;
         }
-        match refmd_protocol::keys::ShareLinkUrl::parse_with_password(&url, &entered) {
-            Ok(parsed) => {
-                let plain = (*parsed.to_url()).clone();
-                self.open_link(plain, window, cx);
-            }
-            Err(_) => {
-                if let Screen::UnlockLink { error, .. } = &mut self.screen {
-                    *error = Some(tr("share.unlock_wrong"));
-                    cx.notify();
+        let Some(bridge) = self.bridge() else {
+            return;
+        };
+        let request = bridge.call(Call::UnlockLink {
+            url,
+            password: entered,
+        });
+        self._tasks.push(cx.spawn_in(window, async move |this, cx| {
+            let result = request.await;
+            this.update_in(cx, |this, window, cx| match result {
+                Ok(Reply::Url { url: Some(plain) }) => {
+                    this.open_link(plain, window, cx);
                 }
-            }
-        }
+                _ => {
+                    if let Screen::UnlockLink { error, .. } = &mut this.screen {
+                        *error = Some(tr("share.unlock_wrong"));
+                        cx.notify();
+                    }
+                }
+            })
+            .ok();
+        }));
     }
 
     fn request_start(&mut self, call: Call, window: &mut Window, cx: &mut Context<Self>) {

@@ -651,6 +651,7 @@ pub(super) async fn answer(call: Call) -> Result<Reply, String> {
                         kind,
                         workspace: item.workspace.map(|w| encode_id(&w)),
                         resource: item.resource.map(|r| encode_id(&r)),
+                        has_comment: item.comment.is_some(),
                         who,
                         is_own,
                         subject,
@@ -1130,6 +1131,7 @@ pub(super) async fn answer(call: Call) -> Result<Reply, String> {
             expires,
             guest_limit,
             invitee_name,
+            password,
         } => {
             let (workspace, resource) = (id(&workspace)?, id(&resource)?);
             let host = host()?;
@@ -1145,10 +1147,24 @@ pub(super) async fn answer(call: Call) -> Result<Reply, String> {
                     },
                     now(),
                 )?;
-                let url = engine.share_link_url(workspace, link, &host)?;
+                let url = match engine.share_link_url(workspace, link, &host)? {
+                    Some(url) => {
+                        let url_text = url.to_string();
+                        match password.as_deref().filter(|p| !p.is_empty()) {
+                            Some(pw) => {
+                                let wrapped = refmd_protocol::keys::ShareLinkUrl::parse(&url_text)
+                                    .and_then(|parsed| parsed.to_password_url(pw))
+                                    .map_err(|_| crate::Error::Internal("password wrap failed"))?;
+                                Some((*wrapped).clone())
+                            }
+                            None => Some(url_text),
+                        }
+                    }
+                    None => None,
+                };
                 Ok(Reply::LinkCreated {
                     id: encode_id(&link),
-                    url: url.map(|url| url.to_string()),
+                    url,
                 })
             })?;
             changed();

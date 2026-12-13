@@ -163,12 +163,12 @@ impl Client {
                 let Some(bytes) = binary(&payload) else {
                     continue;
                 };
-                let Ok((batch, _)) = crate::engine::decode_batch(bytes) else {
+                let Ok((batch, skipped)) = crate::engine::decode_batch(bytes) else {
                     continue;
                 };
                 let ingested = engine
                     .borrow_mut()
-                    .ingest_bytes(scope, bytes)
+                    .ingest_decoded_batch(scope, &batch, &skipped)
                     .map(|(changes, _)| changes);
                 match ingested {
                     Ok(changes) => {

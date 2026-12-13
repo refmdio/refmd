@@ -128,6 +128,19 @@ impl Changes {
         self.forks.extend(other.forks);
         self.removed.extend(other.removed);
     }
+
+    /// Whether this change set only updates live document content in an active
+    /// workspace, with no membership, account, or fork changes — allowing sync
+    /// loops to notify the UI immediately before background maintenance.
+    pub fn is_live_doc_only(&self, scope: Scope, lost: bool) -> bool {
+        matches!(scope, Scope::Workspace(_))
+            && !lost
+            && !self.documents.is_empty()
+            && self.workspaces.is_empty()
+            && self.accounts.is_empty()
+            && !self.account_messages
+            && self.forks.is_empty()
+    }
 }
 
 /// The engine of one account on one server.
@@ -524,7 +537,19 @@ impl Engine {
     /// Returns the changes and how many objects were skipped.
     pub fn ingest_bytes(&mut self, scope: Scope, bytes: &[u8]) -> Result<(Changes, usize), Error> {
         let (batch, skipped) = decode_batch(bytes)?;
-        let changes = self.ingest(scope, &batch)?;
+        self.ingest_decoded_batch(scope, &batch, &skipped)
+    }
+
+    /// Ingests a batch already decoded by [`decode_batch`], advancing cursors
+    /// and recording skipped unknown-type objects without decoding a second
+    /// time.
+    pub fn ingest_decoded_batch(
+        &mut self,
+        scope: Scope,
+        batch: &ObjectBatch,
+        skipped: &[(u64, u16)],
+    ) -> Result<(Changes, usize), Error> {
+        let changes = self.ingest(scope, batch)?;
         if let Some(last) = skipped.iter().map(|(position, _)| *position).max() {
             let (kind, id) = scope.key();
             let connection = self.store.connection();
@@ -544,6 +569,18 @@ impl Engine {
             )?;
         }
         Ok((changes, skipped.len()))
+    }
+
+    /// Runs post-ingest background maintenance for an active workspace:
+    /// pending key replacements, share notifications, display name publishing,
+    /// wrapping newly added documents for shared folders, and audit-key upkeep.
+    pub fn maintain_workspace(&mut self, workspace: Id, created: Timestamp) -> Result<(), Error> {
+        self.replace_pending_keys(workspace, created)?;
+        self.send_share_notifications(workspace, created)?;
+        self.publish_display_name(workspace, created)?;
+        self.wrap_uncovered(workspace, created)?;
+        self.maintain_audit(workspace, created)?;
+        Ok(())
     }
 
     /// How many objects of types this client does not know were skipped on
@@ -874,7 +911,7 @@ impl Engine {
             }
             Err(rejection) => return Ok(Evaluation::rejected(rejection.reason())),
         }
-        if matches!(object.object_type.value(), 16 | 19 | 21 | 22) {
+        if object.object_type.changes_view() {
             self.unblocked += 1;
         }
         // Reading the content fails only for this object, unless the local
@@ -1474,35 +1511,5 @@ const SKIPPED_OBJECTS: &str = "skipped-objects";
 pub fn decode_batch(
     bytes: &[u8],
 ) -> Result<(ObjectBatch, Vec<(u64, u16)>), refmd_protocol::wire::Error> {
-    use refmd_protocol::sync::{MAX_OBJECT_SIZE, Object, ObjectType, StoredObject};
-    use refmd_protocol::wire::Reader;
-    let mut reader = Reader::new(bytes);
-    let body = reader.opaque(0, 0xffff_ffff)?;
-    let caught_up = match reader.u8()? {
-        0 => false,
-        1 => true,
-        other => return Err(refmd_protocol::wire::Error::InvalidPresence(other)),
-    };
-    reader.finish()?;
-    let mut entries = Reader::new(body);
-    let mut objects = Vec::new();
-    let mut skipped = Vec::new();
-    while !entries.is_empty() {
-        let position = entries.u64()?;
-        let stored = entries.u64()?;
-        let kind = entries.u16()?;
-        let bytes = entries.opaque(1, MAX_OBJECT_SIZE)?;
-        match ObjectType::from_value(kind) {
-            Ok(object_type) => objects.push(StoredObject {
-                position,
-                stored,
-                object: Object {
-                    object_type,
-                    bytes: bytes.to_vec(),
-                },
-            }),
-            Err(_) => skipped.push((position, kind)),
-        }
-    }
-    Ok((ObjectBatch { objects, caught_up }, skipped))
+    ObjectBatch::decode_lossy(bytes)
 }

@@ -40,11 +40,7 @@ pub struct Versions {
     pub can_edit: bool,
 }
 
-fn unsupported<T: 'static>() -> Reply<T> {
-    Box::pin(futures::future::ready(Err(
-        tr("manage.unavailable").to_string()
-    )))
-}
+use super::backend::unsupported;
 
 /// The history of documents, which every method answers as unavailable until
 /// a client implements it.
@@ -111,10 +107,12 @@ impl<B: History> HistoryPanel<B> {
         panel
     }
 
+    #[cfg(test)]
     pub fn versions(&self) -> Vec<DocumentVersion> {
         self.versions.iter().map(|(version, _)| *version).collect()
     }
 
+    #[cfg(test)]
     pub fn shown_text(&self) -> Option<&str> {
         self.text.as_deref()
     }
@@ -189,18 +187,9 @@ fn label(version: &DocumentVersion, email: Option<&String>) -> String {
         }
     };
     match version.at {
-        Some(at) => format!("{} · {who}", format_time(at)),
+        Some(at) => format!("{} · {who}", crate::shared::text::format_time(at)),
         None => tr_with("history.earlier", &[("who", &who)]).to_string(),
     }
-}
-
-/// A time in UTC, as `YYYY-MM-DD HH:MM`.
-pub fn format_time(milliseconds: u64) -> String {
-    let seconds = milliseconds / 1000;
-    let days = (seconds / 86_400) as i64;
-    let (hour, minute) = ((seconds % 86_400) / 3600, (seconds % 3600) / 60);
-    let (year, month, day) = refmd_web_api::civil_from_days(days);
-    format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02} UTC")
 }
 
 impl<B: History> Render for HistoryPanel<B> {
@@ -266,7 +255,7 @@ impl<B: History> Render for HistoryPanel<B> {
 
 #[cfg(test)]
 mod tests {
-    use super::{DocumentVersion, format_time, label};
+    use super::{DocumentVersion, label};
     use crate::shared::ItemId;
 
     #[test]
@@ -288,15 +277,6 @@ mod tests {
         let email = "bob@example.com".to_owned();
         assert!(
             label(&version(false, false, account), Some(&email)).ends_with("· bob@example.com")
-        );
-    }
-
-    #[test]
-    fn formats_times_in_utc() {
-        assert_eq!(format_time(0), "1970-01-01 00:00 UTC");
-        assert_eq!(
-            format_time(1_796_428_800_000 + 3_660_000),
-            "2026-12-05 01:01 UTC"
         );
     }
 }

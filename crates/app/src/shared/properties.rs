@@ -17,7 +17,7 @@ use gpui_kit::*;
 use super::theme_parts::{PartName, Themed as _, content_chain, within};
 use crate::i18n::tr;
 
-pub use refmd_markdown::front_matter::{Property, Value, end, mask, of};
+pub use refmd_markdown::front_matter::{Value, end, mask, of};
 
 /// Whether a key holds tags, which are shown as tags.
 fn is_tags(key: &str) -> bool {

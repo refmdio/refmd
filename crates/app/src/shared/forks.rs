@@ -56,6 +56,7 @@ pub struct ForkItem {
 
 impl ForkItem {
     /// A fork as the web client's worker reports it.
+    #[cfg(any(target_arch = "wasm32", test))]
     pub fn from_web(fork: &refmd_web_api::Fork) -> Option<Self> {
         let scope = match &fork.scope {
             refmd_web_api::ForkScope::Workspace { id } => ForkScope::Workspace(ItemId::decode(id)?),
@@ -76,6 +77,7 @@ impl ForkItem {
 
 impl ForkScope {
     /// The scope as the web client's worker names it.
+    #[cfg(any(target_arch = "wasm32", test))]
     pub fn to_web(self) -> refmd_web_api::ForkScope {
         match self {
             Self::Workspace(workspace) => refmd_web_api::ForkScope::Workspace {
@@ -143,6 +145,7 @@ impl<B: Backend> ForkBanner<B> {
     }
 
     /// The forks shown.
+    #[cfg(test)]
     pub fn forks(&self) -> &[ForkItem] {
         &self.forks
     }

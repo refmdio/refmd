@@ -26,18 +26,7 @@ pub fn rewrite_links(text: &str, mut rewrite: impl FnMut(Link<'_>) -> Option<Str
     let mut out = String::with_capacity(text.len());
     let mut fence: Option<(u8, usize)> = None;
     for line in text.split_inclusive('\n') {
-        if let Some(marker) = refmd_markdown::syntax::fence_marker(line) {
-            match fence {
-                None => fence = Some(marker),
-                Some((character, length)) if marker.0 == character && marker.1 >= length => {
-                    fence = None;
-                }
-                Some(_) => {}
-            }
-            out.push_str(line);
-            continue;
-        }
-        if fence.is_some() {
+        if refmd_markdown::syntax::update_fence(&mut fence, line) {
             out.push_str(line);
             continue;
         }
@@ -223,36 +212,21 @@ pub fn take_front_matter_tags(front: &str) -> (Vec<String>, String) {
 /// Extracts `aliases:` (or `alias:`) from YAML front matter as a list,
 /// `[a, b]`, or a single value, without removing them from the front matter.
 pub fn front_matter_aliases(front: &str) -> Vec<String> {
+    use refmd_markdown::front_matter::Value;
+
     let mut aliases = Vec::new();
-    let mut in_aliases = false;
-    for line in front.split_inclusive('\n') {
-        let trimmed = line.trim();
-        if in_aliases {
-            if let Some(item) = trimmed.strip_prefix('-') {
-                push_alias(item, &mut aliases);
-                continue;
-            }
-            if line.starts_with([' ', '\t']) && trimmed.is_empty() {
-                continue;
-            }
-            in_aliases = false;
+    for property in refmd_markdown::front_matter::parse(front) {
+        if property.key != "aliases" && property.key != "alias" {
+            continue;
         }
-        let key = trimmed
-            .strip_prefix("aliases:")
-            .or_else(|| trimmed.strip_prefix("alias:"));
-        if let Some(value) = key
-            && !line.starts_with([' ', '\t'])
-        {
-            let value = value.trim();
-            if value.is_empty() {
-                in_aliases = true;
-            } else if let Some(inner) = value.strip_prefix('[').and_then(|v| v.strip_suffix(']')) {
-                for item in inner.split(',') {
-                    push_alias(item, &mut aliases);
+        match property.value {
+            Value::List(items) => {
+                for item in items {
+                    push_alias(&item, &mut aliases);
                 }
-            } else {
-                push_alias(value, &mut aliases);
             }
+            Value::Text(text) => push_alias(&text, &mut aliases),
+            _ => {}
         }
     }
     aliases
@@ -290,40 +264,10 @@ pub fn normalize_tag(word: &str) -> Option<String> {
 
 /// The tags written in the text as `#tag`, outside code.
 pub fn inline_tags(text: &str) -> Vec<String> {
-    let mut tags = Vec::new();
-    let mut fence: Option<(u8, usize)> = None;
-    for line in text.split_inclusive('\n') {
-        if let Some(marker) = refmd_markdown::syntax::fence_marker(line) {
-            fence = match fence {
-                None => Some(marker),
-                Some((character, length)) if marker.0 == character && marker.1 >= length => None,
-                other => other,
-            };
-            continue;
-        }
-        if fence.is_some() {
-            continue;
-        }
-        let mut in_code = false;
-        let mut previous = ' ';
-        for (index, character) in line.char_indices() {
-            if character == '`' {
-                in_code = !in_code;
-            } else if character == '#' && !in_code && previous.is_whitespace() {
-                let rest = &line[index + 1..];
-                let end = rest
-                    .find(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '-' | '/')))
-                    .unwrap_or(rest.len());
-                if let Some(tag) = normalize_tag(&rest[..end])
-                    && !tags.contains(&tag)
-                {
-                    tags.push(tag);
-                }
-            }
-            previous = character;
-        }
-    }
-    tags
+    refmd_markdown::references::inline_tags(text)
+        .into_iter()
+        .filter_map(|tag| normalize_tag(&tag))
+        .collect()
 }
 
 /// Decodes `%XX` escapes in a link's URL.

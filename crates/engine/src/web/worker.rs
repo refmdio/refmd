@@ -409,12 +409,15 @@ fn handler_change_hint(call: &Call) -> (Vec<String>, Vec<(String, String)>, bool
         | Call::TrashDocument { workspace, .. }
         | Call::RestoreDocument { workspace, .. }
         | Call::PurgeDocument { workspace, .. }
+        | Call::DeleteWorkspace { workspace }
         | Call::ImportFiles { workspace, .. }
         | Call::SaveWorkspaceSettings { workspace, .. }
         | Call::SetWorkspacePlugins { workspace, .. }
         | Call::Invite { workspace, .. }
         | Call::CancelInvitation { workspace, .. }
         | Call::ChangeMemberRole { workspace, .. }
+        | Call::PromoteToOwner { workspace, .. }
+        | Call::TransferOwnership { workspace, .. }
         | Call::RemoveMember { workspace, .. }
         | Call::DefineRole { workspace, .. }
         | Call::ChangeRole { workspace, .. }
@@ -470,9 +473,14 @@ fn handler_change_hint(call: &Call) -> (Vec<String>, Vec<(String, String)>, bool
             vec![(workspace.clone(), resource.clone())],
             false,
         ),
+        Call::DismissFork { scope } => match scope {
+            refmd_web_api::ForkScope::Workspace { id } => (vec![id.clone()], Vec::new(), true),
+            refmd_web_api::ForkScope::Account { .. } => (Vec::new(), Vec::new(), true),
+        },
         Call::SetPluginSetting { .. }
         | Call::DeletePluginSecrets { .. }
         | Call::SetMemberDisplayName { .. }
+        | Call::MarkNotificationsRead { .. }
         | Call::RemoveDevice { .. }
         | Call::ChangeDeviceWorkspaces { .. }
         | Call::ApproveEnrollment { .. }

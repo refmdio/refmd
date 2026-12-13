@@ -184,6 +184,7 @@ impl PagedView {
     }
 
     /// Shows a page, by its id.
+    #[cfg(any(target_arch = "wasm32", test))]
     pub fn select(&mut self, id: &str, cx: &mut Context<Self>) {
         if let Some(index) = self.pages.iter().position(|page| page.id.as_ref() == id) {
             self.show(index, cx);

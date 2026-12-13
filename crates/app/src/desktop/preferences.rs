@@ -155,10 +155,6 @@ impl PreferencesPanel {
         }
     }
 
-    pub fn choice(&self) -> Option<Language> {
-        self.choice
-    }
-
     /// Changes the interface's language, or follows the system's with
     /// `None`, and draws every window again.
     pub fn choose(&mut self, choice: Option<Language>, cx: &mut Context<Self>) {

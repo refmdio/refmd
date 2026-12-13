@@ -15,13 +15,6 @@ pub type Reply<T> = LocalBoxFuture<'static, Result<T, String>>;
 /// commands the interface shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Features {
-    pub tree_operations: bool,
-    pub members: bool,
-    pub sharing: bool,
-    pub comments: bool,
-    pub history: bool,
-    pub attachments: bool,
-    pub preview: bool,
     /// Opened from a share link as a guest: no account management, workspace
     /// switching, or document creation.
     pub guest: bool,
@@ -197,10 +190,11 @@ thread_local! {
         std::cell::RefCell::default();
 }
 
-fn unsupported<T: 'static>() -> Reply<T> {
-    Box::pin(futures::future::ready(Err(
-        "This isn't available in this client yet.".to_owned(),
-    )))
+pub(crate) fn unsupported<T: 'static>() -> Reply<T> {
+    Box::pin(futures::future::ready(Err(crate::i18n::tr(
+        "manage.unavailable",
+    )
+    .to_string())))
 }
 
 /// Applies a reply to a view: at once when the backend has already answered,

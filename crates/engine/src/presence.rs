@@ -302,7 +302,7 @@ impl Engine {
     /// resource (key hierarchy, section 7).
     pub fn guest_name(&self, workspace: Id, certificate: &Hash) -> Option<String> {
         use refmd_protocol::keys::{DerivedKey, derived_key, open_guest_profile};
-        use refmd_protocol::sync::{AnyObject, Object};
+        use refmd_protocol::sync::{AnyObject, Object, ObjectType};
         let view = self.workspace(&workspace)?;
         let guest = view.directory().guests.get(certificate)?;
         let resource = view.log().current().links().get(&guest.tbs.link)?.resource;
@@ -310,12 +310,15 @@ impl Engine {
         let mut statement = connection
             .prepare(
                 "SELECT object FROM objects
-                 WHERE scope_kind = 1 AND scope_id = ?1 AND object_type = 23 AND status = 1
+                 WHERE scope_kind = 1 AND scope_id = ?1 AND object_type = ?2 AND status = 1
                  ORDER BY position DESC",
             )
             .ok()?;
         let rows = statement
-            .query_map([workspace.0.to_vec()], |row| row.get::<_, Vec<u8>>(0))
+            .query_map(
+                rusqlite::params![workspace.0.to_vec(), ObjectType::GuestProfile.value() as i64],
+                |row| row.get::<_, Vec<u8>>(0),
+            )
             .ok()?;
         for bytes in rows.flatten() {
             let Ok(Ok(AnyObject::GuestProfile(profile))) =

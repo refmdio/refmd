@@ -261,20 +261,9 @@ pub fn insert_delta_to_nvim_input(base: &str, cursor: usize, current: &str) -> O
 }
 
 /// Encodes a call to the bootstrap helper `_G.__refmd_apply_diff(start, end, lines, row, col)`
-/// which updates only the changed line range and returns the resulting
-/// `changedtick` so the bridge can ignore its own echo without race conditions.
-pub fn encode_apply_diff(
-    msgid: u64,
-    start: usize,
-    end: usize,
-    lines: &[String],
-    cursor: Option<(usize, usize)>,
-) -> Vec<u8> {
-    encode_apply_diff_with_input(msgid, start, end, lines, cursor, None)
-}
-
-/// Same as [`encode_apply_diff`], and also queues `after_input` via
-/// `vim.api.nvim_input` strictly after `nvim_buf_set_lines` completes.
+/// which updates only the changed line range, returns the resulting `changedtick`,
+/// and optionally queues `after_input` via `vim.api.nvim_input` strictly after
+/// `nvim_buf_set_lines` completes.
 pub fn encode_apply_diff_with_input(
     msgid: u64,
     start: usize,

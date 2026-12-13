@@ -40,10 +40,7 @@ impl<B: Hooks> ShortcutsView<B> {
         self.recording.is_some()
     }
 
-    pub fn keymap(&self) -> &Keymap {
-        &self.keymap
-    }
-
+    #[cfg(test)]
     pub fn message(&self) -> Option<&SharedString> {
         self.message.as_ref()
     }

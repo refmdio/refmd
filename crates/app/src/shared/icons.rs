@@ -10,6 +10,7 @@ macro_rules! app_icons {
         gpui_kit::assets::icon_assets!(pub AppIcons, [$($name),*]);
 
         /// Every icon of [`AppIcons`].
+        #[cfg(test)]
         pub const APP_ICONS: &[gpui_kit::assets::IconName] =
             &[$(gpui_kit::assets::IconName::$name),*];
     };

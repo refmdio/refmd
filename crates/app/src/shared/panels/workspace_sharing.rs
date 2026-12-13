@@ -14,18 +14,12 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use super::sharing::{EditExpiry, parse_edit_guest_limit};
 use crate::i18n::{tr, tr_with};
 use crate::shared::backend::settle;
 use crate::shared::manage::{LinkItem, Manage, ShareLevel, WorkspacePublicationItem};
 use crate::shared::model::ItemId;
 use crate::shared::theme_parts::{Themed as _, alert_part, panel_chain};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum EditExpiry {
-    Keep,
-    Never,
-    Days(u64),
-}
 
 pub struct WorkspaceSharingPanel<B: Manage> {
     backend: Rc<B>,
@@ -147,35 +141,15 @@ impl<B: Manage> WorkspaceSharingPanel<B> {
             cx.notify();
             return;
         };
-        let guest_limit = if existing.invitee_name.is_some() {
-            Some(1)
-        } else {
-            let raw = self
-                .edit_guest_limit
-                .as_ref()
-                .map(|input| input.read(cx).value().trim().to_owned())
-                .unwrap_or_default();
-            if raw.is_empty() {
-                None
-            } else {
-                match raw.parse::<u32>() {
-                    Ok(n) if (1..=10_000).contains(&n) => Some(n),
-                    _ => {
-                        self.message = Some((tr("share.invalid_guest_limit"), true));
-                        cx.notify();
-                        return;
-                    }
-                }
+        let guest_limit = match parse_edit_guest_limit(&existing, &self.edit_guest_limit, cx) {
+            Ok(limit) => limit,
+            Err(message) => {
+                self.message = Some((message, true));
+                cx.notify();
+                return;
             }
         };
-        let expires = match self.edit_expiry {
-            EditExpiry::Keep => existing.expires,
-            EditExpiry::Never => None,
-            EditExpiry::Days(days) => {
-                let now = super::super::text::now_millis();
-                Some(now.saturating_add(days.saturating_mul(86_400_000)))
-            }
-        };
+        let expires = self.edit_expiry.resolve(existing.expires);
         let reply = self
             .backend
             .change_share_link(self.workspace, link_id, expires, guest_limit);

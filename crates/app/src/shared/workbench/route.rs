@@ -13,6 +13,7 @@ pub enum AppRoute {
 
 impl AppRoute {
     /// Serializes this route to an absolute URL path.
+    #[cfg(target_arch = "wasm32")]
     pub fn to_path(&self) -> String {
         match self {
             AppRoute::Home => "/".to_owned(),
@@ -27,6 +28,7 @@ impl AppRoute {
     }
 
     /// Parses a URL pathname into an [`AppRoute`].
+    #[cfg(target_arch = "wasm32")]
     pub fn from_path(path: &str) -> Option<Self> {
         let trimmed = path.trim_matches('/');
         if trimmed.is_empty() {

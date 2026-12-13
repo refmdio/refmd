@@ -6,8 +6,8 @@ use super::backend::{Backend, Reply};
 use super::model::{DocumentItem, ItemId};
 
 pub use refmd_web_api::{
-    AccountDeletionPreview, AccountUsage, AuthMethods, PasskeyInfo, ReceivedInvitationItem,
-    SessionItem, ShareLevel, WorkspaceAttachmentItem, WorkspacePublicationItem, WorkspaceUsageItem,
+    AccountDeletionPreview, AccountUsage, AuthMethods, ReceivedInvitationItem, SessionItem,
+    ShareLevel, WorkspaceAttachmentItem, WorkspacePublicationItem,
 };
 
 /// A member of a workspace.
@@ -188,6 +188,8 @@ pub struct LinkSettings {
     pub guest_limit: Option<u32>,
     /// A guest invitation: the name of its one guest, which members read.
     pub invitee_name: Option<String>,
+    /// Optional password used to encrypt the returned link's fragment secret.
+    pub password: Option<String>,
 }
 
 /// The share links of a workspace.
@@ -224,12 +226,7 @@ pub enum EnrollmentAccess {
     Limited { workspaces: Vec<ItemId>, edit: bool },
 }
 
-fn unsupported<T: 'static>() -> Reply<T> {
-    Box::pin(futures::future::ready(Err(crate::i18n::tr(
-        "manage.unavailable",
-    )
-    .to_string())))
-}
+use super::backend::unsupported;
 
 /// Members, share links, devices, and the trash. Every method has a default
 /// that answers that it is unavailable.
@@ -338,7 +335,10 @@ pub trait Manage: Backend {
         level: ShareLevel,
         settings: LinkSettings,
     ) -> Reply<(ItemId, Option<String>)> {
-        if settings.guest_limit.is_none() && settings.invitee_name.is_none() {
+        if settings.guest_limit.is_none()
+            && settings.invitee_name.is_none()
+            && settings.password.is_none()
+        {
             self.create_share_link(workspace, resource, level, settings.expires)
         } else {
             unsupported()
@@ -573,6 +573,14 @@ pub trait Manage: Backend {
     }
     /// Deletes a document in the trash for every member.
     fn purge(&self, _workspace: ItemId, _resource: ItemId) -> Reply<()> {
+        unsupported()
+    }
+    /// The account's notifications, newest first.
+    fn notifications(&self) -> Reply<Vec<refmd_web_api::NotificationItem>> {
+        Box::pin(futures::future::ready(Ok(Vec::new())))
+    }
+    /// Marks the notifications with `ids` as read.
+    fn mark_notifications_read(&self, _ids: Vec<String>) -> Reply<()> {
         unsupported()
     }
 }

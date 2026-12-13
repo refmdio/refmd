@@ -7,7 +7,9 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::component::{IconName, Sizable as _, WindowExt as _};
 use gpui_kit::*;
-use refmd_engine::{Changes, Id};
+#[cfg(test)]
+use refmd_engine::Changes;
+use refmd_engine::Id;
 
 use super::backend::{Backend, describe, now};
 use super::preview::Preview;
@@ -20,7 +22,7 @@ use crate::shared::{BackendEvent, ItemId};
 
 mod tree_views;
 
-pub use crate::shared::workbench::{Place, WorkbenchEvent, workspace_name};
+pub use crate::shared::workbench::{Place, WorkbenchEvent};
 
 /// The workbench of the desktop client.
 pub type Workbench = crate::shared::workbench::Workbench<Backend>;
@@ -278,12 +280,6 @@ impl Hooks for Backend {
         true
     }
 
-    fn update_markdown_view(view: &AnyView, text: SharedString, cx: &mut App) {
-        if let Ok(preview) = view.clone().downcast::<Preview>() {
-            preview.update(cx, |preview, cx| preview.set_text(text, cx));
-        }
-    }
-
     fn set_markdown_attachments(
         view: &AnyView,
         attachments: std::collections::BTreeMap<String, ItemId>,
@@ -303,14 +299,18 @@ impl Hooks for Backend {
     /// Rendered editing draws diagrams, formulas, and attached images as the
     /// preview does.
     fn renders_block(source: &str) -> bool {
-        let first = source.lines().next().unwrap_or("").trim_start();
-        let language = first
-            .trim_start_matches(['`', '~'])
-            .trim()
-            .to_ascii_lowercase();
-        (first.starts_with("```") || first.starts_with("~~~"))
-            && matches!(language.as_str(), "mermaid" | "math" | "latex")
+        crate::shared::preview::fenced_language(source)
+            .is_some_and(|language| matches!(language.as_str(), "mermaid" | "math" | "latex"))
             || crate::shared::preview::embeds_attachment(source)
+    }
+
+    fn pdf_fallback_fonts(
+        text: &str,
+        _cx: &mut App,
+    ) -> futures::future::LocalBoxFuture<'static, Vec<serde_json::Value>> {
+        Box::pin(futures::future::ready(super::fonts::pdf_fallback_fonts(
+            text,
+        )))
     }
 
     fn document_commands(workbench: &Workbench, cx: &mut Context<Workbench>) -> Vec<AnyElement> {
@@ -693,6 +693,7 @@ impl Hooks for Backend {
 impl Workbench {
     /// Refreshes what changes in the engine affect, as the session reports
     /// them.
+    #[cfg(test)]
     pub fn apply_changes(
         &mut self,
         changes: &Changes,
@@ -729,6 +730,7 @@ impl Workbench {
     }
 
     /// The plugins sheet, once opened.
+    #[cfg(test)]
     pub fn plugins_panel(&self) -> Option<&Entity<crate::shared::plugins::panel::PluginsPanel>> {
         self.extra.plugins.as_ref()
     }
@@ -848,6 +850,7 @@ impl Workbench {
     }
 
     /// The account panel, once opened.
+    #[cfg(test)]
     pub fn account_panel(&self) -> Option<&Entity<AccountPanel<Backend>>> {
         self.extra.account.as_ref()
     }
@@ -884,6 +887,7 @@ impl Workbench {
     }
 
     /// The read-only rendered view of the open document, while View mode is shown.
+    #[cfg(test)]
     pub fn preview(&self) -> Option<Entity<crate::shared::rendered::RenderedEditor<Backend>>> {
         if self.mode() != Some(crate::shared::layout::Mode::Preview) {
             return None;
@@ -967,6 +971,7 @@ impl Workbench {
     }
 
     /// The history panel, once opened.
+    #[cfg(test)]
     pub fn history_panel(&self) -> Option<&Entity<crate::shared::history::HistoryPanel<Backend>>> {
         self.extra.history.as_ref()
     }
@@ -1016,11 +1021,6 @@ impl Workbench {
             window,
             cx,
         );
-    }
-
-    /// Switches the open document between its text and its preview.
-    pub fn toggle_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.toggle_preview_mode(window, cx);
     }
 }
 

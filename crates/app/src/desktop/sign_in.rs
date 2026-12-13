@@ -147,6 +147,7 @@ impl SignInView {
         cx.notify();
     }
 
+    #[cfg(test)]
     pub fn error(&self) -> Option<&SharedString> {
         self.error.as_ref()
     }

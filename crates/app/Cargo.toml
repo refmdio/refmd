@@ -59,11 +59,11 @@ regex = "1.13.2"
 # crates and features GPUI Kit already links).
 syntect = { version = "5.3.0", default-features = false, features = ["parsing", "default-syntaxes", "regex-fancy"] }
 two-face = { version = "0.5.3", default-features = false, features = ["syntect-fancy"] }
-refmd-protocol = { path = "../protocol" }
 
 # The desktop client: sessions, local storage, synchronization, and the
 # official renderer plugins in Wasmtime.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+refmd-protocol = { path = "../protocol" }
 refmd-engine = { path = "../engine", features = ["platform-keys"] }
 # Desktop direct SSHv2 (PQC mlkem768x25519-sha256) + SSH keygen; Web uses the
 # on-demand `git-transport-worker` instead so `app.wasm` adds 0 KB.

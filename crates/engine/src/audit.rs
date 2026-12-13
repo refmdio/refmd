@@ -149,27 +149,7 @@ fn key_digest(key: &KemPublicKey) -> Vec<u8> {
 }
 
 fn ensure_tables(connection: &Connection) -> rusqlite::Result<()> {
-    connection.execute_batch(
-        "CREATE TABLE IF NOT EXISTS audit_titles (
-             workspace BLOB NOT NULL,
-             resource BLOB NOT NULL,
-             title TEXT NOT NULL,
-             PRIMARY KEY (workspace, resource)
-         );
-         CREATE TABLE IF NOT EXISTS audit_renames (
-             workspace BLOB NOT NULL,
-             resource BLOB NOT NULL,
-             at INTEGER NOT NULL,
-             PRIMARY KEY (workspace, resource)
-         );
-         CREATE TABLE IF NOT EXISTS audit_deliveries (
-             workspace BLOB NOT NULL,
-             key BLOB NOT NULL,
-             recipient BLOB NOT NULL,
-             encryption_generation INTEGER NOT NULL,
-             PRIMARY KEY (workspace, key, recipient, encryption_generation)
-         );",
-    )
+    connection.execute_batch(crate::store::schema::AUDIT_TABLES_SQL)
 }
 
 /// The accepted objects of a type in a workspace, in log order.

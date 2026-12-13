@@ -94,6 +94,7 @@ impl Backend {
 
     /// A backend over an engine, which calls `on_change` after each local
     /// change. Used by tests.
+    #[cfg(test)]
     pub fn local(engine: Arc<Mutex<Engine>>, label: &str, on_change: impl Fn() + 'static) -> Self {
         Self {
             engine,
@@ -111,6 +112,7 @@ impl Backend {
 
     /// Gives a local backend the events a session would report. Used by
     /// tests.
+    #[cfg(test)]
     pub fn with_events(self, events: UnboundedReceiver<SessionEvent>) -> Self {
         *self.events.borrow_mut() = Some(events);
         self
@@ -131,6 +133,7 @@ impl Backend {
             .insert(email.trim().to_lowercase(), account);
     }
 
+    #[cfg(test)]
     pub fn with_directory(self, entries: impl IntoIterator<Item = (String, Id)>) -> Self {
         self.directory.borrow_mut().extend(entries);
         self
@@ -324,16 +327,7 @@ pub(crate) mod shared_backend {
         }
 
         fn features(&self) -> Features {
-            Features {
-                tree_operations: true,
-                members: true,
-                sharing: true,
-                comments: true,
-                history: true,
-                attachments: true,
-                preview: true,
-                guest: false,
-            }
+            Features { guest: false }
         }
 
         fn workspaces(&self) -> Reply<Vec<WorkspaceItem>> {

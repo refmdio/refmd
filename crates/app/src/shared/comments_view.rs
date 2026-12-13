@@ -156,18 +156,21 @@ impl CommentsView {
         &self.key
     }
 
+    #[cfg(test)]
     pub fn threads(&self) -> &[CommentThread] {
         &self.threads
     }
 
     /// The range of the thread being started, while one is: none for the
     /// whole document.
+    #[cfg(test)]
     pub fn composing(&self) -> Option<Option<Range<usize>>> {
         self.composer
             .as_ref()
             .map(|composer| composer.range.clone())
     }
 
+    #[cfg(test)]
     pub fn active(&self) -> Option<ItemId> {
         self.active
     }
@@ -461,6 +464,7 @@ fn author_name(comment: &Comment) -> String {
         Author::Guest { name } => name
             .clone()
             .unwrap_or_else(|| tr("common.guest").to_string()),
+        #[cfg(any(target_arch = "wasm32", test))]
         Author::Member => tr("comments.member").to_string(),
     }
 }

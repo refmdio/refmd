@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use crate::i18n::tr;
 use crate::shared::model::ItemId;
 use crate::shared::preview::{AttachedImages, BlockRenderer, TIME_LIMIT};
-pub use crate::shared::preview::{Preview, RENDER_WIDTH, Rendered, svg_size};
+pub use crate::shared::preview::{Preview, RENDER_WIDTH, Rendered};
 use gpui_kit::*;
 use refmd_plugins::PluginError;
 use refmd_plugins::capability::Grants;
@@ -183,6 +183,7 @@ impl Renderers {
 
     /// The outcome of rendering a block, once it is known: its size, or why
     /// it failed.
+    #[cfg(test)]
     pub fn rendered(
         &self,
         language: &str,
@@ -414,6 +415,7 @@ impl AttachedImages for AttachmentImages {
         AttachmentImages::get(self, attachment.into())
     }
 
+    #[cfg(test)]
     fn ready(&self, attachment: ItemId) -> bool {
         self.cache
             .lock()

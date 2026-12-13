@@ -130,24 +130,24 @@ impl<B: Manage> MembersPanel<B> {
         panel
     }
 
+    #[cfg(any(not(target_arch = "wasm32"), test))]
     pub fn workspace(&self) -> ItemId {
         self.workspace
     }
 
+    #[cfg(test)]
     pub fn members(&self) -> &[MemberItem] {
         &self.members
     }
 
-    pub fn message(&self) -> Option<&str> {
-        self.message.as_ref().map(|(message, _)| message.as_ref())
-    }
-
     /// The invitations the server holds, as listed.
+    #[cfg(test)]
     pub fn pending(&self) -> &[PendingInvitationItem] {
         &self.pending
     }
 
     /// What happened to each address of the last invitation.
+    #[cfg(test)]
     pub fn results(&self) -> Vec<String> {
         self.results
             .iter()

@@ -91,10 +91,12 @@ impl<B: Manage> WorkspaceGeneralPanel<B> {
         panel
     }
 
+    #[cfg(any(not(target_arch = "wasm32"), test))]
     pub fn workspace(&self) -> ItemId {
         self.workspace
     }
 
+    #[cfg(test)]
     pub fn message(&self) -> Option<&str> {
         self.message.as_ref().map(|(text, _)| text.as_ref())
     }

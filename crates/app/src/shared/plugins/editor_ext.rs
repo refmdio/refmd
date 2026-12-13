@@ -255,6 +255,7 @@ pub enum InlineRender {
 }
 
 /// Parses the `results` array returned by `inline.render`.
+#[cfg(test)]
 pub fn parse_inline_results(
     plugin: &str,
     part: &str,
@@ -312,7 +313,6 @@ pub fn parse_inline_results_batch(
 
 /// Fallback action run when no plugin handles `editor.paste`.
 pub enum PasteFallback {
-    None,
     Clipboard(ClipboardItem),
     Dropped(Vec<PathBuf>),
 }
@@ -859,7 +859,6 @@ impl<B: Hooks> Workbench<B> {
             }
             if !handled {
                 let _ = this.update_in(cx, |this, window, cx| match fallback {
-                    PasteFallback::None => {}
                     PasteFallback::Clipboard(item) => {
                         let Some(editor) = this.editor.clone() else {
                             return;

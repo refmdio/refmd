@@ -305,6 +305,7 @@ pub fn guard(view: TextView) -> TextView {
 
 /// Applies the policy to a plugin's view, which may open only addresses that
 /// `external_allowed` accepts.
+#[cfg(test)]
 pub fn guard_with(
     view: TextView,
     external_allowed: impl Fn(&str) -> bool + Send + Sync + 'static,

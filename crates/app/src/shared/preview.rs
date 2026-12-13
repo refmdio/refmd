@@ -92,6 +92,7 @@ pub trait AttachedImages: Send + Sync + 'static {
     /// The image of an attachment, starting to load it if needed.
     fn get(&self, attachment: ItemId) -> Rendered;
     /// Whether an image is ready to draw.
+    #[cfg(test)]
     fn ready(&self, attachment: ItemId) -> bool;
     /// Increases whenever an image finishes loading.
     fn generation(&self) -> u64;
@@ -100,8 +101,10 @@ pub trait AttachedImages: Send + Sync + 'static {
 }
 
 /// A renderer that renders nothing.
+#[cfg(any(target_arch = "wasm32", test))]
 pub struct NoRenderer;
 
+#[cfg(any(target_arch = "wasm32", test))]
 impl BlockRenderer for NoRenderer {
     fn renders(&self, _: &str) -> bool {
         false
@@ -590,6 +593,7 @@ impl Preview {
     }
 
     /// Whether an attached image is ready to draw.
+    #[cfg(test)]
     pub fn image_ready(&self, attachment: ItemId) -> bool {
         self.images
             .as_ref()
@@ -606,19 +610,6 @@ impl Preview {
         self.renderer.busy()
             || self.images.as_ref().is_some_and(|images| images.busy())
             || self.files.as_ref().is_some_and(|files| files.busy())
-    }
-
-    pub fn set_text(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
-        let text = text.into();
-        if text != self.text {
-            self.text = text.clone();
-            if let Some((_, state)) = &self.state {
-                // Front matter shows as properties, above the Markdown.
-                let masked = super::properties::mask(&text).into_owned();
-                state.update(cx, |state, cx| state.set_text(&masked, cx));
-            }
-            cx.notify();
-        }
     }
 
     /// Updates the document's relative attachment map (`attachments/<name>` -> id)
@@ -648,49 +639,6 @@ impl Preview {
         self.state = Some((generation, state.clone()));
         self.marked = None;
         state
-    }
-
-    /// Marks the commented ranges of the text, in characters.
-    pub fn set_marks(&mut self, marks: Vec<Mark>, cx: &mut Context<Self>) {
-        if self.marks != marks {
-            self.marks = marks;
-            cx.notify();
-        }
-    }
-
-    /// The commented ranges marked, in characters.
-    pub fn marks(&self) -> &[Mark] {
-        &self.marks
-    }
-
-    /// Selects all of the text, for tests.
-    #[cfg(test)]
-    pub fn select_all(&mut self, cx: &mut Context<Self>) {
-        if let Some((_, state)) = &self.state {
-            state.update(cx, |state, cx| state.select_all(cx));
-        }
-    }
-
-    /// The characters selected in the text, if any.
-    pub fn selection(&self, cx: &App) -> Option<std::ops::Range<usize>> {
-        let (_, state) = self.state.as_ref()?;
-        let bytes = state.read(cx).selected_source_range()?;
-        let range = super::comments::char_range(&self.text, &bytes);
-        (!range.is_empty()).then_some(range)
-    }
-
-    /// Scrolls the characters `range` of the text into view.
-    pub fn reveal(&mut self, range: std::ops::Range<usize>, cx: &mut Context<Self>) {
-        let Some((_, state)) = self.state.clone() else {
-            return;
-        };
-        let source = super::comments::byte_range(&self.text, &range);
-        state.update(cx, |state, cx| {
-            let Some(rendered) = state.rendered_text().range_for_source(source) else {
-                return;
-            };
-            let _ = state.reveal_range(rendered, cx);
-        });
     }
 
     /// Puts the marks on the text the view shows now, once its parse has
@@ -726,27 +674,6 @@ impl Preview {
                 let _ = state.set_range_highlights(highlights, cx);
             }
         });
-    }
-
-    pub fn text(&self) -> &str {
-        &self.text
-    }
-
-    /// How far down the page is scrolled, from 0 at the top to 1 at the
-    /// end; `None` when it fits without scrolling.
-    pub fn scroll_fraction(&self) -> Option<f32> {
-        scroll_fraction(-self.scroll.offset().y, self.scroll.max_offset().y)
-    }
-
-    /// Scrolls the page to `fraction` of the way down.
-    pub fn set_scroll_fraction(&mut self, fraction: f32, cx: &mut Context<Self>) {
-        let range = self.scroll.max_offset().y;
-        if range > px(0.) {
-            let x = self.scroll.offset().x;
-            self.scroll
-                .set_offset(point(x, -(range * fraction.clamp(0., 1.))));
-            cx.notify();
-        }
     }
 
     /// Draws again whenever a rendering or an image finishes, until none is

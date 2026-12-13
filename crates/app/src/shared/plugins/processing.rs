@@ -46,11 +46,6 @@ pub struct ExportedFile {
     pub content: Vec<u8>,
 }
 
-/// The conversions of the plugins that are turned on, such as formatting.
-pub fn conversions(host: &Host) -> Vec<Processor> {
-    of_kind(host, |kind| matches!(kind, ProcessorKind::Convert))
-}
-
 /// The import formats of the plugins that are turned on.
 pub fn import_formats(host: &Host) -> Vec<Processor> {
     of_kind(host, |kind| matches!(kind, ProcessorKind::Import { .. }))
@@ -158,21 +153,6 @@ pub async fn export_with_context(
         cx,
     )?;
     read_exported(&reply.await?, &extension)
-}
-
-/// Runs an export format on a document; returns the file to save.
-pub async fn export(
-    host: Host,
-    processor: Processor,
-    document: String,
-    title: String,
-    text: String,
-    cx: &gpui_kit::AsyncApp,
-) -> Result<ExportedFile, PluginError> {
-    export_with_context(
-        host, processor, document, title, text, None, None, None, None, cx,
-    )
-    .await
 }
 
 fn request(

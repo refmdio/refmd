@@ -151,6 +151,7 @@ impl Drop for DesktopNvim {
 
 impl DesktopNvim {
     /// Starts `nvim-opt.wasm` with `runtime_root` preopened at `/nvim`.
+    #[cfg(test)]
     pub fn start(wasm_path: &Path, runtime_root: &Path) -> Result<Self, String> {
         Self::start_with_config(wasm_path, runtime_root, NvimConfig::default())
     }

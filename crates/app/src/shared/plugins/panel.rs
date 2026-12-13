@@ -155,10 +155,7 @@ impl PluginsPanel {
         panel
     }
 
-    pub fn plugins(&self) -> &[Installed] {
-        &self.plugins
-    }
-
+    #[cfg(test)]
     pub fn message(&self) -> Option<&str> {
         self.message.as_ref().map(|(message, _)| message.as_ref())
     }

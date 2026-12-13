@@ -154,6 +154,11 @@ pub struct RenderedEditor<B: Hooks> {
     scroll_to_caret: Rc<Cell<bool>>,
     /// The block a document dragged over the editor is over.
     drag_block: Option<usize>,
+    /// Cached syntax-highlighted spans for fenced code blocks keyed by
+    /// `(document text, dark mode, highlight theme name)` so `render()` avoids
+    /// re-running `syntect` on every frame.
+    #[allow(clippy::type_complexity)]
+    code_highlights_cache: Option<(String, bool, SharedString, Rc<CodeBlockHighlights>)>,
     /// The ranges comments are on, in characters of the document, and
     /// plugins' decorations of the block being edited.
     marks: Vec<super::comments::Mark>,
@@ -292,6 +297,7 @@ impl<B: Hooks> RenderedEditor<B> {
             redo_stack: Vec::new(),
             scroll_to_caret: Rc::new(Cell::new(false)),
             drag_block: None,
+            code_highlights_cache: None,
             marks: Vec::new(),
             plugin_marks: Vec::new(),
             inline_renders: Vec::new(),
@@ -315,10 +321,12 @@ impl<B: Hooks> RenderedEditor<B> {
         editor_view
     }
 
+    #[cfg(test)]
     pub fn text(&self) -> &str {
         &self.text
     }
 
+    #[cfg(test)]
     pub fn units(&self) -> &[LiveUnit] {
         &self.units
     }
@@ -1109,9 +1117,18 @@ impl<B: Hooks> RenderedEditor<B> {
             .into_any_element()
     }
 
-    /// Highlights every normal fenced code block once per frame so per-line
-    /// rendering does not re-parse the block for every line.
-    fn compute_code_block_highlights(&self, cx: &App) -> CodeBlockHighlights {
+    /// Returns cached syntax-highlighted spans for fenced code blocks,
+    /// recomputing only when the document text or active theme changes.
+    fn compute_code_block_highlights(&mut self, cx: &App) -> Rc<CodeBlockHighlights> {
+        let is_dark = cx.theme().is_dark();
+        let theme_name = cx.theme().highlight_theme.name.clone();
+        if let Some((cached_text, cached_dark, cached_theme, cached)) = &self.code_highlights_cache
+            && *cached_dark == is_dark
+            && *cached_theme == theme_name
+            && *cached_text == self.text
+        {
+            return Rc::clone(cached);
+        }
         let mut out = HashMap::new();
         let mut i = 0;
         while i < self.units.len() {
@@ -1157,7 +1174,14 @@ impl<B: Hooks> RenderedEditor<B> {
                 i += 1;
             }
         }
-        out
+        let result = Rc::new(out);
+        self.code_highlights_cache = Some((
+            self.text.clone(),
+            is_dark,
+            theme_name.into(),
+            Rc::clone(&result),
+        ));
+        result
     }
 
     pub fn set_read_only(&mut self, read_only: bool, cx: &mut Context<Self>) {
@@ -1280,6 +1304,7 @@ impl<B: Hooks> RenderedEditor<B> {
         }
     }
 
+    #[cfg(test)]
     pub fn active_table_cell(&self) -> Option<(usize, usize)> {
         self.active_table.as_ref().map(|c| (c.row, c.col))
     }
@@ -1293,6 +1318,7 @@ impl<B: Hooks> RenderedEditor<B> {
         }
     }
 
+    #[cfg(test)]
     pub fn scroll_offset(&self) -> Point<Pixels> {
         self.scroll.offset()
     }
@@ -1339,6 +1365,7 @@ impl<B: Hooks> RenderedEditor<B> {
     }
 
     /// Whether focus is specifically in the active block's `TextareaState`.
+    #[cfg(test)]
     pub fn is_input_focused(&self, window: &Window, cx: &App) -> bool {
         self.input.focus_handle(cx).is_focused(window)
     }
@@ -2407,419 +2434,6 @@ impl<B: Hooks> RenderedEditor<B> {
         cx.notify();
     }
 
-    /// Starts inline editing of one cell `(row, col)` in the table unit at
-    /// `unit_index` (`row == 0` is the header row).
-    pub fn edit_table_cell(
-        &mut self,
-        unit_index: usize,
-        row: usize,
-        col: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.read_only || !self.editor.read(cx).editable() {
-            return;
-        }
-        let Some(unit) = self.units.get(unit_index) else {
-            return;
-        };
-        let table_range = unit.range.clone();
-        self.last_block = unit_index;
-        self.edit_table_cell_in_range(table_range, row, col, window, cx);
-    }
-
-    fn edit_table_cell_in_range(
-        &mut self,
-        table_range: Range<usize>,
-        row: usize,
-        col: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.edit_table_cell_in_range_at(table_range, row, col, true, window, cx);
-    }
-
-    fn edit_table_cell_in_range_at(
-        &mut self,
-        table_range: Range<usize>,
-        row: usize,
-        col: usize,
-        at_end: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.read_only || !self.editor.read(cx).editable() || table_range.end > self.text.len() {
-            return;
-        }
-        let Some(table) = parse_gfm_table(&self.text[table_range.clone()]) else {
-            return;
-        };
-        let row = row.min(table.row_count().saturating_sub(1));
-        let col = col.min(table.col_count().saturating_sub(1));
-        let cell_text = table.cell(row, col).to_owned();
-        let caret = if at_end { cell_text.len() } else { 0 };
-        self.active = None;
-        self.doc_selection = None;
-        self.preferred_col = None;
-        self.table_menu = None;
-        self.active_table = Some(ActiveTableCell {
-            table_range,
-            row,
-            col,
-        });
-        self.scroll_to_caret.set(true);
-        self.input.update(cx, |input, cx| {
-            input.set_value(cell_text.clone(), window, cx);
-            let (l, c) = line_and_column(&cell_text, caret);
-            input.set_cursor_position(Position::new(l, c), window, cx);
-            input.focus(window, cx);
-        });
-        self.decorate(cx);
-        cx.notify();
-    }
-
-    fn apply_table_edit(
-        &mut self,
-        table_range: Range<usize>,
-        table: ParsedTable,
-        focus_cell: Option<(usize, usize)>,
-        reload_input: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if table_range.end > self.text.len() {
-            return;
-        }
-        let new_md = table.to_markdown();
-        let mut next = String::with_capacity(self.text.len() + new_md.len());
-        next.push_str(&self.text[..table_range.start]);
-        next.push_str(&new_md);
-        next.push_str(&self.text[table_range.end..]);
-        let new_range = table_range.start..table_range.start + new_md.len();
-        self.set_text_local(next.clone());
-        self.editor
-            .update(cx, |editor, cx| editor.replace_text(next, window, cx));
-        if let Some((row, col)) = focus_cell {
-            let row = row.min(table.row_count().saturating_sub(1));
-            let col = col.min(table.col_count().saturating_sub(1));
-            self.active = None;
-            self.active_table = Some(ActiveTableCell {
-                table_range: new_range,
-                row,
-                col,
-            });
-            self.scroll_to_caret.set(true);
-            if reload_input {
-                let cell_text = table.cell(row, col).to_owned();
-                self.input.update(cx, |input, cx| {
-                    input.set_value(cell_text.clone(), window, cx);
-                    let (l, c) = line_and_column(&cell_text, cell_text.len());
-                    input.set_cursor_position(Position::new(l, c), window, cx);
-                    input.focus(window, cx);
-                });
-            }
-        }
-        self.decorate(cx);
-        cx.notify();
-    }
-
-    /// Handles `Tab` / `Shift+Tab` inside an inline table cell: moves to the
-    /// next/previous cell, auto-appending a new row when tabbing past the last
-    /// cell.
-    pub fn table_tab(
-        &mut self,
-        backward: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let Some(cell) = self.active_table.clone() else {
-            return false;
-        };
-        if self.input.read(cx).is_composing() || cell.table_range.end > self.text.len() {
-            return false;
-        }
-        let Some(mut table) = parse_gfm_table(&self.text[cell.table_range.clone()]) else {
-            return false;
-        };
-        let rows = table.row_count();
-        let cols = table.col_count();
-        if backward {
-            if cell.col > 0 {
-                self.edit_table_cell_in_range(cell.table_range, cell.row, cell.col - 1, window, cx);
-            } else if cell.row > 0 {
-                self.edit_table_cell_in_range(cell.table_range, cell.row - 1, cols - 1, window, cx);
-            }
-        } else if cell.col + 1 < cols {
-            self.edit_table_cell_in_range(cell.table_range, cell.row, cell.col + 1, window, cx);
-        } else if cell.row + 1 < rows {
-            self.edit_table_cell_in_range(cell.table_range, cell.row + 1, 0, window, cx);
-        } else {
-            let new_row = table.add_row(None);
-            self.apply_table_edit(
-                cell.table_range,
-                table,
-                Some((new_row, 0)),
-                true,
-                window,
-                cx,
-            );
-        }
-        true
-    }
-
-    /// Handles `Enter` / `Shift+Enter` inside an inline table cell: `Enter`
-    /// moves down to the same column (appending a row at the bottom), while
-    /// `Shift+Enter` inserts `<br>` inside the cell.
-    pub fn table_enter(
-        &mut self,
-        shift: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let Some(cell) = self.active_table.clone() else {
-            return false;
-        };
-        if self.input.read(cx).is_composing() || cell.table_range.end > self.text.len() {
-            return false;
-        }
-        if shift {
-            self.input.update(cx, |input, cx| {
-                input.insert("<br>", window, cx);
-            });
-            self.input_changed(window, cx);
-            return true;
-        }
-        let Some(mut table) = parse_gfm_table(&self.text[cell.table_range.clone()]) else {
-            return false;
-        };
-        if cell.row + 1 < table.row_count() {
-            self.edit_table_cell_in_range(cell.table_range, cell.row + 1, cell.col, window, cx);
-        } else {
-            let new_row = table.add_row(None);
-            self.apply_table_edit(
-                cell.table_range,
-                table,
-                Some((new_row, cell.col)),
-                true,
-                window,
-                cx,
-            );
-        }
-        true
-    }
-
-    pub fn table_add_row(
-        &mut self,
-        unit_index: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.read_only || !self.editor.read(cx).editable() {
-            return;
-        }
-        let Some(range) = self.units.get(unit_index).map(|u| u.range.clone()) else {
-            return;
-        };
-        let Some(mut table) = parse_gfm_table(&self.text[range.clone()]) else {
-            return;
-        };
-        let new_row = table.add_row(None);
-        self.apply_table_edit(range, table, Some((new_row, 0)), true, window, cx);
-    }
-
-    pub fn table_add_col(
-        &mut self,
-        unit_index: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.read_only || !self.editor.read(cx).editable() {
-            return;
-        }
-        let Some(range) = self.units.get(unit_index).map(|u| u.range.clone()) else {
-            return;
-        };
-        let Some(mut table) = parse_gfm_table(&self.text[range.clone()]) else {
-            return;
-        };
-        let new_col = table.add_col();
-        self.apply_table_edit(range, table, Some((0, new_col)), true, window, cx);
-    }
-
-    pub fn table_delete_row(
-        &mut self,
-        unit_index: usize,
-        row: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.read_only || !self.editor.read(cx).editable() {
-            return;
-        }
-        let Some(range) = self.units.get(unit_index).map(|u| u.range.clone()) else {
-            return;
-        };
-        let Some(mut table) = parse_gfm_table(&self.text[range.clone()]) else {
-            return;
-        };
-        if !table.delete_row(row) {
-            return;
-        }
-        self.table_menu = None;
-        let next_row = row.min(table.row_count().saturating_sub(1));
-        let col = self.active_table.as_ref().map_or(0, |c| c.col);
-        self.apply_table_edit(range, table, Some((next_row, col)), true, window, cx);
-    }
-
-    pub fn table_delete_col(
-        &mut self,
-        unit_index: usize,
-        col: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.read_only || !self.editor.read(cx).editable() {
-            return;
-        }
-        let Some(range) = self.units.get(unit_index).map(|u| u.range.clone()) else {
-            return;
-        };
-        let Some(mut table) = parse_gfm_table(&self.text[range.clone()]) else {
-            return;
-        };
-        if !table.delete_col(col) {
-            return;
-        }
-        self.table_menu = None;
-        let row = self.active_table.as_ref().map_or(0, |c| c.row);
-        let next_col = col.min(table.col_count().saturating_sub(1));
-        self.apply_table_edit(range, table, Some((row, next_col)), true, window, cx);
-    }
-
-    pub fn table_set_align(
-        &mut self,
-        unit_index: usize,
-        col: usize,
-        align: TableAlign,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.read_only || !self.editor.read(cx).editable() {
-            return;
-        }
-        let Some(range) = self.units.get(unit_index).map(|u| u.range.clone()) else {
-            return;
-        };
-        let Some(mut table) = parse_gfm_table(&self.text[range.clone()]) else {
-            return;
-        };
-        table.set_align(col, align);
-        self.table_menu = None;
-        let focus = self.active_table.as_ref().map(|c| (c.row, c.col));
-        self.apply_table_edit(range, table, focus, false, window, cx);
-    }
-
-    pub fn table_insert_row_at(
-        &mut self,
-        unit_index: usize,
-        body_index: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.read_only || !self.editor.read(cx).editable() {
-            return;
-        }
-        let Some(range) = self.units.get(unit_index).map(|u| u.range.clone()) else {
-            return;
-        };
-        let Some(mut table) = parse_gfm_table(&self.text[range.clone()]) else {
-            return;
-        };
-        self.table_menu = None;
-        let new_row = table.insert_row(body_index);
-        self.apply_table_edit(range, table, Some((new_row, 0)), true, window, cx);
-    }
-
-    pub fn table_insert_col_at(
-        &mut self,
-        unit_index: usize,
-        at_col: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.read_only || !self.editor.read(cx).editable() {
-            return;
-        }
-        let Some(range) = self.units.get(unit_index).map(|u| u.range.clone()) else {
-            return;
-        };
-        let Some(mut table) = parse_gfm_table(&self.text[range.clone()]) else {
-            return;
-        };
-        self.table_menu = None;
-        let new_col = table.insert_col(at_col);
-        self.apply_table_edit(range, table, Some((0, new_col)), true, window, cx);
-    }
-
-    pub fn table_move_row(
-        &mut self,
-        unit_index: usize,
-        from_row: usize,
-        to_row: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.read_only || !self.editor.read(cx).editable() {
-            return;
-        }
-        let Some(range) = self.units.get(unit_index).map(|u| u.range.clone()) else {
-            return;
-        };
-        let Some(mut table) = parse_gfm_table(&self.text[range.clone()]) else {
-            return;
-        };
-        self.table_menu = None;
-        if !table.move_row(from_row, to_row) {
-            return;
-        }
-        let col = self.active_table.as_ref().map_or(0, |c| c.col);
-        self.apply_table_edit(range, table, Some((to_row, col)), true, window, cx);
-    }
-
-    pub fn table_move_col(
-        &mut self,
-        unit_index: usize,
-        from_col: usize,
-        to_col: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.read_only || !self.editor.read(cx).editable() {
-            return;
-        }
-        let Some(range) = self.units.get(unit_index).map(|u| u.range.clone()) else {
-            return;
-        };
-        let Some(mut table) = parse_gfm_table(&self.text[range.clone()]) else {
-            return;
-        };
-        self.table_menu = None;
-        if !table.move_col(from_col, to_col) {
-            return;
-        }
-        let row = self.active_table.as_ref().map_or(0, |c| c.row);
-        self.apply_table_edit(range, table, Some((row, to_col)), true, window, cx);
-    }
-
-    fn toggle_table_menu(&mut self, menu: TableGrabMenu, cx: &mut Context<Self>) {
-        if self.table_menu.as_ref() == Some(&menu) {
-            self.table_menu = None;
-        } else {
-            self.table_menu = Some(menu);
-        }
-        cx.notify();
-    }
-
     /// Moves to the block above or below when the caret leaves the edited
     /// block's first or last line, preserving the horizontal column; returns
     /// whether it moved.
@@ -3643,6 +3257,7 @@ impl<B: Hooks> RenderedEditor<B> {
     }
 
     /// The comment marks, for tests.
+    #[cfg(test)]
     pub fn marks(&self) -> &[super::comments::Mark] {
         &self.marks
     }
@@ -5386,6 +5001,7 @@ impl<B: Hooks> RenderedEditor<B> {
 
 mod helpers;
 mod render;
+mod table;
 
 use helpers::*;
 

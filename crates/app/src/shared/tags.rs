@@ -111,16 +111,9 @@ impl<B: References> DocumentDetails<B> {
         details
     }
 
+    #[cfg(test)]
     pub fn tags(&self) -> &[String] {
         &self.tags
-    }
-
-    pub fn backlinks(&self) -> Option<&[DocumentItem]> {
-        self.backlinks.as_deref()
-    }
-
-    pub fn message(&self) -> Option<&SharedString> {
-        self.message.as_ref()
     }
 
     /// Reads the tags, suggestions, and backlinks again.

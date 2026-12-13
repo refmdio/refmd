@@ -342,8 +342,6 @@ pub enum Update {
     After(String, Vec<Node>),
     Remove(String),
     Attributes(String, Vec<(String, Option<String>)>),
-    Scroll(String),
-    Focus(String),
 }
 
 impl Update {
@@ -356,9 +354,7 @@ impl Update {
             | Self::Before(target, _)
             | Self::After(target, _)
             | Self::Remove(target)
-            | Self::Attributes(target, _)
-            | Self::Scroll(target)
-            | Self::Focus(target) => target,
+            | Self::Attributes(target, _) => target,
         }
     }
 }
@@ -406,7 +402,6 @@ pub fn apply(nodes: &mut Vec<Node>, update: Update) -> bool {
                 }
             }
         }
-        Update::Scroll(_) | Update::Focus(_) => {}
     }
     true
 }

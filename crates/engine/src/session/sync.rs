@@ -620,24 +620,21 @@ async fn handle(
                     join_workspace(context, client, joined, sender, workspace).await;
                 }
             }
+            if changes.is_live_doc_only(scope, lost) {
+                context.changed(changes.clone());
+                if let Scope::Workspace(workspace) = scope {
+                    context.engine()?.wrap_uncovered(workspace, now())?;
+                    if context.engine()?.has_outbox(scope)? {
+                        flush_scope(context, client, joined, scope).await?;
+                    }
+                }
+                return Ok(());
+            }
             if let Scope::Workspace(workspace) = scope
                 && !lost
             {
                 changes.extend(fetch_missing_accounts(context, client, joined, workspace).await?);
-                // A member's departure leaves a key replacement to the
-                // remaining members.
-                context.engine()?.replace_pending_keys(workspace, now())?;
-                // Members this device added are told once they are members.
-                context
-                    .engine()?
-                    .send_share_notifications(workspace, now())?;
-                // This account's name reaches a workspace it joined.
-                context.engine()?.publish_display_name(workspace, now())?;
-                // Documents that others added to a folder this device shared
-                // are wrapped for its links.
-                context.engine()?.wrap_uncovered(workspace, now())?;
-                // The audit key is recorded, replaced, and delivered.
-                context.engine()?.maintain_audit(workspace, now())?;
+                context.engine()?.maintain_workspace(workspace, now())?;
                 // A change refused for a conflict can be built again now.
                 if context.engine()?.has_outbox(scope)? {
                     flush_scope(context, client, joined, scope).await?;

@@ -333,6 +333,7 @@ fn parse_quote_line(line: &str) -> Option<LiveUnitKind> {
 /// lines. Normal fenced code blocks are split per line (`CodeFenceOpen`,
 /// `CodeLine`, `CodeFenceClose`); only YAML front matter, plugin-rendered code
 /// blocks, and pipe tables span multiple lines.
+#[cfg(test)]
 pub fn split_live_units(text: &str) -> Vec<LiveUnit> {
     split_live_units_with(text, |_| false)
 }

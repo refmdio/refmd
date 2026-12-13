@@ -65,10 +65,6 @@ impl<B: Hooks> NvimConfigEditor<B> {
         }
     }
 
-    pub fn target(&self) -> &NvimConfigTarget {
-        &self.target
-    }
-
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let code = self.body.read(cx).value().to_string();
         match &self.target {

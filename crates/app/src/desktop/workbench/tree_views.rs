@@ -117,6 +117,7 @@ impl Workbench {
     }
 
     /// The share panel, once opened.
+    #[cfg(test)]
     pub fn share_panel(&self) -> Option<&Entity<SharingPanel<Backend>>> {
         self.extra.share.as_ref()
     }

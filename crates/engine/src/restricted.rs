@@ -448,11 +448,15 @@ impl Engine {
         {
             let mut statement = self.store().connection().prepare(
                 "SELECT object FROM objects WHERE scope_kind = 1 AND scope_id = ?1
-                 AND object_type = 19 AND status = 1 ORDER BY position",
+                 AND object_type = ?2 AND status = 1 ORDER BY position",
             )?;
-            let rows = statement.query_map(params![workspace.0.to_vec()], |row| {
-                row.get::<_, Vec<u8>>(0)
-            })?;
+            let rows = statement.query_map(
+                params![
+                    workspace.0.to_vec(),
+                    refmd_protocol::sync::ObjectType::ResourceKeys.value() as i64,
+                ],
+                |row| row.get::<_, Vec<u8>>(0),
+            )?;
             for row in rows {
                 if let Ok(object) =
                     refmd_protocol::wire::decode::<refmd_protocol::sync::Object>(&row?)

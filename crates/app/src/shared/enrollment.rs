@@ -350,10 +350,6 @@ impl<B: Manage> EnrollmentPromptView<B> {
         self.denied
     }
 
-    pub fn error(&self) -> Option<&SharedString> {
-        self.error.as_ref()
-    }
-
     /// Approves the request with the access chosen, after the user saw the
     /// same emoji on the new device.
     pub fn approve(&mut self, cx: &mut Context<Self>) {
@@ -744,23 +740,40 @@ pub struct EnrollHandlers {
     pub on_use_recovery_key: ClickHandler,
 }
 
+/// Props passed to [`render_enroll_screen`] by desktop or web `EnrollView`.
+pub struct EnrollScreenProps<'a> {
+    pub title: SharedString,
+    pub hint: SharedString,
+    pub added_label: SharedString,
+    pub offline_label: SharedString,
+    pub progress: EnrollProgress,
+    pub main_focus: &'a FocusHandle,
+    pub recovery_input: &'a Entity<gpui_kit::component::input::InputState>,
+    pub using_recovery_key: bool,
+    pub restoring: bool,
+    pub error: Option<SharedString>,
+    pub reset: Option<Entity<crate::shared::account_reset::ResetForm>>,
+}
+
 /// Shared enrollment / recovery-key screen used by both desktop and web clients.
-#[allow(clippy::too_many_arguments)]
 pub fn render_enroll_screen(
-    title: SharedString,
-    hint: SharedString,
-    added_label: SharedString,
-    offline_label: SharedString,
-    progress: EnrollProgress,
-    main_focus: &FocusHandle,
-    recovery_input: &Entity<gpui_kit::component::input::InputState>,
-    using_recovery_key: bool,
-    restoring: bool,
-    error: Option<SharedString>,
-    reset: Option<Entity<crate::shared::account_reset::ResetForm>>,
+    props: EnrollScreenProps<'_>,
     handlers: EnrollHandlers,
     cx: &App,
 ) -> AnyElement {
+    let EnrollScreenProps {
+        title,
+        hint,
+        added_label,
+        offline_label,
+        progress,
+        main_focus,
+        recovery_input,
+        using_recovery_key,
+        restoring,
+        error,
+        reset,
+    } = props;
     use gpui_kit::component::input::Input;
     use gpui_kit::component::label::Label;
 

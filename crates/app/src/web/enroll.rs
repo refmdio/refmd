@@ -156,7 +156,9 @@ impl EnrollView {
 
 impl Render for EnrollView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        use crate::shared::enrollment::{EnrollHandlers, EnrollProgress, render_enroll_screen};
+        use crate::shared::enrollment::{
+            EnrollHandlers, EnrollProgress, EnrollScreenProps, render_enroll_screen,
+        };
         if std::mem::take(&mut self.refocus) && !self.using_recovery_key {
             window.focus(&self.main_focus, cx);
         }
@@ -174,17 +176,19 @@ impl Render for EnrollView {
             },
         };
         render_enroll_screen(
-            tr("web.add_title"),
-            tr("web.enroll_hint"),
-            tr("web.added"),
-            tr("web.enroll_offline"),
-            progress,
-            &self.main_focus,
-            &self.recovery,
-            self.using_recovery_key,
-            self.restoring,
-            self.error.clone(),
-            self.reset.clone(),
+            EnrollScreenProps {
+                title: tr("web.add_title"),
+                hint: tr("web.enroll_hint"),
+                added_label: tr("web.added"),
+                offline_label: tr("web.enroll_offline"),
+                progress,
+                main_focus: &self.main_focus,
+                recovery_input: &self.recovery,
+                using_recovery_key: self.using_recovery_key,
+                restoring: self.restoring,
+                error: self.error.clone(),
+                reset: self.reset.clone(),
+            },
             EnrollHandlers {
                 on_ask_again: Box::new(
                     cx.listener(|this, _, window, cx| this.ask_again(window, cx)),

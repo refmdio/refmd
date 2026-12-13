@@ -199,10 +199,9 @@ pub struct Update {
     pub bytes: Vec<u8>,
 }
 
-/// The appearance of this device's interface.
 /// Maximum size (2 MiB) of a `.refmd-theme` package synced across devices via
 /// E2EE `AccountPreferences`.
-pub const MAX_SYNCED_THEME_BYTES: usize = 2 * 1024 * 1024;
+pub use refmd_web_api::MAX_SYNCED_THEME_BYTES;
 
 pub struct Appearance {
     mode: Mode,
@@ -701,12 +700,6 @@ impl Appearance {
                 Self::apply(Some(window), cx);
             });
         }
-    }
-
-    /// Applies appearance preferences synchronized from another device without
-    /// re-triggering the outbound sync callback.
-    pub fn apply_synced_json(json: &str, window: Option<&mut Window>, cx: &mut App) {
-        Self::apply_synced_json_inner(json, false, window, cx);
     }
 
     fn apply_synced_json_inner(
@@ -1228,8 +1221,6 @@ pub(crate) fn pair(themes: &[ThemeConfig]) -> Option<(Rc<ThemeConfig>, Rc<ThemeC
 /// Snapshot of the active theme for publishing a document as a static web page.
 #[derive(Clone, Debug)]
 pub struct PublicationThemeSnapshot {
-    /// Human-readable theme name for display in the publish dialog.
-    pub name: String,
     /// Structured JSON tokens sent to the server (`mode`, `light`, `dark`, fonts).
     pub json: Value,
     /// Theme JSON passed to diagram/math plugins when rendering images for the page.
@@ -1307,7 +1298,6 @@ impl Appearance {
         .to_string();
 
         PublicationThemeSnapshot {
-            name,
             json,
             plugin_theme,
             diagram_bg: rgb(diagram.background),

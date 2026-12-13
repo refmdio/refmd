@@ -616,10 +616,14 @@ pub(crate) fn find_manifest_in(
     {
         let mut statement = connection.prepare(
             "SELECT object FROM objects WHERE scope_kind = 1 AND scope_id = ?1
-             AND object_type = 27 AND status = ?2 ORDER BY position",
+             AND object_type = ?2 AND status = ?3 ORDER BY position",
         )?;
         let rows = statement.query_map(
-            params![workspace.0.to_vec(), crate::engine::Status::Accepted as i64],
+            params![
+                workspace.0.to_vec(),
+                refmd_protocol::sync::ObjectType::AttachmentManifest.value() as i64,
+                crate::engine::Status::Accepted as i64,
+            ],
             |row| row.get::<_, Vec<u8>>(0),
         )?;
         for row in rows {

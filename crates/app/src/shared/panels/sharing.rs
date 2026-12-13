@@ -45,7 +45,51 @@ const EXPIRIES: [(Option<u64>, &str); 4] = [
 ];
 
 /// The most guests a link may admit.
-const MAX_GUESTS: u32 = 10_000;
+pub(super) const MAX_GUESTS: u32 = 10_000;
+
+/// How to update an existing link's expiry while editing it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum EditExpiry {
+    Keep,
+    Never,
+    Days(u64),
+}
+
+impl EditExpiry {
+    pub(super) fn resolve(self, existing: Option<u64>) -> Option<u64> {
+        match self {
+            Self::Keep => existing,
+            Self::Never => None,
+            Self::Days(days) => {
+                let now = super::super::text::now_millis();
+                Some(now.saturating_add(days.saturating_mul(86_400_000)))
+            }
+        }
+    }
+}
+
+/// Parses an edited guest-limit string into `Ok(Option<u32>)`, rejecting
+/// values outside `1..=MAX_GUESTS`.
+pub(super) fn parse_edit_guest_limit(
+    existing: &LinkItem,
+    input: &Option<Entity<InputState>>,
+    cx: &App,
+) -> Result<Option<u32>, SharedString> {
+    if existing.invitee_name.is_some() {
+        return Ok(Some(1));
+    }
+    let raw = input
+        .as_ref()
+        .map(|input| input.read(cx).value().trim().to_owned())
+        .unwrap_or_default();
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    match raw.parse::<u32>() {
+        Ok(n) if (1..=MAX_GUESTS).contains(&n) => Ok(Some(n)),
+        _ => Err(tr("share.invalid_guest_limit")),
+    }
+}
 
 /// The pages of the panel.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -63,14 +107,6 @@ pub enum Audience {
     Anyone,
     /// One guest, named by the person making it: an invitation.
     Named,
-}
-
-/// How to update an existing link's expiry while editing it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum EditExpiry {
-    Keep,
-    Never,
-    Days(u64),
 }
 
 pub struct SharingPanel<B: Manage> {
@@ -152,6 +188,7 @@ impl<B: Manage> SharingPanel<B> {
     }
 
     /// Whether the next publication allows search engines to list it.
+    #[cfg(test)]
     pub fn listed(&self) -> bool {
         self.listed
     }
@@ -162,15 +199,13 @@ impl<B: Manage> SharingPanel<B> {
         cx.notify();
     }
 
-    pub fn resource(&self) -> ItemId {
-        self.resource
-    }
-
+    #[cfg(test)]
     pub fn links(&self) -> &[LinkItem] {
         &self.links
     }
 
     /// The outcome of the last change on the page shown.
+    #[cfg(test)]
     pub fn message(&self) -> Option<&str> {
         let message = match self.page {
             SharePage::Links => &self.link_message,
@@ -185,6 +220,7 @@ impl<B: Manage> SharingPanel<B> {
         cx.notify();
     }
 
+    #[cfg(test)]
     pub fn page(&self) -> SharePage {
         self.page
     }
@@ -195,6 +231,7 @@ impl<B: Manage> SharingPanel<B> {
         cx.notify();
     }
 
+    #[cfg(test)]
     pub fn published(&self) -> Option<&str> {
         self.published.as_deref()
     }
@@ -378,6 +415,7 @@ impl<B: Manage> SharingPanel<B> {
             expires,
             guest_limit,
             invitee_name,
+            password: None,
         })
     }
 
@@ -407,6 +445,10 @@ impl<B: Manage> SharingPanel<B> {
             .as_ref()
             .map(|input| input.read(cx).value().to_string())
             .unwrap_or_default();
+        let password_protected = !password.is_empty();
+        if password_protected {
+            settings.password = Some(password);
+        }
         for input in [&self.guest_limit, &self.invitee, &self.password]
             .into_iter()
             .flatten()
@@ -420,31 +462,18 @@ impl<B: Manage> SharingPanel<B> {
             this.link_message = Some(match result {
                 Ok((_, url)) => {
                     if let Some(url) = url {
-                        let password_protected = !password.is_empty();
-                        let copied = if password.is_empty() {
-                            Ok(url)
+                        let clipboard = if for_agent {
+                            agent_share_prompt(&url, level, password_protected)
                         } else {
-                            refmd_protocol::keys::ShareLinkUrl::parse(&url)
-                                .and_then(|parsed| parsed.to_password_url(&password))
-                                .map(|wrapped| (*wrapped).clone())
+                            url
                         };
-                        match copied {
-                            Ok(url) => {
-                                let clipboard = if for_agent {
-                                    agent_share_prompt(&url, level, password_protected)
-                                } else {
-                                    url
-                                };
-                                cx.write_to_clipboard(ClipboardItem::new_string(clipboard));
-                                let key = if for_agent {
-                                    "share.agent_prompt_created"
-                                } else {
-                                    "share.link_created"
-                                };
-                                (tr(key), false)
-                            }
-                            Err(_) => (tr("share.password_wrap_failed"), true),
-                        }
+                        cx.write_to_clipboard(ClipboardItem::new_string(clipboard));
+                        let key = if for_agent {
+                            "share.agent_prompt_created"
+                        } else {
+                            "share.link_created"
+                        };
+                        (tr(key), false)
                     } else {
                         (tr("share.link_created"), false)
                     }
@@ -556,35 +585,15 @@ impl<B: Manage> SharingPanel<B> {
             cx.notify();
             return;
         };
-        let guest_limit = if existing.invitee_name.is_some() {
-            Some(1)
-        } else {
-            let raw = self
-                .edit_guest_limit
-                .as_ref()
-                .map(|input| input.read(cx).value().trim().to_owned())
-                .unwrap_or_default();
-            if raw.is_empty() {
-                None
-            } else {
-                match raw.parse::<u32>() {
-                    Ok(n) if (1..=MAX_GUESTS).contains(&n) => Some(n),
-                    _ => {
-                        self.link_message = Some((tr("share.invalid_guest_limit"), true));
-                        cx.notify();
-                        return;
-                    }
-                }
+        let guest_limit = match parse_edit_guest_limit(&existing, &self.edit_guest_limit, cx) {
+            Ok(limit) => limit,
+            Err(message) => {
+                self.link_message = Some((message, true));
+                cx.notify();
+                return;
             }
         };
-        let expires = match self.edit_expiry {
-            EditExpiry::Keep => existing.expires,
-            EditExpiry::Never => None,
-            EditExpiry::Days(days) => {
-                let now = super::super::text::now_millis();
-                Some(now.saturating_add(days.saturating_mul(86_400_000)))
-            }
-        };
+        let expires = self.edit_expiry.resolve(existing.expires);
         let reply = self
             .backend
             .change_share_link(self.workspace, link_id, expires, guest_limit);
@@ -609,22 +618,9 @@ fn status_line(
     cx: &App,
 ) -> Option<AnyElement> {
     let (message, error) = message?;
-    let theme = cx.theme();
-    Some(
-        div()
-            .id(id)
-            .role(Role::Status)
-            .aria_label(message.clone())
-            .test_support()
-            .text_sm()
-            .text_color(if error {
-                theme.danger
-            } else {
-                theme.muted_foreground
-            })
-            .child(message)
-            .into_any_element(),
-    )
+    Some(crate::shared::install_ui::status_line(
+        id, message, error, cx,
+    ))
 }
 
 /// A label above the control it names.

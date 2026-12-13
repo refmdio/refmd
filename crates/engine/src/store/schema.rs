@@ -197,23 +197,69 @@ CREATE TABLE opened_notifications (
     stored_at INTEGER NOT NULL
 ) STRICT;
 
--- Tags and intra-workspace document links indexed alongside search.
-CREATE TABLE document_tags (
+";
+
+/// Audit bookkeeping tables (single source of truth shared with `forget.rs`).
+pub(crate) const AUDIT_TABLES_SQL: &str = "
+CREATE TABLE IF NOT EXISTS audit_titles (
+    workspace BLOB NOT NULL,
+    resource BLOB NOT NULL,
+    title TEXT NOT NULL,
+    PRIMARY KEY (workspace, resource)
+);
+CREATE TABLE IF NOT EXISTS audit_renames (
+    workspace BLOB NOT NULL,
+    resource BLOB NOT NULL,
+    at INTEGER NOT NULL,
+    PRIMARY KEY (workspace, resource)
+);
+CREATE TABLE IF NOT EXISTS audit_deliveries (
+    workspace BLOB NOT NULL,
+    key BLOB NOT NULL,
+    recipient BLOB NOT NULL,
+    encryption_generation INTEGER NOT NULL,
+    PRIMARY KEY (workspace, key, recipient, encryption_generation)
+);
+";
+
+/// Tags and intra-workspace document links indexed alongside search.
+const REFERENCE_TABLES_SQL: &str = "
+CREATE TABLE IF NOT EXISTS document_tags (
     workspace BLOB NOT NULL,
     resource BLOB NOT NULL,
     tag TEXT NOT NULL COLLATE NOCASE,
     PRIMARY KEY (workspace, resource, tag)
 );
-CREATE INDEX document_tags_by_tag ON document_tags (tag, workspace);
+CREATE INDEX IF NOT EXISTS document_tags_by_tag ON document_tags (tag, workspace);
 
-CREATE TABLE document_links (
+CREATE TABLE IF NOT EXISTS document_links (
     workspace BLOB NOT NULL,
     source BLOB NOT NULL,
     target BLOB NOT NULL,
     PRIMARY KEY (workspace, source, target)
 );
-CREATE INDEX document_links_by_target ON document_links (workspace, target);
+CREATE INDEX IF NOT EXISTS document_links_by_target ON document_links (workspace, target);
 ";
+
+/// Ensures tables added to existing `SCHEMA_VERSION` stores exist, queueing
+/// a re-index if reference tables were freshly created.
+fn ensure_auxiliary_tables(connection: &Connection) -> rusqlite::Result<()> {
+    connection.execute_batch(AUDIT_TABLES_SQL)?;
+    let existed: bool = connection.query_row(
+        "SELECT count(*) > 0 FROM sqlite_master WHERE type = 'table' AND name = 'document_links'",
+        [],
+        |row| row.get(0),
+    )?;
+    if !existed {
+        connection.execute_batch(REFERENCE_TABLES_SQL)?;
+        connection.execute(
+            "INSERT OR IGNORE INTO search_pending (workspace, resource)
+             SELECT workspace, resource FROM documents",
+            [],
+        )?;
+    }
+    Ok(())
+}
 
 /// Creates the schema in a new store, and refuses a store of another
 /// version.
@@ -223,12 +269,14 @@ pub(super) fn prepare(connection: &mut Connection) -> Result<(), StoreError> {
         0 => {
             let transaction = connection.transaction()?;
             transaction.execute_batch(SCHEMA)?;
+            transaction.execute_batch(REFERENCE_TABLES_SQL)?;
+            transaction.execute_batch(AUDIT_TABLES_SQL)?;
             transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             transaction.commit()?;
             Ok(())
         }
         SCHEMA_VERSION => {
-            crate::references::ensure_tables(connection)?;
+            ensure_auxiliary_tables(connection)?;
             Ok(())
         }
         _ => Err(StoreError::Incompatible),

@@ -330,6 +330,19 @@ impl EventEmitter<PluginViewEvent> for PluginView {}
 
 static NEXT_INSTANCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
+#[derive(Default)]
+struct SpanCollector {
+    text: String,
+    spans: Vec<(std::ops::Range<usize>, HighlightStyle, String)>,
+    clicks: Vec<(String, String)>,
+}
+
+struct InteractiveStyles {
+    base: StyleRefinement,
+    hover: Option<StyleRefinement>,
+    active: Option<StyleRefinement>,
+}
+
 impl PluginView {
     fn blank(
         host: Host,
@@ -630,20 +643,12 @@ impl PluginView {
         }));
     }
 
-    pub fn plugin(&self) -> &str {
-        &self.plugin
-    }
-
     pub fn document(&self) -> Option<&str> {
         self.document.as_deref()
     }
 
     pub fn instance(&self) -> &str {
         &self.instance
-    }
-
-    pub fn title(&self) -> Option<&str> {
-        self.title.as_deref()
     }
 
     /// What each request gives the plugin: the view's document, and the
@@ -682,10 +687,6 @@ impl PluginView {
             self.workspace = workspace;
             self.reopen(cx);
         }
-    }
-
-    pub fn workspace(&self) -> Option<&str> {
-        self.workspace.as_deref()
     }
 
     /// Shows the view for another document, as a pane does when another
@@ -736,11 +737,13 @@ impl PluginView {
     }
 
     /// The markup the view shows.
+    #[cfg(test)]
     pub fn markup(&self) -> &[Node] {
         &self.markup
     }
 
     /// The text of the markup, for tests.
+    #[cfg(test)]
     pub fn text(&self) -> String {
         Element {
             tag: "div".into(),
@@ -750,10 +753,12 @@ impl PluginView {
         .text()
     }
 
+    #[cfg(test)]
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref()
     }
 
+    #[cfg(test)]
     pub fn busy(&self) -> bool {
         self.busy
     }
@@ -1280,6 +1285,7 @@ impl PluginView {
         {
             style.overlay(&theme.style_at(&chain, dark, width, &variables));
         }
+        crate::shared::theme_parts::check_plugin_contrast(&mut style, cx);
         resolve(&mut style, font, self.size.get());
         style
     }
@@ -1469,21 +1475,22 @@ impl PluginView {
             Node::Element(element) => self.is_styled_text(element, within, cx),
         });
         if textual {
-            let mut text = String::new();
-            let mut spans = Vec::new();
-            let mut clicks = Vec::new();
+            let mut collector = SpanCollector::default();
             for (position, node) in run {
                 self.collect_spans(
                     node,
                     within,
                     *position == 0,
                     position.saturating_add(1) == count,
-                    &mut text,
-                    &mut spans,
-                    &mut clicks,
+                    &mut collector,
                     cx,
                 );
             }
+            let SpanCollector {
+                text,
+                spans,
+                clicks,
+            } = collector;
             let text = if within.pre { text } else { collapse(&text) };
             let text = if within.pre {
                 text
@@ -1601,28 +1608,25 @@ impl PluginView {
             })
     }
 
-    /// Adds the text of `node` to `text`, with a span for each styled
+    /// Adds the text of `node` to `out`, with a span for each styled
     /// element and a click range for each link or clickable element.
-    #[allow(clippy::too_many_arguments)]
     fn collect_spans(
         &self,
         node: &Node,
         within: &Within,
         first: bool,
         last: bool,
-        text: &mut String,
-        spans: &mut Vec<(std::ops::Range<usize>, HighlightStyle, String)>,
-        clicks: &mut Vec<(String, String)>,
+        out: &mut SpanCollector,
         cx: &App,
     ) {
         match node {
-            Node::Text(own) => text.push_str(own),
-            Node::Element(element) if element.tag == "br" => text.push('\n'),
+            Node::Text(own) => out.text.push_str(own),
+            Node::Element(element) if element.tag == "br" => out.text.push('\n'),
             Node::Element(element) => {
                 let mut steps = within.steps.clone();
                 steps.push(self.step(element, first, last, cx));
                 let style = self.style_of(&steps, within.font, cx);
-                let start = text.len();
+                let start = out.text.len();
                 let inner = Within {
                     steps,
                     font: style.font_size.unwrap_or(within.font),
@@ -1635,14 +1639,13 @@ impl PluginView {
                         &inner,
                         index == 0,
                         index + 1 == count,
-                        text,
-                        spans,
-                        clicks,
+                        out,
                         cx,
                     );
                 }
-                let content = text[start..].to_owned();
-                spans.push((start..text.len(), highlight(&style), content.clone()));
+                let content = out.text[start..].to_owned();
+                out.spans
+                    .push((start..out.text.len(), highlight(&style), content.clone()));
                 let clickable =
                     element.tag == "a" || element.words("data-events").any(|word| word == "click");
                 if clickable {
@@ -1651,7 +1654,7 @@ impl PluginView {
                         None => element.id().unwrap_or_default().to_owned(),
                     };
                     if !target.is_empty() {
-                        clicks.push((content, target));
+                        out.clicks.push((content, target));
                     }
                 }
             }
@@ -1762,7 +1765,17 @@ impl PluginView {
             ),
         };
         match element.tag.as_str() {
-            "button" => self.button(element, element_id, refinement, hover, active, &inner, cx),
+            "button" => self.button(
+                element,
+                element_id,
+                InteractiveStyles {
+                    base: refinement,
+                    hover,
+                    active,
+                },
+                &inner,
+                cx,
+            ),
             "input" => self.input(element, refinement, cx),
             "textarea" => self.textarea(element, refinement, cx),
             "select" => self.select(element, element_id, refinement, cx),
@@ -1794,7 +1807,16 @@ impl PluginView {
                 rule.into_any_element()
             }
             _ => self.boxed(
-                element, element_id, refinement, hover, active, &inner, &style, cx,
+                element,
+                element_id,
+                InteractiveStyles {
+                    base: refinement,
+                    hover,
+                    active,
+                },
+                &inner,
+                &style,
+                cx,
             ),
         }
     }
@@ -1823,18 +1845,20 @@ impl PluginView {
 
     /// A box: a container element, with its events, dragging, dropping,
     /// context menu, and list marker.
-    #[allow(clippy::too_many_arguments)]
     fn boxed(
         &self,
         element: &Element,
         element_id: ElementId,
-        refinement: StyleRefinement,
-        hover: Option<StyleRefinement>,
-        active: Option<StyleRefinement>,
+        styles: InteractiveStyles,
         inner: &Within,
         style: &PartStyle,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let InteractiveStyles {
+            base: refinement,
+            hover,
+            active,
+        } = styles;
         let id = element.id().map(str::to_owned);
         let flex = matches!(style.display, Some(CssDisplay::Flex | CssDisplay::Grid));
         let mut children = self.flow_as(&element.children, inner, flex, cx);
@@ -2129,17 +2153,19 @@ impl PluginView {
         out
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn button(
         &self,
         element: &Element,
         element_id: ElementId,
-        refinement: StyleRefinement,
-        hover: Option<StyleRefinement>,
-        active: Option<StyleRefinement>,
+        styles: InteractiveStyles,
         inner: &Within,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let InteractiveStyles {
+            base: refinement,
+            hover,
+            active,
+        } = styles;
         let id = element.id().unwrap_or_default().to_owned();
         let children = self.flow_as(&element.children, inner, true, cx);
         let label = element
@@ -2821,12 +2847,6 @@ impl PluginView {
                 }
             }));
         }
-    }
-
-    /// The pane header's buttons of a view in a tab: the plugin, the
-    /// action, its title, and its icon.
-    pub fn actions(&self) -> &[(String, String, Value)] {
-        &self.actions
     }
 }
 

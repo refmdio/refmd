@@ -8566,11 +8566,18 @@ dependencies = [
 name = "refmd-web-api"
 version = "0.0.0"
 dependencies = [
- "allsorts",
  "base64ct",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "refmd-web-fonts"
+version = "0.0.0"
+dependencies = [
+ "allsorts",
  "encoding_rs",
  "flate2",
- "serde",
  "serde_json",
  "sha2 0.11.3",
 ]

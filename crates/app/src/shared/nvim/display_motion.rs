@@ -25,10 +25,6 @@ const FAR_LEFT_X: f32 = -1_000_000.0;
 pub trait WrappedTextLayout {
     fn range_to_bounds(&self, range: &Range<usize>) -> Option<Bounds<Pixels>>;
     fn index_for_mouse_position(&self, position: Point<Pixels>) -> (usize, bool);
-    /// Visible viewport bounds in window coordinates, if known (used by `H`/`M`/`L`).
-    fn visible_viewport_bounds(&self) -> Option<Bounds<Pixels>> {
-        None
-    }
 }
 
 impl WrappedTextLayout for EditorState {
@@ -38,11 +34,6 @@ impl WrappedTextLayout for EditorState {
 
     fn index_for_mouse_position(&self, position: Point<Pixels>) -> (usize, bool) {
         EditorState::index_for_mouse_position(self, position)
-    }
-
-    fn visible_viewport_bounds(&self) -> Option<Bounds<Pixels>> {
-        let top = self.row_bounds(0)?;
-        Some(top)
     }
 }
 

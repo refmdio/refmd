@@ -746,6 +746,7 @@ impl Layout {
     }
 
     /// Closes the tabs of documents that no longer exist.
+    #[cfg(test)]
     pub fn retain(&mut self, keep: impl Fn(&Tab) -> bool) {
         let closing: Vec<(PaneId, usize)> = self
             .tabs()

@@ -235,6 +235,71 @@ pub fn rasterize_svg_images(text: &str) -> String {
     out
 }
 
+/// A block rendered by a plugin as either vector SVG or raster PNG bytes.
+pub enum RenderedAsset {
+    Svg(Vec<u8>),
+    Png(Vec<u8>),
+}
+
+/// Polls `renderer` until every block in `blocks` finishes rendering or
+/// `max_steps` ticks of `step_delay` elapse.
+#[allow(clippy::too_many_arguments)]
+pub async fn wait_for_rendered_blocks(
+    blocks: &[CodeBlock],
+    renderer: &Arc<dyn BlockRenderer>,
+    theme: &str,
+    diagram_bg: [u8; 3],
+    prefer_svg: bool,
+    max_steps: usize,
+    step_delay: Duration,
+    cx: &AsyncApp,
+) -> Vec<Result<RenderedAsset, String>> {
+    let mut drawn: Vec<Option<Result<RenderedAsset, String>>> =
+        (0..blocks.len()).map(|_| None).collect();
+    for step in 0..=max_steps {
+        let mut waiting = false;
+        for (block, slot) in blocks.iter().zip(drawn.iter_mut()) {
+            if slot.is_some() {
+                continue;
+            }
+            match renderer.get(&block.language, &block.source, theme) {
+                Rendered::Pending if step < max_steps => waiting = true,
+                Rendered::Pending => *slot = Some(Err("the plugin took too long".to_owned())),
+                Rendered::Failed(error) => *slot = Some(Err(error)),
+                Rendered::View { .. } => {
+                    *slot = Some(Err(
+                        "interactive views are not published as images".to_owned()
+                    ))
+                }
+                Rendered::Image(image, _, _) => {
+                    let asset = if prefer_svg && image.format() == ImageFormat::Svg {
+                        Ok(RenderedAsset::Svg(image.bytes().to_vec()))
+                    } else if image.format() == ImageFormat::Png {
+                        Ok(RenderedAsset::Png(image.bytes().to_vec()))
+                    } else if image.format() == ImageFormat::Svg {
+                        let image = image.clone();
+                        cx.background_spawn(async move {
+                            svg_to_png_on(image.bytes(), diagram_bg).map(RenderedAsset::Png)
+                        })
+                        .await
+                    } else {
+                        Err("the drawing isn't SVG or PNG".to_owned())
+                    };
+                    *slot = Some(asset);
+                }
+            }
+        }
+        if !waiting {
+            break;
+        }
+        cx.background_executor().timer(step_delay).await;
+    }
+    drawn
+        .into_iter()
+        .map(|slot| slot.unwrap_or_else(|| Err("not drawn".to_owned())))
+        .collect()
+}
+
 /// Draws the blocks of `text` that `renderer` renders with `theme`, waiting
 /// for the plugins, and finishes the text for publication.
 pub async fn prepare_with_theme(
@@ -251,49 +316,31 @@ pub async fn prepare_with_theme(
             .collect(),
         None => Vec::new(),
     };
-    let mut drawn: Vec<Option<Result<Vec<u8>, String>>> = vec![None; blocks.len()];
-    if let Some(renderer) = &renderer {
-        for step in 0..=RENDER_STEPS {
-            let mut waiting = false;
-            for (block, slot) in blocks.iter().zip(drawn.iter_mut()) {
-                if slot.is_some() {
-                    continue;
-                }
-                match renderer.get(&block.language, &block.source, &theme) {
-                    Rendered::Pending if step < RENDER_STEPS => waiting = true,
-                    Rendered::Pending => *slot = Some(Err("the plugin took too long".to_owned())),
-                    Rendered::Failed(error) => *slot = Some(Err(error)),
-                    Rendered::View { .. } => {
-                        *slot = Some(Err(
-                            "interactive views are not published as images".to_owned()
-                        ))
-                    }
-                    Rendered::Image(image, _, _) => {
-                        let image = image.clone();
-                        let png = cx
-                            .background_spawn(async move {
-                                match image.format() {
-                                    ImageFormat::Svg => svg_to_png_on(image.bytes(), diagram_bg),
-                                    ImageFormat::Png => Ok(image.bytes().to_vec()),
-                                    _ => Err("the drawing isn't SVG or PNG".to_owned()),
-                                }
-                            })
-                            .await;
-                        *slot = Some(png);
-                    }
-                }
-            }
-            if !waiting {
-                break;
-            }
-            cx.background_executor().timer(RENDER_STEP).await;
+    let drawn = match &renderer {
+        Some(renderer) if !blocks.is_empty() => {
+            wait_for_rendered_blocks(
+                &blocks,
+                renderer,
+                &theme,
+                diagram_bg,
+                false,
+                RENDER_STEPS,
+                RENDER_STEP,
+                cx,
+            )
+            .await
+            .into_iter()
+            .map(|res| {
+                res.and_then(|asset| match asset {
+                    RenderedAsset::Png(png) => Ok(png),
+                    RenderedAsset::Svg(_) => Err("the drawing isn't PNG".to_owned()),
+                })
+            })
+            .collect()
         }
-    }
-    let drawn = blocks
-        .into_iter()
-        .zip(drawn)
-        .map(|(block, png)| (block, png.unwrap_or_else(|| Err("not drawn".to_owned()))))
-        .collect();
+        _ => vec![Err("not drawn".to_owned()); blocks.len()],
+    };
+    let drawn = blocks.into_iter().zip(drawn).collect();
     // Rasterizing SVG images moves the blocks, so blocks are replaced in the
     // original text and its SVG images are rasterized after.
     let finished = finish(&text, drawn);

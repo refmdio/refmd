@@ -232,10 +232,12 @@ pub trait PluginHost {
 }
 
 /// Reserved workspace plugin-data key storing [`WorkspacePlugins`] as JSON.
+#[cfg(any(not(target_arch = "wasm32"), test))]
 pub const WORKSPACE_PLUGINS_KEY: &str = "org.refmd.workspace.plugins";
 
 /// Official plugins that belong to the personal (device) scope by default
 /// because they provide pure rendering/viewing without workspace-specific UI.
+#[cfg(target_arch = "wasm32")]
 pub fn is_personal_default_official(id: &str) -> bool {
     matches!(
         id,
@@ -391,6 +393,7 @@ pub fn view_theme(cx: &gpui_kit::App) -> Value {
 }
 
 /// Whether a theme description, as [`view_theme`] gives it, is dark.
+#[cfg(test)]
 pub fn theme_is_dark(theme: &Value) -> bool {
     theme["mode"] == "dark"
 }

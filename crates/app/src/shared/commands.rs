@@ -529,6 +529,7 @@ pub fn fuzzy_match(query: &str, text: &str) -> Option<(i32, Vec<usize>)> {
 }
 
 /// The commands that match a query, best first.
+#[cfg(test)]
 pub fn search(query: &str, commands: &[Command]) -> Vec<(Command, Vec<usize>)> {
     let mut found: Vec<(i32, usize, Command, Vec<usize>)> = commands
         .iter()

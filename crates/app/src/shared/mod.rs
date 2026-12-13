@@ -33,6 +33,7 @@ pub mod lists;
 pub mod manage;
 pub mod model;
 pub mod moving;
+pub mod notifications;
 pub mod nvim;
 pub mod nvim_config_view;
 pub mod open_mode_picker;
@@ -73,7 +74,7 @@ mod editing_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
 
-pub use backend::{Backend, Features, Reply, settle, settle_in};
+pub use backend::{Backend, Features, Reply, settle_in};
 pub use model::{
     BackendEvent, DocumentItem, ItemId, PresenceUpdate, SearchItem, Status, WorkspaceItem,
 };

@@ -213,6 +213,7 @@ impl<B: Hooks> Workbench<B> {
     }
 
     /// The layout of the open documents.
+    #[cfg(test)]
     pub fn layout(&self) -> &Layout {
         &self.editing.layout
     }
@@ -2181,6 +2182,7 @@ impl<B: Hooks> Workbench<B> {
     }
 
     /// The carets of others in a document.
+    #[cfg(test)]
     pub fn carets(&self, document: Document) -> Vec<presence::Caret> {
         self.editing.peers.of(document)
     }

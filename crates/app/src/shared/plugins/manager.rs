@@ -544,22 +544,6 @@ impl Registry {
         personal || self.workspace_enabled.borrow().contains(id)
     }
 
-    /// The commands of the enabled plugins: plugin, command, and title.
-    pub fn commands(&self) -> Vec<(String, String, String)> {
-        let ws = self.workspace_enabled.borrow();
-        self.plugins
-            .borrow()
-            .iter()
-            .filter(|plugin| plugin.record.enabled || ws.contains(&plugin.manifest.id))
-            .flat_map(|plugin| {
-                plugin
-                    .commands()
-                    .into_iter()
-                    .map(|(command, title)| (plugin.manifest.id.clone(), command, title))
-            })
-            .collect()
-    }
-
     /// The background tasks of the enabled plugins: plugin, task, and
     /// interval.
     pub fn tasks(&self) -> Vec<(String, String, Duration)> {

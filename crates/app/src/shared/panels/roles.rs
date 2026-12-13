@@ -17,7 +17,7 @@ use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use refmd_protocol::authorization::{Permission, Permissions};
+use refmd_web_api::Permission;
 
 use crate::i18n::{tr, tr_with};
 use crate::shared::backend::Reply;
@@ -103,7 +103,7 @@ fn role_display_name(name: &str) -> SharedString {
 }
 
 fn bit_of(permission: Permission) -> u16 {
-    1 << (permission as u8)
+    permission.bit()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -209,7 +209,7 @@ impl<B: Manage> RolesPanel<B> {
 
     fn start_new_role(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.selection = Some(Selection::New);
-        self.draft_bits = Permissions::of(&[Permission::Edit, Permission::Comment]).bits();
+        self.draft_bits = Permission::bits_of(&[Permission::Edit, Permission::Comment]);
         self.message = None;
         self.name_input.update(cx, |input, cx| {
             input.set_value(String::new(), window, cx);
@@ -598,5 +598,23 @@ impl<B: Manage> Render for RolesPanel<B> {
                 this.child(editor)
             })
             .into_any_element()
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::Permission;
+
+    #[test]
+    fn permission_bits_match_protocol() {
+        use refmd_protocol::authorization::Permission as ProtocolPermission;
+        assert_eq!(Permission::ALL.len(), ProtocolPermission::ALL.len());
+        for (ui, proto) in Permission::ALL.into_iter().zip(ProtocolPermission::ALL) {
+            assert_eq!(ui as u8, proto as u8);
+            assert_eq!(
+                ui.bit(),
+                refmd_protocol::authorization::Permissions::of(&[proto]).bits()
+            );
+        }
     }
 }

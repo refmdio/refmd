@@ -3,12 +3,8 @@
 pub mod appearance;
 pub mod attachments;
 pub mod backend;
-/// The shared document editor, over the desktop's backend.
-pub mod editor {
-    pub use crate::shared::editor::{EditorEvent, SAVE_DELAY};
-    pub type DocumentEditor = crate::shared::editor::DocumentEditor<super::backend::Backend>;
-}
 pub mod enroll;
+pub(crate) mod fonts;
 pub mod manage;
 pub mod notifications;
 pub mod nvim;
@@ -333,13 +329,6 @@ impl RefmdApp {
         cx.notify();
     }
 
-    pub fn enroll(&self) -> Option<&Entity<EnrollView>> {
-        match &self.screen {
-            Screen::Enroll(view) => Some(view),
-            _ => None,
-        }
-    }
-
     /// Shows the workbench of an account.
     pub fn show_workbench(
         &mut self,
@@ -459,7 +448,6 @@ impl RefmdApp {
                         ),
                     }
                 }
-                WorkbenchEvent::RouteChanged { .. } => {}
             }
         });
         self._subscriptions = vec![subscription];
@@ -467,6 +455,7 @@ impl RefmdApp {
         cx.notify();
     }
 
+    #[cfg(test)]
     pub fn workbench(&self) -> Option<&Entity<Workbench>> {
         match &self.screen {
             Screen::Workbench(view) => Some(view),
@@ -474,6 +463,7 @@ impl RefmdApp {
         }
     }
 
+    #[cfg(test)]
     pub fn sign_in(&self) -> Option<&Entity<SignInView>> {
         match &self.screen {
             Screen::SignIn(view) => Some(view),

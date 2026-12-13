@@ -148,10 +148,10 @@ impl gpui_kit::AssetSource for WebAssets {
         if path == "fonts/ibm-plex-sans/IBMPlexSans-Regular.ttf" {
             return Ok(Some(Cow::Borrowed(IBM_PLEX_SANS)));
         }
-        if let Some(icon) = app::shared::plugins::icon::load(path) {
+        if let Some(icon) = app::load_plugin_icon(path) {
             return Ok(Some(icon));
         }
-        if let Some(icon) = app::shared::icons::AppIcons.load(path)? {
+        if let Some(icon) = app::AppIcons.load(path)? {
             return Ok(Some(icon));
         }
         if let Some(icon) = WebIcons.load(path)? {
@@ -161,7 +161,7 @@ impl gpui_kit::AssetSource for WebAssets {
     }
 
     fn list(&self, path: &str) -> gpui_kit::Result<Vec<gpui_kit::SharedString>> {
-        let mut names = app::shared::icons::AppIcons.list(path)?;
+        let mut names = app::AppIcons.list(path)?;
         names.extend(WebIcons.list(path)?);
         Ok(names)
     }

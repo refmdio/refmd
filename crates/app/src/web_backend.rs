@@ -183,17 +183,6 @@ impl<T: Transport> WebBackend<T> {
 
     /// Refuses a change that needs the server while it can't be reached:
     /// membership, roles, share links, and devices (requirement 2.4).
-    pub fn notifications(&self) -> Reply<Vec<refmd_web_api::NotificationItem>> {
-        self.ask(Call::Notifications, |answer| match answer {
-            Answer::Notifications { items } => Some(items),
-            _ => None,
-        })
-    }
-
-    pub fn mark_notifications_read(&self, ids: Vec<String>) -> Reply<()> {
-        self.done(Call::MarkNotificationsRead { ids })
-    }
-
     fn offline<R: 'static>(&self) -> Option<Reply<R>> {
         (!self.connected.get()).then(|| {
             Box::pin(futures::future::ready(Err(crate::i18n::tr(
@@ -360,19 +349,8 @@ impl<T: Transport> Backend for WebBackend<T> {
     }
 
     fn features(&self) -> Features {
-        if self.is_guest() {
-            return Features {
-                comments: true,
-                preview: true,
-                guest: true,
-                ..Features::default()
-            };
-        }
         Features {
-            tree_operations: true,
-            members: true,
-            sharing: true,
-            ..Features::default()
+            guest: self.is_guest(),
         }
     }
 
@@ -1426,6 +1404,7 @@ impl<T: Transport> Manage for WebBackend<T> {
             expires: settings.expires,
             guest_limit: settings.guest_limit,
             invitee_name: settings.invitee_name,
+            password: settings.password,
         };
         self.ask(call, |answer| match answer {
             Answer::LinkCreated { id, url } => Some((item(&id)?, url)),
@@ -1552,6 +1531,17 @@ impl<T: Transport> Manage for WebBackend<T> {
             resource: resource.encode(),
         })
     }
+
+    fn notifications(&self) -> Reply<Vec<refmd_web_api::NotificationItem>> {
+        self.ask(Call::Notifications, |answer| match answer {
+            Answer::Notifications { items } => Some(items),
+            _ => None,
+        })
+    }
+
+    fn mark_notifications_read(&self, ids: Vec<String>) -> Reply<()> {
+        self.done(Call::MarkNotificationsRead { ids })
+    }
 }
 
 impl<T: Transport> Hooks for WebBackend<T> {
@@ -1673,12 +1663,6 @@ impl<T: Transport> Hooks for WebBackend<T> {
         attachments::open(&name, &content)
     }
 
-    fn update_markdown_view(view: &gpui_kit::AnyView, text: SharedString, cx: &mut gpui_kit::App) {
-        if let Ok(preview) = view.clone().downcast::<crate::shared::preview::Preview>() {
-            preview.update(cx, |preview, cx| preview.set_text(text, cx));
-        }
-    }
-
     fn set_markdown_attachments(
         view: &gpui_kit::AnyView,
         attachments: std::collections::BTreeMap<String, ItemId>,
@@ -1701,6 +1685,34 @@ impl<T: Transport> Hooks for WebBackend<T> {
         crate::shared::preview::fenced_language(source)
             .is_some_and(|language| RENDERED.with(|rendered| rendered.borrow().contains(&language)))
             || crate::shared::preview::embeds_attachment(source)
+    }
+
+    fn pdf_fallback_fonts(
+        text: &str,
+        cx: &mut gpui_kit::App,
+    ) -> futures::future::LocalBoxFuture<'static, Vec<serde_json::Value>> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            use base64ct::{Base64, Encoding as _};
+            let subsets_fut = crate::web::fonts::subset_faces_for_text(text, cx);
+            Box::pin(async move {
+                subsets_fut
+                    .await
+                    .into_iter()
+                    .map(|(name, bytes)| {
+                        serde_json::json!({
+                            "name": name,
+                            "content": Base64::encode_string(&bytes),
+                        })
+                    })
+                    .collect()
+            })
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let _ = (text, cx);
+            Box::pin(futures::future::ready(Vec::new()))
+        }
     }
 
     type Extra = panels::WebPanels<T>;
@@ -2022,6 +2034,7 @@ impl crate::shared::preview::AttachedImages for WebImages {
         Rendered::Pending
     }
 
+    #[cfg(test)]
     fn ready(&self, attachment: ItemId) -> bool {
         self.cache
             .lock()

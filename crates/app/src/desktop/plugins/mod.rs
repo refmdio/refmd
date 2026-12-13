@@ -25,9 +25,7 @@ use refmd_plugins::native::{Instance, Runtime};
 use serde_json::{Value, json};
 
 use crate::i18n::tr_with;
-pub use crate::shared::plugins::manager::{
-    Candidate, Installed, Record, Registry, hash_hex, module_url,
-};
+pub use crate::shared::plugins::manager::{Installed, Record, Registry, hash_hex};
 use crate::shared::plugins::manager::{Official, PluginStore, SETTING, module_setting};
 use host::{HostServices, Notice};
 
@@ -464,11 +462,6 @@ impl crate::shared::plugins::panel::PluginAdmin for DesktopAdmin {
     fn clear_logs(&self, plugin: &str) {
         self.manager.clear_logs(plugin);
     }
-}
-
-/// Bytes in lowercase hexadecimal.
-pub fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// The shared interface runs plugins through the manager (docs/plugins.md).

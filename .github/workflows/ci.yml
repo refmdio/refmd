@@ -67,9 +67,6 @@ jobs:
           cargo clippy --workspace --exclude app --all-targets --locked -- -D warnings
           cargo test --workspace --exclude app --locked
 
-          cargo clippy -p refmd-web-api --features web-fonts --all-targets --locked -- -D warnings
-          cargo test -p refmd-web-api --features web-fonts --bin web-fonts --locked
-
           CARGO_TARGET_WASM32_WASIP1_RUNNER="wasmtime run --dir=$GITHUB_WORKSPACE::$GITHUB_WORKSPACE" \
             cargo test -p refmd-protocol --target wasm32-wasip1 --locked
 

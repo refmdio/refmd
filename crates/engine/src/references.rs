@@ -19,40 +19,6 @@ use crate::transfer::item_reference;
 use crate::transfer::markdown::{Link, normalize_tag, rewrite_links};
 use crate::{Engine, Error};
 
-pub(crate) fn ensure_tables(connection: &Connection) -> rusqlite::Result<()> {
-    let existed: bool = connection.query_row(
-        "SELECT count(*) > 0 FROM sqlite_master WHERE type = 'table' AND name = 'document_links'",
-        [],
-        |row| row.get(0),
-    )?;
-    if existed {
-        return Ok(());
-    }
-    connection.execute_batch(
-        "CREATE TABLE IF NOT EXISTS document_tags (
-             workspace BLOB NOT NULL,
-             resource BLOB NOT NULL,
-             tag TEXT NOT NULL COLLATE NOCASE,
-             PRIMARY KEY (workspace, resource, tag)
-         );
-         CREATE INDEX IF NOT EXISTS document_tags_by_tag ON document_tags (tag, workspace);
-         CREATE TABLE IF NOT EXISTS document_links (
-             workspace BLOB NOT NULL,
-             source BLOB NOT NULL,
-             target BLOB NOT NULL,
-             PRIMARY KEY (workspace, source, target)
-         );
-         CREATE INDEX IF NOT EXISTS document_links_by_target ON document_links (workspace, target);",
-    )?;
-    // Documents indexed before tags and links were are indexed again.
-    connection.execute(
-        "INSERT OR IGNORE INTO search_pending (workspace, resource)
-         SELECT workspace, resource FROM documents",
-        [],
-    )?;
-    Ok(())
-}
-
 /// The tags of a document as text for the search index.
 pub fn tag_text(document: &Document) -> String {
     document.tags().join(" ")

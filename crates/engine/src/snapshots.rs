@@ -8,7 +8,7 @@ use refmd_protocol::acceptance::covers;
 use refmd_protocol::authorization::Permission;
 use refmd_protocol::content::{Coverage, Snapshot, UpdateBatch};
 use refmd_protocol::keys::crdt_peer;
-use refmd_protocol::sync::{AnyObject, Object, Submission};
+use refmd_protocol::sync::{AnyObject, Object, ObjectType, Submission};
 use refmd_protocol::wire::{Hash, Id, Timestamp, decode};
 use rusqlite::{OptionalExtension, params};
 
@@ -248,16 +248,21 @@ impl Engine {
         if !document::is_stored(connection, workspace, resource)? {
             return Ok(false);
         }
-        let key = params![workspace.0.to_vec(), resource.0.to_vec()];
+        let key = params![
+            workspace.0.to_vec(),
+            resource.0.to_vec(),
+            ObjectType::UpdateBatch.value() as i64,
+            ObjectType::Snapshot.value() as i64,
+        ];
         let (batches, bytes): (u64, u64) = connection.query_row(
             "SELECT count(*), coalesce(sum(length(object)), 0)
              FROM objects INDEXED BY objects_by_resource
              WHERE scope_id = ?1 AND resource = ?2 AND scope_kind = 1
-               AND object_type = 25 AND status = 1
+               AND object_type = ?3 AND status = 1
                AND position > coalesce((SELECT max(position)
                  FROM objects INDEXED BY objects_by_resource
                  WHERE scope_id = ?1 AND resource = ?2 AND scope_kind = 1
-                   AND object_type = 26 AND status = 1), 0)",
+                   AND object_type = ?4 AND status = 1), 0)",
             key,
             |row| Ok((row.get::<_, i64>(0)? as u64, row.get::<_, i64>(1)? as u64)),
         )?;
@@ -327,17 +332,26 @@ impl Engine {
             "SELECT object_type, status, unread, object
              FROM objects INDEXED BY objects_by_resource
              WHERE scope_id = ?1 AND resource = ?2 AND scope_kind = 1
-               AND object_type IN (25, 26, 27, 28)",
+               AND object_type IN (?3, ?4, ?5, ?6)",
         )?;
-        let rows =
-            statement.query_map(params![workspace.0.to_vec(), resource.0.to_vec()], |row| {
+        let rows = statement.query_map(
+            params![
+                workspace.0.to_vec(),
+                resource.0.to_vec(),
+                ObjectType::UpdateBatch.value() as i64,
+                ObjectType::Snapshot.value() as i64,
+                ObjectType::AttachmentManifest.value() as i64,
+                ObjectType::CommentEvent.value() as i64,
+            ],
+            |row| {
                 Ok((
                     row.get::<_, i64>(0)?,
                     row.get::<_, i64>(1)?,
                     row.get::<_, i64>(2)?,
                     row.get::<_, Vec<u8>>(3)?,
                 ))
-            })?;
+            },
+        )?;
         let mut base: BTreeMap<Hash, u64> = BTreeMap::new();
         let mut batches: BTreeMap<Hash, Vec<(u64, bool)>> = BTreeMap::new();
         let mut own_last = None;
@@ -364,7 +378,7 @@ impl Engine {
             if header.signer.certificate == *own_certificate {
                 own_last = own_last.max(Some(header.sequence));
             }
-            if object_type == 25 {
+            if object_type == ObjectType::UpdateBatch.value() as i64 {
                 batches
                     .entry(header.signer.certificate)
                     .or_default()
