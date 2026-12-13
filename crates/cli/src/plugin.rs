@@ -88,7 +88,7 @@ pub enum PluginCommand {
         /// Optional UTF-8 script source embedded into `refmd-script` (e.g. bundled JS for `refmd-js-runtime.wasm`).
         #[arg(long)]
         script: Option<PathBuf>,
-        /// Output `.wasm` path (defaults to overwriting `<wasm>` or `<stem>.refmd.wasm`).
+        /// Output `.wasm` path for the packed plugin.
         #[arg(short, long)]
         output: PathBuf,
     },
@@ -145,22 +145,23 @@ fn pack_plugin(
     output_path: &Path,
 ) -> Result<Report, CliError> {
     let wasm = fs::read(wasm_path)
-        .map_err(|e| CliError::usage(format!("could not read {}: {e}", wasm_path.display())))?;
-    let manifest_json = fs::read_to_string(manifest_path)
-        .map_err(|e| CliError::usage(format!("could not read {}: {e}", manifest_path.display())))?;
+        .map_err(|e| CliError::failure(format!("could not read {}: {e}", wasm_path.display())))?;
+    let manifest_json = fs::read_to_string(manifest_path).map_err(|e| {
+        CliError::failure(format!("could not read {}: {e}", manifest_path.display()))
+    })?;
 
     let mut templates = BTreeMap::new();
     if let Some(dir) = templates_dir {
         for entry in fs::read_dir(dir)
-            .map_err(|e| CliError::usage(format!("could not read {}: {e}", dir.display())))?
+            .map_err(|e| CliError::failure(format!("could not read {}: {e}", dir.display())))?
         {
-            let entry = entry.map_err(|e| CliError::usage(e.to_string()))?;
+            let entry = entry.map_err(|e| CliError::failure(e.to_string()))?;
             let path = entry.path();
             if path.is_file()
                 && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
             {
                 let content = fs::read_to_string(&path).map_err(|e| {
-                    CliError::usage(format!("could not read {}: {e}", path.display()))
+                    CliError::failure(format!("could not read {}: {e}", path.display()))
                 })?;
                 templates.insert(stem.to_owned(), content);
             }
@@ -170,7 +171,7 @@ fn pack_plugin(
     let style = match style_path {
         Some(path) => Some(
             fs::read_to_string(path)
-                .map_err(|e| CliError::usage(format!("could not read {}: {e}", path.display())))?,
+                .map_err(|e| CliError::failure(format!("could not read {}: {e}", path.display())))?,
         ),
         None => None,
     };
@@ -178,15 +179,15 @@ fn pack_plugin(
     let mut locales = BTreeMap::new();
     if let Some(dir) = locales_dir {
         for entry in fs::read_dir(dir)
-            .map_err(|e| CliError::usage(format!("could not read {}: {e}", dir.display())))?
+            .map_err(|e| CliError::failure(format!("could not read {}: {e}", dir.display())))?
         {
-            let entry = entry.map_err(|e| CliError::usage(e.to_string()))?;
+            let entry = entry.map_err(|e| CliError::failure(e.to_string()))?;
             let path = entry.path();
             if path.extension().and_then(|e| e.to_str()) == Some("json")
                 && let Some(lang) = path.file_stem().and_then(|s| s.to_str())
             {
                 let raw = fs::read_to_string(&path).map_err(|e| {
-                    CliError::usage(format!("could not read {}: {e}", path.display()))
+                    CliError::failure(format!("could not read {}: {e}", path.display()))
                 })?;
                 let parsed: Value = serde_json::from_str(&raw).map_err(|e| {
                     CliError::usage(format!("invalid JSON in {}: {e}", path.display()))
@@ -199,7 +200,7 @@ fn pack_plugin(
     let script = match script_path {
         Some(path) => Some(
             fs::read_to_string(path)
-                .map_err(|e| CliError::usage(format!("could not read {}: {e}", path.display())))?,
+                .map_err(|e| CliError::failure(format!("could not read {}: {e}", path.display())))?,
         ),
         None => None,
     };
@@ -219,10 +220,11 @@ fn pack_plugin(
     if let Some(parent) = output_path.parent()
         && !parent.as_os_str().is_empty()
     {
-        fs::create_dir_all(parent).map_err(|e| CliError::usage(e.to_string()))?;
+        fs::create_dir_all(parent).map_err(|e| CliError::failure(e.to_string()))?;
     }
-    fs::write(output_path, &packed)
-        .map_err(|e| CliError::usage(format!("could not write {}: {e}", output_path.display())))?;
+    fs::write(output_path, &packed).map_err(|e| {
+        CliError::failure(format!("could not write {}: {e}", output_path.display()))
+    })?;
 
     let sha384 = hex(&Sha384::digest(&packed));
     let manifest = Manifest::from_module(&packed).map_err(|e| CliError::usage(e.to_string()))?;

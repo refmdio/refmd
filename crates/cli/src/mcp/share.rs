@@ -17,10 +17,9 @@ use serde_json::{Map, Value, json};
 use super::{
     Connection, INTERNAL_ERROR, INVALID_PARAMS, LEGACY, METHOD_NOT_FOUND, MODERN, PARSE_ERROR,
 };
-use crate::commands::now;
 use crate::error::CliError;
 use crate::share::{
-    apply_single_replacement, block, comments_report, info_report, parse_id, read_report,
+    block, comment_report, comments_report, edit_report, info_report, read_report, replace_report,
     resolve_document,
 };
 
@@ -253,36 +252,14 @@ fn call_tool(
             "read_document" => Ok(read_report(session.engine(), doc)?.json),
             "list_comments" => Ok(comments_report(session.engine(), doc)?.json),
             "add_comment" => {
-                if !session.engine().can_comment() {
-                    return Err(CliError::failure(
-                        "this share link does not allow commenting",
-                    ));
-                }
                 let text = args
                     .get("text")
                     .and_then(Value::as_str)
                     .ok_or_else(|| CliError::usage("missing `text`"))?;
-                let thread = match args.get("thread").and_then(Value::as_str) {
-                    Some(raw) => Some(parse_id(raw)?),
-                    None => None,
-                };
-                let item = resolve_document(session.engine(), doc)?;
-                let comment_id = session
-                    .engine_mut()
-                    .post_comment(item.resource, thread, None, text, now())
-                    .map_err(|error| CliError::failure(error.to_string()))?;
-                let resolved_thread = thread.unwrap_or(comment_id);
-                block(session.sync(timeout))?;
-                Ok(json!({
-                    "document_id": encode_id(&item.resource),
-                    "thread": encode_id(&resolved_thread),
-                    "comment": encode_id(&comment_id),
-                }))
+                let thread = args.get("thread").and_then(Value::as_str);
+                Ok(comment_report(session, timeout, doc, text, thread)?.json)
             }
             "edit_document" => {
-                if session.engine().level() != ShareLevel::Edit {
-                    return Err(CliError::failure("this share link does not allow editing"));
-                }
                 let old = args
                     .get("old_text")
                     .and_then(Value::as_str)
@@ -291,46 +268,14 @@ fn call_tool(
                     .get("new_text")
                     .and_then(Value::as_str)
                     .ok_or_else(|| CliError::usage("missing `new_text`"))?;
-                let item = resolve_document(session.engine(), doc)?;
-                let current = session
-                    .engine()
-                    .document_text(item.resource)
-                    .map_err(|error| CliError::failure(error.to_string()))?;
-                let replaced = apply_single_replacement(&current, old, new)?;
-                let changed = session
-                    .engine_mut()
-                    .set_document_text(item.resource, &replaced, now())
-                    .map_err(|error| CliError::failure(error.to_string()))?;
-                if changed {
-                    block(session.sync(timeout))?;
-                }
-                Ok(json!({
-                    "id": encode_id(&item.resource),
-                    "title": item.title,
-                    "changed": changed,
-                }))
+                Ok(edit_report(session, timeout, doc, old, new)?.json)
             }
             "replace_document" => {
-                if session.engine().level() != ShareLevel::Edit {
-                    return Err(CliError::failure("this share link does not allow editing"));
-                }
                 let text = args
                     .get("text")
                     .and_then(Value::as_str)
                     .ok_or_else(|| CliError::usage("missing `text`"))?;
-                let item = resolve_document(session.engine(), doc)?;
-                let changed = session
-                    .engine_mut()
-                    .set_document_text(item.resource, text, now())
-                    .map_err(|error| CliError::failure(error.to_string()))?;
-                if changed {
-                    block(session.sync(timeout))?;
-                }
-                Ok(json!({
-                    "id": encode_id(&item.resource),
-                    "title": item.title,
-                    "changed": changed,
-                }))
+                Ok(replace_report(session, timeout, doc, text)?.json)
             }
             other => Err(CliError::usage(format!("unknown tool: {other}"))),
         }

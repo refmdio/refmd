@@ -153,34 +153,10 @@ pub(crate) fn visible_workspace(
     parsed: &Path,
     reference: &str,
 ) -> Result<Id, CliError> {
-    let missing = || CliError::not_found(format!("{reference} does not exist"));
     let visible = access.workspaces(engine)?;
-    match &parsed.workspace {
-        Segment::Id(id) => visible
-            .iter()
-            .find(|summary| summary.workspace == *id)
-            .map(|summary| summary.workspace)
-            .ok_or_else(missing),
-        Segment::Title(name) => {
-            let matches: Vec<Id> = visible
-                .iter()
-                .filter(|summary| summary.name.as_deref() == Some(name.as_str()))
-                .map(|summary| summary.workspace)
-                .collect();
-            match matches.as_slice() {
-                [workspace] => Ok(*workspace),
-                [] => Err(missing()),
-                _ => Err(CliError::not_found(format!(
-                    "several workspaces are named {name:?}; use one of {}",
-                    matches
-                        .iter()
-                        .map(|id| format!("@{}", encode_id(id)))
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                ))),
-            }
-        }
-    }
+    path::resolve_workspace_from(&visible, &parsed.workspace, || {
+        format!("{reference} does not exist")
+    })
 }
 
 /// The path with its workspace given by identifier, once resolved.

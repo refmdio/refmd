@@ -100,6 +100,9 @@ impl From<SessionError> for CliError {
             SessionError::Auth(AuthError::SignedOut) => {
                 Self::signed_out("the sign-in has expired; run `refmd login`")
             }
+            SessionError::Auth(AuthError::Http(error)) => {
+                Self::new(ErrorKind::Offline, error.to_string())
+            }
             SessionError::Engine(error) => error.into(),
             SessionError::Connection(message) => Self::new(ErrorKind::Offline, message),
             SessionError::OtherDevice(_) => Self::failure(

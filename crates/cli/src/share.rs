@@ -15,7 +15,6 @@ use refmd_engine::session::guest::GuestLinkSession;
 use refmd_engine::session::run_blocking;
 use refmd_protocol::authorization::ShareLevel;
 use refmd_protocol::keys::ShareLinkUrl;
-use refmd_protocol::wire::Id;
 use serde_json::json;
 
 use crate::commands::{Report, now};
@@ -120,79 +119,23 @@ pub fn run(
             replace,
             replace_stdin,
         } => {
-            if session.engine().level() != ShareLevel::Edit {
-                return Err(CliError::failure("this share link does not allow editing"));
-            }
-            let item = resolve_document(session.engine(), doc.as_deref())?;
-            let current = session
-                .engine()
-                .document_text(item.resource)
-                .map_err(|error| CliError::failure(error.to_string()))?;
-            let next_text = if let (Some(old), Some(new)) = (old, new) {
-                apply_single_replacement(&current, &old, &new)?
+            if let (Some(old), Some(new)) = (old, new) {
+                edit_report(&mut session, timeout, doc.as_deref(), &old, &new)
             } else if let Some(text) = replace {
-                text
+                replace_report(&mut session, timeout, doc.as_deref(), &text)
             } else if replace_stdin {
                 let mut text = String::new();
                 io::stdin().read_to_string(&mut text)?;
-                text
+                replace_report(&mut session, timeout, doc.as_deref(), &text)
             } else {
-                return Err(CliError::usage(
+                Err(CliError::usage(
                     "give --old and --new, --replace <TEXT>, or --replace-stdin",
-                ));
-            };
-            let changed = session
-                .engine_mut()
-                .set_document_text(item.resource, &next_text, now())
-                .map_err(|error| CliError::failure(error.to_string()))?;
-            if changed {
-                block(session.sync(timeout))?;
+                ))
             }
-            Ok(Report {
-                text: if changed {
-                    format!("Updated {}", item.title)
-                } else {
-                    format!("No changes to {}", item.title)
-                },
-                json: json!({
-                    "id": encode_id(&item.resource),
-                    "title": item.title,
-                    "changed": changed,
-                }),
-                ..Report::default()
-            })
         }
         ShareCommand::Comments { doc } => comments_report(session.engine(), doc.as_deref()),
         ShareCommand::Comment { text, doc, thread } => {
-            if !session.engine().can_comment() {
-                return Err(CliError::failure(
-                    "this share link does not allow commenting",
-                ));
-            }
-            let item = resolve_document(session.engine(), doc.as_deref())?;
-            let thread_id = match thread.as_deref() {
-                Some(raw) => Some(parse_id(raw)?),
-                None => None,
-            };
-            let comment_id = session
-                .engine_mut()
-                .post_comment(item.resource, thread_id, None, &text, now())
-                .map_err(|error| CliError::failure(error.to_string()))?;
-            let resolved_thread = thread_id.unwrap_or(comment_id);
-            block(session.sync(timeout))?;
-            Ok(Report {
-                text: format!(
-                    "Posted comment {} on thread {}",
-                    encode_id(&comment_id),
-                    encode_id(&resolved_thread)
-                ),
-                json: json!({
-                    "document_id": encode_id(&item.resource),
-                    "thread": encode_id(&resolved_thread),
-                    "comment": encode_id(&comment_id),
-                }),
-                ..Report::default()
-            })
+            comment_report(&mut session, timeout, doc.as_deref(), &text, thread.as_deref())
         }
         ShareCommand::Mcp => {
             crate::mcp::share::serve(&mut session, timeout)?;
@@ -366,6 +309,104 @@ pub(crate) fn comments_report(engine: &GuestEngine, doc: Option<&str>) -> Result
     })
 }
 
+pub(crate) fn edit_report(
+    session: &mut GuestLinkSession,
+    timeout: Duration,
+    doc: Option<&str>,
+    old: &str,
+    new: &str,
+) -> Result<Report, CliError> {
+    if session.engine().level() != ShareLevel::Edit {
+        return Err(CliError::failure("this share link does not allow editing"));
+    }
+    let item = resolve_document(session.engine(), doc)?;
+    let current = session
+        .engine()
+        .document_text(item.resource)
+        .map_err(|error| CliError::failure(error.to_string()))?;
+    let next_text = apply_single_replacement(&current, old, new)?;
+    write_document_text(session, timeout, &item, &next_text)
+}
+
+pub(crate) fn replace_report(
+    session: &mut GuestLinkSession,
+    timeout: Duration,
+    doc: Option<&str>,
+    text: &str,
+) -> Result<Report, CliError> {
+    if session.engine().level() != ShareLevel::Edit {
+        return Err(CliError::failure("this share link does not allow editing"));
+    }
+    let item = resolve_document(session.engine(), doc)?;
+    write_document_text(session, timeout, &item, text)
+}
+
+fn write_document_text(
+    session: &mut GuestLinkSession,
+    timeout: Duration,
+    item: &DocumentSummary,
+    text: &str,
+) -> Result<Report, CliError> {
+    let changed = session
+        .engine_mut()
+        .set_document_text(item.resource, text, now())
+        .map_err(|error| CliError::failure(error.to_string()))?;
+    if changed {
+        block(session.sync(timeout))?;
+    }
+    Ok(Report {
+        text: if changed {
+            format!("Updated {}", item.title)
+        } else {
+            format!("No changes to {}", item.title)
+        },
+        json: json!({
+            "id": encode_id(&item.resource),
+            "title": item.title,
+            "changed": changed,
+        }),
+        ..Report::default()
+    })
+}
+
+pub(crate) fn comment_report(
+    session: &mut GuestLinkSession,
+    timeout: Duration,
+    doc: Option<&str>,
+    text: &str,
+    thread: Option<&str>,
+) -> Result<Report, CliError> {
+    if !session.engine().can_comment() {
+        return Err(CliError::failure(
+            "this share link does not allow commenting",
+        ));
+    }
+    let item = resolve_document(session.engine(), doc)?;
+    let thread_id = match thread {
+        Some(raw) => Some(crate::path::parse_id(raw)?),
+        None => None,
+    };
+    let comment_id = session
+        .engine_mut()
+        .post_comment(item.resource, thread_id, None, text, now())
+        .map_err(|error| CliError::failure(error.to_string()))?;
+    let resolved_thread = thread_id.unwrap_or(comment_id);
+    block(session.sync(timeout))?;
+    Ok(Report {
+        text: format!(
+            "Posted comment {} on thread {}",
+            encode_id(&comment_id),
+            encode_id(&resolved_thread)
+        ),
+        json: json!({
+            "document_id": encode_id(&item.resource),
+            "thread": encode_id(&resolved_thread),
+            "comment": encode_id(&comment_id),
+        }),
+        ..Report::default()
+    })
+}
+
 pub(crate) fn resolve_document(
     engine: &GuestEngine,
     query: Option<&str>,
@@ -432,12 +473,6 @@ pub(crate) fn apply_single_replacement(
             "`--old` text matched {n} places; include more surrounding context so it matches once"
         ))),
     }
-}
-
-pub(crate) fn parse_id(raw: &str) -> Result<Id, CliError> {
-    let bare = raw.strip_prefix('@').unwrap_or(raw);
-    refmd_engine::session::auth::decode_id(bare)
-        .ok_or_else(|| CliError::usage(format!("invalid identifier `{raw}`")))
 }
 
 #[cfg(test)]

@@ -7,7 +7,7 @@
 
 use refmd_engine::document::KIND_FOLDER;
 use refmd_engine::session::auth::{decode_id, encode_id};
-use refmd_engine::{DocumentSummary, Engine, Id};
+use refmd_engine::{DocumentSummary, Engine, Id, WorkspaceSummary};
 
 use crate::error::CliError;
 
@@ -134,6 +134,12 @@ fn segment(text: &str, identifier: bool, path: &str) -> Result<Segment, CliError
     Ok(Segment::Title(text.to_owned()))
 }
 
+/// Decodes a 16-byte base64url identifier, accepting an optional leading `@`.
+pub fn parse_id(raw: &str) -> Result<Id, CliError> {
+    let bare = raw.strip_prefix('@').unwrap_or(raw);
+    decode_id(bare).ok_or_else(|| CliError::usage(format!("invalid identifier `{raw}`")))
+}
+
 /// Escapes a title for use in a path.
 pub fn escape(title: &str) -> String {
     let mut escaped = String::with_capacity(title.len());
@@ -146,15 +152,19 @@ pub fn escape(title: &str) -> String {
     escaped
 }
 
-/// Resolves the workspace a segment names among the account's workspaces.
-pub fn resolve_workspace(engine: &Engine, segment: &Segment) -> Result<Id, CliError> {
-    let workspaces = engine.workspaces()?;
+/// Resolves the workspace `segment` names among `workspaces`, calling
+/// `missing` to produce the error message when no workspace matches.
+pub fn resolve_workspace_from(
+    workspaces: &[WorkspaceSummary],
+    segment: &Segment,
+    missing: impl FnOnce() -> String,
+) -> Result<Id, CliError> {
     match segment {
         Segment::Id(id) => workspaces
             .iter()
             .find(|summary| summary.workspace == *id)
             .map(|summary| summary.workspace)
-            .ok_or_else(|| CliError::not_found(format!("no workspace @{}", encode_id(id)))),
+            .ok_or_else(|| CliError::not_found(missing())),
         Segment::Title(name) => {
             let matches: Vec<Id> = workspaces
                 .iter()
@@ -163,7 +173,7 @@ pub fn resolve_workspace(engine: &Engine, segment: &Segment) -> Result<Id, CliEr
                 .collect();
             match matches.as_slice() {
                 [workspace] => Ok(*workspace),
-                [] => Err(CliError::not_found(format!("no workspace named {name:?}"))),
+                [] => Err(CliError::not_found(missing())),
                 _ => Err(CliError::not_found(format!(
                     "several workspaces are named {name:?}; use one of {}",
                     matches
@@ -175,6 +185,15 @@ pub fn resolve_workspace(engine: &Engine, segment: &Segment) -> Result<Id, CliEr
             }
         }
     }
+}
+
+/// Resolves the workspace a segment names among the account's workspaces.
+pub fn resolve_workspace(engine: &Engine, segment: &Segment) -> Result<Id, CliError> {
+    let workspaces = engine.workspaces()?;
+    resolve_workspace_from(&workspaces, segment, || match segment {
+        Segment::Id(id) => format!("no workspace @{}", encode_id(id)),
+        Segment::Title(name) => format!("no workspace named {name:?}"),
+    })
 }
 
 /// The items of a workspace with the given parent folder.

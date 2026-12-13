@@ -27,9 +27,7 @@ fn with_engine<T>(
     f(&mut engine).map_err(CliError::from)
 }
 
-/// Maximum size (2 MiB) of a `.refmd-theme` package synced via E2EE
-/// `AccountPreferences`.
-const MAX_SYNCED_THEME_BYTES: usize = 2 * 1024 * 1024;
+use refmd_engine::preferences::MAX_SYNCED_THEME_BYTES;
 
 #[derive(Subcommand)]
 pub(crate) enum ConfigCommand {
@@ -103,11 +101,10 @@ pub(crate) enum ThemeCommand {
 
 pub(crate) fn run_config(context: &Context, command: ConfigCommand) -> Result<Report, CliError> {
     match command {
-        ConfigCommand::List { read } => {
-            let remote = context.reader(&read)?;
+        ConfigCommand::List { read } => context.read_with(&read, |remote| {
             let mut entries = Map::new();
             let mut lines = Vec::new();
-            with_engine(&*remote, |engine| {
+            with_engine(remote, |engine| {
                 for key in refmd_engine::preferences::SYNCED_UI_SETTING_KEYS {
                     if let Some(raw) = engine.device_setting(&format!("ui.{key}"))?
                         && let Ok(text) = String::from_utf8(raw)
@@ -133,13 +130,12 @@ pub(crate) fn run_config(context: &Context, command: ConfigCommand) -> Result<Re
                 lines.join("\n")
             };
             Ok(Report::new(text, Value::Object(entries)))
-        }
-        ConfigCommand::Get { key, read } => {
-            let remote = context.reader(&read)?;
-            let value = read_ui_setting(&*remote, &key)?;
+        }),
+        ConfigCommand::Get { key, read } => context.read_with(&read, |remote| {
+            let value = read_ui_setting(remote, &key)?;
             let text = value.clone().unwrap_or_default();
             Ok(Report::new(text, json!({ "key": key, "value": value })))
-        }
+        }),
         ConfigCommand::Set {
             key,
             value,
@@ -163,9 +159,8 @@ pub(crate) fn run_config(context: &Context, command: ConfigCommand) -> Result<Re
 
 pub(crate) fn run_theme(context: &Context, command: ThemeCommand) -> Result<Report, CliError> {
     match command {
-        ThemeCommand::List { read } => {
-            let remote = context.reader(&read)?;
-            let appearance = read_appearance_json(&*remote)?;
+        ThemeCommand::List { read } => context.read_with(&read, |remote| {
+            let appearance = read_appearance_json(remote)?;
             let active_tag = appearance
                 .get("theme")
                 .and_then(Value::as_str)
@@ -176,7 +171,7 @@ pub(crate) fn run_theme(context: &Context, command: ThemeCommand) -> Result<Repo
                 .and_then(Value::as_str)
                 .unwrap_or("system")
                 .to_owned();
-            let synced_pkg = read_ui_setting(&*remote, "theme_package")?
+            let synced_pkg = read_ui_setting(remote, "theme_package")?
                 .filter(|s| !s.trim().is_empty())
                 .and_then(|b64| Base64::decode_vec(b64.trim()).ok())
                 .and_then(|bytes| {
@@ -209,7 +204,7 @@ pub(crate) fn run_theme(context: &Context, command: ThemeCommand) -> Result<Repo
                     "custom": custom_json,
                 }),
             ))
-        }
+        }),
         ThemeCommand::Install {
             path,
             use_now,

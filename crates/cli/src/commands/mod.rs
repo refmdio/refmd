@@ -277,13 +277,7 @@ pub fn workspace_transfer_owner(
 }
 
 fn decode_cli_id(text: &str) -> Result<Id, CliError> {
-    use base64ct::{Base64UrlUnpadded, Encoding as _};
-    let raw = text.strip_prefix('@').unwrap_or(text);
-    Base64UrlUnpadded::decode_vec(raw)
-        .ok()
-        .and_then(|bytes| <[u8; 16]>::try_from(bytes).ok())
-        .map(Id)
-        .ok_or_else(|| CliError::usage(format!("invalid identifier: {text}")))
+    path::parse_id(text)
 }
 
 /// `ls [PATH]`: the workspaces, or the items of a workspace or folder.
