@@ -343,18 +343,8 @@ impl ViewState {
     fn render(&self) -> Value {
         let (sw, sh) = self.stage_size;
         let dot_step = (28.0 * self.zoom).clamp(16.0, 56.0);
-        let ox = self.pan.0.rem_euclid(dot_step);
-        let oy = self.pan.1.rem_euclid(dot_step);
-        let mut dots = Vec::new();
-        let mut y = oy;
-        while y < sh && dots.len() < 400 {
-            let mut x = ox;
-            while x < sw && dots.len() < 400 {
-                dots.push(json!({ "x": x.round(), "y": y.round() }));
-                x += dot_step;
-            }
-            y += dot_step;
-        }
+        let grid_ox = self.pan.0.rem_euclid(dot_step);
+        let grid_oy = self.pan.1.rem_euclid(dot_step);
 
         let mut rendered_shapes = Vec::new();
         let stroke_color = if self.dark_theme {
@@ -513,8 +503,11 @@ impl ViewState {
                 "editable": self.editable,
                 "stage_w": sw.round() as i64,
                 "stage_h": sh.round() as i64,
-                "dots": dots,
-                "dot_color": if self.dark_theme { "rgba(255,255,255,0.12)" } else { "rgba(15,23,42,0.14)" },
+                "grid_step": format!("{dot_step:.2}"),
+                "grid_ox": format!("{grid_ox:.2}"),
+                "grid_oy": format!("{grid_oy:.2}"),
+                "dot_color": if self.dark_theme { "#ffffff" } else { "#0f172a" },
+                "dot_opacity": if self.dark_theme { "0.14" } else { "0.16" },
                 "rendered_shapes": rendered_shapes,
                 "rendered_edges": rendered_edges,
                 "rendered_nodes": rendered_nodes,
@@ -657,6 +650,7 @@ impl Plugin for CanvasPlugin {
                 if let Some(mode) = params["theme"]["mode"].as_str() {
                     state.dark_theme = mode == "dark";
                 }
+                state.update_stage_size(&params["viewport"]);
                 if let Some(doc) = params["document"].as_str() {
                     state.load(doc);
                 }
@@ -679,12 +673,24 @@ impl Plugin for CanvasPlugin {
                 {
                     state.note_filter = filter.to_owned();
                 }
+                if let Some(editing_id) = state.editing.as_deref() {
+                    let field_id = format!("edit-text:{editing_id}");
+                    if let Some(text) = fields
+                        .and_then(|f| f.get(&field_id))
+                        .and_then(Value::as_str)
+                    {
+                        state.editing_text = text.to_owned();
+                    }
+                }
                 let target = event["target"].as_str().unwrap_or_default();
                 let kind = event["type"].as_str().unwrap_or_default();
                 let val = &event["value"];
                 let mut mutated = false;
 
                 match (target, kind) {
+                    ("stage", "resize") => {
+                        state.update_stage_size(val);
+                    }
                     // Viewport wheel: pan or Ctrl/Meta+wheel zoom
                     ("stage", "wheel") => {
                         state.update_stage_size(val);
@@ -828,70 +834,79 @@ impl Plugin for CanvasPlugin {
                         }
                         _ => {}
                     },
-                    // Node pointer down: select, connect, or start moving
+                    // Node pointer down: select, edit on double-click, connect, or start moving
                     (t, "pointerdown") if t.starts_with("node:") => {
                         let node_id = t["node:".len()..].to_owned();
-                        if state.editing.as_deref() != Some(node_id.as_str())
-                            && state.editing.is_some()
-                            && state.commit_edit(fields)
-                        {
-                            mutated = true;
-                        }
-                        if let Some(from) = state.connecting_from.take()
-                            && state.editable
-                        {
-                            state.push_undo();
-                            if state.board.add_edge(&from, &node_id).is_some() {
+                        if state.editing.as_deref() == Some(node_id.as_str()) {
+                            // Keep the active editor undisturbed while clicking inside it.
+                        } else {
+                            if state.editing.is_some() && state.commit_edit(fields) {
                                 mutated = true;
                             }
-                            state.selected = Some(node_id);
-                        } else {
-                            state.selected = Some(node_id.clone());
-                            if state.editable
-                                && state.tool == Tool::Select
-                                && state.editing.as_deref() != Some(node_id.as_str())
-                                && let Some((nx, ny, _, _)) = state.board.node_rect(&node_id)
+                            let click_count = val["click_count"].as_u64().unwrap_or(1);
+                            if click_count >= 2 && state.connecting_from.is_none() {
+                                state.drag = None;
+                                if let Some(node) = state
+                                    .board
+                                    .nodes
+                                    .iter()
+                                    .find(|n| n["id"].as_str() == Some(node_id.as_str()))
+                                    .cloned()
+                                {
+                                    if node["type"].as_str() == Some("file") {
+                                        if let Some(doc) = node["file"].as_str() {
+                                            let _ = host::workspace_open(&OpenTarget {
+                                                document: Some(doc.to_owned()),
+                                                place: Some("new_tab".into()),
+                                                ..Default::default()
+                                            });
+                                        }
+                                    } else if state.editable {
+                                        state.start_editing(&node_id);
+                                    }
+                                }
+                            } else if let Some(from) = state.connecting_from.take()
+                                && state.editable
                             {
-                                let lx = val["x"].as_f64().unwrap_or(0.0);
-                                let ly = val["y"].as_f64().unwrap_or(0.0);
-                                let (sx, sy) = state.world_to_screen(nx, ny);
-                                let start_world = state.screen_to_world(sx + lx, sy + ly);
-                                state.drag = Some(DragMode::MoveNode {
-                                    id: node_id,
-                                    start_world,
-                                    orig_pos: (nx, ny),
-                                    moved: false,
-                                });
-                            }
-                        }
-                    }
-                    (t, "dblclick") if t.starts_with("node:") => {
-                        let node_id = &t["node:".len()..];
-                        if let Some(node) = state
-                            .board
-                            .nodes
-                            .iter()
-                            .find(|n| n["id"].as_str() == Some(node_id))
-                            .cloned()
-                        {
-                            if node["type"].as_str() == Some("file") {
-                                if let Some(doc) = node["file"].as_str() {
-                                    let _ = host::workspace_open(&OpenTarget {
-                                        document: Some(doc.to_owned()),
-                                        place: Some("new_tab".into()),
-                                        ..Default::default()
+                                state.push_undo();
+                                if state.board.add_edge(&from, &node_id).is_some() {
+                                    mutated = true;
+                                }
+                                state.selected = Some(node_id);
+                            } else {
+                                state.selected = Some(node_id.clone());
+                                if state.editable
+                                    && state.tool == Tool::Select
+                                    && let Some((nx, ny, _, _)) = state.board.node_rect(&node_id)
+                                {
+                                    let lx = val["x"].as_f64().unwrap_or(0.0);
+                                    let ly = val["y"].as_f64().unwrap_or(0.0);
+                                    let (sx, sy) = state.world_to_screen(nx, ny);
+                                    let start_world =
+                                        state.screen_to_world(sx.round() + lx, sy.round() + ly);
+                                    state.drag = Some(DragMode::MoveNode {
+                                        id: node_id,
+                                        start_world,
+                                        orig_pos: (nx, ny),
+                                        moved: false,
                                     });
                                 }
-                            } else if state.editable {
-                                state.start_editing(node_id);
                             }
                         }
                     }
                     (t, "pointerdown") if t.starts_with("resize:") && state.editable => {
                         let node_id = t["resize:".len()..].to_owned();
                         if let Some((nx, ny, nw, nh)) = state.board.node_rect(&node_id) {
-                            let (sx, sy) = state.world_to_screen(nx + nw, ny + nh);
-                            let start_world = state.screen_to_world(sx, sy);
+                            let lx = val["x"].as_f64().unwrap_or(0.0);
+                            let ly = val["y"].as_f64().unwrap_or(0.0);
+                            let hw = val["width"].as_f64().unwrap_or(12.0);
+                            let hh = val["height"].as_f64().unwrap_or(12.0);
+                            let (sx, sy) = state.world_to_screen(nx, ny);
+                            let sw = (nw * state.zoom).round().max(48.0);
+                            let sh = (nh * state.zoom).round().max(32.0);
+                            let px = sx.round() + sw - 2.0 - hw + lx;
+                            let py = sy.round() + sh - 2.0 - hh + ly;
+                            let start_world = state.screen_to_world(px, py);
                             state.drag = Some(DragMode::ResizeNode {
                                 id: node_id,
                                 start_world,

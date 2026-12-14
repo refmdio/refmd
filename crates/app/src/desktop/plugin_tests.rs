@@ -1396,7 +1396,7 @@ fn official_plugin_canvas_renders_board_and_adds_card(cx: &mut TestAppContext) {
             .set_document_text(
                 workspace,
                 doc,
-                "```json\n{\"shapes\":[{\"id\":\"r1\",\"kind\":\"rect\",\"x\":40,\"y\":40,\"width\":160,\"height\":80}]}\n```\n",
+                "```json\n{\"version\":2,\"nodes\":[{\"id\":\"a\",\"type\":\"text\",\"x\":100,\"y\":80,\"width\":200,\"height\":100,\"text\":\"Alpha\"},{\"id\":\"b\",\"type\":\"text\",\"x\":420,\"y\":260,\"width\":200,\"height\":100,\"text\":\"Beta\"}],\"edges\":[]}\n```\n",
                 3,
             )
             .unwrap();
@@ -1423,12 +1423,124 @@ fn official_plugin_canvas_renders_board_and_adds_card(cx: &mut TestAppContext) {
             window.render_frame(cx);
             let has_view = window.try_find("plugin-document-view").is_some();
             let has_add = window.try_find("plugin-add-card").is_some();
+            let has_a = window.try_find("plugin-node:a").is_some();
+            let has_b = window.try_find("plugin-node:b").is_some();
             let has_err = window.try_find("plugin-error").is_some();
-            has_view && has_add && !has_err
+            has_view && has_add && has_a && has_b && !has_err
         })
         .unwrap()
     });
-    // Click add-card in the bottom-center dock and verify a JSON Canvas text node is persisted.
+    // Nodes must preserve CSS `position: absolute` at their `(x, y)` coordinates
+    // rather than being stacked in normal flow by `.relative()`.
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let a = window.find("plugin-node:a").bounds();
+        let b = window.find("plugin-node:b").bounds();
+        assert!(
+            b.origin.x - a.origin.x > gpui_kit::px(250.),
+            "expected node b to be positioned ~320px right of node a: a={a:?} b={b:?}"
+        );
+        assert!(
+            b.origin.y - a.origin.y > gpui_kit::px(120.),
+            "expected node b to be positioned ~180px below node a: a={a:?} b={b:?}"
+        );
+    })
+    .unwrap();
+    // Selecting node A exposes the selection bar outside `#stage`; clicking a
+    // color swatch and connect must keep selection intact and persist changes.
+    cx.update_window(handle, |_, window, cx| {
+        window.click("plugin-node:a", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    settle(cx, "canvas selection bar to appear", &|cx| {
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.try_find("plugin-color:1").is_some()
+                && window.try_find("plugin-act-connect").is_some()
+        })
+        .unwrap()
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.click("plugin-color:1", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    settle(cx, "canvas color swatch to persist", &|cx| {
+        cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+            .unwrap();
+        let text = engine
+            .lock()
+            .unwrap()
+            .document_text(workspace, canvas_doc)
+            .unwrap_or_default();
+        text.contains("\"color\": \"1\"") || text.contains("\"color\":\"1\"")
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.click("plugin-act-connect", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    settle(cx, "canvas connecting banner to appear", &|cx| {
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.try_find("plugin-cancel-connect").is_some()
+        })
+        .unwrap()
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.click("plugin-node:b", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    settle(cx, "canvas edge from a to b to persist", &|cx| {
+        cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+            .unwrap();
+        let text = engine
+            .lock()
+            .unwrap()
+            .document_text(workspace, canvas_doc)
+            .unwrap_or_default();
+        text.contains("\"fromNode\"") && text.contains("\"toNode\"")
+    });
+    // Opening the note picker and clicking its search field must NOT dismiss
+    // the picker via the backdrop scrim.
+    cx.update_window(handle, |_, window, cx| {
+        window.click("plugin-add-note", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    settle(cx, "canvas note picker to open", &|cx| {
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.try_find("plugin-note-filter").is_some()
+        })
+        .unwrap()
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.click("plugin-note-filter", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("plugin-note-filter").is_some(),
+            "clicking inside the note picker input must not close the picker"
+        );
+        window.click("plugin-close-note-picker", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    settle(cx, "canvas note picker to close", &|cx| {
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.try_find("plugin-note-filter").is_none()
+        })
+        .unwrap()
+    });
+    // Click add-card in the dock and verify a new JSON Canvas text node is persisted.
     cx.update_window(handle, |_, window, cx| {
         window.click("plugin-add-card", cx);
         window.render_frame(cx);
@@ -1442,6 +1554,6 @@ fn official_plugin_canvas_renders_board_and_adds_card(cx: &mut TestAppContext) {
             .unwrap()
             .document_text(workspace, canvas_doc)
             .unwrap_or_default();
-        text.contains("\"type\": \"text\"") || text.contains("\"type\":\"text\"")
+        text.contains("\"card-")
     });
 }
