@@ -225,11 +225,20 @@ impl<B: References> Render for DocumentDetails<B> {
                             .flex_wrap()
                             .gap_1()
                             .children(self.tags.iter().map(|tag| {
+                                let clicked = tag.clone();
                                 let removed = tag.clone();
                                 h_flex()
                                     .id(SharedString::from(format!("tag-{tag}")))
                                     .gap_0p5()
-                                    .child(Tag::secondary().small().child(format!("#{tag}")))
+                                    .child(
+                                        div()
+                                            .id(SharedString::from(format!("search-tag-{tag}")))
+                                            .cursor_pointer()
+                                            .on_click(move |_, window, cx| {
+                                                super::links::activate_tag(&clicked, window, cx);
+                                            })
+                                            .child(Tag::secondary().small().child(format!("#{tag}"))),
+                                    )
                                     .child(
                                         Button::new(SharedString::from(format!(
                                             "remove-tag-{tag}"

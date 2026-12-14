@@ -403,7 +403,9 @@ impl<B: Hooks> RenderedEditor<B> {
                             });
                         if released_url.as_deref() == Some(pressed_url.as_str()) {
                             cx.stop_propagation();
-                            if let Some(fn_id) = pressed_url.strip_prefix("#fn:") {
+                            if let Some(tag) = pressed_url.strip_prefix("#tag:") {
+                                crate::shared::links::activate_tag(tag, window, cx);
+                            } else if let Some(fn_id) = pressed_url.strip_prefix("#fn:") {
                                 let fn_id = fn_id.to_owned();
                                 let _ = entity.update(cx, |this, cx| {
                                     this.jump_to_footnote(&fn_id, window, cx);

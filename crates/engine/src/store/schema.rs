@@ -258,6 +258,22 @@ fn ensure_auxiliary_tables(connection: &Connection) -> rusqlite::Result<()> {
             [],
         )?;
     }
+    let inline_tags_indexed: bool = connection.query_row(
+        "SELECT count(*) > 0 FROM settings WHERE name = 'inline_tags_indexed_v1'",
+        [],
+        |row| row.get(0),
+    )?;
+    if !inline_tags_indexed {
+        connection.execute(
+            "INSERT OR IGNORE INTO search_pending (workspace, resource)
+             SELECT workspace, resource FROM documents",
+            [],
+        )?;
+        connection.execute(
+            "INSERT OR REPLACE INTO settings (name, value) VALUES ('inline_tags_indexed_v1', X'01')",
+            [],
+        )?;
+    }
     Ok(())
 }
 
@@ -271,6 +287,10 @@ pub(super) fn prepare(connection: &mut Connection) -> Result<(), StoreError> {
             transaction.execute_batch(SCHEMA)?;
             transaction.execute_batch(REFERENCE_TABLES_SQL)?;
             transaction.execute_batch(AUDIT_TABLES_SQL)?;
+            transaction.execute(
+                "INSERT OR REPLACE INTO settings (name, value) VALUES ('inline_tags_indexed_v1', X'01')",
+                [],
+            )?;
             transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             transaction.commit()?;
             Ok(())

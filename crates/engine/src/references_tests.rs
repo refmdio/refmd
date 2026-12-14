@@ -153,3 +153,34 @@ fn tags_added_on_two_devices_at_once_are_both_kept() {
         ["alpha", "beta"]
     );
 }
+
+#[test]
+fn inline_and_frontmatter_tags_are_indexed_and_nested_tags_match_parents() {
+    let mut server = LocalServer::default();
+    let (mut alice, _) = person(&mut server);
+    let workspace = alice.create_workspace("Team", 2).unwrap();
+    server.sync(&mut alice).unwrap();
+    let doc = alice
+        .create_document(workspace, "Notes", KIND_MARKDOWN, None, 3)
+        .unwrap();
+    alice
+        .set_document_text(
+            workspace,
+            doc,
+            "---\ntags: [planning]\n---\nBody with #work/q4 and　#メモ and `#ignored` and #123.\n",
+            4,
+        )
+        .unwrap();
+
+    assert_eq!(titles(alice.search("#planning").unwrap()), ["Notes"]);
+    assert_eq!(titles(alice.search("#work/q4").unwrap()), ["Notes"]);
+    assert_eq!(titles(alice.search("#work").unwrap()), ["Notes"]);
+    assert_eq!(titles(alice.search("#メモ").unwrap()), ["Notes"]);
+    assert!(alice.search("#ignored").unwrap().is_empty());
+    assert!(alice.search("#123").unwrap().is_empty());
+
+    let ws_tags = alice.workspace_tags(workspace).unwrap();
+    assert!(ws_tags.iter().any(|(t, c)| t == "work/q4" && *c == 1));
+    assert!(ws_tags.iter().any(|(t, c)| t == "planning" && *c == 1));
+    assert!(ws_tags.iter().any(|(t, c)| t == "メモ" && *c == 1));
+}

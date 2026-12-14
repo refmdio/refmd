@@ -192,8 +192,10 @@ pub fn inline_tag_spans(text: &str) -> Vec<(std::ops::Range<usize>, String)> {
                     }
                 }
                 b'#' => {
-                    let at_boundary =
-                        i == 0 || bytes[i - 1].is_ascii_whitespace() || bytes[i - 1] == b'(';
+                    let at_boundary = line[..i]
+                        .chars()
+                        .next_back()
+                        .is_none_or(|c| c.is_whitespace() || matches!(c, '(' | '（' | '、' | '。'));
                     if at_boundary && i + 1 < len && bytes[i + 1] != b'#' {
                         let mut end = i + 1;
                         while end < len {

@@ -356,6 +356,11 @@ impl<B: Hooks> Workbench<B> {
                 .ok();
         });
         let this = cx.entity().downgrade();
+        super::links::on_tag_click(window, cx, move |tag, window, cx| {
+            this.update(cx, |this, cx| this.search_for_tag(tag, window, cx))
+                .ok();
+        });
+        let this = cx.entity().downgrade();
         super::links::on_document_hover(window, cx, move |workspace, item, pointer, window, cx| {
             this.update(cx, |this, cx| {
                 this.link_hovered(workspace, item, pointer, window, cx)
@@ -1500,6 +1505,24 @@ impl<B: Hooks> Workbench<B> {
         self.sidebar_open = true;
         self.search
             .update(cx, |search, cx| search.focus(window, cx));
+    }
+
+    /// Opens the search view filtered to `#tag` (used when clicking inline
+    /// `#tag` spans or tag chips).
+    pub fn search_for_tag(&mut self, tag: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let clean = tag.trim().trim_start_matches('#');
+        if clean.is_empty() {
+            return;
+        }
+        let query = format!("#{clean}");
+        self.show_left_view(super::shell::LeftView::Search, cx);
+        self.sidebar_open = true;
+        self.search.update(cx, |search, cx| {
+            search.set_value(query, window, cx);
+            search.focus(window, cx);
+        });
+        self.update_results(cx);
+        cx.notify();
     }
 
     /// The name to show for a workspace.

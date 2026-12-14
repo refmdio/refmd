@@ -202,11 +202,41 @@ pub fn on_document_hover(
         .insert(id, Rc::new(hover));
 }
 
+/// Opens a tag search when the user clicks an inline `#tag` or tag chip.
+type OpenTag = Rc<dyn Fn(&str, &mut Window, &mut App)>;
+
+#[derive(Default)]
+struct TagClicks(HashMap<WindowId, OpenTag>);
+
+impl Global for TagClicks {}
+
+/// Lets `#tag` clicks in `window` open a tag search through `open`.
+pub fn on_tag_click(
+    window: &Window,
+    cx: &mut App,
+    open: impl Fn(&str, &mut Window, &mut App) + 'static,
+) {
+    let id = window.window_handle().window_id();
+    cx.default_global::<TagClicks>().0.insert(id, Rc::new(open));
+}
+
+/// Runs the window's registered `#tag` click handler.
+pub fn activate_tag(tag: &str, window: &mut Window, cx: &mut App) {
+    let id = window.window_handle().window_id();
+    if let Some(open) = cx
+        .try_global::<TagClicks>()
+        .and_then(|clicks| clicks.0.get(&id).cloned())
+    {
+        open(tag, window, cx);
+    }
+}
+
 /// Removes the document link and hover handlers registered for `window`.
 pub fn clear_handlers(window: &Window, cx: &mut App) {
     let id = window.window_handle().window_id();
     cx.default_global::<DocumentLinks>().0.remove(&id);
     cx.default_global::<WikiLinks>().0.remove(&id);
+    cx.default_global::<TagClicks>().0.remove(&id);
     cx.default_global::<DocumentHovers>().0.remove(&id);
 }
 
@@ -268,6 +298,9 @@ impl Render for HoverReporter {
 
 /// Does what clicking `url` in content does.
 pub fn activate(url: &str, window: &mut Window, cx: &mut App) {
+    if let Some(tag) = url.strip_prefix("#tag:") {
+        return activate_tag(tag, window, cx);
+    }
     if let LinkTarget::Attachment(key) = classify(url) {
         return super::attachments::activate_by_key(
             key,

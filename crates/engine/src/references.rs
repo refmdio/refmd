@@ -16,12 +16,36 @@ use rusqlite::{Connection, params};
 use crate::document::Document;
 use crate::queries::{DocumentSummary, SearchHit};
 use crate::transfer::item_reference;
-use crate::transfer::markdown::{Link, normalize_tag, rewrite_links};
+use crate::transfer::markdown::{
+    Link, normalize_tag, rewrite_links, split_front_matter, take_front_matter_tags,
+};
 use crate::{Engine, Error};
+
+/// Every tag associated with `document`: explicit Loro metadata tags plus
+/// front-matter `tags:` and inline `#tag` spans in the Markdown body.
+pub(crate) fn all_document_tags(document: &Document) -> Vec<String> {
+    let mut tags: BTreeSet<String> = document.tags().into_iter().collect();
+    let body = document.body().to_string();
+    let (front, content) = split_front_matter(&body);
+    if let Some(front) = front {
+        let (fm_tags, _) = take_front_matter_tags(front);
+        for tag in fm_tags {
+            if let Some(normalized) = normalize_tag(&tag) {
+                tags.insert(normalized);
+            }
+        }
+    }
+    for inline in refmd_markdown::references::inline_tags(content) {
+        if let Some(normalized) = normalize_tag(&inline) {
+            tags.insert(normalized);
+        }
+    }
+    tags.into_iter().collect()
+}
 
 /// The tags of a document as text for the search index.
 pub fn tag_text(document: &Document) -> String {
-    document.tags().join(" ")
+    all_document_tags(document).join(" ")
 }
 
 /// The documents a text links to within `workspace`.
@@ -49,7 +73,7 @@ pub(crate) fn index(
 ) -> Result<(), Error> {
     forget(connection, workspace, resource)?;
     let key = (workspace.0.to_vec(), resource.0.to_vec());
-    for tag in document.tags() {
+    for tag in all_document_tags(document) {
         connection
             .prepare_cached(
                 "INSERT OR IGNORE INTO document_tags (workspace, resource, tag) VALUES (?1, ?2, ?3)",
@@ -97,13 +121,14 @@ pub(crate) fn search_tags_in(
     let Some(tag) = normalize_tag(tag) else {
         return Ok(Some(Vec::new()));
     };
+    let prefix = format!("{tag}/");
     let mut statement = connection.prepare(
-        "SELECT t.workspace, t.resource, d.title FROM document_tags t
+        "SELECT DISTINCT t.workspace, t.resource, d.title FROM document_tags t
          JOIN documents d ON d.workspace = t.workspace AND d.resource = t.resource
-         WHERE t.tag = ?1 AND d.trashed_at IS NULL
+         WHERE (t.tag = ?1 OR substr(t.tag, 1, length(?2)) = ?2) AND d.trashed_at IS NULL
          ORDER BY d.title LIMIT 200",
     )?;
-    let rows = statement.query_map([tag], |row| {
+    let rows = statement.query_map(params![tag, prefix], |row| {
         Ok((
             row.get::<_, Vec<u8>>(0)?,
             row.get::<_, Vec<u8>>(1)?,

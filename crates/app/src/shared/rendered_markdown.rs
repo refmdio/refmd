@@ -1057,8 +1057,10 @@ fn next_inline_token(source: &str, i: usize, from: usize, to: usize) -> (InlineT
             (InlineToken::Plain(i..i + 1), i + 1)
         }
         b'#' => {
-            let at_word_start =
-                i == from || bytes[i - 1].is_ascii_whitespace() || bytes[i - 1] == b'(';
+            let at_word_start = source[from..i]
+                .chars()
+                .next_back()
+                .is_none_or(|c| c.is_whitespace() || matches!(c, '(' | '（' | '、' | '。'));
             if at_word_start
                 && i + 1 < to
                 && !bytes[i + 1].is_ascii_whitespace()
@@ -1073,7 +1075,8 @@ fn next_inline_token(source: &str, i: usize, from: usize, to: usize) -> (InlineT
                         break;
                     }
                 }
-                if end > i + 1 {
+                let raw = &source[i + 1..end];
+                if !raw.is_empty() && raw.chars().any(|c| c.is_alphabetic() || c == '_') {
                     return (InlineToken::Tag(i..end), end);
                 }
             }
@@ -1243,9 +1246,14 @@ fn render_inline_span(
                 links.push((s..e, url_str.to_owned()));
             }
             InlineToken::Tag(range) => {
+                let raw = &source[range];
                 let s = out.len();
-                out.push_str(&source[range]);
-                push_highlight(highlights, s..out.len(), merge_highlight(base, palette.tag));
+                out.push_str(raw);
+                let e = out.len();
+                push_highlight(highlights, s..e, merge_highlight(base, palette.tag));
+                if let Some(tag) = raw.strip_prefix('#') {
+                    links.push((s..e, format!("#tag:{tag}")));
+                }
             }
         }
     }
@@ -2202,6 +2210,12 @@ mod tests {
             assert_eq!(fn_line.text, "text[1] (note) x^2 ^my-block");
             assert_eq!(fn_line.links.len(), 1);
             assert_eq!(fn_line.links[0].1, "#fn:1");
+
+            // Inline tags (ASCII, nested, Japanese) are clickable `#tag:` links;
+            // pure numbers like `#123` are not tags.
+            let tags_line = render_inline_styled("See #work/q4 and　#メモ and #123", cx);
+            let tag_urls: Vec<&str> = tags_line.links.iter().map(|(_, u)| u.as_str()).collect();
+            assert_eq!(tag_urls, vec!["#tag:work/q4", "#tag:メモ"]);
         });
     }
 
