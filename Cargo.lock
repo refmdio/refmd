@@ -451,8 +451,10 @@ dependencies = [
  "minijinja",
  "miniz_oxide 0.9.1",
  "refmd-engine",
+ "refmd-git-sync",
  "refmd-git-transport",
  "refmd-markdown",
+ "refmd-model",
  "refmd-plugins",
  "refmd-protocol",
  "refmd-web-api",
@@ -2253,6 +2255,15 @@ name = "diff"
 version = "0.1.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "56254986775e3233ffa9c4d7d3faaf6d36a2c09d30b20687e9f88bc8bafc16c8"
+
+[[package]]
+name = "diffy"
+version = "0.5.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3e3dc2f773b6aaa63b1a7684b8589f670a8a0146a510b74d23a401c882364b49"
+dependencies = [
+ "hashbrown 0.17.2",
+]
 
 [[package]]
 name = "digest"
@@ -8433,6 +8444,7 @@ dependencies = [
  "phoenix-channel-runtime-native",
  "phoenix-channel-runtime-web",
  "refmd-markdown",
+ "refmd-model",
  "refmd-protocol",
  "refmd-web-api",
  "rsqlite-vfs",
@@ -8460,12 +8472,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "refmd-git-sync"
+version = "0.0.0"
+dependencies = [
+ "base64ct",
+ "diffy",
+ "futures",
+ "miniz_oxide 0.9.1",
+ "serde",
+ "serde_json",
+ "sha1",
+]
+
+[[package]]
 name = "refmd-git-transport"
 version = "0.0.0"
 dependencies = [
  "aes-gcm",
  "base64ct",
- "ecdsa",
  "ed25519-dalek",
  "futures",
  "getrandom 0.4.4",
@@ -8479,7 +8503,6 @@ dependencies = [
  "rustls-pq-rustcrypto",
  "serde_json",
  "sha2 0.11.3",
- "signature",
  "tokio",
  "wasm-bindgen",
  "wasm-bindgen-futures",
@@ -8495,6 +8518,15 @@ version = "0.0.0"
 dependencies = [
  "comrak",
  "syntect",
+]
+
+[[package]]
+name = "refmd-model"
+version = "0.0.0"
+dependencies = [
+ "base64ct",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -8522,17 +8554,12 @@ name = "refmd-plugins"
 version = "0.0.0"
 dependencies = [
  "base64ct",
- "futures",
  "getrandom 0.4.4",
  "jiff 1.1.1",
  "js-sys",
  "quick-xml 0.42.0",
- "refmd-git-transport",
  "serde",
  "serde_json",
- "tokio",
- "tokio-tungstenite",
- "url",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "wasmparser 0.264.0",
@@ -8566,7 +8593,7 @@ dependencies = [
 name = "refmd-web-api"
 version = "0.0.0"
 dependencies = [
- "base64ct",
+ "refmd-model",
  "serde",
  "serde_json",
 ]
@@ -8586,8 +8613,15 @@ dependencies = [
 name = "refmd_nif"
 version = "0.0.0"
 dependencies = [
- "refmd-markdown",
  "refmd-protocol",
+ "rustler",
+]
+
+[[package]]
+name = "refmd_renderer"
+version = "0.0.0"
+dependencies = [
+ "refmd-markdown",
  "resvg 0.51.0",
  "rustler",
  "usvg 0.51.0",

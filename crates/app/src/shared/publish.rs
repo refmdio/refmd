@@ -212,27 +212,29 @@ pub fn finish(text: &str, drawn: Vec<(CodeBlock, Result<Vec<u8>, String>)>) -> F
 /// page shows nothing for it.
 pub fn rasterize_svg_images(text: &str) -> String {
     const PREFIX: &str = "](data:image/svg+xml;base64,";
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(index) = rest.find(PREFIX) {
-        let (before, after) = rest.split_at(index);
-        out.push_str(before);
-        let data = &after[PREFIX.len()..];
-        let end = data.find(')').unwrap_or(data.len());
-        let png = Base64::decode_vec(&data[..end])
-            .ok()
-            .and_then(|svg| svg_to_png(&svg).ok());
-        match png {
-            Some(png) => {
-                out.push_str("](data:image/png;base64,");
-                out.push_str(&Base64::encode_string(&png));
+    refmd_markdown::syntax::map_outside_code(text, |chunk| {
+        let mut out = String::with_capacity(chunk.len());
+        let mut rest = chunk;
+        while let Some(index) = rest.find(PREFIX) {
+            let (before, after) = rest.split_at(index);
+            out.push_str(before);
+            let data = &after[PREFIX.len()..];
+            let end = data.find(')').unwrap_or(data.len());
+            let png = Base64::decode_vec(&data[..end])
+                .ok()
+                .and_then(|svg| svg_to_png(&svg).ok());
+            match png {
+                Some(png) => {
+                    out.push_str("](data:image/png;base64,");
+                    out.push_str(&Base64::encode_string(&png));
+                }
+                None => out.push_str(&after[..PREFIX.len() + end]),
             }
-            None => out.push_str(&after[..PREFIX.len() + end]),
+            rest = &data[end..];
         }
-        rest = &data[end..];
-    }
-    out.push_str(rest);
-    out
+        out.push_str(rest);
+        out
+    })
 }
 
 /// A block rendered by a plugin as either vector SVG or raster PNG bytes.

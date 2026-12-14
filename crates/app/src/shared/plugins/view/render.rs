@@ -851,16 +851,10 @@ impl PluginView {
                     window,
                     cx,
                 );
-            } else if self.is_official_document_view() {
-                crate::shared::links::activate(href, window, cx);
             }
             return;
         }
-        if self.is_official_document_view() {
-            crate::shared::links::activate(href, window, cx);
-        } else {
-            self.follow(href, window, cx);
-        }
+        self.follow(href, window, cx);
     }
 
     /// Follows a link's address (section 5.8): a document, or an address of
@@ -992,8 +986,6 @@ impl PluginView {
             "refmd-list" => self.list(element, element_id, refinement, steps, path, font, pre, cx),
             "refmd-timer" | "refmd-clock" => self.clock(element, refinement),
             "refmd-menu" => div().into_any_element(),
-            "refmd-editor" => self.textarea(element, refinement, cx),
-            "refmd-canvas" => self.canvas(element, element_id, refinement, cx),
             "details" => self.details(
                 element, element_id, refinement, steps, path, font, pre, scroll_ctx, cx,
             ),
@@ -1325,6 +1317,184 @@ impl PluginView {
                         }
                     }));
             }
+            // Generic element-local pointer and wheel events (`pointerdown`,
+            // `pointermove`, `pointerup`, `wheel`), usable by any plugin for
+            // interactive 2D surfaces, timelines, diagrams, or custom controls.
+            let wants_pdown = events.iter().any(|e| e == "pointerdown");
+            let wants_pmove = events.iter().any(|e| e == "pointermove");
+            let wants_pup = events.iter().any(|e| e == "pointerup");
+            let wants_wheel = events.iter().any(|e| e == "wheel");
+            if wants_pdown || wants_pmove || wants_pup || wants_wheel {
+                let bounds_map = self.trigger_bounds.clone();
+                let measured_id = id.clone();
+                container = container.relative().child(
+                    canvas(
+                        |_, _, _| {},
+                        move |bounds, _, _, _| {
+                            Self::record_trigger_bounds(&bounds_map, &measured_id, bounds);
+                        },
+                    )
+                    .absolute()
+                    .size_full(),
+                );
+                let button_name = |button: MouseButton| match button {
+                    MouseButton::Left => "left",
+                    MouseButton::Right => "right",
+                    MouseButton::Middle => "middle",
+                    _ => "other",
+                };
+                if wants_pdown {
+                    for btn in [MouseButton::Left, MouseButton::Middle, MouseButton::Right] {
+                        let target = id.clone();
+                        let bounds_read = self.trigger_bounds.clone();
+                        let val_extra = data_value.clone();
+                        container = container.on_mouse_down(
+                            btn,
+                            cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                                let bounds = bounds_read
+                                    .borrow()
+                                    .get(&target)
+                                    .copied()
+                                    .unwrap_or_default();
+                                let mut payload = json!({
+                                    "x": f32::from(event.position.x - bounds.origin.x),
+                                    "y": f32::from(event.position.y - bounds.origin.y),
+                                    "width": f32::from(bounds.size.width),
+                                    "height": f32::from(bounds.size.height),
+                                    "button": button_name(event.button),
+                                    "click_count": event.click_count,
+                                });
+                                if !val_extra.is_null() {
+                                    payload["value"] = val_extra.clone();
+                                }
+                                this.event_with_modifiers(
+                                    &target,
+                                    "pointerdown",
+                                    payload,
+                                    modifiers_list(&event.modifiers),
+                                    cx,
+                                );
+                                cx.stop_propagation();
+                            }),
+                        );
+                    }
+                }
+                if wants_pmove {
+                    let target = id.clone();
+                    let bounds_read = self.trigger_bounds.clone();
+                    container = container.on_mouse_move(cx.listener(
+                        move |this, event: &MouseMoveEvent, _, cx| {
+                            let bounds = bounds_read
+                                .borrow()
+                                .get(&target)
+                                .copied()
+                                .unwrap_or_default();
+                            let payload = json!({
+                                "x": f32::from(event.position.x - bounds.origin.x),
+                                "y": f32::from(event.position.y - bounds.origin.y),
+                                "width": f32::from(bounds.size.width),
+                                "height": f32::from(bounds.size.height),
+                                "button": event.pressed_button.map(button_name),
+                            });
+                            this.event_with_modifiers(
+                                &target,
+                                "pointermove",
+                                payload,
+                                modifiers_list(&event.modifiers),
+                                cx,
+                            );
+                        },
+                    ));
+                }
+                if wants_pup {
+                    for btn in [MouseButton::Left, MouseButton::Middle, MouseButton::Right] {
+                        let target = id.clone();
+                        let bounds_read = self.trigger_bounds.clone();
+                        let target_out = id.clone();
+                        let bounds_out = self.trigger_bounds.clone();
+                        container = container
+                            .on_mouse_up(
+                                btn,
+                                cx.listener(move |this, event: &MouseUpEvent, _, cx| {
+                                    let bounds = bounds_read
+                                        .borrow()
+                                        .get(&target)
+                                        .copied()
+                                        .unwrap_or_default();
+                                    let payload = json!({
+                                        "x": f32::from(event.position.x - bounds.origin.x),
+                                        "y": f32::from(event.position.y - bounds.origin.y),
+                                        "width": f32::from(bounds.size.width),
+                                        "height": f32::from(bounds.size.height),
+                                        "button": button_name(event.button),
+                                    });
+                                    this.event_with_modifiers(
+                                        &target,
+                                        "pointerup",
+                                        payload,
+                                        modifiers_list(&event.modifiers),
+                                        cx,
+                                    );
+                                    cx.stop_propagation();
+                                }),
+                            )
+                            .on_mouse_up_out(
+                                btn,
+                                cx.listener(move |this, event: &MouseUpEvent, _, cx| {
+                                    let bounds = bounds_out
+                                        .borrow()
+                                        .get(&target_out)
+                                        .copied()
+                                        .unwrap_or_default();
+                                    let payload = json!({
+                                        "x": f32::from(event.position.x - bounds.origin.x),
+                                        "y": f32::from(event.position.y - bounds.origin.y),
+                                        "width": f32::from(bounds.size.width),
+                                        "height": f32::from(bounds.size.height),
+                                        "button": button_name(event.button),
+                                    });
+                                    this.event_with_modifiers(
+                                        &target_out,
+                                        "pointerup",
+                                        payload,
+                                        modifiers_list(&event.modifiers),
+                                        cx,
+                                    );
+                                }),
+                            );
+                    }
+                }
+                if wants_wheel {
+                    let target = id.clone();
+                    let bounds_read = self.trigger_bounds.clone();
+                    container = container.on_scroll(cx.listener(
+                        move |this, event: &ScrollEvent, _, cx| {
+                            let bounds = bounds_read
+                                .borrow()
+                                .get(&target)
+                                .copied()
+                                .unwrap_or_default();
+                            let delta = event.delta.pixel_delta(px(20.));
+                            let payload = json!({
+                                "x": f32::from(event.position.x - bounds.origin.x),
+                                "y": f32::from(event.position.y - bounds.origin.y),
+                                "width": f32::from(bounds.size.width),
+                                "height": f32::from(bounds.size.height),
+                                "dx": f32::from(delta.x),
+                                "dy": f32::from(delta.y),
+                            });
+                            this.event_with_modifiers(
+                                &target,
+                                "wheel",
+                                payload,
+                                modifiers_list(&event.modifiers),
+                                cx,
+                            );
+                            cx.stop_propagation();
+                        },
+                    ));
+                }
+            }
             // Keys the element asks for, with focus on it or inside it.
             let keys: Vec<String> = element.words("data-keys").map(str::to_owned).collect();
             if !keys.is_empty() {
@@ -1333,10 +1503,9 @@ impl PluginView {
                 container = container.track_focus(&focus).on_key_down(cx.listener(
                     move |this, event: &KeyDownEvent, _, cx| {
                         let pressed = key_name(&event.keystroke);
-                        // N20: Never allow a third-party fullscreen view to
-                        // hijack Escape and trap the user inside fullscreen.
+                        // N20: Never allow any fullscreen plugin view to hijack
+                        // Escape and trap the user inside fullscreen.
                         if this.place == "fullscreen"
-                            && !this.is_official
                             && pressed.eq_ignore_ascii_case("escape")
                         {
                             return;

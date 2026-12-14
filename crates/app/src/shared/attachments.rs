@@ -691,33 +691,73 @@ fn choose<B: Hooks>(
     cx: &mut Context<Workbench<B>>,
 ) {
     let reply = file.source.status(file.workspace, file.attachment);
-    settle_in(this, window, cx, reply, move |_, status, window, cx| {
+    settle_in(this, window, cx, reply, move |wb, status, window, cx| {
         let status = status.ok().flatten();
         let kind = AttachmentKind::of(&file.name, None);
         let detail = match status {
             Some(status) => format!("{} · {}", kind.description(), describe_size(&status)),
             None => format!("{} · {}", kind.description(), tr("attachments.not_here")),
         };
+        let plugin_commands = wb.plugin_commands_in("attachment");
         let this = cx.entity().downgrade();
         window.open_dialog(
             cx,
             dialog_part(move |dialog, _, cx| {
                 let (save, open) = (this.clone(), this.clone());
                 let (save_file, open_file) = (file.clone(), file.clone());
+                let mut body = v_flex().gap_3().child(
+                    h_flex()
+                        .gap_3()
+                        .items_center()
+                        .child(Icon::new(kind.icon()).large())
+                        .child(
+                            Label::new(detail.clone())
+                                .text_sm()
+                                .text_color(cx.theme().muted_foreground),
+                        ),
+                );
+                if !plugin_commands.is_empty() {
+                    body = body.child(
+                        v_flex()
+                            .gap_1()
+                            .pt_2()
+                            .border_t_1()
+                            .border_color(cx.theme().border)
+                            .child(
+                                Label::new(tr("plugins.tools"))
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground),
+                            )
+                            .children(plugin_commands.iter().enumerate().map(|(idx, command)| {
+                                let wb = this.clone();
+                                let plugin = command.plugin.clone();
+                                let cmd_id = command.id.clone();
+                                let target = super::plugins::ui::CommandTarget::Attachment {
+                                    workspace: file.workspace,
+                                    attachment: file.attachment,
+                                    name: file.name.clone(),
+                                };
+                                Button::new(("attachment-plugin-cmd", idx))
+                                    .ghost()
+                                    .small()
+                                    .icon(command.icon.icon())
+                                    .label(command.title.clone())
+                                    .on_click(move |_, window, cx| {
+                                        window.close_dialog(cx);
+                                        let target = target.clone();
+                                        let _ = wb.update(cx, |wb, cx| {
+                                            wb.run_plugin_command_on(
+                                                &plugin, &cmd_id, target, window, cx,
+                                            );
+                                        });
+                                    })
+                            })),
+                    );
+                }
                 dialog
                     .title(file.name.clone())
                     .w(px(420.))
-                    .child(
-                        h_flex()
-                            .gap_3()
-                            .items_center()
-                            .child(Icon::new(kind.icon()).large())
-                            .child(
-                                Label::new(detail.clone())
-                                    .text_sm()
-                                    .text_color(cx.theme().muted_foreground),
-                            ),
-                    )
+                    .child(body)
                     .footer(
                         DialogFooter::new()
                             .child(

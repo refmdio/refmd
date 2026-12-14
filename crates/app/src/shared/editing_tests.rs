@@ -55,7 +55,7 @@ impl Memory {
         let document = |resource, title: &str| DocumentItem {
             resource,
             title: title.into(),
-            kind: refmd_web_api::KIND_MARKDOWN.into(),
+            kind: refmd_model::KIND_MARKDOWN.into(),
             parent: None,
             trashed: None,
         };
@@ -111,7 +111,7 @@ impl Backend for Memory {
             pending: false,
             can_edit: true,
             personal: true,
-            permissions: refmd_web_api::Permission::bits_of(&refmd_web_api::Permission::ALL),
+            permissions: refmd_model::Permission::bits_of(&refmd_model::Permission::ALL),
         }])
     }
 
@@ -1812,7 +1812,7 @@ fn rendered_editing_works_with_neovim_modes_and_motions(cx: &mut TestAppContext)
     act(cx, handle, &workbench, |wb, window, cx| {
         wb.set_open_mode(super::layout::OpenMode::Rendered, cx);
         wb.open_document(ALPHA, window, cx);
-        wb.nvim_enabled = true;
+        wb.nvim.enabled = true;
         let editor = wb.active_tab().unwrap().editor.clone();
         editor.update(cx, |ed, cx| ed.set_nvim(Some(mock_rt), window, cx));
         let rendered = wb.active_tab().unwrap().rendered.clone().unwrap();

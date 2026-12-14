@@ -401,7 +401,7 @@ impl<B: Hooks> Render for NvimPluginsDialog<B> {
         let plugins = self
             .workbench
             .upgrade()
-            .map(|wb| wb.read(cx).nvim_plugins.clone())
+            .map(|wb| wb.read(cx).nvim.plugins.clone())
             .unwrap_or_default();
 
         let wb_import = self.workbench.clone();
@@ -613,7 +613,7 @@ impl<B: Hooks> DailyNotesSettingsView<B> {
         use gpui_kit::component::input::{InputEvent, InputState};
         let date_format = cx.new(|cx| {
             let mut state =
-                InputState::new(window, cx).placeholder(super::core_plugins::DEFAULT_DATE_FORMAT);
+                InputState::new(window, cx).placeholder(super::features::DEFAULT_DATE_FORMAT);
             if !initial_date_format.is_empty() {
                 state.set_value(initial_date_format, window, cx);
             }
@@ -650,19 +650,19 @@ impl<B: Hooks> Render for DailyNotesSettingsView<B> {
             .map(|wb| {
                 let read = wb.read(cx);
                 (
-                    read.core_plugins.daily_notes_config.clone(),
-                    super::core_plugins::all_folder_paths(&read.documents),
-                    super::core_plugins::all_note_paths(&read.documents),
+                    read.features.daily_notes_config.clone(),
+                    super::features::all_folder_paths(&read.documents),
+                    super::features::all_note_paths(&read.documents),
                 )
             })
             .unwrap_or_default();
 
         let now_ms = super::text::now_millis() as i64;
-        let preview = super::core_plugins::format_moment_local(now_ms, cfg.effective_date_format());
+        let preview = super::features::format_moment_local(now_ms, cfg.effective_date_format());
         let date_hint = format!(
             "{} ({})",
             tr("daily_notes.date_format_hint"),
-            tr_with("core_plugins.format_preview", &[("value", &preview)])
+            tr_with("features.format_preview", &[("value", &preview)])
         );
 
         let folder_label: SharedString = if cfg.folder.trim().is_empty() {
@@ -818,7 +818,7 @@ impl<B: Hooks> TemplatesSettingsView<B> {
         use gpui_kit::component::input::{InputEvent, InputState};
         let date_format = cx.new(|cx| {
             let mut state =
-                InputState::new(window, cx).placeholder(super::core_plugins::DEFAULT_DATE_FORMAT);
+                InputState::new(window, cx).placeholder(super::features::DEFAULT_DATE_FORMAT);
             if !initial_date_format.is_empty() {
                 state.set_value(initial_date_format, window, cx);
             }
@@ -826,7 +826,7 @@ impl<B: Hooks> TemplatesSettingsView<B> {
         });
         let time_format = cx.new(|cx| {
             let mut state =
-                InputState::new(window, cx).placeholder(super::core_plugins::DEFAULT_TIME_FORMAT);
+                InputState::new(window, cx).placeholder(super::features::DEFAULT_TIME_FORMAT);
             if !initial_time_format.is_empty() {
                 state.set_value(initial_time_format, window, cx);
             }
@@ -876,26 +876,26 @@ impl<B: Hooks> Render for TemplatesSettingsView<B> {
             .map(|wb| {
                 let read = wb.read(cx);
                 (
-                    read.core_plugins.templates_config.clone(),
-                    super::core_plugins::all_folder_paths(&read.documents),
+                    read.features.templates_config.clone(),
+                    super::features::all_folder_paths(&read.documents),
                 )
             })
             .unwrap_or_default();
 
         let now_ms = super::text::now_millis() as i64;
         let date_preview =
-            super::core_plugins::format_moment_local(now_ms, cfg.effective_date_format());
+            super::features::format_moment_local(now_ms, cfg.effective_date_format());
         let time_preview =
-            super::core_plugins::format_moment_local(now_ms, cfg.effective_time_format());
+            super::features::format_moment_local(now_ms, cfg.effective_time_format());
         let date_hint = format!(
             "{} ({})",
             tr("templates.date_format_hint"),
-            tr_with("core_plugins.format_preview", &[("value", &date_preview)])
+            tr_with("features.format_preview", &[("value", &date_preview)])
         );
         let time_hint = format!(
             "{} ({})",
             tr("templates.time_format_hint"),
-            tr_with("core_plugins.format_preview", &[("value", &time_preview)])
+            tr_with("features.format_preview", &[("value", &time_preview)])
         );
 
         let folder_label: SharedString = if cfg.folder.trim().is_empty() {
@@ -976,30 +976,39 @@ impl<B: Hooks> Render for TemplatesSettingsView<B> {
     }
 }
 
-/// Built-in core plugins that users can individually toggle on or off.
-fn core_plugins_page<B: Hooks>(workbench: WeakEntity<Workbench<B>>) -> SettingsPage {
+/// Built-in features that users can individually toggle on or off.
+fn features_page<B: Hooks>(workbench: WeakEntity<Workbench<B>>) -> SettingsPage {
     SettingsPage::new(
-        "core-plugins",
+        "features",
         Icon::new(gpui_kit::assets::IconName::SlidersHorizontal),
-        tr("core_plugins.title"),
+        tr("features.title"),
         move |_, cx| {
-            let current = workbench
+            let (current, nvim_enabled) = workbench
                 .upgrade()
-                .map(|wb| wb.read(cx).core_plugins.clone())
+                .map(|wb| {
+                    let read = wb.read(cx);
+                    (read.features.clone(), read.nvim.enabled)
+                })
                 .unwrap_or_default();
             let mut list = v_flex().gap_4().child(
                 div()
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
-                    .child(tr("core_plugins.hint")),
+                    .child(tr("features.hint")),
             );
-            for id in super::core_plugins::CorePluginId::ALL {
-                let checked = current.is_enabled(id);
+            for id in super::features::FeatureId::ALL {
+                let checked = if id == super::features::FeatureId::Neovim {
+                    nvim_enabled
+                } else {
+                    current.is_enabled(id)
+                };
                 let wb = workbench.clone();
-                let switch_id = SharedString::from(format!("core-plugin-{}", id.key()));
+                let switch_id = SharedString::from(format!("feature-{}", id.key()));
                 let settings_page_id = match id {
-                    super::core_plugins::CorePluginId::DailyNotes => Some("core:daily-notes"),
-                    super::core_plugins::CorePluginId::Templates => Some("core:templates"),
+                    super::features::FeatureId::DailyNotes => Some("feature:daily-notes"),
+                    super::features::FeatureId::Templates => Some("feature:templates"),
+                    super::features::FeatureId::Neovim => Some("feature:neovim"),
+                    super::features::FeatureId::GitSync => Some("feature:git-sync"),
                     _ => None,
                 };
                 let wb_nav = workbench.clone();
@@ -1008,18 +1017,18 @@ fn core_plugins_page<B: Hooks>(workbench: WeakEntity<Workbench<B>>) -> SettingsP
                     .gap_2()
                     .when(checked && settings_page_id.is_some(), |row| {
                         let page_id = settings_page_id.unwrap();
-                        let btn_id = SharedString::from(format!("core-plugin-config-{}", id.key()));
+                        let btn_id = SharedString::from(format!("feature-config-{}", id.key()));
                         row.child(
                             Button::new(btn_id)
                                 .ghost()
                                 .small()
                                 .icon(Icon::new(gpui_kit::assets::IconName::Settings).small())
-                                .tooltip(tr("core_plugins.configure"))
-                                .accessibility_label(tr("core_plugins.configure"))
+                                .tooltip(tr("features.configure"))
+                                .accessibility_label(tr("features.configure"))
                                 .on_click(move |_, window, cx| {
                                     wb_nav
                                         .update(cx, |this, cx| {
-                                            this.open_core_plugin_settings(page_id, window, cx)
+                                            this.open_feature_settings(page_id, window, cx)
                                         })
                                         .ok();
                                 }),
@@ -1029,10 +1038,12 @@ fn core_plugins_page<B: Hooks>(workbench: WeakEntity<Workbench<B>>) -> SettingsP
                         gpui_kit::component::switch::Switch::new(switch_id)
                             .checked(checked)
                             .accessibility_label(tr(id.title_key()))
-                            .on_click(move |checked, _, cx| {
+                            .on_click(move |checked, window, cx| {
                                 let enabled = *checked;
-                                wb.update(cx, |this, cx| this.set_core_plugin(id, enabled, cx))
-                                    .ok();
+                                wb.update(cx, |this, cx| {
+                                    this.set_feature(id, enabled, window, cx)
+                                })
+                                .ok();
                             }),
                     );
                 list = list.child(setting_row(
@@ -1047,29 +1058,18 @@ fn core_plugins_page<B: Hooks>(workbench: WeakEntity<Workbench<B>>) -> SettingsP
     )
 }
 
-/// The settings of the editor: how documents open and optional Neovim mode.
+/// The settings of the editor: how documents open.
 fn editor_page<B: Hooks>(workbench: WeakEntity<Workbench<B>>) -> SettingsPage {
     SettingsPage::new(
         "editor",
         Icon::new(gpui_kit::assets::IconName::FileText),
         tr("settings.editor"),
         move |_, cx| {
-            let (current, nvim_enabled, nvim_rel) = workbench
+            let current = workbench
                 .upgrade()
-                .map(|wb| {
-                    let read = wb.read(cx);
-                    (
-                        read.editing.open_mode,
-                        read.nvim_enabled,
-                        read.nvim_relative_line_numbers,
-                    )
-                })
+                .map(|wb| wb.read(cx).editing.open_mode)
                 .unwrap_or_default();
             let wb_mode = workbench.clone();
-            let wb_nvim = workbench.clone();
-            let wb_rel = workbench.clone();
-            let wb_init = workbench.clone();
-            let wb_plugins = workbench.clone();
             v_flex()
                 .gap_5()
                 .child(setting_row(
@@ -1082,99 +1082,67 @@ fn editor_page<B: Hooks>(workbench: WeakEntity<Workbench<B>>) -> SettingsPage {
                     }),
                     cx,
                 ))
-                .child(
-                    v_flex()
-                        .pt_4()
-                        .border_t_1()
-                        .border_color(cx.theme().border)
-                        .gap_3()
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(cx.theme().muted_foreground)
-                                .child(tr("nvim.title")),
-                        )
-                        .child(setting_row(
-                            tr("nvim.enable"),
-                            Some(tr("nvim.enable_hint")),
-                            gpui_kit::component::switch::Switch::new("nvim-mode-toggle")
-                                .checked(nvim_enabled)
-                                .accessibility_label(tr("nvim.enable"))
-                                .on_click(move |checked, window, cx| {
-                                    let enabled = *checked;
-                                    wb_nvim
-                                        .update(cx, |this, cx| {
-                                            this.set_nvim_mode(enabled, window, cx)
-                                        })
-                                        .ok();
-                                }),
-                            cx,
-                        ))
-                        .when(nvim_enabled, |this| {
-                            this.child(
-                                v_flex()
-                                    .ml_2()
-                                    .pl_3()
-                                    .border_l_2()
-                                    .border_color(cx.theme().border)
-                                    .gap_3()
-                                    .child(setting_row(
-                                        tr("nvim.relative_line_numbers"),
-                                        Some(tr("nvim.relative_line_numbers_hint")),
-                                        gpui_kit::component::switch::Switch::new(
-                                            "nvim-relative-lines-toggle",
-                                        )
-                                        .checked(nvim_rel)
-                                        .accessibility_label(tr("nvim.relative_line_numbers"))
-                                        .on_click(
-                                            move |checked, _, cx| {
-                                                let enabled = *checked;
-                                                wb_rel
-                                                    .update(cx, |this, cx| {
-                                                        this.set_nvim_relative_line_numbers(
-                                                            enabled, cx,
-                                                        )
-                                                    })
-                                                    .ok();
-                                            },
-                                        ),
-                                        cx,
-                                    ))
-                                    .child(setting_row(
-                                        tr("nvim.init_lua"),
-                                        Some(tr("nvim.init_lua_hint")),
-                                        Button::new("nvim-edit-init")
-                                            .small()
-                                            .label(tr("nvim.edit_init"))
-                                            .on_click(move |_, window, cx| {
-                                                window.close_all_dialogs(cx);
-                                                wb_init
-                                                    .update(cx, |wb, cx| {
-                                                        wb.open_nvim_init_editor(window, cx)
-                                                    })
-                                                    .ok();
-                                            }),
-                                        cx,
-                                    ))
-                                    .child(setting_row(
-                                        tr("nvim.plugins_title"),
-                                        Some(tr("nvim.plugins_hint")),
-                                        Button::new("nvim-manage-plugins")
-                                            .small()
-                                            .label(tr("nvim.manage_plugins"))
-                                            .on_click(move |_, window, cx| {
-                                                open_nvim_plugins_dialog(
-                                                    wb_plugins.clone(),
-                                                    window,
-                                                    cx,
-                                                );
-                                            }),
-                                        cx,
-                                    )),
-                            )
+                .into_any_element()
+        },
+    )
+}
+
+/// Configuration page for the built-in Neovim feature.
+fn nvim_settings_page<B: Hooks>(workbench: WeakEntity<Workbench<B>>) -> SettingsPage {
+    SettingsPage::new(
+        "feature:neovim",
+        Icon::new(gpui_kit::assets::IconName::Terminal),
+        tr("features.neovim"),
+        move |_, cx| {
+            let nvim_rel = workbench
+                .upgrade()
+                .is_some_and(|wb| wb.read(cx).nvim.relative_line_numbers);
+            let wb_rel = workbench.clone();
+            let wb_init = workbench.clone();
+            let wb_plugins = workbench.clone();
+            v_flex()
+                .gap_4()
+                .child(setting_row(
+                    tr("nvim.relative_line_numbers"),
+                    Some(tr("nvim.relative_line_numbers_hint")),
+                    gpui_kit::component::switch::Switch::new("nvim-relative-lines-toggle")
+                        .checked(nvim_rel)
+                        .accessibility_label(tr("nvim.relative_line_numbers"))
+                        .on_click(move |checked, _, cx| {
+                            let enabled = *checked;
+                            wb_rel
+                                .update(cx, |this, cx| {
+                                    this.set_nvim_relative_line_numbers(enabled, cx)
+                                })
+                                .ok();
                         }),
-                )
+                    cx,
+                ))
+                .child(setting_row(
+                    tr("nvim.init_lua"),
+                    Some(tr("nvim.init_lua_hint")),
+                    Button::new("nvim-edit-init")
+                        .small()
+                        .label(tr("nvim.edit_init"))
+                        .on_click(move |_, window, cx| {
+                            window.close_all_dialogs(cx);
+                            wb_init
+                                .update(cx, |wb, cx| wb.open_nvim_init_editor(window, cx))
+                                .ok();
+                        }),
+                    cx,
+                ))
+                .child(setting_row(
+                    tr("nvim.plugins_title"),
+                    Some(tr("nvim.plugins_hint")),
+                    Button::new("nvim-manage-plugins")
+                        .small()
+                        .label(tr("nvim.manage_plugins"))
+                        .on_click(move |_, window, cx| {
+                            open_nvim_plugins_dialog(wb_plugins.clone(), window, cx);
+                        }),
+                    cx,
+                ))
                 .into_any_element()
         },
     )
@@ -1347,13 +1315,13 @@ impl<B: Hooks> Workbench<B> {
             });
         }
         let editor = editor_page(cx.entity().downgrade());
-        let core = core_plugins_page(cx.entity().downgrade());
+        let features = features_page(cx.entity().downgrade());
         if let Some(pos) = pages.iter().position(|p| p.id == "plugins") {
             pages.insert(pos, editor);
-            pages.insert(pos + 1, core);
+            pages.insert(pos + 1, features);
         } else {
             pages.push(editor);
-            pages.push(core);
+            pages.push(features);
         }
         let this = cx.entity().downgrade();
         let keymap = self.editing.keymap.clone();
@@ -1365,37 +1333,59 @@ impl<B: Hooks> Workbench<B> {
             tr("command.keyboard_shortcuts"),
             shortcuts,
         ));
-        // Mount dedicated settings pages for configurable core plugins under a
-        // "Core plugins" sidebar section (matching Obsidian's Settings structure).
-        let core_section = tr("core_plugins.title");
-        if self.core_plugins.daily_notes {
+        // Mount dedicated settings pages for configurable built-in features under a
+        // "Features" sidebar section.
+        let features_section = tr("features.title");
+        if self.features.daily_notes {
             let wb = cx.entity().downgrade();
-            let initial_date = self.core_plugins.daily_notes_config.date_format.clone();
+            let initial_date = self.features.daily_notes_config.date_format.clone();
             let daily_view = cx.new(|cx| DailyNotesSettingsView::new(wb, initial_date, window, cx));
             pages.push(
                 SettingsPage::view(
-                    "core:daily-notes",
+                    "feature:daily-notes",
                     Icon::new(gpui_kit::assets::IconName::Calendar),
-                    tr("core_plugins.daily_notes"),
+                    tr("features.daily_notes"),
                     daily_view,
                 )
-                .in_section(core_section.clone()),
+                .in_section(features_section.clone()),
             );
         }
-        if self.core_plugins.templates {
+        if self.features.templates {
             let wb = cx.entity().downgrade();
-            let initial_date = self.core_plugins.templates_config.date_format.clone();
-            let initial_time = self.core_plugins.templates_config.time_format.clone();
+            let initial_date = self.features.templates_config.date_format.clone();
+            let initial_time = self.features.templates_config.time_format.clone();
             let templates_view =
                 cx.new(|cx| TemplatesSettingsView::new(wb, initial_date, initial_time, window, cx));
             pages.push(
                 SettingsPage::view(
-                    "core:templates",
+                    "feature:templates",
                     Icon::new(gpui_kit::assets::IconName::FileText),
-                    tr("core_plugins.templates"),
+                    tr("features.templates"),
                     templates_view,
                 )
-                .in_section(core_section),
+                .in_section(features_section.clone()),
+            );
+        }
+        if self.nvim.enabled {
+            pages.push(
+                nvim_settings_page(cx.entity().downgrade()).in_section(features_section.clone()),
+            );
+        }
+        if self.features.git_sync && !self.is_guest() {
+            let wb = cx.entity().downgrade();
+            let ws = self.workspace;
+            let initial_host = ws.and_then(|id| self.backend.git_sync_host(id));
+            let git_view = cx.new(|cx| {
+                super::git_sync::GitSyncSettingsView::new(wb, ws, initial_host, window, cx)
+            });
+            pages.push(
+                SettingsPage::view(
+                    "feature:git-sync",
+                    Icon::new(gpui_kit::assets::IconName::GitBranch),
+                    tr("features.git_sync"),
+                    git_view,
+                )
+                .in_section(features_section),
             );
         }
         // Mount settings panels contributed by enabled personal plugins (section 6.16).
@@ -1426,9 +1416,9 @@ impl<B: Hooks> Workbench<B> {
         view
     }
 
-    /// Navigates to a core plugin's settings page inside the open Settings
-    /// dialog, rebuilding the dialog pages if the plugin was just toggled on.
-    pub(crate) fn open_core_plugin_settings(
+    /// Navigates to a built-in feature's settings page inside the open Settings
+    /// dialog, rebuilding the dialog pages if the feature was just toggled on.
+    pub(crate) fn open_feature_settings(
         &mut self,
         page_id: &str,
         window: &mut Window,
@@ -1507,7 +1497,7 @@ impl<B: Hooks> Workbench<B> {
                 let sub = cx.subscribe_in(&panel, window, |this, _, event, window, cx| {
                     this.handle_plugins_event(event, window, cx);
                 });
-                self.subscriptions.push(sub);
+                self.replace_subscription("workspace_plugins", sub);
                 self.workspace_plugins_panel = Some((workspace, panel.downgrade()));
                 let shared = SettingsPage::view(
                     "shared-plugins",

@@ -179,7 +179,12 @@ fn documents_work_offline_and_merge_while_membership_waits_for_a_connection(
             .now_or_never()
             .unwrap(),
         backend
-            .create_share_link(workspace.into(), plan.into(), ShareLevel::View, None)
+            .create_share_link_with(
+                workspace.into(),
+                plan.into(),
+                ShareLevel::View,
+                Default::default(),
+            )
             .now_or_never()
             .unwrap()
             .map(|_| ()),
@@ -248,7 +253,12 @@ fn documents_work_offline_and_merge_while_membership_waits_for_a_connection(
     .unwrap();
     assert!(
         backend
-            .create_share_link(workspace.into(), plan.into(), ShareLevel::View, None)
+            .create_share_link_with(
+                workspace.into(),
+                plan.into(),
+                ShareLevel::View,
+                Default::default(),
+            )
             .now_or_never()
             .unwrap()
             .is_ok()

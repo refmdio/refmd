@@ -74,7 +74,7 @@ impl Backend for EditorTestBackend {
             pending: false,
             can_edit: true,
             personal: true,
-            permissions: refmd_web_api::Permission::bits_of(&refmd_web_api::Permission::ALL),
+            permissions: refmd_model::Permission::bits_of(&refmd_model::Permission::ALL),
         }])
     }
 
@@ -88,7 +88,7 @@ impl Backend for EditorTestBackend {
         now(vec![DocumentItem {
             resource: DOC_A,
             title,
-            kind: refmd_web_api::KIND_MARKDOWN.into(),
+            kind: refmd_model::KIND_MARKDOWN.into(),
             parent: None,
             trashed: None,
         }])
@@ -289,10 +289,11 @@ impl NvimEditorHarness {
         })
         .unwrap();
 
-        harness.wait_until(cx, Duration::from_secs(15), |ed, cx| {
+        let ready = harness.wait_until(cx, Duration::from_secs(15), |ed, cx| {
             ed.nvim_status(cx)
                 .is_some_and(|(ready, mode, _, _, _)| ready && mode == NvimMode::Normal)
         });
+        assert!(ready, "Harness: nvim-wasm did not become ready");
         // Settle initial Normal-mode focus transition.
         harness.pump(cx, Duration::from_millis(80));
         Some(harness)

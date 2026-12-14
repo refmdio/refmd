@@ -131,35 +131,8 @@ pub struct DocumentEditor<B: Backend> {
     menu_commands: Option<MenuCommands>,
     /// Plugin `editor.paste` interceptor for the plain Markdown editor.
     paste_handler: Option<PasteHandler>,
-    /// Optional Neovim WASI runtime shared from the workbench.
-    nvim: Option<Rc<dyn super::nvim::NvimRuntime>>,
-    nvim_ready: bool,
-    relative_line_numbers: bool,
-    nvim_state: super::nvim::NvimState,
-    nvim_marks: Option<TextDecorationCollection>,
-    nvim_was_focused: bool,
-    /// `(text, byte_cursor)` snapshot taken when entering Insert/Replace mode
-    /// so committed edits can be replayed via `nvim_input` (preserving `.`,
-    /// `Ctrl-v I`, `10i-`, `cgn`, and Japanese IME commits).
-    nvim_insert_base: Option<(String, usize)>,
-    /// True while `<Esc>` is replaying an Insert-mode delta into Neovim;
-    /// intermediate `BufferTextChanged` echoes are buffered until Normal mode
-    /// arrives so GPUI never flashes partial text or triggers CRDT churn.
-    nvim_flushing_insert: bool,
-    nvim_pending_flush_text: Option<String>,
-    /// Number of upcoming keystrokes in Insert mode that must be forwarded
-    /// straight to Neovim instead of typed into GPUI (e.g. register name after
-    /// `<C-r>`, or 2 digraph characters after `<C-k>`).
-    nvim_insert_pending_keys: u8,
-    nvim_last_clipboard: Option<String>,
-    /// Focus handles of an attached rendered editor view (`outer`, `input`) so
-    /// Neovim stays active and polls while the tab is in Rendered mode.
-    nvim_external_focus: Option<(FocusHandle, FocusHandle)>,
-    /// Display-line motion resolver for an attached rendered editor view.
-    nvim_external_display_motion: Option<DisplayMotionResolver>,
-    /// Persistent pixel-X anchor across consecutive `gj` / `gk` / `g$` motions.
-    nvim_display_col_anchor: Option<super::nvim::display_motion::DisplayColAnchor>,
-    _nvim_poll: Option<Task<()>>,
+    /// Encapsulated embedded Neovim modal-editing state for this document.
+    nvim: nvim::NvimEditorState,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -293,21 +266,7 @@ impl<B: Backend> DocumentEditor<B> {
             applied_line_numbers: false,
             menu_commands: None,
             paste_handler: None,
-            nvim: None,
-            nvim_ready: false,
-            relative_line_numbers: false,
-            nvim_state: super::nvim::NvimState::default(),
-            nvim_marks: None,
-            nvim_was_focused: false,
-            nvim_insert_base: None,
-            nvim_flushing_insert: false,
-            nvim_pending_flush_text: None,
-            nvim_insert_pending_keys: 0,
-            nvim_last_clipboard: None,
-            nvim_external_focus: None,
-            nvim_external_display_motion: None,
-            nvim_display_col_anchor: None,
-            _nvim_poll: None,
+            nvim: nvim::NvimEditorState::default(),
             language: None,
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
@@ -348,13 +307,13 @@ impl<B: Backend> DocumentEditor<B> {
     /// Whether relative line numbers are shown in rendered editing when Neovim
     /// mode is active.
     pub fn relative_line_numbers(&self) -> bool {
-        self.relative_line_numbers
+        self.nvim.relative_line_numbers
     }
 
     /// Enables or disables relative line numbers in rendered editing.
     pub fn set_relative_line_numbers(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        if self.relative_line_numbers != enabled {
-            self.relative_line_numbers = enabled;
+        if self.nvim.relative_line_numbers != enabled {
+            self.nvim.relative_line_numbers = enabled;
             cx.notify();
         }
     }
@@ -398,7 +357,7 @@ impl<B: Backend> DocumentEditor<B> {
                 self.title.update(cx, |title, cx| title.focus(window, cx));
             }
             self.synced_text = text;
-            if self.nvim_was_focused {
+            if self.nvim.was_focused {
                 self.sync_nvim_buffer(cx);
             }
             self.update_nvim_marks(cx);
@@ -990,20 +949,20 @@ impl<B: Backend> DocumentEditor<B> {
             });
         }
         self.synced_text = text;
-        let in_nvim_insert = self.nvim.is_some()
-            && self.nvim_ready
-            && matches!(self.nvim_state.mode, super::nvim::NvimMode::Insert);
+        let in_nvim_insert = self.nvim.runtime.is_some()
+            && self.nvim.ready
+            && matches!(self.nvim.state.mode, super::nvim::NvimMode::Insert);
         // Never let unfocused panes push to the shared NvimRuntime, and never
         // push the user's own auto-save echo mid-Insert (`flush_insert_to_nvim`
-        // owns syncing Insert-mode edits so `nvim_insert_base` stays accurate).
-        if self.nvim_was_focused {
+        // owns syncing Insert-mode edits so `nvim.insert_base` stays accurate).
+        if self.nvim.was_focused {
             if !in_nvim_insert {
                 self.sync_nvim_buffer(cx);
             } else if text_changed {
                 let new_cursor = self.body.read(cx).cursor();
                 let new_val = self.body.read(cx).value().to_string();
                 self.sync_nvim_buffer(cx);
-                self.nvim_insert_base = Some((new_val, new_cursor));
+                self.nvim.insert_base = Some((new_val, new_cursor));
             }
         }
         if text_changed && !self.remote_carets.is_empty() {
@@ -1126,7 +1085,7 @@ impl<B: Backend> DocumentEditor<B> {
 impl<B: Backend> Render for DocumentEditor<B> {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.follow_language(window, cx);
-        if self.nvim_ready
+        if self.nvim.ready
             && (self.body.focus_handle(cx).is_focused(window) || self.focus.is_focused(window))
         {
             self.sync_nvim_viewport(window, cx);
@@ -1179,7 +1138,7 @@ impl<B: Backend> Render for DocumentEditor<B> {
                         cx.stop_propagation();
                         this.save_now(cx);
                         if this.nvim_is_non_insert() {
-                            this.nvim_state.message = None;
+                            this.nvim.state.message = None;
                             window.focus(&this.focus, cx);
                         } else {
                             this.body.update(cx, |body, cx| body.focus(window, cx));
@@ -1196,11 +1155,11 @@ impl<B: Backend> Render for DocumentEditor<B> {
                         MouseButton::Left,
                         cx.listener(|this, _, window, cx| {
                             if this.nvim_is_non_insert()
-                                && let Some(rt) = this.nvim.clone()
+                                && let Some(rt) = this.nvim.runtime.clone()
                             {
-                                this.nvim_state.message = None;
+                                this.nvim.state.message = None;
                                 if matches!(
-                                    this.nvim_state.mode,
+                                    this.nvim.state.mode,
                                     super::nvim::NvimMode::Visual
                                         | super::nvim::NvimMode::VisualLine
                                         | super::nvim::NvimMode::VisualBlock
@@ -1449,37 +1408,7 @@ fn link_at(text: &str, offset: usize) -> Option<String> {
 
 /// The `#tag` covering `offset`, without its `#`, if any.
 fn tag_at(text: &str, offset: usize) -> Option<String> {
-    let is_tag_char = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '/');
-    let mut start = offset.min(text.len());
-    while start > 0 {
-        let prev = text[..start].chars().next_back()?;
-        if is_tag_char(prev) {
-            start -= prev.len_utf8();
-        } else {
-            break;
-        }
-    }
-    if start == 0 || !text[..start].ends_with('#') {
-        return None;
-    }
-    let before_hash = start - 1;
-    if before_hash > 0 {
-        let prev = text[..before_hash].chars().next_back()?;
-        if is_tag_char(prev) || prev == '#' {
-            return None;
-        }
-    }
-    let mut end = offset.min(text.len());
-    while end < text.len() {
-        let next = text[end..].chars().next()?;
-        if is_tag_char(next) {
-            end += next.len_utf8();
-        } else {
-            break;
-        }
-    }
-    let tag = &text[start..end];
-    (!tag.is_empty()).then(|| tag.to_owned())
+    refmd_markdown::references::tag_at(text, offset)
 }
 
 #[cfg(test)]

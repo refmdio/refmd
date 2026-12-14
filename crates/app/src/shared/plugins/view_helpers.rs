@@ -913,8 +913,6 @@ pub(super) fn is_block_tag(tag: &str) -> bool {
             | "details"
             | "refmd-markdown"
             | "refmd-list"
-            | "refmd-editor"
-            | "refmd-canvas"
             | "textarea"
     )
 }
@@ -1003,7 +1001,7 @@ pub(super) fn collect_fields(nodes: &[Node], out: &mut Vec<(String, String, Stri
         };
         let text_input = element.tag == "input"
             && !matches!(element.attribute("type"), Some("checkbox" | "radio"));
-        if (text_input || matches!(element.tag.as_str(), "textarea" | "refmd-editor"))
+        if (text_input || element.tag == "textarea")
             && let Some(id) = element.id()
         {
             let value = element
@@ -1018,7 +1016,7 @@ pub(super) fn collect_fields(nodes: &[Node], out: &mut Vec<(String, String, Stri
                     .unwrap_or_default()
                     .to_owned(),
                 element.attribute("type") == Some("password"),
-                matches!(element.tag.as_str(), "textarea" | "refmd-editor"),
+                element.tag == "textarea",
             ));
         }
         collect_fields(&element.children, out);

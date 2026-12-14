@@ -410,20 +410,6 @@ impl Manage for Backend {
         }))
     }
 
-    fn create_share_link(
-        &self,
-        workspace: ItemId,
-        resource: ItemId,
-        level: ShareLevel,
-        expires: Option<u64>,
-    ) -> Reply<(ItemId, Option<String>)> {
-        let settings = LinkSettings {
-            expires,
-            ..LinkSettings::default()
-        };
-        self.create_share_link_with(workspace, resource, level, settings)
-    }
-
     fn create_share_link_with(
         &self,
         workspace: ItemId,
@@ -1040,9 +1026,9 @@ impl Manage for Backend {
                 items
                     .into_iter()
                     .map(|item| crate::shared::manage::WorkspaceAttachmentItem {
-                        resource: refmd_web_api::encode_id(&item.resource.0),
+                        resource: refmd_model::encode_id(&item.resource.0),
                         document_title: item.document_title,
-                        attachment: refmd_web_api::encode_id(&item.attachment.0),
+                        attachment: refmd_model::encode_id(&item.attachment.0),
                         path: item.path,
                         chunks: item.chunks,
                         size: item.size,
@@ -1081,7 +1067,7 @@ impl Manage for Backend {
         self.change(|engine| engine.purge_document(workspace.into(), resource.into()))
     }
 
-    fn notifications(&self) -> Reply<Vec<refmd_web_api::NotificationItem>> {
+    fn notifications(&self) -> Reply<Vec<refmd_model::NotificationItem>> {
         use refmd_engine::NotificationKind;
 
         let engine = self.engine();
@@ -1123,11 +1109,11 @@ impl Manage for Backend {
                                 .unwrap_or_default(),
                             _ => String::new(),
                         };
-                        refmd_web_api::NotificationItem {
+                        refmd_model::NotificationItem {
                             id: item.id,
                             kind,
-                            workspace: item.workspace.map(|w| refmd_web_api::encode_id(&w.0)),
-                            resource: item.resource.map(|r| refmd_web_api::encode_id(&r.0)),
+                            workspace: item.workspace.map(|w| refmd_model::encode_id(&w.0)),
+                            resource: item.resource.map(|r| refmd_model::encode_id(&r.0)),
                             has_comment: item.comment.is_some(),
                             who,
                             is_own,

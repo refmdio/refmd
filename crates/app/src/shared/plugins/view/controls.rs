@@ -1,7 +1,6 @@
 //! Interactive and media controls (buttons, inputs, canvas, SVG, Markdown, lists, clocks) for [`PluginView`].
 
 use std::rc::Rc;
-use std::sync::Arc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt as _;
@@ -488,135 +487,6 @@ impl PluginView {
             .into_any_element()
     }
 
-    pub(super) fn canvas(
-        &self,
-        element: &Element,
-        element_id: ElementId,
-        refinement: StyleRefinement,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let key = element
-            .id()
-            .map(str::to_owned)
-            .unwrap_or_else(|| format!("{element_id:?}"));
-        let shapes_attr = element.attribute("shapes").unwrap_or("shapes");
-        let shapes = self
-            .data
-            .get(shapes_attr)
-            .map(crate::shared::plugins::canvas::parse_shapes)
-            .unwrap_or_default();
-        let board_mode = element.attribute("nodes").is_some();
-        let nodes = element
-            .attribute("nodes")
-            .and_then(|attr| self.data.get(attr))
-            .map(crate::shared::plugins::canvas::parse_nodes)
-            .unwrap_or_default();
-        let edges = element
-            .attribute("edges")
-            .and_then(|attr| self.data.get(attr))
-            .map(crate::shared::plugins::canvas::parse_edges)
-            .unwrap_or_default();
-        let editable = element
-            .attribute("editable")
-            .map(|v| v != "false" && v != "0")
-            .unwrap_or(self.editable);
-        let tools = crate::shared::plugins::canvas::parse_tools(element.attribute("tools"));
-        let target = element.id().map(str::to_owned);
-        let board = crate::shared::plugins::canvas::BoardSnapshot {
-            nodes,
-            edges,
-            shapes,
-        };
-        let revision = self.data_revision;
-        let in_flight = self.sending || !self.queue.is_empty();
-        let link_view = cx.entity().downgrade();
-        let on_link: crate::shared::plugins::canvas::LinkHandler =
-            Arc::new(move |url: &str, window: &mut Window, cx: &mut App| {
-                let url = url.to_owned();
-                link_view
-                    .update(cx, |this, cx| this.follow_markdown(&url, window, cx))
-                    .ok();
-            });
-        let entity = {
-            let mut canvases = self.canvases.borrow_mut();
-            if let Some((existing, _)) = canvases.get(&key) {
-                let existing = existing.clone();
-                drop(canvases);
-                if !in_flight {
-                    existing.update(cx, |canvas, cx| {
-                        canvas.sync_board(board_mode, editable, revision, board, tools, cx)
-                    });
-                }
-                existing
-            } else {
-                let entity = cx.new(|cx| {
-                    crate::shared::plugins::canvas::PluginCanvas::new_board(
-                        board_mode, editable, revision, board, tools, on_link, cx,
-                    )
-                });
-                let sub = cx.subscribe(&entity, move |this, _, event, cx| {
-                    let Some(target) = &target else {
-                        return;
-                    };
-                    match event {
-                        crate::shared::plugins::canvas::CanvasEvent::Shapes {
-                            added,
-                            changed,
-                            removed,
-                        } => {
-                            this.event(
-                                target,
-                                "shapes",
-                                json!({
-                                    "added": added,
-                                    "changed": changed,
-                                    "removed": removed,
-                                }),
-                                cx,
-                            );
-                        }
-                        crate::shared::plugins::canvas::CanvasEvent::Board {
-                            nodes,
-                            edges,
-                            shapes,
-                        } => {
-                            this.event(
-                                target,
-                                "board",
-                                json!({
-                                    "nodes": nodes,
-                                    "edges": edges,
-                                    "shapes": shapes,
-                                }),
-                                cx,
-                            );
-                        }
-                        crate::shared::plugins::canvas::CanvasEvent::OpenDocument(doc) => {
-                            this.event(target, "open-file", Value::String(doc.clone()), cx);
-                        }
-                        crate::shared::plugins::canvas::CanvasEvent::RequestAddFile {
-                            pos,
-                            force_open,
-                        } => {
-                            let val = match pos {
-                                Some((x, y)) => {
-                                    json!({ "x": x, "y": y, "force_open": force_open })
-                                }
-                                None => json!({ "force_open": force_open }),
-                            };
-                            this.event(target, "request-add-file", val, cx);
-                        }
-                    }
-                });
-                canvases.insert(key, (entity.clone(), sub));
-                entity
-            }
-        };
-        let mut wrapper = div().id(element_id).size_full().child(entity);
-        wrapper.style().refine(&refinement);
-        wrapper.into_any_element()
-    }
-
     #[allow(clippy::too_many_arguments)]
     pub(super) fn details(
         &self,
@@ -995,7 +865,7 @@ impl PluginView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         // Forbid recursive nested `<refmd-list>` inside list rows.
-        if self.in_list_row.get() {
+        if self.vlists.in_row.get() {
             return div().into_any_element();
         }
         let Some(id) = element.id().map(str::to_owned) else {
@@ -1008,7 +878,7 @@ impl PluginView {
         // `update_list()`, or lazily if `<refmd-list>` was inserted via a
         // partial markup update).
         let state = {
-            let mut stores = self.list_stores.borrow_mut();
+            let mut stores = self.vlists.stores.borrow_mut();
             let store = stores
                 .entry(id.clone())
                 .or_insert_with(|| Self::build_list_store(path_attr, key_field, &self.data));
@@ -1066,7 +936,7 @@ impl PluginView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let Some((items_rc, item_key, item_hash)) =
-            self.list_stores.borrow().get(list_id).and_then(|store| {
+            self.vlists.stores.borrow().get(list_id).and_then(|store| {
                 let key = store.keys.get(index)?.clone();
                 let hash = *store.item_hashes.get(index)?;
                 Some((store.items.clone(), key, hash))
@@ -1093,7 +963,7 @@ impl PluginView {
             parent_hash,
         ));
         let cached_nodes: Option<Rc<Vec<Node>>> = {
-            let mut stores = self.list_stores.borrow_mut();
+            let mut stores = self.vlists.stores.borrow_mut();
             if let Some(store) = stores.get_mut(list_id)
                 && let Some(cached) = store.row_cache.get(&item_key)
                 && cached.fingerprint == fingerprint
@@ -1143,12 +1013,12 @@ impl PluginView {
                 )]);
             }
             let row_index = Rc::new(row_index);
-            self.row_overlay
+            self.vlists.row_overlay
                 .insert(list_id, &item_key, row_index.clone());
             self.sync_row_controls(list_id, &item_key, &parsed, &row_index, window, cx);
             let nodes_rc = Rc::new(parsed);
             let evicted = self
-                .list_stores
+                .vlists.stores
                 .borrow_mut()
                 .get_mut(list_id)
                 .map(|store| {
@@ -1166,9 +1036,9 @@ impl PluginView {
             }
             nodes_rc
         };
-        let was_in_row = self.in_list_row.replace(true);
+        let was_in_row = self.vlists.in_row.replace(true);
         let rendered = self.flow_with(&nodes, steps, path, font, pre, None, cx);
-        self.in_list_row.set(was_in_row);
+        self.vlists.in_row.set(was_in_row);
         div().w_full().children(rendered).into_any_element()
     }
 

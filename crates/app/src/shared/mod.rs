@@ -14,13 +14,14 @@ pub mod comments;
 pub mod comments_host;
 pub mod comments_view;
 pub mod contrast;
-pub mod core_plugins;
+pub mod features;
 pub mod doclinks;
 pub mod dragging;
 pub mod editor;
 pub mod enrollment;
 pub mod export_context;
 pub mod forks;
+pub mod git_sync;
 pub mod history;
 pub mod icons;
 pub mod incompatible;
@@ -68,6 +69,7 @@ pub mod theme_style;
 pub mod theme_values;
 pub mod transfer;
 pub mod workbench;
+pub(crate) mod zip;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod editing_tests;

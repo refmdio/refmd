@@ -4,7 +4,6 @@
 //! processing of documents. Each client runs plugins its own way, the desktop
 //! in Wasmtime and the web client in the browser, behind [`PluginHost`].
 
-pub mod canvas;
 pub mod choice;
 pub mod chrome;
 pub mod client;
@@ -52,8 +51,6 @@ pub struct PluginInfo {
     pub workspace_scoped: bool,
     /// The capabilities effectively granted to this plugin in the active context.
     pub grants: refmd_plugins::capability::Grants,
-    /// Whether this plugin is bundled with the client.
-    pub official: bool,
 }
 
 impl PluginInfo {
@@ -310,13 +307,29 @@ pub trait PluginHost {
 #[cfg(any(not(target_arch = "wasm32"), test))]
 pub const WORKSPACE_PLUGINS_KEY: &str = "org.refmd.workspace.plugins";
 
-/// Official plugins that belong to the personal (device) scope by default
+/// Preinstalled plugins shipped with the client:
+/// `(wasm_module_name, plugin_id, personal_default_enabled, workspace_default_enabled)`.
+///
+/// Preinstalled plugins have zero runtime, security, or UI privileges over
+/// user-installed plugins — this table only controls what ships preinstalled
+/// and its initial scope enablement.
+pub const PREINSTALLED_PLUGINS: &[(&str, &str, bool, Option<bool>)] = &[
+    ("refmd_plugin_mermaid", "org.refmd.mermaid", true, None),
+    ("refmd_plugin_math", "org.refmd.math", true, None),
+    ("refmd_plugin_pdf", "org.refmd.pdf", true, None),
+    ("refmd_plugin_converter", "org.refmd.converter", true, None),
+    ("refmd_plugin_journal", "org.refmd.journal", false, Some(true)),
+    ("refmd_plugin_slides", "org.refmd.slides", false, Some(true)),
+    ("refmd_plugin_bases", "org.refmd.bases", false, Some(true)),
+    ("refmd_plugin_canvas", "org.refmd.canvas", false, Some(true)),
+];
+
+/// Preinstalled plugins that belong to the personal (device) scope by default
 /// because they provide pure rendering/viewing without workspace-specific UI.
 pub fn is_personal_default_official(id: &str) -> bool {
-    matches!(
-        id,
-        "org.refmd.mermaid" | "org.refmd.math" | "org.refmd.pdf" | "org.refmd.converter"
-    )
+    PREINSTALLED_PLUGINS
+        .iter()
+        .any(|(_, plugin_id, personal, _)| *plugin_id == id && *personal)
 }
 
 /// Distribution metadata for a third-party plugin shared in a workspace so
@@ -352,11 +365,11 @@ pub struct WorkspacePlugins {
 impl Default for WorkspacePlugins {
     fn default() -> Self {
         let mut plugins = std::collections::BTreeMap::new();
-        plugins.insert("org.refmd.slides".to_owned(), true);
-        plugins.insert("org.refmd.journal".to_owned(), true);
-        plugins.insert("org.refmd.bases".to_owned(), true);
-        plugins.insert("org.refmd.canvas".to_owned(), true);
-        plugins.insert("org.refmd.git".to_owned(), false);
+        for &(_, id, _, workspace_default) in PREINSTALLED_PLUGINS {
+            if let Some(enabled) = workspace_default {
+                plugins.insert(id.to_owned(), enabled);
+            }
+        }
         Self {
             plugins,
             sources: std::collections::BTreeMap::new(),
@@ -1109,11 +1122,6 @@ pub fn editor_keys(plugins: &[PluginInfo]) -> Vec<EditorKey> {
                 })
         })
         .collect()
-}
-
-/// Whether a plugin declares editor widgets (section 6.5).
-pub fn has_widgets(plugin: &PluginInfo) -> bool {
-    plugin.enabled && declares(plugin, "widgets")
 }
 
 /// Plugins that intercept paste/drop, with the MIME patterns they declare (6.5).

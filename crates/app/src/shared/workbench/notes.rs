@@ -30,7 +30,7 @@ impl<B: Hooks> Workbench<B> {
         let current_text = editor.read(cx).body().read(cx).value().to_string();
         let link = crate::shared::tags::markdown_link(title, workspace, target);
         let Some(updated) =
-            crate::shared::core_plugins::link_first_mention(&current_text, title, &link)
+            crate::shared::features::link_first_mention(&current_text, title, &link)
         else {
             return;
         };
@@ -46,15 +46,15 @@ impl<B: Hooks> Workbench<B> {
     /// listing Markdown notes inside the configured (or conventional) template
     /// folder.
     pub fn open_template_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.core_plugins.templates {
+        if !self.features.templates {
             return;
         }
         let Some(workspace) = self.workspace else {
             return;
         };
-        let candidates = crate::shared::core_plugins::list_templates(
+        let candidates = crate::shared::features::list_templates(
             &self.documents,
-            &self.core_plugins.templates_config,
+            &self.features.templates_config,
         );
         if candidates.is_empty() {
             notify(window, tr("templates.none"), cx);
@@ -85,13 +85,13 @@ impl<B: Hooks> Workbench<B> {
     /// Inserts today's date formatted with `templates_config.date_format` at
     /// the caret (`Command::InsertCurrentDate`).
     pub fn insert_current_date(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.core_plugins.templates {
+        if !self.features.templates {
             return;
         }
         let now_ms = crate::shared::text::now_millis() as i64;
-        let formatted = crate::shared::core_plugins::format_moment_local(
+        let formatted = crate::shared::features::format_moment_local(
             now_ms,
-            self.core_plugins.templates_config.effective_date_format(),
+            self.features.templates_config.effective_date_format(),
         );
         self.insert_text_at_caret(&formatted, 0, window, cx);
     }
@@ -99,13 +99,13 @@ impl<B: Hooks> Workbench<B> {
     /// Inserts the current time formatted with `templates_config.time_format`
     /// at the caret (`Command::InsertCurrentTime`).
     pub fn insert_current_time(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.core_plugins.templates {
+        if !self.features.templates {
             return;
         }
         let now_ms = crate::shared::text::now_millis() as i64;
-        let formatted = crate::shared::core_plugins::format_moment_local(
+        let formatted = crate::shared::features::format_moment_local(
             now_ms,
-            self.core_plugins.templates_config.effective_time_format(),
+            self.features.templates_config.effective_time_format(),
         );
         self.insert_text_at_caret(&formatted, 0, window, cx);
     }
@@ -129,7 +129,7 @@ impl<B: Hooks> Workbench<B> {
             })
             .unwrap_or_default();
         let target_doc = self.focused_document();
-        let templates_config = self.core_plugins.templates_config.clone();
+        let templates_config = self.features.templates_config.clone();
         let reply = self.backend.document_text(workspace, template_id);
         crate::shared::backend::settle_in(
             self,
@@ -144,7 +144,7 @@ impl<B: Hooks> Workbench<B> {
                     return;
                 };
                 let now_ms = crate::shared::text::now_millis() as i64;
-                let expanded = crate::shared::core_plugins::expand_template_at(
+                let expanded = crate::shared::features::expand_template_at(
                     &raw,
                     &current_title,
                     now_ms,
@@ -159,20 +159,20 @@ impl<B: Hooks> Workbench<B> {
     /// template (`CorePluginId::DailyNotes`), creating it when it does not
     /// exist yet.
     pub fn open_daily_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.core_plugins.daily_notes {
+        if !self.features.daily_notes {
             return;
         }
         let Some(workspace) = self.workspace else {
             return;
         };
-        let daily_cfg = self.core_plugins.daily_notes_config.clone();
-        let templates_cfg = self.core_plugins.templates_config.clone();
+        let daily_cfg = self.features.daily_notes_config.clone();
+        let templates_cfg = self.features.templates_config.clone();
         let now_ms = crate::shared::text::now_millis() as i64;
-        let today = crate::shared::core_plugins::format_moment_local(
+        let today = crate::shared::features::format_moment_local(
             now_ms,
             daily_cfg.effective_date_format(),
         );
-        if let Some(existing) = crate::shared::core_plugins::find_daily_note_with_config(
+        if let Some(existing) = crate::shared::features::find_daily_note_with_config(
             &self.documents,
             &today,
             &daily_cfg,
@@ -184,8 +184,8 @@ impl<B: Hooks> Workbench<B> {
             return;
         }
         let parent =
-            crate::shared::core_plugins::find_daily_folder_with_config(&self.documents, &daily_cfg);
-        if let Some(template_id) = crate::shared::core_plugins::find_daily_template_with_config(
+            crate::shared::features::find_daily_folder_with_config(&self.documents, &daily_cfg);
+        if let Some(template_id) = crate::shared::features::find_daily_template_with_config(
             &self.documents,
             &daily_cfg,
             &templates_cfg,
@@ -199,7 +199,7 @@ impl<B: Hooks> Workbench<B> {
                 move |this, result, window, cx| {
                     let body = match result {
                         Ok(raw) if !raw.trim().is_empty() => {
-                            crate::shared::core_plugins::expand_template_at(
+                            crate::shared::features::expand_template_at(
                                 &raw,
                                 &today,
                                 now_ms,
@@ -228,7 +228,7 @@ impl<B: Hooks> Workbench<B> {
         let create = self.backend.create_document(
             workspace,
             title,
-            refmd_web_api::KIND_MARKDOWN.into(),
+            refmd_model::KIND_MARKDOWN.into(),
             parent,
         );
         crate::shared::backend::settle_in(
@@ -261,7 +261,7 @@ impl<B: Hooks> Workbench<B> {
     /// Prompts for a title and extracts the current selection (or active block)
     /// into a new document, replacing it with a link (`CorePluginId::NoteComposer`).
     pub fn prompt_extract_to_new_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.core_plugins.note_composer {
+        if !self.features.note_composer {
             return;
         }
         let Some((workspace, current_res, selected_text, range)) = self.selected_extract_range(cx)
@@ -269,7 +269,7 @@ impl<B: Hooks> Workbench<B> {
             notify(window, tr("composer.no_selection"), cx);
             return;
         };
-        let default_title = crate::shared::core_plugins::default_extract_title(&selected_text);
+        let default_title = crate::shared::features::default_extract_title(&selected_text);
         let input = cx.new(|cx| {
             let mut state =
                 InputState::new(window, cx).placeholder(tr("composer.new_title_placeholder"));
@@ -377,7 +377,7 @@ impl<B: Hooks> Workbench<B> {
         let create = self.backend.create_document(
             workspace,
             title.clone(),
-            refmd_web_api::KIND_MARKDOWN.into(),
+            refmd_model::KIND_MARKDOWN.into(),
             parent,
         );
         crate::shared::backend::settle_in(
@@ -428,7 +428,7 @@ impl<B: Hooks> Workbench<B> {
     /// Opens a picker to merge the current document's contents into another
     /// document (`CorePluginId::NoteComposer`).
     pub fn open_merge_document_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.core_plugins.note_composer {
+        if !self.features.note_composer {
             return;
         }
         let Some((workspace, current_res)) = self.editor.as_ref().map(|ed| {

@@ -2096,26 +2096,17 @@ fn shows_and_restores_a_past_version(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn turns_on_the_git_plugin_grants_it_access_and_configures_it(cx: &mut TestAppContext) {
+fn enables_builtin_git_sync_feature_and_persists_workspace_config(cx: &mut TestAppContext) {
     use refmd_engine::plugins::DataPlace;
-    use refmd_plugins::capability::Capability;
+    use refmd_git_sync::config::{Config, Data, credential_name};
 
     init(cx);
     let (backend, engine) = local_backend();
     let workspace = engine.lock().unwrap().create_workspace("Notes", 2).unwrap();
     backend.changed();
-    let manager = backend.plugins();
-    let Some(index) = manager
-        .plugins()
-        .iter()
-        .position(|plugin| plugin.manifest.id == "org.refmd.git")
-    else {
-        eprintln!("the Git plugin isn't built; build plugins/ to run this test");
-        return;
-    };
     assert!(
-        !manager.plugins()[index].in_personal() && !manager.plugins()[index].record.enabled,
-        "git is workspace-scoped and off until turned on"
+        backend.plugins().plugin("org.refmd.git").is_none(),
+        "Git sync is a built-in feature, not a WASM plugin"
     );
     let (handle, workbench) = {
         crate::shared::open_test_window(window_options(), cx, |window, cx| {
@@ -2124,131 +2115,54 @@ fn turns_on_the_git_plugin_grants_it_access_and_configures_it(cx: &mut TestAppCo
         .expect("open test window")
     };
     cx.run_until_parked();
-    // Open Workspace settings -> Plugins (Git is workspace-only and never
-    // duplicated into Personal plugins).
+    assert!(!cx.read(|cx| workbench.read(cx).features.git_sync));
+    // Enable FeatureId::GitSync and open its built-in Settings -> Features page.
     cx.update_window(handle, |_, window, cx| {
-        window.render_frame(cx);
         workbench.update(cx, |wb, cx| {
-            wb.open_workspace_dialog(Some("shared-plugins"), window, cx);
+            wb.set_feature(crate::shared::features::FeatureId::GitSync, true, window, cx);
+            wb.open_feature_settings("feature:git-sync", window, cx);
         });
-    })
-    .unwrap();
-    cx.run_until_parked();
-    let click = |cx: &mut TestAppContext, id: String| {
-        cx.update_window(handle, |_, window, cx| {
-            let id = gpui_kit::SharedString::from(id);
-            crate::shared::reveal(window, id.clone(), cx);
-            window.click(id, cx);
-        })
-        .unwrap();
-        cx.run_until_parked();
-    };
-    click(cx, format!("plugin-enabled-{index}"));
-    // Reading and changing documents, secrets, and notifications — scoped
-    // automatically to this workspace without a cross-workspace checklist.
-    for position in 0..4 {
-        click(cx, format!("grant-{index}-{position}"));
-    }
-    // The sheet scrolls to the rest of the plugin's settings.
-    cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        window.scroll(
-            "plugins-panel",
-            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(-600.))),
-            cx,
-        );
     })
     .unwrap();
     cx.run_until_parked();
-    // The repository's server, which together with reading documents lets
-    // the plugin send their text there: the client asks first.
-    click(cx, format!("origin-input-{index}"));
-    cx.update_window(handle, |_, window, cx| {
-        window.input("https://git.example.com/team/notes.git", cx);
-    })
-    .unwrap();
-    click(cx, format!("add-origin-{index}"));
-    click(cx, "ok".to_owned());
-    let ws_id = refmd_engine::session::auth::encode_id(&workspace);
-    let installed = manager.plugin("org.refmd.git").unwrap();
-    assert!(
-        !installed.in_personal(),
-        "must remain out of personal scope"
-    );
-    assert!(manager.is_enabled("org.refmd.git"));
-    let ws_grants = installed.workspace_grants(&ws_id);
-    assert!(ws_grants.allows(&Capability::ReadDocuments));
-    assert!(ws_grants.allows(&Capability::Credentials));
-    assert!(ws_grants.allows(&Capability::Network("https://git.example.com".into())));
-    assert!(
-        installed.workspace_grants("other-workspace").0.is_empty(),
-        "grants are isolated per workspace"
-    );
+    assert!(cx.read(|cx| workbench.read(cx).features.git_sync));
 
-    // Configuring opens the plugin's own dialog, drawn by the client.
-    cx.update_window(handle, |_, window, cx| {
-        window.render_frame(cx);
-        window.scroll(
-            "plugins-panel",
-            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(600.))),
-            cx,
-        );
-    })
+    // Verify the desktop GitSync host reads/writes E2EE workspace data and device secrets.
+    let ws_item = crate::shared::model::ItemId::from(workspace);
+    let ws_id = ws_item.encode();
+    let mut host = backend.git_sync_host(ws_item);
+    let config = Config {
+        url: "https://git.example.com/team/notes.git".into(),
+        branch: "main".into(),
+        folder: String::new(),
+        username: None,
+        host_key_fingerprint: None,
+    }
+    .validated()
     .unwrap();
-    cx.run_until_parked();
-    let commands = manager.plugin("org.refmd.git").unwrap().commands();
-    let configure = commands
-        .iter()
-        .position(|(id, _)| id == "git.configure")
-        .unwrap();
-    click(cx, format!("plugin-command-{index}-{configure}"));
-    // The plugin runs on its own thread.
-    let settle = |cx: &mut TestAppContext, done: &dyn Fn(&mut TestAppContext) -> bool| {
-        for _ in 0..1000 {
-            cx.run_until_parked();
-            if done(cx) {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-            cx.executor().advance_clock(Duration::from_millis(20));
-        }
-        panic!("the plugin did not answer");
+    let data = Data {
+        config: Some(config),
+        state: Default::default(),
     };
-    settle(cx, &|cx| {
-        cx.read(|cx| workbench.read(cx).plugin_dialog().is_some())
+    futures::executor::block_on(async {
+        host.data_set(&ws_id, &serde_json::to_value(&data).unwrap())
+            .await
+            .unwrap();
+        host.set_credential(&credential_name(&ws_id), Some("token-1"))
+            .await
+            .unwrap();
     });
-    let view = cx.read(|cx| workbench.read(cx).plugin_dialog().unwrap().clone());
-    click(cx, "plugin-url".to_owned());
-    cx.update_window(handle, |_, window, cx| {
-        window.input("https://git.example.com/team/notes.git", cx);
-    })
-    .unwrap();
-    click(cx, "plugin-secret".to_owned());
-    cx.update_window(handle, |_, window, cx| window.input("token-1", cx))
-        .unwrap();
-    // Scroll the plugin dialog down so the Save button is in view.
-    cx.update_window(handle, |_, window, cx| {
-        window.render_frame(cx);
-        window.scroll(
-            "plugin-git-form",
-            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(-400.))),
-            cx,
-        );
-    })
-    .unwrap();
-    cx.run_until_parked();
-    click(cx, "plugin-save".to_owned());
-    settle(cx, &|cx| cx.read(|cx| !view.read(cx).busy()));
-    assert_eq!(cx.read(|cx| view.read(cx).error().map(str::to_owned)), None);
-    let data = engine
+
+    let stored_data = engine
         .lock()
         .unwrap()
         .plugin_data(workspace, DataPlace::Workspace, "org.refmd.git")
         .unwrap()
         .unwrap();
     assert!(
-        data.contains("https://git.example.com/team/notes.git"),
-        "{data}"
+        stored_data.contains("https://git.example.com/team/notes.git"),
+        "{stored_data}"
     );
     let secret = engine
         .lock()
@@ -2262,7 +2176,7 @@ fn turns_on_the_git_plugin_grants_it_access_and_configures_it(cx: &mut TestAppCo
         )
         .unwrap();
     assert_eq!(secret.as_deref(), Some("token-1"));
-    // The plugin data resource stays out of the document tree.
+    // The sync data resource stays out of the document tree.
     assert!(cx.read(|cx| workbench.read(cx).documents().is_empty()));
 }
 

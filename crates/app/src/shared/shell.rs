@@ -378,34 +378,15 @@ pub struct Heading {
 
 /// The headings of a Markdown text, outside code blocks.
 pub fn outline(text: &str) -> Vec<Heading> {
-    let mut headings = Vec::new();
-    let mut fence: Option<&str> = None;
-    for (line, content) in text.lines().enumerate() {
-        let trimmed = content.trim_start();
-        for marker in ["```", "~~~"] {
-            if trimmed.starts_with(marker) {
-                fence = match fence {
-                    Some(open) if open == marker => None,
-                    None => Some(marker),
-                    other => other,
-                };
-            }
-        }
-        if fence.is_some() || content.starts_with("    ") {
-            continue;
-        }
-        let level = trimmed.chars().take_while(|c| *c == '#').count();
-        if (1..=6).contains(&level) {
-            let rest = &trimmed[level..];
-            if rest.is_empty() || rest.starts_with(' ') {
-                let text = rest.trim().trim_end_matches('#').trim().to_owned();
-                if !text.is_empty() {
-                    headings.push(Heading { level, text, line });
-                }
-            }
-        }
-    }
-    headings
+    refmd_markdown::outline::headings(text)
+        .into_iter()
+        .filter(|h| !h.text.is_empty())
+        .map(|h| Heading {
+            level: usize::from(h.level),
+            text: h.text,
+            line: h.line,
+        })
+        .collect()
 }
 
 impl<B: Hooks> Workbench<B> {
@@ -727,7 +708,7 @@ impl<B: Hooks> Workbench<B> {
                 cx,
             ),
         ];
-        if self.core_plugins.daily_notes {
+        if self.features.daily_notes {
             actions.push(action(
                 "ribbon-daily-note",
                 Lucide::Calendar,
@@ -735,7 +716,7 @@ impl<B: Hooks> Workbench<B> {
                 cx,
             ));
         }
-        if self.core_plugins.templates {
+        if self.features.templates {
             actions.push(action(
                 "ribbon-insert-template",
                 Lucide::FileCode,
@@ -743,11 +724,19 @@ impl<B: Hooks> Workbench<B> {
                 cx,
             ));
         }
-        if self.core_plugins.workspaces {
+        if self.features.workspaces {
             actions.push(action(
                 "ribbon-workspace-layouts",
                 Lucide::Columns2,
                 Command::LoadWorkspaceLayout,
+                cx,
+            ));
+        }
+        if self.features.git_sync && !self.is_guest() {
+            actions.push(action(
+                "ribbon-git-sync",
+                Lucide::GitBranch,
+                Command::GitConfigure,
                 cx,
             ));
         }
@@ -1032,12 +1021,12 @@ impl<B: Hooks> Workbench<B> {
                 left == LeftView::Search,
             ),
         ];
-        if self.core_plugins.bookmarks {
+        if self.features.bookmarks {
             views.push((
                 Self::view_button(
                     "view-bookmarks",
                     Icon::new(Lucide::Bookmark),
-                    tr("core_plugins.bookmarks"),
+                    tr("features.bookmarks"),
                     left == LeftView::Bookmarks,
                     |this, _, cx| this.show_left_view(LeftView::Bookmarks, cx),
                     cx,
@@ -1078,7 +1067,7 @@ impl<B: Hooks> Workbench<B> {
         let body = match left {
             LeftView::Files => self.render_files(cx),
             LeftView::Search => self.render_search(cx),
-            LeftView::Bookmarks if self.core_plugins.bookmarks => self.render_bookmarks(cx),
+            LeftView::Bookmarks if self.features.bookmarks => self.render_bookmarks(cx),
             LeftView::Bookmarks => self.render_files(cx),
             LeftView::Plugin => self
                 .render_left_view(cx)

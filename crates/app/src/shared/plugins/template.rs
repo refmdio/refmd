@@ -505,7 +505,7 @@ pub fn format_local(milliseconds: i64, format: &str) -> String {
 
 /// The offset of the device's local time from UTC at `milliseconds`, in
 /// minutes east of UTC.
-fn local_offset_minutes(milliseconds: i64) -> i64 {
+pub(crate) fn local_offset_minutes(milliseconds: i64) -> i64 {
     #[cfg(not(target_arch = "wasm32"))]
     {
         jiff::Timestamp::from_millisecond(milliseconds)
@@ -530,7 +530,7 @@ fn strftime(seconds: i64, format: &str) -> String {
         second_of_day % 3600 / 60,
         second_of_day % 60,
     );
-    let (year, month, day) = refmd_web_api::civil_from_days(days);
+    let (year, month, day) = refmd_model::civil_from_days(days);
     let (month, day) = (i64::from(month), i64::from(day));
     // Days since the start of the year, and the weekday (Sunday is 0).
     let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;

@@ -189,14 +189,14 @@ mod workbench {
                 pending: false,
                 can_edit: true,
                 personal: true,
-                permissions: refmd_web_api::Permission::bits_of(&refmd_web_api::Permission::ALL),
+                permissions: refmd_model::Permission::bits_of(&refmd_model::Permission::ALL),
             }])
         }
         fn documents(&self, _: ItemId) -> Reply<Vec<DocumentItem>> {
             now(vec![DocumentItem {
                 resource: DOCUMENT,
                 title: "Plan".into(),
-                kind: refmd_web_api::KIND_MARKDOWN.into(),
+                kind: refmd_model::KIND_MARKDOWN.into(),
                 parent: None,
                 trashed: None,
             }])

@@ -34,7 +34,6 @@ impl PluginHost for Recorder {
             personal_enabled: true,
             workspace_scoped: false,
             grants: Default::default(),
-            official: false,
         }]
     }
 
@@ -292,7 +291,6 @@ fn controls_debounce_rollback_ime_and_style_memo(cx: &mut TestAppContext) {
                 personal_enabled: true,
                 workspace_scoped: false,
                 grants: Default::default(),
-                official: false,
             }]
         }
 
@@ -586,7 +584,6 @@ fn max_width_exact_breakpoint_and_pending_reopen_after_error(cx: &mut TestAppCon
                 personal_enabled: true,
                 workspace_scoped: false,
                 grants: Default::default(),
-                official: false,
             }]
         }
         fn request(
@@ -717,7 +714,6 @@ fn virtual_list_store_splices_inherits_parent_context_and_scrolls_to_item(
                 personal_enabled: true,
                 workspace_scoped: false,
                 grants: Default::default(),
-                official: false,
             }]
         }
         fn request(
@@ -791,7 +787,7 @@ fn virtual_list_store_splices_inherits_parent_context_and_scrolls_to_item(
             v.structural_index.has_virtual_list,
             "StructuralIndex should detect <refmd-list>"
         );
-        let stores = v.list_stores.borrow();
+        let stores = v.vlists.stores.borrow();
         let store = stores.get("feed").expect("feed ListStore initialized");
         assert_eq!(store.keys, vec!["a", "b"]);
         assert_eq!(store.key_to_index.get("b"), Some(&1));
@@ -843,7 +839,7 @@ fn virtual_list_store_splices_inherits_parent_context_and_scrolls_to_item(
         view.update(cx, |v, cx| {
             // Scroll away from top first so `{ action: "scroll", target: "feed" }`
             // observably resets the list scroll position back to item 0.
-            v.list_stores
+            v.vlists.stores
                 .borrow()
                 .get("feed")
                 .unwrap()
@@ -868,7 +864,7 @@ fn virtual_list_store_splices_inherits_parent_context_and_scrolls_to_item(
         .unwrap();
     cx.read(|cx| {
         let v = view.read(cx);
-        let stores = v.list_stores.borrow();
+        let stores = v.vlists.stores.borrow();
         let store = stores.get("feed").unwrap();
         assert_eq!(store.keys, vec!["z", "b", "a"]);
         assert_eq!(store.items[2]["text"], json!("Alpha-2"));
@@ -904,7 +900,7 @@ fn virtual_list_store_splices_inherits_parent_context_and_scrolls_to_item(
     cx.read(|cx| {
         let v = view.read(cx);
         assert_eq!(
-            v.list_stores.borrow().get("feed").unwrap().keys,
+            v.vlists.stores.borrow().get("feed").unwrap().keys,
             vec!["z", "a"]
         );
         assert!(
@@ -940,7 +936,6 @@ fn popover_modifiers_title_actions_and_report_store_work(cx: &mut gpui_kit::Test
                 personal_enabled: true,
                 workspace_scoped: false,
                 grants: Default::default(),
-                official: false,
             }]
         }
         fn request(
@@ -1157,7 +1152,6 @@ fn slides_wikilink_attachment_and_attribution_policies(cx: &mut gpui_kit::TestAp
                 personal_enabled: true,
                 workspace_scoped: false,
                 grants: Grants::default(),
-                official: true,
             },
             PluginInfo {
                 id: "org.example.untrusted".into(),
@@ -1166,7 +1160,6 @@ fn slides_wikilink_attachment_and_attribution_policies(cx: &mut gpui_kit::TestAp
                 personal_enabled: true,
                 workspace_scoped: false,
                 grants: Grants::default(),
-                official: false,
             },
             PluginInfo {
                 id: "org.example.reader".into(),
@@ -1175,7 +1168,6 @@ fn slides_wikilink_attachment_and_attribution_policies(cx: &mut gpui_kit::TestAp
                 personal_enabled: true,
                 workspace_scoped: false,
                 grants: read_grants,
-                official: false,
             },
         ]),
         contexts: std::cell::RefCell::default(),
@@ -1295,26 +1287,18 @@ fn slides_wikilink_attachment_and_attribution_policies(cx: &mut gpui_kit::TestAp
         let holder = views.read(cx);
         let slides = holder.slides_preview.read(cx);
         assert!(
-            slides.is_official_document_view(),
-            "official bundled Slides preview must qualify as official_document_view"
+            !slides.can_resolve_wikilinks(),
+            "preinstalled plugin without documents:read must obey the exact same wikilink gate as third-party plugins"
         );
-        assert!(slides.is_official());
-        assert!(slides.can_resolve_wikilinks());
         assert!(slides.can_render_document_attachments());
 
         let slides_fs = holder.slides_fullscreen.read(cx);
-        assert!(
-            slides_fs.is_official_document_view(),
-            "Slides in fullscreen presentation mode must keep official_document_view"
-        );
         assert!(slides_fs.can_render_document_attachments());
 
         let tp_dialog = holder.tp_dialog.read(cx);
-        assert!(!tp_dialog.is_official());
-        assert!(!tp_dialog.is_official_document_view());
         assert!(
             !tp_dialog.can_resolve_wikilinks(),
-            "3rd-party plugin without documents:read must not resolve wikilinks"
+            "plugin without documents:read must not resolve wikilinks"
         );
         assert!(
             !tp_dialog.can_render_document_attachments(),
@@ -1327,28 +1311,25 @@ fn slides_wikilink_attachment_and_attribution_policies(cx: &mut gpui_kit::TestAp
         );
 
         let tp_doc = holder.tp_doc.read(cx);
-        assert!(!tp_doc.is_official_document_view());
         assert!(
             tp_doc.can_render_document_attachments(),
-            "3rd-party document-bound view may render its own document's inline attachments"
+            "document-bound view may render its own document's inline attachments"
         );
         assert!(
             !tp_doc.can_resolve_wikilinks(),
-            "3rd-party document view without documents:read must still gate wikilinks"
+            "document view without documents:read must still gate wikilinks"
         );
 
         let tp_fs = holder.tp_fullscreen_doc.read(cx);
-        assert!(!tp_fs.is_official_document_view());
         assert!(
             tp_fs.can_render_document_attachments(),
-            "3rd-party fullscreen document view may render its bound document's attachments"
+            "fullscreen document view may render its bound document's attachments"
         );
 
         let tp_reader = holder.tp_reader.read(cx);
-        assert!(!tp_reader.is_official_document_view());
         assert!(
             tp_reader.can_resolve_wikilinks(),
-            "3rd-party plugin granted documents:read may resolve wikilinks"
+            "plugin granted documents:read may resolve wikilinks"
         );
 
         // C10: Passive `header` view must pass `DATA_ONLY` document context,

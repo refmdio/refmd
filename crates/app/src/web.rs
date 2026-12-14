@@ -10,6 +10,7 @@ mod bridge;
 mod enroll;
 pub(crate) mod fonts;
 mod git_relay;
+pub(crate) mod git_sync;
 pub(crate) mod nvim;
 mod passkeys;
 mod plugins;
@@ -17,6 +18,7 @@ mod plugins;
 use std::rc::Rc;
 
 use futures::StreamExt as _;
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::form::{Field, Form};
@@ -116,6 +118,7 @@ pub struct WebShell {
     active_account: Option<String>,
     screen: Screen,
     recovery_saved: bool,
+    recovery_key_focus: FocusHandle,
     /// The latest connection state, which the workbench shows when it opens.
     status: Status,
     persistence_requested: bool,
@@ -181,11 +184,13 @@ impl WebShell {
                 _ => {}
             },
         );
+        let recovery_key_focus = cx.focus_handle().tab_stop(true);
         let mut shell = Self {
             bridge: None,
             active_account: None,
             screen: Screen::Starting,
             recovery_saved: false,
+            recovery_key_focus,
             status: Status::Connecting,
             persistence_requested: false,
             fonts_ready: false,
@@ -505,6 +510,18 @@ impl WebShell {
         cx.notify();
     }
 
+    /// Tears down active workbench/plugin/global state and returns any
+    /// active account identifier so callers can wipe per-account storage.
+    fn teardown_session(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<String> {
+        let account = self.active_account.take();
+        self._subscriptions.clear();
+        self._plugin_tasks = None;
+        self.plugins = None;
+        crate::web_backend::set_rendered_languages(Vec::new());
+        crate::shared::workbench::clear_session_globals(window, cx);
+        account
+    }
+
     /// Starts over with a new account for the signed-in user, who lost every
     /// device and the recovery key, then shows its recovery key once.
     fn reset_account(&mut self, display_name: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -519,11 +536,11 @@ impl WebShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self._subscriptions.clear();
-        self._plugin_tasks = None;
-        self.plugins = None;
-        crate::web_backend::set_rendered_languages(Vec::new());
-        crate::shared::workbench::clear_session_globals(window, cx);
+        if let Some(account) = self.teardown_session(window, cx) {
+            self._tasks.push(cx.spawn_in(window, async move |_, _| {
+                appearance::clear_account(&account).await;
+            }));
+        }
         self.reset_account_with(display_name, true, window, cx);
     }
 
@@ -728,11 +745,7 @@ impl WebShell {
                 WorkbenchEvent::SignedOut => this.sign_out(window, cx),
                 WorkbenchEvent::SwitchAccount => this.switch_account(window, cx),
                 WorkbenchEvent::SignInAgain => {
-                    this._subscriptions.clear();
-                    this._plugin_tasks = None;
-                    this.plugins = None;
-                    crate::web_backend::set_rendered_languages(Vec::new());
-                    crate::shared::workbench::clear_session_globals(window, cx);
+                    this.teardown_session(window, cx);
                     this.screen = Screen::SignedOut;
                     bridge::sign_in();
                     cx.notify();
@@ -1102,12 +1115,7 @@ impl WebShell {
     }
 
     fn sign_out(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let account = self.active_account.take();
-        self._subscriptions.clear();
-        self._plugin_tasks = None;
-        self.plugins = None;
-        crate::web_backend::set_rendered_languages(Vec::new());
-        crate::shared::workbench::clear_session_globals(window, cx);
+        let account = self.teardown_session(window, cx);
         choose_language(None, cx);
         bridge::set_url_path("/", true);
         self.screen = Screen::SignedOut;
@@ -1140,12 +1148,7 @@ impl WebShell {
     }
 
     fn switch_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.active_account = None;
-        self._subscriptions.clear();
-        self._plugin_tasks = None;
-        self.plugins = None;
-        crate::web_backend::set_rendered_languages(Vec::new());
-        crate::shared::workbench::clear_session_globals(window, cx);
+        self.teardown_session(window, cx);
         bridge::set_url_path("/", true);
         self.screen = Screen::SignedOut;
         cx.notify();
@@ -1225,11 +1228,8 @@ impl WebShell {
                 WorkerMessage::Status {
                     status: Status::SignedOut,
                 } => {
+                    self.teardown_session(window, cx);
                     self.screen = Screen::SignedOut;
-                    self._subscriptions.clear();
-                    self._plugin_tasks = None;
-                    self.plugins = None;
-                    crate::shared::workbench::clear_session_globals(window, cx);
                     bridge::sign_in();
                     cx.notify();
                 }
@@ -1431,19 +1431,26 @@ impl Render for WebShell {
                                                 .gap_2()
                                                 .child(
                                                     protected_surface(false, cx)
+                                                        .id("recovery-key")
+                                                        .role(Role::Label)
+                                                        .aria_label(SharedString::from(
+                                                            display_key.clone(),
+                                                        ))
+                                                        .aria_value(SharedString::from(
+                                                            display_key.clone(),
+                                                        ))
+                                                        .aria_description(tr("common.recovery_key"))
+                                                        .test_support()
+                                                        .track_focus(&self.recovery_key_focus)
                                                         .p_3()
                                                         .rounded(cx.theme().radius)
                                                         .border_1()
+                                                        .focus_visible(|style| {
+                                                            style.border_color(cx.theme().ring)
+                                                        })
                                                         .font_family(PINNED_MONO)
                                                         .text_sm()
-                                                        .child(
-                                                            div()
-                                                                .id("recovery-key")
-                                                                .aria_label(tr(
-                                                                    "common.recovery_key",
-                                                                ))
-                                                                .child(display_key),
-                                                        ),
+                                                        .child(display_key),
                                                 )
                                                 .child(
                                                     h_flex()
@@ -1528,18 +1535,23 @@ impl Render for WebShell {
                 panel(&tr("sign_in.recovery_title"), &tr("web.recovery_hint"), cx)
                     .child(
                         // The recovery key: a protected part (themes section 8).
-                        protected_surface(false, cx)
-                            .flex()
+                        h_flex()
                             .items_center()
                             .gap_2()
-                            .p_3()
-                            .rounded(cx.theme().radius)
-                            .border_1()
-                            .font_family(PINNED_MONO)
                             .child(
-                                div()
+                                protected_surface(false, cx)
                                     .id("recovery-key")
-                                    .aria_label(tr("common.recovery_key"))
+                                    .role(Role::Label)
+                                    .aria_label(SharedString::from(key.clone()))
+                                    .aria_value(SharedString::from(key.clone()))
+                                    .aria_description(tr("common.recovery_key"))
+                                    .test_support()
+                                    .track_focus(&self.recovery_key_focus)
+                                    .p_3()
+                                    .rounded(cx.theme().radius)
+                                    .border_1()
+                                    .focus_visible(|style| style.border_color(cx.theme().ring))
+                                    .font_family(PINNED_MONO)
                                     .child(key.clone()),
                             )
                             .child(Clipboard::new("copy-recovery-key").value(key.clone())),

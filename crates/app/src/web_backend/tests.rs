@@ -992,7 +992,7 @@ fn members_and_the_trash_open_from_the_workbench(cx: &mut TestAppContext) {
     let trashed = cx.read(|cx| {
         workbench
             .read(cx)
-            .extra
+            .panels
             .trash
             .as_ref()
             .unwrap()
@@ -1357,7 +1357,7 @@ fn the_palette_lists_and_runs_the_web_clients_commands(cx: &mut TestAppContext) 
     cx.update_window(handle, |_, window, cx| window.press("enter", cx))
         .unwrap();
     cx.run_until_parked();
-    assert!(cx.read(|cx| workbench.read(cx).extra.members.is_some()));
+    assert!(cx.read(|cx| workbench.read(cx).members_panel().is_some()));
 }
 
 #[test]
@@ -1570,7 +1570,7 @@ fn dialogs_are_named_and_take_focus(cx: &mut TestAppContext) {
     // of pages has focus, and Down shows the next page.
     cx.update_window(handle, |_, window, cx| {
         workbench.update(cx, |workbench, cx| {
-            super::panels::open_devices(workbench, window, cx)
+            workbench.open_account(window, cx)
         })
     })
     .unwrap();
@@ -2090,7 +2090,7 @@ fn account_messages_syncs_appearance_open_mode_keymap_language_and_nvim_live(
             wb.editing.keymap.command_for(&shortcut),
             Some(crate::shared::commands::Command::ClosePane)
         );
-        assert!(wb.nvim_relative_line_numbers);
+        assert!(wb.nvim.relative_line_numbers);
     });
     assert_eq!(
         SYNCED_LANG.with(std::cell::Cell::get),
@@ -2124,7 +2124,7 @@ fn account_messages_syncs_appearance_open_mode_keymap_language_and_nvim_live(
     cx.run_until_parked();
 
     assert_eq!(SYNCED_LANG.with(std::cell::Cell::get), Some(None));
-    assert!(!cx.read(|cx| workbench.read(cx).nvim_relative_line_numbers));
+    assert!(!cx.read(|cx| workbench.read(cx).nvim.relative_line_numbers));
     assert!(
         !worker
             .0

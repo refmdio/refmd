@@ -5,9 +5,11 @@
 use super::backend::{Backend, Reply};
 use super::model::{DocumentItem, ItemId};
 
-pub use refmd_web_api::{
-    AccountDeletionPreview, AccountUsage, AuthMethods, ReceivedInvitationItem, SessionItem,
-    ShareLevel, WorkspaceAttachmentItem, WorkspacePublicationItem,
+#[cfg(not(target_arch = "wasm32"))]
+pub use refmd_model::DayRange;
+pub use refmd_model::{
+    AccountDeletionPreview, AccountUsage, AuthMethods, ReceivedInvitationItem, Retention,
+    SessionItem, ShareLevel, WorkspaceAttachmentItem, WorkspacePublicationItem, WorkspaceSettings,
 };
 
 /// A member of a workspace.
@@ -62,45 +64,8 @@ pub struct Members {
     pub is_last_owner: bool,
 }
 
-/// The settings of a workspace that its members change.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct WorkspaceSettings {
-    pub name: String,
-    pub trash_days: u32,
-    pub history_days: u32,
-}
-
-/// The days a retention period may last on the server.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct DayRange {
-    pub min: u32,
-    pub max: u32,
-}
-
-impl DayRange {
-    pub fn contains(&self, days: u32) -> bool {
-        (self.min..=self.max).contains(&days)
-    }
-}
-
-/// The retention periods the server accepts.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Retention {
-    pub trash_days: DayRange,
-    pub history_days: DayRange,
-}
-
-impl Default for Retention {
-    fn default() -> Self {
-        Self {
-            trash_days: DayRange { min: 1, max: 3650 },
-            history_days: DayRange { min: 1, max: 3650 },
-        }
-    }
-}
-
 /// Why a device could not be removed.
-pub const WRONG_RECOVERY_KEY: &str = "wrong recovery key";
+pub const WRONG_RECOVERY_KEY: &str = refmd_model::WRONG_RECOVERY_KEY;
 
 /// The result of inviting an email address.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -315,34 +280,16 @@ pub trait Manage: Backend {
     fn share_links(&self, _workspace: ItemId) -> Reply<Links> {
         unsupported()
     }
-    /// Creates a share link and returns it with its URL.
-    fn create_share_link(
+    /// Creates a share link with an expiry, a guest limit, or as a guest
+    /// invitation, and returns it with its URL.
+    fn create_share_link_with(
         &self,
         _workspace: ItemId,
         _resource: ItemId,
         _level: ShareLevel,
-        _expires: Option<u64>,
+        _settings: LinkSettings,
     ) -> Reply<(ItemId, Option<String>)> {
         unsupported()
-    }
-    /// Creates a share link with an expiry, a guest limit, or as a guest
-    /// invitation, and returns it with its URL. Clients that cannot limit
-    /// guests make only links with an expiry.
-    fn create_share_link_with(
-        &self,
-        workspace: ItemId,
-        resource: ItemId,
-        level: ShareLevel,
-        settings: LinkSettings,
-    ) -> Reply<(ItemId, Option<String>)> {
-        if settings.guest_limit.is_none()
-            && settings.invitee_name.is_none()
-            && settings.password.is_none()
-        {
-            self.create_share_link(workspace, resource, level, settings.expires)
-        } else {
-            unsupported()
-        }
     }
     fn share_link_url(&self, _workspace: ItemId, _link: ItemId) -> Reply<Option<String>> {
         unsupported()
@@ -576,7 +523,7 @@ pub trait Manage: Backend {
         unsupported()
     }
     /// The account's notifications, newest first.
-    fn notifications(&self) -> Reply<Vec<refmd_web_api::NotificationItem>> {
+    fn notifications(&self) -> Reply<Vec<refmd_model::NotificationItem>> {
         Box::pin(futures::future::ready(Ok(Vec::new())))
     }
     /// Marks the notifications with `ids` as read.

@@ -151,7 +151,7 @@ impl Backend for Fake {
             pending: false,
             can_edit: true,
             personal: true,
-            permissions: refmd_web_api::Permission::bits_of(&refmd_web_api::Permission::ALL),
+            permissions: refmd_model::Permission::bits_of(&refmd_model::Permission::ALL),
         });
         later(Ok(id))
     }
@@ -419,7 +419,7 @@ fn search_says_while_documents_wait_to_be_indexed(cx: &mut TestAppContext) {
             pending: false,
             can_edit: true,
             personal: true,
-            permissions: refmd_web_api::Permission::bits_of(&refmd_web_api::Permission::ALL),
+            permissions: refmd_model::Permission::bits_of(&refmd_model::Permission::ALL),
         });
         state.documents.insert(
             workspace,

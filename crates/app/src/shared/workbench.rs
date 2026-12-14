@@ -18,7 +18,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use refmd_web_api::{KIND_FOLDER, KIND_MARKDOWN};
+use refmd_model::{KIND_FOLDER, KIND_MARKDOWN};
 
 use super::backend::{settle, settle_in};
 use super::editor::DocumentEditor;
@@ -33,9 +33,11 @@ mod hooks;
 mod mobile;
 mod notes;
 mod nvim;
+mod panels;
 mod settings;
 
 pub use hooks::{ClientCommand, Hooks};
+pub use panels::SharedPanels;
 mod render;
 mod route;
 mod widgets;
@@ -111,6 +113,8 @@ pub struct Workbench<B: Hooks> {
     name: Entity<InputState>,
     creating: Option<Creating>,
     pub focus: FocusHandle,
+    /// Panels shared by both Desktop and Web clients.
+    pub(crate) panels: SharedPanels<B>,
     /// The state of the client's own panels.
     pub extra: B::Extra,
     /// The open tabs and panes, commands, and the carets of others.
@@ -139,13 +143,16 @@ pub struct Workbench<B: Hooks> {
     land_pending: bool,
     lists_loaded: bool,
     documents_loaded: bool,
-    core_plugins_loaded: bool,
+    features_loaded: bool,
     startup_daily_note_pending: bool,
     /// How many invitations wait for this account, shown while it has no
     /// workspace.
     waiting_invitations: u32,
     _events: Option<Task<()>>,
     pub subscriptions: Vec<Subscription>,
+    /// Keyed subscriptions for transient dialogs/panels so reopening replaces
+    /// and drops the previous subscription instead of leaking it.
+    panel_subscriptions: std::collections::HashMap<&'static str, Subscription>,
     /// The request to join the account shown in a dialog, if any: its
     /// hash, and its view while the dialog holds it.
     pub enrollment_prompt: Option<(
@@ -160,12 +167,12 @@ pub struct Workbench<B: Hooks> {
     deferred_enrollment_prompt: Option<super::model::EnrollmentPromptItem>,
     /// The preview of a linked document the pointer rests on.
     pub link_preview: Option<super::link_preview::LinkPreview>,
-    /// Per-device enablement of built-in core plugins.
-    pub core_plugins: super::core_plugins::CorePlugins,
+    /// Per-device enablement of built-in features.
+    pub features: super::features::Features,
     /// Pinned document bookmarks stored on this device.
-    pub bookmarks: Vec<super::core_plugins::Bookmark>,
+    pub bookmarks: Vec<super::features::Bookmark>,
     /// Saved workspace tab layout presets stored on this device.
-    pub workspace_presets: Vec<super::core_plugins::WorkspaceLayoutPreset>,
+    pub workspace_presets: Vec<super::features::WorkspaceLayoutPreset>,
     /// E2EE-synced shared plugins configuration per workspace.
     pub workspace_plugins: BTreeMap<ItemId, super::plugins::WorkspacePlugins>,
     pub(crate) workspace_plugins_gen: BTreeMap<ItemId, u64>,
@@ -175,19 +182,8 @@ pub struct Workbench<B: Hooks> {
     pub(crate) dismissed_missing_plugins: std::collections::BTreeSet<ItemId>,
     /// Workspaces for which the user dismissed the "pending plugin permissions" banner.
     pub(crate) dismissed_pending_grants: std::collections::BTreeSet<ItemId>,
-    /// Whether optional Neovim mode is enabled for this device.
-    pub nvim_enabled: bool,
-    /// Whether relative line numbers are shown in rendered editing when Neovim
-    /// mode is enabled.
-    pub nvim_relative_line_numbers: bool,
-    /// User's `init.lua` stored on this device.
-    pub nvim_init_lua: String,
-    /// User's Pure Lua plugins stored on this device.
-    pub nvim_plugins: Vec<super::nvim::NvimPlugin>,
-    /// Shared Neovim WASI runtime while Neovim mode is enabled.
-    pub nvim_runtime: Option<Rc<dyn super::nvim::NvimRuntime>>,
-    /// Main-area Lua editor for `init.lua` or a Pure Lua plugin, when open.
-    pub nvim_config_editor: Option<Entity<super::nvim_config_view::NvimConfigEditor<B>>>,
+    /// Embedded Neovim configuration and runtime state.
+    pub nvim: nvim::NvimWorkbenchState<B>,
     /// Debounced sidebar/metadata refresh for high-frequency live document edits.
     list_refresh: Option<Task<()>>,
     /// A document to open automatically once the initial document list arrives
@@ -253,6 +249,7 @@ impl<B: Hooks> Workbench<B> {
                 }
             })
         });
+        let panels = SharedPanels::new(window, cx);
         let extra = B::extra(window, cx);
         let forks = cx.new(|cx| super::forks::ForkBanner::new(backend.clone(), cx));
         let mut workbench = Self {
@@ -272,6 +269,7 @@ impl<B: Hooks> Workbench<B> {
             name,
             creating: None,
             focus: cx.focus_handle(),
+            panels,
             extra,
             editing: Default::default(),
             forks,
@@ -284,16 +282,17 @@ impl<B: Hooks> Workbench<B> {
             land_pending: true,
             lists_loaded: false,
             documents_loaded: false,
-            core_plugins_loaded: false,
+            features_loaded: false,
             startup_daily_note_pending: true,
             waiting_invitations: 0,
             _events: events,
             subscriptions,
+            panel_subscriptions: std::collections::HashMap::new(),
             enrollment_prompt: None,
             dismissed_prompt: None,
             deferred_enrollment_prompt: None,
             link_preview: None,
-            core_plugins: super::core_plugins::CorePlugins::default(),
+            features: super::features::Features::default(),
             bookmarks: Vec::new(),
             workspace_presets: Vec::new(),
             workspace_plugins: BTreeMap::new(),
@@ -301,12 +300,7 @@ impl<B: Hooks> Workbench<B> {
             pending_workspace_plugins: None,
             dismissed_missing_plugins: std::collections::BTreeSet::new(),
             dismissed_pending_grants: std::collections::BTreeSet::new(),
-            nvim_enabled: false,
-            nvim_relative_line_numbers: false,
-            nvim_init_lua: String::new(),
-            nvim_plugins: Vec::new(),
-            nvim_runtime: None,
-            nvim_config_editor: None,
+            nvim: nvim::NvimWorkbenchState::default(),
             list_refresh: None,
             pending_open: None,
             pending_route: None,
@@ -403,6 +397,12 @@ impl<B: Hooks> Workbench<B> {
 
     pub fn backend(&self) -> &Rc<B> {
         &self.backend
+    }
+
+    /// Replaces the subscription held under `slot`, dropping any previous
+    /// subscription for the same dialog or panel.
+    pub(crate) fn replace_subscription(&mut self, slot: &'static str, subscription: Subscription) {
+        self.panel_subscriptions.insert(slot, subscription);
     }
 
     /// Whether this workbench is opened from a share link as a guest.
@@ -600,15 +600,26 @@ impl<B: Hooks> Workbench<B> {
         {
             return Some(found);
         }
-        // Sidebar editor panes (e.g. Journal pane) attach to their workspace document.
+        // Sidebar panes whose plugin also contributes a document type attach
+        // to the workspace's document of that type (generic across all plugins).
         if let Some((pane, _)) = self.plugins.panes.iter().find(|(_, v)| v == view)
             && let Some(workspace) = self.workspace
-            && pane.plugin == "org.refmd.journal"
-            && let Some(journal) = self.documents.iter().find(|d| {
-                !d.is_folder() && (d.kind == "org.refmd.journal/journal" || d.kind == "journal")
-            })
+            && let Some(host) = self.plugin_host()
+            && let Some(info) = host.installed().into_iter().find(|i| i.id == pane.plugin)
         {
-            return Some((workspace, journal.resource));
+            for dt in &info.manifest.contributes.document_types {
+                let Some(dt_id) = dt["id"].as_str() else {
+                    continue;
+                };
+                let qualified = format!("{}/{}", pane.plugin, dt_id);
+                if let Some(doc) = self
+                    .documents
+                    .iter()
+                    .find(|d| !d.is_folder() && (d.kind == qualified || d.kind == dt_id))
+                {
+                    return Some((workspace, doc.resource));
+                }
+            }
         }
         None
     }
@@ -686,6 +697,24 @@ impl<B: Hooks> Workbench<B> {
     /// Encrypts and attaches dropped files (from Web DataTransfer or Desktop
     /// drag-and-drop) to the active Markdown editor or plugin view (e.g. Journal).
     pub fn attach_dropped_bytes(
+        &mut self,
+        files: Vec<(String, Vec<u8>)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if files.is_empty() {
+            return;
+        }
+        if self.active_plugin_view().is_none()
+            && self.mode() == Some(super::layout::Mode::Source)
+            && self.dispatch_plugin_editor_drop_bytes(files.clone(), window, cx)
+        {
+            return;
+        }
+        self.attach_dropped_bytes_direct(files, window, cx);
+    }
+
+    pub(crate) fn attach_dropped_bytes_direct(
         &mut self,
         files: Vec<(String, Vec<u8>)>,
         window: &mut Window,
@@ -839,7 +868,7 @@ impl<B: Hooks> Workbench<B> {
                 .workspaces
                 .iter()
                 .find(|item| item.workspace == workspace)
-                .is_some_and(|item| item.has_permission(refmd_web_api::Permission::ManageWorkspace))
+                .is_some_and(|item| item.has_permission(refmd_model::Permission::ManageWorkspace))
     }
 
     /// Whether this account holds `Permission::Export` in `workspace`.
@@ -849,7 +878,7 @@ impl<B: Hooks> Workbench<B> {
                 .workspaces
                 .iter()
                 .find(|item| item.workspace == workspace)
-                .is_some_and(|item| item.has_permission(refmd_web_api::Permission::Export))
+                .is_some_and(|item| item.has_permission(refmd_model::Permission::Export))
     }
 
     /// Whether this account holds `Permission::PersonalPlugins` in `workspace`.
@@ -859,7 +888,7 @@ impl<B: Hooks> Workbench<B> {
                 .workspaces
                 .iter()
                 .find(|item| item.workspace == workspace)
-                .is_some_and(|item| item.has_permission(refmd_web_api::Permission::PersonalPlugins))
+                .is_some_and(|item| item.has_permission(refmd_model::Permission::PersonalPlugins))
     }
 
     /// Whether the open document may be changed on this device.
@@ -1568,7 +1597,7 @@ impl<B: Hooks> Workbench<B> {
     }
 
     fn render_main(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        if let Some(config_editor) = &self.nvim_config_editor {
+        if let Some(config_editor) = &self.nvim.config_editor {
             return config_editor.clone().into_any_element();
         }
         // The panes, with a new tab at least, once a workspace is chosen.
@@ -1576,7 +1605,7 @@ impl<B: Hooks> Workbench<B> {
             && self.workspace.is_some()
             && self.editing.layout.active_tab().is_some()
         {
-            let content = B::document_content(self, self.render_panes(window, cx), cx);
+            let content = self.render_panes(window, cx);
             return v_flex()
                 .size_full()
                 .child(div().flex_1().min_h_0().child(content))
@@ -1705,7 +1734,7 @@ mod default_workspace_tests {
             pending: false,
             can_edit: true,
             personal,
-            permissions: refmd_web_api::Permission::bits_of(&refmd_web_api::Permission::ALL),
+            permissions: refmd_model::Permission::bits_of(&refmd_model::Permission::ALL),
         }
     }
 

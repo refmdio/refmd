@@ -132,6 +132,7 @@ pub struct PreferencesPanel {
     /// The font to suggest, when none covers the language's script.
     missing_font: Option<&'static str>,
     appearance: Entity<crate::shared::appearance_view::AppearancePanel>,
+    show_agent_skill: bool,
 }
 
 impl PreferencesPanel {
@@ -140,6 +141,7 @@ impl PreferencesPanel {
     pub fn for_sign_in(cx: &mut Context<Self>) -> Self {
         Self {
             appearance: cx.new(crate::shared::appearance_view::AppearancePanel::compact),
+            show_agent_skill: false,
             ..Self::new(cx)
         }
     }
@@ -152,6 +154,7 @@ impl PreferencesPanel {
             choice,
             missing_font: missing_font_for_language(cx),
             appearance: cx.new(crate::shared::appearance_view::AppearancePanel::new),
+            show_agent_skill: true,
         }
     }
 
@@ -198,33 +201,35 @@ impl Render for PreferencesPanel {
                 )
             })
             .child(self.appearance.clone())
-            .child(crate::shared::settings_view::setting_row(
-                tr("settings.agent_skill_label"),
-                Some(tr("settings.agent_skill_hint")),
-                {
-                    use gpui_kit::component::Sizable as _;
-                    gpui_kit::component::button::Button::new("install-agent-skill")
-                        .small()
-                        .outline()
-                        .label(tr("settings.agent_skill_install"))
-                        .on_click(|_, window, cx| match install_agent_skill() {
-                            Ok(path) => crate::shared::workbench::notify(
-                                window,
-                                tr_with(
-                                    "settings.agent_skill_installed",
-                                    &[("path", &path.display().to_string())],
+            .when(self.show_agent_skill, |this| {
+                this.child(crate::shared::settings_view::setting_row(
+                    tr("settings.agent_skill_label"),
+                    Some(tr("settings.agent_skill_hint")),
+                    {
+                        use gpui_kit::component::Sizable as _;
+                        gpui_kit::component::button::Button::new("install-agent-skill")
+                            .small()
+                            .outline()
+                            .label(tr("settings.agent_skill_install"))
+                            .on_click(|_, window, cx| match install_agent_skill() {
+                                Ok(path) => crate::shared::workbench::notify(
+                                    window,
+                                    tr_with(
+                                        "settings.agent_skill_installed",
+                                        &[("path", &path.display().to_string())],
+                                    ),
+                                    cx,
                                 ),
-                                cx,
-                            ),
-                            Err(error) => crate::shared::workbench::notify(
-                                window,
-                                tr_with("settings.agent_skill_failed", &[("error", &error)]),
-                                cx,
-                            ),
-                        })
-                },
-                cx,
-            ))
+                                Err(error) => crate::shared::workbench::notify(
+                                    window,
+                                    tr_with("settings.agent_skill_failed", &[("error", &error)]),
+                                    cx,
+                                ),
+                            })
+                    },
+                    cx,
+                ))
+            })
     }
 }
 

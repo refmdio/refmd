@@ -70,6 +70,16 @@ impl PackageError {
     }
 }
 
+impl From<super::zip::ZipError> for PackageError {
+    fn from(error: super::zip::ZipError) -> Self {
+        match error {
+            super::zip::ZipError::TooLarge => Self::TooLarge,
+            super::zip::ZipError::Unreadable => Self::Unreadable,
+            super::zip::ZipError::Entry(path) => Self::Entry(path),
+        }
+    }
+}
+
 /// A file of a package: a font or an image.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PackageFile {
@@ -127,7 +137,7 @@ pub fn parse(bytes: &[u8]) -> Result<ThemePackage, PackageError> {
     if bytes.len() > MAX_PACKAGE {
         return Err(PackageError::TooLarge);
     }
-    let entries = zip::entries(bytes)?;
+    let entries = super::zip::entries_up_to(bytes, MAX_ENTRIES)?;
     let mut manifest_text = None;
     let mut style = None;
     let mut fonts = Vec::new();
@@ -151,7 +161,7 @@ pub fn parse(bytes: &[u8]) -> Result<ThemePackage, PackageError> {
         if content > MAX_CONTENT {
             return Err(PackageError::TooLarge);
         }
-        let data = zip::read(bytes, entry)?;
+        let data = super::zip::read(bytes, entry)?;
         match place {
             Place::Manifest => manifest_text = Some(text(data, &entry.name)?),
             Place::Style => style = Some(text(data, &entry.name)?),
@@ -340,7 +350,7 @@ fn manifest(value: &Value) -> Result<(Manifest, Vec<ThemeConfig>), PackageError>
                     }
                     _ => Err(field("fonts")),
                 };
-                Ok(FontLicense {
+                Ok::<_, PackageError>(FontLicense {
                     file: part("file")?.ok_or_else(|| field("fonts"))?,
                     family: part("family")?,
                     license: part("license")?,
@@ -361,181 +371,6 @@ fn manifest(value: &Value) -> Result<(Manifest, Vec<ThemeConfig>), PackageError>
         },
         themes,
     ))
-}
-
-/// A reader of the ZIP archives packages are: one disk, no encryption, no
-/// ZIP64, entries stored or deflated.
-/// Reads `.lua` text files from a ZIP archive (e.g. a GitHub repository ZIP
-/// of a Pure Lua Neovim plugin), skipping non-Lua entries.
-pub(crate) fn read_zip_lua_files(bytes: &[u8]) -> Result<Vec<(String, String)>, PackageError> {
-    const MAX_LUA_ZIP_ENTRIES: usize = 2048;
-    const MAX_LUA_TOTAL: usize = 4 * 1024 * 1024;
-    if bytes.len() > MAX_PACKAGE {
-        return Err(PackageError::TooLarge);
-    }
-    let entries = zip::entries_up_to(bytes, MAX_LUA_ZIP_ENTRIES)?;
-    let mut out = Vec::new();
-    let mut total = 0usize;
-    for entry in &entries {
-        if entry.name.ends_with('/') || !entry.name.ends_with(".lua") {
-            continue;
-        }
-        if entry.size > MAX_TEXT as u64 {
-            return Err(PackageError::TooLarge);
-        }
-        let data = zip::read(bytes, entry)?;
-        total = total.saturating_add(data.len());
-        if total > MAX_LUA_TOTAL {
-            return Err(PackageError::TooLarge);
-        }
-        let text = String::from_utf8(data).map_err(|_| PackageError::Unreadable)?;
-        out.push((entry.name.clone(), text));
-    }
-    Ok(out)
-}
-
-mod zip {
-    use super::{MAX_ENTRIES, PackageError};
-
-    const END: u32 = 0x0605_4b50;
-    const CENTRAL: u32 = 0x0201_4b50;
-    const LOCAL: u32 = 0x0403_4b50;
-
-    pub struct Entry {
-        pub name: String,
-        method: u16,
-        crc: u32,
-        pub compressed: u64,
-        pub size: u64,
-        offset: usize,
-    }
-
-    fn u16_at(bytes: &[u8], at: usize) -> Result<u16, PackageError> {
-        bytes
-            .get(at..at + 2)
-            .map(|b| u16::from_le_bytes([b[0], b[1]]))
-            .ok_or(PackageError::Unreadable)
-    }
-
-    fn u32_at(bytes: &[u8], at: usize) -> Result<u32, PackageError> {
-        bytes
-            .get(at..at + 4)
-            .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-            .ok_or(PackageError::Unreadable)
-    }
-
-    /// The entries of the central directory.
-    pub fn entries(bytes: &[u8]) -> Result<Vec<Entry>, PackageError> {
-        entries_up_to(bytes, MAX_ENTRIES)
-    }
-
-    pub fn entries_up_to(bytes: &[u8], max_entries: usize) -> Result<Vec<Entry>, PackageError> {
-        // The end of central directory record, followed by a comment of at
-        // most 65535 bytes.
-        let lowest = bytes.len().saturating_sub(22 + 0xffff);
-        let end = (lowest..=bytes.len().saturating_sub(22))
-            .rev()
-            .find(|&at| u32_at(bytes, at) == Ok(END))
-            .ok_or(PackageError::Unreadable)?;
-        let comment = u16_at(bytes, end + 20)? as usize;
-        if end + 22 + comment != bytes.len() {
-            return Err(PackageError::Unreadable);
-        }
-        let disk = u16_at(bytes, end + 4)?;
-        let directory_disk = u16_at(bytes, end + 6)?;
-        let on_disk = u16_at(bytes, end + 8)?;
-        let total = u16_at(bytes, end + 10)?;
-        let directory_size = u32_at(bytes, end + 12)?;
-        let directory_offset = u32_at(bytes, end + 16)?;
-        if disk != 0 || directory_disk != 0 || on_disk != total {
-            return Err(PackageError::Unreadable);
-        }
-        if total == 0xffff || directory_size == u32::MAX || directory_offset == u32::MAX {
-            return Err(PackageError::Unreadable);
-        }
-        if total as usize > max_entries {
-            return Err(PackageError::TooLarge);
-        }
-        let directory_offset = directory_offset as usize;
-        if directory_offset + directory_size as usize != end {
-            return Err(PackageError::Unreadable);
-        }
-        let mut entries = Vec::with_capacity(total as usize);
-        let mut at = directory_offset;
-        for _ in 0..total {
-            if u32_at(bytes, at)? != CENTRAL {
-                return Err(PackageError::Unreadable);
-            }
-            let flags = u16_at(bytes, at + 8)?;
-            let method = u16_at(bytes, at + 10)?;
-            let crc = u32_at(bytes, at + 16)?;
-            let compressed = u32_at(bytes, at + 20)?;
-            let size = u32_at(bytes, at + 24)?;
-            let name_length = u16_at(bytes, at + 28)? as usize;
-            let extra_length = u16_at(bytes, at + 30)? as usize;
-            let comment_length = u16_at(bytes, at + 32)? as usize;
-            let start_disk = u16_at(bytes, at + 34)?;
-            let offset = u32_at(bytes, at + 42)?;
-            // Encrypted entries, and sizes deferred to ZIP64 records.
-            if flags & 1 != 0
-                || start_disk != 0
-                || compressed == u32::MAX
-                || size == u32::MAX
-                || offset == u32::MAX
-                || !matches!(method, 0 | 8)
-            {
-                return Err(PackageError::Unreadable);
-            }
-            let name = bytes
-                .get(at + 46..at + 46 + name_length)
-                .ok_or(PackageError::Unreadable)?;
-            let name = String::from_utf8(name.to_vec()).map_err(|_| PackageError::Unreadable)?;
-            if name.contains('\\')
-                || name.starts_with('/')
-                || name.split('/').any(|part| part == "..")
-            {
-                return Err(PackageError::Entry(name));
-            }
-            entries.push(Entry {
-                name,
-                method,
-                crc,
-                compressed: compressed as u64,
-                size: size as u64,
-                offset: offset as usize,
-            });
-            at += 46 + name_length + extra_length + comment_length;
-        }
-        if at != end {
-            return Err(PackageError::Unreadable);
-        }
-        Ok(entries)
-    }
-
-    /// The decompressed bytes of an entry, checked against its size and
-    /// CRC-32.
-    pub fn read(bytes: &[u8], entry: &Entry) -> Result<Vec<u8>, PackageError> {
-        let at = entry.offset;
-        if u32_at(bytes, at)? != LOCAL {
-            return Err(PackageError::Unreadable);
-        }
-        let name_length = u16_at(bytes, at + 26)? as usize;
-        let extra_length = u16_at(bytes, at + 28)? as usize;
-        let start = at + 30 + name_length + extra_length;
-        let data = bytes
-            .get(start..start + entry.compressed as usize)
-            .ok_or(PackageError::Unreadable)?;
-        let size = entry.size as usize;
-        let content = match entry.method {
-            0 => data.to_vec(),
-            _ => miniz_oxide::inflate::decompress_to_vec_with_limit(data, size)
-                .map_err(|_| PackageError::Unreadable)?,
-        };
-        if content.len() != size || crc32fast::hash(&content) != entry.crc {
-            return Err(PackageError::Unreadable);
-        }
-        Ok(content)
-    }
 }
 
 /// A writer of ZIP archives for tests and for exporting themes later.

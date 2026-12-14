@@ -4,7 +4,7 @@ use refmd_web_api::{Call, Reply as Answer};
 
 use super::{Transport, WebBackend, document_items, item};
 use crate::shared::manage::{
-    DayRange, DeviceItem, EnrollmentAccess, Invited, LinkItem, Links, Manage, MemberItem, Members,
+    DeviceItem, EnrollmentAccess, Invited, LinkItem, Links, Manage, MemberItem, Members,
     PendingInvitationItem, Retention, RoleItem, ShareLevel, WorkspaceSettings,
 };
 use crate::shared::{Backend, DocumentItem, ItemId, Reply};
@@ -231,29 +231,14 @@ impl<T: Transport> Manage for WebBackend<T> {
             workspace: workspace.encode(),
         };
         self.ask(call, |answer| match answer {
-            Answer::WorkspaceSettings { settings } => {
-                Some(settings.map(|settings| WorkspaceSettings {
-                    name: settings.name,
-                    trash_days: settings.trash_days,
-                    history_days: settings.history_days,
-                }))
-            }
+            Answer::WorkspaceSettings { settings } => Some(settings),
             _ => None,
         })
     }
 
     fn retention(&self) -> Reply<Retention> {
         self.ask(Call::Retention, |answer| match answer {
-            Answer::Retention { retention } => {
-                let range = |range: refmd_web_api::DayRange| DayRange {
-                    min: range.min,
-                    max: range.max,
-                };
-                Some(Retention {
-                    trash_days: range(retention.trash_days),
-                    history_days: range(retention.history_days),
-                })
-            }
+            Answer::Retention { retention } => Some(retention),
             _ => None,
         })
     }
@@ -261,11 +246,7 @@ impl<T: Transport> Manage for WebBackend<T> {
     fn save_workspace_settings(&self, workspace: ItemId, settings: WorkspaceSettings) -> Reply<()> {
         self.done(Call::SaveWorkspaceSettings {
             workspace: workspace.encode(),
-            settings: refmd_web_api::WorkspaceSettings {
-                name: settings.name,
-                trash_days: settings.trash_days,
-                history_days: settings.history_days,
-            },
+            settings,
         })
     }
 
@@ -655,24 +636,6 @@ impl<T: Transport> Manage for WebBackend<T> {
             }),
             _ => None,
         })
-    }
-
-    fn create_share_link(
-        &self,
-        workspace: ItemId,
-        resource: ItemId,
-        level: ShareLevel,
-        expires: Option<u64>,
-    ) -> Reply<(ItemId, Option<String>)> {
-        self.create_share_link_with(
-            workspace,
-            resource,
-            level,
-            crate::shared::manage::LinkSettings {
-                expires,
-                ..Default::default()
-            },
-        )
     }
 
     fn create_share_link_with(

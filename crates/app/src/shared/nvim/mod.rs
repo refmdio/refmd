@@ -280,7 +280,7 @@ impl NvimPlugin {
     /// maps `lua/foo/init.lua` -> `"foo"`, `lua/foo/bar.lua` -> `"foo.bar"`.
     /// Falls back to top-level `*.lua` files when no `lua/` directory exists.
     pub fn from_zip(file_name: &str, bytes: &[u8]) -> Result<Self, String> {
-        let files = super::theme_package::read_zip_lua_files(bytes)
+        let files = read_zip_lua_files(bytes)
             .map_err(|_| "Could not read ZIP archive.".to_owned())?;
         if files.is_empty() {
             return Err("No .lua files found in ZIP archive.".to_owned());
@@ -355,6 +355,37 @@ impl NvimPlugin {
             modules,
         })
     }
+}
+
+/// Reads `.lua` text files from a ZIP archive (e.g. a GitHub repository ZIP
+/// of a Pure Lua Neovim plugin), skipping non-Lua entries.
+fn read_zip_lua_files(bytes: &[u8]) -> Result<Vec<(String, String)>, super::zip::ZipError> {
+    const MAX_LUA_ZIP_BYTES: usize = 20 * 1024 * 1024;
+    const MAX_LUA_ZIP_ENTRIES: usize = 2048;
+    const MAX_LUA_FILE_BYTES: u64 = 1024 * 1024;
+    const MAX_LUA_TOTAL: usize = 4 * 1024 * 1024;
+    if bytes.len() > MAX_LUA_ZIP_BYTES {
+        return Err(super::zip::ZipError::TooLarge);
+    }
+    let entries = super::zip::entries_up_to(bytes, MAX_LUA_ZIP_ENTRIES)?;
+    let mut out = Vec::new();
+    let mut total = 0usize;
+    for entry in &entries {
+        if entry.name.ends_with('/') || !entry.name.ends_with(".lua") {
+            continue;
+        }
+        if entry.size > MAX_LUA_FILE_BYTES {
+            return Err(super::zip::ZipError::TooLarge);
+        }
+        let data = super::zip::read(bytes, entry)?;
+        total = total.saturating_add(data.len());
+        if total > MAX_LUA_TOTAL {
+            return Err(super::zip::ZipError::TooLarge);
+        }
+        let text = String::from_utf8(data).map_err(|_| super::zip::ZipError::Unreadable)?;
+        out.push((entry.name.clone(), text));
+    }
+    Ok(out)
 }
 
 fn lua_path_to_module(rel: &str) -> Option<String> {

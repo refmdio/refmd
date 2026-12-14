@@ -134,7 +134,6 @@ impl<B: Hooks> Workbench<B> {
     }
 
     /// Reads the comments again when changes to the document shown arrive.
-    #[cfg(any(not(target_arch = "wasm32"), test))]
     pub fn comments_changed(&mut self, documents: &[(ItemId, ItemId)], cx: &mut Context<Self>) {
         let Some(view) = self.comments_view().cloned() else {
             return;

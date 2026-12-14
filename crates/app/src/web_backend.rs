@@ -49,6 +49,9 @@ pub struct WebBackend<T: Transport> {
     guest: Rc<RefCell<Option<refmd_web_api::Guest>>>,
     /// Progress channel for the active import, if any.
     import_progress: RefCell<Option<crate::shared::transfer::ImportProgressSink>>,
+    /// Lazily started Web Git transport worker (zero-knowledge relay).
+    #[cfg(target_arch = "wasm32")]
+    git_relay: crate::web::git_sync::SharedGitRelay,
 }
 
 /// How a client adds a passkey to the account.
@@ -100,6 +103,8 @@ impl<T: Transport> WebBackend<T> {
             plugin_admin: RefCell::new(None),
             guest: Rc::new(RefCell::new(None)),
             import_progress: RefCell::new(None),
+            #[cfg(target_arch = "wasm32")]
+            git_relay: Rc::new(RefCell::new(None)),
         }
     }
 

@@ -13,7 +13,7 @@ use gpui_kit::component::{ActiveTheme as _, IndexPath, Sizable as _, h_flex, v_f
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-pub use refmd_web_api::{AuditKind, AuditLog, AuditRow};
+pub use refmd_model::{AuditKind, AuditLog, AuditRow};
 
 use super::backend::{Backend, Reply, settle_in};
 use super::model::ItemId;

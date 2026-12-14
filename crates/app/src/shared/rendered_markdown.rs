@@ -670,6 +670,422 @@ pub fn split_trailing_block_id(source: &str) -> (&str, Option<&str>) {
     refmd_markdown::syntax::split_trailing_block_id(source)
 }
 
+/// A single inline Markdown token scanned from `source[from..to]`.
+///
+/// Shared by both inactive Live Preview rendering ([`render_inline_span`]) and
+/// active-line editor decorations ([`scan_inline`]) so both views always agree
+/// on inline syntax boundaries.
+enum InlineToken {
+    Escaped {
+        slash: Range<usize>,
+        ch: Range<usize>,
+    },
+    Comment(Range<usize>),
+    Math {
+        open: Range<usize>,
+        body: Range<usize>,
+        close: Range<usize>,
+    },
+    Code {
+        open: Range<usize>,
+        body: Range<usize>,
+        close: Range<usize>,
+    },
+    InlineFootnote {
+        open: Range<usize>,
+        body: Range<usize>,
+        close: Range<usize>,
+    },
+    FootnoteRef {
+        open: Range<usize>,
+        id: Range<usize>,
+        close: Range<usize>,
+    },
+    Wikilink {
+        open: Range<usize>,
+        target: Range<usize>,
+        pipe: Option<usize>,
+        display: Range<usize>,
+        close: Range<usize>,
+    },
+    Image {
+        open: Range<usize>,
+        alt: Range<usize>,
+        tail: Range<usize>,
+    },
+    Link {
+        open: Range<usize>,
+        label: Range<usize>,
+        url: Range<usize>,
+        tail: Range<usize>,
+    },
+    Highlight {
+        open: Range<usize>,
+        body: Range<usize>,
+        close: Range<usize>,
+    },
+    Strike {
+        open: Range<usize>,
+        body: Range<usize>,
+        close: Range<usize>,
+    },
+    BoldItalic {
+        open: Range<usize>,
+        body: Range<usize>,
+        close: Range<usize>,
+    },
+    Bold {
+        open: Range<usize>,
+        body: Range<usize>,
+        close: Range<usize>,
+    },
+    Italic {
+        open: Range<usize>,
+        body: Range<usize>,
+        close: Range<usize>,
+    },
+    Autolink {
+        open: Range<usize>,
+        url: Range<usize>,
+        close: Range<usize>,
+    },
+    BareUrl(Range<usize>),
+    Tag(Range<usize>),
+    Plain(Range<usize>),
+}
+
+/// Scans the next [`InlineToken`] starting at byte offset `i` within `from..to`.
+fn next_inline_token(source: &str, i: usize, from: usize, to: usize) -> (InlineToken, usize) {
+    let bytes = source.as_bytes();
+    match bytes[i] {
+        b'\\' if i + 1 < to => {
+            let next_len = source[i + 1..to].chars().next().map_or(1, char::len_utf8);
+            let end = i + 1 + next_len;
+            (
+                InlineToken::Escaped {
+                    slash: i..i + 1,
+                    ch: i + 1..end,
+                },
+                end,
+            )
+        }
+        b'%' if i + 1 < to && bytes[i + 1] == b'%' => {
+            if let Some(rel_close) = source[i + 2..to].find("%%") {
+                let end = i + 2 + rel_close + 2;
+                return (InlineToken::Comment(i..end), end);
+            }
+            (InlineToken::Plain(i..i + 2), i + 2)
+        }
+        b'$' => {
+            let is_double = i + 1 < to && bytes[i + 1] == b'$';
+            if !is_double
+                && i + 1 < to
+                && !bytes[i + 1].is_ascii_whitespace()
+                && let Some(rel_close) = source[i + 1..to].find('$')
+            {
+                let close = i + 1 + rel_close;
+                let valid_end = close > i + 1
+                    && !bytes[close - 1].is_ascii_whitespace()
+                    && (close + 1 >= to || bytes[close + 1] != b'$');
+                if valid_end {
+                    return (
+                        InlineToken::Math {
+                            open: i..i + 1,
+                            body: i + 1..close,
+                            close: close..close + 1,
+                        },
+                        close + 1,
+                    );
+                }
+            }
+            (InlineToken::Plain(i..i + 1), i + 1)
+        }
+        b'`' => {
+            let ticks = bytes[i..to].iter().take_while(|&&b| b == b'`').count();
+            if let Some(close) = find_closing_ticks(bytes, i + ticks, to, ticks) {
+                return (
+                    InlineToken::Code {
+                        open: i..i + ticks,
+                        body: i + ticks..close,
+                        close: close..close + ticks,
+                    },
+                    close + ticks,
+                );
+            }
+            (InlineToken::Plain(i..i + ticks), i + ticks)
+        }
+        b'^' if i + 1 < to && bytes[i + 1] == b'[' => {
+            if let Some(rel_close) = source[i + 2..to].find(']') {
+                let close = i + 2 + rel_close;
+                if close > i + 2 {
+                    return (
+                        InlineToken::InlineFootnote {
+                            open: i..i + 2,
+                            body: i + 2..close,
+                            close: close..close + 1,
+                        },
+                        close + 1,
+                    );
+                }
+            }
+            (InlineToken::Plain(i..i + 1), i + 1)
+        }
+        b'[' if i + 1 < to && bytes[i + 1] == b'^' => {
+            if let Some(rel_close) = source[i + 2..to].find(']') {
+                let close = i + 2 + rel_close;
+                let id = &source[i + 2..close];
+                if !id.is_empty() && !id.contains(char::is_whitespace) {
+                    return (
+                        InlineToken::FootnoteRef {
+                            open: i..i + 2,
+                            id: i + 2..close,
+                            close: close..close + 1,
+                        },
+                        close + 1,
+                    );
+                }
+            }
+            (InlineToken::Plain(i..i + 1), i + 1)
+        }
+        b'[' if i + 1 < to && bytes[i + 1] == b'[' => {
+            if let Some(rel_close) = source[i + 2..to].find("]]") {
+                let close = i + 2 + rel_close;
+                if close > i + 2 {
+                    let inner = &source[i + 2..close];
+                    let (target, pipe, display) = match inner.find('|') {
+                        Some(rel_pipe) => {
+                            let pipe_pos = i + 2 + rel_pipe;
+                            if pipe_pos + 1 < close {
+                                (i + 2..pipe_pos, Some(pipe_pos), pipe_pos + 1..close)
+                            } else {
+                                (i + 2..close, Some(pipe_pos), i + 2..close)
+                            }
+                        }
+                        None => (i + 2..close, None, i + 2..close),
+                    };
+                    return (
+                        InlineToken::Wikilink {
+                            open: i..i + 2,
+                            target,
+                            pipe,
+                            display,
+                            close: close..close + 2,
+                        },
+                        close + 2,
+                    );
+                }
+            }
+            (InlineToken::Plain(i..i + 2), i + 2)
+        }
+        b'!' if i + 1 < to && bytes[i + 1] == b'[' => {
+            if let Some(alt_end_rel) = source[i + 2..to].find("](") {
+                let alt_end = i + 2 + alt_end_rel;
+                let alt = &source[i + 2..alt_end];
+                if !alt.contains(']')
+                    && !alt.contains('[')
+                    && let Some(url_end_rel) = source[alt_end + 2..to].find(')')
+                {
+                    let url_end = alt_end + 2 + url_end_rel;
+                    return (
+                        InlineToken::Image {
+                            open: i..i + 2,
+                            alt: i + 2..alt_end,
+                            tail: alt_end..url_end + 1,
+                        },
+                        url_end + 1,
+                    );
+                }
+            }
+            (InlineToken::Plain(i..i + 1), i + 1)
+        }
+        b'[' => {
+            if let Some(label_end_rel) = source[i + 1..to].find("](") {
+                let label_end = i + 1 + label_end_rel;
+                let label = &source[i + 1..label_end];
+                if !label.contains(']')
+                    && !label.contains('[')
+                    && let Some(url_end_rel) = source[label_end + 2..to].find(')')
+                {
+                    let url_end = label_end + 2 + url_end_rel;
+                    return (
+                        InlineToken::Link {
+                            open: i..i + 1,
+                            label: i + 1..label_end,
+                            url: label_end + 2..url_end,
+                            tail: label_end..url_end + 1,
+                        },
+                        url_end + 1,
+                    );
+                }
+            }
+            (InlineToken::Plain(i..i + 1), i + 1)
+        }
+        b'=' if i + 1 < to && bytes[i + 1] == b'=' => {
+            if let Some(rel_close) = source[i + 2..to].find("==") {
+                let close = i + 2 + rel_close;
+                if close > i + 2 {
+                    return (
+                        InlineToken::Highlight {
+                            open: i..i + 2,
+                            body: i + 2..close,
+                            close: close..close + 2,
+                        },
+                        close + 2,
+                    );
+                }
+            }
+            (InlineToken::Plain(i..i + 2), i + 2)
+        }
+        b'~' if i + 1 < to && bytes[i + 1] == b'~' => {
+            if let Some(rel_close) = source[i + 2..to].find("~~") {
+                let close = i + 2 + rel_close;
+                if close > i + 2 {
+                    return (
+                        InlineToken::Strike {
+                            open: i..i + 2,
+                            body: i + 2..close,
+                            close: close..close + 2,
+                        },
+                        close + 2,
+                    );
+                }
+            }
+            (InlineToken::Plain(i..i + 2), i + 2)
+        }
+        b'*' | b'_' => {
+            let ch = bytes[i];
+            let is_triple = i + 2 < to && bytes[i + 1] == ch && bytes[i + 2] == ch;
+            let is_double = i + 1 < to && bytes[i + 1] == ch;
+            if is_triple {
+                let delim = if ch == b'*' { "***" } else { "___" };
+                if let Some(rel_close) = source[i + 3..to].find(delim) {
+                    let close = i + 3 + rel_close;
+                    if close > i + 3 && bytes[i + 3] != b' ' {
+                        return (
+                            InlineToken::BoldItalic {
+                                open: i..i + 3,
+                                body: i + 3..close,
+                                close: close..close + 3,
+                            },
+                            close + 3,
+                        );
+                    }
+                }
+            }
+            if is_double {
+                let delim = if ch == b'*' { "**" } else { "__" };
+                if let Some(rel_close) = source[i + 2..to].find(delim) {
+                    let close = i + 2 + rel_close;
+                    if close > i + 2 && bytes[i + 2] != b' ' {
+                        return (
+                            InlineToken::Bold {
+                                open: i..i + 2,
+                                body: i + 2..close,
+                                close: close..close + 2,
+                            },
+                            close + 2,
+                        );
+                    }
+                }
+                return (InlineToken::Plain(i..i + 2), i + 2);
+            }
+            let prev_word = ch == b'_' && i > from && bytes[i - 1].is_ascii_alphanumeric();
+            if !prev_word
+                && let Some(close) = find_single_delim(bytes, i + 1, to, ch)
+                && close > i + 1
+                && bytes[i + 1] != b' '
+            {
+                return (
+                    InlineToken::Italic {
+                        open: i..i + 1,
+                        body: i + 1..close,
+                        close: close..close + 1,
+                    },
+                    close + 1,
+                );
+            }
+            (InlineToken::Plain(i..i + 1), i + 1)
+        }
+        b'<' => {
+            if let Some(rel_close) = source[i + 1..to].find('>') {
+                let close = i + 1 + rel_close;
+                let candidate = &source[i + 1..close];
+                let is_autolink = (candidate.starts_with("https://")
+                    || candidate.starts_with("http://")
+                    || candidate.starts_with("mailto:"))
+                    && !candidate.chars().any(char::is_whitespace);
+                if is_autolink {
+                    return (
+                        InlineToken::Autolink {
+                            open: i..i + 1,
+                            url: i + 1..close,
+                            close: close..close + 1,
+                        },
+                        close + 1,
+                    );
+                }
+            }
+            (InlineToken::Plain(i..i + 1), i + 1)
+        }
+        b'h' if (i == from || !bytes[i - 1].is_ascii_alphanumeric())
+            && (source[i..to].starts_with("https://") || source[i..to].starts_with("http://")) =>
+        {
+            let scheme_len = if source[i..to].starts_with("https://") {
+                8
+            } else {
+                7
+            };
+            let mut end = i + scheme_len;
+            while end < to {
+                let ch = source[end..to].chars().next().unwrap();
+                if ch.is_whitespace() || matches!(ch, '<' | '>' | '"' | '\'') {
+                    break;
+                }
+                end += ch.len_utf8();
+            }
+            while end > i + scheme_len {
+                let last = source[i..end].chars().next_back().unwrap();
+                if matches!(last, '.' | ',' | ';' | ':' | '!' | '?' | ')' | ']') {
+                    end -= last.len_utf8();
+                } else {
+                    break;
+                }
+            }
+            if end > i + scheme_len {
+                return (InlineToken::BareUrl(i..end), end);
+            }
+            (InlineToken::Plain(i..i + 1), i + 1)
+        }
+        b'#' => {
+            let at_word_start =
+                i == from || bytes[i - 1].is_ascii_whitespace() || bytes[i - 1] == b'(';
+            if at_word_start
+                && i + 1 < to
+                && !bytes[i + 1].is_ascii_whitespace()
+                && bytes[i + 1] != b'#'
+            {
+                let mut end = i + 1;
+                while end < to {
+                    let ch = source[end..to].chars().next().unwrap();
+                    if ch.is_alphanumeric() || matches!(ch, '_' | '-' | '/') {
+                        end += ch.len_utf8();
+                    } else {
+                        break;
+                    }
+                }
+                if end > i + 1 {
+                    return (InlineToken::Tag(i..end), end);
+                }
+            }
+            (InlineToken::Plain(i..i + 1), i + 1)
+        }
+        _ => {
+            let step = source[i..to].chars().next().map_or(1, char::len_utf8);
+            (InlineToken::Plain(i..i + step), i + step)
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_inline_span(
     source: &str,
@@ -686,427 +1102,150 @@ fn render_inline_span(
         push_highlight(highlights, s..out.len(), base);
         return;
     }
-    let bytes = source.as_bytes();
-    let to = bytes.len();
+    let to = source.len();
     let mut i = 0;
 
     while i < to {
-        match bytes[i] {
-            b'\\' if i + 1 < to => {
-                let ch = source[i + 1..to].chars().next().unwrap();
+        let (token, next) = next_inline_token(source, i, 0, to);
+        i = next;
+        match token {
+            InlineToken::Escaped { ch, .. } | InlineToken::Plain(ch) => {
                 let s = out.len();
-                out.push(ch);
+                out.push_str(&source[ch]);
                 push_highlight(highlights, s..out.len(), base);
-                i += 1 + ch.len_utf8();
             }
-            b'%' if i + 1 < to && bytes[i + 1] == b'%' => {
-                // Hidden comment `%%comment%%`: stripped in non-active view.
-                if let Some(rel_close) = source[i + 2..to].find("%%") {
-                    i = i + 2 + rel_close + 2;
-                    continue;
-                }
+            InlineToken::Comment(_) => {}
+            InlineToken::Math { body, .. } => {
                 let s = out.len();
-                out.push_str("%%");
-                push_highlight(highlights, s..out.len(), base);
-                i += 2;
-            }
-            b'$' => {
-                // Inline math `$expr$` (skip `$$`, whitespace-padded, or unclosed).
-                let is_double = i + 1 < to && bytes[i + 1] == b'$';
-                if !is_double
-                    && i + 1 < to
-                    && !bytes[i + 1].is_ascii_whitespace()
-                    && let Some(rel_close) = source[i + 1..to].find('$')
-                {
-                    let close = i + 1 + rel_close;
-                    let valid_end = close > i + 1
-                        && !bytes[close - 1].is_ascii_whitespace()
-                        && (close + 1 >= to || bytes[close + 1] != b'$');
-                    if valid_end {
-                        let s = out.len();
-                        out.push_str(&source[i + 1..close]);
-                        let math_style = HighlightStyle {
-                            color: Some(palette.code.color.unwrap_or_default()),
-                            background_color: palette.code.background_color,
-                            font_style: Some(FontStyle::Italic),
-                            ..Default::default()
-                        };
-                        push_highlight(highlights, s..out.len(), merge_highlight(base, math_style));
-                        i = close + 1;
-                        continue;
-                    }
-                }
-                let s = out.len();
-                out.push('$');
-                push_highlight(highlights, s..out.len(), base);
-                i += 1;
-            }
-            b'`' => {
-                let ticks = bytes[i..to].iter().take_while(|&&b| b == b'`').count();
-                if let Some(close) = find_closing_ticks(bytes, i + ticks, to, ticks) {
-                    let s = out.len();
-                    out.push_str(&source[i + ticks..close]);
-                    let e = out.len();
-                    push_highlight(highlights, s..e, merge_highlight(base, palette.code));
-                    i = close + ticks;
-                } else {
-                    let s = out.len();
-                    out.push_str(&source[i..i + ticks]);
-                    push_highlight(highlights, s..out.len(), base);
-                    i += ticks;
-                }
-            }
-            b'^' if i + 1 < to && bytes[i + 1] == b'[' => {
-                // Inline footnote `^[note text]`.
-                if let Some(rel_close) = source[i + 2..to].find(']') {
-                    let close = i + 2 + rel_close;
-                    if close > i + 2 {
-                        let note = &source[i + 2..close];
-                        let s = out.len();
-                        out.push('(');
-                        out.push_str(note);
-                        out.push(')');
-                        push_highlight(
-                            highlights,
-                            s..out.len(),
-                            merge_highlight(base, palette.block_id),
-                        );
-                        i = close + 1;
-                        continue;
-                    }
-                }
-                let s = out.len();
-                out.push('^');
-                push_highlight(highlights, s..out.len(), base);
-                i += 1;
-            }
-            b'[' if i + 1 < to && bytes[i + 1] == b'^' => {
-                // Footnote reference `[^id]`.
-                if let Some(rel_close) = source[i + 2..to].find(']') {
-                    let close = i + 2 + rel_close;
-                    let id = &source[i + 2..close];
-                    if !id.is_empty() && !id.contains(char::is_whitespace) {
-                        let s = out.len();
-                        out.push('[');
-                        out.push_str(id);
-                        out.push(']');
-                        let e = out.len();
-                        push_highlight(highlights, s..e, merge_highlight(base, palette.footnote));
-                        links.push((s..e, format!("#fn:{id}")));
-                        i = close + 1;
-                        continue;
-                    }
-                }
-                let s = out.len();
-                out.push('[');
-                push_highlight(highlights, s..out.len(), base);
-                i += 1;
-            }
-            b'[' if i + 1 < to && bytes[i + 1] == b'[' => {
-                if let Some(rel_close) = source[i + 2..to].find("]]") {
-                    let close = i + 2 + rel_close;
-                    if close > i + 2 {
-                        let inner = &source[i + 2..close];
-                        let (target, display) = match inner.split_once('|') {
-                            Some((t, a)) if !a.is_empty() => (t, a),
-                            _ => (inner, inner),
-                        };
-                        let s = out.len();
-                        out.push_str(display);
-                        let e = out.len();
-                        if s < e {
-                            push_highlight(highlights, s..e, merge_highlight(base, palette.link));
-                            links.push((s..e, target.to_owned()));
-                        }
-                        i = close + 2;
-                        continue;
-                    }
-                }
-                let s = out.len();
-                out.push_str("[[");
-                push_highlight(highlights, s..out.len(), base);
-                i += 2;
-            }
-            b'!' if i + 1 < to && bytes[i + 1] == b'[' => {
-                if let Some(alt_end_rel) = source[i + 2..to].find("](") {
-                    let alt_end = i + 2 + alt_end_rel;
-                    let alt = &source[i + 2..alt_end];
-                    if !alt.contains(']')
-                        && !alt.contains('[')
-                        && let Some(url_end_rel) = source[alt_end + 2..to].find(')')
-                    {
-                        let url_end = alt_end + 2 + url_end_rel;
-                        let label = if alt.is_empty() { "image" } else { alt };
-                        let s = out.len();
-                        out.push_str(label);
-                        push_highlight(
-                            highlights,
-                            s..out.len(),
-                            merge_highlight(base, palette.code),
-                        );
-                        i = url_end + 1;
-                        continue;
-                    }
-                }
-                let s = out.len();
-                out.push('!');
-                push_highlight(highlights, s..out.len(), base);
-                i += 1;
-            }
-            b'[' => {
-                if let Some(label_end_rel) = source[i + 1..to].find("](") {
-                    let label_end = i + 1 + label_end_rel;
-                    let label = &source[i + 1..label_end];
-                    if !label.contains(']')
-                        && !label.contains('[')
-                        && let Some(url_end_rel) = source[label_end + 2..to].find(')')
-                    {
-                        let url_end = label_end + 2 + url_end_rel;
-                        let url = &source[label_end + 2..url_end];
-                        let s = out.len();
-                        render_inline_span(
-                            label,
-                            merge_highlight(base, palette.link),
-                            palette,
-                            depth + 1,
-                            out,
-                            highlights,
-                            links,
-                        );
-                        let e = out.len();
-                        if s < e {
-                            links.push((s..e, url.to_owned()));
-                        }
-                        i = url_end + 1;
-                        continue;
-                    }
-                }
-                let s = out.len();
-                out.push('[');
-                push_highlight(highlights, s..out.len(), base);
-                i += 1;
-            }
-            b'=' if i + 1 < to && bytes[i + 1] == b'=' => {
-                if let Some(rel_close) = source[i + 2..to].find("==") {
-                    let close = i + 2 + rel_close;
-                    if close > i + 2 {
-                        render_inline_span(
-                            &source[i + 2..close],
-                            merge_highlight(base, palette.highlight),
-                            palette,
-                            depth + 1,
-                            out,
-                            highlights,
-                            links,
-                        );
-                        i = close + 2;
-                        continue;
-                    }
-                }
-                let s = out.len();
-                out.push_str("==");
-                push_highlight(highlights, s..out.len(), base);
-                i += 2;
-            }
-            b'~' if i + 1 < to && bytes[i + 1] == b'~' => {
-                if let Some(rel_close) = source[i + 2..to].find("~~") {
-                    let close = i + 2 + rel_close;
-                    if close > i + 2 {
-                        render_inline_span(
-                            &source[i + 2..close],
-                            merge_highlight(base, palette.strike),
-                            palette,
-                            depth + 1,
-                            out,
-                            highlights,
-                            links,
-                        );
-                        i = close + 2;
-                        continue;
-                    }
-                }
-                let s = out.len();
-                out.push_str("~~");
-                push_highlight(highlights, s..out.len(), base);
-                i += 2;
-            }
-            b'*' | b'_' => {
-                let ch = bytes[i];
-                let is_triple = i + 2 < to && bytes[i + 1] == ch && bytes[i + 2] == ch;
-                let is_double = i + 1 < to && bytes[i + 1] == ch;
-                if is_triple {
-                    let delim = if ch == b'*' { "***" } else { "___" };
-                    if let Some(rel_close) = source[i + 3..to].find(delim) {
-                        let close = i + 3 + rel_close;
-                        if close > i + 3 && bytes[i + 3] != b' ' {
-                            let merged = merge_highlight(
-                                merge_highlight(base, palette.bold),
-                                palette.italic,
-                            );
-                            render_inline_span(
-                                &source[i + 3..close],
-                                merged,
-                                palette,
-                                depth + 1,
-                                out,
-                                highlights,
-                                links,
-                            );
-                            i = close + 3;
-                            continue;
-                        }
-                    }
-                }
-                if is_double {
-                    let delim = if ch == b'*' { "**" } else { "__" };
-                    if let Some(rel_close) = source[i + 2..to].find(delim) {
-                        let close = i + 2 + rel_close;
-                        if close > i + 2 && bytes[i + 2] != b' ' {
-                            render_inline_span(
-                                &source[i + 2..close],
-                                merge_highlight(base, palette.bold),
-                                palette,
-                                depth + 1,
-                                out,
-                                highlights,
-                                links,
-                            );
-                            i = close + 2;
-                            continue;
-                        }
-                    }
-                    let s = out.len();
-                    out.push_str(delim);
-                    push_highlight(highlights, s..out.len(), base);
-                    i += 2;
-                } else {
-                    let prev_word = ch == b'_' && i > 0 && bytes[i - 1].is_ascii_alphanumeric();
-                    if !prev_word
-                        && let Some(close) = find_single_delim(bytes, i + 1, to, ch)
-                        && close > i + 1
-                        && bytes[i + 1] != b' '
-                    {
-                        render_inline_span(
-                            &source[i + 1..close],
-                            merge_highlight(base, palette.italic),
-                            palette,
-                            depth + 1,
-                            out,
-                            highlights,
-                            links,
-                        );
-                        i = close + 1;
-                        continue;
-                    }
-                    let s = out.len();
-                    out.push(ch as char);
-                    push_highlight(highlights, s..out.len(), base);
-                    i += 1;
-                }
-            }
-            b'<' => {
-                if let Some(rel_close) = source[i + 1..to].find('>') {
-                    let close = i + 1 + rel_close;
-                    let candidate = &source[i + 1..close];
-                    let is_autolink = (candidate.starts_with("https://")
-                        || candidate.starts_with("http://")
-                        || candidate.starts_with("mailto:"))
-                        && !candidate.chars().any(char::is_whitespace);
-                    if is_autolink {
-                        let s = out.len();
-                        out.push_str(candidate);
-                        let e = out.len();
-                        push_highlight(highlights, s..e, merge_highlight(base, palette.link));
-                        links.push((s..e, candidate.to_owned()));
-                        i = close + 1;
-                        continue;
-                    }
-                }
-                let s = out.len();
-                out.push('<');
-                push_highlight(highlights, s..out.len(), base);
-                i += 1;
-            }
-            b'h' if (i == 0 || !bytes[i - 1].is_ascii_alphanumeric())
-                && (source[i..to].starts_with("https://")
-                    || source[i..to].starts_with("http://")) =>
-            {
-                let scheme_len = if source[i..to].starts_with("https://") {
-                    8
-                } else {
-                    7
+                out.push_str(&source[body]);
+                let math_style = HighlightStyle {
+                    color: Some(palette.code.color.unwrap_or_default()),
+                    background_color: palette.code.background_color,
+                    font_style: Some(FontStyle::Italic),
+                    ..Default::default()
                 };
-                let mut end = i + scheme_len;
-                while end < to {
-                    let ch = source[end..to].chars().next().unwrap();
-                    if ch.is_whitespace() || matches!(ch, '<' | '>' | '"' | '\'') {
-                        break;
-                    }
-                    end += ch.len_utf8();
-                }
-                while end > i + scheme_len {
-                    let last = source[i..end].chars().next_back().unwrap();
-                    if matches!(last, '.' | ',' | ';' | ':' | '!' | '?' | ')' | ']') {
-                        end -= last.len_utf8();
-                    } else {
-                        break;
-                    }
-                }
-                if end > i + scheme_len {
-                    let url = &source[i..end];
-                    let s = out.len();
-                    out.push_str(url);
-                    let e = out.len();
+                push_highlight(highlights, s..out.len(), merge_highlight(base, math_style));
+            }
+            InlineToken::Code { body, .. } => {
+                let s = out.len();
+                out.push_str(&source[body]);
+                push_highlight(highlights, s..out.len(), merge_highlight(base, palette.code));
+            }
+            InlineToken::InlineFootnote { body, .. } => {
+                let s = out.len();
+                out.push('(');
+                out.push_str(&source[body]);
+                out.push(')');
+                push_highlight(
+                    highlights,
+                    s..out.len(),
+                    merge_highlight(base, palette.block_id),
+                );
+            }
+            InlineToken::FootnoteRef { id, .. } => {
+                let id_str = &source[id];
+                let s = out.len();
+                out.push('[');
+                out.push_str(id_str);
+                out.push(']');
+                let e = out.len();
+                push_highlight(highlights, s..e, merge_highlight(base, palette.footnote));
+                links.push((s..e, format!("#fn:{id_str}")));
+            }
+            InlineToken::Wikilink {
+                target, display, ..
+            } => {
+                let s = out.len();
+                out.push_str(&source[display]);
+                let e = out.len();
+                if s < e {
                     push_highlight(highlights, s..e, merge_highlight(base, palette.link));
-                    links.push((s..e, url.to_owned()));
-                    i = end;
-                    continue;
+                    links.push((s..e, source[target].to_owned()));
                 }
-                let s = out.len();
-                out.push('h');
-                push_highlight(highlights, s..out.len(), base);
-                i += 1;
             }
-            b'#' => {
-                let at_word_start =
-                    i == 0 || bytes[i - 1].is_ascii_whitespace() || bytes[i - 1] == b'(';
-                if at_word_start
-                    && i + 1 < to
-                    && !bytes[i + 1].is_ascii_whitespace()
-                    && bytes[i + 1] != b'#'
-                {
-                    let mut end = i + 1;
-                    while end < to {
-                        let ch = source[end..to].chars().next().unwrap();
-                        if ch.is_alphanumeric() || matches!(ch, '_' | '-' | '/') {
-                            end += ch.len_utf8();
-                        } else {
-                            break;
-                        }
-                    }
-                    if end > i + 1 {
-                        let s = out.len();
-                        out.push_str(&source[i..end]);
-                        push_highlight(
-                            highlights,
-                            s..out.len(),
-                            merge_highlight(base, palette.tag),
-                        );
-                        i = end;
-                        continue;
-                    }
+            InlineToken::Image { alt, .. } => {
+                let alt_str = &source[alt];
+                let label = if alt_str.is_empty() { "image" } else { alt_str };
+                let s = out.len();
+                out.push_str(label);
+                push_highlight(highlights, s..out.len(), merge_highlight(base, palette.code));
+            }
+            InlineToken::Link { label, url, .. } => {
+                let s = out.len();
+                render_inline_span(
+                    &source[label],
+                    merge_highlight(base, palette.link),
+                    palette,
+                    depth + 1,
+                    out,
+                    highlights,
+                    links,
+                );
+                let e = out.len();
+                if s < e {
+                    links.push((s..e, source[url].to_owned()));
                 }
-                let s = out.len();
-                out.push('#');
-                push_highlight(highlights, s..out.len(), base);
-                i += 1;
             }
-            _ => {
-                let ch = source[i..to].chars().next().unwrap();
+            InlineToken::Highlight { body, .. } => render_inline_span(
+                &source[body],
+                merge_highlight(base, palette.highlight),
+                palette,
+                depth + 1,
+                out,
+                highlights,
+                links,
+            ),
+            InlineToken::Strike { body, .. } => render_inline_span(
+                &source[body],
+                merge_highlight(base, palette.strike),
+                palette,
+                depth + 1,
+                out,
+                highlights,
+                links,
+            ),
+            InlineToken::BoldItalic { body, .. } => {
+                let merged = merge_highlight(merge_highlight(base, palette.bold), palette.italic);
+                render_inline_span(
+                    &source[body],
+                    merged,
+                    palette,
+                    depth + 1,
+                    out,
+                    highlights,
+                    links,
+                );
+            }
+            InlineToken::Bold { body, .. } => render_inline_span(
+                &source[body],
+                merge_highlight(base, palette.bold),
+                palette,
+                depth + 1,
+                out,
+                highlights,
+                links,
+            ),
+            InlineToken::Italic { body, .. } => render_inline_span(
+                &source[body],
+                merge_highlight(base, palette.italic),
+                palette,
+                depth + 1,
+                out,
+                highlights,
+                links,
+            ),
+            InlineToken::Autolink { url, .. } | InlineToken::BareUrl(url) => {
+                let url_str = &source[url];
                 let s = out.len();
-                out.push(ch);
-                push_highlight(highlights, s..out.len(), base);
-                i += ch.len_utf8();
+                out.push_str(url_str);
+                let e = out.len();
+                push_highlight(highlights, s..e, merge_highlight(base, palette.link));
+                links.push((s..e, url_str.to_owned()));
+            }
+            InlineToken::Tag(range) => {
+                let s = out.len();
+                out.push_str(&source[range]);
+                push_highlight(highlights, s..out.len(), merge_highlight(base, palette.tag));
             }
         }
     }
@@ -1382,253 +1521,104 @@ fn scan_inline(
     styles: &InlineStyles,
     out: &mut Vec<TextDecoration>,
 ) {
-    let bytes = source.as_bytes();
     let mut i = from;
-
     while i < to {
-        match bytes[i] {
-            b'\\' if i + 1 < to => {
-                // Escaped character: dim backslash and skip next char.
-                out.push(TextDecoration::new(i..i + 1, styles.syntax));
-                let next_len = source[i + 1..to].chars().next().map_or(1, char::len_utf8);
-                i += 1 + next_len;
+        let (token, next) = next_inline_token(source, i, from, to);
+        i = next;
+        match token {
+            InlineToken::Escaped { slash, .. } => {
+                out.push(TextDecoration::new(slash, styles.syntax));
             }
-            b'$' => {
-                let is_double = i + 1 < to && bytes[i + 1] == b'$';
-                if !is_double
-                    && i + 1 < to
-                    && !bytes[i + 1].is_ascii_whitespace()
-                    && let Some(rel_close) = source[i + 1..to].find('$')
-                {
-                    let close = i + 1 + rel_close;
-                    let valid_end = close > i + 1
-                        && !bytes[close - 1].is_ascii_whitespace()
-                        && (close + 1 >= to || bytes[close + 1] != b'$');
-                    if valid_end {
-                        out.push(TextDecoration::new(i..i + 1, styles.syntax));
-                        out.push(TextDecoration::new(i + 1..close, styles.code));
-                        out.push(TextDecoration::new(close..close + 1, styles.syntax));
-                        i = close + 1;
-                        continue;
-                    }
+            InlineToken::Comment(full) => {
+                out.push(TextDecoration::new(full, styles.comment));
+            }
+            InlineToken::Math { open, body, close } | InlineToken::Code { open, body, close } => {
+                out.push(TextDecoration::new(open, styles.syntax));
+                if !body.is_empty() {
+                    out.push(TextDecoration::new(body, styles.code));
                 }
-                i += 1;
+                out.push(TextDecoration::new(close, styles.syntax));
             }
-            b'%' if i + 1 < to && bytes[i + 1] == b'%' => {
-                if let Some(rel_close) = source[i + 2..to].find("%%") {
-                    let close = i + 2 + rel_close;
-                    out.push(TextDecoration::new(i..close + 2, styles.comment));
-                    i = close + 2;
-                    continue;
-                }
-                i += 2;
+            InlineToken::InlineFootnote { open, body, close } => {
+                out.push(TextDecoration::new(open, styles.syntax));
+                out.push(TextDecoration::new(body, styles.comment));
+                out.push(TextDecoration::new(close, styles.syntax));
             }
-            b'^' if i + 1 < to && bytes[i + 1] == b'[' => {
-                if let Some(rel_close) = source[i + 2..to].find(']') {
-                    let close = i + 2 + rel_close;
-                    if close > i + 2 {
-                        out.push(TextDecoration::new(i..i + 2, styles.syntax));
-                        out.push(TextDecoration::new(i + 2..close, styles.comment));
-                        out.push(TextDecoration::new(close..close + 1, styles.syntax));
-                        i = close + 1;
-                        continue;
+            InlineToken::FootnoteRef { open, id, close } => {
+                out.push(TextDecoration::new(open, styles.syntax));
+                out.push(TextDecoration::new(id, styles.link));
+                out.push(TextDecoration::new(close, styles.syntax));
+            }
+            InlineToken::Wikilink {
+                open,
+                pipe,
+                close,
+                ..
+            } => {
+                out.push(TextDecoration::new(open.clone(), styles.syntax));
+                if let Some(pipe_pos) = pipe {
+                    out.push(TextDecoration::new(open.end..pipe_pos + 1, styles.syntax));
+                    if pipe_pos + 1 < close.start {
+                        out.push(TextDecoration::new(pipe_pos + 1..close.start, styles.link));
                     }
-                }
-                i += 1;
-            }
-            b'[' if i + 1 < to && bytes[i + 1] == b'^' => {
-                if let Some(rel_close) = source[i + 2..to].find(']') {
-                    let close = i + 2 + rel_close;
-                    let id = &source[i + 2..close];
-                    if !id.is_empty() && !id.contains(char::is_whitespace) {
-                        out.push(TextDecoration::new(i..i + 2, styles.syntax));
-                        out.push(TextDecoration::new(i + 2..close, styles.link));
-                        out.push(TextDecoration::new(close..close + 1, styles.syntax));
-                        i = close + 1;
-                        continue;
-                    }
-                }
-                i += 1;
-            }
-            b'=' if i + 1 < to && bytes[i + 1] == b'=' => {
-                if let Some(rel_close) = source[i + 2..to].find("==") {
-                    let close = i + 2 + rel_close;
-                    if close > i + 2 {
-                        out.push(TextDecoration::new(i..i + 2, styles.syntax));
-                        out.push(TextDecoration::new(i + 2..close, styles.highlight));
-                        out.push(TextDecoration::new(close..close + 2, styles.syntax));
-                        i = close + 2;
-                        continue;
-                    }
-                }
-                i += 2;
-            }
-            b'`' => {
-                let ticks = bytes[i..to].iter().take_while(|&&b| b == b'`').count();
-                if let Some(close) = find_closing_ticks(bytes, i + ticks, to, ticks) {
-                    out.push(TextDecoration::new(i..i + ticks, styles.syntax));
-                    if i + ticks < close {
-                        out.push(TextDecoration::new(i + ticks..close, styles.code));
-                    }
-                    out.push(TextDecoration::new(close..close + ticks, styles.syntax));
-                    i = close + ticks;
                 } else {
-                    i += ticks;
+                    out.push(TextDecoration::new(open.end..close.start, styles.link));
                 }
+                out.push(TextDecoration::new(close, styles.syntax));
             }
-            b'[' if i + 1 < to && bytes[i + 1] == b'[' => {
-                // Wikilink `[[target]]` or `[[target|alias]]`.
-                if let Some(rel_close) = source[i + 2..to].find("]]") {
-                    let close = i + 2 + rel_close;
-                    if close > i + 2 {
-                        out.push(TextDecoration::new(i..i + 2, styles.syntax));
-                        if let Some(pipe_rel) = source[i + 2..close].find('|') {
-                            let pipe = i + 2 + pipe_rel;
-                            out.push(TextDecoration::new(i + 2..pipe + 1, styles.syntax));
-                            if pipe + 1 < close {
-                                out.push(TextDecoration::new(pipe + 1..close, styles.link));
-                            }
-                        } else {
-                            out.push(TextDecoration::new(i + 2..close, styles.link));
-                        }
-                        out.push(TextDecoration::new(close..close + 2, styles.syntax));
-                        i = close + 2;
-                        continue;
-                    }
+            InlineToken::Image { open, alt, tail } => {
+                out.push(TextDecoration::new(open, styles.syntax));
+                if !alt.is_empty() {
+                    out.push(TextDecoration::new(alt, styles.link));
                 }
-                i += 2;
+                out.push(TextDecoration::new(tail, styles.syntax));
             }
-            b'!' if i + 1 < to && bytes[i + 1] == b'[' => {
-                // Inline image `![alt](url)`.
-                if let Some(alt_end_rel) = source[i + 2..to].find("](") {
-                    let alt_end = i + 2 + alt_end_rel;
-                    let alt = &source[i + 2..alt_end];
-                    if !alt.contains(']')
-                        && !alt.contains('[')
-                        && let Some(url_end_rel) = source[alt_end + 2..to].find(')')
-                    {
-                        let url_end = alt_end + 2 + url_end_rel;
-                        out.push(TextDecoration::new(i..i + 2, styles.syntax));
-                        if i + 2 < alt_end {
-                            out.push(TextDecoration::new(i + 2..alt_end, styles.link));
-                        }
-                        out.push(TextDecoration::new(alt_end..url_end + 1, styles.syntax));
-                        i = url_end + 1;
-                        continue;
-                    }
+            InlineToken::Link {
+                open, label, tail, ..
+            } => {
+                out.push(TextDecoration::new(open, styles.syntax));
+                if !label.is_empty() {
+                    out.push(TextDecoration::new(label, styles.link));
                 }
-                i += 1;
+                out.push(TextDecoration::new(tail, styles.syntax));
             }
-            b'[' => {
-                // Markdown link `[label](url)`.
-                if let Some(label_end_rel) = source[i + 1..to].find("](") {
-                    let label_end = i + 1 + label_end_rel;
-                    let label = &source[i + 1..label_end];
-                    if !label.contains(']')
-                        && !label.contains('[')
-                        && let Some(url_end_rel) = source[label_end + 2..to].find(')')
-                    {
-                        let url_end = label_end + 2 + url_end_rel;
-                        out.push(TextDecoration::new(i..i + 1, styles.syntax));
-                        if i + 1 < label_end {
-                            out.push(TextDecoration::new(i + 1..label_end, styles.link));
-                        }
-                        out.push(TextDecoration::new(label_end..url_end + 1, styles.syntax));
-                        i = url_end + 1;
-                        continue;
-                    }
-                }
-                i += 1;
+            InlineToken::Highlight { open, body, close } => {
+                out.push(TextDecoration::new(open, styles.syntax));
+                out.push(TextDecoration::new(body, styles.highlight));
+                out.push(TextDecoration::new(close, styles.syntax));
             }
-            b'~' if i + 1 < to && bytes[i + 1] == b'~' => {
-                if let Some(rel_close) = source[i + 2..to].find("~~") {
-                    let close = i + 2 + rel_close;
-                    if close > i + 2 {
-                        out.push(TextDecoration::new(i..i + 2, styles.syntax));
-                        out.push(TextDecoration::new(i + 2..close, styles.strike));
-                        out.push(TextDecoration::new(close..close + 2, styles.syntax));
-                        i = close + 2;
-                        continue;
-                    }
-                }
-                i += 2;
+            InlineToken::Strike { open, body, close } => {
+                out.push(TextDecoration::new(open, styles.syntax));
+                out.push(TextDecoration::new(body, styles.strike));
+                out.push(TextDecoration::new(close, styles.syntax));
             }
-            b'*' | b'_' => {
-                let ch = bytes[i];
-                let is_triple = i + 2 < to && bytes[i + 1] == ch && bytes[i + 2] == ch;
-                let is_double = i + 1 < to && bytes[i + 1] == ch;
-                if is_triple {
-                    let delim = if ch == b'*' { "***" } else { "___" };
-                    if let Some(rel_close) = source[i + 3..to].find(delim) {
-                        let close = i + 3 + rel_close;
-                        if close > i + 3 && bytes[i + 3] != b' ' {
-                            out.push(TextDecoration::new(i..i + 3, styles.syntax));
-                            out.push(TextDecoration::new(i + 3..close, styles.bold_italic));
-                            out.push(TextDecoration::new(close..close + 3, styles.syntax));
-                            i = close + 3;
-                            continue;
-                        }
-                    }
-                }
-                if is_double {
-                    let delim = if ch == b'*' { "**" } else { "__" };
-                    if let Some(rel_close) = source[i + 2..to].find(delim) {
-                        let close = i + 2 + rel_close;
-                        if close > i + 2 && bytes[i + 2] != b' ' {
-                            out.push(TextDecoration::new(i..i + 2, styles.syntax));
-                            out.push(TextDecoration::new(i + 2..close, styles.bold));
-                            out.push(TextDecoration::new(close..close + 2, styles.syntax));
-                            i = close + 2;
-                            continue;
-                        }
-                    }
-                    i += 2;
-                } else {
-                    // Avoid matching underscores inside identifiers (`foo_bar_baz`).
-                    let prev_word = ch == b'_' && i > from && bytes[i - 1].is_ascii_alphanumeric();
-                    if !prev_word
-                        && let Some(close) = find_single_delim(bytes, i + 1, to, ch)
-                        && close > i + 1
-                        && bytes[i + 1] != b' '
-                    {
-                        out.push(TextDecoration::new(i..i + 1, styles.syntax));
-                        out.push(TextDecoration::new(i + 1..close, styles.italic));
-                        out.push(TextDecoration::new(close..close + 1, styles.syntax));
-                        i = close + 1;
-                        continue;
-                    }
-                    i += 1;
-                }
+            InlineToken::BoldItalic { open, body, close } => {
+                out.push(TextDecoration::new(open, styles.syntax));
+                out.push(TextDecoration::new(body, styles.bold_italic));
+                out.push(TextDecoration::new(close, styles.syntax));
             }
-            b'#' => {
-                let at_word_start =
-                    i == from || bytes[i - 1].is_ascii_whitespace() || bytes[i - 1] == b'(';
-                if at_word_start
-                    && i + 1 < to
-                    && !bytes[i + 1].is_ascii_whitespace()
-                    && bytes[i + 1] != b'#'
-                {
-                    let mut end = i + 1;
-                    while end < to {
-                        let ch = source[end..to].chars().next().unwrap();
-                        if ch.is_alphanumeric() || matches!(ch, '_' | '-' | '/') {
-                            end += ch.len_utf8();
-                        } else {
-                            break;
-                        }
-                    }
-                    if end > i + 1 {
-                        out.push(TextDecoration::new(i..end, styles.tag));
-                        i = end;
-                        continue;
-                    }
-                }
-                i += 1;
+            InlineToken::Bold { open, body, close } => {
+                out.push(TextDecoration::new(open, styles.syntax));
+                out.push(TextDecoration::new(body, styles.bold));
+                out.push(TextDecoration::new(close, styles.syntax));
             }
-            _ => {
-                let step = source[i..to].chars().next().map_or(1, char::len_utf8);
-                i += step;
+            InlineToken::Italic { open, body, close } => {
+                out.push(TextDecoration::new(open, styles.syntax));
+                out.push(TextDecoration::new(body, styles.italic));
+                out.push(TextDecoration::new(close, styles.syntax));
             }
+            InlineToken::Autolink { open, url, close } => {
+                out.push(TextDecoration::new(open, styles.syntax));
+                out.push(TextDecoration::new(url, styles.link));
+                out.push(TextDecoration::new(close, styles.syntax));
+            }
+            InlineToken::BareUrl(url) => {
+                out.push(TextDecoration::new(url, styles.link));
+            }
+            InlineToken::Tag(range) => {
+                out.push(TextDecoration::new(range, styles.tag));
+            }
+            InlineToken::Plain(_) => {}
         }
     }
 }

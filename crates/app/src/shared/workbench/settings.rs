@@ -97,7 +97,7 @@ impl<B: Hooks> Workbench<B> {
                 this.enrollment_prompts(vec![next], window, cx);
             }
         });
-        self.subscriptions.push(subscription);
+        self.replace_subscription("enrollment_prompt", subscription);
         self.enrollment_prompt = Some((view.read(cx).request().to_owned(), view.downgrade()));
         window.open_dialog(
             cx,
@@ -134,7 +134,7 @@ impl<B: Hooks> Workbench<B> {
             |this, result, _window, cx| {
                 if let Ok(Some(json)) = result
                     && let Ok(parsed) = serde_json::from_str::<
-                        Vec<crate::shared::core_plugins::WorkspaceLayoutPreset>,
+                        Vec<crate::shared::features::WorkspaceLayoutPreset>,
                     >(&json)
                 {
                     this.workspace_presets = parsed;
@@ -144,19 +144,40 @@ impl<B: Hooks> Workbench<B> {
         );
     }
 
-    /// Loads all account-synchronized UI settings (core plugins, bookmarks,
+    /// Loads all account-synchronized UI settings (built-in features, bookmarks,
     /// appearance, language, open mode, keymap, and Neovim configuration).
     pub(super) fn load_synced_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let reply = self.backend.setting("core_plugins");
-        crate::shared::backend::settle_in(self, window, cx, reply, |this, result, _window, cx| {
-            this.core_plugins_loaded = true;
+        let reply = self.backend.setting("features");
+        crate::shared::backend::settle_in(self, window, cx, reply, |this, result, window, cx| {
             if let Ok(Some(json)) = result
                 && let Ok(parsed) =
-                    serde_json::from_str::<crate::shared::core_plugins::CorePlugins>(&json)
+                    serde_json::from_str::<crate::shared::features::Features>(&json)
             {
-                this.core_plugins = parsed;
+                this.features = parsed;
+                this.features_loaded = true;
+                crate::shared::properties::set_enabled(this.features.properties, cx);
+                cx.notify();
+                return;
             }
-            cx.notify();
+            // Fall back to legacy `"core_plugins"` key for existing accounts.
+            let legacy = this.backend.setting("core_plugins");
+            crate::shared::backend::settle_in(
+                this,
+                window,
+                cx,
+                legacy,
+                |this, result, _window, cx| {
+                    this.features_loaded = true;
+                    if let Ok(Some(json)) = result
+                        && let Ok(parsed) =
+                            serde_json::from_str::<crate::shared::features::Features>(&json)
+                    {
+                        this.features = parsed;
+                    }
+                    crate::shared::properties::set_enabled(this.features.properties, cx);
+                    cx.notify();
+                },
+            );
         });
         let bookmarks_reply = self.backend.setting("bookmarks");
         crate::shared::backend::settle_in(
@@ -167,7 +188,7 @@ impl<B: Hooks> Workbench<B> {
             |this, result, _window, cx| {
                 if let Ok(Some(json)) = result
                     && let Ok(parsed) =
-                        serde_json::from_str::<Vec<crate::shared::core_plugins::Bookmark>>(&json)
+                        serde_json::from_str::<Vec<crate::shared::features::Bookmark>>(&json)
                 {
                     this.bookmarks = parsed;
                     cx.notify();
@@ -246,7 +267,7 @@ impl<B: Hooks> Workbench<B> {
 
     /// Toggles the bookmark of the currently open document.
     pub fn toggle_bookmark_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.core_plugins.bookmarks {
+        if !self.features.bookmarks {
             return;
         }
         let Some((workspace, resource, title)) = self.editor.as_ref().map(|ed| {
@@ -269,7 +290,7 @@ impl<B: Hooks> Workbench<B> {
             self.bookmarks.remove(pos);
             notify(window, tr("bookmarks.removed"), cx);
         } else {
-            self.bookmarks.push(crate::shared::core_plugins::Bookmark {
+            self.bookmarks.push(crate::shared::features::Bookmark {
                 workspace,
                 resource,
                 title,
@@ -324,7 +345,7 @@ impl<B: Hooks> Workbench<B> {
             .layout
             .active_tab()
             .and_then(|tab| tab.document());
-        let preset = crate::shared::core_plugins::WorkspaceLayoutPreset {
+        let preset = crate::shared::features::WorkspaceLayoutPreset {
             name: name.clone(),
             documents,
             active,
@@ -382,7 +403,7 @@ impl<B: Hooks> Workbench<B> {
 
     /// Prompts for a preset name and saves the current tab layout.
     pub fn prompt_save_workspace_preset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.core_plugins.workspaces {
+        if !self.features.workspaces {
             return;
         }
         let input = cx.new(|cx| {
@@ -434,7 +455,7 @@ impl<B: Hooks> Workbench<B> {
 
     /// Opens a picker to switch to any saved workspace layout preset.
     pub fn open_workspace_presets_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.core_plugins.workspaces {
+        if !self.features.workspaces {
             return;
         }
         if self.workspace_presets.is_empty() {
@@ -469,56 +490,65 @@ impl<B: Hooks> Workbench<B> {
         }
     }
 
-    fn save_core_plugins(&mut self, cx: &mut Context<Self>) {
-        if let Ok(json) = serde_json::to_string(&self.core_plugins) {
-            let reply = self.backend.set_setting("core_plugins", json);
+    fn save_features(&mut self, cx: &mut Context<Self>) {
+        if let Ok(json) = serde_json::to_string(&self.features) {
+            let reply = self.backend.set_setting("features", json);
             crate::shared::backend::settle(self, cx, reply, |_, _, _| {});
         }
     }
 
-    /// Enables or disables a built-in core plugin and persists the setting on
+    /// Enables or disables a built-in feature and persists the setting on
     /// this device.
-    pub fn set_core_plugin(
+    pub fn set_feature(
         &mut self,
-        id: crate::shared::core_plugins::CorePluginId,
+        id: crate::shared::features::FeatureId,
         enabled: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.core_plugins.is_enabled(id) == enabled {
+        if id == crate::shared::features::FeatureId::Neovim {
+            self.set_nvim_mode(enabled, window, cx);
             return;
         }
-        self.core_plugins.set_enabled(id, enabled);
-        self.save_core_plugins(cx);
-        if id == crate::shared::core_plugins::CorePluginId::PagePreview && !enabled {
+        if self.features.is_enabled(id) == enabled {
+            return;
+        }
+        self.features.set_enabled(id, enabled);
+        self.save_features(cx);
+        if id == crate::shared::features::FeatureId::Properties {
+            crate::shared::properties::set_enabled(enabled, cx);
+            cx.refresh_windows();
+        }
+        if id == crate::shared::features::FeatureId::PagePreview && !enabled {
             self.link_preview = None;
         }
         cx.notify();
     }
 
-    /// Updates Daily notes configuration and persists it with `core_plugins`.
+    /// Updates Daily notes configuration and persists it with `features`.
     pub fn update_daily_notes_config(
         &mut self,
-        update: impl FnOnce(&mut crate::shared::core_plugins::DailyNotesConfig),
+        update: impl FnOnce(&mut crate::shared::features::DailyNotesConfig),
         cx: &mut Context<Self>,
     ) {
-        let before = self.core_plugins.daily_notes_config.clone();
-        update(&mut self.core_plugins.daily_notes_config);
-        if self.core_plugins.daily_notes_config != before {
-            self.save_core_plugins(cx);
+        let before = self.features.daily_notes_config.clone();
+        update(&mut self.features.daily_notes_config);
+        if self.features.daily_notes_config != before {
+            self.save_features(cx);
             cx.notify();
         }
     }
 
-    /// Updates Templates configuration and persists it with `core_plugins`.
+    /// Updates Templates configuration and persists it with `features`.
     pub fn update_templates_config(
         &mut self,
-        update: impl FnOnce(&mut crate::shared::core_plugins::TemplatesConfig),
+        update: impl FnOnce(&mut crate::shared::features::TemplatesConfig),
         cx: &mut Context<Self>,
     ) {
-        let before = self.core_plugins.templates_config.clone();
-        update(&mut self.core_plugins.templates_config);
-        if self.core_plugins.templates_config != before {
-            self.save_core_plugins(cx);
+        let before = self.features.templates_config.clone();
+        update(&mut self.features.templates_config);
+        if self.features.templates_config != before {
+            self.save_features(cx);
             cx.notify();
         }
     }

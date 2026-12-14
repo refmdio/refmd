@@ -1,9 +1,9 @@
 //! On-demand client for the Web `git-transport-worker`.
 //!
-//! Spawns `worker_url("git_transport")` ONLY the first time a Web user invokes
-//! `network.fetch`, `network.ssh_exec`, or `ssh.keygen`, keeping `app.wasm`
-//! completely free of TLS/SSH/WebPKI dependencies (0 KB overhead for users who
-//! never enable Git sync).
+//! Spawns `worker_url("git")` ONLY the first time a Web user invokes built-in
+//! Git synchronization (HTTPS fetch, SSH exec, or SSH keygen), keeping
+//! `app.wasm` completely free of TLS/SSH/WebPKI dependencies (0 KB overhead
+//! for users who never enable Git sync).
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;

@@ -641,16 +641,15 @@ impl<B: Hooks> Workbench<B> {
         use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_flex};
         use gpui_kit::prelude::FluentBuilder as _;
         let view = self.plugins.fullscreen.as_ref()?;
-        let (is_official, plugin_id, plugin_name, dynamic_title) = {
+        let (plugin_id, plugin_name, dynamic_title) = {
             let read = view.read(cx);
             (
-                read.is_official(),
                 read.plugin().to_owned(),
                 read.plugin_display_name().to_owned(),
                 read.title().filter(|t| !t.is_empty()).map(str::to_owned),
             )
         };
-        let header = if !is_official {
+        let header = {
             let buttons = Self::render_plugin_action_buttons(view, "plugin-action", false, cx);
             let clean_name = super::view::sanitize_chrome_text(&plugin_name, 64);
             let clean_id = super::view::sanitize_chrome_text(&plugin_id, 64);
@@ -736,18 +735,6 @@ impl<B: Hooks> Workbench<B> {
                     )
                     .into_any_element(),
             )
-        } else {
-            let close_btn = Button::new("close-plugin-fullscreen")
-                .ghost()
-                .small()
-                .icon(IconName::Close)
-                .tooltip(crate::i18n::tr("common.close"))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.plugins.fullscreen = None;
-                    cx.notify();
-                }))
-                .into_any_element();
-            Self::render_plugin_view_header_with_trailing(view, true, None, Some(close_btn), cx)
         };
         let has_header = header.is_some();
         Some(

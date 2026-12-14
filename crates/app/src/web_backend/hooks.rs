@@ -34,6 +34,16 @@ impl<T: Transport> Hooks for WebBackend<T> {
         Box::pin(futures::future::ready(result))
     }
 
+    #[cfg(target_arch = "wasm32")]
+    fn git_sync_host(&self, workspace: ItemId) -> Option<Box<dyn refmd_git_sync::Host>> {
+        let transport = crate::web::git_sync::WebGitTransport::new(
+            self.transport.clone(),
+            workspace,
+            self.git_relay.clone(),
+        );
+        Some(Box::new(crate::shared::git_sync::AppGitHost(transport)))
+    }
+
     /// Offers a file a plugin exported as a download.
     fn save_file(
         _: &mut Workbench<Self>,
@@ -219,20 +229,7 @@ impl<T: Transport> Hooks for WebBackend<T> {
         if workbench.is_guest() {
             return Vec::new();
         }
-        vec![
-            crate::shared::shell::ribbon_button(
-                "ribbon-members",
-                gpui_kit::assets::IconName::Users,
-                crate::i18n::tr("members.menu"),
-                cx.listener(|this, _, window, cx| panels::open_members(this, window, cx)),
-            ),
-            crate::shared::shell::ribbon_button(
-                "ribbon-trash",
-                gpui_kit::assets::IconName::Trash,
-                crate::i18n::tr("tree.trash"),
-                cx.listener(|this, _, window, cx| panels::show_trash(this, window, cx)),
-            ),
-        ]
+        workbench.shared_ribbon_actions(cx)
     }
 
     fn document_commands(
@@ -242,7 +239,7 @@ impl<T: Transport> Hooks for WebBackend<T> {
         if workbench.is_guest() {
             return panels::guest_document_commands(workbench, cx);
         }
-        panels::document_commands(workbench, cx)
+        workbench.shared_document_commands(cx)
     }
 
     fn install_shared_plugin(
@@ -252,7 +249,7 @@ impl<T: Transport> Hooks for WebBackend<T> {
         window: &mut gpui_kit::Window,
         cx: &mut gpui_kit::Context<Workbench<Self>>,
     ) {
-        panels::install_shared_plugin(workbench, url, hash, window, cx);
+        workbench.shared_install_shared_plugin(url, hash, window, cx);
     }
 
     fn plugin_admin(
@@ -274,18 +271,7 @@ impl<T: Transport> Hooks for WebBackend<T> {
         {
             return menu;
         }
-        let (editable, exportable) = this
-            .upgrade()
-            .map(|workbench| {
-                let wb = workbench.read(cx);
-                let editable = wb.can_edit_open(cx);
-                let exportable = wb
-                    .selected_workspace()
-                    .is_some_and(|ws| wb.can_export_in(ws));
-                (editable, exportable)
-            })
-            .unwrap_or((true, true));
-        panels::document_menu(this, menu, editable, exportable)
+        Workbench::shared_document_menu(this, menu, cx, panels::attach_file)
     }
 
     fn prepare_side_views(
@@ -308,7 +294,7 @@ impl<T: Transport> Hooks for WebBackend<T> {
         if workbench.is_guest() {
             return;
         }
-        panels::show_folder(workbench, folder, window, cx);
+        workbench.show_folder(folder, window, cx);
     }
 
     fn place_view(
@@ -318,14 +304,7 @@ impl<T: Transport> Hooks for WebBackend<T> {
         if workbench.is_guest() {
             return None;
         }
-        match workbench.place {
-            crate::shared::workbench::Place::Folder(folder)
-                if workbench.documents.iter().any(|d| d.resource == folder) =>
-            {
-                Some(panels::render_folder(workbench, folder, cx))
-            }
-            _ => None,
-        }
+        workbench.shared_place_view(cx)
     }
 
     fn workspace_pages(
@@ -337,7 +316,7 @@ impl<T: Transport> Hooks for WebBackend<T> {
         if workbench.is_guest() {
             return Vec::new();
         }
-        panels::workspace_pages(workbench, workspace, window, cx)
+        workbench.shared_workspace_pages(workspace, window, cx)
     }
 
     fn sharing_view(
@@ -348,7 +327,7 @@ impl<T: Transport> Hooks for WebBackend<T> {
         if workbench.is_guest() {
             return None;
         }
-        Some(panels::sharing_entity(workbench, document, cx).into())
+        Some(workbench.sharing_entity(document, cx).into())
     }
 
     fn settings_pages(
@@ -371,6 +350,6 @@ impl<T: Transport> Hooks for WebBackend<T> {
         if workbench.is_guest() {
             return;
         }
-        panels::changed(workbench, event, cx);
+        workbench.refresh_panels_on_change(event, true, cx);
     }
 }

@@ -1,6 +1,6 @@
 //! Text helpers of the editor and lists, independent of the engine.
 
-pub use refmd_web_api::splice;
+pub use refmd_model::splice;
 
 /// Where a byte offset in `old` lands in `new`, when `new` differs from
 /// `old` by one replaced span. Text inserted exactly at the offset stays
@@ -73,7 +73,7 @@ pub fn format_time(milliseconds: u64) -> String {
     let seconds = milliseconds / 1000;
     let days = (seconds / 86_400) as i64;
     let (hour, minute) = ((seconds % 86_400) / 3600, (seconds % 3600) / 60);
-    let (year, month, day) = refmd_web_api::civil_from_days(days);
+    let (year, month, day) = refmd_model::civil_from_days(days);
     crate::i18n::format_datetime(year, month, day, hour as u32, minute as u32)
 }
 

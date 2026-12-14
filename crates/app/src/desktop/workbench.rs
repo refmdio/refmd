@@ -1,11 +1,9 @@
-//! The desktop's additions to the shared workbench: members, sharing,
-//! comments, history, attachments, the preview, the account, and the views of
-//! folders and the trash.
+//! The desktop's additions to the shared workbench: preview, attachments,
+//! desktop file pickers, plugin background tasks, updater, and preferences.
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::menu::PopupMenu;
-use gpui_kit::component::{IconName, Sizable as _, WindowExt as _};
+use gpui_kit::component::{IconName, Sizable as _};
 use gpui_kit::*;
 #[cfg(test)]
 use refmd_engine::Changes;
@@ -14,37 +12,22 @@ use refmd_engine::Id;
 use super::backend::{Backend, describe, now};
 use super::preview::Preview;
 use crate::i18n::{tr, tr_with};
-use crate::shared::panels::devices::{AccountEvent, AccountPanel};
-use crate::shared::panels::members::{MembersEvent, MembersPanel};
-use crate::shared::panels::trash::TrashView;
 use crate::shared::workbench::Hooks;
 use crate::shared::{BackendEvent, ItemId};
 
-mod tree_views;
-
-pub use crate::shared::workbench::{Place, WorkbenchEvent};
+pub use crate::shared::workbench::WorkbenchEvent;
 
 /// The workbench of the desktop client.
 pub type Workbench = crate::shared::workbench::Workbench<Backend>;
 
-/// The state of the desktop's panels.
+/// Desktop-only workbench state beyond [`crate::shared::workbench::SharedPanels`].
 pub struct Panels {
-    pub share: Option<Entity<crate::shared::panels::sharing::SharingPanel<Backend>>>,
-    pub history: Option<Entity<crate::shared::history::HistoryPanel<Backend>>>,
-    /// The comments beside the open document, while they are shown.
-    pub account: Option<Entity<AccountPanel<Backend>>>,
-    pub general: Option<Entity<crate::shared::panels::general::WorkspaceGeneralPanel<Backend>>>,
-    pub members: Option<Entity<MembersPanel<Backend>>>,
-    /// The trash of the selected workspace, while it is shown.
-    pub trash: Option<Entity<TrashView<Backend>>>,
-    pub plugins: Option<Entity<crate::shared::plugins::panel::PluginsPanel>>,
     /// The preferences of the settings last opened.
     pub preferences: Option<Entity<super::preferences::PreferencesPanel>>,
     /// Latest update detected by the background check, if any.
     pub available_update: Option<super::updater::UpdateInfo>,
     /// When the unread notifications were last counted, and how many.
     pub unread: std::cell::Cell<(Option<std::time::Instant>, usize)>,
-    pub folder_name: Entity<InputState>,
     /// Plugins' background tasks and notifications.
     _plugin_tasks: Task<()>,
 }
@@ -67,14 +50,6 @@ impl Hooks for Backend {
     fn extra(window: &mut Window, cx: &mut Context<Workbench>) -> Panels {
         // Copies opened in other applications don't outlive an hour.
         super::attachments::start_cleanup(cx);
-        let folder_name = cx.new(|cx| InputState::new(window, cx));
-        let subscription = cx.subscribe_in(&folder_name, window, |this, _, event, window, cx| {
-            if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                this.rename_folder(window, cx);
-            }
-        });
-        // Kept for the workbench's lifetime.
-        subscription.detach();
         // Once the workbench exists: the renderers follow their plugins'
         // state, plugins' notifications are shown, and background tasks run
         // at their intervals while the client runs.
@@ -82,11 +57,7 @@ impl Hooks for Backend {
             let Ok((manager, notices)) = this.update(cx, |this, cx| {
                 let manager = this.backend.plugins();
                 let renderers = super::preview::Renderers::global(cx);
-                for plugin in manager.plugins() {
-                    for renderer in &plugin.manifest.contributes.renderers {
-                        renderers.set_enabled(&renderer.language, plugin.record.enabled);
-                    }
-                }
+                renderers.bind_manager(&manager, cx);
                 let notices = manager.take_notices();
                 (manager, notices)
             }) else {
@@ -172,17 +143,9 @@ impl Hooks for Backend {
         })
         .detach();
         Panels {
-            share: None,
-            history: None,
-            account: None,
-            general: None,
-            members: None,
-            trash: None,
-            plugins: None,
             preferences: None,
             available_update: None,
             unread: Default::default(),
-            folder_name,
             _plugin_tasks: plugin_tasks,
         }
     }
@@ -203,10 +166,13 @@ impl Hooks for Backend {
         );
         let files = Self::attachment_source(backend)
             .map(|source| crate::shared::attachments::AttachedFiles::new(source, workspace, cx));
-        let host: Option<crate::shared::plugins::Host> = Some(backend.plugins());
+        let manager = backend.plugins();
+        let renderers = super::preview::Renderers::global(cx);
+        renderers.bind_manager(&manager, cx);
+        let host: Option<crate::shared::plugins::Host> = Some(manager);
         Some(
             cx.new(|cx| {
-                let renderers = std::sync::Arc::new(super::preview::Renderers::global(cx));
+                let renderers = std::sync::Arc::new(renderers);
                 let preview = Preview::new(text, renderers, cx)
                     .with_images(std::sync::Arc::new(images))
                     .with_plugin_host(host);
@@ -228,10 +194,12 @@ impl Hooks for Backend {
     }
 
     fn block_renderer(
-        _backend: &std::rc::Rc<Self>,
+        backend: &std::rc::Rc<Self>,
         cx: &mut App,
     ) -> Option<std::sync::Arc<dyn crate::shared::preview::BlockRenderer>> {
-        Some(std::sync::Arc::new(super::preview::Renderers::global(cx)))
+        let renderers = super::preview::Renderers::global(cx);
+        renderers.bind_manager(&backend.plugins(), cx);
+        Some(std::sync::Arc::new(renderers))
     }
 
     /// Saves an attachment where the user chooses.
@@ -296,11 +264,11 @@ impl Hooks for Backend {
         }
     }
 
-    /// Rendered editing draws diagrams, formulas, and attached images as the
-    /// preview does.
+    /// Rendered editing draws blocks handled by any enabled renderer plugin
+    /// (`contributes.renderers`) and attached images.
     fn renders_block(source: &str) -> bool {
         crate::shared::preview::fenced_language(source)
-            .is_some_and(|language| matches!(language.as_str(), "mermaid" | "math" | "latex"))
+            .is_some_and(|language| super::preview::is_rendered_language(&language))
             || crate::shared::preview::embeds_attachment(source)
     }
 
@@ -314,7 +282,7 @@ impl Hooks for Backend {
     }
 
     fn document_commands(workbench: &Workbench, cx: &mut Context<Workbench>) -> Vec<AnyElement> {
-        workbench.document_commands(cx)
+        workbench.shared_document_commands(cx)
     }
 
     fn document_menu(
@@ -323,18 +291,7 @@ impl Hooks for Backend {
         _: &mut Window,
         cx: &mut Context<PopupMenu>,
     ) -> PopupMenu {
-        let (editable, exportable) = this
-            .upgrade()
-            .map(|workbench| {
-                let wb = workbench.read(cx);
-                let editable = wb.can_edit_open(cx);
-                let exportable = wb
-                    .selected_workspace()
-                    .is_some_and(|ws| wb.can_export_in(ws));
-                (editable, exportable)
-            })
-            .unwrap_or((true, true));
-        Workbench::document_menu(this, menu, editable, exportable)
+        Workbench::shared_document_menu(this, menu, cx, Workbench::attach_file)
     }
 
     fn start_nvim(
@@ -367,6 +324,13 @@ impl Hooks for Backend {
                 .map_err(|_| "Neovim setup thread stopped".to_owned())??;
             Ok(std::rc::Rc::new(nvim) as std::rc::Rc<dyn crate::shared::nvim::NvimRuntime>)
         })
+    }
+
+    fn git_sync_host(
+        &self,
+        workspace: crate::shared::model::ItemId,
+    ) -> Option<Box<dyn refmd_git_sync::Host>> {
+        Some(Backend::git_sync_host(self, workspace))
     }
 
     /// Saves a file a plugin exported where the user chooses.
@@ -426,12 +390,7 @@ impl Hooks for Backend {
     }
 
     fn place_view(workbench: &Workbench, cx: &mut Context<Workbench>) -> Option<AnyElement> {
-        match workbench.place {
-            Place::Folder(folder) if workbench.documents.iter().any(|d| d.resource == folder) => {
-                Some(workbench.render_folder(folder, cx))
-            }
-            _ => None,
-        }
+        workbench.shared_place_view(cx)
     }
 
     fn workspace_pages(
@@ -440,67 +399,7 @@ impl Hooks for Backend {
         window: &mut Window,
         cx: &mut Context<Workbench>,
     ) -> Vec<crate::shared::settings_view::SettingsPage> {
-        use crate::shared::settings_view::SettingsPage;
-        use gpui_kit::assets::IconName as Lucide;
-        let general = workbench.general_entity(workspace, window, cx);
-        let members = workbench.members_entity(workspace, window, cx);
-        let roles = cx.new(|cx| {
-            crate::shared::panels::roles::RolesPanel::new(
-                workbench.backend.clone(),
-                workspace,
-                window,
-                cx,
-            )
-        });
-        let sharing = cx.new(|cx| {
-            crate::shared::panels::workspace_sharing::WorkspaceSharingPanel::new(
-                workbench.backend.clone(),
-                workspace,
-                cx,
-            )
-        });
-        let trash = workbench.trash_entity(workspace, cx);
-        let this = cx.entity().downgrade();
-        vec![
-            SettingsPage::view(
-                "general",
-                gpui_kit::component::Icon::new(Lucide::Settings),
-                tr("workspace_general.page"),
-                general,
-            )
-            .protected(),
-            // The members' safety numbers make the page a protected part
-            // (themes section 8).
-            SettingsPage::view(
-                "members",
-                gpui_kit::component::Icon::new(Lucide::Users),
-                tr("members.page"),
-                members,
-            )
-            .protected(),
-            SettingsPage::view(
-                "roles",
-                gpui_kit::component::Icon::new(Lucide::Shield),
-                tr("roles.page"),
-                roles,
-            )
-            .protected(),
-            SettingsPage::view(
-                "sharing",
-                gpui_kit::component::Icon::new(Lucide::Globe),
-                tr("workspace_sharing.page"),
-                sharing,
-            )
-            .protected(),
-            crate::shared::audit::audit_page(workbench.backend.clone(), workspace, window, cx),
-            SettingsPage::view(
-                "trash",
-                gpui_kit::component::Icon::new(Lucide::Trash),
-                tr("tree.trash"),
-                trash,
-            ),
-            crate::shared::transfer::transfer_page(&this),
-        ]
+        workbench.shared_workspace_pages(workspace, window, cx)
     }
 
     fn attach_dropped(
@@ -551,21 +450,8 @@ impl Hooks for Backend {
         Some(workbench.sharing_entity(document, cx).into())
     }
 
-    fn ribbon_actions(_: &Workbench, cx: &mut Context<Workbench>) -> Vec<AnyElement> {
-        vec![
-            crate::shared::shell::ribbon_button(
-                "ribbon-members",
-                gpui_kit::assets::IconName::Users,
-                tr("members.menu"),
-                cx.listener(|this, _, window, cx| this.open_members(window, cx)),
-            ),
-            crate::shared::shell::ribbon_button(
-                "ribbon-trash",
-                gpui_kit::assets::IconName::Trash,
-                tr("tree.trash"),
-                cx.listener(|this, _, window, cx| this.show_trash(window, cx)),
-            ),
-        ]
+    fn ribbon_actions(workbench: &Workbench, cx: &mut Context<Workbench>) -> Vec<AnyElement> {
+        workbench.shared_ribbon_actions(cx)
     }
 
     fn palette_commands(
@@ -608,10 +494,9 @@ impl Hooks for Backend {
         let account = workbench.account_entity(window, cx);
         let preferences = cx.new(super::preferences::PreferencesPanel::new);
         workbench.extra.preferences = Some(preferences.clone());
-        let plugins = workbench.plugins_entity(window, cx);
         let initial_update = workbench.extra.available_update.clone();
         let updater = cx.new(|cx| super::updater::UpdaterPanel::new(initial_update, cx));
-        vec![
+        let mut pages = vec![
             SettingsPage::view(
                 "account",
                 gpui_kit::component::Icon::new(Lucide::CircleUser),
@@ -625,20 +510,25 @@ impl Hooks for Backend {
                 tr("settings.appearance"),
                 preferences,
             ),
-            SettingsPage::view(
-                "plugins",
-                gpui_kit::component::Icon::new(Lucide::Puzzle),
-                tr("plugins.personal_title"),
-                plugins,
-            )
-            .protected(),
-            SettingsPage::view(
-                "updates",
-                gpui_kit::component::Icon::new(Lucide::Download),
-                tr("updater.title"),
-                updater,
-            ),
-        ]
+        ];
+        if let Some(plugins) = workbench.plugins_entity(window, cx) {
+            pages.push(
+                SettingsPage::view(
+                    "plugins",
+                    gpui_kit::component::Icon::new(Lucide::Puzzle),
+                    tr("plugins.personal_title"),
+                    plugins,
+                )
+                .protected(),
+            );
+        }
+        pages.push(SettingsPage::view(
+            "updates",
+            gpui_kit::component::Icon::new(Lucide::Download),
+            tr("updater.title"),
+            updater,
+        ));
+        pages
     }
 
     fn folder_selected(
@@ -657,14 +547,7 @@ impl Hooks for Backend {
         window: &mut Window,
         cx: &mut Context<Workbench>,
     ) {
-        let Some(workspace) = workbench.selected_workspace() else {
-            return;
-        };
-        let panel = workbench.plugins_entity(window, cx);
-        let expected = (!hash.is_empty()).then_some(hash);
-        panel.update(cx, |panel, cx| {
-            panel.download_for_workspace(workspace, &url, expected, window, cx);
-        });
+        workbench.shared_install_shared_plugin(url, hash, window, cx);
     }
 
     fn plugin_admin(
@@ -683,31 +566,7 @@ impl Hooks for Backend {
         _: &mut Window,
         cx: &mut Context<Workbench>,
     ) {
-        let BackendEvent::Changed {
-            workspaces,
-            documents,
-            account,
-        } = event
-        else {
-            return;
-        };
-        if *account && let Some(panel) = &workbench.extra.account {
-            panel.update(cx, |panel, cx| panel.refresh(cx));
-        }
-        if let Some(members) = &workbench.extra.members
-            && workspaces.contains(&members.read(cx).workspace())
-        {
-            members.update(cx, |panel, cx| panel.refresh(cx));
-        }
-        if let Some(trash) = &workbench.extra.trash
-            && workspaces.contains(&trash.read(cx).workspace())
-        {
-            trash.update(cx, |view, cx| view.refresh(cx));
-        }
-        if let Some(share) = &workbench.extra.share {
-            share.update(cx, |panel, cx| panel.refresh(cx));
-        }
-        workbench.comments_changed(documents, cx);
+        workbench.refresh_panels_on_change(event, false, cx);
     }
 }
 
@@ -748,163 +607,6 @@ impl Workbench {
             .preferences
             .clone()
             .expect("the settings made the preferences")
-    }
-
-    /// The plugins sheet, once opened.
-    #[cfg(test)]
-    pub fn plugins_panel(&self) -> Option<&Entity<crate::shared::plugins::panel::PluginsPanel>> {
-        self.extra.plugins.as_ref()
-    }
-
-    /// The plugins panel, made once.
-    fn plugins_entity(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Entity<crate::shared::plugins::panel::PluginsPanel> {
-        if self.extra.plugins.is_none() {
-            let admin = std::rc::Rc::new(super::plugins::DesktopAdmin {
-                backend: self.backend.clone(),
-                manager: self.backend.plugins(),
-            });
-            let panel =
-                cx.new(|cx| crate::shared::plugins::panel::PluginsPanel::new(admin, window, cx));
-            let subscription = cx.subscribe_in(&panel, window, |this, _, event, window, cx| {
-                this.handle_plugins_event(event, window, cx);
-            });
-            self.subscriptions.push(subscription);
-            self.extra.plugins = Some(panel);
-        }
-        let panel = self.extra.plugins.clone().expect("made above");
-        self.sync_plugins_panel(&panel, window, cx);
-        panel
-    }
-
-    /// Opens the plugins in the settings.
-    pub fn open_plugins(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_settings(Some("plugins"), window, cx);
-    }
-
-    /// The members panel, once opened.
-    #[cfg(test)]
-    pub fn general_panel(
-        &self,
-    ) -> Option<&Entity<crate::shared::panels::general::WorkspaceGeneralPanel<Backend>>> {
-        self.extra.general.as_ref()
-    }
-
-    fn general_entity(
-        &mut self,
-        workspace: ItemId,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Entity<crate::shared::panels::general::WorkspaceGeneralPanel<Backend>> {
-        use crate::shared::panels::general::{WorkspaceGeneralEvent, WorkspaceGeneralPanel};
-        let reuse = self
-            .extra
-            .general
-            .as_ref()
-            .filter(|panel| panel.read(cx).workspace() == workspace)
-            .cloned();
-        let panel = match reuse {
-            Some(panel) => panel,
-            None => {
-                let backend = self.backend.clone();
-                let panel = cx.new(|cx| WorkspaceGeneralPanel::new(backend, workspace, window, cx));
-                let subscription = cx.subscribe_in(&panel, window, |this, _, event, window, cx| {
-                    let WorkspaceGeneralEvent::Deleted = event;
-                    window.close_dialog(cx);
-                    this.extra.general = None;
-                    this.extra.members = None;
-                    this.refresh_lists(cx);
-                });
-                self.subscriptions.push(subscription);
-                self.extra.general = Some(panel.clone());
-                panel
-            }
-        };
-        panel.update(cx, |panel, cx| panel.refresh(window, cx));
-        panel
-    }
-
-    #[cfg(test)]
-    pub fn members_panel(&self) -> Option<&Entity<MembersPanel<Backend>>> {
-        self.extra.members.as_ref()
-    }
-
-    /// The members panel of a workspace, made once for it.
-    fn members_entity(
-        &mut self,
-        workspace: ItemId,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Entity<MembersPanel<Backend>> {
-        let reuse = self
-            .extra
-            .members
-            .as_ref()
-            .filter(|panel| panel.read(cx).workspace() == workspace)
-            .cloned();
-        let panel = match reuse {
-            Some(panel) => panel,
-            None => {
-                let backend = self.backend.clone();
-                let panel = cx.new(|cx| MembersPanel::new(backend, workspace, window, cx));
-                let subscription = cx.subscribe_in(&panel, window, |this, _, event, window, cx| {
-                    let MembersEvent::Left = event;
-                    window.close_dialog(cx);
-                    this.extra.members = None;
-                    this.refresh_lists(cx);
-                });
-                self.subscriptions.push(subscription);
-                self.extra.members = Some(panel.clone());
-                panel
-            }
-        };
-        panel.update(cx, |panel, cx| panel.refresh(cx));
-        panel
-    }
-
-    /// Opens the selected workspace's dialog at its members.
-    pub fn open_members(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_workspace_dialog(Some("members"), window, cx);
-    }
-
-    /// The account panel, once opened.
-    #[cfg(test)]
-    pub fn account_panel(&self) -> Option<&Entity<AccountPanel<Backend>>> {
-        self.extra.account.as_ref()
-    }
-
-    /// The account panel, made once.
-    fn account_entity(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Entity<AccountPanel<Backend>> {
-        if self.extra.account.is_none() {
-            let backend = self.backend.clone();
-            let panel = cx.new(|cx| AccountPanel::new(backend, window, cx));
-            let subscription = cx.subscribe_in(&panel, window, |_, _, event, window, cx| {
-                window.close_all_dialogs(cx);
-                match event {
-                    AccountEvent::SignedOutEverywhere => cx.emit(WorkbenchEvent::SignedOut),
-                    AccountEvent::ResetAccount(name) => {
-                        cx.emit(WorkbenchEvent::ResetAccount(name.clone()))
-                    }
-                }
-            });
-            self.subscriptions.push(subscription);
-            self.extra.account = Some(panel);
-        }
-        let panel = self.extra.account.clone().expect("made above");
-        panel.update(cx, |panel, cx| panel.refresh(cx));
-        panel
-    }
-
-    /// Opens the account in the settings: devices and adding a device.
-    pub fn open_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_settings(Some("account"), window, cx);
     }
 
     /// The read-only rendered view of the open document, while View mode is shown.
@@ -989,59 +691,6 @@ impl Workbench {
             }
             Err(error) => crate::shared::workbench::notify(window, describe(&error), cx),
         }
-    }
-
-    /// The history panel, once opened.
-    #[cfg(test)]
-    pub fn history_panel(&self) -> Option<&Entity<crate::shared::history::HistoryPanel<Backend>>> {
-        self.extra.history.as_ref()
-    }
-
-    /// The history panel of a document.
-    fn history_entity(
-        &mut self,
-        (workspace, resource): (ItemId, ItemId),
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Entity<crate::shared::history::HistoryPanel<Backend>> {
-        self.save_editor(cx);
-        let backend = self.backend.clone();
-        let panel = cx
-            .new(|cx| crate::shared::history::HistoryPanel::new(backend, workspace, resource, cx));
-        let subscription = cx.subscribe_in(&panel, window, |this, _, event, window, cx| {
-            let crate::shared::history::HistoryEvent::Restored = event;
-            if let Some(editor) = &this.editor {
-                editor.update(cx, |editor, cx| editor.refresh(window, cx));
-            }
-            window.close_dialog(cx);
-        });
-        self.subscriptions.push(subscription);
-        self.extra.history = Some(panel.clone());
-        panel
-    }
-
-    /// Opens the open document's history in a dialog of its own.
-    pub fn open_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(editor) = self.editor.clone() else {
-            return;
-        };
-        let document = {
-            let editor = editor.read(cx);
-            (editor.workspace(), editor.resource())
-        };
-        let title = self
-            .documents
-            .iter()
-            .find(|item| item.resource == document.1)
-            .map(|item| crate::shared::text::display_title(&item.title))
-            .unwrap_or_default();
-        let panel = self.history_entity(document, window, cx);
-        crate::shared::theme_parts::open_panel_dialog(
-            tr_with("history.of", &[("title", &title)]),
-            panel.into(),
-            window,
-            cx,
-        );
     }
 }
 

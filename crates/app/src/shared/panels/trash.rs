@@ -49,7 +49,6 @@ impl<B: Manage> TrashView<B> {
         view
     }
 
-    #[cfg(any(not(target_arch = "wasm32"), test))]
     pub fn workspace(&self) -> ItemId {
         self.workspace
     }

@@ -34,7 +34,7 @@ pub enum Asked {
     /// Updates of one of its views shown (section 5.9).
     Update { instance: String, updates: Value },
     /// A command of the client's, in answer to the user.
-    Run { plugin: String, command: Command },
+    Run { command: Command },
     /// Its settings on the device, to keep.
     Settings { plugin: String, value: Value },
 }
@@ -225,10 +225,7 @@ impl ClientCalls {
                 let id = params["command"].as_str().unwrap_or_default();
                 let command = Command::from_id(id)
                     .ok_or_else(|| PluginError::new("not_found", format!("no command {id}")))?;
-                self.ask(Asked::Run {
-                    plugin: caller.plugin.to_owned(),
-                    command,
-                });
+                self.ask(Asked::Run { command });
                 Ok(Value::Null)
             }
             "settings.get" => Ok(self
@@ -374,7 +371,6 @@ mod tests {
                     updates: json!([]),
                 },
                 Asked::Run {
-                    plugin: "org.example.board".into(),
                     command: Command::NewTab,
                 },
                 Asked::Settings {

@@ -38,16 +38,6 @@ pub trait Hooks:
         menu
     }
 
-    /// What shows in place of the open document's editor, such as its
-    /// preview, with anything beside it.
-    fn document_content(
-        _: &Workbench<Self>,
-        editor: AnyElement,
-        _: &mut Context<Workbench<Self>>,
-    ) -> AnyElement {
-        editor
-    }
-
     /// Prepares the views of the active document in the right sidebar, such
     /// as its links and tags, while the sidebar is open.
     fn prepare_side_views(
@@ -151,6 +141,12 @@ pub trait Hooks:
         )))
     }
 
+    /// Creates a platform [`refmd_git_sync::Host`] for the built-in Git
+    /// synchronization feature scoped to `workspace`.
+    fn git_sync_host(&self, _workspace: ItemId) -> Option<Box<dyn refmd_git_sync::Host>> {
+        None
+    }
+
     /// Applies a language choice synchronized from another device (`None`
     /// meaning follow the system/browser) without re-triggering outbound sync.
     fn apply_synced_language(&self, choice: Option<crate::i18n::Language>, _cx: &mut App) {
@@ -160,9 +156,6 @@ pub trait Hooks:
         let system: Option<String> = None;
         crate::i18n::apply(choice, system.as_deref());
     }
-
-    /// A document was opened in the editor.
-    fn document_opened(_: &mut Workbench<Self>, _: &mut Window, _: &mut Context<Workbench<Self>>) {}
 
     /// Something changed; the shared lists and editor are refreshed already.
     fn changed(

@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, Weak};
 use base64ct::{Base64, Encoding as _};
 use futures::channel::mpsc::UnboundedSender;
 use refmd_engine::plugin_host::{HostError, PluginScope};
-use refmd_engine::session::fetch::{FetchRequest, MAX_BODY, fetch};
+use crate::desktop::fetch::{FetchRequest, MAX_BODY, fetch};
 use refmd_engine::{Engine, Id};
 use refmd_plugins::PluginError;
 use refmd_plugins::dispatch::Services;
@@ -100,6 +100,28 @@ impl HostServices {
         self.personal = personal;
         self.active_workspace = active_workspace;
         self
+    }
+
+    fn check_personal_network_allowed(&self) -> Result<(), PluginError> {
+        if self.personal
+            && let Some(workspace) = self.active_workspace
+        {
+            let allowed = self.engine.upgrade().is_some_and(|engine| {
+                engine
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .permissions(workspace)
+                    .is_some_and(|perms| {
+                        perms.contains(refmd_protocol::authorization::Permission::PersonalPlugins)
+                    })
+            });
+            if !allowed {
+                return Err(PluginError::denied(
+                    "personal plugins with network access are not permitted in this workspace",
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// The services of one plugin, with its document types, its document
@@ -195,24 +217,7 @@ impl Services for HostServices {
     }
 
     fn fetch(&mut self, request: &Value) -> Result<Value, PluginError> {
-        if self.personal
-            && let Some(workspace) = self.active_workspace
-        {
-            let allowed = self.engine.upgrade().is_some_and(|engine| {
-                engine
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .permissions(workspace)
-                    .is_some_and(|perms| {
-                        perms.contains(refmd_protocol::authorization::Permission::PersonalPlugins)
-                    })
-            });
-            if !allowed {
-                return Err(PluginError::denied(
-                    "personal plugins with network access are not permitted in this workspace",
-                ));
-            }
-        }
+        self.check_personal_network_allowed()?;
         let url: url::Url = request["url"]
             .as_str()
             .unwrap_or_default()
@@ -265,42 +270,6 @@ impl Services for HostServices {
             "headers": headers,
             "body": Base64::encode_string(&response.body),
         }))
-    }
-
-    fn ssh_exec(&mut self, request: &Value) -> Result<Value, PluginError> {
-        use refmd_git_transport::TokioTcpByteStream;
-        use refmd_git_transport::rpc::{
-            parse_ssh_exec_request, ssh_exec_response_json, transport_error_code_and_message,
-        };
-        use refmd_git_transport::ssh::ssh_git_exec;
-
-        let map_err = |err| {
-            let (code, msg) = transport_error_code_and_message(&err);
-            PluginError::new(code, msg)
-        };
-        let host = request["host"]
-            .as_str()
-            .ok_or_else(|| PluginError::invalid("missing SSH host"))?
-            .to_owned();
-        let port = request["port"].as_u64().unwrap_or(22) as u16;
-        let parsed = parse_ssh_exec_request(request, Some(MAX_BODY)).map_err(map_err)?;
-
-        let outcome = refmd_engine::session::run_blocking(async move {
-            let mut stream = TokioTcpByteStream::connect(&host, port).await?;
-            ssh_git_exec(&mut stream, &parsed.as_request()).await
-        })
-        .map_err(|e| PluginError::failed(e.to_string()))?;
-
-        outcome
-            .map(|resp| ssh_exec_response_json(&resp))
-            .map_err(map_err)
-    }
-
-    fn ssh_keygen(&mut self, request: &Value) -> Result<Value, PluginError> {
-        refmd_git_transport::rpc::ssh_keygen_json(request).map_err(|err| {
-            let (code, msg) = refmd_git_transport::rpc::transport_error_code_and_message(&err);
-            PluginError::new(code, msg)
-        })
     }
 
     fn notify(&mut self, plugin: &str, message: &Value) -> Result<Value, PluginError> {

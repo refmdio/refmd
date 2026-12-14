@@ -35,6 +35,7 @@ pub fn clear_session_globals(window: &mut Window, cx: &mut App) {
     crate::shared::links::clear_handlers(window, cx);
     crate::shared::links::clear_image_cache();
     crate::shared::plugins::view::clear_caches();
+    crate::shared::properties::reset_enabled(cx);
     clear_announcement(cx);
 }
 

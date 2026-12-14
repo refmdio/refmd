@@ -1406,11 +1406,7 @@ impl PluginsPanel {
                 )
             })
             .when_some(
-                self.settings.get(&id).cloned().filter(|_| {
-                    open && (!plugin.official
-                        || !plugin.commands().is_empty()
-                        || !plugin.manifest.contributes.tasks.is_empty())
-                }),
+                self.settings.get(&id).cloned().filter(|_| open),
                 |this, input| {
                     let id = id.clone();
                     this.child(subheading(tr("plugins.settings_json")))

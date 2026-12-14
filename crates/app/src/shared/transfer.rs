@@ -825,7 +825,7 @@ fn open_export_dialog<B: Hooks + Transfer>(
         workbench
             .documents
             .iter()
-            .any(|item| item.resource == root && item.kind == refmd_web_api::KIND_MARKDOWN)
+            .any(|item| item.resource == root && item.kind == refmd_model::KIND_MARKDOWN)
     });
     let formats = workbench
         .backend
@@ -941,11 +941,11 @@ fn export_format_capabilities(format: &ExportFormat) -> (bool, bool, bool, bool)
         ProcessorKind::Export { extension } => extension.to_ascii_lowercase(),
         _ => String::new(),
     };
-    let is_pdf = processor.id == "export-pdf" || ext == "pdf";
-    let is_html = processor.id == "export-html" || ext == "html" || ext == "htm";
-    let is_epub = processor.id == "export-epub" || ext == "epub";
-    let is_latex = processor.id == "export-latex" || ext == "tex";
-    let is_typst = processor.id == "export-typst" || ext == "typ";
+    let is_pdf = ext == "pdf";
+    let is_html = ext == "html" || ext == "htm";
+    let is_epub = ext == "epub";
+    let is_latex = ext == "tex";
+    let is_typst = ext == "typ";
     let supports_theme = is_pdf || is_html || is_epub || is_latex;
     let supports_toc = is_pdf || is_html || is_epub || is_latex || is_typst;
     let supports_paper = is_pdf || is_latex || is_typst;

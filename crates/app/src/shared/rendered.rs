@@ -165,6 +165,7 @@ pub struct RenderedEditor<B: Hooks> {
     inline_renders: Vec<(Range<usize>, super::plugins::editor_ext::InlineRender)>,
     inline_text: String,
     inline_host: Option<(super::plugins::Host, String)>,
+    inline_workbench: Option<WeakEntity<super::workbench::Workbench<B>>>,
     #[allow(clippy::type_complexity)]
     inline_views: Rc<std::cell::RefCell<HashMap<String, Entity<super::plugins::view::PluginView>>>>,
     /// Others' carets in the block being edited, drawn as bars.
@@ -301,6 +302,7 @@ impl<B: Hooks> RenderedEditor<B> {
             inline_renders: Vec::new(),
             inline_text: String::new(),
             inline_host: None,
+            inline_workbench: None,
             inline_views: Rc::new(std::cell::RefCell::new(HashMap::new())),
             caret_marks: Vec::new(),
             block_texts: HashMap::new(),
@@ -1124,6 +1126,7 @@ impl<B: Hooks> RenderedEditor<B> {
     pub fn set_inline_renders(
         &mut self,
         host: Option<super::plugins::Host>,
+        workbench: Option<WeakEntity<super::workbench::Workbench<B>>>,
         document: String,
         text: String,
         renders: Vec<(Range<usize>, super::plugins::editor_ext::InlineRender)>,
@@ -1131,6 +1134,7 @@ impl<B: Hooks> RenderedEditor<B> {
     ) {
         let changed = self.inline_renders != renders || self.inline_text != text;
         self.inline_host = host.map(|h| (h, document));
+        self.inline_workbench = workbench;
         self.inline_text = text;
         self.inline_renders = renders;
         if changed {

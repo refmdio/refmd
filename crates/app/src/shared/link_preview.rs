@@ -78,7 +78,7 @@ impl<B: Hooks> Workbench<B> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.core_plugins.page_preview {
+        if !self.features.page_preview {
             return;
         }
         if let Some(preview) = &mut self.link_preview {

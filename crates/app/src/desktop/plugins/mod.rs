@@ -33,25 +33,10 @@ use host::{HostServices, Notice};
 pub const TIME_LIMIT: Duration = Duration::from_secs(2);
 pub use crate::shared::plugins::manager::TASK_LIMIT;
 
-/// The official plugins: module name, and whether they start enabled in the
-/// personal (device) scope. Workspace-scoped plugins (`journal`, `slides`,
-/// `bases`, `canvas`, `git`) are managed by each workspace's shared plugins.
-const OFFICIAL: [(&str, bool); 9] = [
-    ("refmd_plugin_mermaid", true),
-    ("refmd_plugin_math", true),
-    ("refmd_plugin_pdf", true),
-    ("refmd_plugin_converter", true),
-    ("refmd_plugin_journal", false),
-    ("refmd_plugin_slides", false),
-    ("refmd_plugin_bases", false),
-    ("refmd_plugin_canvas", false),
-    ("refmd_plugin_git", false),
-];
-
 /// Downloads a module; blocks, so it runs on a background thread.
 pub fn download(url: &url::Url) -> Result<Vec<u8>, String> {
-    let response = refmd_engine::session::run_blocking(refmd_engine::session::fetch::fetch(
-        refmd_engine::session::fetch::FetchRequest {
+    let response = refmd_engine::session::run_blocking(crate::desktop::fetch::fetch(
+        crate::desktop::fetch::FetchRequest {
             method: "GET".into(),
             url: url.clone(),
             headers: vec![("Accept".into(), "application/wasm".into())],
@@ -162,9 +147,9 @@ impl PluginManager {
                 .flatten()
                 .as_deref(),
         );
-        let official = OFFICIAL
-            .into_iter()
-            .filter_map(|(name, enabled)| {
+        let official = crate::shared::plugins::PREINSTALLED_PLUGINS
+            .iter()
+            .filter_map(|&(name, _, enabled, _)| {
                 let module = super::preview::module(name)?;
                 let manifest = Manifest::from_module(&module).ok()?;
                 Some(Official {
@@ -187,7 +172,7 @@ impl PluginManager {
         for plugin in registry.plugins() {
             client_calls.set_settings(&plugin.manifest.id, plugin.record.settings.clone());
         }
-        Self {
+        let manager = Self {
             engine,
             registry,
             runtime: RefCell::new(None),
@@ -199,7 +184,9 @@ impl PluginManager {
             openings: Arc::default(),
             client_calls,
             logs: Arc::default(),
-        }
+        };
+        super::preview::set_rendered_languages(manager.renderer_modules().keys().cloned());
+        manager
     }
 
     /// The notifications plugins show, once.
@@ -220,6 +207,29 @@ impl PluginManager {
             .get(plugin)
             .map(|entries| entries.iter().cloned().collect())
             .unwrap_or_default()
+    }
+
+    /// Enabled renderer plugins mapped by fenced code block language:
+    /// `language -> (plugin_id, wasm_module_bytes)`.
+    pub fn renderer_modules(&self) -> HashMap<String, (String, Arc<Vec<u8>>)> {
+        let mut languages = HashMap::new();
+        for plugin in self.registry.plugins() {
+            if self.registry.is_enabled(&plugin.manifest.id)
+                && let Some(module) = plugin.module.as_ref()
+            {
+                for renderer in &plugin.manifest.contributes.renderers {
+                    languages
+                        .entry(renderer.language.clone())
+                        .or_insert_with(|| (plugin.manifest.id.clone(), module.clone()));
+                }
+            }
+        }
+        languages
+    }
+
+    /// Returns the shared Wasmtime runtime (lazily initialized once per session).
+    pub fn shared_runtime(&self) -> Result<Arc<Runtime>, PluginError> {
+        self.runtime()
     }
 
     /// Clears captured stdout/stderr diagnostic logs for `plugin`.
@@ -456,11 +466,9 @@ impl crate::shared::plugins::panel::PluginAdmin for DesktopAdmin {
         })
     }
 
-    fn enabled_changed(&self, plugin: &Installed, enabled: bool, cx: &mut gpui_kit::App) {
+    fn enabled_changed(&self, _: &Installed, _: bool, cx: &mut gpui_kit::App) {
         let renderers = super::preview::Renderers::global(cx);
-        for renderer in &plugin.manifest.contributes.renderers {
-            renderers.set_enabled(&renderer.language, enabled);
-        }
+        renderers.bind_manager(&self.manager, cx);
     }
 
     fn logs(&self, plugin: &str) -> Vec<refmd_plugins::wasi::LogEntry> {

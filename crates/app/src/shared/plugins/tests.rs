@@ -24,7 +24,6 @@ fn plugin(contributes: Value, enabled: bool) -> PluginInfo {
         personal_enabled: enabled,
         workspace_scoped: false,
         grants: Default::default(),
-        official: false,
     }
 }
 
@@ -264,7 +263,7 @@ fn matches_documents_and_reads_chrome_and_choice_contributions() {
 
 #[test]
 fn editor_extensions_inline_parts_completions_and_import_attachments() {
-    use super::decorations::{read_decorations_for, read_widgets_for};
+    use super::decorations::read_decorations_for;
     use super::editor_ext::{
         InlineRender, apply_edits, block_context, find_inline_matches, mime_matches,
         parse_inline_results,
@@ -331,18 +330,6 @@ fn editor_extensions_inline_parts_completions_and_import_attachments() {
     assert_eq!(decs[0].plugin, "org.example.spell");
     assert_eq!(decs[0].id.as_deref(), Some("typo-1"));
 
-    let widgets = read_widgets_for(
-        "org.example.math",
-        &json!({ "widgets": [
-            { "at": 0, "block": true, "template": "box", "data": { "v": 1 } },
-            { "start": 0, "end": 4, "template": "formula", "data": {} },
-        ] }),
-        "tpyo ok",
-    );
-    assert_eq!(widgets.len(), 2);
-    assert!(widgets[0].block);
-    assert_eq!(widgets[1].range, 0..4);
-
     let imported = read_imported(&json!({
         "documents": [{
             "path": "Notes/Pic",
@@ -359,7 +346,6 @@ fn editor_extensions_inline_parts_completions_and_import_attachments() {
             "inline": [{ "id": "dice", "pattern": "`dice: [^`]+`" }],
             "completion": [{ "id": "people", "trigger": "@" }, { "id": "words", "trigger": "word" }],
             "editor": {
-                "widgets": true,
                 "keys": [{ "key": "Tab", "context": ["table"] }],
                 "paste": ["image/*"]
             }
@@ -370,7 +356,6 @@ fn editor_extensions_inline_parts_completions_and_import_attachments() {
     assert_eq!(completions(&on).len(), 2);
     assert_eq!(editor_keys(&on)[0].key, "tab");
     assert_eq!(editor_paste_handlers(&on)[0].1, vec!["image/*"]);
-    assert!(has_widgets(&on[0]));
 
     let viewers_plugin = [plugin(
         json!({
@@ -384,22 +369,6 @@ fn editor_extensions_inline_parts_completions_and_import_attachments() {
         "pdf"
     );
     assert!(viewer_for(&viewers_plugin, "image/png").is_none());
-
-    let shapes = super::canvas::parse_shapes(&json!([
-        { "id": "r1", "kind": "rect", "x": 10, "y": 20, "width": 100, "height": 50, "stroke": "#336699" },
-        { "id": "p1", "kind": "path", "points": [[0, 0], [10, 15]] },
-        { "id": "t1", "kind": "text", "x": 5, "y": 5, "text": "Hello" },
-    ]));
-    assert_eq!(shapes.len(), 3);
-    assert_eq!(shapes[0].to_json()["kind"], "rect");
-    assert_eq!(
-        super::canvas::parse_tools(Some("select pen eraser")),
-        vec![
-            super::canvas::Tool::Select,
-            super::canvas::Tool::Pen,
-            super::canvas::Tool::Eraser,
-        ]
-    );
 }
 
 #[test]
@@ -468,7 +437,6 @@ fn editor_ext_wiring_and_payload_schemas(cx: &mut gpui_kit::TestAppContext) {
                 personal_enabled: true,
                 workspace_scoped: false,
                 grants: Default::default(),
-                official: false,
             }]
         }
 
@@ -517,7 +485,7 @@ fn editor_ext_wiring_and_payload_schemas(cx: &mut gpui_kit::TestAppContext) {
                 pending: false,
                 can_edit: true,
                 personal: true,
-                permissions: refmd_web_api::Permission::bits_of(&refmd_web_api::Permission::ALL),
+                permissions: refmd_model::Permission::bits_of(&refmd_model::Permission::ALL),
             }])
         }
         fn documents(&self, _: ItemId) -> Reply<Vec<DocumentItem>> {

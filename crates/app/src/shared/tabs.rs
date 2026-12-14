@@ -289,7 +289,7 @@ impl<B: Hooks> Workbench<B> {
             }
         }
         self.forget_hidden_tabs(cx);
-        self.nvim_config_editor = None;
+        self.nvim.config_editor = None;
         self.place = Place::Nothing;
         let pane = self.editing.layout.focused;
         if let Some(tab) = self.editing.layout.active_tab().cloned() {
@@ -374,8 +374,8 @@ impl<B: Hooks> Workbench<B> {
                     })
                     .unwrap_or(false)
             });
-            let nvim_runtime = self.nvim_runtime.clone();
-            let nvim_rel = self.nvim_relative_line_numbers;
+            let nvim_runtime = self.nvim.runtime.clone();
+            let nvim_rel = self.nvim.relative_line_numbers;
             let editor = cx.new(|cx| {
                 let mut editor =
                     DocumentEditor::new(backend, workspace, resource, &title, window, cx);
@@ -457,10 +457,10 @@ impl<B: Hooks> Workbench<B> {
                             .map(|this| this.read(cx).link_suggestions(workspace, resource, query))
                             .unwrap_or_default()
                     }),
-                    super::core_plugins::slash_trigger(move |cx| {
+                    super::features::slash_trigger(move |cx| {
                         this_slash
                             .upgrade()
-                            .is_some_and(|this| this.read(cx).core_plugins.slash_commands)
+                            .is_some_and(|this| this.read(cx).features.slash_commands)
                     }),
                 ],
                 self.plugin_host(),
@@ -929,7 +929,6 @@ impl<B: Hooks> Workbench<B> {
                 }
             }
             if changed {
-                B::document_opened(self, window, cx);
                 self.plugins_follow_document(false, window, cx);
             }
             // The window, or the browser tab, names the open document
@@ -1067,7 +1066,7 @@ impl<B: Hooks> Workbench<B> {
 
     fn after_step(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.forget_hidden_tabs(cx);
-        self.nvim_config_editor = None;
+        self.nvim.config_editor = None;
         self.place = Place::Nothing;
         let pane = self.editing.layout.focused;
         if let Some(tab) = self.editing.layout.active_tab().cloned() {
@@ -1166,7 +1165,7 @@ impl<B: Hooks> Workbench<B> {
         match (mode, &open.rendered) {
             (Mode::Rendered, Some(rendered)) => {
                 let rendered = rendered.clone();
-                let nvim_non_insert = self.nvim_enabled && !open.editor.read(cx).nvim_is_insert();
+                let nvim_non_insert = self.nvim.enabled && !open.editor.read(cx).nvim_is_insert();
                 if nvim_non_insert {
                     window.focus(&rendered.focus_handle(cx), cx);
                 } else {

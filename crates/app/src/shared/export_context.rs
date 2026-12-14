@@ -100,12 +100,12 @@ impl DocumentExportOptions {
 }
 
 /// Converts a GPUI `Hsla` color to a 6-digit `#rrggbb` hex string.
-fn hex_rgb(color: Hsla) -> String {
+pub(crate) fn hex_rgb(color: Hsla) -> String {
     let [r, g, b] = rgb_u8(color);
     format!("#{r:02x}{g:02x}{b:02x}")
 }
 
-fn rgb_u8(color: Hsla) -> [u8; 3] {
+pub(crate) fn rgb_u8(color: Hsla) -> [u8; 3] {
     let rgba = Rgba::from(color);
     let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
     [byte(rgba.r), byte(rgba.g), byte(rgba.b)]

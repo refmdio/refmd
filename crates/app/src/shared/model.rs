@@ -9,11 +9,11 @@ pub struct ItemId(pub [u8; 16]);
 impl ItemId {
     /// The base64url form used in messages and URLs.
     pub fn encode(&self) -> String {
-        refmd_web_api::encode_id(&self.0)
+        refmd_model::encode_id(&self.0)
     }
 
     pub fn decode(text: &str) -> Option<Self> {
-        refmd_web_api::decode_id(text).map(Self)
+        refmd_model::decode_id(text).map(Self)
     }
 }
 
@@ -29,14 +29,14 @@ pub struct WorkspaceItem {
     pub can_edit: bool,
     /// Whether this workspace has no other members besides this account.
     pub personal: bool,
-    /// Bitmask of [`refmd_web_api::Permission`] granted to this account in
+    /// Bitmask of [`refmd_model::Permission`] granted to this account in
     /// the workspace.
     pub permissions: u16,
 }
 
 impl WorkspaceItem {
     /// Whether this account holds `permission` in the workspace.
-    pub fn has_permission(&self, permission: refmd_web_api::Permission) -> bool {
+    pub fn has_permission(&self, permission: refmd_model::Permission) -> bool {
         (self.permissions & permission.bit()) != 0
     }
 }
@@ -55,7 +55,7 @@ pub struct DocumentItem {
 
 impl DocumentItem {
     pub fn is_folder(&self) -> bool {
-        self.kind == refmd_web_api::KIND_FOLDER
+        self.kind == refmd_model::KIND_FOLDER
     }
 }
 

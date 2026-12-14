@@ -135,7 +135,7 @@ impl PluginView {
                     self.data = data;
                     self.data_revision = self.data_revision.wrapping_add(1);
                     self.sync_list_stores();
-                    self.row_overlay.retain_live(&self.list_stores.borrow());
+                    self.vlists.row_overlay.retain_live(&self.vlists.stores.borrow());
                     self.prune_ephemeral_caches();
                     self.title = answer["title"]
                         .as_str()
@@ -249,7 +249,7 @@ impl PluginView {
                 Ok(true) => {
                     self.markup_revision = self.markup_revision.wrapping_add(1);
                     self.sync_list_stores();
-                    self.row_overlay.retain_live(&self.list_stores.borrow());
+                    self.vlists.row_overlay.retain_live(&self.vlists.stores.borrow());
                 }
                 Ok(false) => {
                     self.note([format!(
@@ -313,7 +313,7 @@ impl PluginView {
         let live_lists: HashSet<&str> = specs.iter().map(|s| s.id.as_str()).collect();
         let mut removed_rows: Vec<(String, String)> = Vec::new();
         {
-            let mut stores = self.list_stores.borrow_mut();
+            let mut stores = self.vlists.stores.borrow_mut();
             stores.retain(|id, store| {
                 if live_lists.contains(id.as_str()) {
                     true
@@ -396,25 +396,25 @@ impl PluginView {
     }
 
     fn is_field_owned_by_any_row(&self, id: &str) -> bool {
-        self.row_owned_fields.values().any(|set| set.contains(id))
+        self.vlists.row_owned_fields.values().any(|set| set.contains(id))
     }
 
     fn is_markdown_owned_by_any_row(&self, key: &str) -> bool {
-        self.row_owned_markdowns
+        self.vlists.row_owned_markdowns
             .values()
             .any(|set| set.contains(key))
     }
 
     fn is_details_owned_by_any_row(&self, key: &str) -> bool {
-        self.row_owned_details.values().any(|set| set.contains(key))
+        self.vlists.row_owned_details.values().any(|set| set.contains(key))
     }
 
     /// Drops overlay, fields, markdown views, and `<details>` state owned by a
     /// removed `<refmd-list>` row when those identifiers are neither in root
     /// markup nor owned by any other live row.
     pub(super) fn cleanup_row_owned(&mut self, row_key: &(String, String)) {
-        self.row_overlay.remove(row_key);
-        if let Some(field_ids) = self.row_owned_fields.remove(row_key) {
+        self.vlists.row_overlay.remove(row_key);
+        if let Some(field_ids) = self.vlists.row_owned_fields.remove(row_key) {
             for id in field_ids {
                 if !self.structural_index.live_ids.contains(&id)
                     && !self.is_field_owned_by_any_row(&id)
@@ -426,7 +426,7 @@ impl PluginView {
                 }
             }
         }
-        if let Some(md_keys) = self.row_owned_markdowns.remove(row_key) {
+        if let Some(md_keys) = self.vlists.row_owned_markdowns.remove(row_key) {
             let mut markdowns = self.markdowns.borrow_mut();
             for key in md_keys {
                 if !self.structural_index.live_markdown_keys.contains(&key)
@@ -436,7 +436,7 @@ impl PluginView {
                 }
             }
         }
-        if let Some(det_keys) = self.row_owned_details.remove(row_key) {
+        if let Some(det_keys) = self.vlists.row_owned_details.remove(row_key) {
             for key in det_keys {
                 if !self.structural_index.live_details_keys.contains(&key)
                     && !self.is_details_owned_by_any_row(&key)
@@ -455,8 +455,8 @@ impl PluginView {
         window: &Window,
         cx: &App,
     ) {
-        self.row_overlay.remove(row_key);
-        if let Some(md_keys) = self.row_owned_markdowns.remove(row_key) {
+        self.vlists.row_overlay.remove(row_key);
+        if let Some(md_keys) = self.vlists.row_owned_markdowns.remove(row_key) {
             let mut markdowns = self.markdowns.borrow_mut();
             for key in md_keys {
                 if !self.structural_index.live_markdown_keys.contains(&key)
@@ -466,7 +466,7 @@ impl PluginView {
                 }
             }
         }
-        if let Some(det_keys) = self.row_owned_details.remove(row_key) {
+        if let Some(det_keys) = self.vlists.row_owned_details.remove(row_key) {
             for key in det_keys {
                 if !self.structural_index.live_details_keys.contains(&key)
                     && !self.is_details_owned_by_any_row(&key)
@@ -475,7 +475,7 @@ impl PluginView {
                 }
             }
         }
-        if let Some(field_ids) = self.row_owned_fields.remove(row_key) {
+        if let Some(field_ids) = self.vlists.row_owned_fields.remove(row_key) {
             let mut keep = HashSet::new();
             for id in field_ids {
                 if self.structural_index.live_ids.contains(&id)
@@ -506,7 +506,7 @@ impl PluginView {
                 }
             }
             if !keep.is_empty() {
-                self.row_owned_fields.insert(row_key.clone(), keep);
+                self.vlists.row_owned_fields.insert(row_key.clone(), keep);
             }
         }
     }
@@ -519,7 +519,7 @@ impl PluginView {
         };
         let in_root_dom = self.structural_index.live_ids.contains(&target);
         {
-            let stores = self.list_stores.borrow();
+            let stores = self.vlists.stores.borrow();
             // 1. Target is the `<refmd-list>` itself -> scroll to top.
             if let Some(store) = stores.get(&target) {
                 store.state.scroll_to(ListOffset::default());
@@ -585,9 +585,9 @@ impl PluginView {
         // Ensure store exists before mutating so incremental updates can mutate
         // `store.items`, `store.keys`, `store.item_hashes`, and `store.key_to_index`
         // without O(N) full re-hashing on single-item `append`/`replace`.
-        if !self.list_stores.borrow().contains_key(&list_id) {
+        if !self.vlists.stores.borrow().contains_key(&list_id) {
             let store = Self::build_list_store(path, &key_field, &self.data);
-            self.list_stores.borrow_mut().insert(list_id.clone(), store);
+            self.vlists.stores.borrow_mut().insert(list_id.clone(), store);
         }
         let Some(items) = json_dot_get_mut(&mut self.data, path).and_then(Value::as_array_mut)
         else {
@@ -601,7 +601,7 @@ impl PluginView {
         }
         let mut removed_rows: Vec<(String, String)> = Vec::new();
         {
-            let mut stores = self.list_stores.borrow_mut();
+            let mut stores = self.vlists.stores.borrow_mut();
             let Some(store) = stores.get_mut(&list_id) else {
                 return;
             };
@@ -751,17 +751,17 @@ impl PluginView {
         let live_md = &self.structural_index.live_markdown_keys;
         let live_details = &self.structural_index.live_details_keys;
         let row_md: HashSet<&String> = self
-            .row_owned_markdowns
+            .vlists.row_owned_markdowns
             .values()
             .flat_map(|set| set.iter())
             .collect();
         let row_det: HashSet<&String> = self
-            .row_owned_details
+            .vlists.row_owned_details
             .values()
             .flat_map(|set| set.iter())
             .collect();
         let row_fields: HashSet<&String> = self
-            .row_owned_fields
+            .vlists.row_owned_fields
             .values()
             .flat_map(|set| set.iter())
             .collect();
@@ -773,8 +773,8 @@ impl PluginView {
         if self.scrolls.borrow().len() > 64 {
             self.scrolls.borrow_mut().retain(|id, _| live.contains(id));
         }
-        if self.list_stores.borrow().len() > 32 {
-            self.list_stores
+        if self.vlists.stores.borrow().len() > 32 {
+            self.vlists.stores
                 .borrow_mut()
                 .retain(|id, _| live.contains(id));
         }
@@ -782,9 +782,6 @@ impl PluginView {
             self.trigger_bounds
                 .borrow_mut()
                 .retain(|id, _| live.contains(id));
-        }
-        if self.canvases.borrow().len() > 16 {
-            self.canvases.borrow_mut().retain(|id, _| live.contains(id));
         }
         if self.drop_bounds.borrow().len() > 128 {
             self.drop_bounds
@@ -940,9 +937,9 @@ impl PluginView {
         }
 
         let owner_key = (list_id.to_owned(), item_key.to_owned());
-        let prev_owned = self.row_owned_fields.remove(&owner_key);
+        let prev_owned = self.vlists.row_owned_fields.remove(&owner_key);
         if !next_owned.is_empty() {
-            self.row_owned_fields
+            self.vlists.row_owned_fields
                 .insert(owner_key.clone(), next_owned.clone());
         }
         // Only drop vanished controls if neither root markup NOR any other
@@ -965,15 +962,15 @@ impl PluginView {
             }
         }
         if row_index.live_markdown_keys.is_empty() {
-            self.row_owned_markdowns.remove(&owner_key);
+            self.vlists.row_owned_markdowns.remove(&owner_key);
         } else {
-            self.row_owned_markdowns
+            self.vlists.row_owned_markdowns
                 .insert(owner_key.clone(), row_index.live_markdown_keys.clone());
         }
         if row_index.live_details_keys.is_empty() {
-            self.row_owned_details.remove(&owner_key);
+            self.vlists.row_owned_details.remove(&owner_key);
         } else {
-            self.row_owned_details
+            self.vlists.row_owned_details
                 .insert(owner_key, row_index.live_details_keys.clone());
         }
         // Fulfill `wanted_focus` targeting a field inside this newly rendered row.
@@ -997,7 +994,7 @@ impl PluginView {
             collect_fields(&self.markup, &mut found);
             let ids: HashSet<String> = found.iter().map(|(id, ..)| id.clone()).collect();
             let row_ids: HashSet<String> = self
-                .row_owned_fields
+                .vlists.row_owned_fields
                 .values()
                 .flat_map(|set| set.iter().cloned())
                 .collect();
@@ -1212,6 +1209,34 @@ impl PluginView {
         modifiers: Vec<String>,
         cx: &mut Context<Self>,
     ) {
+        // Coalesce high-frequency pointermove and wheel events so interactive
+        // dragging/panning/zooming stays smooth without flooding the plugin.
+        if kind == "pointermove"
+            && let Some(prev) = self
+                .queue
+                .back_mut()
+                .filter(|ev| ev.target == target && ev.kind == "pointermove")
+        {
+            prev.value = value;
+            prev.modifiers = modifiers;
+            return;
+        }
+        if kind == "wheel"
+            && let Some(prev) = self
+                .queue
+                .back_mut()
+                .filter(|ev| ev.target == target && ev.kind == "wheel" && ev.modifiers == modifiers)
+        {
+            let dx = prev.value["dx"].as_f64().unwrap_or(0.0)
+                + value["dx"].as_f64().unwrap_or(0.0);
+            let dy = prev.value["dy"].as_f64().unwrap_or(0.0)
+                + value["dy"].as_f64().unwrap_or(0.0);
+            prev.value["x"] = value["x"].clone();
+            prev.value["y"] = value["y"].clone();
+            prev.value["dx"] = json!(dx);
+            prev.value["dy"] = json!(dy);
+            return;
+        }
         self.queue.push_back(QueuedEvent {
             target,
             kind,

@@ -161,13 +161,25 @@ impl<B: Hooks> RenderedEditor<B> {
                             matched,
                         } => {
                             let theme = cx.theme();
-                            let (bg, fg) = match class.as_str() {
+                            let (mut bg, mut fg) = match class.as_str() {
                                 "danger" | "error" => (theme.danger.opacity(0.15), theme.danger),
                                 "warning" => (theme.warning.opacity(0.15), theme.warning),
                                 "success" => (theme.success.opacity(0.15), theme.success),
                                 "muted" => (theme.muted, theme.muted_foreground),
                                 _ => (theme.primary.opacity(0.14), theme.primary),
                             };
+                            if let Some((host, _)) = &self.inline_host {
+                                let (css_bg, css_fg) =
+                                    crate::shared::plugins::view::resolve_inline_class_colors(
+                                        host, plugin, class, cx,
+                                    );
+                                if let Some(background) = css_bg {
+                                    bg = background;
+                                }
+                                if let Some(color) = css_fg {
+                                    fg = color;
+                                }
+                            }
                             let mut chip = div()
                                 .id(ElementId::NamedInteger(
                                     format!("plugin-inline-{plugin}-{part}").into(),
@@ -182,6 +194,7 @@ impl<B: Hooks> RenderedEditor<B> {
                                 .child(matched.clone());
                             if *click {
                                 let host = self.inline_host.clone();
+                                let workbench = self.inline_workbench.clone();
                                 let plugin = plugin.clone();
                                 let part = part.clone();
                                 let matched = matched.clone();
@@ -190,7 +203,7 @@ impl<B: Hooks> RenderedEditor<B> {
                                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                         cx.stop_propagation();
                                     })
-                                    .on_click(move |_, _, cx| {
+                                    .on_click(move |_, window, cx| {
                                         cx.stop_propagation();
                                         if let Some((host, doc)) = &host {
                                             let params = serde_json::json!({
@@ -209,10 +222,17 @@ impl<B: Hooks> RenderedEditor<B> {
                                                 vec![doc.clone()],
                                                 cx,
                                             );
-                                            cx.spawn(async move |_| {
-                                                let _ = reply.await;
-                                            })
-                                            .detach();
+                                            let workbench = workbench.clone();
+                                            window
+                                                .spawn(cx, async move |cx| {
+                                                    let _ = reply.await;
+                                                    if let Some(wb) = workbench {
+                                                        let _ = wb.update_in(cx, |wb, window, cx| {
+                                                            wb.after_plugin_request(window, cx);
+                                                        });
+                                                    }
+                                                })
+                                                .detach();
                                         }
                                     });
                             }
@@ -231,16 +251,16 @@ impl<B: Hooks> RenderedEditor<B> {
                                 });
                                 let cache_key =
                                     format!("{plugin}\0{part}\0{}\0{answer}", base + range.start);
-                                let view = self
-                                    .inline_views
-                                    .borrow_mut()
-                                    .entry(cache_key)
-                                    .or_insert_with(|| {
+                                let view = {
+                                    let mut map = self.inline_views.borrow_mut();
+                                    if let Some(existing) = map.get(&cache_key) {
+                                        existing.clone()
+                                    } else {
                                         let elem_id = format!(
                                             "plugin-inline-view-{part}-{}",
                                             base + range.start
                                         );
-                                        cx.new(|cx| {
+                                        let created = cx.new(|cx| {
                                             crate::shared::plugins::view::PluginView::inline(
                                                 host.clone(),
                                                 plugin.clone(),
@@ -250,9 +270,19 @@ impl<B: Hooks> RenderedEditor<B> {
                                                 elem_id,
                                                 cx,
                                             )
-                                        })
-                                    })
-                                    .clone();
+                                        });
+                                        if let Some(wb) = self.inline_workbench.clone() {
+                                            let watched = created.clone();
+                                            cx.defer(move |cx| {
+                                                let _ = wb.update(cx, |wb, cx| {
+                                                    wb.watch_view(&watched, cx);
+                                                });
+                                            });
+                                        }
+                                        map.insert(cache_key, created.clone());
+                                        created
+                                    }
+                                };
                                 children.push(
                                     div()
                                         .on_mouse_down(MouseButton::Left, |_, _, cx| {

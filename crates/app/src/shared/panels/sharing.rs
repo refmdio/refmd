@@ -91,6 +91,167 @@ pub(super) fn parse_edit_guest_limit(
     }
 }
 
+/// Callbacks wired to a [`LinkEditState`] inline editor form.
+pub(super) struct LinkEditActions<V> {
+    pub on_expiry: fn(&mut V, EditExpiry, &mut Context<V>),
+    pub on_cancel: fn(&mut V, &mut Context<V>),
+    pub on_save: fn(&mut V, ItemId, &mut Context<V>),
+}
+
+/// Shared inline state and form renderer for editing an existing share link's
+/// expiry and guest limit (reused by both document and workspace sharing panels).
+pub(super) struct LinkEditState {
+    pub link: Option<ItemId>,
+    pub expiry: EditExpiry,
+    pub guest_limit: Option<Entity<InputState>>,
+}
+
+impl Default for LinkEditState {
+    fn default() -> Self {
+        Self {
+            link: None,
+            expiry: EditExpiry::Never,
+            guest_limit: None,
+        }
+    }
+}
+
+impl LinkEditState {
+    pub fn start(&mut self, link: &LinkItem, window: &mut Window, cx: &mut App) {
+        let current_limit = link.guest_limit.map(|n| n.to_string()).unwrap_or_default();
+        self.link = Some(link.link);
+        self.expiry = if link.expires.is_some() {
+            EditExpiry::Keep
+        } else {
+            EditExpiry::Never
+        };
+        let input = self
+            .guest_limit
+            .get_or_insert_with(|| {
+                cx.new(|cx| InputState::new(window, cx).placeholder(tr("share.guest_limit_none")))
+            })
+            .clone();
+        input.update(cx, |state, cx| state.set_value(current_limit, window, cx));
+    }
+
+    pub fn parse(
+        &self,
+        existing: &LinkItem,
+        cx: &App,
+    ) -> Result<(Option<u64>, Option<u32>), SharedString> {
+        let guest_limit = parse_edit_guest_limit(existing, &self.guest_limit, cx)?;
+        let expires = self.expiry.resolve(existing.expires);
+        Ok((expires, guest_limit))
+    }
+
+    pub fn render_form<V: 'static>(
+        &self,
+        prefix: &'static str,
+        index: usize,
+        link: &LinkItem,
+        actions: LinkEditActions<V>,
+        cx: &mut Context<V>,
+    ) -> AnyElement {
+        let LinkEditActions {
+            on_expiry,
+            on_cancel,
+            on_save,
+        } = actions;
+        let theme = cx.theme().clone();
+        let link_id = link.link;
+        let is_named = link.invitee_name.is_some();
+        let mut expiry_choices: Vec<(EditExpiry, SharedString)> = Vec::new();
+        if link.expires.is_some() {
+            expiry_choices.push((EditExpiry::Keep, tr("share.keep_expiry")));
+        }
+        expiry_choices.push((EditExpiry::Never, tr("share.expires_never")));
+        expiry_choices.push((EditExpiry::Days(1), tr("share.expires_day")));
+        expiry_choices.push((EditExpiry::Days(7), tr("share.expires_week")));
+        expiry_choices.push((EditExpiry::Days(30), tr("share.expires_month")));
+        let selected = self.expiry;
+        let form_id = SharedString::from(format!("{prefix}edit-share-link-form"));
+        let expiry_id = SharedString::from(format!("{prefix}edit-link-expiry"));
+        let limit_id = SharedString::from(format!("{prefix}edit-link-guest-limit"));
+        let cancel_id = SharedString::from(format!("{prefix}cancel-edit-link"));
+        let save_id = SharedString::from(format!("{prefix}save-edit-link"));
+
+        v_flex()
+            .id((form_id, index))
+            .gap_2()
+            .p_3()
+            .rounded(theme.radius)
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.secondary.opacity(0.2))
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(
+                        Label::new(tr("share.expiry"))
+                            .text_xs()
+                            .text_color(theme.muted_foreground),
+                    )
+                    .child(h_flex().gap_1().flex_wrap().children(
+                        expiry_choices.into_iter().enumerate().map(
+                            |(opt_idx, (choice, label))| {
+                                let button = Button::new((expiry_id.clone(), opt_idx))
+                                    .small()
+                                    .label(label)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        on_expiry(this, choice, cx);
+                                    }));
+                                if selected == choice {
+                                    button.primary()
+                                } else {
+                                    button.outline()
+                                }
+                            },
+                        ),
+                    )),
+            )
+            .when(!is_named, |this| {
+                this.when_some(self.guest_limit.clone(), |this, input| {
+                    this.child(
+                        v_flex()
+                            .gap_1()
+                            .child(
+                                Label::new(tr("share.guest_limit"))
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground),
+                            )
+                            .child(
+                                Input::new(&input)
+                                    .id(limit_id)
+                                    .aria_label(tr("share.guest_limit")),
+                            ),
+                    )
+                })
+            })
+            .child(
+                h_flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        Button::new(cancel_id)
+                            .small()
+                            .ghost()
+                            .label(tr("common.cancel"))
+                            .on_click(cx.listener(move |this, _, _, cx| on_cancel(this, cx))),
+                    )
+                    .child(
+                        Button::new(save_id)
+                            .small()
+                            .primary()
+                            .label(tr("common.save"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                on_save(this, link_id, cx);
+                            })),
+                    ),
+            )
+            .into_any_element()
+    }
+}
+
 /// The pages of the panel.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SharePage {
@@ -124,9 +285,7 @@ pub struct SharingPanel<B: Manage> {
     guest_limit: Option<Entity<InputState>>,
     invitee: Option<Entity<InputState>>,
     password: Option<Entity<InputState>>,
-    editing_link: Option<ItemId>,
-    edit_expiry: EditExpiry,
-    edit_guest_limit: Option<Entity<InputState>>,
+    edit: LinkEditState,
     /// The outcome of the last change on each page, and whether it failed.
     link_message: Option<(SharedString, bool)>,
     publish_message: Option<(SharedString, bool)>,
@@ -163,9 +322,7 @@ impl<B: Manage> SharingPanel<B> {
             guest_limit: None,
             invitee: None,
             password: None,
-            editing_link: None,
-            edit_expiry: EditExpiry::Never,
-            edit_guest_limit: None,
+            edit: LinkEditState::default(),
             link_message: None,
             publish_message: None,
             can_publish: false,
@@ -560,46 +717,31 @@ impl<B: Manage> SharingPanel<B> {
     }
 
     fn start_edit_link(&mut self, link: &LinkItem, window: &mut Window, cx: &mut Context<Self>) {
-        let id = link.link;
-        let current_limit = link.guest_limit.map(|n| n.to_string()).unwrap_or_default();
-        self.editing_link = Some(id);
-        self.edit_expiry = if link.expires.is_some() {
-            EditExpiry::Keep
-        } else {
-            EditExpiry::Never
-        };
-        let input = self
-            .edit_guest_limit
-            .get_or_insert_with(|| {
-                cx.new(|cx| InputState::new(window, cx).placeholder(tr("share.guest_limit_none")))
-            })
-            .clone();
-        input.update(cx, |state, cx| state.set_value(current_limit, window, cx));
+        self.edit.start(link, window, cx);
         self.link_message = None;
         cx.notify();
     }
 
     fn save_edit_link(&mut self, link_id: ItemId, cx: &mut Context<Self>) {
         let Some(existing) = self.links.iter().find(|item| item.link == link_id).cloned() else {
-            self.editing_link = None;
+            self.edit.link = None;
             cx.notify();
             return;
         };
-        let guest_limit = match parse_edit_guest_limit(&existing, &self.edit_guest_limit, cx) {
-            Ok(limit) => limit,
+        let (expires, guest_limit) = match self.edit.parse(&existing, cx) {
+            Ok(values) => values,
             Err(message) => {
                 self.link_message = Some((message, true));
                 cx.notify();
                 return;
             }
         };
-        let expires = self.edit_expiry.resolve(existing.expires);
         let reply = self
             .backend
             .change_share_link(self.workspace, link_id, expires, guest_limit);
         settle(self, cx, reply, |this, result, cx| match result {
             Ok(()) => {
-                this.editing_link = None;
+                this.edit.link = None;
                 this.link_message = Some((tr("share.link_updated"), false));
                 this.refresh(cx);
             }
@@ -678,10 +820,8 @@ impl<B: Manage> SharingPanel<B> {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.copy_agent_prompt(id, link_level, cx)
                     }));
-                let is_editing = self.editing_link == Some(id);
+                let is_editing = self.edit.link == Some(id);
                 let link_for_edit = link.clone();
-                let is_named = link.invitee_name.is_some();
-                let has_existing_expiry = link.expires.is_some();
                 let row = h_flex()
                     .id(("share-link", index))
                     .gap_2()
@@ -723,97 +863,23 @@ impl<B: Manage> SharingPanel<B> {
                         )
                     });
                 v_flex().gap_1().child(row).when(is_editing, |this| {
-                    let mut expiry_choices: Vec<(EditExpiry, SharedString)> = Vec::new();
-                    if has_existing_expiry {
-                        expiry_choices.push((EditExpiry::Keep, tr("share.keep_expiry")));
-                    }
-                    expiry_choices.push((EditExpiry::Never, tr("share.expires_never")));
-                    expiry_choices.push((EditExpiry::Days(1), tr("share.expires_day")));
-                    expiry_choices.push((EditExpiry::Days(7), tr("share.expires_week")));
-                    expiry_choices.push((EditExpiry::Days(30), tr("share.expires_month")));
-                    let selected = self.edit_expiry;
-                    this.child(
-                        v_flex()
-                            .id(("edit-share-link-form", index))
-                            .gap_2()
-                            .p_3()
-                            .rounded(theme.radius)
-                            .border_1()
-                            .border_color(theme.border)
-                            .bg(theme.secondary.opacity(0.2))
-                            .child(
-                                v_flex()
-                                    .gap_1()
-                                    .child(
-                                        Label::new(tr("share.expiry"))
-                                            .text_xs()
-                                            .text_color(theme.muted_foreground),
-                                    )
-                                    .child(h_flex().gap_1().flex_wrap().children(
-                                        expiry_choices.into_iter().enumerate().map(
-                                            |(opt_idx, (choice, label))| {
-                                                let button =
-                                                    Button::new(("edit-link-expiry", opt_idx))
-                                                        .small()
-                                                        .label(label)
-                                                        .on_click(cx.listener(
-                                                            move |this, _, _, cx| {
-                                                                this.edit_expiry = choice;
-                                                                cx.notify();
-                                                            },
-                                                        ));
-                                                if selected == choice {
-                                                    button.primary()
-                                                } else {
-                                                    button.outline()
-                                                }
-                                            },
-                                        ),
-                                    )),
-                            )
-                            .when(!is_named, |this| {
-                                this.when_some(self.edit_guest_limit.clone(), |this, input| {
-                                    this.child(
-                                        v_flex()
-                                            .gap_1()
-                                            .child(
-                                                Label::new(tr("share.guest_limit"))
-                                                    .text_xs()
-                                                    .text_color(theme.muted_foreground),
-                                            )
-                                            .child(
-                                                Input::new(&input)
-                                                    .id("edit-link-guest-limit")
-                                                    .aria_label(tr("share.guest_limit")),
-                                            ),
-                                    )
-                                })
-                            })
-                            .child(
-                                h_flex()
-                                    .justify_end()
-                                    .gap_2()
-                                    .child(
-                                        Button::new("cancel-edit-link")
-                                            .small()
-                                            .ghost()
-                                            .label(tr("common.cancel"))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.editing_link = None;
-                                                cx.notify();
-                                            })),
-                                    )
-                                    .child(
-                                        Button::new("save-edit-link")
-                                            .small()
-                                            .primary()
-                                            .label(tr("common.save"))
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.save_edit_link(id, cx)
-                                            })),
-                                    ),
-                            ),
-                    )
+                    this.child(self.edit.render_form(
+                        "",
+                        index,
+                        link,
+                        LinkEditActions {
+                            on_expiry: |this: &mut Self, choice, cx| {
+                                this.edit.expiry = choice;
+                                cx.notify();
+                            },
+                            on_cancel: |this: &mut Self, cx| {
+                                this.edit.link = None;
+                                cx.notify();
+                            },
+                            on_save: Self::save_edit_link,
+                        },
+                        cx,
+                    ))
                 })
             }))
             .into_any_element()

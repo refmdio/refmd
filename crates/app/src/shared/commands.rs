@@ -42,6 +42,8 @@ pub enum Command {
     InsertCurrentDate,
     InsertCurrentTime,
     OpenDailyNote,
+    GitSyncNow,
+    GitConfigure,
     ExtractToNewNote,
     MergeWithDocument,
     SplitView,
@@ -69,7 +71,7 @@ pub enum Command {
 }
 
 impl Command {
-    pub const ALL: [Command; 47] = [
+    pub const ALL: [Command; 49] = [
         Command::ShowCommands,
         Command::KeyboardShortcuts,
         Command::GoToDocument,
@@ -96,6 +98,8 @@ impl Command {
         Command::InsertCurrentDate,
         Command::InsertCurrentTime,
         Command::OpenDailyNote,
+        Command::GitSyncNow,
+        Command::GitConfigure,
         Command::ExtractToNewNote,
         Command::MergeWithDocument,
         Command::SplitView,
@@ -148,6 +152,8 @@ impl Command {
             Command::InsertCurrentDate => "insert_current_date",
             Command::InsertCurrentTime => "insert_current_time",
             Command::OpenDailyNote => "open_daily_note",
+            Command::GitSyncNow => "git_sync_now",
+            Command::GitConfigure => "git_configure",
             Command::ExtractToNewNote => "extract_to_new_note",
             Command::MergeWithDocument => "merge_with_document",
             Command::SplitView => "split_view",

@@ -315,6 +315,7 @@ pub fn parse_inline_results_batch(
 pub enum PasteFallback {
     Clipboard(ClipboardItem),
     Dropped(Vec<PathBuf>),
+    DroppedBytes(Vec<(String, Vec<u8>)>),
 }
 
 /// Computes the minimal `(start, old_end, new_slice)` diff between `old` and
@@ -737,6 +738,43 @@ impl<B: Hooks> Workbench<B> {
         self.dispatch_plugin_editor_paste(items, true, PasteFallback::Dropped(paths), window, cx)
     }
 
+    /// Asks plugins that declared `editor.paste` matching dropped `(name, bytes)`
+    /// MIME types before default attachment upload (used by Web DataTransfer drops).
+    pub fn dispatch_plugin_editor_drop_bytes(
+        &mut self,
+        files: Vec<(String, Vec<u8>)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(host) = self.plugin_host() else {
+            return false;
+        };
+        let handlers = editor_paste_handlers(&enabled(host.as_ref()));
+        if handlers.is_empty() {
+            return false;
+        }
+        let mut items = Vec::new();
+        for (name, bytes) in &files {
+            let mime = crate::shared::attachments::media_type(name).to_owned();
+            let matches_any = handlers
+                .iter()
+                .any(|(_, patterns)| patterns.iter().any(|p| mime_matches(p, &mime)));
+            if matches_any {
+                items.push((mime, None, Some(bytes.clone())));
+            }
+        }
+        if items.is_empty() {
+            return false;
+        }
+        self.dispatch_plugin_editor_paste(
+            items,
+            true,
+            PasteFallback::DroppedBytes(files),
+            window,
+            cx,
+        )
+    }
+
     /// Asks plugins that declared `editor.paste` matching any of `items`'s
     /// MIME types (`editor.paste`, section 6.5).
     pub fn dispatch_plugin_editor_paste(
@@ -878,6 +916,9 @@ impl<B: Hooks> Workbench<B> {
                     PasteFallback::Dropped(paths) => {
                         B::attach_dropped(this, paths, window, cx);
                     }
+                    PasteFallback::DroppedBytes(files) => {
+                        this.attach_dropped_bytes_direct(files, window, cx);
+                    }
                 });
             }
         })
@@ -997,6 +1038,7 @@ impl<B: Hooks> Workbench<B> {
             _ => Vec::new(),
         };
         let doc_id = document_id(workspace, resource);
+        let workbench = Some(cx.entity().downgrade());
         for (&(_, ws, res), open) in &self.editing.open {
             if (ws, res) == doc_pair
                 && let Some(rendered) = &open.rendered
@@ -1004,6 +1046,7 @@ impl<B: Hooks> Workbench<B> {
                 rendered.update(cx, |view, cx| {
                     view.set_inline_renders(
                         Some(host.clone()),
+                        workbench.clone(),
                         doc_id.clone(),
                         current_text.clone(),
                         renders.clone(),

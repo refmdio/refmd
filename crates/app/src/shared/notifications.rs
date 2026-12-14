@@ -10,7 +10,7 @@ use gpui_kit::component::label::Label;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use refmd_web_api::NotificationItem;
+use refmd_model::NotificationItem;
 
 use crate::i18n::{tr, tr_with};
 use crate::shared::ItemId;
@@ -269,12 +269,12 @@ pub fn open_notifications_dialog<B: Manage + Hooks>(
         let ws = item
             .workspace
             .as_deref()
-            .and_then(refmd_web_api::decode_id)
+            .and_then(refmd_model::decode_id)
             .map(ItemId);
         let res = item
             .resource
             .as_deref()
-            .and_then(refmd_web_api::decode_id)
+            .and_then(refmd_model::decode_id)
             .map(ItemId);
         match (ws, res) {
             (Some(workspace), Some(resource)) => {
@@ -300,7 +300,7 @@ pub fn open_notifications_dialog<B: Manage + Hooks>(
             _ => on_account(this, window, cx),
         }
     });
-    this.subscriptions.push(subscription);
+    this.replace_subscription("notifications", subscription);
     crate::shared::theme_parts::open_panel_dialog(
         tr("notifications.title"),
         panel.clone().into(),

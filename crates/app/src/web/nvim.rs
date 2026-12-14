@@ -26,6 +26,8 @@ struct Shared {
     ready_sent: bool,
     events: VecDeque<NvimEvent>,
     wakers: Vec<futures::channel::mpsc::UnboundedSender<()>>,
+    pending_stdin: VecDeque<u8>,
+    flush_scheduled: bool,
 }
 
 impl Shared {
@@ -81,6 +83,8 @@ impl WebNvim {
             ready_sent: false,
             events: VecDeque::new(),
             wakers: Vec::new(),
+            pending_stdin: VecDeque::new(),
+            flush_scheduled: false,
         }));
 
         let sab_for_boot = sab.clone();
@@ -132,12 +136,7 @@ impl WebNvim {
                                                     NvimBridge::encode_display_motion_response(
                                                         req.msgid, None,
                                                     );
-                                                write_stdin_ring(
-                                                    &ring_ctrl_cb,
-                                                    &ring_data_cb,
-                                                    RING_SIZE,
-                                                    &frame,
-                                                );
+                                                st.pending_stdin.extend(frame);
                                                 continue;
                                             }
                                         }
@@ -163,6 +162,11 @@ impl WebNvim {
                     }
                     if !st.events.is_empty() {
                         st.wake();
+                    }
+                    let has_pending = !st.pending_stdin.is_empty();
+                    drop(st);
+                    if has_pending {
+                        flush_stdin_ring(&state, &ring_ctrl_cb, &ring_data_cb, RING_SIZE);
                     }
                 }
                 Some("error") => {
@@ -201,27 +205,73 @@ impl WebNvim {
     }
 
     fn write_stdin(&self, bytes: &[u8]) {
-        write_stdin_ring(&self.ring_ctrl, &self.ring_data, self.ring_cap, bytes);
+        if bytes.is_empty() {
+            return;
+        }
+        self.shared.borrow_mut().pending_stdin.extend(bytes);
+        flush_stdin_ring(&self.shared, &self.ring_ctrl, &self.ring_data, self.ring_cap);
     }
 }
 
-fn write_stdin_ring(ring_ctrl: &Int32Array, ring_data: &Uint8Array, ring_cap: usize, bytes: &[u8]) {
-    if bytes.is_empty() || ring_cap == 0 {
+/// Writes as many queued stdin bytes as fit into the SPSC ring buffer without
+/// overwriting unread data (`head`), and schedules a retry if the ring is full.
+fn flush_stdin_ring(
+    shared: &Rc<RefCell<Shared>>,
+    ring_ctrl: &Int32Array,
+    ring_data: &Uint8Array,
+    ring_cap: usize,
+) {
+    if ring_cap <= 1 {
         return;
     }
-    let tail = Atomics::load(ring_ctrl, 1).unwrap_or(0) as usize;
-    let first = bytes.len().min(ring_cap - tail);
-    ring_data
-        .subarray(tail as u32, (tail + first) as u32)
-        .copy_from(&bytes[..first]);
-    if bytes.len() > first {
-        let rem = bytes.len() - first;
-        ring_data.subarray(0, rem as u32).copy_from(&bytes[first..]);
+    let mut st = shared.borrow_mut();
+    if st.pending_stdin.is_empty() {
+        return;
     }
-    let new_tail = (tail + bytes.len()) % ring_cap;
-    let _ = Atomics::store(ring_ctrl, 1, new_tail as i32);
-    let _ = Atomics::add(ring_ctrl, 3, 1);
-    let _ = Atomics::notify(ring_ctrl, 3);
+    let head = Atomics::load(ring_ctrl, 0).unwrap_or(0) as usize;
+    let tail = Atomics::load(ring_ctrl, 1).unwrap_or(0) as usize;
+    let used = (tail + ring_cap - head) % ring_cap;
+    let free = (ring_cap - 1).saturating_sub(used);
+    let to_write = st.pending_stdin.len().min(free);
+    if to_write > 0 {
+        let mut chunk = Vec::with_capacity(to_write);
+        for _ in 0..to_write {
+            if let Some(byte) = st.pending_stdin.pop_front() {
+                chunk.push(byte);
+            }
+        }
+        let first = chunk.len().min(ring_cap - tail);
+        ring_data
+            .subarray(tail as u32, (tail + first) as u32)
+            .copy_from(&chunk[..first]);
+        if chunk.len() > first {
+            let rem = chunk.len() - first;
+            ring_data.subarray(0, rem as u32).copy_from(&chunk[first..]);
+        }
+        let new_tail = (tail + chunk.len()) % ring_cap;
+        let _ = Atomics::store(ring_ctrl, 1, new_tail as i32);
+        let _ = Atomics::add(ring_ctrl, 3, 1);
+        let _ = Atomics::notify(ring_ctrl, 3);
+    }
+    if !st.pending_stdin.is_empty() && !st.flush_scheduled {
+        st.flush_scheduled = true;
+        let shared = shared.clone();
+        let ring_ctrl = ring_ctrl.clone();
+        let ring_data = ring_data.clone();
+        if let Some(window) = web_sys::window() {
+            let callback = Closure::once(move || {
+                shared.borrow_mut().flush_scheduled = false;
+                flush_stdin_ring(&shared, &ring_ctrl, &ring_data, ring_cap);
+            });
+            let _ = window.set_timeout_with_callback_and_timeout_and_arguments_0(
+                callback.as_ref().unchecked_ref(),
+                2,
+            );
+            callback.forget();
+        } else {
+            st.flush_scheduled = false;
+        }
+    }
 }
 
 impl NvimRuntime for WebNvim {

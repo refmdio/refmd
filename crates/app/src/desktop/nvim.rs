@@ -3,11 +3,11 @@
 //! MessagePack-RPC directly over in-memory WASI streams to
 //! [`crate::shared::nvim::NvimBridge`].
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::time::{Duration, SystemTime};
 
 use flate2::read::GzDecoder;
 use wasmtime::{Caller, Config, Engine, Linker, Module, Store};
@@ -163,7 +163,10 @@ impl DesktopNvim {
         runtime_root: &Path,
         config: NvimConfig,
     ) -> Result<Self, String> {
-        let wasm_bytes = std::fs::read(wasm_path).map_err(|e| e.to_string())?;
+        if !wasm_path.is_file() {
+            return Err(format!("Neovim binary not found: {}", wasm_path.display()));
+        }
+        let wasm_path = wasm_path.to_path_buf();
         let stdin = Arc::new(StdinQueue::new());
         let (events_tx, events_rx) = std::sync::mpsc::channel::<NvimEvent>();
         let bridge = Arc::new(Mutex::new(NvimBridge::new()));
@@ -195,6 +198,7 @@ impl DesktopNvim {
         let wakers: Arc<Mutex<Vec<futures::channel::mpsc::UnboundedSender<()>>>> =
             Arc::new(Mutex::new(Vec::new()));
         let stdout_sink = RpcStdoutSink::new(
+            stdin.clone(),
             bridge.clone(),
             events_tx.clone(),
             bootstrap_id,
@@ -208,7 +212,7 @@ impl DesktopNvim {
         std::thread::Builder::new()
             .name("refmd-nvim-wasi".into())
             .spawn(move || {
-                if let Err(err) = run_wasi(&wasm_bytes, &root, stdin_for_guest, stdout_sink) {
+                if let Err(err) = run_wasi(&wasm_path, &root, stdin_for_guest, stdout_sink) {
                     let _ = events_for_guest.send(NvimEvent::Error(err));
                     if let Ok(mut list) = wakers_for_guest.lock() {
                         list.retain(|tx| tx.unbounded_send(()).is_ok());
@@ -331,12 +335,32 @@ struct NvimHost {
     stdin: Arc<StdinQueue>,
 }
 
-fn run_wasi(
-    wasm_bytes: &[u8],
-    runtime_root: &Path,
-    stdin: Arc<StdinQueue>,
-    stdout: RpcStdoutSink,
-) -> Result<(), String> {
+#[derive(Clone, Eq, Hash, PartialEq)]
+struct CompiledKey {
+    path: PathBuf,
+    len: u64,
+    modified: Option<SystemTime>,
+}
+
+/// Returns a cached `(Engine, Module)` for `wasm_path`, compiling it once per
+/// process (and using the on-disk Wasmtime cache across runs).
+fn compiled_module(wasm_path: &Path, runtime_root: &Path) -> Result<(Engine, Module), String> {
+    static CACHE: OnceLock<Mutex<HashMap<CompiledKey, (Engine, Module)>>> = OnceLock::new();
+    let canonical = std::fs::canonicalize(wasm_path).unwrap_or_else(|_| wasm_path.to_path_buf());
+    let meta = std::fs::metadata(&canonical).map_err(|e| e.to_string())?;
+    let key = CompiledKey {
+        path: canonical.clone(),
+        len: meta.len(),
+        modified: meta.modified().ok(),
+    };
+    let map = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = map
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(pair) = guard.get(&key) {
+        return Ok(pair.clone());
+    }
+    let wasm_bytes = std::fs::read(&canonical).map_err(|e| e.to_string())?;
     let mut config = Config::new();
     config.wasm_exceptions(true);
     let cache_dir = runtime_root.join("wasmtime-cache");
@@ -348,7 +372,18 @@ fn run_wasi(
         }
     }
     let engine = Engine::new(&config).map_err(|e| format!("{e:#}"))?;
-    let module = Module::new(&engine, wasm_bytes).map_err(|e| format!("{e:#}"))?;
+    let module = Module::new(&engine, &wasm_bytes).map_err(|e| format!("{e:#}"))?;
+    guard.insert(key, (engine.clone(), module.clone()));
+    Ok((engine, module))
+}
+
+fn run_wasi(
+    wasm_path: &Path,
+    runtime_root: &Path,
+    stdin: Arc<StdinQueue>,
+    stdout: RpcStdoutSink,
+) -> Result<(), String> {
+    let (engine, module) = compiled_module(wasm_path, runtime_root)?;
 
     let mut wasi_builder = WasiCtxBuilder::new();
     wasi_builder
@@ -642,6 +677,7 @@ struct StdoutState {
     bootstrap_id: u64,
     ready_sent: bool,
     ready_flag: Arc<AtomicBool>,
+    stdin: Arc<StdinQueue>,
     bridge: Arc<Mutex<NvimBridge>>,
     events: std::sync::mpsc::Sender<NvimEvent>,
     wakers: Arc<Mutex<Vec<futures::channel::mpsc::UnboundedSender<()>>>>,
@@ -649,6 +685,7 @@ struct StdoutState {
 
 impl RpcStdoutSink {
     fn new(
+        stdin: Arc<StdinQueue>,
         bridge: Arc<Mutex<NvimBridge>>,
         events: std::sync::mpsc::Sender<NvimEvent>,
         bootstrap_id: u64,
@@ -661,6 +698,7 @@ impl RpcStdoutSink {
                 bootstrap_id,
                 ready_sent: false,
                 ready_flag,
+                stdin,
                 bridge,
                 events,
                 wakers,
@@ -715,8 +753,19 @@ impl OutputStream for RpcStdoutSink {
                             .map(|mut b| b.handle_rpc(rpc))
                             .unwrap_or_default();
                         for ev in events {
+                            let display_motion_msgid = match &ev {
+                                NvimEvent::DisplayMotionRequest(req) => Some(req.msgid),
+                                _ => None,
+                            };
+                            if state.events.send(ev).is_err() {
+                                if let Some(msgid) = display_motion_msgid {
+                                    let frame =
+                                        NvimBridge::encode_display_motion_response(msgid, None);
+                                    state.stdin.push(&frame);
+                                }
+                                continue;
+                            }
                             emitted = true;
-                            let _ = state.events.send(ev);
                         }
                         if is_bootstrap_done && !state.ready_sent {
                             state.ready_sent = true;

@@ -11,7 +11,7 @@
 //! settings, in the shared registry.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap};
 use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -31,7 +31,9 @@ use web_sys::{MessageEvent, Worker, WorkerOptions, WorkerType};
 
 use crate::shared::plugins::manager::{Installed, Official, PluginStore, Registry};
 use crate::shared::plugins::{Insertion, PluginHost, PluginInfo, PluginReply};
-use crate::shared::preview::{BlockRenderer, RENDER_WIDTH, Rendered, TIME_LIMIT};
+use crate::shared::preview::{
+    BlockRenderer, RENDER_WIDTH, RenderCache, RenderKey, Rendered, TIME_LIMIT,
+};
 
 /// Where the official plugins are served, by file name.
 const PATH: &str = "/plugins/web/";
@@ -149,7 +151,6 @@ pub struct WebPlugins {
     /// Where each official module is served.
     files: HashMap<String, String>,
     running: Shared<HashMap<String, Rc<Running>>>,
-    git_transport: RefCell<Option<Rc<super::git_relay::GitTransportClient>>>,
     bridge: Shared<Option<Rc<super::bridge::Bridge>>>,
     wrote: Cell<bool>,
     insertions: RefCell<Vec<Insertion>>,
@@ -176,7 +177,6 @@ impl WebPlugins {
             registry,
             files,
             running,
-            git_transport: RefCell::new(None),
             bridge,
             wrote: Cell::new(false),
             insertions: RefCell::default(),
@@ -425,32 +425,13 @@ impl WebPlugins {
             return failed(PluginError::new("not_found", "no such plugin"));
         };
         let access = self.registry.effective_access(&plugin);
-        if matches!(
-            method.as_str(),
-            "network.fetch" | "network.ssh_exec" | "ssh.keygen"
-        ) {
-            if access.personal
-                && matches!(method.as_str(), "network.fetch" | "network.ssh_exec")
-                && !self.active_workspace_allows_personal.get()
-            {
+        if method == "network.check" {
+            if access.personal && !self.active_workspace_allows_personal.get() {
                 return failed(PluginError::denied(
                     "personal plugins with network access are not permitted in this workspace",
                 ));
             }
-            let client = match self.ensure_git_transport().await {
-                Ok(client) => client,
-                Err(error) => return failed(error),
-            };
-            let result = match method.as_str() {
-                "network.fetch" => client.https_fetch(&call["params"]).await,
-                "network.ssh_exec" => client.ssh_exec(&call["params"]).await,
-                "ssh.keygen" => client.ssh_keygen(&call["params"]).await,
-                _ => unreachable!(),
-            };
-            return match result {
-                Ok(value) => json!({ "result": value }),
-                Err(error) => failed(error),
-            };
+            return json!({ "result": null });
         }
         if matches!(
             method.as_str(),
@@ -526,16 +507,6 @@ impl WebPlugins {
             Ok(_) => failed(PluginError::failed("the engine answered unexpectedly")),
             Err(error) => failed(PluginError::failed(error)),
         }
-    }
-    async fn ensure_git_transport(
-        &self,
-    ) -> Result<Rc<super::git_relay::GitTransportClient>, PluginError> {
-        if let Some(existing) = self.git_transport.borrow().clone() {
-            return Ok(existing);
-        }
-        let started = super::git_relay::GitTransportClient::start().await?;
-        *self.git_transport.borrow_mut() = Some(started.clone());
-        Ok(started)
     }
 }
 
@@ -1050,15 +1021,8 @@ fn parse_response(response: &str) -> Result<Value, PluginError> {
     Err(PluginError::failed(message))
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-struct Key {
-    language: String,
-    source: String,
-    /// The theme, as the JSON text of `shared::plugins::view_theme`.
-    theme: String,
-}
+type Key = RenderKey;
 
-/// The renderings of the web client's renderer plugins, for previews. The
 /// Terminates a stateless renderer plugin's worker after [`RENDERER_IDLE_MS`]
 /// of inactivity so the browser reclaims its V8 isolate and WASM linear memory.
 fn schedule_idle_terminate(running: std::rc::Weak<Running>, ticket: u64) {
@@ -1083,41 +1047,6 @@ fn schedule_idle_terminate(running: std::rc::Weak<Running>, ticket: u64) {
     );
 }
 
-#[derive(Default)]
-struct RenderCache {
-    entries: HashMap<Key, Rendered>,
-    order: VecDeque<Key>,
-}
-
-impl RenderCache {
-    fn get(&self, key: &Key) -> Option<&Rendered> {
-        self.entries.get(key)
-    }
-
-    fn insert(&mut self, key: Key, value: Rendered) {
-        if !self.entries.contains_key(&key) {
-            self.order.push_back(key.clone());
-        }
-        self.entries.insert(key, value);
-        while self.entries.len() > MAX_RENDER_CACHE {
-            if let Some(oldest) = self.order.pop_front() {
-                self.entries.remove(&oldest);
-            } else {
-                break;
-            }
-        }
-    }
-
-    fn clear(&mut self) {
-        self.entries.clear();
-        self.order.clear();
-    }
-
-    fn values(&self) -> std::collections::hash_map::Values<'_, Key, Rendered> {
-        self.entries.values()
-    }
-}
-
 /// preview's Markdown view reads them on any thread; the page renders.
 pub struct WebRenderers {
     /// The languages rendered, and the plugin of each, which follow the
@@ -1135,7 +1064,7 @@ impl WebRenderers {
         let (jobs, mut queued) = mpsc::unbounded::<Key>();
         let renderers = Arc::new(Self {
             languages: Arc::new(Mutex::new(plugins.renderers())),
-            cache: Arc::default(),
+            cache: Arc::new(Mutex::new(RenderCache::new(MAX_RENDER_CACHE))),
             generation: Arc::new(AtomicU64::new(0)),
             jobs,
         });

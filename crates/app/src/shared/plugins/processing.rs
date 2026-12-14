@@ -304,7 +304,7 @@ pub async fn create_imported<B: Backend + ?Sized>(
                         .create_document(
                             workspace,
                             path[depth - 1].clone(),
-                            refmd_web_api::KIND_FOLDER.to_owned(),
+                            refmd_model::KIND_FOLDER.to_owned(),
                             place,
                         )
                         .await?;
@@ -318,7 +318,7 @@ pub async fn create_imported<B: Backend + ?Sized>(
             .create_document(
                 workspace,
                 document.title,
-                refmd_web_api::KIND_MARKDOWN.to_owned(),
+                refmd_model::KIND_MARKDOWN.to_owned(),
                 place,
             )
             .await?;

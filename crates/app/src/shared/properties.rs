@@ -19,6 +19,28 @@ use crate::i18n::tr;
 
 pub use refmd_markdown::front_matter::{Value, end, mask, of};
 
+/// Global toggle mirroring `FeatureId::Properties` (default enabled).
+#[derive(Clone, Copy)]
+struct PropertiesEnabled(bool);
+
+impl Global for PropertiesEnabled {}
+
+/// Updates whether structured frontmatter properties are rendered above
+/// documents (used by `Preview` and `RenderedEditor`).
+pub fn set_enabled(enabled: bool, cx: &mut App) {
+    cx.set_global(PropertiesEnabled(enabled));
+}
+
+/// Resets the properties display toggle to its default (enabled) on sign-out.
+pub fn reset_enabled(cx: &mut App) {
+    cx.set_global(PropertiesEnabled(true));
+}
+
+/// Whether structured frontmatter properties are currently enabled.
+pub fn is_enabled(cx: &App) -> bool {
+    cx.try_global::<PropertiesEnabled>().is_none_or(|g| g.0)
+}
+
 /// Whether a key holds tags, which are shown as tags.
 fn is_tags(key: &str) -> bool {
     matches!(key.to_ascii_lowercase().as_str(), "tags" | "tag")
@@ -29,6 +51,9 @@ fn is_tags(key: &str) -> bool {
 /// With `empty`, front matter without properties shows that it has none,
 /// as a block of rendered editing that can be clicked to edit.
 pub fn render(text: &str, empty: bool, cx: &App) -> Option<AnyElement> {
+    if !is_enabled(cx) {
+        return None;
+    }
     let properties = of(text)?;
     if properties.is_empty() && !empty {
         return None;

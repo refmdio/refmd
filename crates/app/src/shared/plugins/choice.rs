@@ -119,20 +119,19 @@ impl<B: Hooks> Workbench<B> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (is_official, plugin_display_name) = host
+        let plugin_display_name = host
             .installed()
             .into_iter()
             .find(|info| info.id == plugin)
             .map(|info| {
                 let name = super::localized(&info.manifest.name);
-                let display = if name.trim().is_empty() {
+                if name.trim().is_empty() {
                     plugin.clone()
                 } else {
                     name
-                };
-                (info.official, display)
+                }
             })
-            .unwrap_or_else(|| (false, plugin.clone()));
+            .unwrap_or_else(|| plugin.clone());
         let previous = window.focused(cx);
         let state = cx.new(|cx| CommandState::new(window, cx));
         state.update(cx, |state, cx| state.focus(window, cx));
@@ -333,20 +332,16 @@ impl<B: Hooks> Workbench<B> {
                             })
                             .ok();
                     });
-                let body = if !is_official {
-                    gpui_kit::component::v_flex()
-                        .w_full()
-                        .gap_2()
-                        .child(Self::render_third_party_attribution(
-                            &plugin,
-                            &plugin_display_name,
-                            cx,
-                        ))
-                        .child(palette)
-                        .into_any_element()
-                } else {
-                    palette.into_any_element()
-                };
+                let body = gpui_kit::component::v_flex()
+                    .w_full()
+                    .gap_2()
+                    .child(Self::render_third_party_attribution(
+                        &plugin,
+                        &plugin_display_name,
+                        cx,
+                    ))
+                    .child(palette)
+                    .into_any_element();
                 let safe_title = super::view::sanitize_chrome_text(&title, 120);
                 dialog
                     .title(safe_title)

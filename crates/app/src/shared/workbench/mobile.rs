@@ -257,7 +257,7 @@ impl<B: Hooks> Workbench<B> {
             match self.shell.left {
                 LeftView::Files => tr("shell.files").to_string(),
                 LeftView::Search => tr("shell.search").to_string(),
-                LeftView::Bookmarks => tr("core_plugins.bookmarks").to_string(),
+                LeftView::Bookmarks => tr("features.bookmarks").to_string(),
                 LeftView::Plugin => tr("workbench.documents").to_string(),
             }
         } else if right_open {
@@ -1019,7 +1019,7 @@ impl<B: Hooks> Workbench<B> {
             ),
         ];
 
-        if self.core_plugins.daily_notes {
+        if self.features.daily_notes {
             items.push(row(
                 "mobile-ribbon-daily-note".into(),
                 Icon::new(Lucide::Calendar),
@@ -1030,7 +1030,7 @@ impl<B: Hooks> Workbench<B> {
                 })),
             ));
         }
-        if self.core_plugins.templates {
+        if self.features.templates {
             items.push(row(
                 "mobile-ribbon-insert-template".into(),
                 Icon::new(Lucide::FileCode),
@@ -1041,11 +1041,11 @@ impl<B: Hooks> Workbench<B> {
                 })),
             ));
         }
-        if self.core_plugins.bookmarks {
+        if self.features.bookmarks {
             items.push(row(
                 "mobile-ribbon-bookmarks".into(),
                 Icon::new(Lucide::Bookmark),
-                tr("core_plugins.bookmarks"),
+                tr("features.bookmarks"),
                 Box::new(cx.listener(|this, _, _, cx| {
                     this.shell.mobile_sheet = MobileSheet::None;
                     this.shell.right_open = false;

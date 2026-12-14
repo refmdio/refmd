@@ -45,6 +45,12 @@ pub enum CommandTarget {
         document: Option<(ItemId, ItemId)>,
         link: String,
     },
+    /// An attachment invoked from its menu (`commands[].menus: ["attachment"]`).
+    Attachment {
+        workspace: ItemId,
+        attachment: ItemId,
+        name: String,
+    },
 }
 
 /// Something a plugin contributes that the user can do.
@@ -254,12 +260,6 @@ impl<B: Hooks> Workbench<B> {
         }
     }
 
-    /// The view a plugin's command showed last.
-    #[cfg(test)]
-    pub fn plugin_dialog(&self) -> Option<&Entity<PluginView>> {
-        self.plugins.dialog.as_ref()
-    }
-
     /// The commands of the plugins turned on.
     pub fn plugin_commands(&self) -> Vec<PluginCommand> {
         self.plugin_host()
@@ -355,6 +355,23 @@ impl<B: Hooks> Workbench<B> {
                     documents.push(doc);
                 }
             }
+            (
+                CommandTarget::Attachment {
+                    workspace,
+                    attachment,
+                    name,
+                },
+                _,
+            ) => {
+                let att = document_id(workspace, attachment);
+                params["attachment"] = att.clone().into();
+                params["name"] = name.into();
+                documents.push(att);
+                if let Some((_, document)) = self.active_document(cx) {
+                    params["document"] = document.clone().into();
+                    documents.push(document);
+                }
+            }
             _ => {}
         }
         let title = commands(&enabled(host.as_ref()))
@@ -425,11 +442,10 @@ impl<B: Hooks> Workbench<B> {
             });
             self.watch_view(&shown, cx);
             self.plugins.dialog = Some(shown.clone());
-            let (is_official, plugin_id, plugin_name, fallback_title) = {
+            let (plugin_id, plugin_name, fallback_title) = {
                 let read = shown.read(cx);
                 let fallback = super::view::sanitize_chrome_text(&title, 120);
                 (
-                    read.is_official(),
                     read.plugin().to_owned(),
                     read.plugin_display_name().to_owned(),
                     fallback,
@@ -444,9 +460,11 @@ impl<B: Hooks> Workbench<B> {
                         .filter(|t| !t.is_empty())
                         .map(str::to_owned)
                         .unwrap_or_else(|| fallback_title.clone());
-                    let attribution = (!is_official).then(|| {
-                        Self::render_third_party_attribution(&plugin_id, &plugin_name, cx)
-                    });
+                    let attribution = Some(Self::render_third_party_attribution(
+                        &plugin_id,
+                        &plugin_name,
+                        cx,
+                    ));
                     let actions_header = Self::render_plugin_view_header(&shown, false, None, cx);
                     let clipped_view = div().w_full().overflow_hidden().child(shown.clone());
                     let content = if attribution.is_some() || actions_header.is_some() {
@@ -563,7 +581,7 @@ impl<B: Hooks> Workbench<B> {
             .workspaces
             .iter()
             .filter(|ws| {
-                !self.is_guest() && ws.has_permission(refmd_web_api::Permission::PersonalPlugins)
+                !self.is_guest() && ws.has_permission(refmd_model::Permission::PersonalPlugins)
             })
             .map(|ws| ws.workspace.encode())
             .collect();
@@ -1346,7 +1364,7 @@ impl<B: Hooks> Workbench<B> {
                 cx,
             )
         });
-        let name_reply = self.backend.own_display_name();
+        let name_reply = self.backend.display_name();
         let target = view.clone();
         crate::shared::backend::settle(self, cx, name_reply, move |_, result, cx| {
             if let Ok(name) = result {
@@ -1511,7 +1529,7 @@ impl<B: Hooks> Workbench<B> {
                 cx,
             )
         });
-        let name_reply = self.backend.own_display_name();
+        let name_reply = self.backend.display_name();
         let target = view.clone();
         crate::shared::backend::settle(self, cx, name_reply, move |_, result, cx| {
             if let Ok(name) = result {
@@ -1959,12 +1977,10 @@ impl<B: Hooks> Workbench<B> {
             ProcessorKind::Export { extension } => extension.to_ascii_lowercase(),
             _ => String::new(),
         };
-        let is_pdf = processor.id == "export-pdf" || ext == "pdf";
-        let is_html = processor.id == "export-html" || ext == "html" || ext == "htm";
-        let is_text_only = matches!(processor.id.as_str(), "export-txt" | "export-rst")
-            || matches!(ext.as_str(), "txt" | "rst");
-        let skip_math_raster = matches!(processor.id.as_str(), "export-latex" | "export-typst")
-            || matches!(ext.as_str(), "tex" | "typ");
+        let is_pdf = ext == "pdf";
+        let is_html = ext == "html" || ext == "htm";
+        let is_text_only = matches!(ext.as_str(), "txt" | "rst");
+        let skip_math_raster = matches!(ext.as_str(), "tex" | "typ");
         let prefer_svg = is_html;
 
         let theme_json = crate::shared::export_context::capture_theme_json(cx);

@@ -123,10 +123,8 @@ const ELEMENTS: &[&str] = &[
     "refmd-icon",
     "refmd-markdown",
     "refmd-list",
-    "refmd-editor",
     "refmd-timer",
     "refmd-clock",
-    "refmd-canvas",
 ];
 
 /// Elements left out with their content.
@@ -193,10 +191,8 @@ fn takes(tag: &str, attribute: &str) -> bool {
         "refmd-icon" => &["name", "label"],
         "refmd-markdown" => &["document", "marks", "mark-class"],
         "refmd-list" => &["items", "template", "key"],
-        "refmd-editor" => &["document", "value"],
         "refmd-timer" => &["from", "until", "format"],
         "refmd-clock" => &["format"],
-        "refmd-canvas" => &["shapes", "tools", "nodes", "edges", "editable"],
         _ => &[],
     };
     own.contains(&attribute)

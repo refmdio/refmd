@@ -147,7 +147,6 @@ impl Installed {
             personal_enabled,
             workspace_scoped: false,
             grants: self.record.grants.clone(),
-            official: self.official,
         }
     }
 

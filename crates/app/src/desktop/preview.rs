@@ -1,16 +1,17 @@
 //! The desktop's renderings and images for the shared preview
-//! (`shared::preview`): ```mermaid and ```math blocks rendered by the official
-//! plugins in Wasmtime (docs/plugins.md, section 6.3), and images of
-//! attachments from the engine.
+//! (`shared::preview`): fenced code blocks rendered by any enabled plugin that
+//! declares `contributes.renderers` through [`super::plugins::PluginManager`],
+//! and images of attachments from the engine.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Sender, channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex, RwLock};
 
 use crate::i18n::tr;
 use crate::shared::model::ItemId;
-use crate::shared::preview::{AttachedImages, BlockRenderer, TIME_LIMIT};
+use crate::shared::preview::{AttachedImages, BlockRenderer, RenderCache, RenderKey, TIME_LIMIT};
 pub use crate::shared::preview::{Preview, RENDER_WIDTH, Rendered};
 use gpui_kit::*;
 use refmd_plugins::PluginError;
@@ -23,16 +24,27 @@ mod official {
     include!(concat!(env!("OUT_DIR"), "/official_plugins.rs"));
 }
 
-/// The official renderers: the plugin module of each language.
-fn plugin_of(language: &str) -> Option<&'static str> {
-    match language {
-        "mermaid" => Some("refmd_plugin_mermaid"),
-        "math" | "latex" => Some("refmd_plugin_math"),
-        _ => None,
+/// Largest SVG document accepted from a renderer plugin (4 MiB, matching Web).
+const MAX_SVG: usize = 4 * 1024 * 1024;
+/// Upper bound on cached desktop rendered blocks to prevent unbounded growth.
+const MAX_CACHE_ENTRIES: usize = 256;
+
+static RENDERED_LANGUAGES: LazyLock<RwLock<BTreeSet<String>>> = LazyLock::new(RwLock::default);
+
+/// Whether any enabled renderer plugin currently handles fenced `language` blocks.
+pub fn is_rendered_language(language: &str) -> bool {
+    RENDERED_LANGUAGES
+        .read()
+        .is_ok_and(|langs| langs.contains(language))
+}
+
+pub(crate) fn set_rendered_languages(languages: impl IntoIterator<Item = String>) {
+    if let Ok(mut guard) = RENDERED_LANGUAGES.write() {
+        *guard = languages.into_iter().collect();
     }
 }
 
-/// The module of an official plugin: from `REFMD_PLUGIN_DIR`, embedded at
+/// The module of a preinstalled plugin: from `REFMD_PLUGIN_DIR`, embedded at
 /// build time, or for development builds from the plugins' build directory.
 pub(crate) fn module(name: &str) -> Option<Vec<u8>> {
     if let Ok(directory) = std::env::var("REFMD_PLUGIN_DIR")
@@ -54,84 +66,152 @@ pub(crate) fn module(name: &str) -> Option<Vec<u8>> {
     .ok()
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-struct Key {
-    language: String,
-    source: String,
-    /// The theme, as the JSON text of `shared::plugins::view_theme`.
-    theme: String,
+type Key = RenderKey;
+
+type RendererMap = HashMap<String, (String, Arc<Vec<u8>>)>;
+
+enum RenderCommand {
+    BindRuntime(Arc<Runtime>),
+    Render(Key),
+    ResetInstances,
 }
 
-/// The renderer plugins, shared by every preview.
+/// Dynamic renderer bridge shared by every desktop preview, executing any
+/// enabled plugin's `contributes.renderers` on a background thread using the
+/// session [`super::plugins::PluginManager`]'s shared Wasmtime runtime.
 #[derive(Clone)]
 pub struct Renderers {
-    cache: Arc<Mutex<HashMap<Key, Rendered>>>,
-    jobs: Sender<Key>,
-    /// Increases whenever a rendering finishes.
+    cache: Arc<Mutex<RenderCache>>,
+    languages: Arc<Mutex<RendererMap>>,
+    jobs: Sender<RenderCommand>,
+    /// Pointer identity of the currently bound `PluginManager` so session
+    /// switches cleanly rebind the shared runtime.
+    bound_manager: Arc<Mutex<Option<usize>>>,
+    /// Increases whenever a rendering finishes or plugin enablement changes.
     generation: Arc<AtomicU64>,
-    /// Languages whose renderer plugin is turned off.
-    disabled: Arc<Mutex<std::collections::BTreeSet<String>>>,
 }
 
 impl Global for Renderers {}
 
 impl Renderers {
-    /// Starts the renderer thread.
+    /// Starts the background renderer worker thread.
     pub fn start() -> Self {
-        let cache: Arc<Mutex<HashMap<Key, Rendered>>> = Arc::default();
+        let cache: Arc<Mutex<RenderCache>> =
+            Arc::new(Mutex::new(RenderCache::new(MAX_CACHE_ENTRIES)));
+        let languages: Arc<Mutex<RendererMap>> = Arc::default();
         let generation = Arc::new(AtomicU64::new(0));
-        let (jobs, receiver) = channel::<Key>();
+        let (jobs, receiver) = channel::<RenderCommand>();
         let results = cache.clone();
+        let langs_for_thread = languages.clone();
         let finished = generation.clone();
         let _ = std::thread::Builder::new()
             .name("refmd-renderers".into())
             .spawn(move || {
-                let runtime = Runtime::new();
-                let mut plugins: HashMap<&'static str, Result<Instance<NoServices>, String>> =
+                let mut runtime: Option<Arc<Runtime>> = None;
+                let mut instances: HashMap<(String, usize), Result<Instance<NoServices>, String>> =
                     HashMap::new();
-                while let Ok(key) = receiver.recv() {
-                    let rendered = match &runtime {
-                        Ok(runtime) => render(runtime, &mut plugins, &key),
-                        Err(error) => Rendered::Failed(error.to_string()),
-                    };
-                    if let Ok(mut cache) = results.lock() {
-                        cache.insert(key, rendered);
+                while let Ok(cmd) = receiver.recv() {
+                    match cmd {
+                        RenderCommand::BindRuntime(rt) => {
+                            let same = runtime.as_ref().is_some_and(|cur| Arc::ptr_eq(cur, &rt));
+                            if !same {
+                                instances.clear();
+                                runtime = Some(rt);
+                            }
+                        }
+                        RenderCommand::ResetInstances => {
+                            instances.clear();
+                        }
+                        RenderCommand::Render(key) => {
+                            let target = langs_for_thread
+                                .lock()
+                                .ok()
+                                .and_then(|map| map.get(&key.language).cloned());
+                            let rendered = match target {
+                                None => Rendered::Failed(tr("preview.renderer_off").to_string()),
+                                Some((plugin_id, module_bytes)) => {
+                                    let rt = match &runtime {
+                                        Some(rt) => Ok(rt.clone()),
+                                        None => Runtime::new().map(Arc::new).inspect(|rt| {
+                                            runtime = Some(rt.clone());
+                                        }),
+                                    };
+                                    match rt {
+                                        Ok(rt) => render_with_plugin(
+                                            &rt,
+                                            &mut instances,
+                                            &plugin_id,
+                                            &module_bytes,
+                                            &key,
+                                        ),
+                                        Err(error) => Rendered::Failed(error.to_string()),
+                                    }
+                                }
+                            };
+                            if let Ok(mut cache) = results.lock() {
+                                cache.insert(key, rendered);
+                            }
+                            finished.fetch_add(1, Ordering::Relaxed);
+                        }
                     }
-                    finished.fetch_add(1, Ordering::Relaxed);
                 }
             });
         Self {
             cache,
+            languages,
             jobs,
+            bound_manager: Arc::default(),
             generation,
-            disabled: Arc::default(),
         }
     }
 
-    /// Turns the renderer of a language on or off, and draws its blocks
-    /// again.
-    pub fn set_enabled(&self, language: &str, enabled: bool) {
-        let aliases: Vec<String> = match plugin_of(language) {
-            Some(plugin) => ["mermaid", "math", "latex"]
-                .into_iter()
-                .filter(|other| plugin_of(other) == Some(plugin))
-                .map(str::to_owned)
-                .collect(),
-            None => vec![language.to_owned()],
-        };
-        if let Ok(mut disabled) = self.disabled.lock() {
-            for alias in &aliases {
-                if enabled {
-                    disabled.remove(alias);
+    /// Binds (or refreshes) the enabled renderer map and shared runtime from
+    /// `manager`. Safe to call whenever plugin enablement or scope changes.
+    pub fn bind_manager(&self, manager: &Rc<super::plugins::PluginManager>, _cx: &mut App) {
+        let next_languages = manager.renderer_modules();
+        set_rendered_languages(next_languages.keys().cloned());
+        let languages_changed = self
+            .languages
+            .lock()
+            .map(|mut guard| {
+                let same = guard.len() == next_languages.len()
+                    && guard.iter().all(|(lang, (id, bytes))| {
+                        next_languages
+                            .get(lang)
+                            .is_some_and(|(nid, nbytes)| nid == id && Arc::ptr_eq(bytes, nbytes))
+                    });
+                if same {
+                    false
                 } else {
-                    disabled.insert(alias.clone());
+                    *guard = next_languages;
+                    true
                 }
+            })
+            .unwrap_or(false);
+
+        let manager_id = Rc::as_ptr(manager) as usize;
+        let manager_changed = self
+            .bound_manager
+            .lock()
+            .map(|mut guard| {
+                if *guard == Some(manager_id) {
+                    false
+                } else {
+                    *guard = Some(manager_id);
+                    true
+                }
+            })
+            .unwrap_or(false);
+
+        if manager_changed && let Ok(rt) = manager.shared_runtime() {
+            let _ = self.jobs.send(RenderCommand::BindRuntime(rt));
+        }
+        if languages_changed || manager_changed {
+            if let Ok(mut cache) = self.cache.lock() {
+                cache.clear();
             }
+            self.generation.fetch_add(1, Ordering::Relaxed);
         }
-        if let Ok(mut cache) = self.cache.lock() {
-            cache.retain(|key, _| !aliases.contains(&key.language));
-        }
-        self.generation.fetch_add(1, Ordering::Relaxed);
     }
 
     /// The renderers of the application, started on first use.
@@ -146,16 +226,21 @@ impl Renderers {
         self.generation.load(Ordering::Relaxed)
     }
 
-    /// Clears all cached rendered diagrams/math and per-account disabled
-    /// renderer flags (called on sign-out or account switch).
+    /// Clears all cached rendered diagrams/math and session renderer bindings
+    /// (called on sign-out or account switch).
     pub fn clear_global(cx: &mut App) {
+        set_rendered_languages(std::iter::empty());
         if let Some(renderers) = cx.try_global::<Self>() {
             if let Ok(mut cache) = renderers.cache.lock() {
                 cache.clear();
             }
-            if let Ok(mut disabled) = renderers.disabled.lock() {
-                disabled.clear();
+            if let Ok(mut languages) = renderers.languages.lock() {
+                languages.clear();
             }
+            if let Ok(mut bound) = renderers.bound_manager.lock() {
+                *bound = None;
+            }
+            let _ = renderers.jobs.send(RenderCommand::ResetInstances);
             renderers.generation.fetch_add(1, Ordering::Relaxed);
         }
     }
@@ -169,15 +254,15 @@ impl Renderers {
         if let Some(rendered) = cache.get(key) {
             return rendered.clone();
         }
-        if self
-            .disabled
+        let has_renderer = self
+            .languages
             .lock()
-            .is_ok_and(|disabled| disabled.contains(&key.language))
-        {
+            .is_ok_and(|langs| langs.contains_key(&key.language));
+        if !has_renderer {
             return Rendered::Failed(tr("preview.renderer_off").to_string());
         }
         cache.insert(key.clone(), Rendered::Pending);
-        let _ = self.jobs.send(key.clone());
+        let _ = self.jobs.send(RenderCommand::Render(key.clone()));
         Rendered::Pending
     }
 
@@ -218,21 +303,18 @@ impl Renderers {
     }
 }
 
-fn render(
+fn render_with_plugin(
     runtime: &Runtime,
-    plugins: &mut HashMap<&'static str, Result<Instance<NoServices>, String>>,
+    instances: &mut HashMap<(String, usize), Result<Instance<NoServices>, String>>,
+    plugin_id: &str,
+    module_bytes: &Arc<Vec<u8>>,
     key: &Key,
 ) -> Rendered {
-    let Some(name) = plugin_of(&key.language) else {
-        return Rendered::Failed(tr("preview.no_renderer").to_string());
-    };
-    let instance = plugins.entry(name).or_insert_with(|| {
-        let module = module(name).ok_or_else(|| {
-            "this build doesn't include the renderer; build the official plugins in plugins/ \
-             with `cargo build --release --target wasm32-wasip1`"
-                .to_owned()
-        })?;
-        let plugin: LoadedPlugin = runtime.load(&module).map_err(|error| error.to_string())?;
+    let instance_key = (plugin_id.to_owned(), Arc::as_ptr(module_bytes) as usize);
+    let instance = instances.entry(instance_key).or_insert_with(|| {
+        let plugin: LoadedPlugin = runtime
+            .load(module_bytes)
+            .map_err(|error| error.to_string())?;
         Instance::new(runtime, &plugin, Grants::default(), NoServices)
             .map_err(|error| error.to_string())
     });
@@ -245,26 +327,24 @@ fn render(
         json!({
             "language": key.language,
             "source": key.source,
-            "theme": serde_json::from_str::<serde_json::Value>(&key.theme)
-                .unwrap_or(serde_json::Value::Null),
+            "theme": serde_json::from_str::<Value>(&key.theme).unwrap_or(Value::Null),
             "width": RENDER_WIDTH,
         }),
-        vec![],
+        Vec::new(),
         TIME_LIMIT,
     ) {
-        Ok(result) => {
-            if let Some(svg) = result["svg"].as_str() {
-                Rendered::from_svg(svg)
-            } else if result["template"].is_string() {
-                Rendered::View {
-                    plugin: name.to_owned(),
-                    view: key.language.clone(),
-                    answer: result,
-                }
-            } else {
-                Rendered::Failed("no svg or view".to_owned())
+        Ok(result) => match result["svg"].as_str() {
+            Some(svg) if svg.len() > MAX_SVG => {
+                Rendered::Failed("the drawing is larger than 4 MiB".to_owned())
             }
-        }
+            Some(svg) => Rendered::from_svg(svg),
+            None if result["template"].is_string() => Rendered::View {
+                plugin: plugin_id.to_owned(),
+                view: key.language.clone(),
+                answer: result,
+            },
+            None => Rendered::Failed("no svg or view".to_owned()),
+        },
         Err(error) => Rendered::Failed(error.to_string()),
     }
 }
@@ -387,7 +467,9 @@ impl AttachmentImages {
 
 impl BlockRenderer for Renderers {
     fn renders(&self, language: &str) -> bool {
-        plugin_of(language).is_some()
+        self.languages
+            .lock()
+            .is_ok_and(|langs| langs.contains_key(language))
     }
 
     fn get(&self, language: &str, source: &str, theme: &str) -> Rendered {

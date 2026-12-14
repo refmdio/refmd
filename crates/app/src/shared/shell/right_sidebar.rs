@@ -46,7 +46,7 @@ impl<B: Hooks> Workbench<B> {
             .and_then(|tab| tab.document())
             .and(self.comments_view().cloned());
         let mut views = Vec::new();
-        if self.core_plugins.outline {
+        if self.features.outline {
             views.push((
                 Self::view_button(
                     "view-outline",
@@ -59,7 +59,7 @@ impl<B: Hooks> Workbench<B> {
                 right == RightView::Outline,
             ));
         }
-        let details = (self.core_plugins.backlinks || self.core_plugins.outgoing_links)
+        let details = (self.features.backlinks || self.features.outgoing_links)
             .then(|| {
                 self.shell
                     .details
@@ -153,15 +153,15 @@ impl<B: Hooks> Workbench<B> {
         let body = match (right, comments, details) {
             (RightView::Comments, Some(comments), _) => comments.into_any_element(),
             (RightView::Links, _, details)
-                if self.core_plugins.backlinks || self.core_plugins.outgoing_links =>
+                if self.features.backlinks || self.features.outgoing_links =>
             {
                 let mut col = v_flex().w_full().gap_4();
-                if self.core_plugins.backlinks
+                if self.features.backlinks
                     && let Some(details) = details
                 {
                     col = col.child(details);
                 }
-                if self.core_plugins.outgoing_links {
+                if self.features.outgoing_links {
                     col = col.child(self.render_outgoing_links(cx));
                 }
                 div()
@@ -183,7 +183,7 @@ impl<B: Hooks> Workbench<B> {
         let current_label: SharedString = match left {
             LeftView::Files => tr("shell.files"),
             LeftView::Search => tr("shell.search"),
-            LeftView::Bookmarks => tr("core_plugins.bookmarks"),
+            LeftView::Bookmarks => tr("features.bookmarks"),
             LeftView::Plugin => self
                 .own_views()
                 .into_iter()
@@ -196,7 +196,7 @@ impl<B: Hooks> Workbench<B> {
                 .unwrap_or_else(|| tr("shell.files")),
         };
         let this = cx.entity().downgrade();
-        let bookmarks_on = self.core_plugins.bookmarks;
+        let bookmarks_on = self.features.bookmarks;
         let own_views: Vec<_> = self
             .own_views()
             .into_iter()
@@ -252,7 +252,7 @@ impl<B: Hooks> Workbench<B> {
                         if bookmarks_on {
                             let wb = this.clone();
                             menu = menu.item(
-                                PopupMenuItem::new(tr("core_plugins.bookmarks"))
+                                PopupMenuItem::new(tr("features.bookmarks"))
                                     .checked(left == LeftView::Bookmarks)
                                     .on_click(move |_, _, cx| {
                                         wb.update(cx, |this, cx| {
@@ -305,7 +305,7 @@ impl<B: Hooks> Workbench<B> {
                 .unwrap_or_else(|| tr("shell.outline")),
         };
         let this = cx.entity().downgrade();
-        let outline_on = self.core_plugins.outline;
+        let outline_on = self.features.outline;
         let own_views: Vec<_> = self
             .own_views()
             .into_iter()
@@ -530,7 +530,7 @@ impl<B: Hooks> Workbench<B> {
             .into_any_element()
     }
 
-    /// Left-sidebar bookmarks view (`CorePluginId::Bookmarks`).
+    /// Left-sidebar bookmarks view (`FeatureId::Bookmarks`).
     pub(super) fn render_bookmarks(&self, cx: &mut Context<Self>) -> AnyElement {
         let muted = cx.theme().muted_foreground;
         let active_doc = self.editor.as_ref().map(|ed| {
@@ -621,7 +621,7 @@ impl<B: Hooks> Workbench<B> {
     }
 
     /// Outgoing links and unlinked mentions for the active document
-    /// (`CorePluginId::OutgoingLinks`).
+    /// (`FeatureId::OutgoingLinks`).
     pub(super) fn render_outgoing_links(&self, cx: &mut Context<Self>) -> AnyElement {
         let muted = cx.theme().muted_foreground;
         let Some((workspace, resource, text)) = self.editor.as_ref().map(|ed| {
@@ -634,13 +634,13 @@ impl<B: Hooks> Workbench<B> {
         }) else {
             return div().into_any_element();
         };
-        let outgoing = crate::shared::core_plugins::outgoing_links(
+        let outgoing = crate::shared::features::outgoing_links(
             &text,
             workspace,
             resource,
             &self.documents,
         );
-        let unlinked = crate::shared::core_plugins::unlinked_mentions(
+        let unlinked = crate::shared::features::unlinked_mentions(
             &text,
             workspace,
             resource,

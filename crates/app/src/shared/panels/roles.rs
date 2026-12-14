@@ -17,7 +17,7 @@ use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use refmd_web_api::Permission;
+use refmd_model::Permission;
 
 use crate::i18n::{tr, tr_with};
 use crate::shared::backend::Reply;

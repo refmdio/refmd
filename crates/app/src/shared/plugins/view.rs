@@ -306,6 +306,40 @@ fn sheet(plugin: &str, text: &str) -> Rc<Stylesheet> {
     })
 }
 
+/// Resolves `(background, color)` declared in `plugin`'s cached stylesheet for
+/// an inline `span` carrying `class` (used by `contributes.inline` chips).
+pub(crate) fn resolve_inline_class_colors(
+    host: &Host,
+    plugin: &str,
+    class: &str,
+    cx: &App,
+) -> (Option<Hsla>, Option<Hsla>) {
+    let Some(css) = host
+        .installed()
+        .into_iter()
+        .find(|installed| installed.id == plugin)
+        .and_then(|installed| installed.manifest.style)
+    else {
+        return (None, None);
+    };
+    let parsed = sheet(plugin, &css);
+    let own = [("id", plugin)];
+    let attrs = [("class", class)];
+    let chain = [
+        crate::shared::theme_style::Part::new("window"),
+        crate::shared::theme_style::Part::new("plugin-view").attributes(&own),
+        crate::shared::theme_style::Part::new("span").attributes(&attrs),
+    ];
+    let dark = cx.theme().is_dark();
+    let variables = crate::shared::appearance::Appearance::variables_rc(cx);
+    let resolved = parsed.style(&chain, dark, &variables);
+    let bg = resolved.background.and_then(|bg| match bg {
+        crate::shared::theme_values::Background::Color(c) => Some(c),
+        _ => None,
+    });
+    (bg, resolved.color)
+}
+
 /// A plugin's templates, read once per text.
 fn templates_of(host: &Host, plugin: &str) -> Rc<Templates> {
     let manifest = host
@@ -559,98 +593,7 @@ pub(super) struct MarkdownEntry {
     pub(super) made: u64,
 }
 
-/// Cached parsed nodes for a single `<refmd-list>` row.
-struct CachedListRow {
-    fingerprint: u64,
-    nodes: Rc<Vec<Node>>,
-}
-
-/// First-class virtualized store for a `<refmd-list>` element: owns the
-/// shared `Rc<Vec<Value>>` slice (no per-frame cloning), stable keys, item
-/// content hashes for minimal `ListState::splice` updates, and LRU key-scoped
-/// row fragment caches.
-struct ListStore {
-    items: Rc<Vec<Value>>,
-    keys: Vec<String>,
-    item_hashes: Vec<u64>,
-    key_to_index: HashMap<String, usize>,
-    state: ListState,
-    row_cache: HashMap<String, CachedListRow>,
-    row_lru: VecDeque<String>,
-}
-
-impl ListStore {
-    fn touch_lru(&mut self, key: &str) {
-        if let Some(pos) = self.row_lru.iter().position(|k| k == key) {
-            self.row_lru.remove(pos);
-        }
-        self.row_lru.push_back(key.to_owned());
-    }
-
-    fn insert_row_cache(&mut self, key: String, row: CachedListRow) -> Vec<String> {
-        let mut evicted = Vec::new();
-        if self.row_cache.contains_key(&key) {
-            if let Some(pos) = self.row_lru.iter().position(|k| k == &key) {
-                self.row_lru.remove(pos);
-            }
-        } else {
-            while self.row_cache.len() >= MAX_LIST_ROW_CACHE {
-                let Some(oldest) = self.row_lru.pop_front() else {
-                    break;
-                };
-                if self.row_cache.remove(&oldest).is_some() {
-                    evicted.push(oldest);
-                }
-            }
-        }
-        self.row_cache.insert(key.clone(), row);
-        self.row_lru.push_back(key);
-        evicted
-    }
-
-    fn remove_row_cache(&mut self, key: &str) {
-        if self.row_cache.remove(key).is_some()
-            && let Some(pos) = self.row_lru.iter().position(|k| k == key)
-        {
-            self.row_lru.remove(pos);
-        }
-    }
-}
-
-/// Overlay of structural metadata discovered inside cached `<refmd-list>`
-/// rows, keyed by `(list_id, item_key)` so cache hits never clone and row
-/// eviction/removal cleans up immediately.
-#[derive(Default)]
-struct RowIndexOverlay {
-    by_row: HashMap<(String, String), Rc<helpers::StructuralIndex>>,
-}
-
-impl RowIndexOverlay {
-    fn clear(&mut self) {
-        self.by_row.clear();
-    }
-
-    fn insert(&mut self, list_id: &str, item_key: &str, index: Rc<helpers::StructuralIndex>) {
-        self.by_row
-            .insert((list_id.to_owned(), item_key.to_owned()), index);
-    }
-
-    fn remove(&mut self, row_key: &(String, String)) {
-        self.by_row.remove(row_key);
-    }
-
-    fn retain_live(&mut self, stores: &HashMap<String, ListStore>) {
-        self.by_row.retain(|(list_id, item_key), _| {
-            stores
-                .get(list_id)
-                .is_some_and(|store| store.key_to_index.contains_key(item_key))
-        });
-    }
-}
-
-/// Cached pre-serialized parent context for `<refmd-list>` row templates:
-/// `(data_revision, markup_revision, minijinja_value, hash)`.
-type ParentListContext = (u64, u64, minijinja::Value, u64);
+use virtual_list::{CachedListRow, ListStore, VirtualLists};
 
 pub struct PluginView {
     host: Host,
@@ -682,34 +625,20 @@ pub struct PluginView {
     default_sheet: Rc<Stylesheet>,
     /// Cached plugin stylesheet parsed once per view.
     plugin_sheet: Option<Rc<Stylesheet>>,
-    /// Whether this view renders a user document via an official bundled
-    /// document-type or preview plugin (Journal, Slides, Canvas, etc.), cached
-    /// once instead of scanning installed plugins on every `<refmd-markdown>`.
-    official_document_view: bool,
-    /// Whether this plugin is an official bundled plugin (used for N20 host
-    /// attribution banners on third-party dialogs and fullscreen views).
-    is_official: bool,
     /// Localized display name of the plugin for host attribution chrome.
     plugin_display_name: String,
     /// Cross-frame memoized style resolution for this view.
     style_memo: RefCell<StyleMemo>,
     /// Structural index rebuilt once per `markup_revision`.
     structural_index: helpers::StructuralIndex,
-    /// Structural overlay populated by rendered `<refmd-list>` rows.
-    row_overlay: RowIndexOverlay,
+    /// Isolated state for `<refmd-list>` virtualized lists.
+    vlists: VirtualLists,
     markup: Vec<Node>,
     /// Incremented whenever `self.markup` changes (full answer or partial
     /// update) so `sync_fields`, `structural_index`, and `tick` skip full-tree
     /// scans on idle frames.
     markup_revision: u64,
     synced_markup_revision: u64,
-    /// Cached parent context map for `<refmd-list>` row templates.
-    parent_list_ctx: RefCell<ParentListContext>,
-    /// Field, markdown, and details IDs owned by rendered `<refmd-list>` rows,
-    /// keyed by `(list_id, item_key)` so removed rows clean up cleanly.
-    row_owned_fields: HashMap<(String, String), HashSet<String>>,
-    row_owned_markdowns: HashMap<(String, String), HashSet<String>>,
-    row_owned_details: HashMap<(String, String), HashSet<String>>,
     /// The data of the last whole view, which `refmd-list` draws its items
     /// from.
     data: Value,
@@ -733,7 +662,6 @@ pub struct PluginView {
     fired_timers: HashSet<String>,
     focus: RefCell<HashMap<String, FocusHandle>>,
     scrolls: RefCell<HashMap<String, ScrollHandle>>,
-    list_stores: RefCell<HashMap<String, ListStore>>,
     /// Click-opened floating popover: `(popover_id, trigger_key, fallback_bounds)`.
     open_popover: Option<(String, String, Bounds<Pixels>)>,
     /// Hover-opened floating popover: `(popover_id, trigger_key, fallback_bounds)`.
@@ -746,8 +674,6 @@ pub struct PluginView {
     trigger_bounds: Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
     /// Focus handle for active popovers so Escape closes reliably.
     popover_focus: FocusHandle,
-    /// Guard forbidding recursive nested `<refmd-list>` inside list rows.
-    in_list_row: Cell<bool>,
     /// Set during `render()` when a one-shot `wanted_scroll` DOM target matched.
     scroll_matched_this_frame: Cell<bool>,
     /// The element to focus or scroll to once drawn.
@@ -785,8 +711,6 @@ pub struct PluginView {
     /// Incremented whenever `attachment_images` updates so cached markdown
     /// views redraw images.
     attachment_generation: u64,
-    /// Drawing surfaces (`refmd-canvas`), by element id.
-    canvases: RefCell<HashMap<String, (Entity<super::canvas::PluginCanvas>, Subscription)>>,
     /// The field that has the focus in this frame, which matches `:focus`,
     /// and its structural path for O(1) `:focus-within` ancestor matching.
     focused_field: Option<String>,
@@ -839,13 +763,8 @@ impl PluginView {
             .as_ref()
             .and_then(|installed| installed.manifest.style.as_deref())
             .map(|text| sheet(&plugin, text));
-        let (official_document_view, is_official, plugin_display_name) =
-            Self::compute_plugin_policy(
-                installed_self.as_ref(),
-                &plugin,
-                place,
-                document.is_some(),
-            );
+        let plugin_display_name =
+            Self::compute_plugin_display_name(installed_self.as_ref(), &plugin);
         let mut report: Vec<String> = templates
             .errors
             .iter()
@@ -900,19 +819,13 @@ impl PluginView {
             templates,
             default_sheet,
             plugin_sheet,
-            official_document_view,
-            is_official,
             plugin_display_name,
             style_memo: RefCell::default(),
             structural_index: helpers::StructuralIndex::default(),
-            row_overlay: RowIndexOverlay::default(),
+            vlists: VirtualLists::default(),
             markup: Vec::new(),
             markup_revision: 0,
             synced_markup_revision: 0,
-            parent_list_ctx: RefCell::new((u64::MAX, u64::MAX, minijinja::Value::UNDEFINED, 0)),
-            row_owned_fields: HashMap::new(),
-            row_owned_markdowns: HashMap::new(),
-            row_owned_details: HashMap::new(),
             data: Value::Null,
             data_revision: 0,
             title: None,
@@ -926,14 +839,12 @@ impl PluginView {
             fired_timers: HashSet::new(),
             focus: RefCell::default(),
             scrolls: RefCell::default(),
-            list_stores: RefCell::default(),
             open_popover: None,
             hovered_popover: None,
             focus_popover: None,
             dismissed_focus_popover: None,
             trigger_bounds: Rc::default(),
             popover_focus,
-            in_list_row: Cell::new(false),
             scroll_matched_this_frame: Cell::new(false),
             wanted_focus: None,
             wanted_scroll: None,
@@ -955,7 +866,6 @@ impl PluginView {
             markdowns: RefCell::default(),
             attachment_images: Arc::default(),
             attachment_generation: 0,
-            canvases: RefCell::default(),
             focused_field: None,
             focused_path: None,
             scroll: ScrollHandle::new(),
@@ -1147,18 +1057,6 @@ impl PluginView {
     }
 
     /// Whether this view renders a user document through an official bundled
-    /// document-type or preview plugin (e.g. Journal, Slides, Canvas), so its
-    /// `<refmd-markdown>` follows the standard document link policy (C11:
-    /// confirmation dialog on external links + document attachments).
-    pub(crate) fn is_official_document_view(&self) -> bool {
-        self.official_document_view
-    }
-
-    /// Whether this view's plugin is an official bundled RefMD plugin.
-    pub fn is_official(&self) -> bool {
-        self.is_official
-    }
-
     /// Sanitized display name of this view's plugin for host attribution chrome.
     pub fn plugin_display_name(&self) -> &str {
         &self.plugin_display_name
@@ -1178,43 +1076,28 @@ impl PluginView {
     }
 
     /// Whether `<refmd-markdown>` in this view may resolve `[[wikilink]]`s
-    /// (official document/preview views, or plugins currently granted `documents:read`).
+    /// (requires `documents:read` uniformly for every plugin).
     pub(crate) fn can_resolve_wikilinks(&self) -> bool {
-        self.official_document_view || self.live_can_read_documents()
+        self.live_can_read_documents()
     }
 
     /// Whether `<refmd-markdown>` in this view may render and open attachments
     /// strictly scoped to `self.document` (independent of C11 external-link
-    /// origin grants).
+    /// origin grants, uniform for every plugin).
     pub(crate) fn can_render_document_attachments(&self) -> bool {
         self.document.is_some()
-            && (self.official_document_view
-                || matches!(
-                    self.place,
-                    "document" | "preview" | "attachment" | "fullscreen"
-                ))
+            && matches!(
+                self.place,
+                "document" | "preview" | "attachment" | "fullscreen"
+            )
     }
 
-    fn compute_plugin_policy(
-        installed: Option<&super::PluginInfo>,
-        plugin_id: &str,
-        place: &str,
-        has_document: bool,
-    ) -> (bool, bool, String) {
-        let is_official = installed.is_some_and(|info| info.official);
-        let official_document_view = (has_document || place == "pane")
-            && installed.is_some_and(|info| {
-                info.official
-                    && (!info.manifest.contributes.document_types.is_empty()
-                        || (matches!(place, "preview" | "fullscreen")
-                            && !info.manifest.contributes.previews.is_empty()))
-            });
+    fn compute_plugin_display_name(installed: Option<&super::PluginInfo>, plugin_id: &str) -> String {
         let raw_name = installed
             .map(|info| localized(&info.manifest.name))
             .filter(|name| !name.trim().is_empty())
             .unwrap_or_else(|| plugin_id.to_owned());
-        let display_name = helpers::sanitize_chrome_text(&raw_name, MAX_VIEW_ACTION_LABEL_CHARS);
-        (official_document_view, is_official, display_name)
+        helpers::sanitize_chrome_text(&raw_name, MAX_VIEW_ACTION_LABEL_CHARS)
     }
 
     /// Delivers a host-created E2EE attachment Markdown link (e.g. from the
@@ -1345,16 +1228,21 @@ impl PluginView {
         // plugin data (`data.get` / `data.set`) without gaining implicit
         // plaintext `document.get` / `attachments.*` reads.
         let passive_chrome = matches!(self.place, "header" | "status");
-        let doc = self.document.iter().map(|id| {
+        let editable_doc = self.editable && matches!(self.place, "preview" | "document");
+        let mut out = Vec::new();
+        if let Some(id) = &self.document {
             if passive_chrome {
-                format!("{}{id}", super::DATA_ONLY)
+                out.push(format!("{}{id}", super::DATA_ONLY));
             } else {
-                id.clone()
+                out.push(id.clone());
+                if editable_doc {
+                    out.push(format!("editable:{id}"));
+                }
             }
-        });
-        doc.chain(self.workspace.iter().cloned())
-            .chain(self.attachment.iter().cloned())
-            .collect()
+        }
+        out.extend(self.workspace.iter().cloned());
+        out.extend(self.attachment.iter().cloned());
+        out
     }
 
     /// Shows a view of the plugin's own for another workspace.
@@ -1412,7 +1300,7 @@ impl PluginView {
         self.wanted_scroll = None;
         self.title = None;
         self.actions.clear();
-        self.row_overlay.clear();
+        self.vlists.row_overlay.clear();
     }
 
     /// Refreshes cached manifest templates, plugin stylesheet, and official
@@ -1434,16 +1322,8 @@ impl PluginView {
             _ => true,
         };
         self.plugin_sheet = next_sheet;
-        let (official_document_view, is_official, plugin_display_name) =
-            Self::compute_plugin_policy(
-                installed_self.as_ref(),
-                &self.plugin,
-                self.place,
-                self.document.is_some(),
-            );
-        self.official_document_view = official_document_view;
-        self.is_official = is_official;
-        self.plugin_display_name = plugin_display_name;
+        self.plugin_display_name =
+            Self::compute_plugin_display_name(installed_self.as_ref(), &self.plugin);
         if sheet_changed {
             self.style_memo.borrow_mut().initialized = false;
             if let Some(sheet) = &self.plugin_sheet {
@@ -1473,7 +1353,7 @@ impl PluginView {
     #[cfg(test)]
     pub fn all_rendered_nodes(&self) -> Vec<Node> {
         let mut out = self.markup.clone();
-        let stores = self.list_stores.borrow();
+        let stores = self.vlists.stores.borrow();
         for store in stores.values() {
             for key in &store.keys {
                 if let Some(row) = store.row_cache.get(key) {
@@ -1554,7 +1434,8 @@ impl PluginView {
     /// Resolves a menu's items from either root markup or cached `<refmd-list>` rows.
     pub(super) fn menu_for(&self, id: &str) -> Option<&Vec<Option<(String, String)>>> {
         self.structural_index.menus.get(id).or_else(|| {
-            self.row_overlay
+            self.vlists
+                .row_overlay
                 .by_row
                 .values()
                 .find_map(|idx| idx.menus.get(id))
@@ -1564,7 +1445,8 @@ impl PluginView {
     /// Resolves a popover element from either root markup or cached `<refmd-list>` rows.
     pub(super) fn popover_for(&self, id: &str) -> Option<&Element> {
         self.structural_index.popovers.get(id).or_else(|| {
-            self.row_overlay
+            self.vlists
+                .row_overlay
                 .by_row
                 .values()
                 .find_map(|idx| idx.popovers.get(id))
@@ -1577,7 +1459,8 @@ impl PluginView {
             .labels
             .get(id)
             .or_else(|| {
-                self.row_overlay
+                self.vlists
+                    .row_overlay
                     .by_row
                     .values()
                     .find_map(|idx| idx.labels.get(id))
@@ -1591,7 +1474,8 @@ impl PluginView {
             .forms
             .get(id)
             .or_else(|| {
-                self.row_overlay
+                self.vlists
+                    .row_overlay
                     .by_row
                     .values()
                     .find_map(|idx| idx.forms.get(id))
@@ -1605,7 +1489,8 @@ impl PluginView {
             .id_paths
             .get(id)
             .or_else(|| {
-                self.row_overlay
+                self.vlists
+                    .row_overlay
                     .by_row
                     .values()
                     .find_map(|idx| idx.id_paths.get(id))
@@ -1621,7 +1506,7 @@ impl PluginView {
             .get(group)
             .cloned()
             .unwrap_or_default();
-        for idx in self.row_overlay.by_row.values() {
+        for idx in self.vlists.row_overlay.by_row.values() {
             if let Some(extra) = idx.radio_groups.get(group) {
                 for id in extra {
                     if !out.contains(id) {
@@ -1637,10 +1522,38 @@ impl PluginView {
     pub(super) fn has_input_event(&self, id: &str) -> bool {
         self.structural_index.input_event_ids.contains(id)
             || self
+                .vlists
                 .row_overlay
                 .by_row
                 .values()
                 .any(|idx| idx.input_event_ids.contains(id))
+    }
+
+    /// Whether the single top-level root element of `self.markup` explicitly
+    /// declares `overflow: hidden` / `overflow-y: hidden` in CSS, indicating
+    /// that the view manages its own viewport layout (such as a full-screen
+    /// stage or split virtual-list container).
+    fn root_declares_overflow_hidden(&self, cx: &App) -> bool {
+        let mut elems = self.markup.iter().filter_map(|node| match node {
+            Node::Element(el) => Some(el),
+            Node::Text(_) => None,
+        });
+        let Some(root) = elems.next() else {
+            return false;
+        };
+        if elems.next().is_some() {
+            return false;
+        }
+        let step = Step {
+            tag: root.tag.clone(),
+            states: States::default(),
+            attributes: root.attributes.clone(),
+        };
+        let style = self.style_of(&[step], BASE_FONT, cx);
+        matches!(
+            style.overflow_y,
+            Some(crate::shared::theme_values::Overflow::Hidden)
+        )
     }
 
     /// Returns the cached pre-serialized parent context for `<refmd-list>` row
@@ -1649,7 +1562,7 @@ impl PluginView {
     /// re-serialized per row.
     pub(super) fn parent_list_context(&self) -> (minijinja::Value, u64) {
         {
-            let cached = self.parent_list_ctx.borrow();
+            let cached = self.vlists.parent_ctx.borrow();
             if cached.0 == self.data_revision && cached.1 == self.markup_revision {
                 return (cached.2.clone(), cached.3);
             }
@@ -1680,7 +1593,7 @@ impl PluginView {
         }
         let hash = helpers::hash_json_map(&map);
         let mj_value = minijinja::Value::from(minijinja::value::Serde(&map));
-        *self.parent_list_ctx.borrow_mut() = (
+        *self.vlists.parent_ctx.borrow_mut() = (
             self.data_revision,
             self.markup_revision,
             mj_value.clone(),
@@ -1828,6 +1741,7 @@ impl PluginView {
 mod controls;
 mod render;
 mod state;
+mod virtual_list;
 
 #[path = "view_helpers.rs"]
 mod helpers;
@@ -1868,8 +1782,8 @@ impl Render for PluginView {
             "document" | "tab" | "sidebar" | "left" | "preview" | "fullscreen" | "attachment"
         );
         let inline_place = matches!(self.place, "status" | "widget" | "inline");
-        let has_virtual_list = self.structural_index.has_virtual_list;
-        let root_scroll = (fills && !has_virtual_list).then_some(&self.scroll);
+        let root_locks_scroll = fills && self.root_declares_overflow_hidden(cx);
+        let root_scroll = (fills && !root_locks_scroll).then_some(&self.scroll);
         self.scroll_matched_this_frame.set(false);
         let size = self.size.clone();
         let resize_view = cx.entity().downgrade();
@@ -1905,7 +1819,8 @@ impl Render for PluginView {
                 })
             };
             check_triggers(&self.structural_index.hover_triggers).or_else(|| {
-                self.row_overlay
+                self.vlists
+                    .row_overlay
                     .by_row
                     .values()
                     .find_map(|idx| check_triggers(&idx.hover_triggers))
@@ -1940,12 +1855,12 @@ impl Render for PluginView {
             .id(self.id.clone())
             .test_support()
             .when(!inline_place, |this| this.w_full())
-            .when(fills && !has_virtual_list, |this| {
+            .when(fills && !root_locks_scroll, |this| {
                 this.size_full()
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
             })
-            .when(fills && has_virtual_list, |this| {
+            .when(fills && root_locks_scroll, |this| {
                 this.size_full().flex().flex_col().overflow_hidden()
             })
             .when(has_any_popover, |this| {
@@ -2006,8 +1921,8 @@ impl Render for PluginView {
             .child(
                 div()
                     .when(!inline_place, |this| this.w_full())
-                    .when(fills && !has_virtual_list, |this| this.min_h_full())
-                    .when(fills && has_virtual_list, |this| {
+                    .when(fills && !root_locks_scroll, |this| this.min_h_full())
+                    .when(fills && root_locks_scroll, |this| {
                         this.flex_1().min_h_0().flex().flex_col()
                     })
                     .children(children),

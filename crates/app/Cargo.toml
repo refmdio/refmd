@@ -11,11 +11,11 @@ web = []
 [dependencies]
 gpui-kit = { version = "0.13.0", default-features = false, features = ["gpui-fast", "component", "assets", "x11", "syntect"] }
 # The interface shared by both clients (src/shared).
-futures = "0.3.34"
+futures.workspace = true
 # The types of GPUI Kit's completions in its editor (src/shared/suggestions.rs).
 anyhow = "1.0.105"
 lsp-types = { version = "0.97.0", features = ["proposed"] }
-refmd-web-api = { path = "../web-api" }
+refmd-model = { path = "../model" }
 # The interface's languages (src/i18n.rs, locales/), with plural rules and
 # number formats from CLDR.
 rust-i18n = "4.2.4"
@@ -25,18 +25,19 @@ icu_plurals = { version = "2.4.0", default-features = false, features = ["compil
 # Sanitizing of images in content (src/shared/links.rs), and on the desktop
 # the official renderer plugins in Wasmtime.
 refmd-plugins = { path = "../plugins" }
+refmd-git-sync = { path = "../git-sync" }
 refmd-markdown = { path = "../markdown", default-features = false }
 # Plugin requests carry files in base64 (src/shared/plugins).
-base64ct = { version = "1.8.3", features = ["alloc"] }
+base64ct.workspace = true
 # Theme packages: ZIP entries stored or deflated, checked by CRC-32, and
 # recorded by their SHA-384 hash (src/shared/theme_package.rs).
 crc32fast = "1.5.6"
-miniz_oxide = { version = "0.9.1", default-features = false, features = ["with-alloc"] }
-sha2 = { version = "0.11.3", default-features = false }
+miniz_oxide.workspace = true
+sha2.workspace = true
 # The records of installed plugins and the addresses they come from
 # (src/shared/plugins/manager.rs).
-serde = { version = "1.0.229", features = ["derive"] }
-url = "2.5.9"
+serde.workspace = true
+url.workspace = true
 # The theme stylesheet, a subset of CSS (src/shared/theme_style.rs), with
 # Servo's tokenizer and rule parser.
 cssparser = { version = "0.38.0", default-features = false }
@@ -48,7 +49,7 @@ allsorts = { version = "0.17.0", default-features = false, features = ["flate2_r
 markdown = "1.0.0"
 resvg = { version = "0.51.0", default-features = false, features = ["text"] }
 usvg = { version = "0.51.0", default-features = false, features = ["text", "fontdb"] }
-serde_json = "1.0.154"
+serde_json.workspace = true
 # Plugin views (src/shared/plugins/markup.rs): templates filled as Jinja
 # fills them, with a budget, and read as browsers read HTML.
 minijinja = { version = "3.1.0", default-features = false, features = ["builtins", "fuel", "json", "macros", "multi_template", "serde", "urlencode", "std_collections"] }
@@ -75,13 +76,14 @@ zeroize = "1.9.2"
 # Optional Neovim mode: runs the pinned nvim-wasm WASI binary on desktop.
 wasmtime = { version = "51.0.1", default-features = false, features = ["cache", "cranelift", "gc", "gc-drc", "parallel-compilation", "runtime", "std"] }
 wasmtime-wasi = { version = "51.0.1", default-features = false, features = ["p1"] }
-tokio = { version = "1.54.1", default-features = false, features = ["io-util", "sync"] }
+tokio = { workspace = true, features = ["io-util", "sync", "time"] }
 bytes = "1"
 flate2 = "1.1.11"
 tar = "0.4"
 
 [dev-dependencies]
 gpui-kit = { version = "0.13.0", default-features = false, features = ["gpui-fast", "test-support"] }
+refmd-web-api = { path = "../web-api" }
 
 # Linux: Wayland beside X11 (GPUI Kit's `x11` feature). GPUI Kit has no
 # Wayland feature, so it is enabled on the platform crate it builds on, which
@@ -99,6 +101,7 @@ tempfile = "3.23.0"
 # The web client's user interface; its engine runs in a worker.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 js-sys = "0.3.107"
+refmd-web-api = { path = "../web-api" }
 # Turns the text of plugins' drawings into outlines with the fonts the page
 # loaded (src/web/fonts.rs); GPUI already links it.
 usvg = { version = "0.51.0", default-features = false, features = ["text", "fontdb", "writer"] }

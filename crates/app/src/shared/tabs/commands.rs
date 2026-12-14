@@ -57,6 +57,12 @@ impl<B: Hooks> Workbench<B> {
             Command::InsertCurrentDate => self.insert_current_date(window, cx),
             Command::InsertCurrentTime => self.insert_current_time(window, cx),
             Command::OpenDailyNote => self.open_daily_note(window, cx),
+            Command::GitSyncNow => crate::shared::git_sync::run_quick_sync(self, window, cx),
+            Command::GitConfigure => {
+                if self.features.git_sync && !self.is_guest() {
+                    self.open_feature_settings("feature:git-sync", window, cx);
+                }
+            }
             Command::ExtractToNewNote => self.prompt_extract_to_new_note(window, cx),
             Command::MergeWithDocument => self.open_merge_document_picker(window, cx),
             Command::SplitView => self.split_view(window, cx),
@@ -117,7 +123,7 @@ impl<B: Hooks> Workbench<B> {
         // Rendered) is focused, yield standard Vim Ctrl-* / Alt-* keys to Neovim
         // instead of triggering workbench shortcuts such as CloseTab (ctrl-w)
         // or GoToDocument (ctrl-o).
-        let nvim_editor_focused = self.nvim_enabled
+        let nvim_editor_focused = self.nvim.enabled
             && matches!(self.mode(), Some(Mode::Source | Mode::Rendered))
             && self.active_tab().is_some_and(|open| match self.mode() {
                 Some(Mode::Source) => open.editor.read(cx).is_body_focused(window, cx),
@@ -172,7 +178,7 @@ impl<B: Hooks> Workbench<B> {
             && open.view.is_none()
         {
             let editor = open.editor.read(cx);
-            let nvim_insert_or_off = !self.nvim_enabled || editor.nvim_is_insert();
+            let nvim_insert_or_off = !self.nvim.enabled || editor.nvim_is_insert();
             if nvim_insert_or_off
                 && editor.body().focus_handle(cx).is_focused(window)
                 && self.dispatch_plugin_editor_key(keystroke, window, cx)
@@ -200,7 +206,7 @@ impl<B: Hooks> Workbench<B> {
         // controls before it (WCAG 2.1.2); first it closes suggestions.
         // When Neovim mode is active, Escape belongs to Neovim.
         if plain
-            && !self.nvim_enabled
+            && !self.nvim.enabled
             && keystroke.key == "escape"
             && let Some(open) = self.active_tab()
             && self.mode() == Some(Mode::Source)
@@ -220,7 +226,7 @@ impl<B: Hooks> Workbench<B> {
             .and_then(|open| open.rendered.clone())
             .filter(|_| self.mode() == Some(Mode::Rendered));
         if let Some(rendered) = rendered {
-            let nvim_enabled = self.nvim_enabled;
+            let nvim_enabled = self.nvim.enabled;
             return rendered.update(cx, |rendered, cx| {
                 rendered.intercept_keystroke(keystroke, nvim_enabled, nvim_claims_ctrl, window, cx)
             });
@@ -248,16 +254,19 @@ impl<B: Hooks> Workbench<B> {
             .filter(|command| open || !command.needs_document())
             .filter(|command| !guest || *command != Command::NewDocument)
             .filter(|command| match command {
-                Command::ToggleBookmark => self.core_plugins.bookmarks,
+                Command::ToggleBookmark => self.features.bookmarks,
                 Command::SaveWorkspaceLayout | Command::LoadWorkspaceLayout => {
-                    self.core_plugins.workspaces
+                    self.features.workspaces
                 }
                 Command::InsertTemplate
                 | Command::InsertCurrentDate
-                | Command::InsertCurrentTime => self.core_plugins.templates,
-                Command::OpenDailyNote => self.core_plugins.daily_notes,
+                | Command::InsertCurrentTime => self.features.templates,
+                Command::OpenDailyNote => self.features.daily_notes,
+                Command::GitSyncNow | Command::GitConfigure => {
+                    self.features.git_sync && !guest
+                }
                 Command::ExtractToNewNote | Command::MergeWithDocument => {
-                    self.core_plugins.note_composer
+                    self.features.note_composer
                 }
                 _ => true,
             })

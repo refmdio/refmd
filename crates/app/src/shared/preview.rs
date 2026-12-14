@@ -41,6 +41,64 @@ const VIEWER_NODE: &str = "refmd-attachment-viewer";
 
 pub use crate::shared::plugins::view::svg_size;
 
+/// Cache key shared by both Desktop and Web block renderers.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct RenderKey {
+    pub language: String,
+    pub source: String,
+    /// The theme, as the JSON text of `shared::plugins::view_theme`.
+    pub theme: String,
+}
+
+/// Bounded FIFO cache for rendered plugin blocks shared by Desktop and Web.
+pub(crate) struct RenderCache {
+    entries: std::collections::HashMap<RenderKey, Rendered>,
+    order: std::collections::VecDeque<RenderKey>,
+    capacity: usize,
+}
+
+impl RenderCache {
+    pub(crate) fn new(capacity: usize) -> Self {
+        Self {
+            entries: std::collections::HashMap::new(),
+            order: std::collections::VecDeque::new(),
+            capacity: capacity.max(1),
+        }
+    }
+
+    pub(crate) fn get(&self, key: &RenderKey) -> Option<&Rendered> {
+        self.entries.get(key)
+    }
+
+    pub(crate) fn insert(&mut self, key: RenderKey, value: Rendered) {
+        if !self.entries.contains_key(&key) {
+            self.order.push_back(key.clone());
+        }
+        self.entries.insert(key, value);
+        while self.entries.len() > self.capacity {
+            if let Some(oldest) = self.order.pop_front() {
+                self.entries.remove(&oldest);
+            } else {
+                break;
+            }
+        }
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.entries.clear();
+        self.order.clear();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn iter(&self) -> std::collections::hash_map::Iter<'_, RenderKey, Rendered> {
+        self.entries.iter()
+    }
+
+    pub(crate) fn values(&self) -> std::collections::hash_map::Values<'_, RenderKey, Rendered> {
+        self.entries.values()
+    }
+}
+
 /// A block or an image as the preview draws it.
 #[derive(Clone)]
 pub enum Rendered {

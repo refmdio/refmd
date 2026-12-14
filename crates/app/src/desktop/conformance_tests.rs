@@ -175,8 +175,9 @@ fn the_official_renderers_are_installed_and_enabled_and_draw_rendered_blocks(
     // Journal is installed and enabled by default in workspace shared plugins.
     assert!(installed("org.refmd.journal").is_some_and(|journal| journal.official));
     assert!(crate::shared::plugins::WorkspacePlugins::default().is_enabled("org.refmd.journal"));
-    // Git is installed too, and waits until the user turns it on.
-    assert!(installed("org.refmd.git").is_some_and(|git| !git.record.enabled));
+    // Git sync is a built-in feature (Settings -> Features), not a plugin.
+    assert!(installed("org.refmd.git").is_none());
+    assert!(!crate::shared::features::Features::default().git_sync);
     // Rendered editing draws diagrams and formulas with them.
     assert!(Backend::renders_block("```mermaid\ngraph TD; A-->B\n```"));
     assert!(Backend::renders_block("```math\nx^2\n```"));

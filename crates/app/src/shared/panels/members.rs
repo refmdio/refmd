@@ -130,7 +130,6 @@ impl<B: Manage> MembersPanel<B> {
         panel
     }
 
-    #[cfg(any(not(target_arch = "wasm32"), test))]
     pub fn workspace(&self) -> ItemId {
         self.workspace
     }

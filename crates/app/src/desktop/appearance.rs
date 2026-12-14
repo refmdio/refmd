@@ -112,8 +112,8 @@ fn read_package_file(path: &std::path::Path) -> Result<Vec<u8>, String> {
 /// Downloads a package; blocks, so it runs on a background thread.
 fn download(address: &str) -> Result<Vec<u8>, String> {
     let url: url::Url = address.parse().map_err(|_| "invalid address".to_owned())?;
-    let response = refmd_engine::session::run_blocking(refmd_engine::session::fetch::fetch(
-        refmd_engine::session::fetch::FetchRequest {
+    let response = refmd_engine::session::run_blocking(super::fetch::fetch(
+        super::fetch::FetchRequest {
             method: "GET".into(),
             url,
             headers: vec![("Accept".into(), "application/zip".into())],

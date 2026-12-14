@@ -1416,7 +1416,7 @@ fn official_plugin_canvas_renders_board_and_adds_card(cx: &mut TestAppContext) {
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             let has_view = window.try_find("plugin-document-view").is_some();
-            let has_add = window.try_find("dock-add-card").is_some();
+            let has_add = window.try_find("plugin-add-card").is_some();
             let has_err = window.try_find("plugin-error").is_some();
             has_view && has_add && !has_err
         })
@@ -1424,7 +1424,7 @@ fn official_plugin_canvas_renders_board_and_adds_card(cx: &mut TestAppContext) {
     });
     // Click add-card in the bottom-center dock and verify a JSON Canvas text node is persisted.
     cx.update_window(handle, |_, window, cx| {
-        window.click("dock-add-card", cx);
+        window.click("plugin-add-card", cx);
         window.render_frame(cx);
     })
     .unwrap();

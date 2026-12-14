@@ -202,7 +202,7 @@ pub struct Update {
 
 /// Maximum size (2 MiB) of a `.refmd-theme` package synced across devices via
 /// E2EE `AccountPreferences`.
-pub use refmd_web_api::MAX_SYNCED_THEME_BYTES;
+pub use refmd_model::MAX_SYNCED_THEME_BYTES;
 
 pub struct Appearance {
     mode: Mode,
@@ -1276,15 +1276,7 @@ impl Appearance {
         let mut dark = Theme::default();
         dark.apply_config(&dark_cfg);
 
-        let rgb = |color: Hsla| -> [u8; 3] {
-            let c = color.to_rgb();
-            let ch = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-            [ch(c.r), ch(c.g), ch(c.b)]
-        };
-        let hex = |color: Hsla| -> String {
-            let [r, g, b] = rgb(color);
-            format!("#{r:02x}{g:02x}{b:02x}")
-        };
+        use super::export_context::{hex_rgb as hex, rgb_u8 as rgb};
         let palette = |t: &Theme| {
             json!({
                 "bg": hex(t.background),

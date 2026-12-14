@@ -54,7 +54,7 @@ impl<B: Manage> AccountPanel<B> {
                     let blocking: Vec<ItemId> = preview
                         .blocking_shared_workspaces
                         .iter()
-                        .filter_map(|encoded| refmd_web_api::decode_id(encoded).map(ItemId))
+                        .filter_map(|encoded| refmd_model::decode_id(encoded).map(ItemId))
                         .collect();
                     this.deletion_preview = Some(preview);
                     this.blocking_members.clear();
@@ -90,7 +90,7 @@ impl<B: Manage> AccountPanel<B> {
     }
 
     pub(super) fn workspace_label(&self, encoded: &str) -> String {
-        if let Some(bytes) = refmd_web_api::decode_id(encoded) {
+        if let Some(bytes) = refmd_model::decode_id(encoded) {
             let id = ItemId(bytes);
             if let Some(ws) = self.workspaces.iter().find(|w| w.workspace == id)
                 && let Some(name) = ws.name.as_deref()
@@ -340,7 +340,7 @@ impl<B: Manage> AccountPanel<B> {
                                             .enumerate()
                                             .map(|(ws_idx, encoded)| {
                                                 let ws_name = self.workspace_label(encoded);
-                                                let ws_id = refmd_web_api::decode_id(encoded)
+                                                let ws_id = refmd_model::decode_id(encoded)
                                                     .map(ItemId);
                                                 let members_entry = ws_id.and_then(|id| {
                                                     self.blocking_members.get(&id).cloned()

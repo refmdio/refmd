@@ -6,7 +6,6 @@ use std::rc::Rc;
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
@@ -14,7 +13,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::sharing::{EditExpiry, parse_edit_guest_limit};
+use super::sharing::{LinkEditActions, LinkEditState};
 use crate::i18n::{tr, tr_with};
 use crate::shared::backend::settle;
 use crate::shared::manage::{LinkItem, Manage, ShareLevel, WorkspacePublicationItem};
@@ -26,9 +25,7 @@ pub struct WorkspaceSharingPanel<B: Manage> {
     workspace: ItemId,
     links: Vec<LinkItem>,
     can_share: bool,
-    editing_link: Option<ItemId>,
-    edit_expiry: EditExpiry,
-    edit_guest_limit: Option<Entity<InputState>>,
+    edit: LinkEditState,
     publications: Vec<WorkspacePublicationItem>,
     titles: BTreeMap<ItemId, String>,
     message: Option<(SharedString, bool)>,
@@ -41,9 +38,7 @@ impl<B: Manage> WorkspaceSharingPanel<B> {
             workspace,
             links: Vec::new(),
             can_share: false,
-            editing_link: None,
-            edit_expiry: EditExpiry::Never,
-            edit_guest_limit: None,
+            edit: LinkEditState::default(),
             publications: Vec::new(),
             titles: BTreeMap::new(),
             message: None,
@@ -117,45 +112,31 @@ impl<B: Manage> WorkspaceSharingPanel<B> {
     }
 
     fn start_edit_link(&mut self, link: &LinkItem, window: &mut Window, cx: &mut Context<Self>) {
-        let current_limit = link.guest_limit.map(|n| n.to_string()).unwrap_or_default();
-        self.editing_link = Some(link.link);
-        self.edit_expiry = if link.expires.is_some() {
-            EditExpiry::Keep
-        } else {
-            EditExpiry::Never
-        };
-        let input = self
-            .edit_guest_limit
-            .get_or_insert_with(|| {
-                cx.new(|cx| InputState::new(window, cx).placeholder(tr("share.guest_limit_none")))
-            })
-            .clone();
-        input.update(cx, |state, cx| state.set_value(current_limit, window, cx));
+        self.edit.start(link, window, cx);
         self.message = None;
         cx.notify();
     }
 
     fn save_edit_link(&mut self, link_id: ItemId, cx: &mut Context<Self>) {
         let Some(existing) = self.links.iter().find(|item| item.link == link_id).cloned() else {
-            self.editing_link = None;
+            self.edit.link = None;
             cx.notify();
             return;
         };
-        let guest_limit = match parse_edit_guest_limit(&existing, &self.edit_guest_limit, cx) {
-            Ok(limit) => limit,
+        let (expires, guest_limit) = match self.edit.parse(&existing, cx) {
+            Ok(values) => values,
             Err(message) => {
                 self.message = Some((message, true));
                 cx.notify();
                 return;
             }
         };
-        let expires = self.edit_expiry.resolve(existing.expires);
         let reply = self
             .backend
             .change_share_link(self.workspace, link_id, expires, guest_limit);
         settle(self, cx, reply, |this, result, cx| match result {
             Ok(()) => {
-                this.editing_link = None;
+                this.edit.link = None;
                 this.message = Some((tr("share.link_updated"), false));
                 this.refresh(cx);
             }
@@ -272,10 +253,8 @@ impl<B: Manage> Render for WorkspaceSharingPanel<B> {
                 }
                 let detail = meta.join(" · ");
                 let title_for_revoke = title.clone();
-                let is_editing = self.editing_link == Some(link_id);
+                let is_editing = self.edit.link == Some(link_id);
                 let link_for_edit = link.clone();
-                let is_named = link.invitee_name.is_some();
-                let has_existing_expiry = link.expires.is_some();
                 let row = h_flex()
                     .id(("ws-share-link", idx))
                     .justify_between()
@@ -335,97 +314,23 @@ impl<B: Manage> Render for WorkspaceSharingPanel<B> {
                     .gap_1()
                     .child(row)
                     .when(is_editing, |this| {
-                        let mut expiry_choices: Vec<(EditExpiry, SharedString)> = Vec::new();
-                        if has_existing_expiry {
-                            expiry_choices.push((EditExpiry::Keep, tr("share.keep_expiry")));
-                        }
-                        expiry_choices.push((EditExpiry::Never, tr("share.expires_never")));
-                        expiry_choices.push((EditExpiry::Days(1), tr("share.expires_day")));
-                        expiry_choices.push((EditExpiry::Days(7), tr("share.expires_week")));
-                        expiry_choices.push((EditExpiry::Days(30), tr("share.expires_month")));
-                        let selected = self.edit_expiry;
-                        this.child(
-                            v_flex()
-                                .id(("ws-edit-share-link-form", idx))
-                                .gap_2()
-                                .p_3()
-                                .rounded(theme.radius)
-                                .border_1()
-                                .border_color(theme.border)
-                                .bg(theme.secondary.opacity(0.2))
-                                .child(
-                                    v_flex()
-                                        .gap_1()
-                                        .child(
-                                            Label::new(tr("share.expiry"))
-                                                .text_xs()
-                                                .text_color(muted),
-                                        )
-                                        .child(h_flex().gap_1().flex_wrap().children(
-                                            expiry_choices.into_iter().enumerate().map(
-                                                |(opt_idx, (choice, label))| {
-                                                    let button = Button::new((
-                                                        "ws-edit-link-expiry",
-                                                        opt_idx,
-                                                    ))
-                                                    .small()
-                                                    .label(label)
-                                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                                        this.edit_expiry = choice;
-                                                        cx.notify();
-                                                    }));
-                                                    if selected == choice {
-                                                        button.primary()
-                                                    } else {
-                                                        button.outline()
-                                                    }
-                                                },
-                                            ),
-                                        )),
-                                )
-                                .when(!is_named, |this| {
-                                    this.when_some(self.edit_guest_limit.clone(), |this, input| {
-                                        this.child(
-                                            v_flex()
-                                                .gap_1()
-                                                .child(
-                                                    Label::new(tr("share.guest_limit"))
-                                                        .text_xs()
-                                                        .text_color(muted),
-                                                )
-                                                .child(
-                                                    Input::new(&input)
-                                                        .id("ws-edit-link-guest-limit")
-                                                        .aria_label(tr("share.guest_limit")),
-                                                ),
-                                        )
-                                    })
-                                })
-                                .child(
-                                    h_flex()
-                                        .justify_end()
-                                        .gap_2()
-                                        .child(
-                                            Button::new("ws-cancel-edit-link")
-                                                .small()
-                                                .ghost()
-                                                .label(tr("common.cancel"))
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.editing_link = None;
-                                                    cx.notify();
-                                                })),
-                                        )
-                                        .child(
-                                            Button::new("ws-save-edit-link")
-                                                .small()
-                                                .primary()
-                                                .label(tr("common.save"))
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.save_edit_link(link_id, cx)
-                                                })),
-                                        ),
-                                ),
-                        )
+                        this.child(self.edit.render_form(
+                            "ws-",
+                            idx,
+                            link,
+                            LinkEditActions {
+                                on_expiry: |this: &mut Self, choice, cx| {
+                                    this.edit.expiry = choice;
+                                    cx.notify();
+                                },
+                                on_cancel: |this: &mut Self, cx| {
+                                    this.edit.link = None;
+                                    cx.notify();
+                                },
+                                on_save: Self::save_edit_link,
+                            },
+                            cx,
+                        ))
                     })
                     .into_any_element()
             })
@@ -448,7 +353,7 @@ impl<B: Manage> Render for WorkspaceSharingPanel<B> {
                 } else {
                     tr("workspace_sharing.unlisted")
                 };
-                let resource_id = refmd_web_api::decode_id(&pub_item.resource).map(ItemId);
+                let resource_id = refmd_model::decode_id(&pub_item.resource).map(ItemId);
                 let title_for_withdraw = title.clone();
                 h_flex()
                     .id(("ws-publication", idx))

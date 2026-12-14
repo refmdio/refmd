@@ -63,7 +63,7 @@ pub fn watch<B: Hooks, T: super::text_input::TextInput>(
                 let range = state.selected_range();
                 (
                     typed_wiki_open(&value, range.clone()),
-                    this.core_plugins.slash_commands && typed_slash_open(&value, range),
+                    this.features.slash_commands && typed_slash_open(&value, range),
                 )
             } else {
                 (false, false)
@@ -168,7 +168,7 @@ impl<B: Hooks> Workbench<B> {
         );
     }
 
-    /// Opens the slash-command picker when `CorePluginId::SlashCommands` is
+    /// Opens the slash-command picker when `FeatureId::SlashCommands` is
     /// enabled, replacing `replace_back` bytes before the caret with the
     /// selected snippet.
     pub fn open_slash_palette(
@@ -177,10 +177,10 @@ impl<B: Hooks> Workbench<B> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.core_plugins.slash_commands {
+        if !self.features.slash_commands {
             return;
         }
-        let entries = super::core_plugins::slash_suggestions("")
+        let entries = super::features::slash_suggestions("")
             .into_iter()
             .map(|s| {
                 (
@@ -191,8 +191,8 @@ impl<B: Hooks> Workbench<B> {
             })
             .collect();
         self.show_choice_picker(
-            tr("core_plugins.slash_commands"),
-            tr("core_plugins.slash_commands_hint"),
+            tr("features.slash_commands"),
+            tr("features.slash_commands_hint"),
             entries,
             Rc::new(move |this, snippet, window, cx| {
                 this.insert_text_at_caret(&snippet, replace_back, window, cx)

@@ -18,17 +18,17 @@ pub fn commands<T: Transport>(workbench: &Bench<T>, cx: &App) -> Vec<ClientComma
     let mut commands = shared_commands(
         workbench,
         PaletteHandlers {
-            share: panels::open_sharing,
-            history: panels::open_history,
+            share: Workbench::share_target,
+            history: Workbench::open_history,
             attach_file: panels::attach_file,
-            members: panels::open_members,
-            show_trash: panels::show_trash,
-            account: panels::open_devices,
+            members: Workbench::open_members,
+            show_trash: Workbench::show_trash,
+            account: Workbench::open_account,
             plugins: workbench
                 .backend
                 .plugin_admin()
                 .is_some()
-                .then_some(panels::open_plugins),
+                .then_some(Workbench::open_plugins),
         },
         cx,
     );

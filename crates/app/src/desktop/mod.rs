@@ -4,7 +4,9 @@ pub mod appearance;
 pub mod attachments;
 pub mod backend;
 pub mod enroll;
+pub(crate) mod fetch;
 pub(crate) mod fonts;
+pub(crate) mod git_sync;
 pub mod manage;
 pub mod notifications;
 pub mod nvim;
@@ -257,6 +259,27 @@ impl RefmdApp {
         }
     }
 
+    /// Clears every session-scoped global and cached directory/renderer when
+    /// leaving an active session or resetting an account.
+    fn clear_session_state(
+        &self,
+        server: &str,
+        account: Option<refmd_engine::Id>,
+        clear_account_appearance: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        attachments::clear_open_directory(cx);
+        preview::Renderers::clear_global(cx);
+        workbench::clear_nvim_home();
+        crate::shared::workbench::clear_session_globals(window, cx);
+        if clear_account_appearance
+            && let Some(account) = account
+        {
+            appearance::clear_account(&self.platform, server, &account);
+        }
+    }
+
     /// Shows the screen of a device waiting to be added to its account.
     pub fn show_enroll(
         &mut self,
@@ -274,13 +297,7 @@ impl RefmdApp {
                     EnrollEvent::Cancel => {
                         let server = backend.label().to_owned();
                         let account = backend.account();
-                        attachments::clear_open_directory(cx);
-                        preview::Renderers::clear_global(cx);
-                        workbench::clear_nvim_home();
-                        crate::shared::workbench::clear_session_globals(window, cx);
-                        if let Some(account) = account {
-                            appearance::clear_account(&this.platform, &server, &account);
-                        }
+                        this.clear_session_state(&server, account, true, window, cx);
                         if let Some(session) = backend.take_session() {
                             let _ = session.sign_out();
                         }
@@ -288,6 +305,8 @@ impl RefmdApp {
                     }
                     EnrollEvent::Reset(display_name) => {
                         let server = backend.label().to_owned();
+                        let account = backend.account();
+                        this.clear_session_state(&server, account, true, window, cx);
                         let Some(session) = backend.take_session() else {
                             return;
                         };
@@ -364,13 +383,7 @@ impl RefmdApp {
                     let account = backend.account();
                     let session = backend.take_session();
                     drop(backend);
-                    attachments::clear_open_directory(cx);
-                    preview::Renderers::clear_global(cx);
-                    workbench::clear_nvim_home();
-                    crate::shared::workbench::clear_session_globals(window, cx);
-                    if let Some(account) = account {
-                        appearance::clear_account(&this.platform, &server, &account);
-                    }
+                    this.clear_session_state(&server, account, true, window, cx);
                     choose_language(&this.platform, None);
                     if let Some(session) = session
                         && let Err(error) = session.sign_out()
@@ -385,18 +398,12 @@ impl RefmdApp {
                 }
                 WorkbenchEvent::SwitchAccount => {
                     drop(backend.take_session());
-                    attachments::clear_open_directory(cx);
-                    preview::Renderers::clear_global(cx);
-                    workbench::clear_nvim_home();
-                    crate::shared::workbench::clear_session_globals(window, cx);
+                    this.clear_session_state(&server, None, false, window, cx);
                     this.show_sign_in(Some(server), None, window, cx);
                 }
                 WorkbenchEvent::SignInAgain => {
                     drop(backend.take_session());
-                    attachments::clear_open_directory(cx);
-                    preview::Renderers::clear_global(cx);
-                    workbench::clear_nvim_home();
-                    crate::shared::workbench::clear_session_globals(window, cx);
+                    this.clear_session_state(&server, None, false, window, cx);
                     this.show_sign_in(
                         Some(server),
                         Some(tr("app.sign_in_expired").to_string()),
@@ -409,13 +416,7 @@ impl RefmdApp {
                     let account = backend.account();
                     let session = backend.take_session();
                     drop(backend);
-                    attachments::clear_open_directory(cx);
-                    preview::Renderers::clear_global(cx);
-                    workbench::clear_nvim_home();
-                    crate::shared::workbench::clear_session_globals(window, cx);
-                    if let Some(account) = account {
-                        appearance::clear_account(&this.platform, &server, &account);
-                    }
+                    this.clear_session_state(&server, account, true, window, cx);
                     let Some(session) = session else {
                         this.show_sign_in(Some(server), None, window, cx);
                         return;
