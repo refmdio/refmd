@@ -1085,7 +1085,7 @@ impl Render for Preview {
                     .id("preview-content")
                     .test_support()
                     .w_full()
-                    .max_w(rems(super::panes::READABLE))
+                    .max_w(rems(super::panes::READABLE_WITH_MARGINS))
                     .px_8()
                     .pb_8()
                     .themed(&content_chain("preview"), cx)

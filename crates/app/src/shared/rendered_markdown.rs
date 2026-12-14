@@ -19,17 +19,17 @@ use gpui_kit::{
 /// rendered and raw states causes zero vertical layout jump.
 pub fn unit_typography(style: ActiveBlockStyle) -> (Rems, Rems, FontWeight) {
     match style {
-        ActiveBlockStyle::Heading(1) => (rems(1.75), rems(2.35), FontWeight::BOLD),
-        ActiveBlockStyle::Heading(2) => (rems(1.4), rems(1.95), FontWeight::BOLD),
-        ActiveBlockStyle::Heading(3) => (rems(1.18), rems(1.65), FontWeight::SEMIBOLD),
-        ActiveBlockStyle::Heading(4) => (rems(1.08), rems(1.55), FontWeight::SEMIBOLD),
-        ActiveBlockStyle::Heading(5) => (rems(1.02), rems(1.5), FontWeight::SEMIBOLD),
-        ActiveBlockStyle::Heading(_) => (rems(0.95), rems(1.45), FontWeight::SEMIBOLD),
+        ActiveBlockStyle::Heading(1) => (rems(1.618), rems(1.618 * 1.15), FontWeight::BOLD),
+        ActiveBlockStyle::Heading(2) => (rems(1.462), rems(1.462 * 1.21), FontWeight::SEMIBOLD),
+        ActiveBlockStyle::Heading(3) => (rems(1.318), rems(1.318 * 1.27), FontWeight::SEMIBOLD),
+        ActiveBlockStyle::Heading(4) => (rems(1.188), rems(1.188 * 1.33), FontWeight::SEMIBOLD),
+        ActiveBlockStyle::Heading(5) => (rems(1.076), rems(1.076 * 1.39), FontWeight::SEMIBOLD),
+        ActiveBlockStyle::Heading(_) => (rems(1.0), rems(1.45), FontWeight::SEMIBOLD),
         ActiveBlockStyle::Code | ActiveBlockStyle::Table | ActiveBlockStyle::FrontMatter => {
             (rems(0.875), rems(1.45), FontWeight::NORMAL)
         }
         ActiveBlockStyle::Quote | ActiveBlockStyle::Body => {
-            (rems(1.0), rems(1.6), FontWeight::NORMAL)
+            (rems(1.0), rems(1.55), FontWeight::NORMAL)
         }
     }
 }

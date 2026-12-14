@@ -1119,7 +1119,7 @@ impl<B: Backend> Render for DocumentEditor<B> {
         let column = v_flex()
             .size_full()
             .min_h_0()
-            .max_w(rems(super::panes::READABLE))
+            .max_w(rems(super::panes::READABLE_WITH_MARGINS))
             .px_8()
             .pt_8()
             .pb_2()
@@ -1334,9 +1334,9 @@ pub fn title_field(title: &Entity<InputState>, editable: bool) -> Input {
         .appearance(false)
         // As tall as a line of its text, so that descenders show, and a
         // target of at least 24 pixels (WCAG 2.5.8).
-        .h(rems(1.618 * 1.3))
+        .h(rems(1.618 * 1.2))
         .text_size(rems(1.618))
-        .line_height(relative(1.3))
+        .line_height(relative(1.15))
         .font_weight(FontWeight::BOLD)
         .aria_label(tr("editor.title"))
 }

@@ -27,8 +27,16 @@ use super::workbench::{Hooks, Workbench};
 use crate::i18n::{tr, tr_with};
 use gpui_kit::assets::IconName as Lucide;
 
-/// The widest a document's text is shown, in rem: a readable line length.
+/// The widest a document's text column is shown, in rem (700px at 16px base).
 pub const READABLE: f32 = 43.75;
+
+/// Horizontal margin on each side of the document column, in rem (32px at 16px base).
+pub const DOCUMENT_MARGIN_X: f32 = 2.0;
+
+/// Outer box max-width for padded document columns so the inner text column
+/// reaches the full [`READABLE`] width (`700px` content + `32px` margins on
+/// each side under border-box sizing).
+pub const READABLE_WITH_MARGINS: f32 = READABLE + DOCUMENT_MARGIN_X * 2.0;
 
 /// The height of a tab and the widest a tab is, in rem.
 const TAB_HEIGHT: f32 = 2.125;
