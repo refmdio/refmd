@@ -2138,6 +2138,7 @@ fn enables_builtin_git_sync_feature_and_persists_workspace_config(cx: &mut TestA
         folder: String::new(),
         username: None,
         host_key_fingerprint: None,
+        ..Config::default()
     }
     .validated()
     .unwrap();

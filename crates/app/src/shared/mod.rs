@@ -22,6 +22,7 @@ pub mod enrollment;
 pub mod export_context;
 pub mod forks;
 pub mod git_sync;
+pub mod git_sync_targets;
 pub mod history;
 pub mod icons;
 pub mod incompatible;

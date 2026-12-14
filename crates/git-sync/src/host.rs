@@ -27,7 +27,11 @@ pub struct DocumentInfo {
 pub struct FolderInfo {
     pub workspace: String,
     pub folder: String,
+    #[serde(default)]
+    pub parent: Option<String>,
     pub path: String,
+    #[serde(default)]
+    pub title: String,
 }
 
 /// An HTTPS request to a Git remote.

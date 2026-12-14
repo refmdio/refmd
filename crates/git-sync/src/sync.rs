@@ -58,6 +58,7 @@ pub struct ConflictDoc {
 /// Zero-network inspection of local pending changes and unresolved conflicts.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WorkspaceInspection {
+    pub tracked_count: usize,
     pub changes: Vec<PendingChange>,
     pub conflicts: Vec<ConflictDoc>,
 }
@@ -123,19 +124,144 @@ fn is_markdown_document(kind: Option<&str>) -> bool {
     matches!(kind, None | Some("" | "markdown"))
 }
 
+/// Evaluated workspace selection scope for a single inspection or sync run.
+#[derive(Clone, Debug, Default)]
+struct WorkspaceScope {
+    selective: bool,
+    explicitly_included_docs: BTreeSet<String>,
+    selected_docs: BTreeSet<String>,
+    all_docs: BTreeSet<String>,
+    selected_folder_paths: Vec<Vec<String>>,
+}
+
+impl WorkspaceScope {
+    async fn load(
+        host: &mut dyn Host,
+        config: Option<&Config>,
+        workspace: &str,
+        docs: &[DocumentInfo],
+    ) -> Result<Self, GitError> {
+        let mut all_docs = BTreeSet::new();
+        for info in docs {
+            if info.workspace == workspace && is_markdown_document(info.kind.as_deref()) {
+                all_docs.insert(info.document.clone());
+            }
+        }
+        let Some(cfg) = config.filter(|c| c.is_selective()) else {
+            return Ok(Self {
+                selective: false,
+                selected_docs: all_docs.clone(),
+                all_docs,
+                ..Self::default()
+            });
+        };
+
+        let mut folder_parents: BTreeMap<String, Option<String>> = BTreeMap::new();
+        let mut selected_folder_paths: Vec<Vec<String>> = Vec::new();
+        if !cfg.included_folders.is_empty()
+            && let Some(folders) = host.folders(workspace).await?
+        {
+            for folder in folders {
+                if folder.workspace != workspace {
+                    continue;
+                }
+                if cfg.included_folders.contains(&folder.folder) {
+                    let segments: Vec<String> = folder
+                        .path
+                        .split('/')
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                        .collect();
+                    if !segments.is_empty() {
+                        selected_folder_paths.push(segments);
+                    }
+                }
+                folder_parents.insert(folder.folder, folder.parent);
+            }
+        }
+
+        let mut selected_docs = BTreeSet::new();
+        for info in docs {
+            if info.workspace != workspace || !is_markdown_document(info.kind.as_deref()) {
+                continue;
+            }
+            if cfg.includes_document(&info.document, info.parent.as_deref(), &folder_parents) {
+                selected_docs.insert(info.document.clone());
+            }
+        }
+
+        Ok(Self {
+            selective: true,
+            explicitly_included_docs: cfg.included_documents.clone().unwrap_or_default(),
+            selected_docs,
+            all_docs,
+            selected_folder_paths,
+        })
+    }
+
+    fn includes_local(&self, document_id: &str) -> bool {
+        !self.selective || self.selected_docs.contains(document_id)
+    }
+
+    fn folder_segments_selected(&self, folders: &[String]) -> bool {
+        self.selected_folder_paths.iter().any(|prefix| {
+            folders.len() >= prefix.len() && folders[..prefix.len()] == prefix[..]
+        })
+    }
+
+    /// Whether a previously tracked `state.files` entry is currently in scope.
+    ///
+    /// Existing workspace notes that were unchecked in the tree dialog return
+    /// `false` so they are left untouched on both RefMD and Git instead of
+    /// being deleted from the repository.
+    fn tracks_file_state(&self, file: &FileState) -> bool {
+        if !self.selective {
+            return true;
+        }
+        if self.all_docs.contains(&file.document) {
+            return self.selected_docs.contains(&file.document);
+        }
+        if self.explicitly_included_docs.contains(&file.document) {
+            return true;
+        }
+        let mut parts: Vec<String> = file.location.split('/').map(str::to_owned).collect();
+        parts.pop();
+        self.folder_segments_selected(&parts)
+    }
+
+    /// Whether a newly seen remote `.md` file path should be imported into
+    /// RefMD. In selective mode only files inside a selected folder are
+    /// imported; unrelated remote `.md` files (such as `README.md`) are
+    /// preserved untouched in Git.
+    fn includes_remote_path(&self, remote_path: &str) -> bool {
+        if !self.selective {
+            return true;
+        }
+        let folders = folder_titles(remote_path);
+        self.folder_segments_selected(&folders)
+    }
+}
+
 /// Inspects local documents against the last synchronized state without making
 /// any network requests.
 pub async fn inspect_workspace(
     host: &mut dyn Host,
+    config: Option<&Config>,
     state: &State,
     workspace: &str,
 ) -> WorkspaceInspection {
     let Ok(docs) = host.documents(Some(workspace)).await else {
         return WorkspaceInspection::default();
     };
+    let Ok(scope) = WorkspaceScope::load(host, config, workspace, &docs).await else {
+        return WorkspaceInspection::default();
+    };
     let mut locals: BTreeMap<String, Local> = BTreeMap::new();
     for info in docs {
-        if info.workspace != workspace || !is_markdown_document(info.kind.as_deref()) {
+        if info.workspace != workspace
+            || !is_markdown_document(info.kind.as_deref())
+            || !scope.includes_local(&info.document)
+        {
             continue;
         }
         if let Ok(text) = host.document_text(&info.document).await {
@@ -145,8 +271,12 @@ pub async fn inspect_workspace(
     }
 
     let mut tracked_by_doc: BTreeMap<&str, (&str, &FileState)> = BTreeMap::new();
+    let mut tracked_count = 0usize;
     for (path, file) in &state.files {
-        tracked_by_doc.insert(file.document.as_str(), (path.as_str(), file));
+        if scope.tracks_file_state(file) {
+            tracked_by_doc.insert(file.document.as_str(), (path.as_str(), file));
+            tracked_count += 1;
+        }
     }
 
     let mut changes = Vec::new();
@@ -190,7 +320,7 @@ pub async fn inspect_workspace(
     }
 
     for (path, file) in &state.files {
-        if !locals.contains_key(&file.document) {
+        if scope.tracks_file_state(file) && !locals.contains_key(&file.document) {
             changes.push(PendingChange {
                 kind: "D",
                 path: path.clone(),
@@ -202,7 +332,11 @@ pub async fn inspect_workspace(
 
     changes.sort_by(|a, b| a.path.cmp(&b.path));
     conflicts.sort_by(|a, b| a.path.cmp(&b.path));
-    WorkspaceInspection { changes, conflicts }
+    WorkspaceInspection {
+        tracked_count,
+        changes,
+        conflicts,
+    }
 }
 
 /// Resolves all conflict markers in `document` by keeping `side` (`Ours` = RefMD
@@ -317,10 +451,15 @@ async fn run(
     let mut remote = Remote::from_config(&config, secret)?;
     let (head, session) = remote.branch(host, &config.branch).await?;
 
-    // The workspace's Markdown documents.
+    // The workspace's Markdown documents within the configured sync scope.
+    let all_docs = host.documents(Some(workspace)).await?;
+    let scope = WorkspaceScope::load(host, Some(&config), workspace, &all_docs).await?;
     let mut locals: BTreeMap<String, Local> = BTreeMap::new();
-    for info in host.documents(Some(workspace)).await? {
-        if info.workspace != workspace || !is_markdown_document(info.kind.as_deref()) {
+    for info in all_docs {
+        if info.workspace != workspace
+            || !is_markdown_document(info.kind.as_deref())
+            || !scope.includes_local(&info.document)
+        {
             continue;
         }
         let text = host.document_text(&info.document).await?;
@@ -334,7 +473,7 @@ async fn run(
         .map(|hex| ObjectId::from_hex(hex.as_bytes()))
         .transpose()?;
     let remote_moved = head != base_commit;
-    let local_moved = local_changes(&state, &locals);
+    let local_moved = local_changes(&state, &locals, &scope);
     let existing_conflict_docs: Vec<String> = locals
         .values()
         .filter(|l| has_conflict_markers(&l.text))
@@ -384,6 +523,7 @@ async fn run(
     };
     let plan = plan(PlanContext {
         state: &state,
+        scope: &scope,
         locals: &locals,
         remote_files: &remote_files,
         store: &mut store,
@@ -402,11 +542,11 @@ async fn run(
             .values()
             .any(|planned| has_conflict_markers(&planned.text));
 
-    // The files of the new tree: everything that is not a document, and the
-    // documents as planned.
+    // The files of the new tree: everything that is not a document, remote
+    // Markdown files outside the selected scope, and the documents as planned.
     let mut files: BTreeMap<String, File> = remote_files
         .iter()
-        .filter(|(path, _)| document_title(path).is_none())
+        .filter(|(path, _)| document_title(path).is_none() || plan.preserved_remote.contains(*path))
         .map(|(path, file)| (path.clone(), file.clone()))
         .collect();
     let mut created = Vec::new();
@@ -431,7 +571,11 @@ async fn run(
         .count();
     let removed_files = remote_files
         .keys()
-        .filter(|path| document_title(path).is_some() && !plan.files.contains_key(*path))
+        .filter(|path| {
+            document_title(path).is_some()
+                && !plan.files.contains_key(*path)
+                && !plan.preserved_remote.contains(*path)
+        })
         .count();
 
     // Commit and push when allowed, needed, and no conflicts are unresolved.
@@ -500,7 +644,7 @@ async fn run(
     let pushed_to_remote = outcome.pushed.is_some();
 
     // Apply the repository's changes to the documents.
-    let mut new_files = BTreeMap::new();
+    let mut new_files = plan.retained_state;
     let mut created_documents = Vec::new();
     let mut folders = Folders::default();
     for (path, planned) in plan.files {
@@ -705,16 +849,22 @@ impl Folders {
     }
 }
 
-/// Whether the documents differ from the last synchronization.
-fn local_changes(state: &State, locals: &BTreeMap<String, Local>) -> bool {
+/// Whether the in-scope documents differ from the last synchronization.
+fn local_changes(
+    state: &State,
+    locals: &BTreeMap<String, Local>,
+    scope: &WorkspaceScope,
+) -> bool {
     let bound: BTreeSet<&str> = state
         .files
         .values()
+        .filter(|file| scope.tracks_file_state(file))
         .map(|file| file.document.as_str())
         .collect();
     let changed = state
         .files
         .values()
+        .filter(|file| scope.tracks_file_state(file))
         .any(|file| match locals.get(&file.document) {
             Some(local) => local.blob.to_hex() != file.blob || local.info.path != file.location,
             None => true,
@@ -729,6 +879,12 @@ fn local_changes(state: &State, locals: &BTreeMap<String, Local>) -> bool {
 struct Plan {
     files: BTreeMap<String, Planned>,
     excluded: BTreeSet<String>,
+    /// Remote `.md` paths outside the active selection that must be preserved
+    /// untouched in the Git tree.
+    preserved_remote: BTreeSet<String>,
+    /// Previously tracked `state.files` entries outside the active selection,
+    /// retained so re-selecting them later keeps their 3-way merge base.
+    retained_state: BTreeMap<String, FileState>,
 }
 
 /// Retrieves the content of base blobs, fetching the base commit once if the
@@ -775,6 +931,7 @@ fn remote_text(store: &Store, id: ObjectId) -> Result<String, GitError> {
 
 struct PlanContext<'a> {
     state: &'a State,
+    scope: &'a WorkspaceScope,
     locals: &'a BTreeMap<String, Local>,
     remote_files: &'a BTreeMap<String, File>,
     store: &'a mut Store,
@@ -788,6 +945,7 @@ struct PlanContext<'a> {
 async fn plan(ctx: PlanContext<'_>) -> Result<Plan, GitError> {
     let PlanContext {
         state,
+        scope,
         locals,
         remote_files,
         store,
@@ -799,6 +957,8 @@ async fn plan(ctx: PlanContext<'_>) -> Result<Plan, GitError> {
     } = ctx;
     let mut files: BTreeMap<String, Planned> = BTreeMap::new();
     let mut excluded = state.excluded.clone();
+    let mut preserved_remote: BTreeSet<String> = BTreeSet::new();
+    let mut retained_state: BTreeMap<String, FileState> = BTreeMap::new();
     let mut claimed = Claimed::default();
     let remote_documents: BTreeMap<&String, ObjectId> = remote_files
         .iter()
@@ -807,17 +967,19 @@ async fn plan(ctx: PlanContext<'_>) -> Result<Plan, GitError> {
         .collect();
     let mut handled_remote: BTreeSet<String> = BTreeSet::new();
 
-    // Paths that bound documents keep, and new files in the repository, are
-    // claimed before new documents choose theirs.
+    // Paths that bound documents keep, preserved unselected paths, and new
+    // files in the repository, are claimed before new documents choose theirs.
     let bound_documents: BTreeSet<&str> = state
         .files
         .values()
+        .filter(|file| scope.tracks_file_state(file))
         .map(|file| file.document.as_str())
         .collect();
     for (path, file) in &state.files {
-        if locals
-            .get(&file.document)
-            .is_some_and(|local| local.info.path == file.location)
+        if !scope.tracks_file_state(file)
+            || locals
+                .get(&file.document)
+                .is_some_and(|local| local.info.path == file.location)
         {
             claimed.claim(path);
         }
@@ -830,6 +992,14 @@ async fn plan(ctx: PlanContext<'_>) -> Result<Plan, GitError> {
 
     // Documents bound at the last synchronization.
     for (base_path, file) in &state.files {
+        if !scope.tracks_file_state(file) {
+            if remote_documents.contains_key(base_path) {
+                handled_remote.insert(base_path.clone());
+                preserved_remote.insert(base_path.clone());
+            }
+            retained_state.insert(base_path.clone(), file.clone());
+            continue;
+        }
         let base_blob = ObjectId::from_hex(file.blob.as_bytes())?;
         let local = locals
             .get(&file.document)
@@ -975,12 +1145,17 @@ async fn plan(ctx: PlanContext<'_>) -> Result<Plan, GitError> {
         );
     }
 
-    // Files added in the repository become documents.
+    // Files added in the repository become documents (when inside the active
+    // sync scope; out-of-scope remote files are preserved verbatim in Git).
     for (path, id) in &remote_documents {
         if handled_remote.contains(*path)
             || files.contains_key(*path)
             || state.files.contains_key(*path)
         {
+            continue;
+        }
+        if !scope.includes_remote_path(path) {
+            preserved_remote.insert((*path).clone());
             continue;
         }
         let Ok(text) = remote_text(store, *id) else {
@@ -998,7 +1173,12 @@ async fn plan(ctx: PlanContext<'_>) -> Result<Plan, GitError> {
             },
         );
     }
-    Ok(Plan { files, excluded })
+    Ok(Plan {
+        files,
+        excluded,
+        preserved_remote,
+        retained_state,
+    })
 }
 
 /// Edits a document from `old` to `new`, replacing only the part between
@@ -1058,5 +1238,184 @@ mod tests {
         assert!(!is_markdown_document(Some("folder")));
         assert!(!is_markdown_document(Some("org.refmd.canvas/canvas")));
         assert!(!is_markdown_document(Some("org.refmd.bases/base")));
+    }
+
+    fn block_on<F: std::future::Future>(future: F) -> F::Output {
+        let mut future = std::pin::pin!(future);
+        let waker = std::task::Waker::noop();
+        let mut cx = std::task::Context::from_waker(waker);
+        match future.as_mut().poll(&mut cx) {
+            std::task::Poll::Ready(out) => out,
+            std::task::Poll::Pending => panic!("stub test future unexpectedly yielded Pending"),
+        }
+    }
+
+    #[test]
+    fn selective_scope_inspects_only_selected_documents_and_folders() {
+        use crate::host::{FolderInfo, HostFuture, HttpRequest, HttpResponse};
+
+        struct StubHost {
+            docs: Vec<DocumentInfo>,
+            folders: Vec<FolderInfo>,
+            texts: BTreeMap<String, String>,
+        }
+
+        impl Host for StubHost {
+            fn documents<'a>(
+                &'a mut self,
+                _workspace: Option<&'a str>,
+            ) -> HostFuture<'a, Vec<DocumentInfo>> {
+                let docs = self.docs.clone();
+                Box::pin(async move { Ok(docs) })
+            }
+            fn document_text<'a>(&'a mut self, document: &'a str) -> HostFuture<'a, String> {
+                let text = self.texts.get(document).cloned().unwrap_or_default();
+                Box::pin(async move { Ok(text) })
+            }
+            fn folders<'a>(
+                &'a mut self,
+                _workspace: &'a str,
+            ) -> HostFuture<'a, Option<Vec<FolderInfo>>> {
+                let folders = self.folders.clone();
+                Box::pin(async move { Ok(Some(folders)) })
+            }
+            fn create_folder<'a>(
+                &'a mut self,
+                _: &'a str,
+                _: Option<&'a str>,
+                _: &'a str,
+            ) -> HostFuture<'a, String> {
+                Box::pin(async { unreachable!() })
+            }
+            fn create_document<'a>(
+                &'a mut self,
+                _: &'a str,
+                _: Option<&'a str>,
+                _: &'a str,
+                _: &'a str,
+            ) -> HostFuture<'a, String> {
+                Box::pin(async { unreachable!() })
+            }
+            fn edit_document<'a>(
+                &'a mut self,
+                _: &'a str,
+                _: usize,
+                _: usize,
+                _: &'a str,
+            ) -> HostFuture<'a, ()> {
+                Box::pin(async { Ok(()) })
+            }
+            fn data_get<'a>(&'a mut self, _: &'a str) -> HostFuture<'a, Value> {
+                Box::pin(async { Ok(Value::Null) })
+            }
+            fn data_set<'a>(&'a mut self, _: &'a str, _: &'a Value) -> HostFuture<'a, ()> {
+                Box::pin(async { Ok(()) })
+            }
+            fn fetch<'a>(&'a mut self, _: &'a HttpRequest) -> HostFuture<'a, HttpResponse> {
+                Box::pin(async { unreachable!() })
+            }
+            fn credential<'a>(&'a mut self, _: &'a str) -> HostFuture<'a, Option<String>> {
+                Box::pin(async { Ok(None) })
+            }
+            fn set_credential<'a>(
+                &'a mut self,
+                _: &'a str,
+                _: Option<&'a str>,
+            ) -> HostFuture<'a, ()> {
+                Box::pin(async { Ok(()) })
+            }
+            fn notify<'a>(&'a mut self, _: &'a str, _: &'a str) -> HostFuture<'a, ()> {
+                Box::pin(async { Ok(()) })
+            }
+            fn now(&mut self) -> Option<i64> {
+                Some(1)
+            }
+        }
+
+        let mut host = StubHost {
+            folders: vec![
+                FolderInfo {
+                    workspace: "ws".into(),
+                    folder: "ws.f1".into(),
+                    parent: None,
+                    path: "Notes".into(),
+                    title: "Notes".into(),
+                },
+                FolderInfo {
+                    workspace: "ws".into(),
+                    folder: "ws.f2".into(),
+                    parent: Some("ws.f1".into()),
+                    path: "Notes/Deep".into(),
+                    title: "Deep".into(),
+                },
+            ],
+            docs: vec![
+                DocumentInfo {
+                    workspace: "ws".into(),
+                    document: "ws.d1".into(),
+                    parent: None,
+                    path: "Picked".into(),
+                    title: "Picked".into(),
+                    kind: Some("markdown".into()),
+                },
+                DocumentInfo {
+                    workspace: "ws".into(),
+                    document: "ws.d2".into(),
+                    parent: None,
+                    path: "Skipped".into(),
+                    title: "Skipped".into(),
+                    kind: Some("markdown".into()),
+                },
+                DocumentInfo {
+                    workspace: "ws".into(),
+                    document: "ws.d3".into(),
+                    parent: Some("ws.f2".into()),
+                    path: "Notes/Deep/Nested".into(),
+                    title: "Nested".into(),
+                    kind: Some("markdown".into()),
+                },
+            ],
+            texts: BTreeMap::from([
+                ("ws.d1".into(), "one".into()),
+                ("ws.d2".into(), "two".into()),
+                ("ws.d3".into(), "three".into()),
+            ]),
+        };
+
+        // Previously synced `ws.d2`, now unchecked -> must NOT appear as deleted (`D`).
+        let mut state = State::default();
+        state.files.insert(
+            "Skipped.md".into(),
+            FileState {
+                blob: blob_id("two").to_hex(),
+                document: "ws.d2".into(),
+                location: "Skipped".into(),
+            },
+        );
+        let cfg = Config {
+            url: "https://example.com/org/repo.git".into(),
+            branch: "main".into(),
+            included_documents: Some(BTreeSet::from(["ws.d1".into()])),
+            included_folders: BTreeSet::from(["ws.f1".into()]),
+            ..Config::default()
+        };
+
+        let inspection = block_on(inspect_workspace(&mut host, Some(&cfg), &state, "ws"));
+        assert_eq!(inspection.tracked_count, 0);
+        let paths: Vec<(&str, &str)> = inspection
+            .changes
+            .iter()
+            .map(|c| (c.kind, c.path.as_str()))
+            .collect();
+        assert_eq!(paths, vec![("A", "Notes/Deep/Nested.md"), ("A", "Picked.md")]);
+
+        // Scope also filters remote paths: inside `Notes` is included, `README.md` is not.
+        let docs = host.docs.clone();
+        let scope = block_on(WorkspaceScope::load(&mut host, Some(&cfg), "ws", &docs)).unwrap();
+        assert!(scope.includes_remote_path("Notes/FromGit.md"));
+        assert!(scope.includes_remote_path("Notes/Deep/Sub.md"));
+        assert!(!scope.includes_remote_path("README.md"));
+        assert!(!scope.includes_remote_path("Other/Doc.md"));
+        assert!(!scope.tracks_file_state(&state.files["Skipped.md"]));
     }
 }

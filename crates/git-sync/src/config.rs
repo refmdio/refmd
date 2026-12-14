@@ -44,6 +44,17 @@ pub struct Config {
     /// workspace's encrypted plugin data so all devices verify the same host.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_key_fingerprint: Option<String>,
+    /// Selected workspace document IDs (`"{workspace}.{resource}"`) when
+    /// synchronizing a subset of the workspace. `None` (with empty
+    /// [`Self::included_folders`]) synchronizes the entire workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub included_documents: Option<BTreeSet<String>>,
+    /// Selected workspace folder IDs (`"{workspace}.{folder}"`) when
+    /// synchronizing a subset of the workspace. Any Markdown document inside a
+    /// selected folder (at any depth, including newly created notes) is
+    /// synchronized.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub included_folders: BTreeSet<String>,
 }
 
 fn default_branch() -> String {
@@ -176,7 +187,61 @@ impl Config {
             .host_key_fingerprint
             .map(|fp| fp.trim().to_owned())
             .filter(|fp| !fp.is_empty());
+        self.included_folders = self
+            .included_folders
+            .into_iter()
+            .map(|id| id.trim().to_owned())
+            .filter(|id| !id.is_empty())
+            .collect();
+        self.included_documents = self.included_documents.map(|docs| {
+            docs.into_iter()
+                .map(|id| id.trim().to_owned())
+                .filter(|id| !id.is_empty())
+                .collect()
+        });
+        if !self.included_folders.is_empty() && self.included_documents.is_none() {
+            self.included_documents = Some(BTreeSet::new());
+        }
         Ok(self)
+    }
+
+    /// Whether synchronization is restricted to a selected subset of workspace
+    /// folders and documents (as opposed to the entire workspace).
+    pub fn is_selective(&self) -> bool {
+        self.included_documents.is_some() || !self.included_folders.is_empty()
+    }
+
+    /// Returns whether a Markdown document with `document_id` and direct folder
+    /// `parent_id` is within this configuration's synchronization scope.
+    pub fn includes_document(
+        &self,
+        document_id: &str,
+        parent_id: Option<&str>,
+        folder_parents: &BTreeMap<String, Option<String>>,
+    ) -> bool {
+        if !self.is_selective() {
+            return true;
+        }
+        if self
+            .included_documents
+            .as_ref()
+            .is_some_and(|docs| docs.contains(document_id))
+        {
+            return true;
+        }
+        let mut current = parent_id;
+        let mut depth = 0usize;
+        while let Some(folder_id) = current {
+            if self.included_folders.contains(folder_id) {
+                return true;
+            }
+            depth += 1;
+            if depth > 64 {
+                break;
+            }
+            current = folder_parents.get(folder_id).and_then(Option::as_deref);
+        }
+        false
     }
 
     /// Parses the validated repository URL into an HTTPS or SSH target.
@@ -327,6 +392,7 @@ mod tests {
             folder: "/docs//notes/".into(),
             username: Some(" ".into()),
             host_key_fingerprint: None,
+            ..Config::default()
         }
         .validated()
         .unwrap();
@@ -421,5 +487,50 @@ mod tests {
             }
         );
         assert_eq!(config.auth(None), Auth::None);
+    }
+
+    #[test]
+    fn selective_scope_matches_documents_and_nested_folders_and_defaults_to_all() {
+        let legacy: Config = serde_json::from_str(
+            r#"{"url":"https://example.com/org/repo.git","branch":"main","folder":""}"#,
+        )
+        .unwrap();
+        assert!(!legacy.is_selective());
+        let parents = BTreeMap::from([
+            ("ws.f1".to_owned(), None),
+            ("ws.f2".to_owned(), Some("ws.f1".to_owned())),
+            ("ws.other".to_owned(), None),
+        ]);
+        assert!(legacy.includes_document("ws.d1", None, &parents));
+
+        let selective = Config {
+            url: "https://example.com/org/repo.git".into(),
+            branch: "main".into(),
+            included_documents: Some(BTreeSet::from(["ws.d_root".to_owned()])),
+            included_folders: BTreeSet::from(["ws.f1".to_owned()]),
+            ..Config::default()
+        }
+        .validated()
+        .unwrap();
+        assert!(selective.is_selective());
+        assert!(selective.includes_document("ws.d_root", None, &parents));
+        assert!(selective.includes_document("ws.d_in_f1", Some("ws.f1"), &parents));
+        assert!(selective.includes_document("ws.d_in_f2", Some("ws.f2"), &parents));
+        assert!(!selective.includes_document("ws.d_other", Some("ws.other"), &parents));
+        assert!(!selective.includes_document("ws.d_unselected", None, &parents));
+
+        // Folder-only config normalizes `included_documents` to `Some({})`.
+        let folder_only = Config {
+            url: "https://example.com/org/repo.git".into(),
+            branch: "main".into(),
+            included_folders: BTreeSet::from(["ws.f1".to_owned()]),
+            ..Config::default()
+        }
+        .validated()
+        .unwrap();
+        assert!(folder_only.is_selective());
+        assert_eq!(folder_only.included_documents, Some(BTreeSet::new()));
+        assert!(folder_only.includes_document("ws.d_in_f1", Some("ws.f1"), &parents));
+        assert!(!folder_only.includes_document("ws.d_root", None, &parents));
     }
 }

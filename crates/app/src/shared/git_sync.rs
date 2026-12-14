@@ -27,6 +27,9 @@ use refmd_git_sync::GitError;
 use serde_json::{Value, json};
 
 use crate::i18n::{tr, tr_with};
+use crate::shared::git_sync_targets::{
+    TargetSelection, TargetTree, open_target_picker_dialog, tree_button_icon,
+};
 use crate::shared::model::ItemId;
 use crate::shared::workbench::{Hooks, Workbench, notify};
 
@@ -317,7 +320,7 @@ async fn load_workspace_state(host: &mut dyn Host, workspace: &str) -> Result<Lo
         ..Config::default()
     });
     let tz_offset_minutes = host.time_offset_minutes();
-    let inspection = inspect_workspace(host, &data.state, workspace).await;
+    let inspection = inspect_workspace(host, Some(&config), &data.state, workspace).await;
     let commit_short = data
         .state
         .commit
@@ -328,7 +331,7 @@ async fn load_workspace_state(host: &mut dyn Host, workspace: &str) -> Result<Lo
         .synced_at
         .or((data.state.time > 0).then_some(data.state.time))
         .map(|ts| format_timestamp(ts, tz_offset_minutes));
-    let tracked_count = data.state.files.len();
+    let tracked_count = inspection.tracked_count;
     let excluded_count = data.state.excluded.len();
     let has_secret = host.credential(&credential_name(workspace)).await?.is_some();
     let ssh_public_key = host
@@ -359,7 +362,8 @@ pub struct GitSyncSettingsView<B: Hooks> {
     workspace: Option<ItemId>,
     url: Entity<InputState>,
     branch: Entity<InputState>,
-    folder: Entity<InputState>,
+    repo_folder: String,
+    selection: TargetSelection,
     username: Entity<InputState>,
     secret: Entity<InputState>,
     host_key_fingerprint: Entity<InputState>,
@@ -398,7 +402,6 @@ impl<B: Hooks> GitSyncSettingsView<B> {
             s.set_value("main", window, cx);
             s
         });
-        let folder = cx.new(|cx| InputState::new(window, cx).placeholder("notes"));
         let username = cx.new(|cx| InputState::new(window, cx));
         let secret = cx.new(|cx| InputState::new(window, cx).masked(true));
         let host_key_fingerprint =
@@ -419,7 +422,8 @@ impl<B: Hooks> GitSyncSettingsView<B> {
             workspace,
             url,
             branch,
-            folder,
+            repo_folder: String::new(),
+            selection: TargetSelection::all(),
             username,
             secret,
             host_key_fingerprint,
@@ -495,11 +499,121 @@ impl<B: Hooks> GitSyncSettingsView<B> {
         Config {
             url: self.url.read(cx).value().to_string(),
             branch: self.branch.read(cx).value().to_string(),
-            folder: self.folder.read(cx).value().to_string(),
+            folder: self.repo_folder.clone(),
             username: Some(self.username.read(cx).value().to_string()),
             host_key_fingerprint: Some(self.host_key_fingerprint.read(cx).value().to_string()),
+            included_documents: self.selection.included_documents.clone(),
+            included_folders: self.selection.included_folders.clone(),
         }
         .validated()
+    }
+
+    fn target_tree(&self, cx: &App) -> TargetTree {
+        let Some(ws) = self.workspace else {
+            return TargetTree::default();
+        };
+        let Some(wb) = self.workbench.upgrade() else {
+            return TargetTree::default();
+        };
+        TargetTree::from_documents(ws, &wb.read(cx).documents)
+    }
+
+    fn open_target_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let tree = self.target_tree(cx);
+        let initial = self.selection.clone();
+        let this = cx.entity().downgrade();
+        open_target_picker_dialog(
+            tree,
+            initial,
+            move |selection, window, cx| {
+                this.update(cx, |this, cx| {
+                    this.apply_target_selection(selection, window, cx)
+                })
+                .ok();
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn apply_target_selection(
+        &mut self,
+        selection: TargetSelection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.selection = selection;
+        let Some((ws, mut host)) = self.host(cx) else {
+            cx.notify();
+            return;
+        };
+        let ws_id = ws.encode();
+        if let Ok(config) = self.current_config(cx) {
+            if self.busy {
+                cx.notify();
+                return;
+            }
+            let secret = self.secret.read(cx).value().to_string();
+            self.busy = true;
+            self.status = None;
+            cx.notify();
+            cx.spawn_in(window, async move |this, cx| {
+                let res = Self::persist_config(host.as_mut(), &ws_id, &config, &secret).await;
+                let state = if res.is_ok() {
+                    load_workspace_state(host.as_mut(), &ws_id).await.ok()
+                } else {
+                    None
+                };
+                let _ = this.update_in(cx, |this, window, cx| {
+                    this.busy = false;
+                    match res {
+                        Ok(wrote_secret) => {
+                            if wrote_secret {
+                                this.secret.update(cx, |s, cx| s.set_value("", window, cx));
+                            }
+                            if let Some(state) = state {
+                                this.apply_loaded(state, true, window, cx);
+                            }
+                            this.status = Some((
+                                tr("git_sync.status_targets_updated").to_string(),
+                                false,
+                            ));
+                        }
+                        Err(msg) => this.status = Some((msg, true)),
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        } else {
+            let draft_config = Config {
+                included_documents: self.selection.included_documents.clone(),
+                included_folders: self.selection.included_folders.clone(),
+                ..Config::default()
+            };
+            cx.notify();
+            cx.spawn_in(window, async move |this, cx| {
+                let data: Data = host
+                    .data_get(&ws_id)
+                    .await
+                    .ok()
+                    .and_then(|v| serde_json::from_value(v).ok())
+                    .unwrap_or_default();
+                let inspection =
+                    inspect_workspace(host.as_mut(), Some(&draft_config), &data.state, &ws_id)
+                        .await;
+                let _ = this.update_in(cx, |this, _, cx| {
+                    this.tracked_count = inspection.tracked_count;
+                    this.pending_changes = inspection.changes;
+                    this.conflicts = inspection.conflicts;
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
     }
 
     fn apply_loaded(&mut self, state: LoadedState, populate_inputs: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -511,7 +625,8 @@ impl<B: Hooks> GitSyncSettingsView<B> {
                 state.config.branch.clone()
             };
             self.branch.update(cx, |s, cx| s.set_value(branch, window, cx));
-            self.folder.update(cx, |s, cx| s.set_value(state.config.folder.clone(), window, cx));
+            self.repo_folder = state.config.folder.clone();
+            self.selection = TargetSelection::from_config(&state.config);
             self.username.update(cx, |s, cx| {
                 s.set_value(state.config.username.clone().unwrap_or_default(), window, cx)
             });
@@ -1326,6 +1441,8 @@ impl<B: Hooks> Render for GitSyncSettingsView<B> {
             tr("git_sync.username")
         };
 
+        let target_summary = self.target_tree(cx).summary(&self.selection);
+
         let mut repo_section = v_flex()
             .gap_3()
             .pt_3()
@@ -1338,18 +1455,47 @@ impl<B: Hooks> Render for GitSyncSettingsView<B> {
                     .child(tr("git_sync.section_repo")),
             )
             .child(field_row(tr("git_sync.url"), self.url.clone(), cx))
+            .child(field_row(tr("git_sync.branch"), self.branch.clone(), cx))
             .child(
-                h_flex()
-                    .gap_3()
+                v_flex()
+                    .gap_1()
                     .child(
                         div()
-                            .flex_1()
-                            .child(field_row(tr("git_sync.branch"), self.branch.clone(), cx)),
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.muted_foreground)
+                            .child(tr("git_sync.targets")),
                     )
                     .child(
-                        div()
-                            .flex_1()
-                            .child(field_row(tr("git_sync.folder"), self.folder.clone(), cx)),
+                        h_flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .px_2p5()
+                            .py_1p5()
+                            .rounded(rems(0.375))
+                            .border_1()
+                            .border_color(theme.border)
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_xs()
+                                    .text_color(theme.foreground)
+                                    .child(target_summary),
+                            )
+                            .child(
+                                Button::new("git-choose-targets")
+                                    .outline()
+                                    .xsmall()
+                                    .disabled(self.busy)
+                                    .icon(tree_button_icon())
+                                    .label(tr("git_sync.choose_targets"))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_target_picker(window, cx)
+                                    })),
+                            ),
                     ),
             )
             .child(field_row(username_label, self.username.clone(), cx))
