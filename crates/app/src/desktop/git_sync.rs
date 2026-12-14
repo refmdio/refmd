@@ -9,10 +9,10 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::sync::{Mutex, Weak};
 
+use super::fetch::{FetchRequest, MAX_BODY, fetch};
 use base64ct::{Base64, Encoding as _};
 use futures::channel::oneshot;
 use refmd_engine::plugin_host::PluginScope;
-use super::fetch::{FetchRequest, MAX_BODY, fetch};
 use refmd_engine::{Engine, Id};
 use refmd_git_sync::GitError;
 use refmd_git_sync::host::{
@@ -39,11 +39,7 @@ impl DesktopGitTransport {
 }
 
 impl GitSyncTransport for DesktopGitTransport {
-    fn engine_call<'a>(
-        &'a mut self,
-        method: &'static str,
-        params: Value,
-    ) -> HostFuture<'a, Value> {
+    fn engine_call<'a>(&'a mut self, method: &'static str, params: Value) -> HostFuture<'a, Value> {
         let engine = self.engine.clone();
         let workspace = self.workspace;
         let on_write = self.on_write.clone();

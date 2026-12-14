@@ -8,11 +8,11 @@
 
 use serde::{Deserialize, Serialize};
 
-
 mod dates;
 mod links;
 mod paths;
 
+use super::model::ItemId;
 pub use dates::{
     DEFAULT_DATE_FORMAT, DEFAULT_TIME_FORMAT, DailyNotesConfig, TemplatesConfig,
     expand_template_at, format_moment_local,
@@ -24,7 +24,6 @@ pub use paths::{
     all_folder_paths, all_note_paths, find_daily_folder_with_config, find_daily_note_with_config,
     find_daily_template_with_config, list_templates,
 };
-use super::model::ItemId;
 
 /// A pinned document bookmark persisted per device.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -41,7 +40,6 @@ pub struct WorkspaceLayoutPreset {
     pub documents: Vec<(ItemId, ItemId)>,
     pub active: Option<(ItemId, ItemId)>,
 }
-
 
 /// Identifiers of built-in RefMD features toggled in Settings → Features.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

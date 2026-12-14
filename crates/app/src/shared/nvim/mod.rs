@@ -280,8 +280,8 @@ impl NvimPlugin {
     /// maps `lua/foo/init.lua` -> `"foo"`, `lua/foo/bar.lua` -> `"foo.bar"`.
     /// Falls back to top-level `*.lua` files when no `lua/` directory exists.
     pub fn from_zip(file_name: &str, bytes: &[u8]) -> Result<Self, String> {
-        let files = read_zip_lua_files(bytes)
-            .map_err(|_| "Could not read ZIP archive.".to_owned())?;
+        let files =
+            read_zip_lua_files(bytes).map_err(|_| "Could not read ZIP archive.".to_owned())?;
         if files.is_empty() {
             return Err("No .lua files found in ZIP archive.".to_owned());
         }

@@ -237,7 +237,9 @@ impl<B: References> Render for DocumentDetails<B> {
                                             .on_click(move |_, window, cx| {
                                                 super::links::activate_tag(&clicked, window, cx);
                                             })
-                                            .child(Tag::secondary().small().child(format!("#{tag}"))),
+                                            .child(
+                                                Tag::secondary().small().child(format!("#{tag}")),
+                                            ),
                                     )
                                     .child(
                                         Button::new(SharedString::from(format!(

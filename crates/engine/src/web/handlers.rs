@@ -254,7 +254,8 @@ pub(super) async fn answer(call: Call, tab_changes: &mut TabChanges) -> Result<R
         } => {
             let (ws_key, res_key) = (workspace.clone(), resource.clone());
             let (workspace, resource) = (id(&workspace)?, id(&resource)?);
-            let reply = change(|engine| engine.set_document_tags(workspace, resource, &tags, now()))?;
+            let reply =
+                change(|engine| engine.set_document_tags(workspace, resource, &tags, now()))?;
             tab_changes.document(ws_key, res_key);
             Ok(reply)
         }
@@ -562,8 +563,7 @@ pub(super) async fn answer(call: Call, tab_changes: &mut TabChanges) -> Result<R
                 None => crate::DeviceAccess::Full,
                 Some(workspaces) => crate::DeviceAccess::Limited(limited_scope(&workspaces, edit)?),
             };
-            let reply =
-                change(|engine| engine.approve_enrollment(request, &emoji, access, now()))?;
+            let reply = change(|engine| engine.approve_enrollment(request, &emoji, access, now()))?;
             tab_changes.account();
             Ok(reply)
         }

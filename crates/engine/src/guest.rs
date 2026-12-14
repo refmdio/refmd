@@ -28,7 +28,9 @@ use zeroize::Zeroizing;
 
 use crate::engine::Status;
 use crate::store::Store;
-use crate::{Changes, DocumentSummary, Error, Scope, SearchHit, counters, document, outbox, secrets};
+use crate::{
+    Changes, DocumentSummary, Error, Scope, SearchHit, counters, document, outbox, secrets,
+};
 
 /// The names of a guest's secrets.
 mod name {

@@ -64,10 +64,10 @@ pub use links::{LinkOptions, LinkSummary};
 pub use members::{Intent, MemberSummary, Rebuilt};
 pub use notifications::{NotificationItem, NotificationKind};
 pub use queries::{DocumentSummary, SearchHit, WorkspaceSummary};
+pub use refmd_model::civil_from_days;
 pub use refmd_protocol::authorization::ShareLevel;
 pub use refmd_protocol::authorization::{Permission, Permissions};
 pub use refmd_protocol::wire::Id;
-pub use refmd_model::civil_from_days;
 pub use settings::{DayBounds, Retention, WorkspaceSettingsSummary};
 pub use tree::ServerRequest;
 

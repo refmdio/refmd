@@ -273,9 +273,7 @@ impl RefmdApp {
         preview::Renderers::clear_global(cx);
         workbench::clear_nvim_home();
         crate::shared::workbench::clear_session_globals(window, cx);
-        if clear_account_appearance
-            && let Some(account) = account
-        {
+        if clear_account_appearance && let Some(account) = account {
             appearance::clear_account(&self.platform, server, &account);
         }
     }

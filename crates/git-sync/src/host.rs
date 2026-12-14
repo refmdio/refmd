@@ -96,7 +96,8 @@ pub type HostFuture<'a, T> = LocalBoxFuture<'a, Result<T, GitError>>;
 
 /// Asynchronous host operations required by [`crate::sync_workspace`].
 pub trait Host {
-    fn documents<'a>(&'a mut self, workspace: Option<&'a str>) -> HostFuture<'a, Vec<DocumentInfo>>;
+    fn documents<'a>(&'a mut self, workspace: Option<&'a str>)
+    -> HostFuture<'a, Vec<DocumentInfo>>;
     fn document_text<'a>(&'a mut self, document: &'a str) -> HostFuture<'a, String>;
     fn folders<'a>(&'a mut self, workspace: &'a str) -> HostFuture<'a, Option<Vec<FolderInfo>>>;
     fn create_folder<'a>(

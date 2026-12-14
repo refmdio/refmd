@@ -431,9 +431,14 @@ pub async fn register_guest(
     renewal: &[u8],
 ) -> Result<Zeroizing<String>, String> {
     let url = Url::parse(&format!("{origin}/api/guests")).map_err(|error| error.to_string())?;
-    let body =
-        crate::channel_wire::register_guest_body(workspace, link, access_token, certificate, renewal)
-            .to_string();
+    let body = crate::channel_wire::register_guest_body(
+        workspace,
+        link,
+        access_token,
+        certificate,
+        renewal,
+    )
+    .to_string();
     let response = http::request(
         "POST",
         &url,

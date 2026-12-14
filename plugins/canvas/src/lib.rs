@@ -281,7 +281,12 @@ impl ViewState {
     }
 
     fn start_editing(&mut self, id: &str) {
-        let Some(node) = self.board.nodes.iter().find(|n| n["id"].as_str() == Some(id)) else {
+        let Some(node) = self
+            .board
+            .nodes
+            .iter()
+            .find(|n| n["id"].as_str() == Some(id))
+        else {
             return;
         };
         if node["type"].as_str().unwrap_or("text") != "text" {
@@ -352,7 +357,11 @@ impl ViewState {
         }
 
         let mut rendered_shapes = Vec::new();
-        let stroke_color = if self.dark_theme { "#cbd5e1" } else { "#334155" };
+        let stroke_color = if self.dark_theme {
+            "#cbd5e1"
+        } else {
+            "#334155"
+        };
         for shape in &self.board.shapes {
             if let Some(pts) = shape["points"].as_array()
                 && let Some(d) = svg_polyline(pts, |wx, wy| self.world_to_screen(wx, wy))
@@ -384,7 +393,11 @@ impl ViewState {
             }));
         }
 
-        let edge_default = if self.dark_theme { "#94a3b8" } else { "#64748b" };
+        let edge_default = if self.dark_theme {
+            "#94a3b8"
+        } else {
+            "#64748b"
+        };
         let mut rendered_edges = Vec::new();
         for edge in &self.board.edges {
             let Some(from_id) = edge["fromNode"].as_str() else {
@@ -427,7 +440,13 @@ impl ViewState {
 
         // Render groups first, then cards/files on top.
         let mut ordered: Vec<&Value> = self.board.nodes.iter().collect();
-        ordered.sort_by_key(|n| if n["type"].as_str() == Some("group") { 0 } else { 1 });
+        ordered.sort_by_key(|n| {
+            if n["type"].as_str() == Some("group") {
+                0
+            } else {
+                1
+            }
+        });
 
         let mut rendered_nodes = Vec::with_capacity(ordered.len());
         for node in ordered {
@@ -460,10 +479,12 @@ impl ViewState {
             }));
         }
 
-        let selected_node = self
-            .selected
-            .as_deref()
-            .and_then(|sid| self.board.nodes.iter().find(|n| n["id"].as_str() == Some(sid)));
+        let selected_node = self.selected.as_deref().and_then(|sid| {
+            self.board
+                .nodes
+                .iter()
+                .find(|n| n["id"].as_str() == Some(sid))
+        });
         let selected_kind = selected_node.and_then(|n| n["type"].as_str());
 
         let q = self.note_filter.trim().to_lowercase();
@@ -723,7 +744,8 @@ impl Plugin for CanvasPlugin {
                                 start_y,
                                 orig_pan,
                             }) => {
-                                state.pan = (orig_pan.0 + (sx - *start_x), orig_pan.1 + (sy - *start_y));
+                                state.pan =
+                                    (orig_pan.0 + (sx - *start_x), orig_pan.1 + (sy - *start_y));
                             }
                             Some(DragMode::MoveNode {
                                 id,
@@ -760,8 +782,10 @@ impl Plugin for CanvasPlugin {
                                 moved,
                             }) => {
                                 let id = id.clone();
-                                let nw = (orig_size.0 + (world.0 - start_world.0)).max(100.0).round();
-                                let nh = (orig_size.1 + (world.1 - start_world.1)).max(64.0).round();
+                                let nw =
+                                    (orig_size.0 + (world.0 - start_world.0)).max(100.0).round();
+                                let nh =
+                                    (orig_size.1 + (world.1 - start_world.1)).max(64.0).round();
                                 if !*moved {
                                     *moved = true;
                                     let snapshot = state.board.clone();
@@ -782,30 +806,28 @@ impl Plugin for CanvasPlugin {
                                 }
                             }
                             Some(DragMode::DrawPen { points })
-                                if points
-                                    .last()
-                                    .is_none_or(|(px, py)| (world.0 - px).hypot(world.1 - py) >= 3.0) =>
+                                if points.last().is_none_or(|(px, py)| {
+                                    (world.0 - px).hypot(world.1 - py) >= 3.0
+                                }) =>
                             {
                                 points.push(world);
                             }
                             Some(DragMode::DrawPen { .. }) | None => {}
                         }
                     }
-                    ("stage", "pointerup") => {
-                        match state.drag.take() {
-                            Some(DragMode::MoveNode { moved: true, .. })
-                            | Some(DragMode::ResizeNode { moved: true, .. }) => {
+                    ("stage", "pointerup") => match state.drag.take() {
+                        Some(DragMode::MoveNode { moved: true, .. })
+                        | Some(DragMode::ResizeNode { moved: true, .. }) => {
+                            mutated = true;
+                        }
+                        Some(DragMode::DrawPen { points }) if points.len() >= 2 => {
+                            state.push_undo();
+                            if state.board.add_pen_stroke(&points).is_some() {
                                 mutated = true;
                             }
-                            Some(DragMode::DrawPen { points }) if points.len() >= 2 => {
-                                state.push_undo();
-                                if state.board.add_pen_stroke(&points).is_some() {
-                                    mutated = true;
-                                }
-                            }
-                            _ => {}
                         }
-                    }
+                        _ => {}
+                    },
                     // Node pointer down: select, connect, or start moving
                     (t, "pointerdown") if t.starts_with("node:") => {
                         let node_id = t["node:".len()..].to_owned();
@@ -995,7 +1017,11 @@ impl Plugin for CanvasPlugin {
                         state.zoom_at(1.2, state.stage_size.0 * 0.5, state.stage_size.1 * 0.5);
                     }
                     ("zoom-out", "click") => {
-                        state.zoom_at(1.0 / 1.2, state.stage_size.0 * 0.5, state.stage_size.1 * 0.5);
+                        state.zoom_at(
+                            1.0 / 1.2,
+                            state.stage_size.0 * 0.5,
+                            state.stage_size.1 * 0.5,
+                        );
                     }
                     ("zoom-reset", "click") => {
                         let factor = 1.0 / state.zoom;

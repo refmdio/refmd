@@ -6,9 +6,12 @@
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use refmd_git_sync::GitError;
 use refmd_git_sync::config::{
     Config, Data, HistoryEntry, RemoteTarget, Settings, credential_name, parse_remote_target,
     ssh_pubkey_credential_name,
@@ -23,7 +26,6 @@ use refmd_git_sync::sync::{
     ConflictDoc, PendingChange, SyncMode, SyncOptions, inspect_workspace,
     resolve_document_conflict, synchronize, synchronize_with,
 };
-use refmd_git_sync::GitError;
 use serde_json::{Value, json};
 
 use crate::i18n::{tr, tr_with};
@@ -47,11 +49,7 @@ const MAX_SHOWN_HISTORY: usize = 10;
 /// and `refmd_git_transport`; Web implements it over the engine worker bridge
 /// and the on-demand `git-transport-worker` (zero-knowledge `/api/git-relay`).
 pub trait GitSyncTransport: 'static {
-    fn engine_call<'a>(
-        &'a mut self,
-        method: &'static str,
-        params: Value,
-    ) -> HostFuture<'a, Value>;
+    fn engine_call<'a>(&'a mut self, method: &'static str, params: Value) -> HostFuture<'a, Value>;
 
     fn fetch<'a>(&'a mut self, request: &'a HttpRequest) -> HostFuture<'a, HttpResponse>;
 
@@ -71,7 +69,10 @@ pub trait GitSyncTransport: 'static {
 pub struct AppGitHost<T: GitSyncTransport>(pub T);
 
 impl<T: GitSyncTransport> Host for AppGitHost<T> {
-    fn documents<'a>(&'a mut self, workspace: Option<&'a str>) -> HostFuture<'a, Vec<DocumentInfo>> {
+    fn documents<'a>(
+        &'a mut self,
+        workspace: Option<&'a str>,
+    ) -> HostFuture<'a, Vec<DocumentInfo>> {
         let params = match workspace {
             Some(ws) => json!({ "workspace": ws }),
             None => json!({}),
@@ -311,7 +312,10 @@ struct LoadedState {
     tz_offset_minutes: i64,
 }
 
-async fn load_workspace_state(host: &mut dyn Host, workspace: &str) -> Result<LoadedState, GitError> {
+async fn load_workspace_state(
+    host: &mut dyn Host,
+    workspace: &str,
+) -> Result<LoadedState, GitError> {
     let raw = host.data_get(workspace).await?;
     let data: Data = serde_json::from_value(raw).unwrap_or_default();
     let configured = data.config.is_some();
@@ -333,7 +337,10 @@ async fn load_workspace_state(host: &mut dyn Host, workspace: &str) -> Result<Lo
         .map(|ts| format_timestamp(ts, tz_offset_minutes));
     let tracked_count = inspection.tracked_count;
     let excluded_count = data.state.excluded.len();
-    let has_secret = host.credential(&credential_name(workspace)).await?.is_some();
+    let has_secret = host
+        .credential(&credential_name(workspace))
+        .await?
+        .is_some();
     let ssh_public_key = host
         .credential(&ssh_pubkey_credential_name(workspace))
         .await
@@ -394,9 +401,8 @@ impl<B: Hooks> GitSyncSettingsView<B> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let url = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("https://github.com/org/repo.git")
-        });
+        let url =
+            cx.new(|cx| InputState::new(window, cx).placeholder("https://github.com/org/repo.git"));
         let branch = cx.new(|cx| {
             let mut s = InputState::new(window, cx).placeholder("main");
             s.set_value("main", window, cx);
@@ -577,10 +583,8 @@ impl<B: Hooks> GitSyncSettingsView<B> {
                             if let Some(state) = state {
                                 this.apply_loaded(state, true, window, cx);
                             }
-                            this.status = Some((
-                                tr("git_sync.status_targets_updated").to_string(),
-                                false,
-                            ));
+                            this.status =
+                                Some((tr("git_sync.status_targets_updated").to_string(), false));
                         }
                         Err(msg) => this.status = Some((msg, true)),
                     }
@@ -616,23 +620,40 @@ impl<B: Hooks> GitSyncSettingsView<B> {
         }
     }
 
-    fn apply_loaded(&mut self, state: LoadedState, populate_inputs: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn apply_loaded(
+        &mut self,
+        state: LoadedState,
+        populate_inputs: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if populate_inputs {
-            self.url.update(cx, |s, cx| s.set_value(state.config.url.clone(), window, cx));
+            self.url.update(cx, |s, cx| {
+                s.set_value(state.config.url.clone(), window, cx)
+            });
             let branch = if state.config.branch.is_empty() {
                 "main".to_owned()
             } else {
                 state.config.branch.clone()
             };
-            self.branch.update(cx, |s, cx| s.set_value(branch, window, cx));
+            self.branch
+                .update(cx, |s, cx| s.set_value(branch, window, cx));
             self.repo_folder = state.config.folder.clone();
             self.selection = TargetSelection::from_config(&state.config);
             self.username.update(cx, |s, cx| {
-                s.set_value(state.config.username.clone().unwrap_or_default(), window, cx)
+                s.set_value(
+                    state.config.username.clone().unwrap_or_default(),
+                    window,
+                    cx,
+                )
             });
             self.host_key_fingerprint.update(cx, |s, cx| {
                 s.set_value(
-                    state.config.host_key_fingerprint.clone().unwrap_or_default(),
+                    state
+                        .config
+                        .host_key_fingerprint
+                        .clone()
+                        .unwrap_or_default(),
                     window,
                     cx,
                 )
@@ -911,7 +932,12 @@ impl<B: Hooks> GitSyncSettingsView<B> {
         .detach();
     }
 
-    fn generate_ssh_key(&mut self, algorithm: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+    fn generate_ssh_key(
+        &mut self,
+        algorithm: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.busy {
             return;
         }
@@ -1073,8 +1099,8 @@ impl<B: Hooks> GitSyncSettingsView<B> {
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let res = async {
-                let mut data: Data = serde_json::from_value(host.data_get(&ws_id).await?)
-                    .unwrap_or_default();
+                let mut data: Data =
+                    serde_json::from_value(host.data_get(&ws_id).await?).unwrap_or_default();
                 let count = data.state.excluded.len();
                 data.state.excluded.clear();
                 host.data_set(&ws_id, &serde_json::to_value(&data).expect("JSON"))
@@ -1153,41 +1179,39 @@ impl<B: Hooks> Render for GitSyncSettingsView<B> {
             (tr("git_sync.state_unconfigured"), theme.muted_foreground)
         };
 
-        let mut root = v_flex()
-            .gap_4()
-            .child(
-                v_flex()
-                    .gap_1()
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(tr("git_sync.title")),
-                            )
-                            .child(
-                                div()
-                                    .px_2()
-                                    .py_0p5()
-                                    .rounded(rems(0.375))
-                                    .text_xs()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .bg(theme.secondary)
-                                    .text_color(state_badge.1)
-                                    .child(state_badge.0),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(tr("git_sync.intro")),
-                    ),
-            );
+        let mut root = v_flex().gap_4().child(
+            v_flex()
+                .gap_1()
+                .child(
+                    h_flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(tr("git_sync.title")),
+                        )
+                        .child(
+                            div()
+                                .px_2()
+                                .py_0p5()
+                                .rounded(rems(0.375))
+                                .text_xs()
+                                .font_weight(FontWeight::MEDIUM)
+                                .bg(theme.secondary)
+                                .text_color(state_badge.1)
+                                .child(state_badge.0),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(tr("git_sync.intro")),
+                ),
+        );
 
         // Status banner
         if let Some((msg, is_error)) = &self.status {
@@ -1197,7 +1221,11 @@ impl<B: Hooks> Render for GitSyncSettingsView<B> {
                     .py_2()
                     .rounded(rems(0.375))
                     .border_1()
-                    .border_color(if *is_error { theme.danger } else { theme.border })
+                    .border_color(if *is_error {
+                        theme.danger
+                    } else {
+                        theme.border
+                    })
                     .bg(if *is_error {
                         theme.danger.opacity(0.08)
                     } else {
@@ -1215,7 +1243,11 @@ impl<B: Hooks> Render for GitSyncSettingsView<B> {
 
         // Summary metrics bar
         if self.configured {
-            let mut summary = h_flex().flex_wrap().gap_4().text_xs().text_color(theme.muted_foreground);
+            let mut summary = h_flex()
+                .flex_wrap()
+                .gap_4()
+                .text_xs()
+                .text_color(theme.muted_foreground);
             if let Some(commit) = &self.commit_short {
                 summary = summary.child(format!("HEAD {commit}"));
             }
@@ -1223,8 +1255,16 @@ impl<B: Hooks> Render for GitSyncSettingsView<B> {
                 summary = summary.child(format!("{}: {last}", tr("git_sync.last_synced")));
             }
             summary = summary
-                .child(format!("{}: {}", tr("git_sync.tracked"), self.tracked_count))
-                .child(format!("{}: {}", tr("git_sync.pending"), self.pending_changes.len()));
+                .child(format!(
+                    "{}: {}",
+                    tr("git_sync.tracked"),
+                    self.tracked_count
+                ))
+                .child(format!(
+                    "{}: {}",
+                    tr("git_sync.pending"),
+                    self.pending_changes.len()
+                ));
             if self.excluded_count > 0 {
                 summary = summary.child(format!(
                     "{}: {}",
@@ -1326,9 +1366,9 @@ impl<B: Hooks> Render for GitSyncSettingsView<B> {
                     .small()
                     .disabled(self.busy)
                     .label(tr("git_sync.trust_host"))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.trust_pending_host_key(window, cx)
-                    })),
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.trust_pending_host_key(window, cx)),
+                    ),
             );
             root = root.child(card);
         }
@@ -1599,9 +1639,9 @@ impl<B: Hooks> Render for GitSyncSettingsView<B> {
                     .small()
                     .disabled(self.busy)
                     .label(tr("git_sync.include"))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.reexport_excluded(window, cx)
-                    })),
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.reexport_excluded(window, cx)),
+                    ),
             );
         }
         repo_section = repo_section.child(footer_buttons);
@@ -1620,7 +1660,12 @@ impl<B: Hooks> Render for GitSyncSettingsView<B> {
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(tr("git_sync.section_changes")),
                 );
-            for (idx, ch) in self.pending_changes.iter().take(MAX_SHOWN_CHANGES).enumerate() {
+            for (idx, ch) in self
+                .pending_changes
+                .iter()
+                .take(MAX_SHOWN_CHANGES)
+                .enumerate()
+            {
                 let doc_opt = ch.document.clone();
                 changes = changes.child(
                     h_flex()

@@ -788,7 +788,8 @@ fn build_wasi_imports() -> Result<Object, PluginError> {
                 let Some(memory) = worker_memory() else {
                     return errno::FAULT;
                 };
-                let Ok(iov_bytes) = read(&memory, iovs_ptr as u32, (count * 8) as u32, MAX_IOVS * 8)
+                let Ok(iov_bytes) =
+                    read(&memory, iovs_ptr as u32, (count * 8) as u32, MAX_IOVS * 8)
                 else {
                     return errno::FAULT;
                 };
@@ -799,12 +800,8 @@ fn build_wasi_imports() -> Result<Object, PluginError> {
                         continue;
                     }
                     let safe_len = len.min(crate::wasi::MAX_IOV_SLICE_BYTES as u32);
-                    let Ok(slice) = read(
-                        &memory,
-                        ptr,
-                        safe_len,
-                        crate::wasi::MAX_IOV_SLICE_BYTES,
-                    ) else {
+                    let Ok(slice) = read(&memory, ptr, safe_len, crate::wasi::MAX_IOV_SLICE_BYTES)
+                    else {
                         return errno::FAULT;
                     };
                     collected.extend_from_slice(&slice);

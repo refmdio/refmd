@@ -330,7 +330,12 @@ mod tests {
             state.error.as_deref(),
             Some("有効な PDF ファイルではありません。")
         );
-        assert!(state.view("ja")["data"]["pages"].as_array().unwrap().is_empty());
+        assert!(
+            state.view("ja")["data"]["pages"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]

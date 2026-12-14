@@ -10,9 +10,7 @@ pub mod model;
 
 use std::collections::HashMap;
 
-use refmd_plugin_sdk::host::{
-    self, CreateDocument, DocumentQuery, EditDocument, OpenTarget,
-};
+use refmd_plugin_sdk::host::{self, CreateDocument, DocumentQuery, EditDocument, OpenTarget};
 use refmd_plugin_sdk::{Error, Plugin};
 use serde_json::{Value, json};
 

@@ -259,9 +259,8 @@ impl CanvasDoc {
     pub fn delete_node(&mut self, id: &str) -> bool {
         let before = self.nodes.len();
         self.nodes.retain(|n| n["id"].as_str() != Some(id));
-        self.edges.retain(|e| {
-            e["fromNode"].as_str() != Some(id) && e["toNode"].as_str() != Some(id)
-        });
+        self.edges
+            .retain(|e| e["fromNode"].as_str() != Some(id) && e["toNode"].as_str() != Some(id));
         self.nodes.len() != before
     }
 

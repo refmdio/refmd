@@ -1029,7 +1029,6 @@ pub fn text_view(
     view
 }
 
-
 mod protected;
 pub use protected::*;
 

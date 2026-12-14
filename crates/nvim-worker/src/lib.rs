@@ -138,18 +138,21 @@ mod tests {
     #[test]
     fn vfs_normalizes_paths_and_lists_entries() {
         assert_eq!(normalize("/a//b/./c/../d"), "a/b/d");
-        assert_eq!(join_path("home/.config", "../.local/share"), "home/.local/share");
+        assert_eq!(
+            join_path("home/.config", "../.local/share"),
+            "home/.local/share"
+        );
 
         let mut vfs = Vfs::new();
         assert!(vfs.is_dir("home/.config/nvim"));
-        vfs.write_file("home/.config/nvim/init.lua", b"vim.o.number = true".to_vec());
+        vfs.write_file(
+            "home/.config/nvim/init.lua",
+            b"vim.o.number = true".to_vec(),
+        );
         assert!(vfs.is_file("home/.config/nvim/init.lua"));
         assert_eq!(vfs.file_len("home/.config/nvim/init.lua"), Some(19));
 
-        assert!(vfs.rename(
-            "home/.config/nvim/init.lua",
-            "home/.config/nvim/backup.lua"
-        ));
+        assert!(vfs.rename("home/.config/nvim/init.lua", "home/.config/nvim/backup.lua"));
         assert!(!vfs.is_file("home/.config/nvim/init.lua"));
         assert_eq!(
             vfs.read_file("home/.config/nvim/backup.lua"),

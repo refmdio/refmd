@@ -136,16 +136,16 @@ pub fn split_frontmatter(source: &str) -> FrontmatterSplit<'_> {
         Some(rest) => ("\u{feff}", rest, '\u{feff}'.len_utf8()),
         None => ("", source, 0),
     };
-    let (line_ending, open_len, rest_after_open) = if let Some(rest) = content.strip_prefix("---\r\n")
-    {
-        ("\r\n", 5usize, Some(rest))
-    } else if let Some(rest) = content.strip_prefix("---\n") {
-        ("\n", 4usize, Some(rest))
-    } else if content.contains("\r\n") {
-        ("\r\n", 0usize, None)
-    } else {
-        ("\n", 0usize, None)
-    };
+    let (line_ending, open_len, rest_after_open) =
+        if let Some(rest) = content.strip_prefix("---\r\n") {
+            ("\r\n", 5usize, Some(rest))
+        } else if let Some(rest) = content.strip_prefix("---\n") {
+            ("\n", 4usize, Some(rest))
+        } else if content.contains("\r\n") {
+            ("\r\n", 0usize, None)
+        } else {
+            ("\n", 0usize, None)
+        };
 
     if let Some(rest) = rest_after_open {
         let mut offset = 0usize;

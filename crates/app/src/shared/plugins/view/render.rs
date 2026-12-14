@@ -1505,9 +1505,7 @@ impl PluginView {
                         let pressed = key_name(&event.keystroke);
                         // N20: Never allow any fullscreen plugin view to hijack
                         // Escape and trap the user inside fullscreen.
-                        if this.place == "fullscreen"
-                            && pressed.eq_ignore_ascii_case("escape")
-                        {
+                        if this.place == "fullscreen" && pressed.eq_ignore_ascii_case("escape") {
                             return;
                         }
                         if keys.iter().any(|key| key.eq_ignore_ascii_case(&pressed)) {

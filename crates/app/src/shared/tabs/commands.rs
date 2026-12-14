@@ -262,9 +262,7 @@ impl<B: Hooks> Workbench<B> {
                 | Command::InsertCurrentDate
                 | Command::InsertCurrentTime => self.features.templates,
                 Command::OpenDailyNote => self.features.daily_notes,
-                Command::GitSyncNow | Command::GitConfigure => {
-                    self.features.git_sync && !guest
-                }
+                Command::GitSyncNow | Command::GitConfigure => self.features.git_sync && !guest,
                 Command::ExtractToNewNote | Command::MergeWithDocument => {
                     self.features.note_composer
                 }

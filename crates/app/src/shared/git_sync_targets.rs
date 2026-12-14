@@ -236,7 +236,11 @@ impl TargetTree {
 
     /// Returns `(selected_markdown_docs, total_markdown_docs)` across the whole
     /// workspace (`folder_id = None`) or beneath `folder_id`.
-    pub fn doc_counts(&self, selection: &TargetSelection, folder_id: Option<&str>) -> (usize, usize) {
+    pub fn doc_counts(
+        &self,
+        selection: &TargetSelection,
+        folder_id: Option<&str>,
+    ) -> (usize, usize) {
         let mut selected = 0usize;
         let mut total = 0usize;
         let roots: &[String] = match folder_id {
@@ -362,11 +366,8 @@ impl TargetTree {
                 .count();
             if folder_count > 0 {
                 let folders_s = folder_count.to_string();
-                return tr_with(
-                    "git_sync.targets_folders_only",
-                    &[("folders", &folders_s)],
-                )
-                .to_string();
+                return tr_with("git_sync.targets_folders_only", &[("folders", &folders_s)])
+                    .to_string();
             }
             return tr("git_sync.targets_none").to_string();
         }
@@ -789,14 +790,15 @@ pub fn open_target_picker_dialog(
                 .footer(
                     DialogFooter::new()
                         .child(
-                            DialogClose::new()
-                                .trigger(|button| button.label(tr("common.cancel"))),
+                            DialogClose::new().trigger(|button| button.label(tr("common.cancel"))),
                         )
-                        .child(DialogAction::new().child(
-                            Button::new("git-targets-apply")
-                                .primary()
-                                .label(tr("git_sync.targets_apply")),
-                        )),
+                        .child(
+                            DialogAction::new().child(
+                                Button::new("git-targets-apply")
+                                    .primary()
+                                    .label(tr("git_sync.targets_apply")),
+                            ),
+                        ),
                 )
         }),
     );

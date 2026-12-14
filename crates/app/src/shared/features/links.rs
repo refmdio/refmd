@@ -104,7 +104,6 @@ fn inside_markdown_link(text: &str, start: usize, end: usize) -> bool {
     in_brackets || in_url
 }
 
-
 /// Derives a default title for an extracted note from its first non-empty line.
 pub fn default_extract_title(selection: &str) -> String {
     selection
@@ -116,4 +115,3 @@ pub fn default_extract_title(selection: &str) -> String {
         .map(|line| line.chars().take(60).collect())
         .unwrap_or_else(|| "Extracted note".to_owned())
 }
-

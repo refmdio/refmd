@@ -1040,10 +1040,8 @@ fn features_page<B: Hooks>(workbench: WeakEntity<Workbench<B>>) -> SettingsPage 
                             .accessibility_label(tr(id.title_key()))
                             .on_click(move |checked, window, cx| {
                                 let enabled = *checked;
-                                wb.update(cx, |this, cx| {
-                                    this.set_feature(id, enabled, window, cx)
-                                })
-                                .ok();
+                                wb.update(cx, |this, cx| this.set_feature(id, enabled, window, cx))
+                                    .ok();
                             }),
                     );
                 list = list.child(setting_row(

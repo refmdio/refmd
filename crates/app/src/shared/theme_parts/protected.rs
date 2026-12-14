@@ -488,4 +488,3 @@ pub fn safe_button(
     use gpui_kit::component::button::ButtonVariants as _;
     button.with_variant(safe_variant(kind, cx))
 }
-

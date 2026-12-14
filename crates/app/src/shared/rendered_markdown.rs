@@ -1132,7 +1132,11 @@ fn render_inline_span(
             InlineToken::Code { body, .. } => {
                 let s = out.len();
                 out.push_str(&source[body]);
-                push_highlight(highlights, s..out.len(), merge_highlight(base, palette.code));
+                push_highlight(
+                    highlights,
+                    s..out.len(),
+                    merge_highlight(base, palette.code),
+                );
             }
             InlineToken::InlineFootnote { body, .. } => {
                 let s = out.len();
@@ -1171,7 +1175,11 @@ fn render_inline_span(
                 let label = if alt_str.is_empty() { "image" } else { alt_str };
                 let s = out.len();
                 out.push_str(label);
-                push_highlight(highlights, s..out.len(), merge_highlight(base, palette.code));
+                push_highlight(
+                    highlights,
+                    s..out.len(),
+                    merge_highlight(base, palette.code),
+                );
             }
             InlineToken::Link { label, url, .. } => {
                 let s = out.len();
@@ -1558,10 +1566,7 @@ fn scan_inline(
                 out.push(TextDecoration::new(close, styles.syntax));
             }
             InlineToken::Wikilink {
-                open,
-                pipe,
-                close,
-                ..
+                open, pipe, close, ..
             } => {
                 out.push(TextDecoration::new(open.clone(), styles.syntax));
                 if let Some(pipe_pos) = pipe {

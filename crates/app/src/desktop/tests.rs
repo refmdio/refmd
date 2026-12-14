@@ -2119,7 +2119,12 @@ fn enables_builtin_git_sync_feature_and_persists_workspace_config(cx: &mut TestA
     // Enable FeatureId::GitSync and open its built-in Settings -> Features page.
     cx.update_window(handle, |_, window, cx| {
         workbench.update(cx, |wb, cx| {
-            wb.set_feature(crate::shared::features::FeatureId::GitSync, true, window, cx);
+            wb.set_feature(
+                crate::shared::features::FeatureId::GitSync,
+                true,
+                window,
+                cx,
+            );
             wb.open_feature_settings("feature:git-sync", window, cx);
         });
         window.render_frame(cx);

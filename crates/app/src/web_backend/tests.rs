@@ -1569,9 +1569,7 @@ fn dialogs_are_named_and_take_focus(cx: &mut TestAppContext) {
     // The settings, at the account, where they say the server; the list
     // of pages has focus, and Down shows the next page.
     cx.update_window(handle, |_, window, cx| {
-        workbench.update(cx, |workbench, cx| {
-            workbench.open_account(window, cx)
-        })
+        workbench.update(cx, |workbench, cx| workbench.open_account(window, cx))
     })
     .unwrap();
     cx.run_until_parked();

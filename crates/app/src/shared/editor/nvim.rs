@@ -484,7 +484,8 @@ impl<B: Backend> DocumentEditor<B> {
             return;
         };
         let external_focused = self
-            .nvim.external_focus
+            .nvim
+            .external_focus
             .as_ref()
             .is_some_and(|(outer, input)| outer.is_focused(window) || input.is_focused(window));
         let source_focused =
@@ -623,7 +624,8 @@ impl<B: Backend> DocumentEditor<B> {
                 }
                 crate::shared::nvim::NvimEvent::DisplayMotionRequest(req) => {
                     let target = if external_focused {
-                        self.nvim.external_display_motion
+                        self.nvim
+                            .external_display_motion
                             .as_ref()
                             .and_then(|resolve| {
                                 resolve(&req, &mut self.nvim.display_col_anchor, cx)

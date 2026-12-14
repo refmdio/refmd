@@ -225,10 +225,7 @@ async fn send(request: &FetchRequest) -> Result<FetchResponse, HttpError> {
     })
 }
 
-async fn read_some(
-    stream: &mut Box<dyn Stream>,
-    buffer: &mut [u8],
-) -> Result<usize, HttpError> {
+async fn read_some(stream: &mut Box<dyn Stream>, buffer: &mut [u8]) -> Result<usize, HttpError> {
     match stream.read(buffer).await {
         Ok(read) => Ok(read),
         // Servers often close TLS connections without a close_notify.

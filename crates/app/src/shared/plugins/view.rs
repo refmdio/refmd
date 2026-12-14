@@ -1092,7 +1092,10 @@ impl PluginView {
             )
     }
 
-    fn compute_plugin_display_name(installed: Option<&super::PluginInfo>, plugin_id: &str) -> String {
+    fn compute_plugin_display_name(
+        installed: Option<&super::PluginInfo>,
+        plugin_id: &str,
+    ) -> String {
         let raw_name = installed
             .map(|info| localized(&info.manifest.name))
             .filter(|name| !name.trim().is_empty())

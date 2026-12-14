@@ -261,4 +261,3 @@ pub fn find_daily_template_with_config(
         (lower.contains("daily") || lower.contains("デイリー")).then_some(doc.resource)
     })
 }
-

@@ -350,8 +350,8 @@ pub(super) fn fetch_https(initial_url: &str, accept: &str) -> Result<Vec<u8>, St
         .parse()
         .map_err(|_| "invalid release URL".to_owned())?;
     for _ in 0..5 {
-        let response = refmd_engine::session::run_blocking(super::fetch::fetch(
-            super::fetch::FetchRequest {
+        let response =
+            refmd_engine::session::run_blocking(super::fetch::fetch(super::fetch::FetchRequest {
                 method: "GET".into(),
                 url: url.clone(),
                 headers: vec![
@@ -359,10 +359,9 @@ pub(super) fn fetch_https(initial_url: &str, accept: &str) -> Result<Vec<u8>, St
                     ("User-Agent".into(), USER_AGENT.into()),
                 ],
                 body: Vec::new(),
-            },
-        ))
-        .map_err(|e| e.to_string())?
-        .map_err(|e| e.to_string())?;
+            }))
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
         if matches!(response.status, 301 | 302 | 303 | 307 | 308) {
             let location = response
                 .header("location")

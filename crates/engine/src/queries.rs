@@ -428,9 +428,11 @@ impl Engine {
 
 /// Number of changed documents awaiting FTS5 search indexing in `connection`.
 pub(crate) fn index_pending_count_in(connection: &rusqlite::Connection) -> Result<u64, Error> {
-    Ok(connection.query_row("SELECT count(*) FROM search_pending", [], |row| {
-        row.get::<_, i64>(0)
-    })? as u64)
+    Ok(
+        connection.query_row("SELECT count(*) FROM search_pending", [], |row| {
+            row.get::<_, i64>(0)
+        })? as u64,
+    )
 }
 
 /// Searches documents in `connection` using FTS5 trigram, `#tag`, or short

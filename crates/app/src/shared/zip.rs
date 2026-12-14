@@ -98,9 +98,7 @@ pub fn entries_up_to(bytes: &[u8], max_entries: usize) -> Result<Vec<Entry>, Zip
             .get(at + 46..at + 46 + name_length)
             .ok_or(ZipError::Unreadable)?;
         let name = String::from_utf8(name.to_vec()).map_err(|_| ZipError::Unreadable)?;
-        if name.contains('\\')
-            || name.starts_with('/')
-            || name.split('/').any(|part| part == "..")
+        if name.contains('\\') || name.starts_with('/') || name.split('/').any(|part| part == "..")
         {
             return Err(ZipError::Entry(name));
         }

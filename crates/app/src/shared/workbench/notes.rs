@@ -168,10 +168,8 @@ impl<B: Hooks> Workbench<B> {
         let daily_cfg = self.features.daily_notes_config.clone();
         let templates_cfg = self.features.templates_config.clone();
         let now_ms = crate::shared::text::now_millis() as i64;
-        let today = crate::shared::features::format_moment_local(
-            now_ms,
-            daily_cfg.effective_date_format(),
-        );
+        let today =
+            crate::shared::features::format_moment_local(now_ms, daily_cfg.effective_date_format());
         if let Some(existing) = crate::shared::features::find_daily_note_with_config(
             &self.documents,
             &today,

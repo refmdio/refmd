@@ -1013,12 +1013,14 @@ impl PluginView {
                 )]);
             }
             let row_index = Rc::new(row_index);
-            self.vlists.row_overlay
+            self.vlists
+                .row_overlay
                 .insert(list_id, &item_key, row_index.clone());
             self.sync_row_controls(list_id, &item_key, &parsed, &row_index, window, cx);
             let nodes_rc = Rc::new(parsed);
             let evicted = self
-                .vlists.stores
+                .vlists
+                .stores
                 .borrow_mut()
                 .get_mut(list_id)
                 .map(|store| {

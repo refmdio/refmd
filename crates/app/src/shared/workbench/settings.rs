@@ -150,8 +150,7 @@ impl<B: Hooks> Workbench<B> {
         let reply = self.backend.setting("features");
         crate::shared::backend::settle_in(self, window, cx, reply, |this, result, window, cx| {
             if let Ok(Some(json)) = result
-                && let Ok(parsed) =
-                    serde_json::from_str::<crate::shared::features::Features>(&json)
+                && let Ok(parsed) = serde_json::from_str::<crate::shared::features::Features>(&json)
             {
                 this.features = parsed;
                 this.features_loaded = true;

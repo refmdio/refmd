@@ -13,8 +13,8 @@ use gpui_kit::ListState;
 use serde_json::Value;
 
 use super::super::markup::Node;
-use super::helpers;
 use super::MAX_LIST_ROW_CACHE;
+use super::helpers;
 
 /// Cached parsed nodes for a single `<refmd-list>` row.
 pub(super) struct CachedListRow {

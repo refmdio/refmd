@@ -318,7 +318,12 @@ pub const PREINSTALLED_PLUGINS: &[(&str, &str, bool, Option<bool>)] = &[
     ("refmd_plugin_math", "org.refmd.math", true, None),
     ("refmd_plugin_pdf", "org.refmd.pdf", true, None),
     ("refmd_plugin_converter", "org.refmd.converter", true, None),
-    ("refmd_plugin_journal", "org.refmd.journal", false, Some(true)),
+    (
+        "refmd_plugin_journal",
+        "org.refmd.journal",
+        false,
+        Some(true),
+    ),
     ("refmd_plugin_slides", "org.refmd.slides", false, Some(true)),
     ("refmd_plugin_bases", "org.refmd.bases", false, Some(true)),
     ("refmd_plugin_canvas", "org.refmd.canvas", false, Some(true)),

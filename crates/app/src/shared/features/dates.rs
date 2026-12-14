@@ -292,4 +292,3 @@ pub fn expand_template(template: &str, title: &str, date: &str, time: &str) -> S
         .replace("{{date}}", date)
         .replace("{{time}}", time)
 }
-

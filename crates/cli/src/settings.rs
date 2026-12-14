@@ -441,7 +441,9 @@ fn read_theme_manifest(bytes: &[u8]) -> Result<(String, String), CliError> {
     }
 
     if !has_manifest {
-        return Err(CliError::usage("missing theme.json in .refmd-theme archive"));
+        return Err(CliError::usage(
+            "missing theme.json in .refmd-theme archive",
+        ));
     }
     let manifest_bytes = zip
         .read(&["theme.json".to_owned()])

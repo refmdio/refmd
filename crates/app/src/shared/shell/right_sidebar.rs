@@ -634,18 +634,10 @@ impl<B: Hooks> Workbench<B> {
         }) else {
             return div().into_any_element();
         };
-        let outgoing = crate::shared::features::outgoing_links(
-            &text,
-            workspace,
-            resource,
-            &self.documents,
-        );
-        let unlinked = crate::shared::features::unlinked_mentions(
-            &text,
-            workspace,
-            resource,
-            &self.documents,
-        );
+        let outgoing =
+            crate::shared::features::outgoing_links(&text, workspace, resource, &self.documents);
+        let unlinked =
+            crate::shared::features::unlinked_mentions(&text, workspace, resource, &self.documents);
         let mut out_section = v_flex()
             .gap_1p5()
             .child(crate::shared::workbench::section_heading(

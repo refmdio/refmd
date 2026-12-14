@@ -191,23 +191,25 @@ impl LinkEditState {
                             .text_xs()
                             .text_color(theme.muted_foreground),
                     )
-                    .child(h_flex().gap_1().flex_wrap().children(
-                        expiry_choices.into_iter().enumerate().map(
-                            |(opt_idx, (choice, label))| {
-                                let button = Button::new((expiry_id.clone(), opt_idx))
-                                    .small()
-                                    .label(label)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        on_expiry(this, choice, cx);
-                                    }));
-                                if selected == choice {
-                                    button.primary()
-                                } else {
-                                    button.outline()
-                                }
-                            },
+                    .child(
+                        h_flex().gap_1().flex_wrap().children(
+                            expiry_choices.into_iter().enumerate().map(
+                                |(opt_idx, (choice, label))| {
+                                    let button = Button::new((expiry_id.clone(), opt_idx))
+                                        .small()
+                                        .label(label)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            on_expiry(this, choice, cx);
+                                        }));
+                                    if selected == choice {
+                                        button.primary()
+                                    } else {
+                                        button.outline()
+                                    }
+                                },
+                            ),
                         ),
-                    )),
+                    ),
             )
             .when(!is_named, |this| {
                 this.when_some(self.guest_limit.clone(), |this, input| {

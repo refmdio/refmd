@@ -393,12 +393,16 @@ impl<B: Hooks> Workbench<B> {
             return;
         }
         let reply = self.backend.rename(workspace, folder, name);
-        settle_in(self, window, cx, reply, |this, result, window, cx| {
-            match result {
+        settle_in(
+            self,
+            window,
+            cx,
+            reply,
+            |this, result, window, cx| match result {
                 Ok(()) => this.refresh_lists(cx),
                 Err(error) => super::notify(window, error, cx),
-            }
-        });
+            },
+        );
     }
 
     /// Renders the currently selected folder overview, if any.
@@ -625,17 +629,19 @@ impl<B: Hooks> Workbench<B> {
             || self.workspace_has_permission(document.0, refmd_model::Permission::Publish);
         let mut commands = Vec::new();
         if can_share_or_publish {
-            commands.push(self.share_popover(
-                document,
-                Button::new("share-document")
-                    .ghost()
-                    .small()
-                    .icon(Icon::new(gpui_kit::assets::IconName::Share2))
-                    .tooltip(tr("tree.share"))
-                    .accessibility_label(tr("tree.share")),
-                Anchor::TopRight,
-                cx,
-            ));
+            commands.push(
+                self.share_popover(
+                    document,
+                    Button::new("share-document")
+                        .ghost()
+                        .small()
+                        .icon(Icon::new(gpui_kit::assets::IconName::Share2))
+                        .tooltip(tr("tree.share"))
+                        .accessibility_label(tr("tree.share")),
+                    Anchor::TopRight,
+                    cx,
+                ),
+            );
         }
         commands.push(self.comments_toggle_button(cx));
         commands

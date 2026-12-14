@@ -145,19 +145,18 @@ async fn get_json<T: ApiTransport, R: serde::de::DeserializeOwned>(
         return Err(ApiError::Server(response.status));
     }
     match field {
-        None => serde_json::from_slice(&response.body).map_err(|_| ApiError::Server(response.status)),
+        None => {
+            serde_json::from_slice(&response.body).map_err(|_| ApiError::Server(response.status))
+        }
         Some(key) => {
             let json: serde_json::Value = serde_json::from_slice(&response.body)
                 .map_err(|_| ApiError::Server(response.status))?;
-            serde_json::from_value(json[key].clone())
-                .map_err(|_| ApiError::Server(response.status))
+            serde_json::from_value(json[key].clone()).map_err(|_| ApiError::Server(response.status))
         }
     }
 }
 
-pub async fn sign_out_everywhere<T: ApiTransport>(
-    transport: &T,
-) -> Result<(), ApiError<T::Error>> {
+pub async fn sign_out_everywhere<T: ApiTransport>(transport: &T) -> Result<(), ApiError<T::Error>> {
     let response = send_json(transport, "POST", "/api/sign-out-everywhere", None).await?;
     if (200..300).contains(&response.status) {
         Ok(())
@@ -203,9 +202,7 @@ pub async fn request_password_reset_code<T: ApiTransport>(
     json_action(transport, "POST", "/api/account/password/reset/code", None).await
 }
 
-pub async fn remove_password<T: ApiTransport>(
-    transport: &T,
-) -> Result<(), ApiError<T::Error>> {
+pub async fn remove_password<T: ApiTransport>(transport: &T) -> Result<(), ApiError<T::Error>> {
     json_action(transport, "DELETE", "/api/account/password", None).await
 }
 
@@ -473,8 +470,7 @@ pub async fn held_invitations<T: ApiTransport>(
             items
                 .iter()
                 .filter_map(|item| {
-                    let bytes =
-                        Base64UrlUnpadded::decode_vec(item["invitation"].as_str()?).ok()?;
+                    let bytes = Base64UrlUnpadded::decode_vec(item["invitation"].as_str()?).ok()?;
                     Some((
                         item["email"].as_str()?.to_owned(),
                         decode(&bytes).ok()?,

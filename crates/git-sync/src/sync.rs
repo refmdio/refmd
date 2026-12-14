@@ -204,9 +204,9 @@ impl WorkspaceScope {
     }
 
     fn folder_segments_selected(&self, folders: &[String]) -> bool {
-        self.selected_folder_paths.iter().any(|prefix| {
-            folders.len() >= prefix.len() && folders[..prefix.len()] == prefix[..]
-        })
+        self.selected_folder_paths
+            .iter()
+            .any(|prefix| folders.len() >= prefix.len() && folders[..prefix.len()] == prefix[..])
     }
 
     /// Whether a previously tracked `state.files` entry is currently in scope.
@@ -660,12 +660,7 @@ async fn run(
             None => {
                 let parent = folders.parent(host, workspace, &planned.folders).await?;
                 let document = host
-                    .create_document(
-                        workspace,
-                        parent.as_deref(),
-                        &planned.title,
-                        &planned.text,
-                    )
+                    .create_document(workspace, parent.as_deref(), &planned.title, &planned.text)
                     .await?;
                 outcome.created += 1;
                 created_documents.push(document.clone());
@@ -850,11 +845,7 @@ impl Folders {
 }
 
 /// Whether the in-scope documents differ from the last synchronization.
-fn local_changes(
-    state: &State,
-    locals: &BTreeMap<String, Local>,
-    scope: &WorkspaceScope,
-) -> bool {
+fn local_changes(state: &State, locals: &BTreeMap<String, Local>, scope: &WorkspaceScope) -> bool {
     let bound: BTreeSet<&str> = state
         .files
         .values()
@@ -1407,7 +1398,10 @@ mod tests {
             .iter()
             .map(|c| (c.kind, c.path.as_str()))
             .collect();
-        assert_eq!(paths, vec![("A", "Notes/Deep/Nested.md"), ("A", "Picked.md")]);
+        assert_eq!(
+            paths,
+            vec![("A", "Notes/Deep/Nested.md"), ("A", "Picked.md")]
+        );
 
         // Scope also filters remote paths: inside `Notes` is included, `README.md` is not.
         let docs = host.docs.clone();

@@ -405,9 +405,14 @@ pub async fn register_guest(
     certificate: &[u8],
     renewal: &[u8],
 ) -> Result<Zeroizing<String>, String> {
-    let body =
-        crate::channel_wire::register_guest_body(workspace, link, access_token, certificate, renewal)
-            .to_string();
+    let body = crate::channel_wire::register_guest_body(
+        workspace,
+        link,
+        access_token,
+        certificate,
+        renewal,
+    )
+    .to_string();
     let reply = send(
         "POST",
         "/api/guests",

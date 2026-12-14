@@ -49,11 +49,7 @@ impl<T: Transport> WebGitTransport<T> {
 }
 
 impl<T: Transport> GitSyncTransport for WebGitTransport<T> {
-    fn engine_call<'a>(
-        &'a mut self,
-        method: &'static str,
-        params: Value,
-    ) -> HostFuture<'a, Value> {
+    fn engine_call<'a>(&'a mut self, method: &'static str, params: Value) -> HostFuture<'a, Value> {
         let transport = self.transport.clone();
         let workspace = self.workspace.clone();
         Box::pin(async move {

@@ -217,7 +217,10 @@ impl Remote {
         Ok(response.body)
     }
 
-    async fn upload_advertisement(&mut self, host: &mut dyn Host) -> Result<Advertisement, GitError> {
+    async fn upload_advertisement(
+        &mut self,
+        host: &mut dyn Host,
+    ) -> Result<Advertisement, GitError> {
         let body = self.advertisement(host, "git-upload-pack", true).await?;
         let mut reader = Reader::new(&body);
         skip_service_line(&mut reader)?;
@@ -492,7 +495,8 @@ impl Remote {
         let body = if is_ssh {
             let mut flush = Vec::new();
             pkt::flush(&mut flush);
-            self.ssh_exec(host, "git-receive-pack", false, flush).await?
+            self.ssh_exec(host, "git-receive-pack", false, flush)
+                .await?
         } else {
             self.advertisement(host, "git-receive-pack", false).await?
         };
@@ -527,7 +531,9 @@ impl Remote {
         pkt::flush(&mut request);
         request.extend_from_slice(&pack::write(objects));
         let raw_report = if is_ssh {
-            let stdout = self.ssh_exec(host, "git-receive-pack", false, request).await?;
+            let stdout = self
+                .ssh_exec(host, "git-receive-pack", false, request)
+                .await?;
             skip_first_flush(&stdout)?.to_vec()
         } else {
             let response = self

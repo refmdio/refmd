@@ -227,9 +227,10 @@ impl<B: Hooks> RenderedEditor<B> {
                                                 .spawn(cx, async move |cx| {
                                                     let _ = reply.await;
                                                     if let Some(wb) = workbench {
-                                                        let _ = wb.update_in(cx, |wb, window, cx| {
-                                                            wb.after_plugin_request(window, cx);
-                                                        });
+                                                        let _ =
+                                                            wb.update_in(cx, |wb, window, cx| {
+                                                                wb.after_plugin_request(window, cx);
+                                                            });
                                                     }
                                                 })
                                                 .detach();
