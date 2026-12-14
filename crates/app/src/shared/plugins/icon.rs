@@ -197,31 +197,29 @@ mod tests {
 
     #[test]
     fn svg_icon_store_is_bounded_and_cleared() {
-        super::clear_svg_icons();
+        let mut store = super::SvgIconStore::default();
         let mut first_path = None;
         for i in 0..(super::MAX_SVG_ICONS + 20) {
-            let svg = format!(
+            let path = format!("{}icon-{i}.svg", super::PREFIX);
+            let bytes: std::sync::Arc<[u8]> = format!(
                 r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="{}" height="4"/></svg>"#,
                 i + 1
-            );
-            let PluginIcon::Svg(path) = PluginIcon::parse(&json!(svg)) else {
-                panic!("expected svg icon");
-            };
+            )
+            .into_bytes()
+            .into();
             if first_path.is_none() {
-                first_path = Some(path);
+                first_path = Some(path.clone());
             }
+            store.insert(path, bytes);
         }
         assert!(
-            load(first_path.as_ref().unwrap()).is_none(),
+            !store.entries.contains_key(first_path.as_deref().unwrap()),
             "oldest SVG icon should be evicted past MAX_SVG_ICONS"
         );
-        super::clear_svg_icons();
-        assert!(
-            super::SVG_ICONS
-                .read()
-                .unwrap_or_else(|p| p.into_inner())
-                .entries
-                .is_empty()
-        );
+        assert_eq!(store.entries.len(), super::MAX_SVG_ICONS);
+        store.clear();
+        assert!(store.entries.is_empty());
+        assert!(store.order.is_empty());
+        assert_eq!(store.total_bytes, 0);
     }
 }
