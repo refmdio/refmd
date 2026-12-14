@@ -205,6 +205,9 @@ pub struct Workbench<B: Hooks> {
     pub(crate) pending_plugin_attach: Option<(Entity<super::plugins::view::PluginView>, String)>,
     /// Active attachment upload progress shown as a floating indicator.
     pub(crate) uploading_attachment: Option<UploadingAttachment>,
+    /// Monotonic counter incremented on every remote [`BackendEvent::Changed`],
+    /// allowing open settings views (e.g. Git sync) to reload synced state live.
+    pub(crate) sync_revision: u64,
 }
 
 impl<B: Hooks> EventEmitter<WorkbenchEvent> for Workbench<B> {}
@@ -310,6 +313,7 @@ impl<B: Hooks> Workbench<B> {
             last_emitted_route: None,
             pending_plugin_attach: None,
             uploading_attachment: None,
+            sync_revision: 0,
         };
         if workbench.is_guest() {
             workbench.editing.open_mode = super::layout::OpenMode::Rendered;
@@ -970,6 +974,7 @@ impl<B: Hooks> Workbench<B> {
                 account,
                 ..
             } => {
+                self.sync_revision = self.sync_revision.wrapping_add(1);
                 if doc_only_live {
                     // Live remote typing: pull only the changed document body right
                     // away and coalesce sidebar/title/tab-list checks so the single-

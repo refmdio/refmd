@@ -390,6 +390,9 @@ pub struct GitSyncSettingsView<B: Hooks> {
     status: Option<(String, bool)>,
     busy: bool,
     loaded: bool,
+    last_sync_revision: u64,
+    inputs_dirty: bool,
+    applying_inputs: bool,
     _subs: Vec<Subscription>,
 }
 
@@ -398,6 +401,7 @@ impl<B: Hooks> GitSyncSettingsView<B> {
         workbench: WeakEntity<Workbench<B>>,
         workspace: Option<ItemId>,
         initial_host: Option<Box<dyn Host>>,
+        initial_sync_revision: u64,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -417,11 +421,66 @@ impl<B: Hooks> GitSyncSettingsView<B> {
         });
 
         let url_sub = cx.subscribe_in(&url, window, |this, _, event, _, cx| {
-            if matches!(event, InputEvent::Change) {
+            if matches!(event, InputEvent::Change) && !this.applying_inputs {
+                this.inputs_dirty = true;
                 this.pending_host_key = None;
                 cx.notify();
             }
         });
+        let branch_sub = cx.subscribe_in(&branch, window, |this, _, event, _, _| {
+            if matches!(event, InputEvent::Change) && !this.applying_inputs {
+                this.inputs_dirty = true;
+            }
+        });
+        let username_sub = cx.subscribe_in(&username, window, |this, _, event, _, _| {
+            if matches!(event, InputEvent::Change) && !this.applying_inputs {
+                this.inputs_dirty = true;
+            }
+        });
+        let host_key_sub =
+            cx.subscribe_in(&host_key_fingerprint, window, |this, _, event, _, _| {
+                if matches!(event, InputEvent::Change) && !this.applying_inputs {
+                    this.inputs_dirty = true;
+                }
+            });
+
+        let mut subs = vec![url_sub, branch_sub, username_sub, host_key_sub];
+        if let Some(wb) = workbench.upgrade() {
+            let wb_sub = cx.observe_in(&wb, window, |this, wb, window, cx| {
+                let (current_ws, rev) = {
+                    let wb_ref = wb.read(cx);
+                    (wb_ref.workspace, wb_ref.sync_revision)
+                };
+                let ws_changed = current_ws != this.workspace;
+                let rev_changed = rev != this.last_sync_revision;
+                if !ws_changed && !rev_changed {
+                    return;
+                }
+                this.last_sync_revision = rev;
+                if ws_changed {
+                    this.workspace = current_ws;
+                    this.inputs_dirty = false;
+                    this.pending_host_key = None;
+                    this.status = None;
+                    if let Some((ws, host)) = this.host(cx) {
+                        this.reload_with_host(ws, host, true, window, cx);
+                    } else {
+                        this.configured = false;
+                        this.has_secret = false;
+                        this.ssh_public_key = None;
+                        this.loaded = true;
+                        cx.notify();
+                    }
+                } else if !this.busy
+                    && let Some((ws, host)) = this.host(cx)
+                {
+                    let populate = !this.inputs_dirty;
+                    this.reload_with_host(ws, host, populate, window, cx);
+                }
+            });
+            subs.push(wb_sub);
+        }
+        let last_sync_revision = initial_sync_revision;
 
         let mut view = Self {
             workbench,
@@ -449,7 +508,10 @@ impl<B: Hooks> GitSyncSettingsView<B> {
             status: None,
             busy: false,
             loaded: false,
-            _subs: vec![url_sub],
+            last_sync_revision,
+            inputs_dirty: false,
+            applying_inputs: false,
+            _subs: subs,
         };
         if let (Some(ws), Some(host)) = (workspace, initial_host) {
             view.reload_with_host(ws, host, true, window, cx);
@@ -628,6 +690,7 @@ impl<B: Hooks> GitSyncSettingsView<B> {
         cx: &mut Context<Self>,
     ) {
         if populate_inputs {
+            self.applying_inputs = true;
             self.url.update(cx, |s, cx| {
                 s.set_value(state.config.url.clone(), window, cx)
             });
@@ -658,6 +721,8 @@ impl<B: Hooks> GitSyncSettingsView<B> {
                     cx,
                 )
             });
+            self.applying_inputs = false;
+            self.inputs_dirty = false;
         }
         self.configured = state.configured;
         self.has_secret = state.has_secret;
@@ -888,6 +953,7 @@ impl<B: Hooks> GitSyncSettingsView<B> {
                         if wrote_secret {
                             this.secret.update(cx, |s, cx| s.set_value("", window, cx));
                         }
+                        this.inputs_dirty = false;
                         if let Some(state) = state {
                             this.apply_loaded(state, false, window, cx);
                         }

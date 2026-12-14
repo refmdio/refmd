@@ -511,18 +511,36 @@ impl Engine {
                 let value = &params["value"];
                 let text = (!value.is_null()).then(|| value.to_string());
                 self.set_plugin_data(workspace, place, &scope.plugin, text.as_deref(), created)?;
+                if scope.plugin == crate::preferences::GIT_SYNC_PLUGIN_ID {
+                    let _ = self.backfill_synced_preferences()?;
+                }
                 Ok(HostAnswer::written(Value::Null))
             }
             "credentials.get" => {
-                let value = self.plugin_secret(&scope.plugin, text(params, "name")?)?;
+                let name = text(params, "name")?;
+                let value = if scope.plugin == crate::preferences::GIT_SYNC_PLUGIN_ID {
+                    self.git_credential(name)?
+                } else {
+                    self.plugin_secret(&scope.plugin, name)?
+                };
                 Ok(HostAnswer::read(
                     value.map(Value::String).unwrap_or(Value::Null),
                 ))
             }
             "credentials.set" => {
+                let name = text(params, "name")?;
                 let value = params.get("value").and_then(Value::as_str);
-                self.set_plugin_secret(&scope.plugin, text(params, "name")?, value)?;
-                Ok(HostAnswer::read(Value::Null))
+                if scope.plugin == crate::preferences::GIT_SYNC_PLUGIN_ID {
+                    let queued = self.set_git_credential(name, value, created)?;
+                    Ok(if queued {
+                        HostAnswer::written(Value::Null)
+                    } else {
+                        HostAnswer::read(Value::Null)
+                    })
+                } else {
+                    self.set_plugin_secret(&scope.plugin, name, value)?;
+                    Ok(HostAnswer::read(Value::Null))
+                }
             }
             other => Err(HostError::not_found(format!("unknown method {other}"))),
         }

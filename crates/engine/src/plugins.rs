@@ -111,6 +111,36 @@ impl Engine {
         Ok(())
     }
 
+    /// All secrets a plugin kept on this device, keyed by secret name without
+    /// the `plugin.<plugin>.` prefix.
+    pub(crate) fn plugin_secrets(
+        &self,
+        plugin: &str,
+    ) -> Result<std::collections::BTreeMap<String, String>, Error> {
+        let prefix = format!("plugin.{plugin}.");
+        let mut statement = self
+            .store()
+            .connection()
+            .prepare("SELECT name, value FROM secrets WHERE substr(name, 1, length(?1)) = ?1")?;
+        let rows = statement
+            .query_map([&prefix], |row| {
+                let name: String = row.get(0)?;
+                let value: Vec<u8> = row.get(1)?;
+                Ok((name, value))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut out = std::collections::BTreeMap::new();
+        for (full_name, value) in rows {
+            if let Some(short) = full_name.strip_prefix(&prefix) {
+                out.insert(
+                    short.to_owned(),
+                    String::from_utf8_lossy(&value).into_owned(),
+                );
+            }
+        }
+        Ok(out)
+    }
+
     /// Deletes every secret a plugin kept on this device.
     pub fn delete_plugin_secrets(&self, plugin: &str) -> Result<(), Error> {
         let prefix = format!("plugin.{plugin}.");

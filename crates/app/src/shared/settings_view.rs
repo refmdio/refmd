@@ -1373,8 +1373,16 @@ impl<B: Hooks> Workbench<B> {
             let wb = cx.entity().downgrade();
             let ws = self.workspace;
             let initial_host = ws.and_then(|id| self.backend.git_sync_host(id));
+            let initial_sync_revision = self.sync_revision;
             let git_view = cx.new(|cx| {
-                super::git_sync::GitSyncSettingsView::new(wb, ws, initial_host, window, cx)
+                super::git_sync::GitSyncSettingsView::new(
+                    wb,
+                    ws,
+                    initial_host,
+                    initial_sync_revision,
+                    window,
+                    cx,
+                )
             });
             pages.push(
                 SettingsPage::view(

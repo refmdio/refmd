@@ -655,6 +655,10 @@ async fn handle(
                 context.changed(changes);
             } else {
                 enrollment_prompts(context, client, joined).await?;
+                let backfilled = context.engine()?.backfill_synced_preferences()?;
+                if backfilled {
+                    flush_scope(context, client, joined, Scope::Account(context.account)).await?;
+                }
             }
         }
         ScopeEvent::EnrollmentExpired => enrollment_prompts(context, client, joined).await?,
