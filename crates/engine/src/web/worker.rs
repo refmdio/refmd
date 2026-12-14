@@ -507,6 +507,8 @@ async fn answer_for_tab(source_tab: Option<&str>, call: Call) -> Result<Reply, S
                         can_edit: workspace.can_edit,
                         personal: workspace.personal,
                         permissions: workspace.permissions,
+                        owned_by_other: workspace.owned_by_other,
+                        owner_name: workspace.owner_name,
                     })
                     .collect(),
             })

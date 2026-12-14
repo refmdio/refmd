@@ -106,6 +106,8 @@ impl Worker {
                     permissions: refmd_web_api::Permission::bits_of(
                         &refmd_web_api::Permission::ALL,
                     ),
+                    owned_by_other: false,
+                    owner_name: None,
                 });
                 Answer::Created { id }
             }
@@ -686,6 +688,8 @@ fn a_preview_shows_text_that_arrives_after_it_opens(cx: &mut TestAppContext) {
             can_edit: true,
             personal: true,
             permissions: refmd_web_api::Permission::bits_of(&refmd_web_api::Permission::ALL),
+            owned_by_other: false,
+            owner_name: None,
         });
         state.documents.insert(
             workspace.clone(),
@@ -808,6 +812,8 @@ fn members_and_the_trash_open_from_the_workbench(cx: &mut TestAppContext) {
             can_edit: true,
             personal: true,
             permissions: refmd_web_api::Permission::bits_of(&refmd_web_api::Permission::ALL),
+            owned_by_other: false,
+            owner_name: None,
         });
         state.documents.insert(
             workspace.clone(),
@@ -1277,6 +1283,8 @@ fn the_palette_lists_and_runs_the_web_clients_commands(cx: &mut TestAppContext) 
             can_edit: true,
             personal: true,
             permissions: refmd_web_api::Permission::bits_of(&refmd_web_api::Permission::ALL),
+            owned_by_other: false,
+            owner_name: None,
         });
         state.documents.insert(
             workspace.clone(),
@@ -1521,6 +1529,8 @@ fn dialogs_are_named_and_take_focus(cx: &mut TestAppContext) {
         can_edit: true,
         personal: true,
         permissions: refmd_web_api::Permission::bits_of(&refmd_web_api::Permission::ALL),
+        owned_by_other: false,
+        owner_name: None,
     });
     let backend = Rc::new(WebBackend::new(
         worker.clone(),
@@ -1630,6 +1640,8 @@ fn members_are_named_and_the_own_name_is_saved(cx: &mut TestAppContext) {
         can_edit: true,
         personal: true,
         permissions: refmd_web_api::Permission::bits_of(&refmd_web_api::Permission::ALL),
+        owned_by_other: false,
+        owner_name: None,
     });
     let backend = Rc::new(WebBackend::new(
         worker.clone(),
@@ -1704,6 +1716,8 @@ fn guest_workbench_opens_shared_document_and_navigates_with_arrows(cx: &mut Test
             can_edit: true,
             personal: true,
             permissions: refmd_web_api::Permission::bits_of(&refmd_web_api::Permission::ALL),
+            owned_by_other: false,
+            owner_name: None,
         });
         w.documents.insert(
             workspace.clone(),
@@ -1812,6 +1826,8 @@ fn live_remote_document_change_updates_rendered_and_preview_workbench(cx: &mut T
             can_edit: true,
             personal: true,
             permissions: refmd_web_api::Permission::bits_of(&refmd_web_api::Permission::ALL),
+            owned_by_other: false,
+            owner_name: None,
         });
         w.documents.insert(
             workspace.clone(),
@@ -1916,6 +1932,8 @@ fn pasting_clipboard_image_attaches_and_inserts_link_in_rendered_editor(cx: &mut
             can_edit: true,
             personal: true,
             permissions: refmd_web_api::Permission::bits_of(&refmd_web_api::Permission::ALL),
+            owned_by_other: false,
+            owner_name: None,
         });
         w.documents.insert(
             workspace.clone(),

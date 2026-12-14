@@ -167,7 +167,7 @@ impl<B: Backend> ForkBanner<B> {
                     .map(|workspace| {
                         (
                             workspace.workspace,
-                            super::workbench::workspace_name(workspace),
+                            super::workbench::workspace_display_name(workspace, &workspaces),
                         )
                     })
                     .collect();

@@ -42,6 +42,8 @@ impl Backend for Fake {
             can_edit: true,
             personal: true,
             permissions: refmd_model::Permission::bits_of(&refmd_model::Permission::ALL),
+            owned_by_other: false,
+            owner_name: None,
         }]))
     }
     fn documents(&self, _: ItemId) -> Reply<Vec<DocumentItem>> {

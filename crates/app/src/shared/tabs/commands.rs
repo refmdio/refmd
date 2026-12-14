@@ -593,7 +593,7 @@ impl<B: Hooks> Workbench<B> {
             .iter()
             .map(|workspace| {
                 (
-                    crate::shared::workbench::workspace_name(workspace),
+                    crate::shared::workbench::workspace_display_name(workspace, &self.workspaces),
                     SharedString::default(),
                     workspace.workspace,
                 )

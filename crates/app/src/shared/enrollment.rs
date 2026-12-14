@@ -474,12 +474,10 @@ impl<B: Manage> EnrollmentPromptView<B> {
                         .enumerate()
                         .map(|(index, workspace)| {
                             let id = workspace.workspace;
-                            let name = workspace
-                                .name
-                                .clone()
-                                .filter(|name| !name.is_empty())
-                                .map(SharedString::from)
-                                .unwrap_or_else(|| tr("common.unnamed_workspace"));
+                            let name = crate::shared::workbench::workspace_display_name(
+                                workspace,
+                                &self.workspaces,
+                            );
                             Checkbox::new(("limited-workspace", index))
                                 .label(name)
                                 .checked(self.chosen.contains(&id))

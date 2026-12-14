@@ -629,7 +629,7 @@ impl<B: Manage> AccountPanel<B> {
                     .map(|(index, workspace)| {
                         let id = workspace.workspace;
                         Checkbox::new(("change-workspace", index))
-                            .label(workspace_name(workspace))
+                            .label(workspace_display_name(workspace, &self.workspaces))
                             .checked(self.changing_workspaces.contains(&id))
                             .on_click(cx.listener(move |this, checked: &bool, _, cx| {
                                 this.choose_workspace(id, *checked, cx)
@@ -670,7 +670,7 @@ impl<B: Manage> AccountPanel<B> {
     }
 }
 
-use crate::shared::workbench::workspace_name;
+use crate::shared::workbench::workspace_display_name;
 
 /// A device's name as it described itself, or a short, stable label.
 fn device_title(device: &DeviceItem) -> String {

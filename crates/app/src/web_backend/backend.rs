@@ -65,6 +65,8 @@ impl<T: Transport> Backend for WebBackend<T> {
                     } else {
                         0
                     },
+                    owned_by_other: true,
+                    owner_name: None,
                 }])
             });
         }
@@ -80,6 +82,8 @@ impl<T: Transport> Backend for WebBackend<T> {
                             can_edit: workspace.can_edit,
                             personal: workspace.personal,
                             permissions: workspace.permissions,
+                            owned_by_other: workspace.owned_by_other,
+                            owner_name: workspace.owner_name,
                         })
                     })
                     .collect(),

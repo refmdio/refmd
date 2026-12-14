@@ -486,6 +486,8 @@ fn editor_ext_wiring_and_payload_schemas(cx: &mut gpui_kit::TestAppContext) {
                 can_edit: true,
                 personal: true,
                 permissions: refmd_model::Permission::bits_of(&refmd_model::Permission::ALL),
+                owned_by_other: false,
+                owner_name: None,
             }])
         }
         fn documents(&self, _: ItemId) -> Reply<Vec<DocumentItem>> {

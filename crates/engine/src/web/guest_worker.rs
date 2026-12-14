@@ -343,6 +343,8 @@ pub async fn answer(call: Call) -> Result<Reply, String> {
                     } else {
                         0
                     },
+                    owned_by_other: true,
+                    owner_name: None,
                 }],
             })
         }),

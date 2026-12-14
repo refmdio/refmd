@@ -1234,18 +1234,33 @@ impl crate::shared::plugins::panel::PluginAdmin for WebAdmin {
         let reply = self.bridge.call(refmd_web_api::Call::Workspaces);
         Box::pin(async move {
             match reply.await? {
-                refmd_web_api::Reply::Workspaces { workspaces } => Ok(workspaces
-                    .into_iter()
-                    .map(|workspace| {
-                        let name = workspace
-                            .name
-                            .filter(|name| !name.is_empty())
-                            .unwrap_or_else(|| {
-                                crate::i18n::tr("common.unnamed_workspace").to_string()
-                            });
-                        (workspace.id, name)
-                    })
-                    .collect()),
+                refmd_web_api::Reply::Workspaces { workspaces } => {
+                    let items: Vec<crate::shared::WorkspaceItem> = workspaces
+                        .into_iter()
+                        .filter_map(|workspace| {
+                            Some(crate::shared::WorkspaceItem {
+                                workspace: crate::shared::ItemId::decode(&workspace.id)?,
+                                name: workspace.name,
+                                pending: workspace.pending,
+                                can_edit: workspace.can_edit,
+                                personal: workspace.personal,
+                                permissions: workspace.permissions,
+                                owned_by_other: workspace.owned_by_other,
+                                owner_name: workspace.owner_name,
+                            })
+                        })
+                        .collect();
+                    Ok(items
+                        .iter()
+                        .map(|workspace| {
+                            (
+                                workspace.workspace.encode(),
+                                crate::shared::workbench::workspace_display_name(workspace, &items)
+                                    .to_string(),
+                            )
+                        })
+                        .collect())
+                }
                 _ => Err(crate::i18n::tr("web.unexpected").to_string()),
             }
         })

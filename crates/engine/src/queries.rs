@@ -27,6 +27,11 @@ pub struct WorkspaceSummary {
     /// Bitmask of [`refmd_protocol::authorization::Permission`] granted to this
     /// device in the workspace.
     pub permissions: u16,
+    /// Whether another account holds the Owner role in this workspace.
+    pub owned_by_other: bool,
+    /// Display name or attested email of an owner other than this account,
+    /// when known on this device.
+    pub owner_name: Option<String>,
 }
 
 /// A document or folder of a workspace.
@@ -73,9 +78,26 @@ impl Engine {
                 })
             })
             .map(|workspace| {
-                let personal = self
+                let (personal, owned_by_other, owner_name) = self
                     .workspace(&workspace)
-                    .is_some_and(|view| view.log().current().members().len() <= 1);
+                    .map(|view| {
+                        let members = view.log().current().members();
+                        let personal = members.len() <= 1;
+                        let mut other_owners: Vec<Id> = members
+                            .iter()
+                            .filter(|(member_id, member)| {
+                                **member_id != account && member.role == Id::OWNER_ROLE
+                            })
+                            .map(|(member_id, _)| *member_id)
+                            .collect();
+                        other_owners.sort();
+                        let owned_by_other = !other_owners.is_empty();
+                        let owner_name = other_owners
+                            .iter()
+                            .find_map(|owner| self.person_name(*owner));
+                        (personal, owned_by_other, owner_name)
+                    })
+                    .unwrap_or((false, false, None));
                 let perms = self
                     .permissions(workspace)
                     .unwrap_or(refmd_protocol::authorization::Permissions::NONE);
@@ -86,6 +108,8 @@ impl Engine {
                     can_edit: perms.contains(refmd_protocol::authorization::Permission::Edit),
                     personal,
                     permissions: perms.bits(),
+                    owned_by_other,
+                    owner_name,
                 }
             })
             .collect();
@@ -98,10 +122,19 @@ impl Engine {
                     can_edit: true,
                     personal: true,
                     permissions: refmd_protocol::authorization::Permissions::ALL.bits(),
+                    owned_by_other: false,
+                    owner_name: None,
                 });
             }
         }
-        workspaces.sort_by(|a, b| a.name.cmp(&b.name).then(a.workspace.cmp(&b.workspace)));
+        workspaces.sort_by(|a, b| {
+            a.name
+                .cmp(&b.name)
+                .then(b.personal.cmp(&a.personal))
+                .then(a.owned_by_other.cmp(&b.owned_by_other))
+                .then(a.owner_name.cmp(&b.owner_name))
+                .then(a.workspace.cmp(&b.workspace))
+        });
         Ok(workspaces)
     }
 

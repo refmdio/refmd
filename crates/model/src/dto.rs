@@ -405,6 +405,13 @@ pub struct Workspace {
     /// Bitmask of [`crate::Permission`] granted to this account in the workspace.
     #[serde(default)]
     pub permissions: u16,
+    /// Whether another account holds the Owner role in this workspace.
+    #[serde(default)]
+    pub owned_by_other: bool,
+    /// Display name or attested email of an owner other than this account,
+    /// when known.
+    #[serde(default)]
+    pub owner_name: Option<String>,
 }
 
 /// A document or folder for display.

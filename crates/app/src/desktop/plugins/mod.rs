@@ -418,19 +418,29 @@ impl crate::shared::plugins::panel::PluginAdmin for DesktopAdmin {
     }
 
     fn workspaces(&self) -> crate::shared::Reply<Vec<(String, String)>> {
-        let workspaces = self
+        let items: Vec<crate::shared::WorkspaceItem> = self
             .backend
             .engine()
             .workspaces()
             .unwrap_or_default()
             .into_iter()
+            .map(|summary| crate::shared::WorkspaceItem {
+                workspace: crate::shared::ItemId(summary.workspace.0),
+                name: summary.name,
+                pending: summary.pending,
+                can_edit: summary.can_edit,
+                personal: summary.personal,
+                permissions: summary.permissions,
+                owned_by_other: summary.owned_by_other,
+                owner_name: summary.owner_name,
+            })
+            .collect();
+        let workspaces = items
+            .iter()
             .map(|workspace| {
                 (
-                    refmd_engine::session::auth::encode_id(&workspace.workspace),
-                    workspace
-                        .name
-                        .filter(|name| !name.is_empty())
-                        .unwrap_or_else(|| crate::i18n::tr("common.unnamed_workspace").into()),
+                    workspace.workspace.encode(),
+                    crate::shared::workbench::workspace_display_name(workspace, &items).to_string(),
                 )
             })
             .collect();

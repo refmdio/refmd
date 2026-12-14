@@ -1491,7 +1491,7 @@ impl<B: Hooks> Workbench<B> {
             .workspaces
             .iter()
             .find(|summary| summary.workspace == workspace)
-            .map(super::workbench::workspace_name)
+            .map(|summary| super::workbench::workspace_display_name(summary, &self.workspaces))
             .unwrap_or_default();
         let mut pages = B::workspace_pages(self, workspace, window, cx);
         if let Some(host) = self.plugin_host() {

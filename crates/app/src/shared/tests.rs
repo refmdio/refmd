@@ -152,6 +152,8 @@ impl Backend for Fake {
             can_edit: true,
             personal: true,
             permissions: refmd_model::Permission::bits_of(&refmd_model::Permission::ALL),
+            owned_by_other: false,
+            owner_name: None,
         });
         later(Ok(id))
     }
@@ -420,6 +422,8 @@ fn search_says_while_documents_wait_to_be_indexed(cx: &mut TestAppContext) {
             can_edit: true,
             personal: true,
             permissions: refmd_model::Permission::bits_of(&refmd_model::Permission::ALL),
+            owned_by_other: false,
+            owner_name: None,
         });
         state.documents.insert(
             workspace,
@@ -689,6 +693,8 @@ fn documents_this_device_may_not_change_are_read_only(cx: &mut TestAppContext) {
             can_edit: false,
             personal: true,
             permissions: 0,
+            owned_by_other: false,
+            owner_name: None,
         });
         state.documents.insert(
             workspace,

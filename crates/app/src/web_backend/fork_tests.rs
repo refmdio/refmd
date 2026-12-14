@@ -41,6 +41,8 @@ impl Transport for Memory {
                     permissions: refmd_web_api::Permission::bits_of(
                         &refmd_web_api::Permission::ALL,
                     ),
+                    owned_by_other: false,
+                    owner_name: None,
                 }],
             }),
             Call::Documents { .. } => Ok(Answer::Documents {

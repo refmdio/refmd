@@ -628,3 +628,41 @@ fn a_member_added_again_after_removal_reads_what_was_written() {
         "before and after"
     );
 }
+
+#[test]
+fn invited_personal_workspace_exposes_owner_metadata_and_sorts_after_own_personal() {
+    let mut server = LocalServer::default();
+    let (mut alice, _) = person(&mut server);
+    let (mut bob, b) = person(&mut server);
+    learn(&mut alice, &bob);
+
+    let alice_personal = alice.create_workspace("個人用", 2).unwrap();
+    server.sync(&mut alice).unwrap();
+    alice.set_display_name("Alice", 2).unwrap();
+    server.sync(&mut alice).unwrap();
+
+    let bob_personal = bob.create_workspace("個人用", 2).unwrap();
+    server.sync(&mut bob).unwrap();
+
+    let editor = role(&alice, alice_personal, "Editor");
+    let bob_log = alice.account_log(&b).unwrap().clone();
+    alice
+        .add_member(alice_personal, &bob_log, editor, 3)
+        .unwrap();
+    server.sync(&mut alice).unwrap();
+    server.sync(&mut bob).unwrap();
+    server.sync(&mut bob).unwrap();
+
+    let workspaces = bob.workspaces().unwrap();
+    assert_eq!(workspaces.len(), 2);
+    // Bob's own personal workspace comes first, followed by Alice's shared one.
+    assert_eq!(workspaces[0].workspace, bob_personal);
+    assert!(workspaces[0].personal);
+    assert!(!workspaces[0].owned_by_other);
+    assert_eq!(workspaces[0].owner_name, None);
+
+    assert_eq!(workspaces[1].workspace, alice_personal);
+    assert!(!workspaces[1].personal);
+    assert!(workspaces[1].owned_by_other);
+    assert_eq!(workspaces[1].owner_name.as_deref(), Some("Alice"));
+}

@@ -361,6 +361,8 @@ pub(crate) mod shared_backend {
                         can_edit: summary.can_edit,
                         personal: summary.personal,
                         permissions: summary.permissions,
+                        owned_by_other: summary.owned_by_other,
+                        owner_name: summary.owner_name,
                     })
                     .collect()
             }))

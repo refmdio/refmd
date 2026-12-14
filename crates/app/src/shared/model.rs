@@ -32,6 +32,11 @@ pub struct WorkspaceItem {
     /// Bitmask of [`refmd_model::Permission`] granted to this account in
     /// the workspace.
     pub permissions: u16,
+    /// Whether another account holds the Owner role in this workspace.
+    pub owned_by_other: bool,
+    /// Display name or attested email of an owner other than this account,
+    /// when known on this device.
+    pub owner_name: Option<String>,
 }
 
 impl WorkspaceItem {

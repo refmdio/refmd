@@ -14,7 +14,7 @@ use crate::shared::model::ItemId;
 use crate::shared::sidebar_tree::KeyboardTree;
 use crate::shared::text::display_title;
 use crate::shared::theme_parts::{Themed as _, chain};
-use crate::shared::workbench::{Hooks, Workbench, list_row, workspace_name};
+use crate::shared::workbench::{Hooks, Workbench, list_row, workspace_display_name};
 use gpui_kit::assets::IconName as Lucide;
 
 impl<B: Hooks> Workbench<B> {
@@ -663,7 +663,7 @@ impl<B: Hooks> Workbench<B> {
                 self.workspaces
                     .iter()
                     .find(|item| item.workspace == workspace)
-                    .map(workspace_name)
+                    .map(|item| workspace_display_name(item, &self.workspaces))
             })
             .unwrap_or_else(|| tr("shell.choose_workspace"));
         // Its icon and name line up with the tree's chevrons and names above.
@@ -695,17 +695,14 @@ impl<B: Hooks> Workbench<B> {
                     (workbench.workspaces.clone(), workbench.workspace)
                 };
                 let mut popup = popup;
-                for workspace in workspaces {
+                for workspace in &workspaces {
                     let id = workspace.workspace;
                     let this = this.clone();
+                    let display = workspace_display_name(workspace, &workspaces);
                     // A workspace the server has not stored yet says so.
                     let label = match workspace.pending {
-                        true => format!(
-                            "{} ({})",
-                            workspace_name(&workspace),
-                            tr("workbench.not_synced")
-                        ),
-                        false => workspace_name(&workspace).to_string(),
+                        true => format!("{display} ({})", tr("workbench.not_synced")),
+                        false => display.to_string(),
                     };
                     popup = popup.item(
                         PopupMenuItem::new(label)
