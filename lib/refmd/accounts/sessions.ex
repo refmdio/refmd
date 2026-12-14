@@ -7,6 +7,7 @@ defmodule Refmd.Accounts.Sessions do
   import Ecto.Query
 
   alias AttestoPhoenix.Store.EctoRefreshStore
+  alias Refmd.Accounts.Dbsc
   alias Refmd.AuthZ.PrincipalStore
   alias Refmd.Repo
 
@@ -20,18 +21,20 @@ defmodule Refmd.Accounts.Sessions do
 
     browser =
       from(t in "tokens",
+        left_join: d in "dbsc_sessions",
+        on: d.token_jti == t.jti and is_nil(d.revoked_at),
         where: t.subject == ^browser_subject and t.expires_at > ^now,
         order_by: [desc: t.created_at],
-        select: {t.jti, t.purpose, t.created_at, t.expires_at}
+        select: {t.jti, t.purpose, t.created_at, t.expires_at, d.last_refreshed_at}
       )
       |> Repo.all()
-      |> Enum.map(fn {jti, purpose, created_at, expires_at} ->
+      |> Enum.map(fn {jti, purpose, created_at, expires_at, last_refreshed_at} ->
         %{
           id: jti,
           kind: "browser",
           label: purpose || "session",
           created_at: created_at,
-          last_used_at: nil,
+          last_used_at: last_refreshed_at,
           expires_at: expires_at
         }
       end)
@@ -65,6 +68,8 @@ defmodule Refmd.Accounts.Sessions do
     {deleted, _} =
       from(t in "tokens", where: t.subject == ^subject and t.jti == ^jti)
       |> Repo.delete_all()
+
+    Dbsc.revoke_by_token_jti(jti)
 
     if deleted > 0, do: :ok, else: :not_found
   end
@@ -102,6 +107,7 @@ defmodule Refmd.Accounts.Sessions do
     oauth_subject = PrincipalStore.subject(user_id)
 
     from(t in "tokens", where: t.subject == ^browser_subject) |> Repo.delete_all()
+    Dbsc.delete_all_for_user(user_id)
     {:ok, _} = EctoRefreshStore.revoke_families(subject: oauth_subject)
     from(r in "attesto_refresh_tokens", where: r.subject == ^oauth_subject) |> Repo.delete_all()
 

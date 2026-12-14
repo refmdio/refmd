@@ -33,11 +33,15 @@ config :refmd, AttestoPhoenix.Config,
   nonce_store: AttestoPhoenix.Store.EctoNonceStore,
   replay_check: {AttestoPhoenix.Store.EctoReplayCheck, :check_and_record},
   par_store: AttestoPhoenix.Store.EctoPARStore,
+  par_ttl: 600,
+  require_pushed_authorization_requests: true,
   consent_grant_store: AttestoPhoenix.Store.EctoConsentGrantStore,
   sweep_interval_ms: 60_000,
   access_token_ttl: 900,
+  post_quantum_signatures: true,
   dpop_enabled: true,
-  dpop_nonce_required: false,
+  dpop_bound_access_tokens_required: true,
+  dpop_nonce_required: true,
   require_https: true,
   registration_enabled: false
 
@@ -82,6 +86,8 @@ config :refmd,
 config :refmd, RefmdWeb.Endpoint,
   url: [host: "localhost"],
   adapter: Bandit.PhoenixAdapter,
+  # ML-DSA-87 DPoP proof headers (~10 KiB) exceed Bandit's 10,000-byte HTTP/1.1 default.
+  http: [http_1_options: [max_header_length: 32_768]],
   render_errors: [
     formats: [html: RefmdWeb.ErrorHTML, json: RefmdWeb.ErrorJSON],
     layout: false

@@ -53,6 +53,10 @@ pub struct Response {
     pub body: Vec<u8>,
     /// The `Location` header of a redirect.
     pub location: Option<String>,
+    /// The `DPoP-Nonce` header of an OAuth / protected-resource response (RFC 9449).
+    pub dpop_nonce: Option<String>,
+    /// The `WWW-Authenticate` header of a `401` challenge.
+    pub www_authenticate: Option<String>,
 }
 
 impl Response {
@@ -247,6 +251,8 @@ fn parse(raw: &[u8]) -> Result<Option<Response>, HttpError> {
     let mut length = None;
     let mut chunked = false;
     let mut location = None;
+    let mut dpop_nonce = None;
+    let mut www_authenticate = None;
     for line in lines {
         let Some((name, value)) = line.split_once(':') else {
             continue;
@@ -254,6 +260,10 @@ fn parse(raw: &[u8]) -> Result<Option<Response>, HttpError> {
         let value = value.trim();
         if name.eq_ignore_ascii_case("location") {
             location = Some(value.to_owned());
+        } else if name.eq_ignore_ascii_case("dpop-nonce") {
+            dpop_nonce = Some(value.to_owned());
+        } else if name.eq_ignore_ascii_case("www-authenticate") {
+            www_authenticate = Some(value.to_owned());
         }
         if name.eq_ignore_ascii_case("content-length") {
             length = Some(
@@ -272,6 +282,8 @@ fn parse(raw: &[u8]) -> Result<Option<Response>, HttpError> {
             status,
             body,
             location,
+            dpop_nonce,
+            www_authenticate,
         }));
     }
     match length {
@@ -280,6 +292,8 @@ fn parse(raw: &[u8]) -> Result<Option<Response>, HttpError> {
             status,
             body: body[..length].to_vec(),
             location,
+            dpop_nonce,
+            www_authenticate,
         })),
         Some(_) => Ok(None),
         // Without a length, the body ends when the connection closes.
@@ -287,6 +301,8 @@ fn parse(raw: &[u8]) -> Result<Option<Response>, HttpError> {
             status,
             body: Vec::new(),
             location,
+            dpop_nonce,
+            www_authenticate,
         })),
         None => Ok(None),
     }
@@ -307,16 +323,34 @@ fn parse_final(raw: &[u8]) -> Result<Response, HttpError> {
     {
         return Err(HttpError::Response("truncated"));
     }
-    let status = head
-        .split("\r\n")
+    let mut lines = head.split("\r\n");
+    let status = lines
         .next()
         .and_then(|line| line.split(' ').nth(1))
         .and_then(|status| status.parse::<u16>().ok())
         .ok_or(HttpError::Response("status line"))?;
+    let mut location = None;
+    let mut dpop_nonce = None;
+    let mut www_authenticate = None;
+    for line in lines {
+        let Some((name, value)) = line.split_once(':') else {
+            continue;
+        };
+        let value = value.trim();
+        if name.eq_ignore_ascii_case("location") {
+            location = Some(value.to_owned());
+        } else if name.eq_ignore_ascii_case("dpop-nonce") {
+            dpop_nonce = Some(value.to_owned());
+        } else if name.eq_ignore_ascii_case("www-authenticate") {
+            www_authenticate = Some(value.to_owned());
+        }
+    }
     Ok(Response {
         status,
         body: raw[end + 4..].to_vec(),
-        location: None,
+        location,
+        dpop_nonce,
+        www_authenticate,
     })
 }
 

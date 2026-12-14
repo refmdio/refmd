@@ -1,6 +1,8 @@
-//! Signing in to a server from a native client: the OAuth 2.0 authorization
-//! code flow with PKCE and a loopback redirect (RFC 8252), access token
-//! refresh, and socket tokens (sync, sections 2 and 11).
+//! Signing in to a server from a native client: OAuth 2.0 authorization code
+//! flow with Pushed Authorization Requests (RFC 9126), PKCE S256 (RFC 7636),
+//! loopback redirect (RFC 8252), Issuer Identification (RFC 9207), and
+//! DPoP sender-constrained tokens (RFC 9449) signed with ML-DSA-87 (RFC 9964)
+//! or ES384 fallback (sync, sections 2 and 11).
 
 use std::time::{Duration, Instant};
 
@@ -12,6 +14,7 @@ use tokio::net::TcpListener;
 use url::Url;
 use zeroize::Zeroizing;
 
+use super::dpop::{DpopAlg, DpopKey};
 use super::http::{self, HttpError};
 
 /// The OAuth client of the desktop application.
@@ -117,21 +120,142 @@ impl Server {
     }
 }
 
-/// An access token and the refresh token that renews it.
+/// Discovered RFC 8414 authorization server capabilities.
+struct Discovery {
+    /// Canonical origin used for DPoP `htu` and RFC 9207 `iss` verification.
+    /// On `https://` servers this is always pinned to `server.origin()`.
+    dpop_origin: String,
+    dpop_alg: DpopAlg,
+    use_par: bool,
+    expect_iss: bool,
+}
+
+async fn discover(server: &Server) -> Discovery {
+    let fallback = Discovery {
+        dpop_origin: server.origin(),
+        dpop_alg: DpopAlg::MlDsa87,
+        use_par: false,
+        expect_iss: false,
+    };
+    let Ok(response) = http::request(
+        "GET",
+        &server.endpoint("/.well-known/oauth-authorization-server"),
+        &[],
+        None,
+    )
+    .await
+    else {
+        return fallback;
+    };
+    if response.status != 200 {
+        return fallback;
+    }
+    let Some(json) = response.json() else {
+        return fallback;
+    };
+    let supported: Vec<String> = json["dpop_signing_alg_values_supported"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default();
+    let dpop_alg = DpopAlg::select(&supported);
+    let use_par = json["pushed_authorization_request_endpoint"].is_string()
+        || json["require_pushed_authorization_requests"].as_bool() == Some(true);
+    let expect_iss = json["authorization_response_iss_parameter_supported"].as_bool() == Some(true);
+    let dpop_origin = if server.url().scheme() == "https" {
+        server.origin()
+    } else {
+        json["issuer"]
+            .as_str()
+            .map(|issuer| issuer.trim_end_matches('/').to_owned())
+            .filter(|issuer| !issuer.is_empty())
+            .unwrap_or_else(|| server.origin())
+    };
+    Discovery {
+        dpop_origin,
+        dpop_alg,
+        use_par,
+        expect_iss,
+    }
+}
+
+fn dpop_htu(dpop_origin: &str, path_and_query: &str) -> String {
+    let path = path_and_query
+        .split('#')
+        .next()
+        .unwrap_or(path_and_query)
+        .split('?')
+        .next()
+        .unwrap_or(path_and_query);
+    let base = dpop_origin.trim_end_matches('/');
+    if path.starts_with('/') {
+        format!("{base}{path}")
+    } else {
+        format!("{base}/{path}")
+    }
+}
+
+fn is_use_dpop_nonce_json(response: &http::Response) -> bool {
+    response.status == 400
+        && response.dpop_nonce.is_some()
+        && response
+            .json()
+            .and_then(|json| json["error"].as_str().map(|err| err == "use_dpop_nonce"))
+            .unwrap_or(false)
+}
+
+fn is_use_dpop_nonce_challenge(response: &http::Response, sent_nonce: Option<&str>) -> bool {
+    let Some(fresh) = response.dpop_nonce.as_deref() else {
+        return false;
+    };
+    if response.status != 401 {
+        return false;
+    }
+    if response
+        .www_authenticate
+        .as_deref()
+        .is_some_and(|hdr| hdr.contains("use_dpop_nonce"))
+    {
+        return true;
+    }
+    sent_nonce != Some(fresh)
+}
+
+/// An access token, the refresh token that renews it, and the DPoP key bound
+/// to them.
 pub struct Tokens {
     access: Zeroizing<String>,
     expires: Instant,
     refresh: Option<Zeroizing<String>>,
+    dpop_key: DpopKey,
+    dpop_origin: String,
+    dpop_nonce: Option<String>,
 }
 
 impl Tokens {
-    /// Tokens that hold only a refresh token, as stored between runs.
-    pub fn from_refresh_token(refresh: &str) -> Self {
+    /// Tokens restored from encrypted local storage between runs.
+    pub fn from_stored(refresh: &str, dpop_key: DpopKey, dpop_origin: String) -> Self {
         Self {
             access: Zeroizing::new(String::new()),
             expires: Instant::now(),
             refresh: Some(Zeroizing::new(refresh.to_owned())),
+            dpop_key,
+            dpop_origin,
+            dpop_nonce: None,
         }
+    }
+
+    /// Tokens that hold only a refresh token with a fresh ephemeral DPoP key,
+    /// used in tests without a persisted store.
+    pub fn from_refresh_token(refresh: &str) -> Self {
+        Self::from_stored(
+            refresh,
+            DpopKey::generate(DpopAlg::MlDsa87).expect("ephemeral DPoP key"),
+            String::new(),
+        )
     }
 
     /// The refresh token to store between runs.
@@ -139,30 +263,44 @@ impl Tokens {
         self.refresh.as_deref().map(String::as_str)
     }
 
-    fn expired(&self) -> bool {
-        self.access.is_empty() || Instant::now() + EXPIRY_MARGIN >= self.expires
-    }
-
-    fn from_response(response: &http::Response) -> Result<Self, AuthError> {
-        if response.status == 400 || response.status == 401 {
-            return Err(AuthError::SignedOut);
-        }
-        if response.status != 200 {
-            return Err(AuthError::Server(response.status));
-        }
-        let json = response.json().ok_or(AuthError::Server(response.status))?;
-        let access = json["access_token"]
-            .as_str()
-            .ok_or(AuthError::Server(response.status))?;
-        let lifetime = json["expires_in"].as_u64().unwrap_or(300);
+    fn from_response(
+        response: &http::Response,
+        dpop_key: DpopKey,
+        dpop_origin: String,
+        dpop_nonce: Option<String>,
+    ) -> Result<Self, AuthError> {
+        let state = parse_token_fields(response)?;
         Ok(Self {
-            access: Zeroizing::new(access.to_owned()),
-            expires: Instant::now() + Duration::from_secs(lifetime),
-            refresh: json["refresh_token"]
-                .as_str()
-                .map(|token| Zeroizing::new(token.to_owned())),
+            access: state.access,
+            expires: state.expires,
+            refresh: state.refresh,
+            dpop_key,
+            dpop_origin,
+            dpop_nonce: response.dpop_nonce.clone().or(dpop_nonce),
         })
     }
+}
+
+fn parse_token_fields(response: &http::Response) -> Result<TokenState, AuthError> {
+    if response.status == 400 || response.status == 401 {
+        return Err(AuthError::SignedOut);
+    }
+    if response.status != 200 {
+        return Err(AuthError::Server(response.status));
+    }
+    let json = response.json().ok_or(AuthError::Server(response.status))?;
+    let access = json["access_token"]
+        .as_str()
+        .ok_or(AuthError::Server(response.status))?;
+    let lifetime = json["expires_in"].as_u64().unwrap_or(300);
+    let refresh = json["refresh_token"]
+        .as_str()
+        .map(|token| Zeroizing::new(token.to_owned()));
+    Ok(TokenState {
+        access: Zeroizing::new(access.to_owned()),
+        expires: Instant::now() + Duration::from_secs(lifetime),
+        refresh,
+    })
 }
 
 /// A credential for the server's sockets.
@@ -201,34 +339,84 @@ pub struct Authorization {
     redirect: String,
     state: String,
     verifier: Zeroizing<String>,
+    dpop_key: DpopKey,
+    dpop_origin: String,
+    dpop_nonce: Option<String>,
+    expect_iss: bool,
     listener: TcpListener,
 }
 
 impl Authorization {
-    /// Prepares a sign-in: listens on a loopback port and builds the URL to
-    /// open in the system browser.
+    /// Prepares a sign-in: discovers server capabilities, pushes a PAR
+    /// authorization request with a DPoP proof when supported, listens on a
+    /// loopback port, and builds the URL to open in the system browser.
     pub async fn begin(server: &Server, client: &'static str) -> Result<Self, AuthError> {
+        let discovery = discover(server).await;
+        let dpop_key = DpopKey::generate(discovery.dpop_alg)?;
         let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
         let port = listener.local_addr()?.port();
         let redirect = format!("http://127.0.0.1:{port}/oauth/callback");
         let state = random_text(16)?;
         let verifier = Zeroizing::new(random_text(32)?);
-        let mut url = server.endpoint("/oauth/authorize");
-        url.query_pairs_mut()
-            .append_pair("response_type", "code")
-            .append_pair("client_id", client)
-            .append_pair("redirect_uri", &redirect)
-            .append_pair("scope", "refmd offline_access")
-            .append_pair("state", &state)
-            .append_pair("code_challenge", &code_challenge(&verifier))
-            .append_pair("code_challenge_method", "S256");
+        let challenge = code_challenge(&verifier);
+
+        let (url, dpop_nonce) = if discovery.use_par {
+            let jkt = dpop_key.jkt();
+            let form = http::form(&[
+                ("response_type", "code"),
+                ("client_id", client),
+                ("redirect_uri", &redirect),
+                ("scope", "refmd offline_access"),
+                ("state", &state),
+                ("code_challenge", &challenge),
+                ("code_challenge_method", "S256"),
+                ("dpop_jkt", &jkt),
+            ]);
+            let (response, nonce) = post_form_with_dpop(
+                server,
+                "/oauth/par",
+                &form,
+                &dpop_key,
+                &discovery.dpop_origin,
+                None,
+            )
+            .await?;
+            if response.status != 201 {
+                return Err(AuthError::Server(response.status));
+            }
+            let json = response.json().ok_or(AuthError::Server(response.status))?;
+            let request_uri = json["request_uri"]
+                .as_str()
+                .ok_or(AuthError::Server(response.status))?;
+            let mut url = server.endpoint("/oauth/authorize");
+            url.query_pairs_mut()
+                .append_pair("client_id", client)
+                .append_pair("request_uri", request_uri);
+            (url.to_string(), nonce)
+        } else {
+            let mut url = server.endpoint("/oauth/authorize");
+            url.query_pairs_mut()
+                .append_pair("response_type", "code")
+                .append_pair("client_id", client)
+                .append_pair("redirect_uri", &redirect)
+                .append_pair("scope", "refmd offline_access")
+                .append_pair("state", &state)
+                .append_pair("code_challenge", &challenge)
+                .append_pair("code_challenge_method", "S256");
+            (url.to_string(), None)
+        };
+
         Ok(Self {
             server: server.clone(),
             client,
-            url: url.to_string(),
+            url,
             redirect,
             state,
             verifier,
+            dpop_key,
+            dpop_origin: discovery.dpop_origin,
+            dpop_nonce,
+            expect_iss: discovery.expect_iss,
             listener,
         })
     }
@@ -239,7 +427,7 @@ impl Authorization {
     }
 
     /// Waits for the browser to return to the loopback address, then
-    /// exchanges the authorization code for tokens.
+    /// exchanges the authorization code for DPoP-bound tokens.
     pub async fn finish(self) -> Result<Tokens, AuthError> {
         let code = tokio::time::timeout(SIGN_IN_TIMEOUT, self.callback())
             .await
@@ -251,14 +439,16 @@ impl Authorization {
             ("client_id", self.client),
             ("code_verifier", &self.verifier),
         ]);
-        let response = http::request(
-            "POST",
-            &self.server.endpoint("/oauth/token"),
-            &[],
-            Some(("application/x-www-form-urlencoded", body.as_bytes())),
+        let (response, nonce) = post_form_with_dpop(
+            &self.server,
+            "/oauth/token",
+            &body,
+            &self.dpop_key,
+            &self.dpop_origin,
+            self.dpop_nonce.as_deref(),
         )
         .await?;
-        Tokens::from_response(&response)
+        Tokens::from_response(&response, self.dpop_key, self.dpop_origin, nonce)
     }
 
     /// Waits for the browser's request to the redirect address. Requests
@@ -297,6 +487,19 @@ impl Authorization {
                         let _ = respond(&mut socket, 400, PAGE_FAILED).await;
                         continue;
                     }
+                    // RFC 9207: verify the authorization server's `iss` parameter.
+                    match get("iss") {
+                        Some(iss) if iss.trim_end_matches('/') == self.dpop_origin => {}
+                        Some(_) => {
+                            let _ = respond(&mut socket, 400, PAGE_FAILED).await;
+                            return Err(AuthError::Denied("issuer mismatch".into()));
+                        }
+                        None if self.expect_iss => {
+                            let _ = respond(&mut socket, 400, PAGE_FAILED).await;
+                            return Err(AuthError::Denied("missing issuer".into()));
+                        }
+                        None => {}
+                    }
                     if let Some(error) = get("error") {
                         let _ = respond(&mut socket, 400, PAGE_FAILED).await;
                         return Err(AuthError::Denied(error));
@@ -312,6 +515,47 @@ impl Authorization {
             }
         }
     }
+}
+
+/// Sends a form POST carrying a `DPoP` proof, retrying once on a RFC 9449
+/// `use_dpop_nonce` challenge.
+async fn post_form_with_dpop(
+    server: &Server,
+    path: &str,
+    body: &str,
+    dpop_key: &DpopKey,
+    dpop_origin: &str,
+    initial_nonce: Option<&str>,
+) -> Result<(http::Response, Option<String>), AuthError> {
+    let htu = dpop_htu(dpop_origin, path);
+    let url = server.endpoint(path);
+    let proof = dpop_key.proof("POST", &htu, None, initial_nonce)?;
+    let response = http::request(
+        "POST",
+        &url,
+        &[("DPoP", &proof)],
+        Some(("application/x-www-form-urlencoded", body.as_bytes())),
+    )
+    .await?;
+    let mut nonce = response
+        .dpop_nonce
+        .clone()
+        .or_else(|| initial_nonce.map(str::to_owned));
+    if is_use_dpop_nonce_json(&response)
+        && let Some(fresh) = response.dpop_nonce.as_deref()
+    {
+        let retry_proof = dpop_key.proof("POST", &htu, None, Some(fresh))?;
+        let retry = http::request(
+            "POST",
+            &url,
+            &[("DPoP", &retry_proof)],
+            Some(("application/x-www-form-urlencoded", body.as_bytes())),
+        )
+        .await?;
+        nonce = retry.dpop_nonce.clone().or_else(|| Some(fresh.to_owned()));
+        return Ok((retry, nonce));
+    }
+    Ok((response, nonce))
 }
 
 /// How many connections to the redirect address are read at once, and how
@@ -377,57 +621,6 @@ async fn respond(
     socket.shutdown().await
 }
 
-/// Exchanges a refresh token for new tokens. Refresh tokens are single use.
-pub async fn refresh(
-    server: &Server,
-    client: &'static str,
-    refresh_token: &str,
-) -> Result<Tokens, AuthError> {
-    let body = http::form(&[
-        ("grant_type", "refresh_token"),
-        ("refresh_token", refresh_token),
-        ("client_id", client),
-    ]);
-    let response = http::request(
-        "POST",
-        &server.endpoint("/oauth/token"),
-        &[],
-        Some(("application/x-www-form-urlencoded", body.as_bytes())),
-    )
-    .await?;
-    Tokens::from_response(&response)
-}
-
-/// Obtains a socket token with an access token.
-pub async fn socket_token(server: &Server, access: &str) -> Result<SocketToken, AuthError> {
-    let authorization = format!("Bearer {access}");
-    let response = http::request(
-        "POST",
-        &server.endpoint("/api/socket-token"),
-        &[("Authorization", &authorization)],
-        None,
-    )
-    .await?;
-    if response.status == 401 || response.status == 403 {
-        return Err(AuthError::SignedOut);
-    }
-    let json = response
-        .json()
-        .filter(|_| response.status == 200)
-        .ok_or(AuthError::Server(response.status))?;
-    let token = json["token"]
-        .as_str()
-        .ok_or(AuthError::Server(response.status))?;
-    let account = match json["account"].as_str() {
-        Some(text) => Some(decode_id(text).ok_or(AuthError::Server(response.status))?),
-        None => None,
-    };
-    Ok(SocketToken {
-        token: Zeroizing::new(token.to_owned()),
-        account,
-    })
-}
-
 /// Decodes an identifier encoded as base64url without padding.
 pub fn decode_id(text: &str) -> Option<Id> {
     crate::decode_id(text)
@@ -438,12 +631,28 @@ pub fn encode_id(id: &Id) -> String {
     crate::encode_id(id)
 }
 
-/// The signed-in credentials of a client, which renew themselves and report
-/// each new refresh token so that it can be stored.
+struct TokenState {
+    access: Zeroizing<String>,
+    expires: Instant,
+    refresh: Option<Zeroizing<String>>,
+}
+
+impl TokenState {
+    fn expired(&self) -> bool {
+        self.access.is_empty() || Instant::now() + EXPIRY_MARGIN >= self.expires
+    }
+}
+
+/// The signed-in credentials of a client, which renew themselves, bind every
+/// API request with a DPoP proof, and report each new refresh token so that it
+/// can be stored.
 pub struct Credentials {
     server: Server,
     client: &'static str,
-    tokens: tokio::sync::Mutex<Tokens>,
+    dpop_key: DpopKey,
+    dpop_origin: String,
+    dpop_nonce: tokio::sync::Mutex<Option<String>>,
+    tokens: tokio::sync::Mutex<TokenState>,
     on_refresh: Box<dyn Fn(&str) + Send + Sync>,
 }
 
@@ -454,10 +663,22 @@ impl Credentials {
         tokens: Tokens,
         on_refresh: impl Fn(&str) + Send + Sync + 'static,
     ) -> Self {
+        let dpop_origin = if tokens.dpop_origin.is_empty() {
+            server.origin()
+        } else {
+            tokens.dpop_origin
+        };
         Self {
             server,
             client,
-            tokens: tokio::sync::Mutex::new(tokens),
+            dpop_key: tokens.dpop_key,
+            dpop_origin,
+            dpop_nonce: tokio::sync::Mutex::new(tokens.dpop_nonce),
+            tokens: tokio::sync::Mutex::new(TokenState {
+                access: tokens.access,
+                expires: tokens.expires,
+                refresh: tokens.refresh,
+            }),
             on_refresh: Box::new(on_refresh),
         }
     }
@@ -466,9 +687,118 @@ impl Credentials {
         &self.server
     }
 
-    /// An access token for the server's HTTP API, refreshed first when it has
-    /// expired.
-    pub async fn access_token(&self) -> Result<Zeroizing<String>, AuthError> {
+    pub(crate) fn dpop_key(&self) -> &DpopKey {
+        &self.dpop_key
+    }
+
+    pub(crate) fn dpop_origin(&self) -> &str {
+        &self.dpop_origin
+    }
+
+    /// Sends an authenticated HTTP API request carrying `Authorization: DPoP`
+    /// and a fresh `DPoP` proof, handling `DPoP-Nonce` challenges and access
+    /// token refresh automatically.
+    pub async fn authorized_request(
+        &self,
+        method: &str,
+        path_and_query: &str,
+        body: Option<(&str, &[u8])>,
+    ) -> Result<http::Response, AuthError> {
+        let access = self.ensure_access_token().await?;
+        let response = self
+            .send_dpop_request(method, path_and_query, body, &access)
+            .await?;
+        if response.status != 401 {
+            return Ok(response);
+        }
+        // Refresh the access token once and retry.
+        let renewed = self.force_refresh_access_token().await?;
+        let retry = self
+            .send_dpop_request(method, path_and_query, body, &renewed)
+            .await?;
+        if retry.status == 401 {
+            return Err(AuthError::SignedOut);
+        }
+        Ok(retry)
+    }
+
+    /// Obtains a socket token, refreshing the access token first when it has
+    /// expired or the server refuses it.
+    pub async fn socket_token(&self) -> Result<SocketToken, AuthError> {
+        let response = self
+            .authorized_request("POST", "/api/socket-token", None)
+            .await?;
+        if response.status == 401 || response.status == 403 {
+            return Err(AuthError::SignedOut);
+        }
+        let json = response
+            .json()
+            .filter(|_| response.status == 200)
+            .ok_or(AuthError::Server(response.status))?;
+        let token = json["token"]
+            .as_str()
+            .ok_or(AuthError::Server(response.status))?;
+        let account = match json["account"].as_str() {
+            Some(text) => Some(decode_id(text).ok_or(AuthError::Server(response.status))?),
+            None => None,
+        };
+        Ok(SocketToken {
+            token: Zeroizing::new(token.to_owned()),
+            account,
+        })
+    }
+
+    async fn send_dpop_request(
+        &self,
+        method: &str,
+        path_and_query: &str,
+        body: Option<(&str, &[u8])>,
+        access: &str,
+    ) -> Result<http::Response, AuthError> {
+        let url = self
+            .server
+            .url()
+            .join(path_and_query)
+            .map_err(|error| AuthError::Http(HttpError::Url(error.to_string())))?;
+        let htu = dpop_htu(&self.dpop_origin, path_and_query);
+        let authorization = format!("DPoP {access}");
+
+        let initial_nonce = self.dpop_nonce.lock().await.clone();
+        let proof = self
+            .dpop_key
+            .proof(method, &htu, Some(access), initial_nonce.as_deref())?;
+        let response = http::request(
+            method,
+            &url,
+            &[("Authorization", &authorization), ("DPoP", &proof)],
+            body,
+        )
+        .await?;
+        if let Some(fresh) = response.dpop_nonce.clone() {
+            *self.dpop_nonce.lock().await = Some(fresh);
+        }
+        if is_use_dpop_nonce_challenge(&response, initial_nonce.as_deref())
+            && let Some(fresh) = response.dpop_nonce.as_deref()
+        {
+            let retry_proof = self
+                .dpop_key
+                .proof(method, &htu, Some(access), Some(fresh))?;
+            let retry = http::request(
+                method,
+                &url,
+                &[("Authorization", &authorization), ("DPoP", &retry_proof)],
+                body,
+            )
+            .await?;
+            if let Some(next) = retry.dpop_nonce.clone() {
+                *self.dpop_nonce.lock().await = Some(next);
+            }
+            return Ok(retry);
+        }
+        Ok(response)
+    }
+
+    async fn ensure_access_token(&self) -> Result<Zeroizing<String>, AuthError> {
         let mut tokens = self.tokens.lock().await;
         if tokens.expired() {
             self.renew(&mut tokens).await?;
@@ -476,32 +806,41 @@ impl Credentials {
         Ok(tokens.access.clone())
     }
 
-    /// Obtains a socket token, refreshing the access token first when it has
-    /// expired or the server refuses it.
-    pub async fn socket_token(&self) -> Result<SocketToken, AuthError> {
+    async fn force_refresh_access_token(&self) -> Result<Zeroizing<String>, AuthError> {
         let mut tokens = self.tokens.lock().await;
-        if tokens.expired() {
-            self.renew(&mut tokens).await?;
-        }
-        match socket_token(&self.server, &tokens.access).await {
-            Err(AuthError::SignedOut) => {
-                self.renew(&mut tokens).await?;
-                socket_token(&self.server, &tokens.access).await
-            }
-            other => other,
-        }
+        self.renew(&mut tokens).await?;
+        Ok(tokens.access.clone())
     }
 
-    async fn renew(&self, tokens: &mut Tokens) -> Result<(), AuthError> {
+    async fn renew(&self, tokens: &mut TokenState) -> Result<(), AuthError> {
         let refresh_token = tokens.refresh.clone().ok_or(AuthError::SignedOut)?;
-        let renewed = refresh(&self.server, self.client, &refresh_token).await?;
-        if let Some(next) = renewed.refresh_token() {
+        let body = http::form(&[
+            ("grant_type", "refresh_token"),
+            ("refresh_token", &refresh_token),
+            ("client_id", self.client),
+        ]);
+        let initial_nonce = self.dpop_nonce.lock().await.clone();
+        let (response, nonce) = post_form_with_dpop(
+            &self.server,
+            "/oauth/token",
+            &body,
+            &self.dpop_key,
+            &self.dpop_origin,
+            initial_nonce.as_deref(),
+        )
+        .await?;
+        if let Some(next_nonce) = nonce {
+            *self.dpop_nonce.lock().await = Some(next_nonce);
+        }
+        let renewed = parse_token_fields(&response)?;
+        if let Some(next) = renewed.refresh.as_deref() {
             (self.on_refresh)(next);
         }
-        let keep = renewed.refresh.clone().or(Some(refresh_token));
-        *tokens = Tokens {
+        let keep = renewed.refresh.or(Some(refresh_token));
+        *tokens = TokenState {
+            access: renewed.access,
+            expires: renewed.expires,
             refresh: keep,
-            ..renewed
         };
         Ok(())
     }
@@ -534,29 +873,115 @@ mod tests {
         assert_eq!(decode_id(&encode_id(&id)), Some(id));
     }
 
-    /// A server that answers the token and socket token endpoints.
-    async fn token_server(listener: TcpListener) {
+    /// A server that advertises PAR + DPoP (ML-DSA-87), enforces `DPoP-Nonce`
+    /// challenges, and checks `Authorization: DPoP` + `DPoP` headers.
+    async fn par_dpop_server(
+        listener: TcpListener,
+        issuer: String,
+        last_par: std::sync::Arc<
+            std::sync::Mutex<Option<std::collections::BTreeMap<String, String>>>,
+        >,
+    ) {
         loop {
             let Ok((mut socket, _)) = listener.accept().await else {
                 return;
             };
-            let mut request = vec![0; 8192];
+            let mut request = vec![0; 32 * 1024];
             let read = socket.read(&mut request).await.unwrap();
             let request = String::from_utf8_lossy(&request[..read]).to_string();
-            let body = if request.starts_with("POST /oauth/token") {
-                assert!(
-                    request.contains("code_verifier=")
-                        || request.contains("grant_type=refresh_token")
+            let (status, extra_headers, body) = if request
+                .starts_with("GET /.well-known/oauth-authorization-server")
+            {
+                (
+                    "200 OK",
+                    String::new(),
+                    serde_json::json!({
+                        "issuer": issuer,
+                        "pushed_authorization_request_endpoint": format!("{issuer}/oauth/par"),
+                        "require_pushed_authorization_requests": true,
+                        "dpop_bound_access_tokens_required": true,
+                        "authorization_response_iss_parameter_supported": true,
+                        "dpop_signing_alg_values_supported": ["ML-DSA-87"]
+                    })
+                    .to_string(),
+                )
+            } else if request.starts_with("POST /oauth/par") {
+                assert!(request.contains("DPoP: "));
+                let body = request.split("\r\n\r\n").nth(1).unwrap_or("");
+                let params: std::collections::BTreeMap<String, String> =
+                    url::form_urlencoded::parse(body.as_bytes())
+                        .into_owned()
+                        .collect();
+                assert_eq!(
+                    params.get("code_challenge_method").map(String::as_str),
+                    Some("S256")
                 );
-                r#"{"access_token":"access-1","token_type":"Bearer","expires_in":900,"refresh_token":"refresh-2"}"#
+                assert!(params.contains_key("dpop_jkt"));
+                *last_par.lock().unwrap() = Some(params);
+                (
+                    "201 Created",
+                    "DPoP-Nonce: nonce-1\r\n".to_owned(),
+                    r#"{"request_uri":"urn:ietf:params:oauth:request_uri:par-1","expires_in":600}"#
+                        .to_owned(),
+                )
+            } else if request.starts_with("POST /oauth/token") {
+                assert!(request.contains("DPoP: "));
+                let proof = request
+                    .lines()
+                    .find_map(|line| line.strip_prefix("DPoP: "))
+                    .unwrap();
+                let payload_json: serde_json::Value = serde_json::from_slice(
+                    &Base64UrlUnpadded::decode_vec(proof.split('.').nth(1).unwrap()).unwrap(),
+                )
+                .unwrap();
+                if payload_json.get("nonce").and_then(|v| v.as_str()) != Some("nonce-1") {
+                    (
+                        "400 Bad Request",
+                        "DPoP-Nonce: nonce-1\r\n".to_owned(),
+                        r#"{"error":"use_dpop_nonce"}"#.to_owned(),
+                    )
+                } else {
+                    assert!(
+                        request.contains("code_verifier=")
+                            || request.contains("grant_type=refresh_token")
+                    );
+                    (
+                        "200 OK",
+                        String::new(),
+                        r#"{"access_token":"access-1","token_type":"DPoP","expires_in":900,"refresh_token":"refresh-2"}"#
+                            .to_owned(),
+                    )
+                }
             } else if request.starts_with("POST /api/socket-token") {
-                assert!(request.contains("Authorization: Bearer access-1"));
-                r#"{"token":"socket-1","account":"BwcHBwcHBwcHBwcHBwcHBw","expires_in":3600}"#
+                assert!(request.contains("Authorization: DPoP access-1"));
+                let proof = request
+                    .lines()
+                    .find_map(|line| line.strip_prefix("DPoP: "))
+                    .unwrap();
+                let payload_json: serde_json::Value = serde_json::from_slice(
+                    &Base64UrlUnpadded::decode_vec(proof.split('.').nth(1).unwrap()).unwrap(),
+                )
+                .unwrap();
+                if payload_json.get("nonce").and_then(|v| v.as_str()) != Some("api-nonce-1") {
+                    (
+                        "401 Unauthorized",
+                        "DPoP-Nonce: api-nonce-1\r\nWWW-Authenticate: DPoP error=\"use_dpop_nonce\"\r\n"
+                            .to_owned(),
+                        r#"{"error":"use_dpop_nonce"}"#.to_owned(),
+                    )
+                } else {
+                    (
+                        "200 OK",
+                        String::new(),
+                        r#"{"token":"socket-1","account":"BwcHBwcHBwcHBwcHBwcHBw","expires_in":3600}"#
+                            .to_owned(),
+                    )
+                }
             } else {
-                "{}"
+                ("404 Not Found", String::new(), "{}".to_owned())
             };
             let response = format!(
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                "HTTP/1.1 {status}\r\n{extra_headers}Content-Length: {}\r\n\r\n{body}",
                 body.len()
             );
             socket.write_all(response.as_bytes()).await.unwrap();
@@ -564,28 +989,40 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn signs_in_through_the_loopback_redirect() {
+    async fn signs_in_through_par_dpop_and_loopback_redirect() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
-        tokio::spawn(token_server(listener));
+        let issuer = "https://localhost:4000".to_owned();
+        let last_par = std::sync::Arc::new(std::sync::Mutex::new(None));
+        tokio::spawn(par_dpop_server(listener, issuer.clone(), last_par.clone()));
         let server = Server::parse(&format!("http://127.0.0.1:{}", address.port())).unwrap();
 
         let authorization = Authorization::begin(&server, DESKTOP_CLIENT).await.unwrap();
         let url = Url::parse(authorization.url()).unwrap();
         let query: std::collections::BTreeMap<_, _> = url.query_pairs().into_owned().collect();
         assert_eq!(query["client_id"], DESKTOP_CLIENT);
-        assert_eq!(query["code_challenge_method"], "S256");
         assert_eq!(
-            query["code_challenge"],
+            query["request_uri"],
+            "urn:ietf:params:oauth:request_uri:par-1"
+        );
+
+        let par_params = last_par.lock().unwrap().clone().expect("PAR pushed");
+        assert_eq!(
+            par_params["code_challenge"],
             code_challenge(&authorization.verifier)
         );
-        let redirect = query["redirect_uri"].clone();
+        let redirect = par_params["redirect_uri"].clone();
+        let state = par_params["state"].clone();
         assert!(redirect.starts_with("http://127.0.0.1:"));
 
-        // The browser returns to the loopback address after the login.
-        let state = query["state"].clone();
+        // The browser returns to the loopback address with `iss` (RFC 9207).
+        let encoded_iss =
+            url::form_urlencoded::byte_serialize(issuer.as_bytes()).collect::<String>();
         let browser = tokio::spawn(async move {
-            let callback = Url::parse(&format!("{redirect}?code=abc&state={state}")).unwrap();
+            let callback = Url::parse(&format!(
+                "{redirect}?code=abc&state={state}&iss={encoded_iss}"
+            ))
+            .unwrap();
             http::request("GET", &callback, &[], None).await.unwrap()
         });
         let tokens = authorization.finish().await.unwrap();
@@ -600,7 +1037,11 @@ mod tests {
         let credentials = Credentials::new(
             server,
             DESKTOP_CLIENT,
-            Tokens::from_refresh_token("refresh-1"),
+            Tokens::from_stored(
+                "refresh-1",
+                DpopKey::generate(DpopAlg::MlDsa87).unwrap(),
+                issuer,
+            ),
             move |token| seen.lock().unwrap().push(token.to_owned()),
         );
         let socket = credentials.socket_token().await.unwrap();
@@ -613,17 +1054,17 @@ mod tests {
     async fn ignores_forged_callbacks_and_stalled_connections() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
-        tokio::spawn(token_server(listener));
+        let issuer = "https://localhost:4000".to_owned();
+        let last_par = std::sync::Arc::new(std::sync::Mutex::new(None));
+        tokio::spawn(par_dpop_server(listener, issuer.clone(), last_par.clone()));
         let server = Server::parse(&format!("http://127.0.0.1:{}", address.port())).unwrap();
         let authorization = Authorization::begin(&server, CLI_CLIENT).await.unwrap();
-        let query: std::collections::BTreeMap<_, _> = Url::parse(authorization.url())
-            .unwrap()
-            .query_pairs()
-            .into_owned()
-            .collect();
-        let redirect = query["redirect_uri"].clone();
-        let state = query["state"].clone();
+        let par_params = last_par.lock().unwrap().clone().expect("PAR pushed");
+        let redirect = par_params["redirect_uri"].clone();
+        let state = par_params["state"].clone();
         let port = Url::parse(&redirect).unwrap().port().unwrap();
+        let encoded_iss =
+            url::form_urlencoded::byte_serialize(issuer.as_bytes()).collect::<String>();
         let browser = tokio::spawn(async move {
             // A connection that never sends a request.
             let stalled = tokio::net::TcpStream::connect(("127.0.0.1", port))
@@ -635,7 +1076,10 @@ mod tests {
                 let response = http::request("GET", &callback, &[], None).await.unwrap();
                 assert_eq!(response.status, 400);
             }
-            let callback = Url::parse(&format!("{redirect}?code=abc&state={state}")).unwrap();
+            let callback = Url::parse(&format!(
+                "{redirect}?code=abc&state={state}&iss={encoded_iss}"
+            ))
+            .unwrap();
             let response = http::request("GET", &callback, &[], None).await.unwrap();
             drop(stalled);
             response.status

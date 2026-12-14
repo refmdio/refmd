@@ -9,6 +9,7 @@
 
 pub mod api;
 pub mod auth;
+pub mod dpop;
 pub mod guest;
 pub mod http;
 pub mod profile;
@@ -32,6 +33,11 @@ use crate::{Changes, Engine, Error};
 
 /// The name of the stored refresh token.
 const REFRESH_TOKEN: &str = "oauth.refresh-token";
+/// The device-local DPoP private signing key seed (RFC 9449 / RFC 9964).
+const DPOP_KEY: &str = "oauth.dpop-key";
+/// The canonical issuer origin used for DPoP `htu` when distinct from the
+/// server's transport address (loopback HTTP development/CI).
+const DPOP_ORIGIN: &str = "oauth.dpop-origin";
 
 /// The latest refresh token of a session. The server rotates it on every
 /// use and treats a second use of a spent token as theft, revoking every
@@ -545,12 +551,18 @@ pub fn resume(options: SessionOptions, profile: &Profile) -> Result<Session, Ses
     let refresh_token = crate::secrets::get(store.connection(), REFRESH_TOKEN)?
         .and_then(|token| String::from_utf8(token.to_vec()).ok())
         .ok_or(AuthError::SignedOut)?;
+    let dpop_key = crate::secrets::get(store.connection(), DPOP_KEY)?
+        .and_then(|bytes| dpop::DpopKey::decode_secret(bytes.as_slice()))
+        .ok_or(AuthError::SignedOut)?;
+    let dpop_origin = crate::secrets::get(store.connection(), DPOP_ORIGIN)?
+        .and_then(|bytes| String::from_utf8(bytes.to_vec()).ok())
+        .unwrap_or_else(|| server.origin());
     let refresh = RefreshToken::new(Some(&refresh_token));
     let latest = refresh.clone();
     let credentials = Arc::new(Credentials::new(
         server.clone(),
         options.client,
-        Tokens::from_refresh_token(&refresh_token),
+        Tokens::from_stored(&refresh_token, dpop_key, dpop_origin),
         move |token| latest.rotated(token),
     ));
     Session::start(
@@ -592,6 +604,15 @@ impl Session {
         refresh: Arc<RefreshToken>,
     ) -> Result<Self, SessionError> {
         let engine = Arc::new(Mutex::new(Engine::open(store)?));
+        {
+            let guard = engine.lock().map_err(|_| Error::Internal("engine lock"))?;
+            let conn = guard.store().connection();
+            let encoded_key = credentials.dpop_key().encode_secret();
+            crate::secrets::put(conn, DPOP_KEY, encoded_key.as_slice())?;
+            if credentials.dpop_origin() != server.origin() {
+                crate::secrets::put(conn, DPOP_ORIGIN, credentials.dpop_origin().as_bytes())?;
+            }
+        }
         options.paths.remember(&Profile {
             server: server.origin(),
             account,

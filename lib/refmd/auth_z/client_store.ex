@@ -69,7 +69,7 @@ defmodule Refmd.AuthZ.ClientStore do
   def client_requires_mtls?(_client), do: false
 
   @impl true
-  def client_requires_dpop?(_client), do: false
+  def client_requires_dpop?(_client), do: true
 
   @impl true
   def client_grant_types(_client), do: ["authorization_code", "refresh_token"]

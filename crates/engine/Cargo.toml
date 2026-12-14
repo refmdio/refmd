@@ -28,6 +28,8 @@ zeroize = "1.9.2"
 # WebAssembly with LibTomCrypt in the browser (docs/storage.md, section 1).
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 dirs = "7.0.0"
+ml-dsa = { version = "0.1.2", default-features = false, features = ["zeroize"] }
+p384 = { version = "0.14.0", default-features = false, features = ["ecdsa"] }
 phoenix-channel-runtime-native = "0.1.2"
 rusqlite = { version = "0.43.0", features = ["bundled-sqlcipher-vendored-openssl"] }
 rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }

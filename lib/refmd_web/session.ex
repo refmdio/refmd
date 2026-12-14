@@ -7,19 +7,32 @@ defmodule RefmdWeb.Session do
 
   import Plug.Conn
 
-  alias Refmd.Accounts.Tokens
+  alias Refmd.Accounts.{Dbsc, Tokens}
 
   @doc """
   Plug that loads `:current_user` from the `"user_token"` session key when a
   live, unrevoked session token is present.
+
+  For sessions upgraded to W3C DBSC (`purpose == "dbsc"`), the short-lived
+  DBSC cookie must also be present and valid; otherwise the request is treated
+  as unauthenticated.
   """
   def load_current_user(conn, _opts \\ []) do
+    conn = fetch_cookies(conn)
+
     user =
       case get_session(conn, "user_token") do
         token when is_binary(token) ->
-          case Tokens.verify(token) do
-            {:ok, user} -> user
-            :error -> nil
+          case Tokens.verify_session(token) do
+            {:ok, user, %{purpose: "dbsc", jti: jti}} ->
+              dbsc_cookie = Map.get(conn.req_cookies, Dbsc.cookie_name())
+              if Dbsc.verify_cookie(dbsc_cookie, user.id, jti) == :ok, do: user, else: nil
+
+            {:ok, user, _token_row} ->
+              user
+
+            :error ->
+              nil
           end
 
         _ ->
@@ -42,11 +55,12 @@ defmodule RefmdWeb.Session do
   end
 
   def sign_in(conn, user) do
-    {:ok, token} = Tokens.issue(user)
+    {:ok, token, challenge} = Tokens.issue_with_challenge(user)
 
     conn
     |> configure_session(renew: true)
     |> put_session("user_token", token)
+    |> put_resp_header("secure-session-registration", Dbsc.registration_header(challenge))
     |> assign(:current_user, user)
   end
 
@@ -71,7 +85,7 @@ defmodule RefmdWeb.Session do
 
   def local_path?(_), do: false
 
-  @doc "Signs the user out, revoking the session's token."
+  @doc "Signs the user out, revoking the session's token and DBSC binding."
   def sign_out(conn) do
     case get_session(conn, "user_token") do
       token when is_binary(token) -> Tokens.revoke(token)
@@ -79,6 +93,7 @@ defmodule RefmdWeb.Session do
     end
 
     conn
+    |> delete_resp_cookie(Dbsc.cookie_name(), Keyword.delete(Dbsc.cookie_opts(), :max_age))
     |> configure_session(drop: true)
     |> assign(:current_user, nil)
   end

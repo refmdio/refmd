@@ -100,16 +100,10 @@ impl ApiTransport for Api {
         path_and_query: &str,
         body: Option<(&str, &[u8])>,
     ) -> Result<RawResponse, SessionError> {
-        let token = self.credentials.access_token().await?;
-        let authorization = format!("Bearer {}", token.as_str());
-        let url = self
-            .server
-            .url()
-            .join(path_and_query)
-            .map_err(|error| SessionError::Connection(error.to_string()))?;
-        let response = http::request(method, &url, &[("Authorization", &authorization)], body)
-            .await
-            .map_err(AuthError::from)?;
+        let response = self
+            .credentials
+            .authorized_request(method, path_and_query, body)
+            .await?;
         if response.status == 401 {
             return Err(SessionError::Auth(AuthError::SignedOut));
         }
@@ -411,21 +405,11 @@ impl Api {
         index: u32,
         bytes: &[u8],
     ) -> Result<(), SessionError> {
-        let token = self.credentials.access_token().await?;
-        let authorization = format!("Bearer {}", token.as_str());
-        let url = self
-            .server
-            .url()
-            .join(&api_client::chunk_path(workspace, attachment, index))
-            .map_err(|error| SessionError::Connection(error.to_string()))?;
-        let response = http::request(
-            "PUT",
-            &url,
-            &[("Authorization", &authorization)],
-            Some(("application/octet-stream", bytes)),
-        )
-        .await
-        .map_err(AuthError::from)?;
+        let path = api_client::chunk_path(workspace, attachment, index);
+        let response = self
+            .credentials
+            .authorized_request("PUT", &path, Some(("application/octet-stream", bytes)))
+            .await?;
         match response.status {
             200..=299 => Ok(()),
             401 => Err(SessionError::Auth(AuthError::SignedOut)),
@@ -441,16 +425,16 @@ impl Api {
         attachment: Id,
         index: u32,
     ) -> Result<Vec<u8>, SessionError> {
-        let token = self.credentials.access_token().await?;
-        let authorization = format!("Bearer {}", token.as_str());
+        let path = api_client::chunk_path(workspace, attachment, index);
         let url = self
             .server
             .url()
-            .join(&api_client::chunk_path(workspace, attachment, index))
+            .join(&path)
             .map_err(|error| SessionError::Connection(error.to_string()))?;
-        let mut response = http::request("GET", &url, &[("Authorization", &authorization)], None)
-            .await
-            .map_err(AuthError::from)?;
+        let mut response = self
+            .credentials
+            .authorized_request("GET", &path, None)
+            .await?;
         if matches!(response.status, 301 | 302 | 303 | 307 | 308)
             && let Some(location) = response.location.clone()
         {
@@ -600,9 +584,28 @@ mod tests {
             let Ok((mut socket, _)) = listener.accept().await else {
                 return;
             };
-            let mut request = vec![0; 16 * 1024];
-            let read = socket.read(&mut request).await.unwrap();
-            let request = String::from_utf8_lossy(&request[..read]).to_string();
+            let mut buffer = Vec::new();
+            let mut chunk = [0u8; 8192];
+            let request = loop {
+                let read = socket.read(&mut chunk).await.unwrap_or(0);
+                buffer.extend_from_slice(&chunk[..read]);
+                let text = String::from_utf8_lossy(&buffer).to_string();
+                if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                    let length = head
+                        .lines()
+                        .find_map(|line| {
+                            let (name, value) = line.split_once(':')?;
+                            name.eq_ignore_ascii_case("content-length")
+                                .then(|| value.trim().parse::<usize>().ok())?
+                        })
+                        .unwrap_or(0);
+                    if body.len() >= length || read == 0 {
+                        break text;
+                    }
+                } else if read == 0 {
+                    break text;
+                }
+            };
             let (status, body) = if request.starts_with("POST /oauth/token") {
                 (
                     "200 OK",
@@ -610,7 +613,8 @@ mod tests {
                         .to_owned(),
                 )
             } else if request.starts_with("GET /api/accounts?email=known%40example.com") {
-                assert!(request.contains("Authorization: Bearer access-1"));
+                assert!(request.contains("Authorization: DPoP access-1"));
+                assert!(request.contains("DPoP: "));
                 (
                     "200 OK",
                     serde_json::json!({"account": encode_id(&account), "log": log}).to_string(),
@@ -618,7 +622,8 @@ mod tests {
             } else if request.starts_with("GET /api/accounts") {
                 ("404 Not Found", "{}".to_owned())
             } else if request.starts_with("PUT /api/workspaces/") {
-                assert!(request.contains("Authorization: Bearer access-1"));
+                assert!(request.contains("Authorization: DPoP access-1"));
+                assert!(request.contains("DPoP: "));
                 assert!(request.ends_with("chunk-bytes"));
                 ("204 No Content", String::new())
             } else if request.starts_with("GET /api/workspaces/") {
@@ -628,12 +633,13 @@ mod tests {
                 continue;
             } else if request.starts_with("GET /storage/chunk") {
                 assert!(
-                    !request.contains("Authorization"),
+                    !request.contains("Authorization") && !request.contains("DPoP:"),
                     "no credential to storage"
                 );
                 ("200 OK", "stored-bytes".to_owned())
             } else if request.starts_with("POST /api/sign-out-everywhere") {
-                assert!(request.contains("Authorization: Bearer access-1"));
+                assert!(request.contains("Authorization: DPoP access-1"));
+                assert!(request.contains("DPoP: "));
                 ("204 No Content", String::new())
             } else if request.starts_with("POST /api/publications/withdraw") {
                 assert!(request.contains(r#""request":""#));

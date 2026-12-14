@@ -4,6 +4,7 @@ defmodule RefmdWeb.OAuthTest do
   import Ecto.Query
   import Refmd.AccountsFixtures
 
+  @issuer "https://localhost:4000"
   @redirect "http://127.0.0.1:53111/oauth/callback"
 
   defp pkce do
@@ -12,7 +13,95 @@ defmodule RefmdWeb.OAuthTest do
     {verifier, challenge}
   end
 
-  defp authorize_path(challenge, client \\ "refmd-desktop") do
+  defp generate_dpop_key do
+    if Attesto.MLDSA.supported?("ML-DSA-87") do
+      {:ok, jwk} = Attesto.MLDSA.generate_key("ML-DSA-87")
+      jwk
+    else
+      JOSE.JWK.generate_key({:ec, "P-384"})
+    end
+  end
+
+  defp dpop_jkt(jwk) do
+    public =
+      case jwk do
+        %{"kty" => "AKP"} -> Map.drop(jwk, ["priv"])
+        %JOSE.JWK{} -> jwk |> JOSE.JWK.to_public() |> JOSE.JWK.to_map() |> elem(1)
+      end
+
+    {:ok, jkt} = Attesto.Thumbprint.of_jwk(public)
+    jkt
+  end
+
+  defp build_dpop_proof(jwk, method, path, opts \\ []) do
+    url = @issuer <> path
+
+    proof_opts =
+      opts
+      |> Keyword.put(:post_quantum, true)
+
+    {:ok, proof} = Attesto.DPoP.Proof.build(jwk, method, url, proof_opts)
+    proof
+  end
+
+  defp push_par(dpop_key, challenge, opts \\ []) do
+    client = Keyword.get(opts, :client, "refmd-desktop")
+    redirect = Keyword.get(opts, :redirect, @redirect)
+
+    form =
+      URI.encode_query(%{
+        response_type: "code",
+        client_id: client,
+        redirect_uri: redirect,
+        scope: "refmd offline_access",
+        state: "state-1",
+        code_challenge: challenge,
+        code_challenge_method: "S256",
+        dpop_jkt: dpop_jkt(dpop_key)
+      })
+
+    first =
+      build_conn()
+      |> put_req_header("content-type", "application/x-www-form-urlencoded")
+      |> put_req_header("dpop", build_dpop_proof(dpop_key, "POST", "/oauth/par"))
+      |> post("/oauth/par", form)
+
+    case first.status do
+      201 ->
+        {first, nil}
+
+      400 ->
+        case get_resp_header(first, "dpop-nonce") do
+          [nonce] ->
+            second =
+              build_conn()
+              |> put_req_header("content-type", "application/x-www-form-urlencoded")
+              |> put_req_header(
+                "dpop",
+                build_dpop_proof(dpop_key, "POST", "/oauth/par", nonce: nonce)
+              )
+              |> post("/oauth/par", form)
+
+            {second, nonce}
+
+          _ ->
+            {first, nil}
+        end
+
+      _ ->
+        {first, nil}
+    end
+  end
+
+  defp authorize_par_path(request_uri, client \\ "refmd-desktop") do
+    "/oauth/authorize?" <>
+      URI.encode_query(%{
+        client_id: client,
+        request_uri: request_uri
+      })
+  end
+
+  defp direct_authorize_path(challenge, client \\ "refmd-desktop") do
     "/oauth/authorize?" <>
       URI.encode_query(%{
         response_type: "code",
@@ -25,9 +114,47 @@ defmodule RefmdWeb.OAuthTest do
       })
   end
 
-  test "a native client obtains an access token through the browser login" do
+  test "discovery advertises PAR, required DPoP, RFC 9207 iss, and no 256-bit DPoP curves" do
+    metadata =
+      build_conn()
+      |> get("/.well-known/oauth-authorization-server")
+      |> json_response(200)
+
+    assert metadata["require_pushed_authorization_requests"] == true
+    assert metadata["dpop_bound_access_tokens_required"] == true
+    assert metadata["authorization_response_iss_parameter_supported"] == true
+    assert metadata["pushed_authorization_request_endpoint"] == @issuer <> "/oauth/par"
+
+    algs = metadata["dpop_signing_alg_values_supported"]
+    assert algs == RefmdWeb.OAuth.dpop_allowed_algs()
+    refute "ES256" in algs
+    refute "Ed25519" in algs
+    refute "EdDSA" in algs
+
+    if Attesto.MLDSA.supported?("ML-DSA-87") do
+      assert "ML-DSA-87" in algs
+    else
+      assert algs == ["ES384"]
+    end
+  end
+
+  test "a native client obtains a DPoP-bound token through PAR and browser login" do
     {verifier, challenge} = pkce()
-    path = authorize_path(challenge)
+    dpop_key = generate_dpop_key()
+
+    # Direct authorization without PAR is rejected with `error=invalid_request`.
+    direct_conn = get(build_conn(), direct_authorize_path(challenge))
+    assert direct_conn.status == 302
+
+    assert URI.decode_query(URI.parse(redirected_to(direct_conn)).query)["error"] ==
+             "invalid_request"
+
+    # Push the authorization request via PAR with a DPoP proof.
+    {par_conn, _nonce} = push_par(dpop_key, challenge)
+    par = json_response(par_conn, 201)
+    request_uri = par["request_uri"]
+    assert String.starts_with?(request_uri, "urn:ietf:params:oauth:request_uri:")
+    path = authorize_par_path(request_uri)
 
     # Without a session, the browser is sent to the login page.
     conn = get(build_conn(), path)
@@ -75,8 +202,10 @@ defmodule RefmdWeb.OAuthTest do
 
     # A request with other parameters needs its own approval.
     {_other_verifier, other_challenge} = pkce()
+    {other_par_conn, _} = push_par(dpop_key, other_challenge)
+    other_uri = json_response(other_par_conn, 201)["request_uri"]
 
-    assert conn |> recycle() |> get(authorize_path(other_challenge)) |> html_response(200) =~
+    assert conn |> recycle() |> get(authorize_par_path(other_uri)) |> html_response(200) =~
              "Allow"
 
     conn = conn |> recycle() |> get(path)
@@ -84,33 +213,96 @@ defmodule RefmdWeb.OAuthTest do
     assert "#{callback.scheme}://#{callback.host}:#{callback.port}#{callback.path}" == @redirect
     params = URI.decode_query(callback.query)
     assert params["state"] == "state-1"
+    assert params["iss"] == @issuer
+
+    token_form =
+      URI.encode_query(%{
+        grant_type: "authorization_code",
+        code: params["code"],
+        redirect_uri: @redirect,
+        client_id: "refmd-desktop",
+        code_verifier: verifier
+      })
+
+    # Token exchange without DPoP proof is rejected.
+    no_dpop =
+      build_conn()
+      |> put_req_header("content-type", "application/x-www-form-urlencoded")
+      |> post("/oauth/token", token_form)
+
+    assert no_dpop.status == 400
+
+    # Token exchange with DPoP proof challenges for a nonce first, then succeeds.
+    first_token =
+      build_conn()
+      |> put_req_header("content-type", "application/x-www-form-urlencoded")
+      |> put_req_header("dpop", build_dpop_proof(dpop_key, "POST", "/oauth/token"))
+      |> post("/oauth/token", token_form)
+
+    assert first_token.status == 400
+    assert json_response(first_token, 400)["error"] == "use_dpop_nonce"
+    [token_nonce] = get_resp_header(first_token, "dpop-nonce")
 
     token =
       build_conn()
       |> put_req_header("content-type", "application/x-www-form-urlencoded")
-      |> post(
-        "/oauth/token",
-        URI.encode_query(%{
-          grant_type: "authorization_code",
-          code: params["code"],
-          redirect_uri: @redirect,
-          client_id: "refmd-desktop",
-          code_verifier: verifier
-        })
+      |> put_req_header(
+        "dpop",
+        build_dpop_proof(dpop_key, "POST", "/oauth/token", nonce: token_nonce)
       )
+      |> post("/oauth/token", token_form)
       |> json_response(200)
 
-    assert token["token_type"] == "Bearer"
+    assert token["token_type"] == "DPoP"
     assert is_binary(token["refresh_token"])
+
+    # Presenting the token as Bearer is rejected.
+    bearer_attempt =
+      build_conn()
+      |> put_req_header("authorization", "Bearer " <> token["access_token"])
+      |> post(~p"/api/socket-token")
+
+    assert bearer_attempt.status == 401
+
+    # Protected API requires a fresh DPoP-Nonce challenge + ath binding.
+    first_api =
+      build_conn()
+      |> put_req_header("authorization", "DPoP " <> token["access_token"])
+      |> put_req_header(
+        "dpop",
+        build_dpop_proof(dpop_key, "POST", "/api/socket-token",
+          access_token: token["access_token"]
+        )
+      )
+      |> post(~p"/api/socket-token")
+
+    assert first_api.status == 401
+    [api_nonce] = get_resp_header(first_api, "dpop-nonce")
+
+    api_proof =
+      build_dpop_proof(dpop_key, "POST", "/api/socket-token",
+        access_token: token["access_token"],
+        nonce: api_nonce
+      )
 
     body =
       build_conn()
-      |> put_req_header("authorization", "Bearer " <> token["access_token"])
+      |> put_req_header("authorization", "DPoP " <> token["access_token"])
+      |> put_req_header("dpop", api_proof)
       |> post(~p"/api/socket-token")
       |> json_response(200)
 
     assert {:ok, user_id} = RefmdWeb.SocketToken.verify(body["token"])
     assert user_id == user.id
+
+    # Replaying the exact same DPoP proof is rejected.
+    replayed =
+      build_conn()
+      |> put_req_header("authorization", "DPoP " <> token["access_token"])
+      |> put_req_header("dpop", api_proof)
+      |> post(~p"/api/socket-token")
+
+    assert replayed.status == 401
 
     # The granted OAuth client appears in the user's active session list and
     # can be revoked individually, invalidating subsequent refresh attempts.
@@ -140,6 +332,10 @@ defmodule RefmdWeb.OAuthTest do
     refresh_conn =
       build_conn()
       |> put_req_header("content-type", "application/x-www-form-urlencoded")
+      |> put_req_header(
+        "dpop",
+        build_dpop_proof(dpop_key, "POST", "/oauth/token", nonce: token_nonce)
+      )
       |> post(
         "/oauth/token",
         URI.encode_query(%{
@@ -177,25 +373,68 @@ defmodule RefmdWeb.OAuthTest do
            ) == 0
   end
 
-  test "rejects unknown clients and redirects elsewhere than the loopback" do
+  test "rejects 256-bit elliptic-curve DPoP proofs at PAR and token endpoints" do
     {_verifier, challenge} = pkce()
-    conn = get(build_conn(), authorize_path(challenge, "unknown"))
-    assert conn.status in [400, 401]
+    es256_key = JOSE.JWK.generate_key({:ec, "P-256"})
 
-    bad =
-      String.replace(
-        authorize_path(challenge),
-        URI.encode_www_form(@redirect),
-        URI.encode_www_form("https://attacker.example/cb")
+    par_conn =
+      build_conn()
+      |> put_req_header("content-type", "application/x-www-form-urlencoded")
+      |> put_req_header("dpop", build_dpop_proof(es256_key, "POST", "/oauth/par"))
+      |> post(
+        "/oauth/par",
+        URI.encode_query(%{
+          response_type: "code",
+          client_id: "refmd-desktop",
+          redirect_uri: @redirect,
+          scope: "refmd offline_access",
+          state: "state-es256",
+          code_challenge: challenge,
+          code_challenge_method: "S256"
+        })
       )
 
-    conn = get(build_conn(), bad)
-    assert conn.status == 400
+    assert par_conn.status == 400
+    assert json_response(par_conn, 400)["error"] == "invalid_dpop_proof"
+
+    token_conn =
+      build_conn()
+      |> put_req_header("content-type", "application/x-www-form-urlencoded")
+      |> put_req_header("dpop", build_dpop_proof(es256_key, "POST", "/oauth/token"))
+      |> post(
+        "/oauth/token",
+        URI.encode_query(%{
+          grant_type: "authorization_code",
+          code: "dummy",
+          redirect_uri: @redirect,
+          client_id: "refmd-desktop",
+          code_verifier: "dummy"
+        })
+      )
+
+    assert token_conn.status == 400
+    assert json_response(token_conn, 400)["error"] == "invalid_dpop_proof"
+  end
+
+  test "rejects unknown clients and redirects elsewhere than the loopback" do
+    {_verifier, challenge} = pkce()
+    dpop_key = generate_dpop_key()
+
+    {unknown_conn, _} = push_par(dpop_key, challenge, client: "unknown")
+    assert unknown_conn.status in [400, 401]
+
+    {bad_redirect_conn, _} =
+      push_par(dpop_key, challenge, redirect: "https://attacker.example/cb")
+
+    assert bad_redirect_conn.status == 400
   end
 
   test "switching account from OAuth consent drops the session and preserves local return_to" do
     {_verifier, challenge} = pkce()
-    path = authorize_path(challenge)
+    dpop_key = generate_dpop_key()
+    {par_conn, _} = push_par(dpop_key, challenge)
+    request_uri = json_response(par_conn, 201)["request_uri"]
+    path = authorize_par_path(request_uri)
     user = bound_user_fixture(:crypto.strong_rand_bytes(16))
 
     conn =

@@ -8439,6 +8439,8 @@ dependencies = [
  "keyring-core",
  "loro",
  "miniz_oxide 0.9.1",
+ "ml-dsa",
+ "p384",
  "phoenix-channel-client",
  "phoenix-channel-runtime",
  "phoenix-channel-runtime-native",

@@ -45,7 +45,7 @@ defmodule RefmdWeb.OAuth.ConsentPolicy do
   end
 
   @impl true
-  def consent(conn, _request, subject) do
+  def consent(conn, request, subject) do
     conn = fetch_session(conn)
     digest = digest_of(conn.query_string)
     now = System.system_time(:second)
@@ -58,7 +58,7 @@ defmodule RefmdWeb.OAuth.ConsentPolicy do
         {:denied, :access_denied}
 
       _ ->
-        {:halt, RefmdWeb.ConsentController.ask(conn, digest)}
+        {:halt, RefmdWeb.ConsentController.ask(conn, request, digest)}
     end
   end
 

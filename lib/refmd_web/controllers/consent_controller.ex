@@ -7,9 +7,11 @@ defmodule RefmdWeb.ConsentController do
   use RefmdWeb, :controller
 
   @doc "Renders the consent page for the authorization request in `conn`."
-  def ask(conn, digest) do
+  def ask(conn, request, digest) do
     params = URI.decode_query(conn.query_string)
-    redirect = URI.parse(params["redirect_uri"] || "")
+    client_id = Map.get(request, :client_id) || params["client_id"]
+    redirect_uri = Map.get(request, :redirect_uri) || params["redirect_uri"] || ""
+    redirect = URI.parse(redirect_uri)
 
     # The authorization endpoint does not run the browser pipeline, so the
     # page sets up CSRF protection itself; otherwise the form's token would
@@ -37,7 +39,7 @@ defmodule RefmdWeb.ConsentController do
     |> assign(:locale, Gettext.get_locale(RefmdWeb.Gettext))
     |> render(:ask,
       page_title: gettext("Allow access"),
-      client: Refmd.AuthZ.ClientStore.consent_name(params["client_id"]),
+      client: Refmd.AuthZ.ClientStore.consent_name(client_id),
       email: email,
       port: redirect.port,
       digest: digest,

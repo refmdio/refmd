@@ -102,6 +102,21 @@ defmodule RefmdWeb.Router do
         :guest_get_chunk
   end
 
+  # Browser-initiated W3C DBSC registration and refresh requests (no CSRF form
+  # token; guarded by `Sec-Fetch-Site` same-origin checks and device key proofs).
+  pipeline :dbsc do
+    plug :accepts, ["json"]
+    plug :fetch_session
+    plug :fetch_cookies
+  end
+
+  scope "/api/dbsc", RefmdWeb do
+    pipe_through :dbsc
+
+    post "/register", DbscController, :register
+    post "/refresh", DbscController, :refresh
+  end
+
   # Raw WebSocket upgrade for the zero-knowledge Git relay (authenticated via
   # single-use token issued by POST /api/git-relay/token).
   scope "/api", RefmdWeb do
@@ -171,6 +186,7 @@ defmodule RefmdWeb.Router do
 
   pipeline :attesto_phoenix_config do
     plug AttestoPhoenix.Plug.PutConfig, otp_app: :refmd
+    plug RefmdWeb.Plugs.DpopPolicy
   end
 
   use AttestoPhoenix.Router
