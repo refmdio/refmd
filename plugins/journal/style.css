@@ -9,10 +9,10 @@
 .journal.embedded { min-height: 0; padding: 6px 0; column-gap: 0 }
 
 .side { display: none; flex-direction: column; row-gap: 14px; flex-shrink: 0 }
-.side-left { width: 244px }
+.side-left { width: 260px }
 
-.main { display: flex; flex-direction: column; row-gap: 10px; flex-grow: 1; flex-basis: 0; min-width: 0; max-width: 760px; margin: 0 auto }
-.main.wide { max-width: 1040px }
+.main { display: flex; flex-direction: column; row-gap: 10px; flex-grow: 1; flex-basis: 0; min-width: 0; max-width: 700px; margin: 0 auto }
+.main.wide { max-width: 1000px }
 .journal.compact .main { max-width: none; row-gap: 8px }
 
 /* Stats Strip (G7) */
@@ -306,6 +306,47 @@
   .side-left { display: flex }
   .drawer-btn { display: none }
   .mobile-drawer { display: none }
+}
+
+/* Mobile Phone Breakpoint (<= 640px) */
+@media (max-width: 640px) {
+  .journal { padding: 8px 12px 24px; column-gap: 0 }
+  .journal.virtual-stream .mobile-drawer { max-height: 62vh }
+  .main, .main.wide { max-width: 100%; width: 100%; row-gap: 8px }
+
+  .context-header { padding-bottom: 4px; row-gap: 6px }
+  .context-title { font-size: 16px }
+  .header-right { width: 100%; flex-wrap: wrap; justify-content: flex-start; row-gap: 6px }
+  .search { max-width: none; flex-grow: 1 }
+  .lbtn { min-width: 36px; min-height: 36px; padding: 7px }
+
+  .mobile-drawer { padding: 10px; row-gap: 10px }
+  .nav-item { padding: 10px 12px; font-size: 14px }
+
+  .composer { padding: 10px 12px }
+  .composer textarea { max-height: 140px; overflow-y: auto; font-size: 15px; line-height: 24px }
+  .tool { min-width: 36px; min-height: 36px; padding: 8px }
+  .save { padding: 7px 14px; font-size: 13px }
+  .kbd-hint { display: none }
+
+  .entry { padding: 10px 12px }
+  .moment-card { padding: 12px 14px }
+  .review-card { padding: 14px 16px; min-height: 140px; box-shadow: none }
+  .content { font-size: 15px; line-height: 26px }
+  .action-btn { opacity: 0.85; padding: 6px 8px; min-height: 32px }
+
+  .gallery-masonry { flex-direction: column; column-gap: 0; row-gap: 10px }
+  .masonry-col { width: 100%; row-gap: 10px }
+
+  .jtable-row { padding: 8px 10px; column-gap: 6px }
+  .jcol-when { width: 84px; font-size: 11px }
+  .jcol-tags, .jcol-sm { display: none }
+
+  .cal-view { padding: 10px }
+  .cal-cell { min-height: 46px; padding: 4px }
+  .cal-previews { display: none }
+
+  .chat-bubble { max-width: 90%; min-width: 0; padding: 9px 12px }
 }
 
 /* Compact Sidebar Pane Overrides (G9) */

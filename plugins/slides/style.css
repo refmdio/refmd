@@ -274,3 +274,57 @@
   align-items: center;
   column-gap: 6px;
 }
+
+@media (max-width: 640px) {
+  .slides-toolbar {
+    flex-wrap: wrap;
+    padding: 6px 10px;
+    column-gap: 8px;
+    row-gap: 6px;
+  }
+
+  .slides-btn {
+    width: 38px;
+    height: 38px;
+    font-size: 18px;
+  }
+
+  .slides-chip {
+    min-height: 36px;
+    padding: 6px 10px;
+  }
+
+  .slides-stage {
+    padding: 12px 10px;
+    row-gap: 12px;
+  }
+
+  .slide-card,
+  .ratio-4-3,
+  .theme-uncover {
+    min-height: 280px;
+    padding: 20px 18px;
+  }
+
+  .slide-markdown {
+    font-size: 15px;
+    line-height: 24px;
+  }
+
+  .slides-grid {
+    padding: 12px 10px;
+    column-gap: 10px;
+    row-gap: 10px;
+  }
+
+  .slides-thumb {
+    width: 100%;
+    min-height: 72px;
+  }
+
+  .slides-setting-row {
+    flex-direction: column;
+    align-items: flex-start;
+    row-gap: 8px;
+  }
+}

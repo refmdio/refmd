@@ -15,28 +15,28 @@
         <refmd-icon name="chevron-down"></refmd-icon>
       </button>
 
-      <button id="toggle-sort" class="bases-ghost-btn{% if show_sort or sort_count %} active{% endif %}" title="{{ t('sort') }}">
+      <button id="toggle-sort" class="bases-ghost-btn{% if show_sort or sort_count %} active{% endif %}" title="{{ t('sort') }}" aria-label="{{ t('sort') }}">
         <refmd-icon name="arrow-up-down"></refmd-icon>
-        <span>{{ t('sort') }}</span>
+        <span class="bases-toolbar-label">{{ t('sort') }}</span>
         {% if sort_count %}<span class="bases-badge">{{ sort_count }}</span>{% endif %}
       </button>
 
       {% if view == 'kanban' %}
-      <button id="toggle-group" class="bases-ghost-btn{% if show_group %} active{% endif %}" title="{{ t('group_by') }}">
+      <button id="toggle-group" class="bases-ghost-btn{% if show_group %} active{% endif %}" title="{{ t('group_by') }}" aria-label="{{ t('group_by') }}">
         <refmd-icon name="layers"></refmd-icon>
-        <span>{{ t('group') }}: {{ group_by_label }}</span>
+        <span class="bases-toolbar-label">{{ t('group') }}: {{ group_by_label }}</span>
       </button>
       {% endif %}
 
-      <button id="toggle-filters" class="bases-ghost-btn{% if show_filters or filter_count %} active{% endif %}" title="{{ t('filter') }}">
+      <button id="toggle-filters" class="bases-ghost-btn{% if show_filters or filter_count %} active{% endif %}" title="{{ t('filter') }}" aria-label="{{ t('filter') }}">
         <refmd-icon name="list-filter"></refmd-icon>
-        <span>{{ t('filter') }}</span>
+        <span class="bases-toolbar-label">{{ t('filter') }}</span>
         {% if filter_count %}<span class="bases-badge">{{ filter_count }}</span>{% endif %}
       </button>
 
-      <button id="toggle-columns" class="bases-ghost-btn{% if show_columns or custom_columns %} active{% endif %}" title="{{ t('properties') }}">
+      <button id="toggle-columns" class="bases-ghost-btn{% if show_columns or custom_columns %} active{% endif %}" title="{{ t('properties') }}" aria-label="{{ t('properties') }}">
         <refmd-icon name="sliders-horizontal"></refmd-icon>
-        <span>{{ t('properties') }}</span>
+        <span class="bases-toolbar-label">{{ t('properties') }}</span>
       </button>
 
       {% if show_search %}
@@ -49,9 +49,9 @@
       {% endif %}
 
       {% if editable %}
-      <button id="create-note" class="bases-btn bases-primary" title="{{ t('new_note') }}">
+      <button id="create-note" class="bases-btn bases-primary" title="{{ t('new_note') }}" aria-label="{{ t('new_note') }}">
         <refmd-icon name="plus"></refmd-icon>
-        <span>{{ t('new') }}</span>
+        <span class="bases-toolbar-label">{{ t('new') }}</span>
       </button>
       {% endif %}
     </div>

@@ -1106,3 +1106,72 @@
 .bases-add-lane-form {
   width: 224px;
 }
+
+/* ── Mobile Phone Breakpoint (<= 640px) ──────────────────────────────────── */
+
+@media (max-width: 640px) {
+  .bases-root {
+    padding: 8px 12px 24px;
+    row-gap: 8px;
+  }
+
+  .bases-toolbar {
+    min-height: 48px;
+    padding-bottom: 6px;
+    column-gap: 4px;
+    row-gap: 6px;
+  }
+
+  .bases-toolbar-label {
+    display: none;
+  }
+
+  .bases-ghost-btn,
+  .bases-btn {
+    min-height: 36px;
+    padding: 6px 10px;
+  }
+
+  .bases-ghost-icon {
+    min-width: 36px;
+    min-height: 36px;
+    padding: 6px;
+  }
+
+  .bases-view-trigger-name {
+    max-width: 140px;
+  }
+
+  .bases-search-wrap {
+    width: 100%;
+  }
+
+  .bases-search {
+    width: 100%;
+    min-height: 38px;
+    font-size: 14px;
+  }
+
+  .bases-popover,
+  .bases-popover-left,
+  .bases-popover-right,
+  .bases-popover-sm,
+  .bases-popover-wide {
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    align-self: stretch;
+    padding: 12px;
+  }
+
+  .bases-card,
+  .bases-cards-sm .bases-card,
+  .bases-cards-md .bases-card,
+  .bases-cards-lg .bases-card {
+    width: 100%;
+  }
+
+  .bases-add-lane {
+    width: 180px;
+  }
+}

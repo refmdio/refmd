@@ -312,3 +312,69 @@
   font-size: 11px;
   color: var(--muted-foreground);
 }
+
+@media (max-width: 640px) {
+  .canvas-root {
+    min-height: 360px;
+  }
+
+  .canvas-banner {
+    top: 8px;
+    left: 8px;
+    right: 8px;
+  }
+
+  .canvas-selection-bar {
+    top: 8px;
+    left: 8px;
+    right: 8px;
+    flex-wrap: wrap;
+    justify-content: center;
+    row-gap: 4px;
+    padding: 6px;
+  }
+
+  .canvas-dock {
+    bottom: 10px;
+    left: 8px;
+    right: 8px;
+    flex-wrap: wrap;
+    justify-content: center;
+    row-gap: 4px;
+    padding: 6px;
+  }
+
+  .canvas-btn {
+    min-height: 36px;
+    padding: 6px 10px;
+  }
+
+  .canvas-mini-btn {
+    min-height: 32px;
+    padding: 4px 10px;
+  }
+
+  .canvas-swatch {
+    width: 22px;
+    height: 22px;
+  }
+
+  .canvas-resize-handle {
+    width: 18px;
+    height: 18px;
+  }
+
+  .canvas-picker-overlay {
+    padding: 12px 8px;
+  }
+
+  .canvas-picker {
+    width: 100%;
+    max-width: 100%;
+  }
+
+  .canvas-note-item {
+    min-height: 40px;
+    padding: 8px 10px;
+  }
+}

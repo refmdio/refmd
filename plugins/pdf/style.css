@@ -68,3 +68,25 @@
   color: var(--danger);
   font-size: 13px;
 }
+
+@media (max-width: 640px) {
+  .pdf-toolbar {
+    height: 48px;
+    padding: 0 10px;
+    gap: 8px;
+  }
+
+  .pdf-counter {
+    font-size: 14px;
+  }
+
+  .pdf-zoom-btn {
+    width: 38px;
+    height: 38px;
+    font-size: 18px;
+  }
+
+  .pdf-container {
+    max-height: 75vh;
+  }
+}
