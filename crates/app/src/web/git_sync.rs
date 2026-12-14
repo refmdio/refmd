@@ -42,7 +42,7 @@ impl<T: Transport> WebGitTransport<T> {
         }
         let started = GitTransportClient::start()
             .await
-            .map_err(|err| GitError::from_transport_code(&err.code, &err.message))?;
+            .map_err(|err| GitError::from_transport_code(err.code, &err.message))?;
         *relay.borrow_mut() = Some(started.clone());
         Ok(started)
     }
@@ -104,7 +104,7 @@ impl<T: Transport> GitSyncTransport for WebGitTransport<T> {
             let value = client
                 .https_fetch(&params)
                 .await
-                .map_err(|err| GitError::from_transport_code(&err.code, &err.message))?;
+                .map_err(|err| GitError::from_transport_code(err.code, &err.message))?;
             let status = value["status"].as_u64().unwrap_or(0) as u16;
             let mut resp_headers = Vec::new();
             if let Some(obj) = value["headers"].as_object() {
@@ -151,7 +151,7 @@ impl<T: Transport> GitSyncTransport for WebGitTransport<T> {
             let value = client
                 .ssh_exec(&params)
                 .await
-                .map_err(|err| GitError::from_transport_code(&err.code, &err.message))?;
+                .map_err(|err| GitError::from_transport_code(err.code, &err.message))?;
             let stdout = match value["stdout"].as_str() {
                 Some(b64) if !b64.is_empty() => Base64::decode_vec(b64)
                     .map_err(|_| GitError::Host("invalid SSH stdout base64".into()))?,
@@ -182,7 +182,7 @@ impl<T: Transport> GitSyncTransport for WebGitTransport<T> {
             let value = client
                 .ssh_keygen(&params)
                 .await
-                .map_err(|err| GitError::from_transport_code(&err.code, &err.message))?;
+                .map_err(|err| GitError::from_transport_code(err.code, &err.message))?;
             Ok(SshKeygenResult {
                 algorithm: value["algorithm"].as_str().unwrap_or_default().to_owned(),
                 private_key: value["private_key"].as_str().unwrap_or_default().to_owned(),

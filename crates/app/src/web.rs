@@ -1433,12 +1433,8 @@ impl Render for WebShell {
                                                     protected_surface(false, cx)
                                                         .id("recovery-key")
                                                         .role(Role::Label)
-                                                        .aria_label(SharedString::from(
-                                                            display_key.clone(),
-                                                        ))
-                                                        .aria_value(SharedString::from(
-                                                            display_key.clone(),
-                                                        ))
+                                                        .aria_label(display_key.clone())
+                                                        .aria_value(display_key.clone())
                                                         .aria_description(tr("common.recovery_key"))
                                                         .test_support()
                                                         .track_focus(&self.recovery_key_focus)
@@ -1542,8 +1538,8 @@ impl Render for WebShell {
                                 protected_surface(false, cx)
                                     .id("recovery-key")
                                     .role(Role::Label)
-                                    .aria_label(SharedString::from(key.clone()))
-                                    .aria_value(SharedString::from(key.clone()))
+                                    .aria_label(key.clone())
+                                    .aria_value(key.clone())
                                     .aria_description(tr("common.recovery_key"))
                                     .test_support()
                                     .track_focus(&self.recovery_key_focus)
