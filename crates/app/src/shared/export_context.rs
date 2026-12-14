@@ -470,7 +470,7 @@ fn rewrite_attachment_images(
     out
 }
 
-/// Returns `true` for Obsidian/RefMD wiki image width hints like `300` or `300x200`.
+/// Returns `true` for RefMD wiki image width hints like `300` or `300x200`.
 fn is_size_spec(alias: &str) -> bool {
     !alias.is_empty()
         && alias

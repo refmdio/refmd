@@ -310,7 +310,7 @@ fn imports_zip_archive_with_links_and_blocks_zip_slip() {
         ),
         ("Vault/Sub/Note.md", b"Back to [Home](../Home.md).\n", false),
         ("Vault/pic.png", PNG, true),
-        (".obsidian/app.json", b"{}", false),
+        (".hidden/app.json", b"{}", false),
         ("__MACOSX/Vault/._Home.md", b"junk", false),
         ("../evil.md", b"escape", false),
     ]);

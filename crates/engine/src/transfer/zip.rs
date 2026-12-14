@@ -39,7 +39,7 @@ pub struct ZipSource {
 impl ZipSource {
     /// Parses the central directory of a ZIP archive.
     ///
-    /// Hidden entries (such as `.obsidian/` or `.DS_Store`) and macOS
+    /// Hidden entries (such as `.git/` or `.DS_Store`) and macOS
     /// `__MACOSX/` metadata are ignored. Unsafe paths or oversized entries are
     /// recorded in [`TreeSource::skipped`].
     pub fn from_bytes(bytes: Vec<u8>) -> Result<Self, String> {
