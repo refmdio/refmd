@@ -254,8 +254,30 @@ where
 /// notifications: the same frame as the dialogs of pages, without their
 /// list. The dialog is named by its title and takes focus.
 pub fn open_panel_dialog(title: SharedString, content: AnyView, window: &mut Window, cx: &mut App) {
+    open_panel_dialog_sized(title, content, 36., window, cx);
+}
+
+/// Opens a wider panel dialog for views such as document history diffs that
+/// benefit from extra horizontal room on desktop viewports while collapsing
+/// cleanly on narrow screens.
+pub fn open_wide_panel_dialog(
+    title: SharedString,
+    content: AnyView,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    open_panel_dialog_sized(title, content, 46., window, cx);
+}
+
+fn open_panel_dialog_sized(
+    title: SharedString,
+    content: AnyView,
+    width_em: f32,
+    window: &mut Window,
+    cx: &mut App,
+) {
     use gpui_kit::component::WindowExt as _;
-    let width = Theme::global(cx).font_size * 36.;
+    let width = Theme::global(cx).font_size * width_em;
     window.open_dialog(
         cx,
         dialog_part(move |dialog, window, _| {

@@ -352,7 +352,7 @@ impl<B: Hooks> Workbench<B> {
             .map(|item| crate::shared::text::display_title(&item.title))
             .unwrap_or_default();
         let panel = self.history_entity(document, window, cx);
-        crate::shared::theme_parts::open_panel_dialog(
+        crate::shared::theme_parts::open_wide_panel_dialog(
             tr_with("history.of", &[("title", &title)]),
             panel.into(),
             window,

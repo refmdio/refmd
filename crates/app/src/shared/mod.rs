@@ -24,6 +24,7 @@ pub mod forks;
 pub mod git_sync;
 pub mod git_sync_targets;
 pub mod history;
+pub mod history_diff;
 pub mod icons;
 pub mod incompatible;
 pub mod install_ui;

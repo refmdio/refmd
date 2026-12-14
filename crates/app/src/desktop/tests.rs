@@ -2056,6 +2056,28 @@ fn shows_and_restores_a_past_version(cx: &mut TestAppContext) {
             .position(|version| (version.peer, version.counter) == (first.peer, first.counter))
             .unwrap()
     });
+    // Clicking the latest version immediately shows the diff against the previous version.
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(("version", 0usize), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let panel = panel.read(cx);
+        assert_eq!(
+            panel.view_mode(),
+            crate::shared::history::HistoryViewMode::Changes
+        );
+        assert_eq!(panel.shown_text(), Some("Rewritten"));
+        let diff = panel
+            .shown_diff()
+            .expect("diff computed against predecessor");
+        assert_eq!(diff.removed, 1);
+        assert_eq!(diff.added, 1);
+    });
+    // Clicking the earliest version shows its initial lines as additions, and
+    // switching to compare against current computes the diff from latest.
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         window.click(("version", index), cx);
@@ -2067,6 +2089,45 @@ fn shows_and_restores_a_past_version(cx: &mut TestAppContext) {
             .as_deref(),
         Some("First draft")
     );
+    cx.read(|cx| {
+        let diff = panel
+            .read(cx)
+            .shown_diff()
+            .expect("initial version diff computed");
+        assert_eq!(diff.removed, 0);
+        assert_eq!(diff.added, 1);
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("history-mode-current", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let panel = panel.read(cx);
+        assert_eq!(
+            panel.view_mode(),
+            crate::shared::history::HistoryViewMode::VsCurrent
+        );
+        let diff = panel.shown_diff().expect("diff against current computed");
+        assert_eq!(diff.removed, 1);
+        assert_eq!(diff.added, 1);
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("history-mode-full", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let panel = panel.read(cx);
+        assert_eq!(
+            panel.view_mode(),
+            crate::shared::history::HistoryViewMode::Full
+        );
+        assert!(panel.shown_diff().is_none());
+        assert_eq!(panel.shown_text(), Some("First draft"));
+    });
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         window.click("restore-version", cx);
