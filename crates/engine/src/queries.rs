@@ -67,8 +67,10 @@ impl Engine {
             .workspace_ids()
             .into_iter()
             .filter(|workspace| {
-                self.workspace(workspace)
-                    .is_some_and(|view| view.log().current().members().contains_key(&account))
+                self.workspace(workspace).is_some_and(|view| {
+                    let current = view.log().current();
+                    !current.is_deleted() && current.members().contains_key(&account)
+                })
             })
             .map(|workspace| {
                 let personal = self

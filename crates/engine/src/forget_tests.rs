@@ -617,3 +617,71 @@ fn owner_can_promote_transfer_ownership_and_leave() {
     server.sync(&mut bob).unwrap();
     assert!(bob.is_last_owner(team));
 }
+
+#[test]
+fn acknowledged_workspace_deletion_and_forbidden_refusal_clean_up_deleted_workspace() {
+    use crate::Scope;
+    use refmd_protocol::sync::{ObjectBatch, StoredObject};
+
+    let Setup {
+        mut server,
+        mut alice,
+        mut bob,
+        team,
+        other,
+        ..
+    } = setup();
+
+    // 1) Acknowledging a workspace deletion forgets it immediately even if the
+    //    channel closes before the echoed caught-up batch arrives.
+    alice.delete_workspace(team, 6).unwrap();
+    let queued = crate::outbox::pending(alice.store().connection(), Scope::Workspace(team))
+        .unwrap()
+        .remove(0);
+    server.flush(&mut alice, Scope::Workspace(team)).unwrap();
+    assert!(alice.workspace(&team).is_none());
+    assert!(!alice.known_workspaces().unwrap().contains(&team));
+    assert!(
+        !alice
+            .workspaces()
+            .unwrap()
+            .iter()
+            .any(|w| w.workspace == team)
+    );
+
+    // 2) If another device receives the DeleteWorkspace entry without a
+    //    caught_up batch, `workspaces()` already hides it and a subsequent
+    //    `forbidden` join refusal cleans up the local data while leaving
+    //    active workspaces untouched.
+    let next_pos = bob.cursor(Scope::Workspace(team)).unwrap() + 1;
+    let partial = ObjectBatch {
+        objects: queued
+            .submission
+            .objects
+            .into_iter()
+            .enumerate()
+            .map(|(i, object)| StoredObject {
+                position: next_pos + i as u64,
+                stored: 6,
+                object,
+            })
+            .collect(),
+        caught_up: false,
+    };
+    bob.ingest(Scope::Workspace(team), &partial).unwrap();
+    assert!(
+        !bob.workspaces()
+            .unwrap()
+            .iter()
+            .any(|w| w.workspace == team)
+    );
+    let forbidden = serde_json::json!({"reason": "forbidden"});
+    let active_noop = bob.take_in_refusal(other, &forbidden, 10).unwrap();
+    assert!(active_noop.is_empty());
+    assert!(bob.workspace(&other).is_some());
+
+    let cleaned = bob.take_in_refusal(team, &forbidden, 10).unwrap();
+    assert!(cleaned.removed.contains(&team));
+    assert!(bob.workspace(&team).is_none());
+    assert!(!bob.known_workspaces().unwrap().contains(&team));
+}

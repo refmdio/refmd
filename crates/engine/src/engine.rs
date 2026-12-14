@@ -646,11 +646,12 @@ impl Engine {
             .collect();
         let scope = item.scope;
         let id = item.id;
-        let changes = self.in_batch(|engine| {
+        let mut changes = self.in_batch(|engine| {
             let changes = engine.take_in(scope, &objects, false)?;
             crate::outbox::remove(engine.store().connection(), id)?;
             Ok(changes)
         })?;
+        changes.extend(self.forget_lost(scope, stored)?);
         self.acknowledged.extend(changes.clone());
         Ok(changes)
     }

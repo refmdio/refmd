@@ -282,7 +282,8 @@ impl Engine {
     }
 
     /// Takes in a join refusal of `workspace` as the server sends it, a JSON
-    /// object; a refusal that is not a removal changes nothing.
+    /// object; a refusal that is not a removal still cleans up `workspace` if
+    /// this device's verified local log already records its deletion or removal.
     pub fn take_in_refusal(
         &mut self,
         workspace: Id,
@@ -291,7 +292,7 @@ impl Engine {
     ) -> Result<Changes, Error> {
         match parse_refusal(refusal) {
             Some((entries, accounts)) => self.take_in_removal(workspace, &entries, &accounts, at),
-            None => Ok(Changes::default()),
+            None => self.forget_lost(Scope::Workspace(workspace), at),
         }
     }
 
