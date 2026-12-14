@@ -216,9 +216,12 @@ impl<B: Hooks> Render for RenderedEditor<B> {
                     .flex_shrink_0()
                     .w_full()
                     .max_w(rems(crate::shared::panes::READABLE_WITH_MARGINS))
-                    .when(window.viewport_size().width < px(640.), |this| this.px_4())
-                    .when(window.viewport_size().width >= px(640.), |this| this.px_8())
-                    .pt_8()
+                    .when(window.viewport_size().width < px(640.), |this| {
+                        this.px_6().pt_2()
+                    })
+                    .when(window.viewport_size().width >= px(640.), |this| {
+                        this.px_8().pt_8()
+                    })
                     .pb_16()
                     .gap_0()
                     .themed(&content_chain(chain_name), cx)

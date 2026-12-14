@@ -1120,8 +1120,12 @@ impl<B: Backend> Render for DocumentEditor<B> {
             .size_full()
             .min_h_0()
             .max_w(rems(super::panes::READABLE_WITH_MARGINS))
-            .px_8()
-            .pt_8()
+            .when(window.viewport_size().width < px(640.), |this| {
+                this.px_6().pt_2()
+            })
+            .when(window.viewport_size().width >= px(640.), |this| {
+                this.px_8().pt_8()
+            })
             .pb_2()
             .gap_3()
             .when(!self.editable, |this| this.child(read_only_notice(cx)))

@@ -78,6 +78,15 @@ pub enum MobileSheet {
     Ribbon,
 }
 
+/// Active touch/pointer swipe gesture tracked on narrow viewports.
+#[derive(Clone, Copy, Debug)]
+pub struct MobileSwipe {
+    pub start: Point<Pixels>,
+    pub current: Point<Pixels>,
+    /// Whether pulling downward from the top region can open the Quick Action.
+    pub pull_eligible: bool,
+}
+
 /// What the frame shows.
 pub struct Shell {
     pub left_open: bool,
@@ -108,8 +117,10 @@ pub struct Shell {
     pub narrow: bool,
     /// Which mobile overlay sheet is active in narrow viewports.
     pub mobile_sheet: MobileSheet,
-    /// Starting point of an in-progress horizontal swipe gesture on narrow viewports.
-    pub mobile_swipe: Option<Point<Pixels>>,
+    /// Active swipe gesture on narrow viewports (horizontal drawers or vertical pull-down).
+    pub mobile_swipe: Option<MobileSwipe>,
+    /// Starting Y coordinate of a swipe-down gesture on an open mobile bottom sheet.
+    pub mobile_sheet_swipe_y: Option<Pixels>,
     /// Where a tab or document being dragged would drop now.
     pub drop: Option<super::dragging::DropTarget>,
     /// The comments view, once shown, and what it asks of the workbench.
@@ -134,6 +145,7 @@ impl Default for Shell {
             narrow: false,
             mobile_sheet: MobileSheet::None,
             mobile_swipe: None,
+            mobile_sheet_swipe_y: None,
             drop: None,
             comments: None,
         }
@@ -909,7 +921,10 @@ impl<B: Hooks> Workbench<B> {
         };
         Button::new("toggle-right-sidebar")
             .ghost()
-            .small()
+            .when(self.shell.narrow, |this| {
+                this.rounded_full().w(px(40.)).h(px(40.))
+            })
+            .when(!self.shell.narrow, |this| this.small())
             .icon(Icon::new(Lucide::PanelRight))
             .tooltip(label.clone())
             .accessibility_label(label)

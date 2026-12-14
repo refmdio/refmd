@@ -88,7 +88,9 @@ pub fn setting_row(
 ) -> AnyElement {
     h_flex()
         .w_full()
-        .gap_4()
+        .flex_wrap()
+        .gap_x_4()
+        .gap_y_2()
         .items_center()
         .justify_between()
         .child(
@@ -112,7 +114,13 @@ pub fn setting_row(
 
 /// Clamps a preferred dialog width so it never overflows narrow mobile viewports.
 pub fn clamp_dialog_width(preferred: Pixels, window: &Window) -> Pixels {
-    preferred.min((window.viewport_size().width - px(24.)).max(px(280.)))
+    let viewport = window.viewport_size().width;
+    let margin = if viewport < px(640.) {
+        px(16.)
+    } else {
+        px(24.)
+    };
+    preferred.min((viewport - margin).max(px(280.)))
 }
 
 /// The pages of a dialog and the one shown.

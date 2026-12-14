@@ -13,6 +13,7 @@ use gpui_kit::component::text::{
     MarkdownNode, RangeHighlight, TextView, TextViewState, markdown_ast,
 };
 use gpui_kit::component::{ActiveTheme as _, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use refmd_plugins::sanitize::sanitize_svg;
 
@@ -775,7 +776,7 @@ pub fn scroll_fraction(offset: Pixels, range: Pixels) -> Option<f32> {
 }
 
 impl Render for Preview {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let state = self.text_state(cx);
         self.place_marks(&state, cx);
         let scroll = self.scroll.clone();
@@ -1086,7 +1087,10 @@ impl Render for Preview {
                     .test_support()
                     .w_full()
                     .max_w(rems(super::panes::READABLE_WITH_MARGINS))
-                    .px_8()
+                    .when(window.viewport_size().width < px(640.), |this| {
+                        this.px_6().pt_2()
+                    })
+                    .when(window.viewport_size().width >= px(640.), |this| this.px_8())
                     .pb_8()
                     .themed(&content_chain("preview"), cx)
                     .children(super::properties::render(&self.text, false, cx))

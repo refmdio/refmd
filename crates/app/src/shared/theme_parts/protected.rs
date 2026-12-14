@@ -259,8 +259,18 @@ pub fn open_panel_dialog(title: SharedString, content: AnyView, window: &mut Win
     window.open_dialog(
         cx,
         dialog_part(move |dialog, window, _| {
-            let width = width.min(window.viewport_size().width - px(48.));
-            let height = (window.viewport_size().height - px(200.)).clamp(px(240.), px(640.));
+            let viewport = window.viewport_size();
+            let narrow = viewport.width < px(640.);
+            let width = if narrow {
+                (viewport.width - px(16.)).max(px(280.))
+            } else {
+                width.min(viewport.width - px(48.))
+            };
+            let height = if narrow {
+                (viewport.height - px(104.)).clamp(px(240.), px(720.))
+            } else {
+                (viewport.height - px(200.)).clamp(px(240.), px(640.))
+            };
             dialog.title(title.clone()).w(width).centered().child(
                 div()
                     .id("panel-dialog")

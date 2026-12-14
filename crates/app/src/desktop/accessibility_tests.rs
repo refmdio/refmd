@@ -1209,28 +1209,103 @@ fn mobile_shell_navigation_tabs_ribbon_and_drawers(cx: &mut TestAppContext) {
     })
     .unwrap();
 
-    // Open and close the Ribbon bottom sheet.
+    // Open and close the Ribbon bottom sheet via swipe-down on its handle.
     cx.update_window(handle, |_, window, cx| {
         window.click("mobile-nav-ribbon", cx);
         window.render_frame(cx);
         assert!(window.try_find("mobile-ribbon-overlay").is_some());
         assert!(window.try_find("mobile-ribbon-settings").is_some());
-        window.press("escape", cx);
+        let handle_bounds = window
+            .try_find("mobile-ribbon-handle")
+            .expect("ribbon drag handle")
+            .bounds();
+        let start = handle_bounds.center();
+        let end = gpui_kit::point(start.x, start.y + gpui_kit::px(80.));
+        let _ = window.dispatch_event(
+            gpui_kit::PlatformInput::MouseDown(gpui_kit::MouseDownEvent {
+                button: gpui_kit::MouseButton::Left,
+                position: start,
+                modifiers: gpui_kit::Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        let _ = window.dispatch_event(
+            gpui_kit::PlatformInput::MouseUp(gpui_kit::MouseUpEvent {
+                button: gpui_kit::MouseButton::Left,
+                position: end,
+                modifiers: gpui_kit::Modifiers::default(),
+                click_count: 1,
+            }),
+            cx,
+        );
         window.render_frame(cx);
-        assert!(window.try_find("mobile-ribbon-overlay").is_none());
+        assert!(
+            window.try_find("mobile-ribbon-overlay").is_none(),
+            "swiping down on the ribbon sheet should dismiss it"
+        );
     })
     .unwrap();
 
-    // Open left slide-over drawer (with bottom view-switcher pill and counts), then close.
+    // Open left slide-over drawer (keeping main document mounted underneath), then close.
     cx.update_window(handle, |_, window, cx| {
         window.click("toggle-sidebar", cx);
         window.render_frame(cx);
         assert!(window.try_find("left-sidebar").is_some());
         assert!(window.try_find("mobile-left-view-pill").is_some());
         assert!(window.try_find("mobile-drawer-counts").is_some());
+        assert!(
+            window.try_find("document-title").is_some(),
+            "slide-over drawer should not unmount the active document underneath"
+        );
         window.click("toggle-sidebar", cx);
         window.render_frame(cx);
         assert!(window.try_find("left-sidebar").is_none());
+    })
+    .unwrap();
+
+    // Vertical pull-down gesture from the top of the stage shows the indicator
+    // and opens the Command Palette on release.
+    cx.update_window(handle, |_, window, cx| {
+        let start = gpui_kit::point(gpui_kit::px(195.), gpui_kit::px(80.));
+        let pulled = gpui_kit::point(gpui_kit::px(195.), gpui_kit::px(175.));
+        let _ = window.dispatch_event(
+            gpui_kit::PlatformInput::MouseDown(gpui_kit::MouseDownEvent {
+                button: gpui_kit::MouseButton::Left,
+                position: start,
+                modifiers: gpui_kit::Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        let _ = window.dispatch_event(
+            gpui_kit::PlatformInput::MouseMove(gpui_kit::MouseMoveEvent {
+                position: pulled,
+                pressed_button: Some(gpui_kit::MouseButton::Left),
+                modifiers: gpui_kit::Modifiers::default(),
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(
+            window.try_find("mobile-pull-down-action").is_some(),
+            "pulling down should display the quick-action indicator"
+        );
+        let _ = window.dispatch_event(
+            gpui_kit::PlatformInput::MouseUp(gpui_kit::MouseUpEvent {
+                button: gpui_kit::MouseButton::Left,
+                position: pulled,
+                modifiers: gpui_kit::Modifiers::default(),
+                click_count: 1,
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(window.try_find("mobile-pull-down-action").is_none());
+        window.press("escape", cx);
+        window.render_frame(cx);
     })
     .unwrap();
 
