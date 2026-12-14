@@ -930,11 +930,6 @@ impl<B: Hooks> Workbench<B> {
             .collect()
     }
 
-    #[cfg(test)]
-    pub fn search_input(&self) -> &Entity<InputState> {
-        &self.search
-    }
-
     /// Handles what the backend reports.
     pub fn on_event(&mut self, event: BackendEvent, window: &mut Window, cx: &mut Context<Self>) {
         let doc_only_live = matches!(

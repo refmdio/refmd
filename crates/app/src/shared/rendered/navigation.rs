@@ -158,6 +158,9 @@ impl<B: Hooks> RenderedEditor<B> {
         let Some(unit) = self.units.get(index) else {
             return;
         };
+        if self.is_structured_frontmatter_unit(index, cx) {
+            return;
+        }
         let range = unit.range.clone();
         self.last_block = index;
         self.edit_range(range, at_end, window, cx);
@@ -178,6 +181,9 @@ impl<B: Hooks> RenderedEditor<B> {
         let Some(unit) = self.units.get(index) else {
             return;
         };
+        if self.is_structured_frontmatter_unit(index, cx) {
+            return;
+        }
         let range = unit.range.clone();
         let unit_start = range.start;
         self.last_block = index;
@@ -301,27 +307,65 @@ impl<B: Hooks> RenderedEditor<B> {
         match self.drag_block.take() {
             // In the edited unit, where in its text.
             Some(index) if Some(index) == edited => {
-                if let Some(gpui_kit::component::input::InputHit {
-                    area: gpui_kit::component::input::InputHitArea::Text { offset, .. },
-                    ..
-                }) = self.input.read(cx).hit_test(point)
-                {
+                let offset = match self.input.read(cx).hit_test(point) {
+                    Some(gpui_kit::component::input::InputHit {
+                        area: gpui_kit::component::input::InputHitArea::Text { offset, .. },
+                        ..
+                    }) => Some(offset),
+                    _ => self.input.read(cx).text_bounds().and_then(|bounds| {
+                        if point.x <= bounds.left() {
+                            Some(0)
+                        } else {
+                            None
+                        }
+                    }),
+                };
+                if let Some(offset) = offset {
                     self.input
                         .update(cx, |input, cx| input.set_selected_range(offset..offset, cx));
                 }
             }
             Some(index) => self.edit_unit(index, true, window, cx),
-            None => {}
+            None => {
+                if let Some(idx) = self
+                    .units
+                    .iter()
+                    .enumerate()
+                    .find(|(i, _)| !self.is_structured_frontmatter_unit(*i, cx))
+                    .map(|(i, _)| i)
+                {
+                    let range = self.units[idx].range.clone();
+                    self.last_block = idx;
+                    self.edit_range(range, false, window, cx);
+                }
+            }
         }
     }
 
     /// Edits the unit edited last again, from the keyboard.
     pub fn resume(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(unit) = self
-            .units
-            .get(self.last_block.min(self.units.len().saturating_sub(1)))
-            .cloned()
-        {
+        if self.units.is_empty() {
+            let end = self.text.len();
+            self.edit_range(0..end, true, window, cx);
+            return;
+        }
+        let mut idx = self.last_block.min(self.units.len().saturating_sub(1));
+        if self.is_structured_frontmatter_unit(idx, cx) {
+            if let Some(next_idx) = self
+                .units
+                .iter()
+                .enumerate()
+                .find(|(i, _)| !self.is_structured_frontmatter_unit(*i, cx))
+                .map(|(i, _)| i)
+            {
+                idx = next_idx;
+            } else {
+                self.append_block(window, cx);
+                return;
+            }
+        }
+        if let Some(unit) = self.units.get(idx).cloned() {
+            self.last_block = idx;
             if unit.kind == LiveUnitKind::Table {
                 self.edit_table_cell_in_range_at(unit.range, 0, 0, false, window, cx);
             } else {
@@ -340,6 +384,11 @@ impl<B: Hooks> RenderedEditor<B> {
     ) {
         let bytes = crate::shared::comments::byte_range(&self.text, &range);
         let editable = !self.read_only && self.editor.read(cx).editable();
+        if editable {
+            let sync_range = range.clone();
+            self.editor
+                .update(cx, |editor, cx| editor.reveal(sync_range, window, cx));
+        }
         if editable
             && let Some(unit) = self
                 .units
@@ -538,6 +587,9 @@ impl<B: Hooks> RenderedEditor<B> {
             }
             return false;
         };
+        if self.is_structured_frontmatter_unit(index, cx) {
+            return false;
+        }
         if self.units[index].kind == LiveUnitKind::Table {
             let table_range = self.units[index].range.clone();
             let row = if up {
@@ -676,6 +728,9 @@ impl<B: Hooks> RenderedEditor<B> {
                 .iter()
                 .rposition(|unit| unit.range.end < active.start)
             {
+                if self.is_structured_frontmatter_unit(prev, cx) {
+                    return false;
+                }
                 let range = self.units[prev].range.clone();
                 self.last_block = prev;
                 if self.units[prev].kind == LiveUnitKind::Table

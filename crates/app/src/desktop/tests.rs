@@ -3612,40 +3612,35 @@ fn a_split_view_scrolls_in_step(cx: &mut TestAppContext) {
             let panes = workbench.layout().panes();
             let (plain, view) = (panes[0].id, panes[1].id);
             let document = (workspace.into(), plan.into());
-            let body = workbench.editing.open[&(plain, document.0, document.1)]
-                .editor
-                .read(cx)
-                .body()
-                .clone();
+            let source = workbench.editing.open[&(plain, document.0, document.1)]
+                .rendered
+                .clone()
+                .unwrap();
             let preview = workbench.editing.open[&(view, document.0, document.1)]
                 .rendered
                 .clone()
                 .unwrap();
-            (body, preview)
+            (source, preview)
         })
     };
-    let (body, preview) = parts(cx);
+    let (source, preview) = parts(cx);
     let fractions = |cx: &mut TestAppContext| {
         cx.update_window(handle, |_, window, cx| window.render_frame(cx))
             .unwrap();
         cx.read(|cx| {
-            let body = body.read(cx);
-            let range =
-                body.content_height_f64() - f64::from(f32::from(body.input_bounds().size.height));
             (
-                (-body.scroll_y_f64() / range) as f32,
+                source.read(cx).scroll_fraction().unwrap(),
                 preview.read(cx).scroll_fraction().unwrap(),
             )
         })
     };
 
-    // Halfway down the plain Markdown.
+    // Halfway down the Source pane.
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        body.update(cx, |body, cx| {
-            let range =
-                body.content_height_f64() - f64::from(f32::from(body.input_bounds().size.height));
-            body.set_scroll_y_f64(-range / 2., cx);
+        source.update(cx, |source, cx| {
+            source.set_scroll_fraction(0.5, cx);
+            cx.emit(crate::shared::rendered::Scrolled);
         });
         window.render_frame(cx);
     })
@@ -3655,17 +3650,13 @@ fn a_split_view_scrolls_in_step(cx: &mut TestAppContext) {
     assert!((plain - 0.5).abs() < 0.02, "{plain}");
     assert!((view - plain).abs() < 0.02, "{plain} {view}");
 
-    // The view, back near the top, as by the wheel.
+    // The view, back near the top.
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        window.scroll(
-            "rendered-editor",
-            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
-                gpui_kit::px(0.),
-                gpui_kit::px(100_000.),
-            )),
-            cx,
-        );
+        preview.update(cx, |preview, cx| {
+            preview.set_scroll_fraction(0.0, cx);
+            cx.emit(crate::shared::rendered::Scrolled);
+        });
         window.render_frame(cx);
         window.render_frame(cx);
     })

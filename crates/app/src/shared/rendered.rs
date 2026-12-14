@@ -9,13 +9,14 @@
 //! blocks and the block being edited without moving its caret.
 
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 use std::rc::Rc;
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::input::{
-    Enter, IndentInline, OutdentInline, Paste, Position, Redo, TextareaState, Undo,
+    Enter, IndentInline, InputEvent, InputState, OutdentInline, Paste, Position, Redo,
+    TextareaState, Undo,
 };
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::spinner::Spinner;
@@ -27,9 +28,11 @@ use gpui_kit::*;
 use super::editor::{DocumentEditor, EditorEvent};
 use super::lists::Key as ListKey;
 use super::presence::{self, Caret};
+use super::properties::PropertyType;
 use super::rendered_markdown::{
-    ActiveBlockStyle, LiveUnit, LiveUnitKind, active_block_style, inline_decorations,
-    math_block_body, parse_gfm_table, split_live_units_with, unit_typography,
+    ActiveBlockStyle, LiveUnit, LiveUnitKind, active_block_style, frontmatter_line_decorations,
+    inline_decorations, math_block_body, parse_gfm_table, split_live_units_with,
+    split_source_units, table_line_decorations, unit_typography,
 };
 use super::text::{line_and_column, map_offset};
 use super::theme_parts::{self, Themed as _, content_chain, editor_chain, within};
@@ -42,6 +45,59 @@ type HoveredLink = Rc<std::cell::RefCell<Option<(SharedString, Point<Pixels>)>>>
 /// Emitted after the rendered/view page scrolls, so a split view keeps the
 /// paired plain-Markdown editor in step.
 pub struct Scrolled;
+
+/// How [`RenderedEditor`] presents the Markdown document.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DisplayMode {
+    /// Live Preview: formatted inactive blocks, interactive Properties widget
+    /// for frontmatter, and in-place active-line editing.
+    #[default]
+    LivePreview,
+    /// Styled Source Mode: raw Markdown syntax markers stay visible on every
+    /// line while keeping scaled H1–H6 heading sizes, inline formatting, muted
+    /// monospace frontmatter, and code block styling.
+    Source,
+    /// Read-only Reading View: formatted Markdown + read-only Properties.
+    Preview,
+}
+
+impl DisplayMode {
+    pub fn is_source(self) -> bool {
+        self == Self::Source
+    }
+
+    pub fn is_read_only(self) -> bool {
+        self == Self::Preview
+    }
+}
+
+/// Which inline property field is currently being edited in Live Preview.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum ActivePropEdit {
+    Key {
+        key: String,
+    },
+    Value {
+        key: String,
+        prop_type: PropertyType,
+    },
+    ListItem {
+        key: String,
+        prop_type: PropertyType,
+    },
+    AddKey,
+}
+
+impl ActivePropEdit {
+    pub(super) fn key(&self) -> Option<&str> {
+        match self {
+            Self::Key { key } | Self::Value { key, .. } | Self::ListItem { key, .. } => {
+                Some(key.as_str())
+            }
+            Self::AddKey => None,
+        }
+    }
+}
 
 /// Active cell coordinates when editing a GFM table inline cell by cell.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -176,6 +232,20 @@ pub struct RenderedEditor<B: Hooks> {
     /// When true, renders the document with identical layout and typography as
     /// Live Preview without allowing inline edits (Reading / View mode).
     read_only: bool,
+    /// Presentation mode: Live Preview, styled Source Mode, or Preview.
+    display_mode: DisplayMode,
+    /// Whether absolute line numbers are shown in the gutter (Source split view).
+    show_line_numbers: bool,
+    /// Single-line input shared by inline Properties editing in Live Preview.
+    props_input: Entity<InputState>,
+    /// Whether the Properties card is currently collapsed.
+    props_collapsed: bool,
+    /// Per-key property type overrides chosen from the Properties type menu.
+    props_types: BTreeMap<String, PropertyType>,
+    /// Active inline property edit target, if any.
+    props_edit: Option<ActivePropEdit>,
+    /// Key whose Properties type/rename/delete menu is open, if any.
+    props_menu: Option<String>,
     scroll: ScrollHandle,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
@@ -230,6 +300,7 @@ impl<B: Hooks> RenderedEditor<B> {
                 .soft_wrap(true)
                 .auto_grow(1, 4000)
         });
+        let props_input = cx.new(|cx| InputState::new(window, cx));
         let focus = cx.focus_handle();
         let input_focus = input.focus_handle(cx);
         let weak = cx.weak_entity();
@@ -242,11 +313,18 @@ impl<B: Hooks> RenderedEditor<B> {
         });
         let subscriptions = vec![
             cx.subscribe_in(&input, window, |this, _, event, window, cx| {
-                if let gpui_kit::component::input::InputEvent::Change = event {
+                if let InputEvent::Change = event {
                     this.input_changed(window, cx);
                     if this.remote_waiting && !this.input.read(cx).is_composing() {
                         this.sync_from_source(window, cx);
                     }
+                }
+            }),
+            cx.subscribe_in(&props_input, window, |this, _, event, window, cx| {
+                if let InputEvent::Blur = event
+                    && this.props_edit.is_some()
+                {
+                    this.commit_prop_edit(false, window, cx);
                 }
             }),
             cx.observe_in(&body, window, |this, _, window, cx| {
@@ -307,14 +385,22 @@ impl<B: Hooks> RenderedEditor<B> {
             caret_marks: Vec::new(),
             block_texts: HashMap::new(),
             read_only: false,
+            display_mode: DisplayMode::LivePreview,
+            show_line_numbers: false,
+            props_input,
+            props_collapsed: false,
+            props_types: BTreeMap::new(),
+            props_edit: None,
+            props_menu: None,
             scroll: ScrollHandle::new(),
             focus,
             _subscriptions: subscriptions,
         };
         editor_view.refresh_attachments(window, cx);
         editor_view.refresh_workspace_docs(window, cx);
-        if editor_view.text.trim().is_empty() {
-            editor_view.edit_range(0..editor_view.text.len(), false, window, cx);
+        if editor_view.text.trim().is_empty() && !editor_view.display_mode.is_source() {
+            let end = editor_view.text.len();
+            editor_view.active = Some(0..end);
         } else if editor_view.editor.read(cx).nvim_ready() {
             editor_view.sync_nvim_state(window, cx);
         }
@@ -384,7 +470,11 @@ impl<B: Hooks> RenderedEditor<B> {
 
     fn set_text_local(&mut self, text: String) {
         self.text = text;
-        self.units = split_live_units_with(&self.text, B::renders_block);
+        self.units = if self.display_mode.is_source() {
+            split_source_units(&self.text)
+        } else {
+            split_live_units_with(&self.text, B::renders_block)
+        };
     }
 
     fn active_unit(&self) -> Option<&LiveUnit> {
@@ -522,14 +612,29 @@ impl<B: Hooks> RenderedEditor<B> {
         result
     }
 
-    pub fn set_read_only(&mut self, read_only: bool, cx: &mut Context<Self>) {
-        if self.read_only == read_only {
+    #[cfg(test)]
+    pub fn display_mode(&self) -> DisplayMode {
+        self.display_mode
+    }
+
+    pub fn set_display_mode(&mut self, mode: DisplayMode, cx: &mut Context<Self>) {
+        if self.display_mode == mode {
             return;
         }
-        self.read_only = read_only;
-        if read_only {
+        let was_source = self.display_mode.is_source();
+        self.display_mode = mode;
+        self.read_only = mode.is_read_only();
+        if mode.is_read_only() || was_source != mode.is_source() {
             self.clear_editing(cx);
-        } else {
+            let text = self.text.clone();
+            self.set_text_local(text);
+        }
+        cx.notify();
+    }
+
+    pub fn set_show_line_numbers(&mut self, show: bool, cx: &mut Context<Self>) {
+        if self.show_line_numbers != show {
+            self.show_line_numbers = show;
             cx.notify();
         }
     }
@@ -541,6 +646,8 @@ impl<B: Hooks> RenderedEditor<B> {
         self.active = None;
         self.active_table = None;
         self.table_menu = None;
+        self.props_edit = None;
+        self.props_menu = None;
         self.doc_selection = None;
         self.pending_click.set(None);
         cx.notify();
@@ -697,9 +804,12 @@ impl<B: Hooks> RenderedEditor<B> {
         self.active.is_some().then(|| self.input.clone())
     }
 
-    /// Whether focus is in the rendered editor or its active block input.
+    /// Whether focus is in the rendered editor, its active block input, or an
+    /// active inline Properties field.
     pub fn is_focused(&self, window: &Window, cx: &App) -> bool {
-        self.focus.is_focused(window) || self.input.focus_handle(cx).is_focused(window)
+        self.focus.is_focused(window)
+            || self.input.focus_handle(cx).is_focused(window)
+            || self.props_input.focus_handle(cx).is_focused(window)
     }
 
     /// Whether focus is specifically in the active block's `TextareaState`.
@@ -997,6 +1107,23 @@ impl<B: Hooks> RenderedEditor<B> {
                             )]
                         }
                     }
+                    Some(LiveUnitKind::FrontMatterLine { is_delimiter }) => {
+                        frontmatter_line_decorations(&source, *is_delimiter, cx)
+                    }
+                    Some(LiveUnitKind::TableLine) => table_line_decorations(&source, cx),
+                    Some(LiveUnitKind::Rule) if self.display_mode.is_source() => {
+                        if source.is_empty() {
+                            Vec::new()
+                        } else {
+                            vec![gpui_kit::component::input::TextDecoration::new(
+                                0..source.len(),
+                                gpui_kit::HighlightStyle {
+                                    color: Some(cx.theme().muted_foreground.opacity(0.6)),
+                                    ..Default::default()
+                                },
+                            )]
+                        }
+                    }
                     _ => inline_decorations(&source, cx),
                 };
                 decorations.extend(presence::decorations(&source, start, &self.carets, cx));
@@ -1169,6 +1296,7 @@ mod helpers;
 mod inline;
 mod navigation;
 mod nvim;
+mod props;
 mod render;
 mod selection;
 mod table;

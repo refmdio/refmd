@@ -923,7 +923,7 @@ pub fn block_part(
         }
         LiveUnitKind::ListItem { .. } => PartName::new("list"),
         LiveUnitKind::Quote { .. } | LiveUnitKind::Callout { .. } => PartName::new("blockquote"),
-        LiveUnitKind::Table => PartName::new("table"),
+        LiveUnitKind::Table | LiveUnitKind::TableLine => PartName::new("table"),
         LiveUnitKind::Rule => PartName::new("rule"),
         LiveUnitKind::Code { language } if plugin => {
             let formula = matches!(
@@ -938,7 +938,9 @@ pub fn block_part(
         | LiveUnitKind::CodeLine { .. }
         | LiveUnitKind::CodeFenceClose { .. } => PartName::new("code-block"),
         LiveUnitKind::Image(_) => PartName::new("image"),
-        LiveUnitKind::FrontMatter => PartName::new("properties"),
+        LiveUnitKind::FrontMatter | LiveUnitKind::FrontMatterLine { .. } => {
+            PartName::new("properties")
+        }
         LiveUnitKind::Blank | LiveUnitKind::Embed(_) | LiveUnitKind::FootnoteDef { .. } => {
             PartName::new("paragraph")
         }

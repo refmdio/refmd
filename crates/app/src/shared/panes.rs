@@ -1220,10 +1220,18 @@ impl<B: Hooks> Workbench<B> {
                 let split = self.is_split_view(id);
                 open.editor
                     .update(cx, |ed, cx| ed.set_show_line_numbers(split, cx));
-                open.editor.clone().into_any_element()
+                if let Some(rendered) = &open.rendered {
+                    rendered.update(cx, |r, cx| r.set_show_line_numbers(split, cx));
+                    rendered.clone().into_any_element()
+                } else {
+                    open.editor.clone().into_any_element()
+                }
             }
             Mode::Rendered => match &open.rendered {
-                Some(rendered) => rendered.clone().into_any_element(),
+                Some(rendered) => {
+                    rendered.update(cx, |r, cx| r.set_show_line_numbers(false, cx));
+                    rendered.clone().into_any_element()
+                }
                 None => open.editor.clone().into_any_element(),
             },
             Mode::Preview => {

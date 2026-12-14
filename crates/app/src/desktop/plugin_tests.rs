@@ -659,15 +659,15 @@ fn typed_documents_open_as_markdown(cx: &mut TestAppContext) {
     let pane = cx.read(|cx| workbench.read(cx).layout().panes()[0].id);
     let showing = |cx: &mut TestAppContext| {
         cx.update_window(handle, |_, window, cx| {
-            use gpui_kit::test::TestQueryExt as _;
             window.render_frame(cx);
             (
                 window.try_find("plugin-document-view").is_some(),
-                window.elements().into_iter().any(|element| {
-                    element
-                        .value()
-                        .is_some_and(|text| text.contains("- 10:00 Hello"))
-                }),
+                window.try_find("source-content").is_some()
+                    && workbench
+                        .read(cx)
+                        .active_tab()
+                        .and_then(|open| open.rendered.as_ref())
+                        .is_some_and(|r| r.read(cx).text().contains("- 10:00 Hello")),
             )
         })
         .unwrap()
@@ -1075,8 +1075,14 @@ fn plugins_put_commands_in_the_ribbon_and_menus(cx: &mut TestAppContext) {
     });
     assert!(offered.contains(&"Stamp".to_owned()), "{offered:?}");
     cx.update_window(handle, |_, window, cx| {
-        let body = workbench.read(cx).editor().unwrap().read(cx).body().clone();
-        body.update(cx, |body, cx| body.focus(window, cx));
+        window.render_frame(cx);
+        let focus = workbench
+            .read(cx)
+            .active_tab()
+            .and_then(|open| open.rendered.as_ref())
+            .map(|r| gpui_kit::Focusable::focus_handle(r.read(cx), cx))
+            .unwrap();
+        window.focus(&focus, cx);
         window.dispatch_action(
             Box::new(crate::shared::editor::RunPluginCommand {
                 plugin: SAMPLE.into(),

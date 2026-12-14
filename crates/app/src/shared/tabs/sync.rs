@@ -362,7 +362,10 @@ impl<B: Hooks> Workbench<B> {
             return;
         };
         let selection = match (tab.mode, &open.rendered) {
-            (Mode::Rendered, Some(rendered)) => rendered.read(cx).selection(cx),
+            (Mode::Rendered | Mode::Source, Some(rendered)) => rendered
+                .read(cx)
+                .selection(cx)
+                .or_else(|| (tab.mode == Mode::Source).then(|| open.editor.read(cx).selection(cx))),
             (Mode::Preview, _) => None,
             _ => Some(open.editor.read(cx).selection(cx)),
         };

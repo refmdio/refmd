@@ -440,7 +440,7 @@ impl<B: Hooks> Workbench<B> {
             let editor = editor.read(cx);
             (editor.workspace(), editor.resource())
         };
-        let cursor = if self.mode() == Some(Mode::Rendered) {
+        let cursor = if matches!(self.mode(), Some(Mode::Rendered | Mode::Source)) {
             self.active_tab()
                 .and_then(|open| open.rendered.as_ref())
                 .and_then(|rendered| rendered.read(cx).caret_offset(cx))

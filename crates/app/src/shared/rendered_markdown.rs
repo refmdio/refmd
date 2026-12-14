@@ -22,8 +22,10 @@ pub fn unit_typography(style: ActiveBlockStyle) -> (Rems, Rems, FontWeight) {
         ActiveBlockStyle::Heading(1) => (rems(1.75), rems(2.35), FontWeight::BOLD),
         ActiveBlockStyle::Heading(2) => (rems(1.4), rems(1.95), FontWeight::BOLD),
         ActiveBlockStyle::Heading(3) => (rems(1.18), rems(1.65), FontWeight::SEMIBOLD),
-        ActiveBlockStyle::Heading(_) => (rems(1.05), rems(1.5), FontWeight::SEMIBOLD),
-        ActiveBlockStyle::Code | ActiveBlockStyle::Table => {
+        ActiveBlockStyle::Heading(4) => (rems(1.08), rems(1.55), FontWeight::SEMIBOLD),
+        ActiveBlockStyle::Heading(5) => (rems(1.02), rems(1.5), FontWeight::SEMIBOLD),
+        ActiveBlockStyle::Heading(_) => (rems(0.95), rems(1.45), FontWeight::SEMIBOLD),
+        ActiveBlockStyle::Code | ActiveBlockStyle::Table | ActiveBlockStyle::FrontMatter => {
             (rems(0.875), rems(1.45), FontWeight::NORMAL)
         }
         ActiveBlockStyle::Quote | ActiveBlockStyle::Body => {
@@ -56,6 +58,10 @@ pub enum LiveUnitKind {
     Rule,
     Paragraph,
     FrontMatter,
+    /// Single raw YAML frontmatter line used in Source Mode (`---`, `key: val`, `- item`).
+    FrontMatterLine {
+        is_delimiter: bool,
+    },
     /// Opening fence line of a normal fenced code block (` ```lang `).
     CodeFenceOpen {
         block_start: usize,
@@ -95,6 +101,8 @@ pub enum LiveUnitKind {
     /// Standalone external image with optional width (`![alt|300](https://...)`).
     Image(refmd_markdown::references::ImageRef),
     Table,
+    /// Single raw GFM pipe table row used in Source Mode.
+    TableLine,
 }
 
 impl LiveUnitKind {
@@ -508,6 +516,134 @@ pub fn split_live_units_with(
             LiveUnitKind::Image(image)
         } else if let Some((id, content_start)) = parse_footnote_def(line.text) {
             LiveUnitKind::FootnoteDef { id, content_start }
+        } else if let Some(quote) = parse_quote_line(line.text) {
+            quote
+        } else if let Some(item) = parse_list_item(line.text) {
+            item
+        } else {
+            LiveUnitKind::Paragraph
+        };
+
+        units.push(LiveUnit {
+            range: line.start..line.end,
+            kind,
+        });
+        i += 1;
+    }
+
+    units
+}
+
+/// Splits `text` strictly 1-to-1 by line for styled Source Mode:
+/// every syntax marker stays visible and editable while preserving per-line
+/// typography (scaled H1–H6 headings, muted monospace frontmatter & code
+/// blocks, pipe tables, quotes, lists, and inline Markdown styling).
+pub fn split_source_units(text: &str) -> Vec<LiveUnit> {
+    let lines = split_raw_lines(text);
+    let mut units = Vec::with_capacity(lines.len());
+    let mut i = 0;
+
+    if let Some(end) = super::properties::end(text)
+        && let Some(last) = lines.iter().rposition(|line| line.start < end)
+    {
+        for (idx, line) in lines[..=last].iter().enumerate() {
+            let is_delimiter = idx == 0 || idx == last;
+            units.push(LiveUnit {
+                range: line.start..line.end,
+                kind: LiveUnitKind::FrontMatterLine { is_delimiter },
+            });
+        }
+        i = last + 1;
+    }
+
+    while i < lines.len() {
+        let line = &lines[i];
+        if line.text.trim().is_empty() {
+            units.push(LiveUnit {
+                range: line.start..line.end,
+                kind: LiveUnitKind::Blank,
+            });
+            i += 1;
+            continue;
+        }
+
+        // Fenced code blocks always split per line in Source Mode (never collapsed).
+        if let Some((marker, count, info)) = fence_info(line.text) {
+            let first = i;
+            let language = info.split_whitespace().next().unwrap_or("").to_owned();
+            let mut has_close = false;
+            i += 1;
+            while i < lines.len() {
+                let closing = fence_info(lines[i].text)
+                    .is_some_and(|(m, c, rest)| m == marker && c >= count && rest.is_empty());
+                i += 1;
+                if closing {
+                    has_close = true;
+                    break;
+                }
+            }
+            let last = i - 1;
+            let body_end = if has_close { last } else { last + 1 };
+            let has_body = body_end > first + 1;
+            let block_start = lines[first].start;
+            units.push(LiveUnit {
+                range: lines[first].start..lines[first].end,
+                kind: LiveUnitKind::CodeFenceOpen {
+                    block_start,
+                    language,
+                    has_body,
+                    has_close,
+                },
+            });
+            for (offset, body_line) in lines[first + 1..body_end].iter().enumerate() {
+                let is_last_unclosed = !has_close && first + 1 + offset == last;
+                units.push(LiveUnit {
+                    range: body_line.start..body_line.end,
+                    kind: LiveUnitKind::CodeLine {
+                        block_start,
+                        is_last_unclosed,
+                    },
+                });
+            }
+            if has_close {
+                units.push(LiveUnit {
+                    range: lines[last].start..lines[last].end,
+                    kind: LiveUnitKind::CodeFenceClose { block_start },
+                });
+            }
+            continue;
+        }
+
+        // GFM pipe tables split row-by-row into TableLine units in Source Mode.
+        if i + 1 < lines.len() && line.text.contains('|') && is_table_delimiter(lines[i + 1].text) {
+            units.push(LiveUnit {
+                range: lines[i].start..lines[i].end,
+                kind: LiveUnitKind::TableLine,
+            });
+            units.push(LiveUnit {
+                range: lines[i + 1].start..lines[i + 1].end,
+                kind: LiveUnitKind::TableLine,
+            });
+            i += 2;
+            while i < lines.len() && !lines[i].text.trim().is_empty() && lines[i].text.contains('|')
+            {
+                units.push(LiveUnit {
+                    range: lines[i].start..lines[i].end,
+                    kind: LiveUnitKind::TableLine,
+                });
+                i += 1;
+            }
+            continue;
+        }
+
+        let trimmed = line.text.trim_start();
+        let leading = line.text.len() - trimmed.len();
+        let kind = if leading <= 3
+            && let Some(level) = heading_level(trimmed)
+        {
+            LiveUnitKind::Heading(level)
+        } else if is_rule_line(line.text) && parse_list_item(line.text).is_none() {
+            LiveUnitKind::Rule
         } else if let Some(quote) = parse_quote_line(line.text) {
             quote
         } else if let Some(item) = parse_list_item(line.text) {
@@ -1274,6 +1410,7 @@ pub enum ActiveBlockStyle {
     Code,
     Quote,
     Table,
+    FrontMatter,
     Body,
 }
 
@@ -1487,6 +1624,153 @@ pub fn inline_decorations(source: &str, cx: &App) -> Vec<TextDecoration> {
         line_start += raw_line.len();
     }
 
+    out
+}
+
+/// Syntax decorations for a single raw YAML frontmatter line in Source Mode.
+pub fn frontmatter_line_decorations(
+    line: &str,
+    is_delimiter: bool,
+    cx: &App,
+) -> Vec<TextDecoration> {
+    if line.is_empty() {
+        return Vec::new();
+    }
+    let theme = cx.theme();
+    let delim = HighlightStyle {
+        color: Some(theme.muted_foreground.opacity(0.55)),
+        ..Default::default()
+    };
+    let comment = HighlightStyle {
+        color: Some(theme.muted_foreground.opacity(0.6)),
+        font_style: Some(FontStyle::Italic),
+        ..Default::default()
+    };
+    let key_style = HighlightStyle {
+        color: Some(theme.accent_foreground),
+        font_weight: Some(FontWeight::MEDIUM),
+        ..Default::default()
+    };
+    let value_style = HighlightStyle {
+        color: Some(theme.muted_foreground),
+        ..Default::default()
+    };
+
+    if is_delimiter {
+        return vec![TextDecoration::new(0..line.len(), delim)];
+    }
+    let trimmed = line.trim_start();
+    let leading = line.len() - trimmed.len();
+    if trimmed.starts_with('#') {
+        return vec![TextDecoration::new(leading..line.len(), comment)];
+    }
+    if trimmed.starts_with("- ") || trimmed == "-" {
+        let mut out = vec![TextDecoration::new(
+            leading..(leading + 2).min(line.len()),
+            delim,
+        )];
+        if leading + 2 < line.len() {
+            out.push(TextDecoration::new(leading + 2..line.len(), value_style));
+        }
+        return out;
+    }
+    if leading == 0
+        && let Some(colon) = line.find(':')
+    {
+        let mut out = vec![
+            TextDecoration::new(0..colon, key_style),
+            TextDecoration::new(colon..colon + 1, delim),
+        ];
+        if colon + 1 < line.len() {
+            out.push(TextDecoration::new(colon + 1..line.len(), value_style));
+        }
+        return out;
+    }
+    vec![TextDecoration::new(0..line.len(), value_style)]
+}
+
+/// Syntax decorations for a single GFM pipe table row in Source Mode.
+pub fn table_line_decorations(line: &str, cx: &App) -> Vec<TextDecoration> {
+    let theme = cx.theme();
+    let syntax = HighlightStyle {
+        color: Some(theme.muted_foreground.opacity(0.6)),
+        ..Default::default()
+    };
+    if is_table_delimiter(line) {
+        return vec![TextDecoration::new(0..line.len(), syntax)];
+    }
+    let mut out = inline_decorations(line, cx);
+    for (idx, b) in line.bytes().enumerate() {
+        if b == b'|' {
+            out.push(TextDecoration::new(idx..idx + 1, syntax));
+        }
+    }
+    out
+}
+
+/// Computes `TextDecoration`s for a single Source Mode line, shared by both
+/// inactive `StyledText` rows and the active `Textarea` so caret focus causes
+/// zero visual jump.
+pub fn source_line_decorations(line: &str, kind: &LiveUnitKind, cx: &App) -> Vec<TextDecoration> {
+    match kind {
+        LiveUnitKind::FrontMatterLine { is_delimiter } => {
+            frontmatter_line_decorations(line, *is_delimiter, cx)
+        }
+        LiveUnitKind::TableLine => table_line_decorations(line, cx),
+        LiveUnitKind::Rule => vec![TextDecoration::new(
+            0..line.len(),
+            HighlightStyle {
+                color: Some(cx.theme().muted_foreground.opacity(0.6)),
+                ..Default::default()
+            },
+        )],
+        LiveUnitKind::CodeFenceOpen { .. } | LiveUnitKind::CodeFenceClose { .. } => {
+            vec![TextDecoration::new(
+                0..line.len(),
+                HighlightStyle {
+                    color: Some(cx.theme().muted_foreground.opacity(0.65)),
+                    ..Default::default()
+                },
+            )]
+        }
+        _ => inline_decorations(line, cx),
+    }
+}
+
+/// Flattens potentially overlapping [`TextDecoration`]s into sorted,
+/// non-overlapping `(Range<usize>, HighlightStyle)` spans for `StyledText`.
+pub fn decorations_to_highlights(
+    len: usize,
+    decorations: &[TextDecoration],
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    if len == 0 || decorations.is_empty() {
+        return Vec::new();
+    }
+    let mut boundaries: Vec<usize> = Vec::with_capacity(decorations.len() * 2);
+    for d in decorations {
+        let s = d.range.start.min(len);
+        let e = d.range.end.min(len);
+        if s < e {
+            boundaries.push(s);
+            boundaries.push(e);
+        }
+    }
+    if boundaries.is_empty() {
+        return Vec::new();
+    }
+    boundaries.sort_unstable();
+    boundaries.dedup();
+    let mut out = Vec::new();
+    for pair in boundaries.windows(2) {
+        let (s, e) = (pair[0], pair[1]);
+        let mut combined = HighlightStyle::default();
+        for d in decorations {
+            if d.range.start <= s && d.range.end >= e {
+                combined = merge_highlight(combined, d.style);
+            }
+        }
+        push_highlight(&mut out, s..e, combined);
+    }
     out
 }
 
@@ -2091,6 +2375,7 @@ mod tests {
                     LiveUnitKind::Rule => "rule",
                     LiveUnitKind::Paragraph => "para",
                     LiveUnitKind::FrontMatter => "frontmatter",
+                    LiveUnitKind::FrontMatterLine { .. } => "frontmatter-line",
                     LiveUnitKind::CodeFenceOpen { .. } => "code-open",
                     LiveUnitKind::CodeLine { .. } => "code-line",
                     LiveUnitKind::CodeFenceClose { .. } => "code-close",
@@ -2101,6 +2386,7 @@ mod tests {
                     LiveUnitKind::Embed(_) => "embed",
                     LiveUnitKind::Image(_) => "image",
                     LiveUnitKind::Table => "table",
+                    LiveUnitKind::TableLine => "table-line",
                 };
                 (kind, &doc[u.range.clone()])
             })

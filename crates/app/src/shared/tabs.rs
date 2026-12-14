@@ -17,7 +17,7 @@ use super::editor::{DocumentEditor, EditorEvent};
 use super::layout::{self, Axis, Layout, Mode, Node, OpenMode, PaneId, Tab};
 use super::model::ItemId;
 use super::presence::{HEARTBEAT_SECONDS, Peers};
-use super::rendered::RenderedEditor;
+use super::rendered::{DisplayMode, RenderedEditor};
 use super::shortcuts::ShortcutsView;
 use super::text::display_title;
 use super::workbench::{Hooks, Place, Workbench};
@@ -506,38 +506,41 @@ impl<B: Hooks> Workbench<B> {
             return;
         };
         let editor = open.editor.clone();
-        match mode {
-            Mode::Source => {}
-            Mode::Rendered | Mode::Preview => {
-                let read_only = mode == Mode::Preview;
-                if let Some(rendered) = open.rendered.clone() {
-                    rendered.update(cx, |r, cx| r.set_read_only(read_only, cx));
-                } else {
-                    let backend = self.backend.clone();
-                    let rendered = cx.new(|cx| {
-                        let mut view = RenderedEditor::new(backend, editor.clone(), window, cx);
-                        view.set_read_only(read_only, cx);
-                        view
-                    });
-                    let input = rendered.read(cx).input().clone();
-                    let subscription = cx.observe(&input, |this, _, cx| this.selection_moved(cx));
-                    let links = super::doclinks::watch(&input, window, cx);
-                    let scrolled = cx.subscribe(
-                        &rendered,
-                        move |this, _, _: &super::rendered::Scrolled, cx| {
-                            this.view_scrolled(key, cx)
-                        },
-                    );
-                    if let Some(open) = self.editing.open.get_mut(&key) {
-                        open.rendered = Some(rendered);
-                        open._subscriptions.push(subscription);
-                        open._subscriptions.push(links);
-                        open._subscriptions.push(scrolled);
+        let display_mode = match mode {
+            Mode::Source => DisplayMode::Source,
+            Mode::Rendered => DisplayMode::LivePreview,
+            Mode::Preview => DisplayMode::Preview,
+        };
+        if let Some(rendered) = open.rendered.clone() {
+            rendered.update(cx, |r, cx| r.set_display_mode(display_mode, cx));
+        } else {
+            let backend = self.backend.clone();
+            let rendered = cx.new(|cx| {
+                let mut view = RenderedEditor::new(backend, editor.clone(), window, cx);
+                view.set_display_mode(display_mode, cx);
+                view
+            });
+            let input = rendered.read(cx).input().clone();
+            let subscription = cx.observe(&input, |this, _, cx| this.selection_moved(cx));
+            let links = super::doclinks::watch(&input, window, cx);
+            let scrolled = cx.subscribe(
+                &rendered,
+                move |this, _, _: &super::rendered::Scrolled, cx| {
+                    if this.editing.layout.leader_of(key.0).is_some() {
+                        this.view_scrolled(key, cx);
+                    } else if this.editing.layout.follower_of(key.0).is_some() {
+                        this.plain_scrolled(key, cx);
                     }
-                    self.show_carets((key.1, key.2), cx);
-                    self.apply_inline_renders(cx);
-                }
+                },
+            );
+            if let Some(open) = self.editing.open.get_mut(&key) {
+                open.rendered = Some(rendered);
+                open._subscriptions.push(subscription);
+                open._subscriptions.push(links);
+                open._subscriptions.push(scrolled);
             }
+            self.show_carets((key.1, key.2), cx);
+            self.apply_inline_renders(cx);
         }
     }
 
@@ -829,15 +832,13 @@ impl<B: Hooks> Workbench<B> {
         let Some((view, preview)) = self.view_of(key) else {
             return;
         };
-        let Some(body) = self
-            .editing
-            .open
-            .get(&key)
-            .map(|open| open.editor.read(cx).body().clone())
-        else {
-            return;
-        };
-        let Some(fraction) = plain_fraction(body.read(cx)) else {
+        let fraction = self.editing.open.get(&key).and_then(|open| {
+            open.rendered
+                .as_ref()
+                .and_then(|r| r.read(cx).scroll_fraction())
+                .or_else(|| plain_fraction(open.editor.read(cx).body().read(cx)))
+        });
+        let Some(fraction) = fraction else {
             return;
         };
         if self.follows_scroll(key.0, fraction) {
@@ -863,15 +864,18 @@ impl<B: Hooks> Workbench<B> {
         if self.follows_scroll(key.0, fraction) {
             return;
         }
-        let Some(body) = self
-            .editing
-            .open
-            .get(&leading)
-            .map(|open| open.editor.read(cx).body().clone())
-        else {
+        let Some(open) = self.editing.open.get(&leading) else {
             return;
         };
+        let leader_rendered = open.rendered.clone();
+        let body = open.editor.read(cx).body().clone();
         self.editing.scrolled.insert(leader, fraction);
+        if let Some(rendered) = leader_rendered {
+            rendered.update(cx, |rendered, cx| {
+                rendered.set_scroll_fraction(fraction, cx)
+            });
+            return;
+        }
         // At once, so that it reads as scrolled there when it says it moved.
         body.update(cx, |body, cx| {
             let range =
@@ -1163,8 +1167,9 @@ impl<B: Hooks> Workbench<B> {
             return;
         };
         match (mode, &open.rendered) {
-            (Mode::Rendered, Some(rendered)) => {
+            (Mode::Rendered | Mode::Source, Some(rendered)) => {
                 let rendered = rendered.clone();
+                let editable = open.editor.read(cx).editable();
                 let nvim_non_insert = self.nvim.enabled && !open.editor.read(cx).nvim_is_insert();
                 if nvim_non_insert {
                     window.focus(&rendered.focus_handle(cx), cx);
@@ -1173,6 +1178,9 @@ impl<B: Hooks> Workbench<B> {
                         Some(_) => {
                             let input = rendered.read(cx).input().clone();
                             input.update(cx, |input, cx| input.focus(window, cx));
+                        }
+                        None if mode == Mode::Source && editable => {
+                            rendered.update(cx, |rendered, cx| rendered.resume(window, cx));
                         }
                         None => window.focus(&rendered.focus_handle(cx), cx),
                     }

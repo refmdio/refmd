@@ -661,6 +661,10 @@ fn editor_ext_wiring_and_payload_schemas(cx: &mut gpui_kit::TestAppContext) {
         workbench.update(cx, |wb, cx| {
             let body = wb.editor().unwrap().read(cx).body().clone();
             body.update(cx, |b, cx| b.set_selected_range(2..2, cx));
+            if let Some(rendered) = wb.active_tab().and_then(|t| t.rendered.clone()) {
+                let input = rendered.read(cx).input().clone();
+                input.update(cx, |i, cx| i.set_selected_range(2..2, cx));
+            }
             wb.run_command(
                 crate::shared::commands::Command::ActivateDecoration,
                 window,

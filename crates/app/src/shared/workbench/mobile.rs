@@ -1326,7 +1326,7 @@ impl<B: Hooks> Workbench<B> {
         if !editor.read(cx).editable() {
             return;
         }
-        let target_input = if self.mode() == Some(Mode::Rendered) {
+        let target_input = if matches!(self.mode(), Some(Mode::Rendered | Mode::Source)) {
             rendered.and_then(|rendered| rendered.read(cx).active_input())
         } else {
             None

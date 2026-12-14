@@ -24,6 +24,9 @@ impl<B: Hooks> RenderedEditor<B> {
         if self.read_only {
             return false;
         }
+        if self.props_input.focus_handle(cx).is_focused(window) {
+            return self.handle_prop_input_keystroke(keystroke, window, cx);
+        }
         let plain = keystroke.modifiers == Modifiers::default();
         // Cross-line selection handling in Rendered mode (when Neovim is off).
         if !nvim_enabled && self.is_focused(window, cx) {
@@ -142,12 +145,23 @@ impl<B: Hooks> RenderedEditor<B> {
                     (true, "backspace") => return self.merge_backward(window, cx),
                     (true, "delete") => return self.merge_forward(window, cx),
                     (true, "escape") if !nvim_enabled => {
-                        self.stop_editing(window, cx);
+                        if self.display_mode.is_source() {
+                            self.doc_selection = None;
+                            let title = self.editor.read(cx).title_input().clone();
+                            title.update(cx, |title, cx| title.focus(window, cx));
+                            cx.notify();
+                        } else {
+                            self.stop_editing(window, cx);
+                        }
                         return true;
                     }
                     _ => {}
                 }
             }
+        }
+        if !nvim_enabled && plain && keystroke.key == "escape" && self.focus.is_focused(window) {
+            window.focus_prev(cx);
+            return true;
         }
         false
     }
@@ -166,6 +180,7 @@ impl<B: Hooks> RenderedEditor<B> {
             .title_input()
             .focus_handle(cx)
             .is_focused(window)
+            || self.props_input.focus_handle(cx).is_focused(window)
         {
             return;
         }

@@ -46,28 +46,34 @@ pub(super) fn relative_line_number_label(line: usize, active_line: usize) -> Str
     }
 }
 
-/// Wraps a rendered row with a subtle hybrid relative line number gutter when
-/// Neovim relative line numbers are enabled.
-pub(super) fn wrap_relative_gutter(
+/// Wraps a rendered row with a subtle line-number gutter when Neovim relative
+/// line numbers or Split View absolute line numbers are enabled.
+pub(super) fn wrap_line_gutter(
     row: AnyElement,
     line: usize,
     active_line: usize,
-    enabled: bool,
+    relative: bool,
+    absolute: bool,
     cx: &App,
 ) -> AnyElement {
-    if !enabled {
+    if !relative && !absolute {
         return row;
     }
     let is_active = line == active_line;
-    let color = if is_active {
+    let color = if is_active && relative {
         cx.theme().foreground
     } else {
         cx.theme().muted_foreground.opacity(0.65)
     };
-    let weight = if is_active {
+    let weight = if is_active && relative {
         FontWeight::MEDIUM
     } else {
         FontWeight::NORMAL
+    };
+    let label = if relative {
+        relative_line_number_label(line, active_line)
+    } else {
+        line.to_string()
     };
     h_flex()
         .w_full()
@@ -75,6 +81,11 @@ pub(super) fn wrap_relative_gutter(
         .gap_1()
         .child(
             div()
+                .id(ElementId::NamedInteger(
+                    "source-line-gutter".into(),
+                    line as u64,
+                ))
+                .test_support()
                 .w(px(32.))
                 .flex_shrink_0()
                 .pt(px(3.))
@@ -84,7 +95,7 @@ pub(super) fn wrap_relative_gutter(
                 .text_xs()
                 .font_weight(weight)
                 .text_color(color)
-                .child(relative_line_number_label(line, active_line)),
+                .child(label),
         )
         .child(div().flex_1().min_w_0().child(row))
         .into_any_element()

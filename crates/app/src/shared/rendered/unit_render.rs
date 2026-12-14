@@ -10,8 +10,9 @@ use super::helpers::*;
 use super::{CodeBlockHighlights, EmbedCacheEntry, RenderedEditor};
 use crate::shared::presence::Caret;
 use crate::shared::rendered_markdown::{
-    ActiveBlockStyle, LiveUnit, LiveUnitKind, callout_body_lines, math_block_body, parse_gfm_table,
-    render_inline_styled, unit_typography,
+    ActiveBlockStyle, LiveUnit, LiveUnitKind, callout_body_lines, decorations_to_highlights,
+    math_block_body, parse_gfm_table, render_inline_styled, source_line_decorations,
+    unit_typography,
 };
 use crate::shared::theme_parts::{self, Themed as _, block_part, content_chain, within};
 use crate::shared::workbench::Hooks;
@@ -68,6 +69,20 @@ impl<B: Hooks> RenderedEditor<B> {
         let row_selected = nvim_selected || doc_selected;
         let visual_bg = cx.theme().primary.opacity(0.2);
         let drag_block_index = index;
+
+        if self.display_mode.is_source() {
+            return self.render_source_unit(
+                index,
+                unit,
+                &source,
+                start,
+                &here,
+                code_highlights,
+                row_selected,
+                visual_bg,
+                cx,
+            );
+        }
 
         let content: AnyElement = match &unit.kind {
             LiveUnitKind::Blank => {
@@ -1027,7 +1042,63 @@ impl<B: Hooks> RenderedEditor<B> {
                     .child(theme_parts::text_view(tv, &content_parts, cx))
                     .into_any_element()
             }
-            LiveUnitKind::FrontMatter | LiveUnitKind::Code { .. } => {
+            LiveUnitKind::FrontMatter => {
+                if let Some(card) = self.render_properties_unit(index, cx) {
+                    return div()
+                        .id(ElementId::NamedInteger(
+                            "rendered-block".into(),
+                            index as u64,
+                        ))
+                        .test_support()
+                        .w_full()
+                        .pl_2()
+                        .border_l_2()
+                        .border_color(transparent_black())
+                        .when(row_selected, |this| this.bg(visual_bg))
+                        .child(card)
+                        .into_any_element();
+                }
+                let (fs, lh, _) = unit_typography(ActiveBlockStyle::FrontMatter);
+                let mono = cx.theme().mono_font_family.clone();
+                let banner = self.invalid_frontmatter_banner(cx);
+                v_flex()
+                    .w_full()
+                    .py_1()
+                    .children(banner)
+                    .child(
+                        div()
+                            .w_full()
+                            .px_3()
+                            .py_2()
+                            .rounded(cx.theme().radius)
+                            .bg(cx.theme().muted.opacity(0.45))
+                            .border_1()
+                            .border_color(cx.theme().border)
+                            .font_family(mono)
+                            .text_size(fs)
+                            .line_height(lh)
+                            .text_color(cx.theme().muted_foreground)
+                            .child(StyledText::new(source)),
+                    )
+                    .into_any_element()
+            }
+            LiveUnitKind::FrontMatterLine { .. } | LiveUnitKind::TableLine => {
+                let (fs, lh, fw) = unit_typography(ActiveBlockStyle::Code);
+                let mono = cx.theme().mono_font_family.clone();
+                let decs = source_line_decorations(&source, &unit.kind, cx);
+                let hl = decorations_to_highlights(source.len(), &decs);
+                div()
+                    .relative()
+                    .w_full()
+                    .min_h(lh)
+                    .text_size(fs)
+                    .line_height(lh)
+                    .font_weight(fw)
+                    .font_family(mono)
+                    .child(StyledText::new(source).with_highlights(hl))
+                    .into_any_element()
+            }
+            LiveUnitKind::Code { .. } => {
                 let view = match self.views.get(&source) {
                     Some(view) => Some(view.clone()),
                     None if !B::renders_block(&source) => None,
@@ -1055,13 +1126,9 @@ impl<B: Hooks> RenderedEditor<B> {
                 };
                 let part = block_part(&unit.kind, &source, view.is_some());
                 let content_parts = content_chain("rendered");
-                let properties = (unit.kind == LiveUnitKind::FrontMatter)
-                    .then(|| crate::shared::properties::render(&source, true, cx))
-                    .flatten();
-                let inner = match (properties, view) {
-                    (Some(properties), _) => properties,
-                    (None, Some(view)) => view.into_any_element(),
-                    (None, None) => {
+                let inner = match view {
+                    Some(view) => view.into_any_element(),
+                    None => {
                         let tv = crate::shared::links::guard(TextView::new(&self.block_text(
                             index,
                             &source,
@@ -1153,6 +1220,333 @@ impl<B: Hooks> RenderedEditor<B> {
                 )
             })
             .child(div().flex_1().min_w_0().child(content))
+            .into_any_element()
+    }
+
+    /// Renders a single raw Markdown line in styled Source Mode:
+    /// every syntax character stays visible and dimmed while preserving scaled
+    /// H1–H6 heading typography, monospace frontmatter & code blocks, inline
+    /// bold/italic/code/link/tag styling, and zero layout jump on click.
+    #[allow(clippy::too_many_arguments)]
+    fn render_source_unit(
+        &self,
+        index: usize,
+        unit: &LiveUnit,
+        source: &str,
+        start_char: usize,
+        here: &[Caret],
+        code_highlights: &CodeBlockHighlights,
+        row_selected: bool,
+        visual_bg: Hsla,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let drag_block_index = index;
+        let mono = cx.theme().mono_font_family.clone();
+        let code_bg = cx.theme().muted.opacity(0.45);
+        let code_border = cx.theme().border;
+
+        match &unit.kind {
+            LiveUnitKind::CodeFenceOpen {
+                has_body,
+                has_close,
+                ..
+            } => {
+                let (fs, lh, fw) = unit_typography(ActiveBlockStyle::Code);
+                return h_flex()
+                    .id(ElementId::NamedInteger(
+                        "rendered-block".into(),
+                        index as u64,
+                    ))
+                    .test_support()
+                    .w_full()
+                    .items_start()
+                    .mt(px(4.))
+                    .pl_2()
+                    .border_l_2()
+                    .border_color(transparent_black())
+                    .when(row_selected, |this| this.bg(visual_bg))
+                    .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                        this.edit_unit_at_point(index, event.position(), window, cx);
+                    }))
+                    .on_drag_move(cx.listener(
+                        move |this,
+                              event: &DragMoveEvent<crate::shared::dragging::DraggedItem>,
+                              _,
+                              _| {
+                            if event.bounds.contains(&event.event.position) {
+                                this.drag_block = Some(drag_block_index);
+                            }
+                        },
+                    ))
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_w_0()
+                            .px_3()
+                            .pt(px(4.))
+                            .min_h(lh)
+                            .text_size(fs)
+                            .line_height(lh)
+                            .font_weight(fw)
+                            .font_family(mono)
+                            .text_color(cx.theme().muted_foreground.opacity(0.65))
+                            .rounded_t(cx.theme().radius)
+                            .when(!has_body && !has_close, |this| {
+                                this.pb(px(4.)).rounded_b(cx.theme().radius).border_b_1()
+                            })
+                            .bg(code_bg)
+                            .border_t_1()
+                            .border_l_1()
+                            .border_r_1()
+                            .border_color(code_border)
+                            .child(StyledText::new(source.to_owned()))
+                            .children(self.render_remote_carets_overlay(
+                                source,
+                                source.to_owned(),
+                                start_char,
+                                0,
+                                here,
+                                cx,
+                            )),
+                    )
+                    .into_any_element();
+            }
+            LiveUnitKind::CodeLine {
+                block_start,
+                is_last_unclosed,
+            } => {
+                let (fs, lh, fw) = unit_typography(ActiveBlockStyle::Code);
+                let line_highlights = code_highlights
+                    .get(block_start)
+                    .map(|(body_start, spans)| {
+                        slice_code_highlights(spans, *body_start, &unit.range)
+                    })
+                    .unwrap_or_default();
+                return h_flex()
+                    .id(ElementId::NamedInteger(
+                        "rendered-block".into(),
+                        index as u64,
+                    ))
+                    .test_support()
+                    .w_full()
+                    .items_start()
+                    .pl_2()
+                    .border_l_2()
+                    .border_color(transparent_black())
+                    .when(row_selected, |this| this.bg(visual_bg))
+                    .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                        this.edit_unit_at_point(index, event.position(), window, cx);
+                    }))
+                    .on_drag_move(cx.listener(
+                        move |this,
+                              event: &DragMoveEvent<crate::shared::dragging::DraggedItem>,
+                              _,
+                              _| {
+                            if event.bounds.contains(&event.event.position) {
+                                this.drag_block = Some(drag_block_index);
+                            }
+                        },
+                    ))
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_w_0()
+                            .px_3()
+                            .min_h(lh)
+                            .text_size(fs)
+                            .line_height(lh)
+                            .font_weight(fw)
+                            .font_family(mono)
+                            .text_color(cx.theme().foreground)
+                            .bg(code_bg)
+                            .border_l_1()
+                            .border_r_1()
+                            .border_color(code_border)
+                            .when(*is_last_unclosed, |this| {
+                                this.pb(px(10.))
+                                    .mb(px(4.))
+                                    .rounded_b(cx.theme().radius)
+                                    .border_b_1()
+                            })
+                            .when(!source.is_empty(), |this| {
+                                this.child(
+                                    StyledText::new(source.to_owned())
+                                        .with_highlights(line_highlights),
+                                )
+                            })
+                            .children(self.render_remote_carets_overlay(
+                                source,
+                                source.to_owned(),
+                                start_char,
+                                0,
+                                here,
+                                cx,
+                            )),
+                    )
+                    .into_any_element();
+            }
+            LiveUnitKind::CodeFenceClose { .. } => {
+                let (fs, lh, fw) = unit_typography(ActiveBlockStyle::Code);
+                return h_flex()
+                    .id(ElementId::NamedInteger(
+                        "rendered-block".into(),
+                        index as u64,
+                    ))
+                    .test_support()
+                    .w_full()
+                    .items_start()
+                    .mb(px(4.))
+                    .pl_2()
+                    .border_l_2()
+                    .border_color(transparent_black())
+                    .when(row_selected, |this| this.bg(visual_bg))
+                    .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                        this.edit_unit_at_point(index, event.position(), window, cx);
+                    }))
+                    .on_drag_move(cx.listener(
+                        move |this,
+                              event: &DragMoveEvent<crate::shared::dragging::DraggedItem>,
+                              _,
+                              _| {
+                            if event.bounds.contains(&event.event.position) {
+                                this.drag_block = Some(drag_block_index);
+                            }
+                        },
+                    ))
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_w_0()
+                            .px_3()
+                            .pb(px(4.))
+                            .min_h(lh)
+                            .text_size(fs)
+                            .line_height(lh)
+                            .font_weight(fw)
+                            .font_family(mono)
+                            .text_color(cx.theme().muted_foreground.opacity(0.65))
+                            .rounded_b(cx.theme().radius)
+                            .bg(code_bg)
+                            .border_b_1()
+                            .border_l_1()
+                            .border_r_1()
+                            .border_color(code_border)
+                            .child(StyledText::new(source.to_owned()))
+                            .children(self.render_remote_carets_overlay(
+                                source,
+                                source.to_owned(),
+                                start_char,
+                                0,
+                                here,
+                                cx,
+                            )),
+                    )
+                    .into_any_element();
+            }
+            _ => {}
+        }
+
+        let (style, use_mono, left_border_color, base_color) = match &unit.kind {
+            LiveUnitKind::Heading(level) => (
+                ActiveBlockStyle::Heading(*level),
+                false,
+                transparent_black(),
+                if *level >= 6 {
+                    cx.theme().muted_foreground
+                } else {
+                    cx.theme().foreground
+                },
+            ),
+            LiveUnitKind::FrontMatterLine { .. } => (
+                ActiveBlockStyle::FrontMatter,
+                true,
+                cx.theme().border.opacity(0.6),
+                cx.theme().muted_foreground,
+            ),
+            LiveUnitKind::TableLine => (
+                ActiveBlockStyle::Table,
+                true,
+                transparent_black(),
+                cx.theme().foreground,
+            ),
+            LiveUnitKind::Rule => (
+                ActiveBlockStyle::Code,
+                true,
+                transparent_black(),
+                cx.theme().muted_foreground.opacity(0.6),
+            ),
+            LiveUnitKind::Quote { .. } => (
+                ActiveBlockStyle::Quote,
+                false,
+                cx.theme().muted_foreground.opacity(0.5),
+                cx.theme().muted_foreground,
+            ),
+            _ => (
+                ActiveBlockStyle::Body,
+                false,
+                transparent_black(),
+                cx.theme().foreground,
+            ),
+        };
+
+        let (fs, lh, fw) = unit_typography(style);
+        let decs = source_line_decorations(source, &unit.kind, cx);
+        let highlights = decorations_to_highlights(source.len(), &decs);
+        let is_quote = matches!(unit.kind, LiveUnitKind::Quote { .. });
+        let is_fm = matches!(unit.kind, LiveUnitKind::FrontMatterLine { .. });
+
+        let mut row_content = div()
+            .relative()
+            .w_full()
+            .min_h(lh)
+            .text_size(fs)
+            .line_height(lh)
+            .font_weight(fw)
+            .text_color(base_color)
+            .when(use_mono, |this| this.font_family(mono));
+
+        if !source.is_empty() {
+            row_content =
+                row_content.child(StyledText::new(source.to_owned()).with_highlights(highlights));
+        }
+        row_content = row_content.children(self.render_remote_carets_overlay(
+            source,
+            source.to_owned(),
+            start_char,
+            0,
+            here,
+            cx,
+        ));
+
+        h_flex()
+            .id(ElementId::NamedInteger(
+                "rendered-block".into(),
+                index as u64,
+            ))
+            .test_support()
+            .relative()
+            .w_full()
+            .items_start()
+            .when(is_quote, |this| this.pl_3())
+            .when(!is_quote, |this| this.pl_2())
+            .when(!is_fm, |this| this.py(px(1.)))
+            .border_l_2()
+            .border_color(left_border_color)
+            .when(row_selected, |this| this.bg(visual_bg))
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                this.edit_unit_at_point(index, event.position(), window, cx);
+            }))
+            .on_drag_move(cx.listener(
+                move |this, event: &DragMoveEvent<crate::shared::dragging::DraggedItem>, _, _| {
+                    if event.bounds.contains(&event.event.position) {
+                        this.drag_block = Some(drag_block_index);
+                    }
+                },
+            ))
+            .child(div().flex_1().min_w_0().child(row_content))
             .into_any_element()
     }
 }

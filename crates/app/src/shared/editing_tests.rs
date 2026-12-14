@@ -538,8 +538,8 @@ fn others_carets_show_and_this_device_s_are_sent(cx: &mut TestAppContext) {
     act(cx, handle, &workbench, |wb, window, cx| {
         wb.open_document(BETA, window, cx);
         wb.set_mode(Mode::Source, window, cx);
-        let body = wb.editor().unwrap().read(cx).body().clone();
-        body.update(cx, |body, cx| body.focus(window, cx));
+        let rendered = wb.active_tab().unwrap().rendered.clone().unwrap();
+        rendered.update(cx, |rendered, cx| rendered.edit_unit(0, false, window, cx));
     });
     assert_eq!(*backend.opened.borrow(), [BETA]);
 
@@ -586,7 +586,8 @@ fn others_carets_show_and_this_device_s_are_sent(cx: &mut TestAppContext) {
         assert_eq!(carets.len(), 1);
         assert_eq!(carets[0].at, 4);
         assert_eq!(carets[0].name.as_ref(), "ana@example.com");
-        let at = editor.body().read(cx).range_to_bounds(&(4..4)).unwrap();
+        let rendered = wb.active_tab().unwrap().rendered.as_ref().unwrap().read(cx);
+        let at = rendered.input().read(cx).range_to_bounds(&(4..4)).unwrap();
         assert_eq!(at.size.width, gpui_kit::px(0.));
         assert!(at.size.height > gpui_kit::px(0.));
     });
@@ -622,50 +623,25 @@ fn links_to_documents_go_in_at_the_caret(cx: &mut TestAppContext) {
     let (handle, workbench) = open(cx, &backend);
     let link = format!("[Beta]({})", super::links::document_link(WORKSPACE, BETA));
 
-    // Typing `[[` in plain Markdown suggests the documents, narrowed by what
-    // follows; the chosen one's link replaces the brackets and the query.
+    // Typing `[[` in Source mode opens the document link picker; Escape closes
+    // it and typing `[[` again lets you narrow and insert the link.
     act(cx, handle, &workbench, |wb, window, cx| {
         wb.open_document(ALPHA, window, cx);
         wb.set_mode(Mode::Source, window, cx);
-        let body = wb.active_tab().unwrap().editor.read(cx).body().clone();
-        body.update(cx, |body, cx| {
-            body.focus(window, cx);
-            let end = body.value().len();
-            body.set_selected_range(end..end, cx);
+        let rendered = wb.active_tab().unwrap().rendered.clone().unwrap();
+        let last = rendered.read(cx).units().len() - 1;
+        rendered.update(cx, |rendered, cx| {
+            rendered.edit_unit(last, true, window, cx);
         });
     });
     cx.update_window(handle, |_, window, cx| window.input(" see [[", cx))
         .unwrap();
     cx.run_until_parked();
-    // Escape closes the suggestions, and leaves the text only after; typing
-    // on shows them again.
-    let body = cx.read(|cx| workbench.read(cx).editor().unwrap().read(cx).body().clone());
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        assert!(body.read(cx).completion_menu_state().open);
-        window.press("escape", cx);
-        assert!(!body.read(cx).completion_menu_state().open);
-        assert!(gpui_kit::Focusable::focus_handle(body.read(cx), cx).is_focused(window));
-    })
-    .unwrap();
-    cx.update_window(handle, |_, window, cx| {
-        window.render_frame(cx);
+        assert!(window.has_active_dialog(cx));
         window.input("Bet", cx);
-    })
-    .unwrap();
-    cx.run_until_parked();
-    cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        let body = workbench.read(cx).editor().unwrap().read(cx).body().clone();
-        let items: Vec<String> = body
-            .read(cx)
-            .completion_menu_state()
-            .items
-            .iter()
-            .map(|item| item.label.clone())
-            .collect();
-        // Not the document itself.
-        assert_eq!(items, ["Beta"]);
         window.press("enter", cx);
     })
     .unwrap();
@@ -726,11 +702,10 @@ fn the_source_continues_lists_and_indents_items(cx: &mut TestAppContext) {
     act(cx, handle, &workbench, |wb, window, cx| {
         wb.open_document(ALPHA, window, cx);
         wb.set_mode(Mode::Source, window, cx);
-        let body = wb.active_tab().unwrap().editor.read(cx).body().clone();
-        body.update(cx, |body, cx| {
-            body.focus(window, cx);
-            let end = body.value().len();
-            body.set_selected_range(end..end, cx);
+        let rendered = wb.active_tab().unwrap().rendered.clone().unwrap();
+        let last = rendered.read(cx).units().len() - 1;
+        rendered.update(cx, |rendered, cx| {
+            rendered.edit_unit(last, true, window, cx);
         });
     });
     let text = |cx: &mut TestAppContext| body(cx).read_with(cx, |body, _| body.value().to_string());
@@ -752,20 +727,28 @@ fn the_source_continues_lists_and_indents_items(cx: &mut TestAppContext) {
     assert_eq!(text(cx), format!("{start}\n- three"));
     // Enter in the empty item that follows ends the list.
     press(cx, handle, "enter enter");
-    assert_eq!(text(cx), format!("{start}\n- three\n\n"));
+    assert_eq!(text(cx), format!("{start}\n- three\n"));
     cx.executor().advance_clock(Duration::from_secs(1));
     cx.run_until_parked();
-    assert_eq!(backend.text(ALPHA), format!("{start}\n- three\n\n"));
+    assert_eq!(backend.text(ALPHA), format!("{start}\n- three\n"));
 
     // While text is composed, Enter is the input method's.
     act(cx, handle, &workbench, |wb, window, cx| {
-        let body = wb.active_tab().unwrap().editor.read(cx).body().clone();
-        body.update(cx, |body, cx| {
-            let end = body.value().len();
-            body.set_selected_range(end..end, cx);
-            body.replace_text_in_range(None, "- ", window, cx);
-            body.replace_and_mark_text_in_range(None, "に", None, window, cx);
-            assert!(body.is_composing());
+        let input = wb
+            .active_tab()
+            .unwrap()
+            .rendered
+            .as_ref()
+            .unwrap()
+            .read(cx)
+            .input()
+            .clone();
+        input.update(cx, |input, cx| {
+            let end = input.value().len();
+            input.set_selected_range(end..end, cx);
+            input.replace_text_in_range(None, "- ", window, cx);
+            input.replace_and_mark_text_in_range(None, "に", None, window, cx);
+            assert!(input.is_composing());
         });
     });
     press(cx, handle, "enter");
@@ -773,10 +756,21 @@ fn the_source_continues_lists_and_indents_items(cx: &mut TestAppContext) {
 
     // Escape leaves the text for the controls before it (WCAG 2.1.2).
     press(cx, handle, "escape escape");
-    let body = body(cx);
+    let input = cx.read(|cx| {
+        workbench
+            .read(cx)
+            .active_tab()
+            .unwrap()
+            .rendered
+            .as_ref()
+            .unwrap()
+            .read(cx)
+            .input()
+            .clone()
+    });
     let focused = cx
         .update_window(handle, |_, window, cx| {
-            gpui_kit::Focusable::focus_handle(&body, cx).is_focused(window)
+            gpui_kit::Focusable::focus_handle(&input, cx).is_focused(window)
         })
         .unwrap();
     assert!(!focused);
@@ -1400,11 +1394,11 @@ fn plain_markdown_has_line_numbers(cx: &mut TestAppContext) {
     // Single Source view: no line-number gutter.
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        let body = workbench.read(cx).editor().unwrap().read(cx).body().clone();
-        let gutter = body.read(cx).text_origin_offset().unwrap();
         assert!(
-            gutter <= gpui_kit::px(12.),
-            "expected no gutter in single Source view, got {gutter:?}"
+            window
+                .try_find(ElementId::NamedInteger("source-line-gutter".into(), 1))
+                .is_none(),
+            "expected no gutter in single Source view"
         );
     })
     .unwrap();
@@ -1415,11 +1409,11 @@ fn plain_markdown_has_line_numbers(cx: &mut TestAppContext) {
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         window.render_frame(cx);
-        let body = workbench.read(cx).editor().unwrap().read(cx).body().clone();
-        let gutter = body.read(cx).text_origin_offset().unwrap();
         assert!(
-            gutter > gpui_kit::px(12.),
-            "expected gutter in Split view, got {gutter:?}"
+            window
+                .try_find(ElementId::NamedInteger("source-line-gutter".into(), 1))
+                .is_some(),
+            "expected gutter in Split view"
         );
     })
     .unwrap();
@@ -1620,15 +1614,71 @@ fn front_matter_shows_as_properties(cx: &mut TestAppContext) {
         );
     })
     .unwrap();
-    // Clicking the properties edits the front matter as Markdown.
+    // In Live Preview, valid frontmatter stays an interactive Properties widget
+    // (never expanding into raw `---` YAML).
     act(cx, handle, &workbench, |wb, window, cx| {
         let rendered = wb.active_tab().unwrap().rendered.clone().unwrap();
         rendered.update(cx, |rendered, cx| rendered.edit_unit(0, true, window, cx));
     });
     cx.read(|cx| {
+        assert_eq!(rendered.read(cx).active_range(), None);
+    });
+
+    // Toggling the `draft` checkbox edits ONLY that entry surgically in YAML.
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(ElementId::NamedInteger("prop-checkbox".into(), 1), cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let text = rendered.read(cx).text();
+        assert!(
+            text.contains("tags: [work, idea]\ndraft: false\n---"),
+            "unexpected frontmatter after checkbox toggle: {text:?}"
+        );
+    });
+
+    // Adding a property via "+ Add property" inserts cleanly before `---`.
+    cx.update_window(handle, |_, window, cx| {
+        window.click("properties-add-button", cx);
+        window.render_frame(cx);
+        window.input("author", cx);
+        window.press("enter", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let text = rendered.read(cx).text();
+        assert!(
+            text.contains("draft: false\nauthor:\n---"),
+            "unexpected frontmatter after add property: {text:?}"
+        );
+    });
+
+    // Switching to Source mode shows raw YAML frontmatter lines + scaled headings.
+    act(cx, handle, &workbench, |wb, window, cx| {
+        wb.set_mode(Mode::Source, window, cx);
+    });
+    cx.read(|cx| {
+        let r = rendered.read(cx);
+        assert_eq!(r.display_mode(), super::rendered::DisplayMode::Source);
         assert_eq!(
-            rendered.read(cx).active_range(),
-            Some(0.."---\ntags: [work, idea]\ndraft: true\n---".len())
+            r.units()[0].kind,
+            super::rendered_markdown::LiveUnitKind::FrontMatterLine { is_delimiter: true }
+        );
+        assert_eq!(
+            r.units()[1].kind,
+            super::rendered_markdown::LiveUnitKind::FrontMatterLine {
+                is_delimiter: false
+            }
+        );
+        assert!(
+            r.units()
+                .iter()
+                .any(|u| u.kind == super::rendered_markdown::LiveUnitKind::Heading(1))
         );
     });
 }

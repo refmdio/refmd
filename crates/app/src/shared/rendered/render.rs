@@ -43,6 +43,9 @@ impl<B: Hooks> Render for RenderedEditor<B> {
         let mut children: Vec<AnyElement> = Vec::new();
         let mut input_shown = false;
         let active = self.active.clone();
+        let is_source = self.display_mode.is_source();
+        let chain_name = if is_source { "source" } else { "rendered" };
+        let show_abs = is_source && self.show_line_numbers;
         let (show_rel, active_line) = {
             let ed = self.editor.read(cx);
             (
@@ -76,11 +79,12 @@ impl<B: Hooks> Render for RenderedEditor<B> {
             if overlaps {
                 if !input_shown {
                     let row = self.render_input(window, cx);
-                    children.push(wrap_relative_gutter(
+                    children.push(wrap_line_gutter(
                         row,
                         active_start_line,
                         active_line,
                         show_rel,
+                        show_abs,
                         cx,
                     ));
                     input_shown = true;
@@ -97,11 +101,12 @@ impl<B: Hooks> Render for RenderedEditor<B> {
                 && unit.range.start >= active.end
             {
                 let row = self.render_input(window, cx);
-                children.push(wrap_relative_gutter(
+                children.push(wrap_line_gutter(
                     row,
                     active_start_line,
                     active_line,
                     show_rel,
+                    show_abs,
                     cx,
                 ));
                 input_shown = true;
@@ -115,11 +120,12 @@ impl<B: Hooks> Render for RenderedEditor<B> {
                 window,
                 cx,
             );
-            children.push(wrap_relative_gutter(
+            children.push(wrap_line_gutter(
                 row,
                 unit_line,
                 active_line,
                 show_rel,
+                show_abs,
                 cx,
             ));
             if self.folded_starts.contains(&unit.range.start)
@@ -130,11 +136,12 @@ impl<B: Hooks> Render for RenderedEditor<B> {
         }
         if active.is_some() && !input_shown {
             let row = self.render_input(window, cx);
-            children.push(wrap_relative_gutter(
+            children.push(wrap_line_gutter(
                 row,
                 active_start_line,
                 active_line,
                 show_rel,
+                show_abs,
                 cx,
             ));
         }
@@ -195,11 +202,13 @@ impl<B: Hooks> Render for RenderedEditor<B> {
             .flex()
             .flex_col()
             .items_center()
-            .themed(&editor_chain("rendered"), cx)
+            .themed(&editor_chain(chain_name), cx)
             .child(
                 v_flex()
                     .id(if self.read_only {
                         "preview-content"
+                    } else if is_source {
+                        "source-content"
                     } else {
                         "rendered-content"
                     })
@@ -211,7 +220,7 @@ impl<B: Hooks> Render for RenderedEditor<B> {
                     .pt_8()
                     .pb_16()
                     .gap_0()
-                    .themed(&content_chain("rendered"), cx)
+                    .themed(&content_chain(chain_name), cx)
                     .when(!doc_editable, |this| {
                         this.child(crate::shared::editor::read_only_notice(cx))
                     })
@@ -226,7 +235,14 @@ impl<B: Hooks> Render for RenderedEditor<B> {
                                 }
                                 cx.stop_propagation();
                                 editor.update(cx, |editor, cx| editor.save_now(cx));
-                                if let Some(first) = this.units.first().cloned() {
+                                let first_idx = this
+                                    .units
+                                    .iter()
+                                    .enumerate()
+                                    .find(|(idx, _)| !this.is_structured_frontmatter_unit(*idx, cx))
+                                    .map(|(idx, _)| idx);
+                                if let Some(idx) = first_idx {
+                                    let first = this.units[idx].clone();
                                     if first.kind == LiveUnitKind::Table {
                                         this.edit_table_cell_in_range_at(
                                             first.range,
@@ -237,10 +253,11 @@ impl<B: Hooks> Render for RenderedEditor<B> {
                                             cx,
                                         );
                                     } else {
+                                        this.last_block = idx;
                                         this.edit_range(first.range, false, window, cx);
                                     }
                                 } else {
-                                    this.edit_range(0..0, false, window, cx);
+                                    this.append_block(window, cx);
                                 }
                             }))
                             .child(crate::shared::editor::title_field(
@@ -248,7 +265,39 @@ impl<B: Hooks> Render for RenderedEditor<B> {
                                 editable,
                             )),
                     )
-                    .children(children)
+                    .when(
+                        !is_source
+                            && !self.read_only
+                            && self.props_edit == Some(super::ActivePropEdit::AddKey)
+                            && !self
+                                .units
+                                .iter()
+                                .any(|u| u.kind == LiveUnitKind::FrontMatter),
+                        |this| {
+                            this.child(
+                                v_flex()
+                                    .w_full()
+                                    .pb_3()
+                                    .mb_3()
+                                    .border_b_1()
+                                    .border_color(cx.theme().border)
+                                    .child(self.render_draft_property_row(cx)),
+                            )
+                        },
+                    )
+                    .child(
+                        v_flex()
+                            .id(if is_source {
+                                "source-body"
+                            } else {
+                                "rendered-body"
+                            })
+                            .test_support()
+                            .aria_label(tr("editor.text"))
+                            .w_full()
+                            .gap_0()
+                            .children(children),
+                    )
                     // Empty canvas below the last block: clicking it appends a
                     // new paragraph and starts editing immediately.
                     .when(editable, |this| {
@@ -371,6 +420,7 @@ impl<B: Hooks> RenderedEditor<B> {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let value = self.input.read(cx).value();
+        let is_source = self.display_mode.is_source();
         let active_kind = self.active_unit().map(|u| u.kind.clone());
         let style = match &active_kind {
             Some(
@@ -378,6 +428,11 @@ impl<B: Hooks> RenderedEditor<B> {
                 | LiveUnitKind::CodeLine { .. }
                 | LiveUnitKind::CodeFenceClose { .. },
             ) => ActiveBlockStyle::Code,
+            Some(LiveUnitKind::FrontMatterLine { .. } | LiveUnitKind::FrontMatter) => {
+                ActiveBlockStyle::FrontMatter
+            }
+            Some(LiveUnitKind::TableLine) => ActiveBlockStyle::Table,
+            Some(LiveUnitKind::Rule) if is_source => ActiveBlockStyle::Code,
             _ => active_block_style(value.as_ref()),
         };
         let (fs, lh, fw) = unit_typography(style);
@@ -389,6 +444,11 @@ impl<B: Hooks> RenderedEditor<B> {
         self.input.update(cx, |input, _| {
             input.set_editor_paddings(Edges::default());
         });
+        let text_color = match style {
+            ActiveBlockStyle::FrontMatter | ActiveBlockStyle::Quote => cx.theme().muted_foreground,
+            ActiveBlockStyle::Heading(6) => cx.theme().muted_foreground,
+            _ => cx.theme().foreground,
+        };
         let mut field = div()
             .relative()
             .w_full()
@@ -396,8 +456,11 @@ impl<B: Hooks> RenderedEditor<B> {
             .text_size(fs)
             .line_height(lh)
             .font_weight(fw)
-            .text_color(cx.theme().foreground);
-        if matches!(style, ActiveBlockStyle::Code | ActiveBlockStyle::Table) {
+            .text_color(text_color);
+        if matches!(
+            style,
+            ActiveBlockStyle::Code | ActiveBlockStyle::Table | ActiveBlockStyle::FrontMatter
+        ) {
             field = field.font_family(mono);
         }
         let pending_click = self.pending_click.clone();
@@ -585,6 +648,35 @@ impl<B: Hooks> RenderedEditor<B> {
                     .child(field)
                     .into_any_element(),
             ),
+            (Some(LiveUnitKind::FrontMatterLine { .. }), _) => (
+                container
+                    .pl_2()
+                    .border_l_2()
+                    .border_color(cx.theme().border.opacity(0.6)),
+                field.into_any_element(),
+            ),
+            (Some(LiveUnitKind::FrontMatter), _) => (
+                container
+                    .py(px(1.))
+                    .pl_2()
+                    .border_l_2()
+                    .border_color(transparent_black()),
+                v_flex()
+                    .w_full()
+                    .children(self.invalid_frontmatter_banner(cx))
+                    .child(
+                        div()
+                            .w_full()
+                            .px_3()
+                            .py_2()
+                            .rounded(cx.theme().radius)
+                            .bg(code_bg)
+                            .border_1()
+                            .border_color(code_border)
+                            .child(field),
+                    )
+                    .into_any_element(),
+            ),
             (_, ActiveBlockStyle::Quote) => (
                 container
                     .py(px(1.))
@@ -595,7 +687,9 @@ impl<B: Hooks> RenderedEditor<B> {
             ),
             _ => {
                 let source = value.as_ref();
-                let preview_below = if crate::shared::preview::embeds_attachment(source) {
+                let preview_below = if !is_source
+                    && crate::shared::preview::embeds_attachment(source)
+                {
                     let view = match self.views.get(source) {
                         Some(view) => Some(view.clone()),
                         None => {

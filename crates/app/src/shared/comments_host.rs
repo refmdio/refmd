@@ -98,8 +98,15 @@ impl<B: Hooks> Workbench<B> {
         let tab = self.editing.layout.active_tab()?;
         let open = self.active_tab()?;
         match tab.mode {
-            Mode::Preview | Mode::Rendered => open.rendered.as_ref()?.read(cx).selected_chars(cx),
-            Mode::Source => open.editor.read(cx).selected_chars(cx),
+            Mode::Preview | Mode::Rendered | Mode::Source => open
+                .rendered
+                .as_ref()
+                .and_then(|r| r.read(cx).selected_chars(cx))
+                .or_else(|| {
+                    (tab.mode == Mode::Source)
+                        .then(|| open.editor.read(cx).selected_chars(cx))
+                        .flatten()
+                }),
         }
     }
 
@@ -219,15 +226,12 @@ impl<B: Hooks> Workbench<B> {
         let editor = open.editor.clone();
         let rendered = open.rendered.clone();
         match tab.mode {
-            Mode::Rendered | Mode::Preview => {
+            Mode::Rendered | Mode::Preview | Mode::Source => {
                 if let Some(rendered) = rendered {
                     rendered.update(cx, |rendered, cx| rendered.reveal_chars(range, window, cx));
                 } else {
                     editor.update(cx, |editor, cx| editor.reveal(range, window, cx));
                 }
-            }
-            Mode::Source => {
-                editor.update(cx, |editor, cx| editor.reveal(range, window, cx));
             }
         }
     }

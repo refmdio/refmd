@@ -358,7 +358,7 @@ impl<B: Hooks> Workbench<B> {
         }
         let (editor, rendered) = (open.editor.clone(), open.rendered.clone());
         match (self.mode(), rendered) {
-            (Some(super::layout::Mode::Rendered), Some(rendered)) => {
+            (Some(super::layout::Mode::Rendered | super::layout::Mode::Source), Some(rendered)) => {
                 rendered.update(cx, |rendered, cx| {
                     rendered.place_caret_for_drop(point, window, cx)
                 });

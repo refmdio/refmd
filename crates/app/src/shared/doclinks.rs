@@ -211,7 +211,7 @@ impl<B: Hooks> Workbench<B> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let rendering = self.mode() == Some(Mode::Rendered);
+        let rendering = matches!(self.mode(), Some(Mode::Rendered | Mode::Source));
         let Some(tab) = self.active_tab() else {
             return;
         };
@@ -233,7 +233,8 @@ impl<B: Hooks> Workbench<B> {
         }
         match rendered {
             Some(rendered) => {
-                rendered.update(cx, |rendered, cx| rendered.input_changed(window, cx))
+                rendered.update(cx, |rendered, cx| rendered.input_changed(window, cx));
+                editor.update(cx, |editor, cx| editor.save_now(cx));
             }
             None => editor.update(cx, |editor, cx| editor.save_now(cx)),
         }

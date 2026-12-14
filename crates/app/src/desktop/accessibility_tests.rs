@@ -230,8 +230,6 @@ fn documents_workspaces_and_dialogs_work_from_the_keyboard(cx: &mut TestAppConte
             workbench.set_mode(crate::shared::layout::Mode::Source, window, cx)
         });
         window.render_frame(cx);
-        let body = workbench.read(cx).editor().unwrap().read(cx).body().clone();
-        body.update(cx, |body, cx| body.focus(window, cx));
     })
     .unwrap();
     keys(cx, &["tab", "escape"]);
@@ -249,14 +247,14 @@ fn documents_workspaces_and_dialogs_work_from_the_keyboard(cx: &mut TestAppConte
 
     // A dialog returns focus to where it was opened from.
     cx.update_window(handle, |_, window, cx| {
-        let search = workbench.read(cx).search_input().clone();
-        search.update(cx, |search, cx| search.focus(window, cx));
+        workbench.update(cx, |workbench, cx| workbench.focus_search(window, cx));
         window.render_frame(cx);
     })
     .unwrap();
     let before = cx
         .update_window(handle, |_, window, _| focused(window))
         .unwrap();
+    assert!(before.is_some(), "search should have focus before dialog");
     keys(cx, &["ctrl-p", "escape"]);
     let after = cx
         .update_window(handle, |_, window, cx| {

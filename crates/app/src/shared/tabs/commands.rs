@@ -125,13 +125,11 @@ impl<B: Hooks> Workbench<B> {
         // or GoToDocument (ctrl-o).
         let nvim_editor_focused = self.nvim.enabled
             && matches!(self.mode(), Some(Mode::Source | Mode::Rendered))
-            && self.active_tab().is_some_and(|open| match self.mode() {
-                Some(Mode::Source) => open.editor.read(cx).is_body_focused(window, cx),
-                Some(Mode::Rendered) => open
-                    .rendered
+            && self.active_tab().is_some_and(|open| {
+                open.rendered
                     .as_ref()
-                    .is_some_and(|r| r.read(cx).is_focused(window, cx)),
-                _ => false,
+                    .is_some_and(|r| r.read(cx).is_focused(window, cx))
+                    || open.editor.read(cx).is_body_focused(window, cx)
             });
         let nvim_claims_ctrl = nvim_editor_focused
             && !keystroke.modifiers.platform
@@ -172,15 +170,20 @@ impl<B: Hooks> Workbench<B> {
             self.run_command(command, window, cx);
             return true;
         }
-        // Plugin editor.key interceptors in the plain Markdown editor (docs/plugins.md 6.5).
+        // Plugin editor.key interceptors in the Markdown editor (docs/plugins.md 6.5).
         if self.mode() == Some(Mode::Source)
             && let Some(open) = self.active_tab()
             && open.view.is_none()
         {
             let editor = open.editor.read(cx);
             let nvim_insert_or_off = !self.nvim.enabled || editor.nvim_is_insert();
+            let body_or_source_focused = editor.body().focus_handle(cx).is_focused(window)
+                || open
+                    .rendered
+                    .as_ref()
+                    .is_some_and(|r| r.read(cx).is_focused(window, cx));
             if nvim_insert_or_off
-                && editor.body().focus_handle(cx).is_focused(window)
+                && body_or_source_focused
                 && self.dispatch_plugin_editor_key(keystroke, window, cx)
             {
                 return true;
@@ -224,7 +227,7 @@ impl<B: Hooks> Workbench<B> {
         let rendered = self
             .active_tab()
             .and_then(|open| open.rendered.clone())
-            .filter(|_| self.mode() == Some(Mode::Rendered));
+            .filter(|_| matches!(self.mode(), Some(Mode::Rendered | Mode::Source)));
         if let Some(rendered) = rendered {
             let nvim_enabled = self.nvim.enabled;
             return rendered.update(cx, |rendered, cx| {
