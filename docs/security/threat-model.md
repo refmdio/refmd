@@ -25,7 +25,13 @@ this document lists as not protected.
 - **Account.** A registered user. Account authentication—by password, passkey
   (WebAuthn), one-time email code, OpenID Connect, or GitHub OAuth2—grants
   access to the service. It never grants the ability to decrypt protected
-  content.
+  content. As auxiliary session-layer defenses against credential replay and
+  cookie exfiltration, native clients bind OAuth sessions with PAR (RFC 9126),
+  PKCE S256 (RFC 7636), Issuer Identification (RFC 9207), and DPoP (RFC 9449,
+  using `ML-DSA-87` per RFC 9964 in production and never 256-bit curves), and
+  supporting browsers progressively bind session cookies via W3C DBSC.
+  Native clients are RFC 8252 public clients and do not claim FAPI 2.0
+  conformance.
 - **Account identity key.** A signing key generated on a client and controlled
   by the account. It authorizes the key that certifies the account's devices.
 - **Device.** One client installation with its own signing and decryption keys,
@@ -329,6 +335,14 @@ plugins, so the clients treat what they contain as untrusted:
   exit in full-screen mode), and floating popovers are size-clamped and
   stripped of arbitrary positioning. Installing a
   plugin remains the user's decision to trust its publisher.
+- **N21. Session-layer binding vs. compromised endpoints.** DPoP sender
+  constraints (RFC 9449) and browser DBSC reduce the utility of exfiltrated
+  bearer tokens or session cookies moved to another host, and are auxiliary
+  controls over service access. They do not protect against an attacker who
+  executes code directly on the signed-in device (N1), nor do they alter the
+  end-to-end encryption boundary: browsers without DBSC continue using
+  standard session cookies, and DBSC's browser-managed keys (`ES384`/`ES256`/
+  `RS256`) are outside the post-quantum E2EE claims (C7).
 
 ## 5. Assumptions
 

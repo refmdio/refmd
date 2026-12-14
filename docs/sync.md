@@ -30,8 +30,8 @@ depends on the order in which the server delivers it.
 
 | Client | Authentication | Socket credential |
 | --- | --- | --- |
-| Web client of an account | Session cookie after login | A socket token obtained with the session |
-| Native or command-line client | OAuth 2.0 access token (RFC 8252, with PKCE) | A socket token obtained with the access token |
+| Web client of an account | Session cookie after login (progressively upgraded with W3C DBSC on supporting browsers) | A socket token obtained with the session |
+| Native or command-line client | DPoP-bound OAuth 2.0 access token (RFC 8252, PAR RFC 9126, PKCE RFC 7636, DPoP RFC 9449, `iss` RFC 9207) | A socket token obtained with the DPoP-bound access token |
 | Guest | Link access token, then guest registration (section 9) | A guest token issued at registration |
 
 Users log in with the methods the operator enables: a password, a one-time code
@@ -50,7 +50,9 @@ apply only to confirmed users. Clients still verify the identity of a new
 member themselves (threat model, section 3).
 
 A client obtains a socket token with `POST /api/socket-token`, authenticated by
-the session cookie or by an `Authorization: Bearer` access token. The reply is
+the session cookie (plus the short-lived DBSC cookie when the browser session
+is device-bound) or by an `Authorization: DPoP` access token accompanied by a
+fresh `DPoP` proof header (`Authorization: Bearer` is rejected). The reply is
 `{"token": ..., "account": ...}`, where `account` is the identifier of the
 account bound to the user (section 11.1), encoded as base64url without padding,
 or `null`. A socket token is valid for one hour and names the user. The client
@@ -85,39 +87,82 @@ JSON objects.
 
 ### 2.1 Native and command-line clients
 
-Native and command-line clients obtain access tokens with the OAuth 2.0
-authorization code flow with PKCE (RFC 7636), as native applications
-(RFC 8252). They are public clients, `refmd-desktop` and `refmd-cli`, with no
-client secret.
+Native and command-line clients obtain sender-constrained access tokens with
+the OAuth 2.0 authorization code flow using Pushed Authorization Requests
+(RFC 9126), PKCE S256 (RFC 7636), loopback redirects (RFC 8252), Issuer
+Identification (RFC 9207), and Demonstrating Proof of Possession (RFC 9449)
+with server-issued `DPoP-Nonce` challenges. They are public native clients,
+`refmd-desktop` and `refmd-cli`, with no client secret (and therefore do not
+claim FAPI 2.0 conformance, which requires confidential client authentication).
 
-1. The client listens on an ephemeral port of the loopback interface and opens
-   the system browser at `GET /oauth/authorize` with `response_type=code`,
-   `client_id`, `redirect_uri=http://127.0.0.1:{port}/oauth/callback` (or
-   `http://[::1]:{port}/oauth/callback`), `scope=refmd offline_access`, a
-   random `state`, `code_challenge`, the base64url encoding without padding of
-   the SHA-256 hash of a random `code_verifier`, and
-   `code_challenge_method=S256`. The port may be any port.
-2. A browser without a session is sent to the login page and returns to the
-   authorization request after login. The user then approves the request on a
-   consent page, which names the client and its loopback port, so that no
-   other program on the computer obtains tokens silently from the browser
-   session. The server then redirects the browser to the redirect URI with
-   `code` and the same `state`.
-3. The client sends `POST /oauth/token` with a form-encoded body of
-   `grant_type=authorization_code`, `code`, `redirect_uri`, `client_id`, and
-   `code_verifier`, and receives `access_token`, `token_type`, `expires_in`,
-   and `refresh_token`.
-4. Before the access token expires, the client sends `POST /oauth/token` with
-   `grant_type=refresh_token`, `refresh_token`, and `client_id`. Each refresh
-   token is used once: the reply carries the next one. A refresh token
-   presented again is answered with the same successor for one minute after
-   its use, for a client that lost the reply; after that, it revokes every
-   token of the authorization, as a stolen token would. The client therefore
-   stores each new refresh token before it uses it or the access token that
-   came with it.
+DPoP proofs are signed with a device-local key stored in the encrypted local
+database (`oauth.dpop-key`): RFC 9964 `ML-DSA-87` on production servers and
+any host whose OpenSSL supports ML-DSA, or `ES384` (NIST P-384) solely as a
+fallback on OpenSSL 3.0 development/CI hosts. 256-bit elliptic curves
+(`ES256`, `Ed25519`, `EdDSA`) are never advertised or accepted for DPoP.
+
+1. The client fetches `GET /.well-known/oauth-authorization-server`, generates
+   a fresh DPoP key pair, binds an ephemeral loopback port, and pushes the
+   authorization parameters (`response_type=code`, `client_id`,
+   `redirect_uri=http://127.0.0.1:{port}/oauth/callback`, `scope=refmd offline_access`,
+   `state`, `code_challenge`, `code_challenge_method=S256`, and `dpop_jkt`)
+   to `POST /oauth/par` with a `DPoP` proof (retrying once if challenged with
+   `use_dpop_nonce` and `DPoP-Nonce`). The server refuses direct
+   `/oauth/authorize` requests that omit a PAR `request_uri`.
+2. The client opens the system browser at
+   `GET /oauth/authorize?client_id=...&request_uri=...`. A browser without a
+   session is sent to the login page and returns to the authorization request
+   after login. The user approves the request on a consent page that names the
+   client and its loopback port, so that no other program on the computer
+   obtains tokens silently from the browser session. The server redirects the
+   browser to the loopback URI with `code`, `state`, and `iss` (RFC 9207).
+   The client verifies both `state` and `iss`.
+3. The client sends `POST /oauth/token` with `grant_type=authorization_code`,
+   `code`, `redirect_uri`, `client_id`, and `code_verifier` together with a
+   `DPoP` proof (and `DPoP-Nonce` retry), receiving a `DPoP`-typed
+   `access_token` bound to `cnf.jkt`, `expires_in`, and a DPoP-bound
+   `refresh_token`.
+4. Every protected API request carries `Authorization: DPoP <access_token>`
+   and a single-use `DPoP` proof binding `htm`, `htu`, `ath`, `jti`, and the
+   server's `DPoP-Nonce`. Replayed proofs and `Bearer` requests are rejected.
+5. Before the access token expires, the client sends `POST /oauth/token` with
+   `grant_type=refresh_token`, `refresh_token`, `client_id`, and a `DPoP`
+   proof signed by the same key. Each refresh token is single-use: the reply
+   carries the next one. Presenting a spent refresh token after the one-minute
+   grace window revokes the entire token family. The client therefore stores
+   each rotated refresh token durably before using it or the accompanying
+   access token.
 
 Access tokens are JSON Web Tokens signed by the server with ML-DSA-87
-(RFC 9964), valid for 15 minutes, and accepted only by the server's own API.
+(RFC 9964), valid for 15 minutes, bound to the client's DPoP key thumbprint
+(`cnf.jkt`), and accepted only by the server's own API.
+
+### 2.2 Browser sessions and W3C DBSC
+
+Browser sign-in sets an encrypted, signed `HttpOnly` `SameSite=Lax` session
+cookie (`_refmd_key`, `Secure` in production) backed by a revocable row in
+`tokens`, and attaches a `Secure-Session-Registration` response header
+(`(ES384 ES256 RS256); path="/api/dbsc/register"; challenge="..."`) as
+progressive enhancement for W3C Device Bound Session Credentials (DBSC).
+
+- **Browsers supporting DBSC** generate a device-local (TPM/Secure Enclave
+  when available) key pair and call `POST /api/dbsc/register` with a
+  `Secure-Session-Response` (`dbsc+jwt`) proof signing the single-use
+  registration challenge. The server verifies the proof, atomically upgrades
+  the session to `purpose = "dbsc"`, persists the public key in
+  `dbsc_sessions`, and sets a short-lived (10-minute) signed DBSC cookie
+  (`__Host-refmd_dbsc` over HTTPS, `refmd_dbsc` in HTTP development/test)
+  alongside the JSON session instructions (`defer_requests: true`).
+- Once upgraded, requests carrying `_refmd_key` alone without a valid
+  short-lived DBSC cookie are rejected (`401`). When the 10-minute cookie
+  expires, the browser calls `POST /api/dbsc/refresh` with
+  `Sec-Secure-Session-Id`, receives a `403` `Secure-Session-Challenge`, signs
+  the single-use challenge with the bound private key, and receives a fresh
+  10-minute cookie. Signing out, revoking the session, or signing out
+  everywhere causes `POST /api/dbsc/refresh` to return `{"continue": false}`
+  and clear the cookie.
+- **Browsers without DBSC support** ignore `Secure-Session-Registration` and
+  continue authenticating with the standard session cookie unchanged.
 
 ### 2.2 Server information
 
