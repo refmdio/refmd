@@ -26,7 +26,6 @@ web-worker = [
 [dependencies]
 aes-gcm = { version = "0.11.1", default-features = false, features = ["aes", "alloc"] }
 base64ct = { version = "1.8.3", features = ["alloc"] }
-ecdsa = { version = "0.17.1", default-features = false, features = ["alloc"] }
 ed25519-dalek = { version = "3.0.0", default-features = false, features = ["fast", "zeroize", "rand_core", "alloc"] }
 getrandom = { version = "0.4.4", features = ["sys_rng"] }
 ml-kem = { version = "0.3.7", default-features = false, features = ["alloc", "getrandom", "zeroize"] }
@@ -35,7 +34,6 @@ p384 = { version = "0.14.0", default-features = false, features = ["ecdsa", "all
 rsa = { version = "0.10.0", default-features = false, features = ["std", "pkcs1v15"] }
 serde_json = "1.0.154"
 sha2 = { version = "0.11.3", default-features = false, features = ["oid"] }
-signature = { version = "3.0.0", default-features = false, features = ["rand_core"] }
 x25519-dalek = { version = "3.0.0", default-features = false, features = ["static_secrets", "zeroize"] }
 zeroize = { version = "1.9.2", features = ["derive"] }
 

@@ -9,6 +9,20 @@ rust-version = "1.100"
 license = "MIT OR Apache-2.0"
 publish = false
 
+[workspace.dependencies]
+base64ct = { version = "1.8.3", default-features = false, features = ["alloc"] }
+futures = "0.3.34"
+js-sys = "0.3.107"
+miniz_oxide = { version = "0.9.1", default-features = false, features = ["with-alloc"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+sha2 = { version = "0.11.3", default-features = false }
+tokio = { version = "1.54.1", default-features = false }
+url = "2.5.9"
+wasm-bindgen = "=0.2.130"
+wasm-bindgen-futures = "0.4.80"
+web-sys = "0.3.107"
+
 [workspace.lints.rust]
 unsafe_code = "forbid"
 
