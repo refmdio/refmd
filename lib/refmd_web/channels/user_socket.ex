@@ -27,5 +27,5 @@ defmodule RefmdWeb.UserSocket do
   end
 
   @impl true
-  def id(socket), do: "user_socket:" <> socket.assigns.user_id
+  def id(socket), do: Refmd.Accounts.SignOut.user_topic(socket.assigns.user_id)
 end

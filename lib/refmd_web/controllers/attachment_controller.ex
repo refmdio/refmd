@@ -6,6 +6,8 @@ defmodule RefmdWeb.AttachmentController do
 
   use RefmdWeb, :controller
 
+  import RefmdWeb.ApiHelpers
+
   alias Refmd.Sync.{Attachments, Guests, Memberships}
   alias RefmdWeb.ScopeStream
 
@@ -38,7 +40,8 @@ defmodule RefmdWeb.AttachmentController do
   def guest_get_chunk(conn, params) do
     with {:ok, workspace, attachment, index, link, certificate, _entry} <-
            guest_target(conn, params),
-         true <- Attachments.guest_may_read?(workspace, link, certificate, attachment) do
+         covered = Guests.covered_resources(workspace, link),
+         true <- Attachments.guest_may_read?(workspace, covered, certificate, attachment) do
       fetch_chunk(conn, workspace, attachment, index)
     else
       false -> chunk_error(conn, {:error, :forbidden})
@@ -67,20 +70,11 @@ defmodule RefmdWeb.AttachmentController do
     end
   end
 
-  defp chunk_error(conn, {:error, :too_large}),
-    do: conn |> put_status(413) |> json(%{error: "too_large"})
-
-  defp chunk_error(conn, {:error, :quota}),
-    do: conn |> put_status(507) |> json(%{error: "quota"})
-
-  defp chunk_error(conn, {:error, :forbidden}),
-    do: conn |> put_status(403) |> json(%{error: "forbidden"})
-
-  defp chunk_error(conn, {:error, :not_found}),
-    do: conn |> put_status(404) |> json(%{error: "not_found"})
-
-  defp chunk_error(conn, _),
-    do: conn |> put_status(400) |> json(%{error: "invalid"})
+  defp chunk_error(conn, {:error, :too_large}), do: too_large(conn)
+  defp chunk_error(conn, {:error, :quota}), do: conn |> put_status(507) |> json(%{error: "quota"})
+  defp chunk_error(conn, {:error, :forbidden}), do: forbidden(conn)
+  defp chunk_error(conn, {:error, :not_found}), do: not_found(conn)
+  defp chunk_error(conn, _), do: bad_request(conn)
 
   defp parse_chunk_params(%{
          "workspace" => workspace,

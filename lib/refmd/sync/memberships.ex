@@ -10,29 +10,16 @@ defmodule Refmd.Sync.Memberships do
 
   alias Refmd.Protocol
   alias Refmd.Repo
-  alias Refmd.Sync.{ObjectType, Scopes}
+  alias Refmd.Sync.{Events, ObjectType, Scopes}
 
   require ObjectType
 
   @manage_members 9
-  @owner_role <<0::128>>
 
-  @doc "The built-in Owner role identifier."
-  @spec owner_role() :: binary()
-  def owner_role, do: @owner_role
-
-  @doc "Extracts owner account IDs from a workspace view's `members` list."
-  @spec owners_from_members([{binary(), binary(), integer()}]) :: [binary()]
-  def owners_from_members(members) do
-    for {member, @owner_role, _permissions} <- members, do: member
-  end
-
-  @doc "The PubSub topic on which account log updates are announced."
-  @spec account_log_topic(binary()) :: String.t()
-  def account_log_topic(account_id), do: "account_log:" <> account_id
-
-  @doc "The PubSub topic on which changes to an account's memberships are announced."
-  def topic(account), do: "memberships:" <> Base.url_encode64(account, padding: false)
+  defdelegate owners_from_members(members), to: Events
+  defdelegate account_log_topic(account_id), to: Events
+  defdelegate topic(account), to: Events, as: :memberships_topic
+  defdelegate changed(accounts), to: Events, as: :memberships_changed
 
   @doc "The workspaces whose latest state has `account` as a member."
   @spec list(binary()) :: [binary()]
@@ -103,9 +90,4 @@ defmodule Refmd.Sync.Memberships do
   @doc "Whether `account` may add members to `workspace` in its latest state."
   @spec manager?(binary(), binary()) :: boolean()
   def manager?(workspace, account), do: account in managers(workspace)
-
-  @doc "Announces that the memberships of `accounts` may have changed."
-  def changed(accounts) do
-    Enum.each(accounts, &Phoenix.PubSub.broadcast(Refmd.PubSub, topic(&1), :memberships_changed))
-  end
 end

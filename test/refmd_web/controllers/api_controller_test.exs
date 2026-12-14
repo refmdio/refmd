@@ -105,7 +105,7 @@ defmodule RefmdWeb.ApiControllerTest do
     assert_email_sent(to: "invitee@example.com")
     assert Refmd.Accounts.Invitations.pending?("invitee@example.com")
 
-    [held] = Ash.read!(Refmd.Accounts.Invitation)
+    [held] = Refmd.Repo.all(Refmd.Accounts.Invitation)
     assert held.inviter_account == owner.account_id
     assert held.grant == Base.decode64!(invitations["owner"])
 

@@ -6,6 +6,11 @@ defmodule RefmdWeb.LoginControllerTest do
 
   alias Refmd.Accounts.LoginCodes
 
+  setup do
+    :ets.delete_all_objects(Refmd.RateLimit)
+    :ok
+  end
+
   defp sign_in_session(conn) do
     conn |> post(~p"/api/socket-token") |> json_response(200)
   end

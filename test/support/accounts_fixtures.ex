@@ -6,7 +6,7 @@ defmodule Refmd.AccountsFixtures do
   @doc "A user without a password, with a unique email address."
   def user_fixture(email \\ nil) do
     email = email || "user#{System.unique_integer([:positive])}@example.com"
-    {:ok, user} = Accounts.register_without_password(email, authorize?: false)
+    {:ok, user} = Accounts.register_without_password(email)
     user
   end
 

@@ -6,7 +6,7 @@ defmodule RefmdWeb.PublicationHTML do
 
   use Gettext, backend: RefmdWeb.Gettext
 
-  alias Refmd.Sync.Publications
+  alias Refmd.Publishing
   alias RefmdWeb.{PublicationOG, PublicationTheme}
 
   @doc "Renders the 404 page in the visitor's locale."
@@ -30,7 +30,7 @@ defmodule RefmdWeb.PublicationHTML do
   @doc "Renders a complete standalone HTML page for `publication` at `public_url`."
   def page(publication, public_url) do
     title = escape(publication.title)
-    language = escape(Publications.language(publication.language) || "und")
+    language = escape(Publishing.language(publication.language) || "und")
     url = escape(public_url)
 
     robots =
@@ -68,7 +68,7 @@ defmodule RefmdWeb.PublicationHTML do
       |> escape()
 
     og_locale_meta =
-      case og_locale(Publications.language(publication.language)) do
+      case og_locale(Publishing.language(publication.language)) do
         nil -> ""
         locale -> ~s(<meta property="og:locale" content="#{escape(locale)}">\n)
       end
@@ -226,7 +226,7 @@ defmodule RefmdWeb.PublicationHTML do
   defp render_updated_time(_), do: ""
 
   defp build_theme_css(theme) do
-    theme = Publications.sanitize_theme(theme) || %{}
+    theme = Publishing.sanitize_theme(theme) || %{}
     mode = Map.get(theme, "mode", "system")
     light = Map.merge(PublicationTheme.default_light(), Map.get(theme, "light", %{}))
     dark = Map.merge(PublicationTheme.default_dark(), Map.get(theme, "dark", %{}))

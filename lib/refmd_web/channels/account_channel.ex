@@ -109,41 +109,30 @@ defmodule RefmdWeb.AccountChannel do
   end
 
   defp submit(socket, account, submission, requests) do
-    result = Scopes.submit(:account, account, submission, account)
-    if match?({:ok, _}, result), do: Enrollments.stored(account, requests)
-
-    case {result, socket.assigns.claiming} do
-      {{:ok, _}, true} ->
-        case bind(socket.assigns.user_id, account) do
-          :ok ->
-            watch_account(account)
-            send(self(), {:track, true})
-            socket = socket |> assign(:claiming, false) |> assign(:account, account)
-            ScopeStream.reply_submission(socket, result)
-
-          :error ->
-            {:reply, {:error, %{reason: "forbidden", index: 0}}, socket}
-        end
-
-      _ ->
-        ScopeStream.reply_submission(socket, result)
-    end
-  end
-
-  # Binds the user to the account it created, cleans up any replaced account,
-  # and accepts the invitations of its email address.
-  defp bind(user_id, account) do
-    with {:ok, user} <- Accounts.get_user(user_id),
-         previous = user.account_id,
-         {:ok, user} <- Accounts.bind_account(user, account) do
-      if is_binary(previous) and previous != account do
-        Refmd.Accounts.Deletion.cleanup_orphaned_account(previous)
-      end
-
-      Invitations.accept(user.email, account)
-      :ok
+    if socket.assigns.claiming and
+         not match?({:ok, _}, Accounts.get_active_user(socket.assigns.user_id)) do
+      {:reply, {:error, %{reason: "forbidden", index: 0}}, socket}
     else
-      _ -> :error
+      result = Scopes.submit(:account, account, submission, account)
+      if match?({:ok, _}, result), do: Enrollments.stored(account, requests)
+
+      case {result, socket.assigns.claiming} do
+        {{:ok, _}, true} ->
+          case Refmd.Accounts.Deletion.bind_and_accept(socket.assigns.user_id, account) do
+            :ok ->
+              watch_account(account)
+              send(self(), {:track, true})
+              socket = socket |> assign(:claiming, false) |> assign(:account, account)
+              ScopeStream.reply_submission(socket, result)
+
+            :error ->
+              Refmd.Accounts.Deletion.cleanup_orphaned_account(account)
+              {:reply, {:error, %{reason: "forbidden", index: 0}}, socket}
+          end
+
+        _ ->
+          ScopeStream.reply_submission(socket, result)
+      end
     end
   end
 

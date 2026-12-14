@@ -17,7 +17,7 @@ defmodule RefmdWeb.ConsentController do
     conn =
       conn
       |> fetch_session()
-      |> AshAuthentication.Plug.Helpers.retrieve_from_session(:refmd)
+      |> RefmdWeb.Session.load_current_user()
 
     email =
       case conn.assigns[:current_user] do

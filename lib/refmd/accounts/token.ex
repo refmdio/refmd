@@ -1,22 +1,19 @@
 defmodule Refmd.Accounts.Token do
   @moduledoc """
-  Tokens issued to signed-in users, stored so that they can be revoked.
+  Browser session tokens stored so that individual sessions or all sessions
+  of a user can be listed and revoked.
   """
 
-  use Ash.Resource,
-    otp_app: :refmd,
-    domain: Refmd.Accounts,
-    data_layer: AshPostgres.DataLayer,
-    extensions: [AshAuthentication.TokenResource]
+  use Ecto.Schema
 
-  postgres do
-    table "tokens"
-    repo Refmd.Repo
-  end
+  @primary_key {:jti, :string, autogenerate: false}
 
-  # Revoking every token of a user, when its password changes or is
-  # discarded, reads tokens through the primary read action.
-  actions do
-    defaults [:read]
+  schema "tokens" do
+    field :subject, :string
+    field :purpose, :string
+    field :expires_at, :utc_datetime
+    field :extra_data, :map
+
+    timestamps(inserted_at: :created_at, updated_at: :updated_at, type: :utc_datetime_usec)
   end
 end

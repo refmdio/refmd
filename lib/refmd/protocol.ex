@@ -144,21 +144,6 @@ defmodule Refmd.Protocol do
   def guest_certificate_hash(_certificate), do: :erlang.nif_error(:nif_not_loaded)
 
   @doc """
-  Renders published Markdown to HTML along with its extracted description and
-  table of contents (`{html, description, [{level, id, text}]}`).
-  """
-  @spec render_publication(String.t()) ::
-          {String.t(), String.t() | nil, [{pos_integer(), String.t(), String.t()}]}
-  def render_publication(_markdown), do: :erlang.nif_error(:nif_not_loaded)
-
-  @doc """
-  Renders an SVG string to PNG bytes using bundled fonts in `fonts_dir` and
-  system fallback fonts.
-  """
-  @spec render_svg_to_png(String.t(), String.t()) :: {:ok, binary()} | {:error, String.t()}
-  def render_svg_to_png(_svg, _fonts_dir), do: :erlang.nif_error(:nif_not_loaded)
-
-  @doc """
   The kind and sequence number of an encoded account record, or `nil`.
   """
   @spec account_record_kind(binary()) ::

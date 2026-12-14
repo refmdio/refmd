@@ -4,46 +4,29 @@ defmodule Refmd.Accounts.LoginCode do
   operator (requirement F-ACCT-2). Only a keyed hash of the code is stored.
   """
 
-  use Ash.Resource,
-    otp_app: :refmd,
-    domain: Refmd.Accounts,
-    data_layer: AshPostgres.DataLayer
+  use Ecto.Schema
 
-  postgres do
-    table "login_codes"
-    repo Refmd.Repo
+  import Ecto.Changeset
+
+  @primary_key {:id, :binary_id, autogenerate: true}
+  @foreign_key_type :binary_id
+
+  @purposes [:email, :operator, :confirm, :delete_account, :password_reset, :email_change]
+
+  schema "login_codes" do
+    field :email, :string
+    field :code_hash, :binary, redact: true
+    field :purpose, Ecto.Enum, values: @purposes
+    field :expires_at, :utc_datetime_usec
+    field :attempts, :integer, default: 0
+
+    timestamps(updated_at: false, type: :utc_datetime_usec)
   end
 
-  actions do
-    defaults [:read, :destroy]
-
-    create :create do
-      primary? true
-      accept [:email, :code_hash, :purpose, :expires_at]
-    end
-  end
-
-  attributes do
-    uuid_primary_key :id
-    attribute :email, :ci_string, allow_nil?: false, public?: true
-    attribute :code_hash, :binary, allow_nil?: false, sensitive?: true
-
-    attribute :purpose, :atom do
-      allow_nil? false
-      public? true
-
-      constraints one_of: [
-                    :email,
-                    :operator,
-                    :confirm,
-                    :delete_account,
-                    :password_reset,
-                    :email_change
-                  ]
-    end
-
-    attribute :expires_at, :utc_datetime_usec, allow_nil?: false, public?: true
-    attribute :attempts, :integer, allow_nil?: false, default: 0, public?: true
-    create_timestamp :inserted_at
+  @doc false
+  def changeset(login_code, attrs) do
+    login_code
+    |> cast(attrs, [:email, :code_hash, :purpose, :expires_at])
+    |> validate_required([:email, :code_hash, :purpose, :expires_at])
   end
 end

@@ -13,7 +13,7 @@ defmodule RefmdWeb.AccountAuthTest do
        %{
          conn: conn
        } do
-    {:ok, user} = Accounts.register_without_password("oauth@example.com", authorize?: false)
+    {:ok, user} = Accounts.register_without_password("oauth@example.com")
     authed = sign_in_conn(conn, user)
 
     info = authed |> get(~p"/api/account/auth") |> json_response(200)

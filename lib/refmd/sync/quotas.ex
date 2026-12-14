@@ -47,38 +47,6 @@ defmodule Refmd.Sync.Quotas do
     }
   end
 
-  @doc "Detailed storage usage summary for `account` and its active workspaces."
-  def usage_summary(nil) do
-    %{
-      account_bytes_used: 0,
-      account_bytes_limit: limit(:account_bytes),
-      workspace_bytes_limit: limit(:workspace_bytes),
-      max_attachment_bytes: Refmd.Sync.Attachments.max_bytes(),
-      workspaces: []
-    }
-  end
-
-  def usage_summary(account) when is_binary(account) do
-    workspaces =
-      account
-      |> Refmd.Sync.Memberships.list()
-      |> Enum.map(fn workspace ->
-        %{
-          workspace: workspace,
-          bytes_used: workspace_usage(workspace),
-          attributed_to_you: workspace_creator(workspace) == account
-        }
-      end)
-
-    %{
-      account_bytes_used: account_usage(account),
-      account_bytes_limit: limit(:account_bytes),
-      workspace_bytes_limit: limit(:workspace_bytes),
-      max_attachment_bytes: Refmd.Sync.Attachments.max_bytes(),
-      workspaces: workspaces
-    }
-  end
-
   @doc "The account to which `workspace`'s storage quota is currently attributed."
   @spec workspace_creator(binary()) :: binary() | nil
   def workspace_creator(workspace) do
@@ -165,6 +133,20 @@ defmodule Refmd.Sync.Quotas do
 
     workspaces = for {"workspace", id, _} <- scopes, do: id
     Enum.sum(for {_, _, bytes} <- scopes, do: bytes) + chunk_bytes(workspaces)
+  end
+
+  @doc "Batch-fetches attachment chunk bytes keyed by workspace ID (avoids N+1 queries)."
+  @spec chunk_bytes_by_workspace([binary()]) :: %{optional(binary()) => non_neg_integer()}
+  def chunk_bytes_by_workspace([]), do: %{}
+
+  def chunk_bytes_by_workspace(workspaces) do
+    from(c in "attachment_chunks",
+      where: c.workspace in ^workspaces,
+      group_by: c.workspace,
+      select: {c.workspace, type(coalesce(sum(c.size), 0), :integer)}
+    )
+    |> Repo.all()
+    |> Map.new()
   end
 
   defp chunk_bytes([]), do: 0

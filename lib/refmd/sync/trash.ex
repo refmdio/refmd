@@ -23,7 +23,7 @@ defmodule Refmd.Sync.Trash do
     |> Enum.map(fn {resource, since, by} ->
       %{
         resource: resource,
-        since_ms: since |> DateTime.from_naive!("Etc/UTC") |> DateTime.to_unix(:millisecond),
+        since_ms: since |> to_datetime() |> DateTime.to_unix(:millisecond),
         by: by
       }
     end)
@@ -42,13 +42,13 @@ defmodule Refmd.Sync.Trash do
   end
 
   defp do_apply(:trash, workspace, resource, account) do
-    TrashedResource
-    |> Ash.Changeset.for_create(:trash, %{
+    %TrashedResource{}
+    |> TrashedResource.changeset(%{
       workspace: workspace,
       resource: resource,
       trashed_by: account
     })
-    |> Ash.create!(authorize?: false)
+    |> Repo.insert!(on_conflict: :nothing, conflict_target: [:workspace, :resource])
   end
 
   defp do_apply(:restore, workspace, resource, _account) do
@@ -63,4 +63,7 @@ defmodule Refmd.Sync.Trash do
 
     if trashed?, do: Retention.delete_resource(workspace, resource)
   end
+
+  defp to_datetime(%DateTime{} = value), do: value
+  defp to_datetime(%NaiveDateTime{} = value), do: DateTime.from_naive!(value, "Etc/UTC")
 end

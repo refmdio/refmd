@@ -80,12 +80,12 @@ defmodule Refmd.Sync.Attachments do
   end
 
   @doc """
-  Whether a guest of `link` (with certificate hash `certificate`) may read
-  chunks of `attachment`: either the attachment's manifest belongs to a
-  resource covered by `link`, or the guest uploaded the chunk itself.
+  Whether a guest with `covered_resources` (and certificate hash `certificate`)
+  may read chunks of `attachment`: either the attachment's manifest belongs to
+  one of `covered_resources`, or the guest uploaded the chunk itself.
   """
-  def guest_may_read?(workspace, link, certificate, attachment) do
-    resources = MapSet.to_list(Refmd.Sync.Guests.covered_resources(workspace, link))
+  def guest_may_read?(workspace, covered_resources, certificate, attachment) do
+    resources = MapSet.to_list(covered_resources)
 
     referenced? =
       resources != [] and

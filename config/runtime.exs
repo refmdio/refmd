@@ -218,9 +218,6 @@ if config_env() == :prod and
     ],
     secret_key_base: secret_key_base
 
-  config :ash,
-    keyset_signing_secret: :crypto.mac(:hmac, :sha256, secret_key_base, "ash keyset signing")
-
   # Attachment chunks: S3-compatible storage when a bucket is configured,
   # otherwise the local file system under REFMD_STORAGE_DIR.
   if bucket = System.get_env("REFMD_S3_BUCKET") do

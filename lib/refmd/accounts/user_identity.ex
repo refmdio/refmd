@@ -1,21 +1,21 @@
 defmodule Refmd.Accounts.UserIdentity do
   @moduledoc """
-  A user's identity at the OpenID Connect provider: the provider's issuer and
-  subject, which identify the end user stably.
+  A user's linked identity at an external OAuth/OIDC provider (`strategy` and
+  provider-issued `uid`).
   """
 
-  use Ash.Resource,
-    otp_app: :refmd,
-    domain: Refmd.Accounts,
-    data_layer: AshPostgres.DataLayer,
-    extensions: [AshAuthentication.UserIdentity]
+  use Ecto.Schema
 
-  postgres do
-    table "user_identities"
-    repo Refmd.Repo
-  end
+  @primary_key {:id, :binary_id, autogenerate: true}
+  @foreign_key_type :binary_id
 
-  user_identity do
-    user_resource(Refmd.Accounts.User)
+  schema "user_identities" do
+    field :strategy, :string
+    field :uid, :string
+    field :access_token, :string, redact: true
+    field :access_token_expires_at, :utc_datetime_usec
+    field :refresh_token, :string, redact: true
+
+    belongs_to :user, Refmd.Accounts.User
   end
 end

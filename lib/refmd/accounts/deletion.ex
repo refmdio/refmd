@@ -12,8 +12,8 @@ defmodule Refmd.Accounts.Deletion do
 
   import Ecto.Query
 
-  alias Refmd.{Protocol, Repo}
-  alias Refmd.Accounts.{Email, LoginCodes, Sessions, SignOut, User}
+  alias Refmd.{Accounts, Protocol, Repo}
+  alias Refmd.Accounts.{Email, LoginCodes, Password, Sessions, SignOut, User}
   alias Refmd.Sync.{Memberships, Quotas, Retention, Scopes}
 
   @doc """
@@ -104,6 +104,26 @@ defmodule Refmd.Accounts.Deletion do
   end
 
   @doc """
+  Binds `user_id` to `account`, cleans up any previously bound orphaned
+  account, and accepts pending workspace invitations for the user's email.
+  """
+  @spec bind_and_accept(Ecto.UUID.t(), binary()) :: :ok | :error
+  def bind_and_accept(user_id, account) when is_binary(user_id) and is_binary(account) do
+    with {:ok, user} <- Accounts.get_user(user_id),
+         previous = user.account_id,
+         {:ok, user} <- Accounts.bind_account(user, account) do
+      if is_binary(previous) and previous != account do
+        cleanup_orphaned_account(previous)
+      end
+
+      Refmd.Accounts.Invitations.accept(user.email, account)
+      :ok
+    else
+      _ -> :error
+    end
+  end
+
+  @doc """
   Cleans up an orphaned protocol account after a user performs an E2EE account
   reset (`{"reset": true}`): purges personal-only workspaces, transfers quota
   attribution on remaining shared workspaces, and trims or purges the old
@@ -125,10 +145,8 @@ defmodule Refmd.Accounts.Deletion do
   defp verify_reauth(_user, :operator), do: :ok
 
   defp verify_reauth(%User{} = user, {:password, password}) when is_binary(password) do
-    if is_binary(user.hashed_password) and user.hashed_password != "" do
-      strategy = AshAuthentication.Info.strategy!(User, :password)
-
-      if strategy.hash_provider.valid?(password, user.hashed_password),
+    if Password.has_password?(user) do
+      if Password.valid?(password, user.hashed_password),
         do: :ok,
         else: {:error, :invalid_credentials}
     else
@@ -183,12 +201,6 @@ defmodule Refmd.Accounts.Deletion do
     |> Map.new(fn {k, v} -> {k, Enum.reverse(v)} end)
   end
 
-  @doc "Deletes unconfirmed user registrations older than `cutoff`."
-  def purge_unconfirmed_users(%DateTime{} = cutoff) do
-    from(u in "users", where: is_nil(u.confirmed_at) and u.inserted_at < ^cutoff)
-    |> Repo.delete_all()
-  end
-
   defp reassign_owned_quotas(account, shared_workspaces) do
     attributed = Quotas.workspaces_attributed_to(account)
 
@@ -236,7 +248,7 @@ defmodule Refmd.Accounts.Deletion do
       |> Repo.delete_all()
 
       Sessions.delete_all_for_user(user_id)
-      Ash.destroy!(user, authorize?: false)
+      Accounts.delete_user!(user)
     end)
   end
 end

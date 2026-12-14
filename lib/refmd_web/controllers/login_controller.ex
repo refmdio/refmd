@@ -226,10 +226,8 @@ defmodule RefmdWeb.LoginController do
   end
 
   # Messages for people, never echoing what they typed.
-  defp registration_error(error) do
-    error
-    |> Ash.Error.to_error_class()
-    |> Map.get(:errors, [])
+  defp registration_error(%Ecto.Changeset{errors: errors}) do
+    errors
     |> Enum.map(&describe/1)
     |> Enum.uniq()
     |> Enum.join(" ")
@@ -239,13 +237,15 @@ defmodule RefmdWeb.LoginController do
     end
   end
 
-  defp describe(%{field: :password}),
+  defp registration_error(_error), do: gettext("Registration failed.")
+
+  defp describe({:password, _}),
     do: gettext("The password needs at least 12 characters.")
 
-  defp describe(%{field: :password_confirmation}),
+  defp describe({:password_confirmation, _}),
     do: gettext("The two passwords do not match.")
 
-  defp describe(%{field: :email, message: message}) when is_binary(message) do
+  defp describe({:email, {message, _}}) when is_binary(message) do
     if message =~ "invitation",
       do: gettext("Registration on this server needs an invitation."),
       else: gettext("This email address cannot be registered.")

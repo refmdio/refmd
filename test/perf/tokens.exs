@@ -8,6 +8,6 @@ run = System.unique_integer([:positive])
 
 for index <- 1..count do
   email = "perf-#{run}-#{index}@example.com"
-  {:ok, user} = Refmd.Accounts.register_without_password(email, authorize?: false)
+  {:ok, user} = Refmd.Accounts.register_without_password(email)
   IO.puts(RefmdWeb.SocketToken.issue(user))
 end

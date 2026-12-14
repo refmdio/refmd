@@ -40,25 +40,6 @@ defmodule Refmd.Release do
   end
 
   @doc """
-  Issues a one-time login code for an existing user who has lost every login
-  method (requirement F-ACCT-2), and prints it with the page to enter it on.
-  The code is valid for 15 minutes.
-  """
-  def login_code(email) do
-    {:ok, _} = Application.ensure_all_started(@app)
-
-    case Refmd.Accounts.LoginCodes.issue_for_operator(email) do
-      {:ok, code} ->
-        IO.puts("Login code for #{email}: #{code}")
-        IO.puts("Enter it at #{RefmdWeb.Endpoint.url()}/login/code within 15 minutes.")
-
-      {:error, :no_user} ->
-        IO.puts(:stderr, "No user has the email address #{email}.")
-        System.halt(1)
-    end
-  end
-
-  @doc """
   Runs an administration command given as the arguments after the
   expression, as `bin/refmd eval 'Refmd.Release.admin()' COMMAND ARGS...`,
   and exits with its status (`Refmd.Admin`).

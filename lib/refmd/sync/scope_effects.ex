@@ -6,7 +6,7 @@ defmodule Refmd.Sync.ScopeEffects do
   """
 
   alias Refmd.Protocol
-  alias Refmd.Sync.{Memberships, ObjectType, Quotas, Retention, Scopes}
+  alias Refmd.Sync.{Events, ObjectType, Quotas}
 
   require ObjectType
 
@@ -22,7 +22,7 @@ defmodule Refmd.Sync.ScopeEffects do
     if Enum.any?(admitted, &(&1.object_type == ObjectType.authorization_entry())) do
       case Protocol.workspace_view_state(view) do
         %{deleted: false, members: members} ->
-          Quotas.sync_creator(workspace, Memberships.owners_from_members(members))
+          Quotas.sync_creator(workspace, Events.owners_from_members(members))
 
         _ ->
           :ok
@@ -36,7 +36,12 @@ defmodule Refmd.Sync.ScopeEffects do
        when view != nil do
     if Enum.any?(admitted, &(&1.object_type == ObjectType.authorization_entry())) and
          Protocol.workspace_view_state(view).deleted do
-      Retention.cleanup_deleted_workspace(workspace)
+      %{
+        "action" => "cleanup_deleted_workspace",
+        "workspace" => Base.url_encode64(workspace, padding: false)
+      }
+      |> Oban.Job.new(worker: "Refmd.Sync.Retention", queue: :maintenance, max_attempts: 3)
+      |> Oban.insert()
     end
   end
 
@@ -64,7 +69,11 @@ defmodule Refmd.Sync.ScopeEffects do
         %{position: position, stored_at: stored_at, type: type, bytes: bytes, summary: summary}
       end)
 
-    Phoenix.PubSub.broadcast(Refmd.PubSub, Scopes.topic(state.kind, state.id), {:stored, entries})
+    Phoenix.PubSub.broadcast(
+      Refmd.PubSub,
+      Events.scope_topic(state.kind, state.id),
+      {:stored, entries}
+    )
 
     if state.kind == :workspace do
       auth_entries = Enum.filter(admitted, &(&1.object_type == ObjectType.authorization_entry()))
@@ -81,7 +90,7 @@ defmodule Refmd.Sync.ScopeEffects do
 
         affected
         |> Enum.uniq()
-        |> Memberships.changed()
+        |> Events.memberships_changed()
       end
     end
 
@@ -93,7 +102,7 @@ defmodule Refmd.Sync.ScopeEffects do
          Enum.any?(objects, fn {type, _} -> type == ObjectType.account_record() end) do
       Phoenix.PubSub.broadcast(
         Refmd.PubSub,
-        Memberships.account_log_topic(state.id),
+        Events.account_log_topic(state.id),
         {:account_updated, state.id}
       )
     end

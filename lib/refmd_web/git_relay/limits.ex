@@ -7,26 +7,21 @@ defmodule RefmdWeb.GitRelay.Limits do
 
   use GenServer
 
-  @table_jti :refmd_git_relay_jti
   @table_active :refmd_git_relay_active
   @max_concurrent_default 4
-  @cleanup_interval_ms 60_000
-  @jti_ttl_ms 90_000
 
   def start_link(opts \\ []) do
     GenServer.start_link(__MODULE__, opts, name: __MODULE__)
   end
 
-  @doc "Marks `jti` as spent if unused; returns `:ok` or `{:error, :replayed}`."
+  @doc """
+  Marks `jti` as spent cluster-wide via PostgreSQL replay storage; returns
+  `:ok` or `{:error, :replayed}`.
+  """
   @spec consume_jti(String.t()) :: :ok | {:error, :replayed}
   def consume_jti(jti) when is_binary(jti) do
-    now = System.monotonic_time(:millisecond)
-
-    if :ets.insert_new(@table_jti, {jti, now + @jti_ttl_ms}) do
-      :ok
-    else
-      {:error, :replayed}
-    end
+    hash = :crypto.hash(:sha384, "git_relay_jti:" <> jti)
+    Refmd.Sync.ServerRequests.record_once(hash)
   end
 
   @doc "Acquires a concurrent relay tunnel slot for `user_id` owned by `pid`."
@@ -37,9 +32,7 @@ defmodule RefmdWeb.GitRelay.Limits do
 
   @impl true
   def init(_opts) do
-    :ets.new(@table_jti, [:named_table, :set, :public, write_concurrency: true])
     :ets.new(@table_active, [:named_table, :bag, :protected])
-    schedule_cleanup()
     {:ok, %{monitors: %{}}}
   end
 
@@ -70,17 +63,5 @@ defmodule RefmdWeb.GitRelay.Limits do
         :ets.delete_object(@table_active, {user_id, ref})
         {:noreply, %{state | monitors: monitors}}
     end
-  end
-
-  @impl true
-  def handle_info(:cleanup, state) do
-    now = System.monotonic_time(:millisecond)
-    :ets.select_delete(@table_jti, [{{:"$1", :"$2"}, [{:<, :"$2", now}], [true]}])
-    schedule_cleanup()
-    {:noreply, state}
-  end
-
-  defp schedule_cleanup do
-    Process.send_after(self(), :cleanup, @cleanup_interval_ms)
   end
 end

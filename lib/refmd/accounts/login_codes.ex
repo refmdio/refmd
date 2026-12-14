@@ -6,16 +6,18 @@ defmodule Refmd.Accounts.LoginCodes do
   database does not reveal them.
   """
 
-  require Ash.Query
+  import Ecto.Query
 
-  alias Refmd.Accounts.{LoginCode, Methods, User}
+  alias Refmd.Accounts
+  alias Refmd.Accounts.{Config, LoginCode, User}
+  alias Refmd.Repo
 
   @lifetime_seconds 15 * 60
   @max_attempts 5
 
   @doc """
-  Creates a code for `email` with `purpose` `:email` or `:operator`, replacing
-  earlier codes of the same purpose, and returns it.
+  Creates a code for `email` with `purpose`, replacing earlier codes of the
+  same purpose, and returns it.
   """
   @spec issue(
           String.t(),
@@ -25,18 +27,19 @@ defmodule Refmd.Accounts.LoginCodes do
     code = :crypto.strong_rand_bytes(5) |> :binary.decode_unsigned() |> rem(100_000_000)
     code = code |> Integer.to_string() |> String.pad_leading(8, "0")
 
-    LoginCode
-    |> Ash.Query.filter(email == ^email and purpose == ^purpose)
-    |> Ash.bulk_destroy!(:destroy, %{}, return_errors?: true)
+    from(c in LoginCode,
+      where: fragment("? = ?::citext", c.email, ^email) and c.purpose == ^purpose
+    )
+    |> Repo.delete_all()
 
-    LoginCode
-    |> Ash.Changeset.for_create(:create, %{
+    %LoginCode{}
+    |> LoginCode.changeset(%{
       email: email,
       purpose: purpose,
       code_hash: digest(email, code),
       expires_at: DateTime.add(DateTime.utc_now(), @lifetime_seconds)
     })
-    |> Ash.create()
+    |> Repo.insert()
     |> case do
       {:ok, _} -> {:ok, code}
       error -> error
@@ -48,7 +51,7 @@ defmodule Refmd.Accounts.LoginCodes do
   """
   @spec issue_for_operator(String.t()) :: {:ok, String.t()} | {:error, :no_user | term()}
   def issue_for_operator(email) do
-    case Refmd.Accounts.get_user_by_email(email) do
+    case Accounts.get_user_by_email(email) do
       {:ok, _user} -> issue(email, :operator)
       _ -> {:error, :no_user}
     end
@@ -59,7 +62,7 @@ defmodule Refmd.Accounts.LoginCodes do
   whether the address belongs to a user.
   """
   def deliver(email) do
-    if Methods.enabled?(:email_code) do
+    if Config.enabled?(:email_code) do
       with {:ok, code} <- issue(email, :email) do
         Refmd.Accounts.Email.login_code(email, code) |> Refmd.Mailer.deliver()
       end
@@ -108,7 +111,7 @@ defmodule Refmd.Accounts.LoginCodes do
     expected = digest(email, String.trim(code))
 
     %{rows: rows} =
-      Refmd.Repo.query!(
+      Repo.query!(
         """
         UPDATE login_codes SET attempts = attempts + 1
         WHERE lower(email::text) = lower($1)
@@ -127,13 +130,13 @@ defmodule Refmd.Accounts.LoginCodes do
         :error
 
       [id, _hash, purpose] ->
-        %{num_rows: deleted} = Refmd.Repo.query!("DELETE FROM login_codes WHERE id = $1", [id])
+        %{num_rows: deleted} = Repo.query!("DELETE FROM login_codes WHERE id = $1", [id])
         if deleted == 1, do: {:ok, purpose}, else: :error
     end
   end
 
   defp user_for(email, :operator) do
-    with {:ok, user} <- Refmd.Accounts.get_user_by_email(email, authorize?: false) do
+    with {:ok, user} <- Accounts.get_user_by_email(email) do
       confirm(user, false)
     else
       _ -> :error
@@ -142,7 +145,7 @@ defmodule Refmd.Accounts.LoginCodes do
 
   # The code proves the address of the registrant who chose the password.
   defp user_for(email, :confirm) do
-    with {:ok, user} <- Refmd.Accounts.get_user_by_email(email, authorize?: false) do
+    with {:ok, user} <- Accounts.get_user_by_email(email) do
       confirm(user, true)
     else
       _ -> :error
@@ -150,7 +153,7 @@ defmodule Refmd.Accounts.LoginCodes do
   end
 
   defp user_for(email, :email) do
-    with {:ok, user} <- Refmd.Accounts.register_without_password(email, authorize?: false) do
+    with {:ok, user} <- Accounts.register_without_password(email) do
       confirm(user, false)
     else
       _ -> :error
@@ -160,7 +163,7 @@ defmodule Refmd.Accounts.LoginCodes do
   defp confirm(%{confirmed_at: %DateTime{}} = user, _keep_password), do: {:ok, user}
 
   defp confirm(user, keep_password) do
-    case Refmd.Accounts.confirm_user(user, keep_password, authorize?: false) do
+    case Accounts.confirm_user(user, keep_password) do
       {:ok, user} -> {:ok, user}
       _ -> :error
     end

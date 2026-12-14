@@ -45,7 +45,28 @@ defmodule Refmd.Sync.Retention do
     days |> max(min) |> min(max)
   end
 
+  @doc "Schedules asynchronous cleanup of a deleted workspace's storage and dependents."
+  def schedule_deleted_workspace_cleanup(workspace) when is_binary(workspace) do
+    %{
+      "action" => "cleanup_deleted_workspace",
+      "workspace" => Base.url_encode64(workspace, padding: false)
+    }
+    |> new()
+    |> Oban.insert()
+
+    :ok
+  end
+
   @impl Oban.Worker
+  def perform(%Oban.Job{
+        args: %{"action" => "cleanup_deleted_workspace", "workspace" => encoded}
+      }) do
+    case Base.url_decode64(encoded, padding: false) do
+      {:ok, workspace} -> cleanup_deleted_workspace(workspace)
+      :error -> :ok
+    end
+  end
+
   def perform(_job) do
     run(DateTime.utc_now())
     :ok
@@ -64,7 +85,7 @@ defmodule Refmd.Sync.Retention do
     delete_expired_deleted_workspaces(now)
     delete_unreferenced_chunks(now)
     delete_messages(now)
-    Refmd.Accounts.Deletion.purge_unconfirmed_users(DateTime.add(now, -@day_ms, :millisecond))
+    Refmd.Accounts.purge_unconfirmed_users(DateTime.add(now, -@day_ms, :millisecond))
     Refmd.Sync.Quotas.recount()
     :ok
   end
@@ -199,7 +220,7 @@ defmodule Refmd.Sync.Retention do
       end)
 
     Enum.each(attachments, &delete_chunks(workspace, &1))
-    Refmd.Sync.Publications.delete_resource(workspace, resource)
+    Refmd.Publishing.delete_resource(workspace, resource)
 
     from(o in "objects",
       where:
@@ -305,7 +326,7 @@ defmodule Refmd.Sync.Retention do
 
   defp cleanup_workspace_dependents(workspace) do
     delete_workspace_chunks(workspace)
-    Refmd.Sync.Publications.delete_workspace(workspace)
+    Refmd.Publishing.delete_workspace(workspace)
     Refmd.Accounts.Invitations.delete_workspace(workspace)
 
     from(g in "guests", where: g.workspace == ^workspace) |> Repo.delete_all()

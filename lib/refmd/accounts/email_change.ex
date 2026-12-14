@@ -7,7 +7,7 @@ defmodule Refmd.Accounts.EmailChange do
   """
 
   alias Refmd.Accounts
-  alias Refmd.Accounts.{Email, LoginCodes, User}
+  alias Refmd.Accounts.{Email, LoginCodes, Password, User}
 
   @doc "Requests changing `user`'s email address to `new_email`."
   @spec request(User.t(), term()) ::
@@ -77,7 +77,7 @@ defmodule Refmd.Accounts.EmailChange do
         {:error, :invalid_code}
 
       true ->
-        case Accounts.change_email(user, target, authorize?: false) do
+        case Accounts.change_email(user, target) do
           {:ok, updated} ->
             Email.email_changed_notice(old_email, target) |> Refmd.Mailer.deliver()
             {:ok, updated}
@@ -102,18 +102,14 @@ defmodule Refmd.Accounts.EmailChange do
   end
 
   defp email_in_use?(address) do
-    match?({:ok, %User{}}, Accounts.get_user_by_email(address, authorize?: false))
+    match?({:ok, %User{}}, Accounts.get_user_by_email(address))
   end
 
-  defp verify_password_if_set(%User{hashed_password: hashed}, current_password)
-       when is_binary(hashed) and hashed != "" do
-    if is_binary(current_password) do
-      strategy = AshAuthentication.Info.strategy!(User, :password)
-      strategy.hash_provider.valid?(current_password, hashed)
+  defp verify_password_if_set(%User{} = user, current_password) do
+    if Password.has_password?(user) do
+      Password.valid?(current_password, user.hashed_password)
     else
-      false
+      true
     end
   end
-
-  defp verify_password_if_set(_user, _current_password), do: true
 end

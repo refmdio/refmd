@@ -5,25 +5,24 @@ defmodule Refmd.Accounts.Passkeys do
   in without typing an email address.
   """
 
-  require Ash.Query
+  import Ecto.Changeset
+  import Ecto.Query
 
-  alias Refmd.Accounts.{Passkey, User}
+  alias Refmd.Accounts
+  alias Refmd.Accounts.{Methods, Passkey, User}
+  alias Refmd.Repo
 
   @algorithms [-7, -8, -257]
 
   @doc "Returns the number of registered passkeys for `user`."
   def count_for_user(%User{id: user_id}) do
-    Passkey
-    |> Ash.Query.filter(user_id == ^user_id)
-    |> Ash.count!(authorize?: false)
+    Repo.aggregate(from(p in Passkey, where: p.user_id == ^user_id), :count)
   end
 
   @doc "Lists registered passkeys for `user`, oldest first."
-  def list_for_user(%User{} = user) do
-    Passkey
-    |> Ash.Query.filter(user_id == ^user.id)
-    |> Ash.Query.sort(:inserted_at)
-    |> Ash.read!(authorize?: false)
+  def list_for_user(%User{id: user_id}) do
+    from(p in Passkey, where: p.user_id == ^user_id, order_by: [asc: p.inserted_at])
+    |> Repo.all()
     |> Enum.map(&serialize/1)
   end
 
@@ -32,10 +31,7 @@ defmodule Refmd.Accounts.Passkeys do
     trimmed = normalize_label(label)
 
     with {:ok, %Passkey{user_id: ^user_id} = key} <- find_by_id(passkey_id),
-         {:ok, updated} <-
-           key
-           |> Ash.Changeset.for_update(:rename, %{label: trimmed})
-           |> Ash.update(authorize?: false) do
+         {:ok, updated} <- key |> change(label: trimmed) |> Repo.update() do
       {:ok, serialize(updated)}
     else
       _ -> {:error, :not_found}
@@ -45,8 +41,8 @@ defmodule Refmd.Accounts.Passkeys do
   @doc "Deletes a passkey owned by `user`, preventing lockout if it is the last method."
   def delete(%User{id: user_id} = user, passkey_id) when is_binary(passkey_id) do
     with {:ok, %Passkey{user_id: ^user_id} = key} <- find_by_id(passkey_id),
-         :ok <- Refmd.Accounts.Methods.can_remove_method?(user, {:passkey, passkey_id}),
-         :ok <- Ash.destroy(key, authorize?: false) do
+         :ok <- Methods.can_remove_method?(user, {:passkey, passkey_id}),
+         {:ok, _} <- Repo.delete(key) do
       :ok
     else
       {:error, :last_method} -> {:error, :last_method}
@@ -100,18 +96,17 @@ defmodule Refmd.Accounts.Passkeys do
          {:ok, client_data} <- decode(client_data),
          {:ok, {auth_data, _attestation}} <- Wax.register(attestation, client_data, challenge) do
       credential = auth_data.attested_credential_data
-
       label = normalize_label(Map.get(params, "label"))
 
-      Passkey
-      |> Ash.Changeset.for_create(:create, %{
+      %Passkey{}
+      |> Passkey.create_changeset(%{
         user_id: user.id,
         credential_id: credential.credential_id,
         public_key: CBOR.encode(credential.credential_public_key),
         sign_count: auth_data.sign_count,
         label: label
       })
-      |> Ash.create()
+      |> Repo.insert()
     else
       _ -> {:error, :invalid}
     end
@@ -147,9 +142,9 @@ defmodule Refmd.Accounts.Passkeys do
          :ok <- check_counter(passkey, verified.sign_count),
          {:ok, _} <-
            passkey
-           |> Ash.Changeset.for_update(:record_use, %{sign_count: verified.sign_count})
-           |> Ash.update(),
-         {:ok, user} <- Refmd.Accounts.get_user(passkey.user_id) do
+           |> change(sign_count: verified.sign_count, last_used_at: DateTime.utc_now())
+           |> Repo.update(),
+         {:ok, user} <- Accounts.get_user(passkey.user_id) do
       {:ok, user}
     else
       _ -> :error
@@ -165,33 +160,23 @@ defmodule Refmd.Accounts.Passkeys do
   defp check_counter(_passkey, _presented), do: :error
 
   defp find(credential_id) do
-    Passkey
-    |> Ash.Query.filter(credential_id == ^credential_id)
-    |> Ash.read_one()
-    |> case do
-      {:ok, %Passkey{} = passkey} -> {:ok, passkey}
-      _ -> :error
+    case Repo.one(from(p in Passkey, where: p.credential_id == ^credential_id)) do
+      %Passkey{} = passkey -> {:ok, passkey}
+      nil -> :error
     end
   end
 
   defp find_by_id(id) do
-    case Ecto.UUID.cast(id) do
-      {:ok, uuid} ->
-        Passkey
-        |> Ash.Query.filter(id == ^uuid)
-        |> Ash.read_one(authorize?: false)
-        |> case do
-          {:ok, %Passkey{} = passkey} -> {:ok, passkey}
-          _ -> {:error, :not_found}
-        end
-
-      :error ->
-        {:error, :not_found}
+    with {:ok, uuid} <- Ecto.UUID.cast(id),
+         %Passkey{} = passkey <- Repo.get(Passkey, uuid) do
+      {:ok, passkey}
+    else
+      _ -> {:error, :not_found}
     end
   end
 
-  defp passkeys(user) do
-    Passkey |> Ash.Query.filter(user_id == ^user.id) |> Ash.read!()
+  defp passkeys(%User{id: user_id}) do
+    from(p in Passkey, where: p.user_id == ^user_id) |> Repo.all()
   end
 
   defp serialize(%Passkey{} = key) do

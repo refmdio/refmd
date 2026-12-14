@@ -18,13 +18,7 @@ defmodule Refmd.MixProject do
       deps: deps(),
       compilers: [:phoenix_live_view] ++ Mix.compilers(),
       listeners: [Phoenix.CodeReloader],
-      consolidate_protocols: Mix.env() != :dev,
-      hex: [
-        # Assent's Sign in with Apple strategy, which RefMD does not use.
-        # AshAuthentication pins Assent below 0.3, where the fix is, until its
-        # next major release.
-        ignore_advisories: ["EEF-CVE-2026-117656"]
-      ]
+      consolidate_protocols: Mix.env() != :dev
     ]
   end
 
@@ -54,17 +48,12 @@ defmodule Refmd.MixProject do
   defp deps do
     [
       {:rekindle, "~> 0.1.16"},
-      {:sourceror, "~> 1.8", only: [:dev, :test]},
-      {:ash_phoenix, "~> 2.0"},
-      {:ash_authentication, "~> 4.15"},
-      {:ash_authentication_phoenix, "~> 2.17"},
+      {:assent, "~> 0.3"},
       {:argon2_elixir, "~> 4.1"},
       {:wax_, "~> 0.7.1"},
       {:attesto_phoenix, "~> 5.0"},
-      {:ash_postgres, "~> 2.0"},
       {:oban, "~> 2.24"},
       {:hammer, "~> 7.6"},
-      {:ash, "~> 3.0"},
       {:phoenix, "~> 1.8.17"},
       {:phoenix_ecto, "~> 4.5"},
       {:ecto_sql, "~> 3.13"},
@@ -96,7 +85,8 @@ defmodule Refmd.MixProject do
         "GitHub" => "https://github.com/refmdio/refmd",
         "Homepage" => "https://refmd.io"
       },
-      files: ~w(lib priv/gettext priv/repo mix.exs README.md LICENSE-APACHE LICENSE-MIT docs)
+      files:
+        ~w(lib native/refmd_nif native/refmd_renderer priv/gettext priv/repo mix.exs README.md LICENSE-APACHE LICENSE-MIT docs)
     ]
   end
 
@@ -123,7 +113,7 @@ defmodule Refmd.MixProject do
         "docs/mcp.md": [title: "Model Context Protocol Server"],
         "docs/plugins.md": [title: "Plugins"],
         "docs/themes.md": [title: "Themes"],
-        "docs/plugins/git.md": [title: "Git Synchronization Plugin"],
+        "docs/plugins/git.md": [title: "Git Synchronization"],
         "docs/plugins/journal.md": [title: "Journal Plugin"],
         "docs/operations.md": [title: "Operating a Server"],
         "docs/release.md": [title: "Releases"]
@@ -172,10 +162,10 @@ defmodule Refmd.MixProject do
   # See the documentation for `Mix` for more info on aliases.
   defp aliases do
     [
-      setup: ["deps.get", "ash.setup", "assets.setup", "assets.build"],
+      setup: ["deps.get", "ecto.setup", "assets.setup", "assets.build"],
       "ecto.setup": ["ecto.create", "ecto.migrate"],
       "ecto.reset": ["ecto.drop", "ecto.setup"],
-      test: ["ash.setup --quiet", "test"],
+      test: ["ecto.create --quiet", "ecto.migrate --quiet", "test"],
       "assets.setup": ["rekindle.setup"],
       "assets.build": [
         "compile",

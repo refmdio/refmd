@@ -232,7 +232,7 @@ defmodule RefmdWeb.PublicationControllerTest do
   test "published Markdown keeps PNG images and drops SVG ones" do
     # Clients therefore draw diagrams and SVG images as PNG before publishing.
     {html, _description, _toc} =
-      Refmd.Protocol.render_publication(
+      Refmd.Renderer.render_publication(
         "![mermaid: graph TD](data:image/png;base64,iVBORw0KGgo=)\n\n![x](data:image/svg+xml;base64,PHN2Zy8+)"
       )
 

@@ -3,38 +3,29 @@ defmodule Refmd.Sync.TrashedResource do
   A resource that a member moved to the trash (`docs/sync.md`, section 8.4).
   """
 
-  use Ash.Resource,
-    otp_app: :refmd,
-    domain: Refmd.Sync,
-    data_layer: AshPostgres.DataLayer
+  use Ecto.Schema
 
-  postgres do
-    table "trashed_resources"
-    repo Refmd.Repo
-  end
+  import Ecto.Changeset
 
-  actions do
-    defaults [:read, :destroy]
+  @primary_key {:id, :binary_id, autogenerate: true}
+  @foreign_key_type :binary_id
 
-    create :trash do
-      primary? true
-      accept [:workspace, :resource, :trashed_by]
-      upsert? true
-      upsert_identity :unique_resource
-      upsert_fields []
-    end
-  end
-
-  attributes do
-    uuid_primary_key :id
-    attribute :workspace, :binary, allow_nil?: false, public?: true
-    attribute :resource, :binary, allow_nil?: false, public?: true
+  schema "trashed_resources" do
+    field :workspace, :binary
+    field :resource, :binary
     # The account that moved the resource to the trash.
-    attribute :trashed_by, :binary, public?: true
-    create_timestamp :trashed_at
+    field :trashed_by, :binary
+
+    timestamps(inserted_at: :trashed_at, updated_at: false, type: :utc_datetime_usec)
   end
 
-  identities do
-    identity :unique_resource, [:workspace, :resource]
+  @doc false
+  def changeset(record, attrs) do
+    record
+    |> cast(attrs, [:workspace, :resource, :trashed_by])
+    |> validate_required([:workspace, :resource])
+    |> unique_constraint([:workspace, :resource],
+      name: :trashed_resources_unique_resource_index
+    )
   end
 end

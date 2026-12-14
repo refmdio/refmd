@@ -3,39 +3,27 @@ defmodule Refmd.Sync.Guest do
   A guest registered through a share link (`docs/sync.md`, section 9.1).
   """
 
-  use Ash.Resource,
-    otp_app: :refmd,
-    domain: Refmd.Sync,
-    data_layer: AshPostgres.DataLayer
+  use Ecto.Schema
 
-  postgres do
-    table "guests"
-    repo Refmd.Repo
+  import Ecto.Changeset
 
-    custom_indexes do
-      index [:workspace, :link]
-    end
-  end
+  @primary_key {:id, :binary_id, autogenerate: true}
+  @foreign_key_type :binary_id
 
-  actions do
-    defaults [:read, :destroy]
-
-    create :register do
-      primary? true
-      accept [:workspace, :link, :certificate]
-    end
-  end
-
-  attributes do
-    uuid_primary_key :id
-    attribute :workspace, :binary, allow_nil?: false, public?: true
-    attribute :link, :binary, allow_nil?: false, public?: true
+  schema "guests" do
+    field :workspace, :binary
+    field :link, :binary
     # The guest certificate hash.
-    attribute :certificate, :binary, allow_nil?: false, public?: true
-    create_timestamp :registered_at
+    field :certificate, :binary
+
+    timestamps(inserted_at: :registered_at, updated_at: false, type: :utc_datetime_usec)
   end
 
-  identities do
-    identity :unique_certificate, [:certificate]
+  @doc false
+  def changeset(guest, attrs) do
+    guest
+    |> cast(attrs, [:workspace, :link, :certificate])
+    |> validate_required([:workspace, :link, :certificate])
+    |> unique_constraint(:certificate, name: :guests_unique_certificate_index)
   end
 end

@@ -9,7 +9,6 @@ defmodule RefmdWeb.InvitationController do
 
   import RefmdWeb.ApiHelpers
 
-  alias Refmd.Accounts
   alias Refmd.Accounts.Invitations
 
   @doc "Lists workspace invitations addressed to the signed-in user."
@@ -75,32 +74,11 @@ defmodule RefmdWeb.InvitationController do
   def create(conn, %{"workspace" => workspace, "invitation" => encoded})
       when is_binary(encoded) do
     account = conn.assigns.current_user.account_id
+    register_url = fn email -> url(~p"/register?#{%{email: email}}") end
 
     with {:ok, workspace} <- workspace_manager(conn, workspace),
          {:ok, grant} <- Base.url_decode64(encoded, padding: false),
-         {:ok, view} when view != nil <- Refmd.Sync.Scopes.view(:workspace, workspace),
-         {:ok, ^account, _role, email} <-
-           Refmd.Protocol.workspace_view_accept_invitation(view, grant, Refmd.Clock.now_ms()),
-         {:ok, invitation} <- Invitations.invite(email, account, workspace, grant) do
-      case Accounts.get_user_by_email(email) do
-        {:ok, %{account_id: <<_::128>> = invitee, confirmed_at: %DateTime{}}} ->
-          if invitation.accepted_account,
-            do: Invitations.announce(invitation),
-            else: Invitations.accept(email, invitee)
-
-        _ ->
-          # At most five emails an hour to one address, however many
-          # workspaces invite it.
-          case Refmd.RateLimit.hit("invitation:email:" <> email, 60 * 60 * 1000, 5) do
-            {:allow, _} ->
-              Accounts.Email.invitation(email, url(~p"/register?#{%{email: email}}"))
-              |> Refmd.Mailer.deliver()
-
-            {:deny, _} ->
-              :ok
-          end
-      end
-
+         :ok <- Invitations.create_from_grant(account, workspace, grant, register_url) do
       conn |> put_status(202) |> json(%{})
     else
       {:error, :forbidden} -> forbidden(conn)
@@ -113,22 +91,14 @@ defmodule RefmdWeb.InvitationController do
   @doc "Re-sends the invitation email for a held unaccepted workspace invitation."
   def resend(conn, %{"workspace" => workspace, "email" => email})
       when is_binary(email) do
+    register_url = fn address -> url(~p"/register?#{%{email: address}}") end
+
     with {:ok, workspace} <- workspace_manager(conn, workspace),
-         {:ok, %Refmd.Accounts.Invitation{}} <- Invitations.find_pending(workspace, email) do
-      address = String.trim(email)
-
-      case Refmd.RateLimit.hit("invitation:email:" <> String.downcase(address), 60 * 60 * 1000, 5) do
-        {:allow, _} ->
-          Accounts.Email.invitation(address, url(~p"/register?#{%{email: address}}"))
-          |> Refmd.Mailer.deliver()
-
-          send_resp(conn, 204, "")
-
-        {:deny, _} ->
-          rate_limited(conn)
-      end
+         :ok <- Invitations.resend_email(workspace, email, register_url) do
+      send_resp(conn, 204, "")
     else
       {:error, :forbidden} -> forbidden(conn)
+      {:error, :rate_limited} -> rate_limited(conn)
       _ -> not_found(conn)
     end
   end

@@ -1,13 +1,15 @@
-defmodule Refmd.Sync.Publications do
+defmodule Refmd.Publishing do
   @moduledoc """
-  Publishing and withdrawing documents by members holding `publish`
-  (`docs/sync.md`, section 8.4).
+  Publishing and withdrawing documents as public web pages by members holding
+  `publish` (`docs/sync.md`, section 8.4).
   """
 
-  require Ash.Query
+  import Ecto.Query
 
-  alias Refmd.Protocol
-  alias Refmd.Sync.{Publication, ServerRequests}
+  alias Refmd.Publishing.Publication
+  alias Refmd.Renderer
+  alias Refmd.Repo
+  alias Refmd.Sync.{Memberships, ServerRequests}
 
   @max_markdown 4 * 1024 * 1024
   @max_html 8 * 1024 * 1024
@@ -38,7 +40,7 @@ defmodule Refmd.Sync.Publications do
 
     with {:ok, %{workspace: workspace, resource: resource}} <-
            ServerRequests.accept(request, [:publish], matches),
-         {html, description, toc_entries} = Protocol.render_publication(markdown),
+         {html, description, toc_entries} = Renderer.render_publication(markdown),
          # Rendering can expand some input many times over.
          :ok <- if(byte_size(html) <= @max_html, do: :ok, else: {:error, :too_large}) do
       existing = find(workspace, resource)
@@ -53,8 +55,7 @@ defmodule Refmd.Sync.Publications do
           %{"level" => level, "id" => id, "text" => text}
         end)
 
-      Publication
-      |> Ash.Changeset.for_create(:publish, %{
+      attrs = %{
         slug: slug,
         workspace: workspace,
         resource: resource,
@@ -65,9 +66,9 @@ defmodule Refmd.Sync.Publications do
         theme: sanitize_theme(Keyword.get(options, :theme)),
         description: description,
         toc: toc
-      })
-      |> Ash.create(authorize?: false)
-      |> case do
+      }
+
+      case upsert(attrs) do
         {:ok, publication} -> {:ok, publication.slug}
         error -> error
       end
@@ -75,6 +76,18 @@ defmodule Refmd.Sync.Publications do
   end
 
   def publish(_request, _title, _markdown, _options), do: {:error, :too_large}
+
+  @doc "Inserts or updates a publication row directly (used internally and in tests)."
+  def upsert(attrs) do
+    %Publication{}
+    |> Publication.changeset(attrs)
+    |> Repo.insert(
+      on_conflict:
+        {:replace, [:title, :html, :listed, :language, :theme, :description, :toc, :updated_at]},
+      conflict_target: [:workspace, :resource],
+      returning: true
+    )
+  end
 
   @doc "Validates and normalizes a publication theme token map, or returns nil."
   def sanitize_theme(%{} = theme) do
@@ -147,7 +160,7 @@ defmodule Refmd.Sync.Publications do
   member, so that others learn nothing.
   """
   def status(workspace, resource, account) do
-    with true <- is_binary(account) and Refmd.Sync.Memberships.member?(workspace, account),
+    with true <- is_binary(account) and Memberships.member?(workspace, account),
          %Publication{} = publication <- find(workspace, resource) do
       {:ok, publication}
     else
@@ -157,12 +170,13 @@ defmodule Refmd.Sync.Publications do
 
   @doc "Lists every active publication in `workspace` for a member."
   def list_workspace(workspace, account) do
-    if is_binary(account) and Refmd.Sync.Memberships.member?(workspace, account) do
+    if is_binary(account) and Memberships.member?(workspace, account) do
       publications =
-        Publication
-        |> Ash.Query.filter(workspace == ^workspace)
-        |> Ash.Query.sort(updated_at: :desc)
-        |> Ash.read!(authorize?: false)
+        from(p in Publication,
+          where: p.workspace == ^workspace,
+          order_by: [desc: p.updated_at]
+        )
+        |> Repo.all()
 
       {:ok, publications}
     else
@@ -172,18 +186,16 @@ defmodule Refmd.Sync.Publications do
 
   @doc "Deletes the publication of a resource that is purged."
   def delete_resource(workspace, resource) do
-    Publication
-    |> Ash.Query.filter(workspace == ^workspace and resource == ^resource)
-    |> Ash.bulk_destroy!(:destroy, %{}, authorize?: false, return_errors?: true)
+    from(p in Publication, where: p.workspace == ^workspace and p.resource == ^resource)
+    |> Repo.delete_all()
 
     :ok
   end
 
   @doc "Deletes every publication belonging to a deleted workspace."
   def delete_workspace(workspace) do
-    Publication
-    |> Ash.Query.filter(workspace == ^workspace)
-    |> Ash.bulk_destroy!(:destroy, %{}, authorize?: false, return_errors?: true)
+    from(p in Publication, where: p.workspace == ^workspace)
+    |> Repo.delete_all()
 
     :ok
   end
@@ -194,19 +206,20 @@ defmodule Refmd.Sync.Publications do
            ServerRequests.accept(request, [:withdraw]) do
       case find(workspace, resource) do
         nil -> {:error, :not_found}
-        publication -> Ash.destroy(publication, authorize?: false)
+        publication -> Repo.delete(publication)
       end
     end
   end
 
   @doc "The publication with a public slug."
   def get(slug) do
-    Publication |> Ash.Query.filter(slug == ^slug) |> Ash.read_one(authorize?: false)
+    case Repo.one(from(p in Publication, where: p.slug == ^slug)) do
+      %Publication{} = publication -> {:ok, publication}
+      nil -> {:ok, nil}
+    end
   end
 
   defp find(workspace, resource) do
-    Publication
-    |> Ash.Query.filter(workspace == ^workspace and resource == ^resource)
-    |> Ash.read_one!(authorize?: false)
+    Repo.one(from(p in Publication, where: p.workspace == ^workspace and p.resource == ^resource))
   end
 end

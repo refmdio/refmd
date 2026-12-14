@@ -39,6 +39,7 @@ defmodule RefmdWeb.GitRelay.Token do
   def verify_and_consume(token) when is_binary(token) do
     with {:ok, %{"u" => user_id, "h" => host, "p" => port, "r" => proto, "j" => jti}} <-
            Phoenix.Token.verify(RefmdWeb.Endpoint, @salt, token, max_age: @max_age),
+         {:ok, _user} <- Refmd.Accounts.get_active_user(user_id),
          {:ok, target} <- Policy.validate_target(host, port, proto),
          :ok <- Limits.consume_jti(jti) do
       {:ok,

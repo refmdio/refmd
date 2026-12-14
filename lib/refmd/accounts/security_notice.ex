@@ -31,7 +31,7 @@ defmodule Refmd.Accounts.SecurityNotice do
   @impl Oban.Worker
   def perform(%Oban.Job{args: %{"account" => account, "kinds" => kinds}}) do
     with {:ok, account} <- Base.url_decode64(account, padding: false),
-         {:ok, user} <- Refmd.Accounts.get_user_by_account(account, authorize?: false) do
+         {:ok, user} <- Refmd.Accounts.get_user_by_account(account) do
       user.email |> Refmd.Accounts.Email.security_notice(kinds) |> Refmd.Mailer.deliver()
     end
 

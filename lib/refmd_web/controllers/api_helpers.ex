@@ -40,6 +40,7 @@ defmodule RefmdWeb.ApiHelpers do
   def bad_request(conn), do: conn |> put_status(400) |> json(%{error: "invalid"})
   def forbidden(conn), do: conn |> put_status(403) |> json(%{error: "forbidden"})
   def not_found(conn), do: conn |> put_status(404) |> json(%{error: "not_found"})
+  def too_large(conn), do: conn |> put_status(413) |> json(%{error: "too_large"})
   def rate_limited(conn), do: conn |> put_status(429) |> json(%{error: "rate_limited"})
 
   def unprocessable(conn, reason) when is_atom(reason),

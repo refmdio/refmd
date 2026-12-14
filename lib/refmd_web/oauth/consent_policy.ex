@@ -17,7 +17,7 @@ defmodule RefmdWeb.OAuth.ConsentPolicy do
 
   @impl true
   def authenticate_resource_owner(conn, _request, _auth_opts) do
-    conn = conn |> fetch_session() |> AshAuthentication.Plug.Helpers.retrieve_from_session(:refmd)
+    conn = conn |> fetch_session() |> RefmdWeb.Session.load_current_user()
 
     case conn.assigns[:current_user] do
       %Refmd.Accounts.User{id: id} ->

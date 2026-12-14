@@ -12,7 +12,7 @@ defmodule RefmdWeb.ApiController do
   import RefmdWeb.ApiHelpers
 
   alias Refmd.Accounts
-  alias Refmd.Sync.Objects
+  alias Refmd.Sync.{Attachments, Memberships, Objects, Quotas}
 
   def socket_token(conn, _params) do
     user = conn.assigns.current_user
@@ -33,21 +33,33 @@ defmodule RefmdWeb.ApiController do
 
   @doc "Returns storage usage and quota limits for the signed-in user and its workspaces."
   def account_usage(conn, _params) do
-    summary = Refmd.Sync.Quotas.usage_summary(conn.assigns.current_user.account_id)
+    account = conn.assigns.current_user.account_id
+    limits = Quotas.limits()
+
+    {account_bytes_used, workspaces} =
+      if is_binary(account) do
+        ws =
+          account
+          |> Memberships.list()
+          |> Enum.map(fn workspace ->
+            %{
+              workspace: encode_id(workspace),
+              bytes_used: Quotas.workspace_usage(workspace),
+              attributed_to_you: Quotas.workspace_creator(workspace) == account
+            }
+          end)
+
+        {Quotas.account_usage(account), ws}
+      else
+        {0, []}
+      end
 
     json(conn, %{
-      account_bytes_used: summary.account_bytes_used,
-      account_bytes_limit: summary.account_bytes_limit,
-      workspace_bytes_limit: summary.workspace_bytes_limit,
-      max_attachment_bytes: summary.max_attachment_bytes,
-      workspaces:
-        Enum.map(summary.workspaces, fn ws ->
-          %{
-            workspace: encode_id(ws.workspace),
-            bytes_used: ws.bytes_used,
-            attributed_to_you: ws.attributed_to_you
-          }
-        end)
+      account_bytes_used: account_bytes_used,
+      account_bytes_limit: limits.account_bytes,
+      workspace_bytes_limit: limits.workspace_bytes,
+      max_attachment_bytes: Attachments.max_bytes(),
+      workspaces: workspaces
     })
   end
 

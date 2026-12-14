@@ -72,39 +72,18 @@ defmodule Refmd.Sync.Removal do
   # Applies one stored object; tracks whether the account was a member at
   # the cursor, and collects the entries after it until one removes it.
   defp step(
-         {nil, _, _},
-         account,
-         cursor,
-         {position, stored, ObjectType.authorization_entry(), bytes, ids},
-         accounts
-       ) do
-    case Protocol.workspace_view_create(
-           Codec.encode_object({ObjectType.authorization_entry(), bytes}),
-           accounts
-         ) do
-      {:ok, view} ->
-        after_apply({view, false, []}, account, cursor, {position, stored, bytes, ids})
-
-      _ ->
-        {:halt, :invalid}
-    end
-  end
-
-  defp step({nil, _, _}, _account, _cursor, _object, _accounts), do: {:halt, :invalid}
-
-  defp step(
          {view, member?, tail},
          account,
          cursor,
          {position, stored, type, bytes, ids},
-         _accounts
+         accounts
        ) do
-    case Protocol.workspace_view_apply(view, Codec.encode_submission([{type, bytes}])) do
-      {:ok, _} when type == ObjectType.authorization_entry() ->
-        after_apply({view, member?, tail}, account, cursor, {position, stored, bytes, ids})
+    case Objects.apply_workspace_object(view, type, bytes, accounts) do
+      {:ok, next_view} when type == ObjectType.authorization_entry() ->
+        after_apply({next_view, member?, tail}, account, cursor, {position, stored, bytes, ids})
 
-      {:ok, _} ->
-        {:cont, {view, member?, tail}}
+      {:ok, next_view} ->
+        {:cont, {next_view, member?, tail}}
 
       _ ->
         {:halt, :invalid}

@@ -1,6 +1,7 @@
 defmodule RefmdWeb.Router do
   use RefmdWeb, :router
-  use AshAuthentication.Phoenix.Router
+
+  import RefmdWeb.Session, only: [load_current_user: 2]
 
   pipeline :browser do
     plug :accepts, ["html"]
@@ -9,7 +10,7 @@ defmodule RefmdWeb.Router do
     plug :put_root_layout, html: {RefmdWeb.Layouts, :root}
     plug :protect_from_forgery
     plug :put_secure_browser_headers
-    plug :load_from_session
+    plug :load_current_user
   end
 
   # Server-rendered pages, such as login, which the client application does
@@ -22,7 +23,7 @@ defmodule RefmdWeb.Router do
   pipeline :api do
     plug :accepts, ["json"]
     plug :fetch_session
-    plug :load_from_session
+    plug :load_current_user
     plug RefmdWeb.Plugs.ApiUser
   end
 
@@ -66,11 +67,10 @@ defmodule RefmdWeb.Router do
     post "/account/passkeys", PasskeyController, :register
     get "/account/link/:provider", AuthController, :link
 
-    # OpenID Connect sign-in; the other strategies use LoginController.
-    auth_routes(AuthController, Refmd.Accounts.User,
-      path: "/auth",
-      strategy_router_plug: RefmdWeb.Plugs.StrategyGate
-    )
+    # External OAuth2/OIDC sign-in; password, email code, and passkeys use LoginController.
+    get "/auth/user/:provider", AuthController, :request
+    get "/auth/user/:provider/callback", AuthController, :callback
+    post "/auth/user/:provider/callback", AuthController, :callback
   end
 
   # Published pages: plaintext documents without scripts (docs/sync.md,

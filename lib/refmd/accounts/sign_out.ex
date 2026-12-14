@@ -5,6 +5,12 @@ defmodule Refmd.Accounts.SignOut do
   stop receiving data this way (threat model, N18).
   """
 
+  import Ecto.Query
+
+  alias Refmd.Accounts
+  alias Refmd.Accounts.Token
+  alias Refmd.Repo
+
   @doc "Whether a credential issued at `issued_ms` predates the user's sign-out."
   @spec revoked?(Refmd.Accounts.User.t(), integer() | nil) :: boolean()
   def revoked?(%{signed_out_at: nil}, _issued_ms), do: false
@@ -13,15 +19,19 @@ defmodule Refmd.Accounts.SignOut do
   def revoked?(%{signed_out_at: signed_out_at}, issued_ms),
     do: issued_ms < DateTime.to_unix(signed_out_at, :millisecond)
 
+  @doc "The PubSub disconnect topic for a user's sockets."
+  @spec user_topic(Ecto.UUID.t()) :: String.t()
+  def user_topic(user_id), do: "user_socket:" <> user_id
+
   @doc "Signs a user out everywhere."
   def everywhere(user) do
-    {:ok, user} = Refmd.Accounts.sign_out_everywhere(user, authorize?: false)
+    {:ok, user} = Accounts.sign_out_everywhere(user)
 
     # Stored session tokens are revoked as well, so browser sessions end.
-    strategy = AshAuthentication.Info.strategy!(Refmd.Accounts.User, :log_out_everywhere)
-    :ok = AshAuthentication.Strategy.action(strategy, :log_out_everywhere, %{user: user})
+    subject = "user?id=#{user.id}"
+    from(t in Token, where: t.subject == ^subject) |> Repo.delete_all()
 
-    topic = "user_socket:" <> user.id
+    topic = user_topic(user.id)
 
     Phoenix.PubSub.broadcast(Refmd.PubSub, topic, %Phoenix.Socket.Broadcast{
       topic: topic,

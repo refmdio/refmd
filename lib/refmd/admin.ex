@@ -22,14 +22,11 @@ defmodule Refmd.Admin do
   """
 
   alias Refmd.Accounts
-  alias Refmd.Accounts.User
 
   @doc "Runs a command given as a list of arguments; returns the exit status."
   @spec run([String.t()]) :: non_neg_integer()
   def run(["users"]) do
-    User
-    |> Ash.Query.sort(:inserted_at)
-    |> Ash.read!(authorize?: false)
+    Accounts.list_users()
     |> Enum.each(fn user ->
       state = if user.disabled_at, do: "disabled", else: "enabled"
 
@@ -50,7 +47,7 @@ defmodule Refmd.Admin do
   def run(["disable", email]), do: change(email, :disable_user, "disabled")
 
   def run(["sign-out", email]) do
-    case Accounts.get_user_by_email(email, authorize?: false) do
+    case Accounts.get_user_by_email(email) do
       {:ok, user} ->
         {:ok, _} = Refmd.Accounts.SignOut.everywhere(user)
         IO.puts("#{email} signed out everywhere.")
@@ -67,18 +64,13 @@ defmodule Refmd.Admin do
   # OpenID Connect provider, or an operator login code, even while
   # registration is restricted to invitations.
   def run(["create-user", email]) do
-    User
-    |> Ash.Changeset.for_create(:register_without_password, %{email: email},
-      context: %{operator: true}
-    )
-    |> Ash.create(authorize?: false)
-    |> case do
+    case Accounts.register_without_password(email, operator: true) do
       {:ok, _} ->
         IO.puts("#{email} created.")
         0
 
-      {:error, error} ->
-        fail("Could not create #{email}: #{Exception.message(error)}")
+      {:error, changeset} ->
+        fail("Could not create #{email}: #{format_errors(changeset)}")
     end
   end
 
@@ -95,9 +87,12 @@ defmodule Refmd.Admin do
   end
 
   def run(["usage"]) do
-    Refmd.Sync.Quotas.list_scopes()
-    |> Enum.each(fn {kind, id, bytes, creator, _deleted_at} ->
-      usage = if kind == "workspace", do: Refmd.Sync.Quotas.workspace_usage(id), else: bytes
+    scopes = Refmd.Sync.Quotas.list_scopes()
+    workspace_ids = for {"workspace", id, _, _, _} <- scopes, do: id
+    chunks = Refmd.Sync.Quotas.chunk_bytes_by_workspace(workspace_ids)
+
+    Enum.each(scopes, fn {kind, id, bytes, creator, _deleted_at} ->
+      usage = if kind == "workspace", do: bytes + Map.get(chunks, id, 0), else: bytes
       creator = if creator, do: Base.url_encode64(creator, padding: false), else: "-"
 
       IO.puts(
@@ -133,8 +128,8 @@ defmodule Refmd.Admin do
   end
 
   def run(["clear-password", email]) do
-    with {:ok, user} <- Accounts.get_user_by_email(email, authorize?: false),
-         {:ok, user} <- Accounts.clear_password(user, authorize?: false),
+    with {:ok, user} <- Accounts.get_user_by_email(email),
+         {:ok, user} <- Accounts.clear_password(user),
          {:ok, _} <- Refmd.Accounts.SignOut.everywhere(user) do
       IO.puts("Password cleared for #{email} and all sessions signed out.")
       0
@@ -144,16 +139,16 @@ defmodule Refmd.Admin do
   end
 
   def run(["change-email", old_email, new_email]) do
-    with {:ok, user} <- Accounts.get_user_by_email(old_email, authorize?: false),
-         {:ok, _} <- Accounts.change_email(user, new_email, authorize?: false) do
+    with {:ok, user} <- Accounts.get_user_by_email(old_email),
+         {:ok, _} <- Accounts.change_email(user, new_email) do
       IO.puts("#{old_email} changed to #{new_email}.")
       0
     else
-      {:error, %Ash.Error.Query.NotFound{}} ->
+      {:error, :not_found} ->
         fail("No user has the email address #{old_email}.")
 
-      {:error, error} ->
-        fail("Could not change email: #{Exception.message(error)}")
+      {:error, changeset} ->
+        fail("Could not change email: #{format_errors(changeset)}")
     end
   end
 
@@ -166,7 +161,7 @@ defmodule Refmd.Admin do
   end
 
   defp delete_user(email, force?) do
-    case Accounts.get_user_by_email(email, authorize?: false) do
+    case Accounts.get_user_by_email(email) do
       {:ok, user} ->
         case Refmd.Accounts.Deletion.delete(user, reauth: :operator, force: force?) do
           :ok ->
@@ -187,10 +182,17 @@ defmodule Refmd.Admin do
   end
 
   defp list_workspaces(nil) do
-    Refmd.Sync.Quotas.list_scopes()
-    |> Enum.filter(fn {kind, _, _, _, _} -> kind == "workspace" end)
-    |> Enum.each(fn {_kind, id, _bytes, creator, deleted_at} ->
-      usage = Refmd.Sync.Quotas.workspace_usage(id)
+    workspaces =
+      Refmd.Sync.Quotas.list_scopes()
+      |> Enum.filter(fn {kind, _, _, _, _} -> kind == "workspace" end)
+
+    chunks =
+      workspaces
+      |> Enum.map(&elem(&1, 1))
+      |> Refmd.Sync.Quotas.chunk_bytes_by_workspace()
+
+    Enum.each(workspaces, fn {_kind, id, bytes, creator, deleted_at} ->
+      usage = bytes + Map.get(chunks, id, 0)
       creator = if creator, do: Base.url_encode64(creator, padding: false), else: "-"
       state = if deleted_at, do: "deleted", else: "active"
 
@@ -206,7 +208,7 @@ defmodule Refmd.Admin do
   end
 
   defp list_workspaces(email) do
-    case Accounts.get_user_by_email(email, authorize?: false) do
+    case Accounts.get_user_by_email(email) do
       {:ok, %{account_id: <<_::128>> = account}} ->
         account
         |> Refmd.Sync.Memberships.list()
@@ -234,8 +236,8 @@ defmodule Refmd.Admin do
   end
 
   defp change(email, action, done) do
-    with {:ok, user} <- Accounts.get_user_by_email(email, authorize?: false),
-         {:ok, user} <- apply(Accounts, action, [user, [authorize?: false]]) do
+    with {:ok, user} <- Accounts.get_user_by_email(email),
+         {:ok, user} <- apply(Accounts, action, [user]) do
       if action == :disable_user, do: {:ok, _} = Refmd.Accounts.SignOut.everywhere(user)
       IO.puts("#{email} #{done}.")
       0
@@ -243,6 +245,18 @@ defmodule Refmd.Admin do
       _ -> fail("No user has the email address #{email}.")
     end
   end
+
+  defp format_errors(%Ecto.Changeset{} = changeset) do
+    changeset
+    |> Ecto.Changeset.traverse_errors(fn {msg, opts} ->
+      Regex.replace(~r"%{(\w+)}", msg, fn _, key ->
+        opts |> Keyword.get(String.to_existing_atom(key), key) |> to_string()
+      end)
+    end)
+    |> Enum.map_join(", ", fn {field, msgs} -> "#{field} #{Enum.join(msgs, ", ")}" end)
+  end
+
+  defp format_errors(other), do: inspect(other)
 
   defp fail(message) do
     IO.puts(:stderr, message)

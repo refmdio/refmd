@@ -13,7 +13,7 @@ defmodule RefmdWeb.AccountSecurityTest do
   end
 
   defp with_password(user, pw \\ "a-long-enough-password") do
-    {:ok, updated} = Accounts.set_password(user, pw, pw, authorize?: false)
+    {:ok, updated} = Accounts.set_password(user, pw, pw)
     updated
   end
 
@@ -47,7 +47,7 @@ defmodule RefmdWeb.AccountSecurityTest do
     |> redirected_to()
 
     # Old token is revoked by password reset.
-    {:ok, refreshed} = Accounts.get_user(user.id, authorize?: false)
+    {:ok, refreshed} = Accounts.get_user(user.id)
 
     assert Refmd.Accounts.SignOut.revoked?(
              refreshed,
@@ -57,13 +57,7 @@ defmodule RefmdWeb.AccountSecurityTest do
     _ = old_token
 
     # New password signs in cleanly.
-    assert {:ok, _} =
-             Refmd.Accounts.User
-             |> Ash.Query.for_read(:sign_in_with_password, %{
-               email: email,
-               password: "brand-new-strong-password"
-             })
-             |> Ash.read_one()
+    assert {:ok, _} = Refmd.Accounts.Password.sign_in(email, "brand-new-strong-password")
   end
 
   test "signed-in user can reset forgotten password via code and remove password when other methods exist",
@@ -91,7 +85,7 @@ defmodule RefmdWeb.AccountSecurityTest do
     assert %{"has_password" => true} = json_response(conn, 200)
 
     # Removing password succeeds when email_code is enabled.
-    {:ok, updated} = Accounts.get_user(user.id, authorize?: false)
+    {:ok, updated} = Accounts.get_user(user.id)
     conn = sign_in_conn(build_conn(), updated)
 
     assert %{"has_password" => false} =
@@ -112,15 +106,15 @@ defmodule RefmdWeb.AccountSecurityTest do
     user = Refmd.AccountsFixtures.user_fixture()
 
     {:ok, pk} =
-      Passkey
-      |> Ash.Changeset.for_create(:create, %{
+      %Passkey{}
+      |> Passkey.create_changeset(%{
         user_id: user.id,
         credential_id: :crypto.strong_rand_bytes(16),
         public_key: :crypto.strong_rand_bytes(32),
         sign_count: 0,
         label: "Laptop"
       })
-      |> Ash.create(authorize?: false)
+      |> Refmd.Repo.insert()
 
     conn = sign_in_conn(conn, user)
 

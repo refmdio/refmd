@@ -11,6 +11,26 @@ defmodule Refmd.Sync.Objects do
 
   require ObjectType
 
+  @doc """
+  Applies one stored workspace state object (`type`, `bytes`) onto `view` (or
+  initializes `view` from its creation authorization entry with `account_views`).
+  """
+  def apply_workspace_object(nil, ObjectType.authorization_entry(), bytes, account_views) do
+    Refmd.Protocol.workspace_view_create(
+      Codec.encode_object({ObjectType.authorization_entry(), bytes}),
+      account_views
+    )
+  end
+
+  def apply_workspace_object(nil, _type, _bytes, _account_views), do: {:error, :missing_creation}
+
+  def apply_workspace_object(view, type, bytes, _account_views) do
+    case Refmd.Protocol.workspace_view_apply(view, Codec.encode_submission([{type, bytes}])) do
+      {:ok, _} -> {:ok, view}
+      error -> error
+    end
+  end
+
   @doc "Whether any object has been stored in `scope_kind` / `scope_id`."
   def exists?(scope_kind, scope_id) do
     from(o in "objects",

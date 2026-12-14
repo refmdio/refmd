@@ -7,11 +7,31 @@ defmodule RefmdWeb.Session do
 
   import Plug.Conn
 
-  alias AshAuthentication.Plug.Helpers
+  alias Refmd.Accounts.Tokens
 
   @doc """
-  Signs `user` in, issuing a session token if the user has none yet. A
-  disabled user is not signed in, whichever method it used.
+  Plug that loads `:current_user` from the `"user_token"` session key when a
+  live, unrevoked session token is present.
+  """
+  def load_current_user(conn, _opts \\ []) do
+    user =
+      case get_session(conn, "user_token") do
+        token when is_binary(token) ->
+          case Tokens.verify(token) do
+            {:ok, user} -> user
+            :error -> nil
+          end
+
+        _ ->
+          nil
+      end
+
+    assign(conn, :current_user, user)
+  end
+
+  @doc """
+  Signs `user` in, issuing a fresh stored session token. A disabled or
+  unconfirmed user is not signed in, whichever method it used.
   """
   def sign_in(conn, %{disabled_at: %DateTime{}}) do
     Phoenix.Controller.put_flash(conn, :error, gettext("This account is disabled."))
@@ -22,17 +42,12 @@ defmodule RefmdWeb.Session do
   end
 
   def sign_in(conn, user) do
-    user =
-      case user.__metadata__[:token] do
-        nil ->
-          {:ok, token, _claims} = AshAuthentication.Jwt.token_for_user(user)
-          Ash.Resource.put_metadata(user, :token, token)
+    {:ok, token} = Tokens.issue(user)
 
-        _ ->
-          user
-      end
-
-    Helpers.store_in_session(conn, user)
+    conn
+    |> configure_session(renew: true)
+    |> put_session("user_token", token)
+    |> assign(:current_user, user)
   end
 
   @doc "Remembers a local path to return to after login."
@@ -59,13 +74,12 @@ defmodule RefmdWeb.Session do
   @doc "Signs the user out, revoking the session's token."
   def sign_out(conn) do
     case get_session(conn, "user_token") do
-      token when is_binary(token) ->
-        AshAuthentication.TokenResource.revoke(Refmd.Accounts.Token, token)
-
-      _ ->
-        :ok
+      token when is_binary(token) -> Tokens.revoke(token)
+      _ -> :ok
     end
 
-    conn |> configure_session(drop: true)
+    conn
+    |> configure_session(drop: true)
+    |> assign(:current_user, nil)
   end
 end

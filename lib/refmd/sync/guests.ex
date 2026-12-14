@@ -9,7 +9,7 @@ defmodule Refmd.Sync.Guests do
 
   alias Refmd.Protocol
   alias Refmd.Repo
-  alias Refmd.Sync.{Codec, ObjectType, Scopes}
+  alias Refmd.Sync.{Codec, Guest, ObjectType, Scopes}
 
   require ObjectType
 
@@ -41,7 +41,7 @@ defmodule Refmd.Sync.Guests do
           {:ok, hash}
 
         _ ->
-          Ash.destroy!(guest, authorize?: false)
+          Repo.delete!(guest)
           {:error, :invalid}
       end
     end
@@ -98,13 +98,13 @@ defmodule Refmd.Sync.Guests do
       Repo.query!("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [key])
 
       with :ok <- check_limit(entry, workspace, link) do
-        Refmd.Sync.Guest
-        |> Ash.Changeset.for_create(:register, %{
+        %Guest{}
+        |> Guest.changeset(%{
           workspace: workspace,
           link: link,
           certificate: hash
         })
-        |> Ash.create(authorize?: false)
+        |> Repo.insert()
         |> case do
           {:ok, guest} -> guest
           {:error, _} -> Repo.rollback(:full)

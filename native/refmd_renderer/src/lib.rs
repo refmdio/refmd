@@ -1,22 +1,27 @@
-//! Markdown publication rendering and SVG-to-PNG rasterization helpers used by
-//! `Refmd.Protocol` NIF entry points.
+//! Plaintext publication Markdown rendering and Open Graph SVG-to-PNG
+//! rasterization NIF exposed to Elixir as `Refmd.Renderer`.
+//!
+//! Kept separate from `refmd_nif` (`Refmd.Protocol`) so the zero-knowledge
+//! cryptographic protocol verification NIF carries no HTML, Markdown, SVG, or
+//! font-rendering dependencies.
 
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 
-/// Renders published Markdown along with its extracted description and TOC
-/// entries (`{html, description, [{level, id, text}]}`).
-pub(crate) fn render_publication_markdown(
-    markdown: &str,
-) -> (String, Option<String>, Vec<(u8, String, String)>) {
-    let rendered = refmd_markdown::render_publication(markdown);
-    let toc = rendered
-        .toc
-        .into_iter()
-        .map(|entry| (entry.level, entry.id, entry.text))
-        .collect();
-    (rendered.html, rendered.description, toc)
+use rustler::{Encoder, Env, OwnedBinary, Term};
+
+mod atoms {
+    rustler::atoms! {
+        ok,
+        error,
+    }
+}
+
+fn binary<'a>(env: Env<'a>, bytes: &[u8]) -> Term<'a> {
+    let mut owned = OwnedBinary::new(bytes.len()).expect("allocation");
+    owned.as_mut_slice().copy_from_slice(bytes);
+    owned.release(env).encode(env)
 }
 
 fn load_fonts_from_dir(db: &mut usvg::fontdb::Database, dir: &Path) {
@@ -59,8 +64,7 @@ fn font_resolver(fonts_dir: &str) -> &'static usvg::FontdbResolver {
     resolver
 }
 
-/// Renders an SVG document to PNG bytes using bundled fonts in `fonts_dir`.
-pub(crate) fn svg_to_png(svg: &str, fonts_dir: &str) -> Result<Vec<u8>, String> {
+fn svg_to_png(svg: &str, fonts_dir: &str) -> Result<Vec<u8>, String> {
     let options = usvg::Options {
         font_family: "IBM Plex Sans".to_owned(),
         ..Default::default()
@@ -83,3 +87,28 @@ pub(crate) fn svg_to_png(svg: &str, fonts_dir: &str) -> Result<Vec<u8>, String> 
     );
     pixmap.encode_png().map_err(|error| error.to_string())
 }
+
+/// Renders published Markdown along with its extracted description and TOC
+/// entries (`{html, description, [{level, id, text}]}`).
+#[rustler::nif(schedule = "DirtyCpu")]
+fn render_publication(markdown: String) -> (String, Option<String>, Vec<(u8, String, String)>) {
+    let rendered = refmd_markdown::render_publication(&markdown);
+    let toc = rendered
+        .toc
+        .into_iter()
+        .map(|entry| (entry.level, entry.id, entry.text))
+        .collect();
+    (rendered.html, rendered.description, toc)
+}
+
+/// Renders an SVG document (such as an Open Graph card) to PNG bytes using the
+/// bundled fonts in `fonts_dir` plus system fonts.
+#[rustler::nif(schedule = "DirtyCpu")]
+fn render_svg_to_png<'a>(env: Env<'a>, svg: String, fonts_dir: String) -> Term<'a> {
+    match svg_to_png(&svg, &fonts_dir) {
+        Ok(png) => (atoms::ok(), binary(env, &png)).encode(env),
+        Err(error) => (atoms::error(), error).encode(env),
+    }
+}
+
+rustler::init!("Elixir.Refmd.Renderer");

@@ -1,32 +1,66 @@
 defmodule RefmdWeb.AuthController do
   @moduledoc """
-  Completes sign-in through the OpenID Connect provider.
+  Initiates and completes external OAuth 2.0 / OpenID Connect sign-in
+  (`:oidc` and `:github`) via `Refmd.Accounts.OAuth`.
   """
 
   use RefmdWeb, :controller
-  use AshAuthentication.Phoenix.Controller
 
   require Logger
 
+  alias Refmd.Accounts
+  alias Refmd.Accounts.{Config, OAuth}
   alias RefmdWeb.Session
 
-  def link(conn, %{"provider" => provider}) when provider in ["oidc", "github"] do
-    strategy = String.to_existing_atom(provider)
+  @providers %{"oidc" => :oidc, "github" => :github}
 
-    cond do
-      not Refmd.Accounts.Methods.enabled?(strategy) ->
+  def request(conn, %{"provider" => provider}) do
+    with {:ok, strategy} <- enabled_strategy(provider),
+         {:ok, %{url: url, session_params: session_params}} <- OAuth.authorize_url(strategy) do
+      conn
+      |> put_session(:oauth_session_params, session_params)
+      |> redirect(external: url)
+    else
+      {:error, :not_found} ->
         conn |> send_resp(404, "Not found") |> halt()
 
-      is_nil(conn.assigns[:current_user]) ->
-        conn
-        |> Session.put_return_to("/account/link/#{provider}")
-        |> redirect(to: ~p"/login")
+      {:error, reason} ->
+        failure(conn, {strategy_name(provider), :request}, reason)
+    end
+  end
 
-      true ->
-        conn
-        |> put_session(:linking_user_id, conn.assigns.current_user.id)
-        |> Session.put_return_to("/settings/account")
-        |> redirect(to: "/auth/user/#{provider}")
+  def callback(conn, %{"provider" => provider} = params) do
+    session_params = get_session(conn, :oauth_session_params) || %{}
+    conn = delete_session(conn, :oauth_session_params)
+
+    with {:ok, strategy} <- enabled_strategy(provider),
+         {:ok, user} <- OAuth.callback(strategy, params, session_params) do
+      complete_sign_in(conn, user)
+    else
+      {:error, :not_found} ->
+        conn |> send_resp(404, "Not found") |> halt()
+
+      {:error, reason} ->
+        failure(conn, {strategy_name(provider), :callback}, reason)
+    end
+  end
+
+  def link(conn, %{"provider" => provider}) do
+    case enabled_strategy(provider) do
+      {:error, :not_found} ->
+        conn |> send_resp(404, "Not found") |> halt()
+
+      {:ok, _strategy} ->
+        if is_nil(conn.assigns[:current_user]) do
+          conn
+          |> Session.put_return_to("/account/link/#{provider}")
+          |> redirect(to: ~p"/login")
+        else
+          conn
+          |> put_session(:linking_user_id, conn.assigns.current_user.id)
+          |> Session.put_return_to("/settings/account")
+          |> redirect(to: "/auth/user/#{provider}")
+        end
     end
   end
 
@@ -34,8 +68,19 @@ defmodule RefmdWeb.AuthController do
     conn |> send_resp(404, "Not found") |> halt()
   end
 
-  @impl true
-  def success(conn, _activity, user, _token) do
+  defp enabled_strategy(provider) do
+    case Map.fetch(@providers, provider) do
+      {:ok, strategy} ->
+        if Config.enabled?(strategy), do: {:ok, strategy}, else: {:error, :not_found}
+
+      :error ->
+        {:error, :not_found}
+    end
+  end
+
+  defp strategy_name(provider), do: Map.get(@providers, provider, provider)
+
+  defp complete_sign_in(conn, user) do
     linking_user_id = get_session(conn, :linking_user_id)
     conn = delete_session(conn, :linking_user_id)
 
@@ -53,7 +98,7 @@ defmodule RefmdWeb.AuthController do
       {:ok, user} =
         if user.confirmed_at,
           do: {:ok, user},
-          else: Refmd.Accounts.confirm_user(user, false, authorize?: false)
+          else: Accounts.confirm_user(user, false)
 
       conn = Session.sign_in(conn, user)
       {path, conn} = Session.pop_return_to(conn)
@@ -61,8 +106,7 @@ defmodule RefmdWeb.AuthController do
     end
   end
 
-  @impl true
-  def failure(conn, activity, reason) do
+  defp failure(conn, activity, reason) do
     Logger.warning("External sign-in failed (#{inspect(activity)}): #{inspect(reason)}")
     linking? = is_binary(get_session(conn, :linking_user_id))
     conn = delete_session(conn, :linking_user_id)
@@ -78,10 +122,5 @@ defmodule RefmdWeb.AuthController do
       |> put_flash(:error, gettext("Sign-in with your organization failed."))
       |> redirect(to: ~p"/login")
     end
-  end
-
-  @impl true
-  def sign_out(conn, _params) do
-    conn |> Session.sign_out() |> redirect(to: ~p"/login")
   end
 end

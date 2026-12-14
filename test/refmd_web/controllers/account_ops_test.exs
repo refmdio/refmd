@@ -1,7 +1,8 @@
 defmodule RefmdWeb.AccountOpsTest do
   use RefmdWeb.ConnCase, async: false
 
-  alias Refmd.Sync.{Publication, Scopes}
+  alias Refmd.Publishing
+  alias Refmd.Sync.Scopes
 
   setup do
     Ecto.Adapters.SQL.Sandbox.mode(Refmd.Repo, {:shared, self()})
@@ -35,7 +36,7 @@ defmodule RefmdWeb.AccountOpsTest do
              Scopes.submit(:workspace, workspace, Base.decode64!(creation["submission"]), owner)
 
     user = Refmd.AccountsFixtures.user_fixture()
-    {:ok, user} = Refmd.Accounts.bind_account(user, owner, authorize?: false)
+    {:ok, user} = Refmd.Accounts.bind_account(user, owner)
     conn = sign_in_conn(conn, user)
 
     # Storage usage endpoint reports account and workspace bytes.
@@ -50,8 +51,7 @@ defmodule RefmdWeb.AccountOpsTest do
 
     # Workspace publications listing returns active publications.
     {:ok, pub} =
-      Publication
-      |> Ash.Changeset.for_create(:publish, %{
+      Publishing.upsert(%{
         slug: "test-pub-slug",
         workspace: workspace,
         resource: resource,
@@ -59,7 +59,6 @@ defmodule RefmdWeb.AccountOpsTest do
         html: "<p>Hi</p>",
         listed: true
       })
-      |> Ash.create(authorize?: false)
 
     pubs = conn |> get(~p"/api/workspaces/#{ws_id}/publications") |> json_response(200)
 

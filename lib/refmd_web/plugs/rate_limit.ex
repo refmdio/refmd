@@ -20,11 +20,20 @@ defmodule RefmdWeb.Plugs.RateLimit do
   # {method, path, class}
   @routes %{
     {"POST", "/login/password"} => :sign_in,
+    {"POST", "/login/password/reset/request"} => :mail,
+    {"POST", "/login/password/reset"} => :sign_in,
     {"POST", "/register"} => :sign_in,
     {"POST", "/login/code"} => :sign_in,
     {"POST", "/login/passkey"} => :sign_in,
     {"POST", "/login/code/request"} => :mail,
     {"POST", "/api/invitations"} => :invitation,
+    {"POST", "/api/invitations/resend"} => :invitation,
+    {"POST", "/api/account/password"} => :account_security,
+    {"POST", "/api/account/password/reset/code"} => :account_mail,
+    {"POST", "/api/account/email/request"} => :account_mail,
+    {"POST", "/api/account/email/confirm"} => :account_security,
+    {"POST", "/api/account/delete/code"} => :account_mail,
+    {"POST", "/api/account/delete"} => :account_security,
     {"POST", "/oauth/token"} => :token,
     {"POST", "/api/guests"} => :guest,
     {"POST", "/api/guests/link"} => :guest,
@@ -36,6 +45,8 @@ defmodule RefmdWeb.Plugs.RateLimit do
   @limits %{
     sign_in: {{@minute, 20}, {15 * @minute, 10}},
     mail: {{@minute, 10}, {60 * @minute, 5}},
+    account_security: {{@minute, 20}, nil},
+    account_mail: {{@minute, 10}, nil},
     token: {{@minute, 60}, nil},
     guest: {{@minute, 20}, nil},
     # Members who may add members invite and look up many addresses at once;
@@ -55,12 +66,12 @@ defmodule RefmdWeb.Plugs.RateLimit do
     path = "/" <> Enum.join(conn.path_info, "/")
 
     case Map.fetch(@routes, {conn.method, path}) do
-      {:ok, class} -> limit(conn, class)
+      {:ok, class} -> limit(conn, class, path)
       :error -> conn
     end
   end
 
-  defp limit(conn, class) do
+  defp limit(conn, class, path) do
     {per_address, per_email} = Map.fetch!(@limits, class)
     address = "#{class}:ip:#{client_address(conn)}"
 
@@ -77,16 +88,40 @@ defmodule RefmdWeb.Plugs.RateLimit do
           {:cont, conn}
 
         {:deny, retry_after} ->
+          retry_secs = Integer.to_string(div(retry_after, 1000) + 1)
+
           conn =
             conn
-            |> put_resp_header("retry-after", Integer.to_string(div(retry_after, 1000) + 1))
-            |> put_resp_content_type("application/json")
-            |> send_resp(429, ~s({"error":"rate_limited"}))
+            |> put_resp_header("retry-after", retry_secs)
+            |> send_rate_limited(path)
             |> halt()
 
           {:halt, conn}
       end
     end)
+  end
+
+  defp send_rate_limited(conn, path) do
+    accept = get_req_header(conn, "accept") |> Enum.join(",")
+
+    api? =
+      String.starts_with?(path, "/api/") or String.starts_with?(path, "/oauth/") or
+        (String.contains?(accept, "application/json") and
+           not String.contains?(accept, "text/html"))
+
+    if api? do
+      conn
+      |> put_resp_content_type("application/json")
+      |> send_resp(429, ~s({"error":"rate_limited"}))
+    else
+      conn
+      |> put_resp_content_type("text/html")
+      |> send_resp(
+        429,
+        "<!doctype html><html><head><meta charset=\"utf-8\"><title>Too Many Requests</title></head>" <>
+          "<body><h1>Too Many Requests</h1><p>Please wait a moment and try again.</p></body></html>"
+      )
+    end
   end
 
   defp email(conn) do

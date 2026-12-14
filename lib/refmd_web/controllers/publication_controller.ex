@@ -7,7 +7,9 @@ defmodule RefmdWeb.PublicationController do
 
   use RefmdWeb, :controller
 
-  alias Refmd.Sync.Publications
+  import RefmdWeb.ApiHelpers
+
+  alias Refmd.Publishing
   alias RefmdWeb.{PublicationHTML, PublicationOG, ScopeStream}
 
   def publish(conn, %{"request" => request, "title" => title, "markdown" => markdown} = params)
@@ -19,7 +21,7 @@ defmodule RefmdWeb.PublicationController do
     ]
 
     with {:ok, request} <- Base.decode64(request),
-         {:ok, slug} <- Publications.publish(request, title, markdown, options) do
+         {:ok, slug} <- Publishing.publish(request, title, markdown, options) do
       json(conn, %{slug: slug, url: public_url(slug)})
     else
       error -> failure(conn, error)
@@ -38,7 +40,7 @@ defmodule RefmdWeb.PublicationController do
 
     with {:ok, workspace} <- ScopeStream.decode_id(workspace),
          {:ok, resource} <- ScopeStream.decode_id(resource),
-         {:ok, publication} <- Publications.status(workspace, resource, account) do
+         {:ok, publication} <- Publishing.status(workspace, resource, account) do
       json(conn, %{url: public_url(publication.slug), listed: publication.listed})
     else
       {:error, :not_found} -> failure(conn, {:error, :not_found})
@@ -50,7 +52,7 @@ defmodule RefmdWeb.PublicationController do
 
   def withdraw(conn, %{"request" => request}) when is_binary(request) do
     with {:ok, request} <- Base.decode64(request),
-         {:ok, _} <- wrap(Publications.withdraw(request)) do
+         {:ok, _} <- wrap(Publishing.withdraw(request)) do
       send_resp(conn, 204, "")
     else
       error -> failure(conn, error)
@@ -64,7 +66,7 @@ defmodule RefmdWeb.PublicationController do
     account = conn.assigns.current_user.account_id
 
     with {:ok, <<_::128>> = workspace} <- Base.url_decode64(encoded, padding: false),
-         {:ok, publications} <- Publications.list_workspace(workspace, account) do
+         {:ok, publications} <- Publishing.list_workspace(workspace, account) do
       json(conn, %{
         publications:
           Enum.map(publications, fn pub ->
@@ -86,7 +88,7 @@ defmodule RefmdWeb.PublicationController do
 
   def show(conn, %{"slug" => slug}) do
     with true <- publication_host?(conn),
-         {:ok, %{} = publication} <- Publications.get(slug) do
+         {:ok, %{} = publication} <- Publishing.get(slug) do
       conn
       |> put_publication_headers(
         "default-src 'none'; img-src data: https:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
@@ -101,7 +103,7 @@ defmodule RefmdWeb.PublicationController do
   @doc "Serves the dynamically rendered 1200x630 Open Graph PNG card for a publication."
   def og_image(conn, %{"slug" => slug}) do
     with true <- publication_host?(conn),
-         {:ok, %{} = publication} <- Publications.get(slug) do
+         {:ok, %{} = publication} <- Publishing.get(slug) do
       url = public_url(publication.slug)
       etag = PublicationOG.etag(publication, url)
 
@@ -187,11 +189,7 @@ defmodule RefmdWeb.PublicationController do
        when reason in [:forbidden, :expired, :invalid_signer, :replayed, :deleted],
        do: conn |> put_status(403) |> json(%{error: to_string(reason)})
 
-  defp failure(conn, {:error, :not_found}),
-    do: conn |> put_status(404) |> json(%{error: "not_found"})
-
-  defp failure(conn, {:error, :too_large}),
-    do: conn |> put_status(413) |> json(%{error: "too_large"})
-
-  defp failure(conn, _), do: conn |> put_status(400) |> json(%{error: "invalid"})
+  defp failure(conn, {:error, :not_found}), do: not_found(conn)
+  defp failure(conn, {:error, :too_large}), do: too_large(conn)
+  defp failure(conn, _), do: bad_request(conn)
 end

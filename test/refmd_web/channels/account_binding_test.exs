@@ -156,7 +156,7 @@ defmodule RefmdWeb.AccountBindingTest do
 
     {:ok, _, _} = subscribe_and_join(manager, "account:" <> id64(owner), %{})
     refute_push "invitation_accepted", _
-    assert Ash.read!(Accounts.Invitation) == []
+    assert Refmd.Repo.all(Accounts.Invitation) == []
   end
 
   test "members who may add members dismiss invitations; others cannot", context do

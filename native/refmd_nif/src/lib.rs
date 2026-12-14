@@ -12,7 +12,6 @@ use std::sync::{Arc, Mutex};
 use refmd_protocol::authorization::WorkspaceState;
 use refmd_protocol::sync::{AccountView, Admitted, Object, Rejection, Submission, WorkspaceView};
 use refmd_protocol::wire::{self, Hash, Id};
-mod render;
 
 use rustler::{Binary, Encoder, Env, NifResult, OwnedBinary, Resource, ResourceArc, Term};
 
@@ -582,23 +581,6 @@ fn attachment_manifest_check<'a>(
         complete,
     )
         .encode(env))
-}
-
-/// Renders published Markdown along with its extracted description and TOC
-/// entries (`{html, description, [{level, id, text}]}`).
-#[rustler::nif(schedule = "DirtyCpu")]
-fn render_publication(markdown: String) -> (String, Option<String>, Vec<(u8, String, String)>) {
-    render::render_publication_markdown(&markdown)
-}
-
-/// Renders an SVG document (such as an Open Graph card) to PNG bytes using the
-/// bundled fonts in `fonts_dir` plus system fonts.
-#[rustler::nif(schedule = "DirtyCpu")]
-fn render_svg_to_png<'a>(env: Env<'a>, svg: String, fonts_dir: String) -> Term<'a> {
-    match render::svg_to_png(&svg, &fonts_dir) {
-        Ok(png) => (atoms::ok(), binary(env, &png)).encode(env),
-        Err(error) => (atoms::error(), error).encode(env),
-    }
 }
 
 /// The kind and sequence number of an encoded account record:

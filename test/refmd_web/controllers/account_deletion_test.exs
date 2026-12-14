@@ -51,11 +51,10 @@ defmodule RefmdWeb.AccountDeletionTest do
       Refmd.Accounts.set_password(
         user,
         "a-long-enough-password",
-        "a-long-enough-password",
-        authorize?: false
+        "a-long-enough-password"
       )
 
-    {:ok, user} = Refmd.Accounts.bind_account(user, owner, authorize?: false)
+    {:ok, user} = Refmd.Accounts.bind_account(user, owner)
     conn = sign_in_conn(conn, user)
 
     preview =
@@ -77,7 +76,7 @@ defmodule RefmdWeb.AccountDeletionTest do
     |> post(~p"/api/account/delete", %{"password" => "a-long-enough-password"})
     |> response(204)
 
-    assert {:error, _} = Refmd.Accounts.get_user(user.id, authorize?: false)
+    assert {:error, _} = Refmd.Accounts.get_user(user.id)
 
     refute Repo.exists?(
              from(s in "scopes", where: s.kind == "workspace" and s.scope_id == ^workspace)
@@ -109,11 +108,10 @@ defmodule RefmdWeb.AccountDeletionTest do
       Refmd.Accounts.set_password(
         user,
         "a-long-enough-password",
-        "a-long-enough-password",
-        authorize?: false
+        "a-long-enough-password"
       )
 
-    {:ok, user} = Refmd.Accounts.bind_account(user, owner, authorize?: false)
+    {:ok, user} = Refmd.Accounts.bind_account(user, owner)
     conn = sign_in_conn(conn, user)
 
     ws_id = Base.url_encode64(workspace, padding: false)
@@ -135,13 +133,13 @@ defmodule RefmdWeb.AccountDeletionTest do
     assert conflict["workspaces"] == [ws_id]
 
     # Account still exists.
-    assert {:ok, _} = Refmd.Accounts.get_user(user.id, authorize?: false)
+    assert {:ok, _} = Refmd.Accounts.get_user(user.id)
     _ = member
   end
 
   test "passwordless user can delete account using emailed confirmation code", %{conn: conn} do
     user = Refmd.AccountsFixtures.user_fixture()
-    {:ok, user} = Refmd.Accounts.clear_password(user, authorize?: false)
+    {:ok, user} = Refmd.Accounts.clear_password(user)
     conn = sign_in_conn(conn, user)
 
     conn
@@ -160,6 +158,6 @@ defmodule RefmdWeb.AccountDeletionTest do
     |> post(~p"/api/account/delete", %{"code" => code})
     |> response(204)
 
-    assert {:error, _} = Refmd.Accounts.get_user(user.id, authorize?: false)
+    assert {:error, _} = Refmd.Accounts.get_user(user.id)
   end
 end

@@ -15,10 +15,12 @@ defmodule Refmd.Sync.ScopeServer do
 
   alias Refmd.Protocol
   alias Refmd.Repo
-  alias Refmd.Sync.{Codec, ObjectType, Scopes}
+  alias Refmd.Sync.{Codec, Events, ObjectType}
 
   require ObjectType
 
+  @registry Refmd.Sync.Registry
+  @supervisor Refmd.Sync.ScopeSupervisor
   @idle_timeout :timer.minutes(10)
 
   defstruct [
@@ -32,7 +34,45 @@ defmodule Refmd.Sync.ScopeServer do
   ]
 
   def start_link({kind, id}) do
-    GenServer.start_link(__MODULE__, {kind, id}, name: Scopes.via(kind, id))
+    GenServer.start_link(__MODULE__, {kind, id}, name: Events.scope_via(kind, id))
+  end
+
+  @doc """
+  Submits an encoded `Submission` to a scope on behalf of `principal`, the
+  account of the connection.
+  """
+  @spec submit(:account | :workspace, binary(), binary(), binary() | nil) ::
+          {:ok, [non_neg_integer()]} | {:error, map()}
+  def submit(kind, id, submission, principal) do
+    call(kind, id, {:submit, submission, principal})
+  end
+
+  @doc "The verified view of a scope."
+  def view(kind, id), do: call(kind, id, :view)
+
+  @doc "Stops the scope server for `{kind, id}` if running, dropping its in-memory view."
+  def stop(kind, id) do
+    case Registry.lookup(@registry, {kind, id}) do
+      [{pid, _}] ->
+        DynamicSupervisor.terminate_child(@supervisor, pid)
+        :ok
+
+      [] ->
+        :ok
+    end
+  end
+
+  defp call(kind, id, message) do
+    pid =
+      case DynamicSupervisor.start_child(@supervisor, {__MODULE__, {kind, id}}) do
+        {:ok, pid} -> pid
+        {:error, {:already_started, pid}} -> pid
+      end
+
+    GenServer.call(pid, message, :timer.minutes(1))
+  catch
+    :exit, {:noproc, _} -> call(kind, id, message)
+    :exit, {:normal, _} -> call(kind, id, message)
   end
 
   @impl true
@@ -54,7 +94,7 @@ defmodule Refmd.Sync.ScopeServer do
   @impl true
   def handle_info({:account_updated, account}, %{kind: :workspace, view: view} = state)
       when view != nil do
-    with {:ok, account_view} <- Scopes.view(:account, account) do
+    with {:ok, account_view} <- view(:account, account) do
       Protocol.workspace_view_update_account(view, account_view)
     end
 
@@ -224,7 +264,7 @@ defmodule Refmd.Sync.ScopeServer do
 
   # The account view of the creator of a workspace that has no view yet.
   defp creator_view(%{kind: :workspace, view: nil}, principal),
-    do: Scopes.view(:account, principal)
+    do: view(:account, principal)
 
   defp creator_view(_state, _principal), do: {:ok, nil}
 
@@ -405,7 +445,7 @@ defmodule Refmd.Sync.ScopeServer do
 
   defp refresh_accounts(state) do
     for account <- state.accounts do
-      with {:ok, account_view} <- Scopes.view(:account, account) do
+      with {:ok, account_view} <- view(:account, account) do
         Protocol.workspace_view_update_account(state.view, account_view)
       end
     end
@@ -532,29 +572,24 @@ defmodule Refmd.Sync.ScopeServer do
   defp finish({:ok, state}, last), do: {:ok, %{state | position: max(state.position, last)}}
   defp finish(error, _last), do: error
 
-  defp apply_stored(%{view: nil} = state, ObjectType.authorization_entry(), bytes) do
+  defp apply_stored(%{view: nil} = state, type, bytes) do
     account_views =
       state.accounts
-      |> Enum.map(&Scopes.view(:account, &1))
+      |> Enum.map(&view(:account, &1))
       |> Enum.flat_map(fn
         {:ok, view} -> [view]
         _ -> []
       end)
 
-    case Protocol.workspace_view_create(
-           Codec.encode_object({ObjectType.authorization_entry(), bytes}),
-           account_views
-         ) do
+    case Refmd.Sync.Objects.apply_workspace_object(nil, type, bytes, account_views) do
       {:ok, view} -> {:ok, %{state | view: view}}
       error -> error
     end
   end
 
-  defp apply_stored(%{view: nil}, _type, _bytes), do: {:error, :missing_creation}
-
   defp apply_stored(state, type, bytes) do
-    case Protocol.workspace_view_apply(state.view, Codec.encode_submission([{type, bytes}])) do
-      {:ok, _} -> {:ok, state}
+    case Refmd.Sync.Objects.apply_workspace_object(state.view, type, bytes, []) do
+      {:ok, view} -> {:ok, %{state | view: view}}
       error -> error
     end
   end
@@ -576,7 +611,7 @@ defmodule Refmd.Sync.ScopeServer do
 
     Enum.each(
       new,
-      &Phoenix.PubSub.subscribe(Refmd.PubSub, Refmd.Sync.Memberships.account_log_topic(&1))
+      &Phoenix.PubSub.subscribe(Refmd.PubSub, Events.account_log_topic(&1))
     )
 
     %{state | subscribed: MapSet.union(state.subscribed, new)}

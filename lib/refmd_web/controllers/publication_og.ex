@@ -4,8 +4,7 @@ defmodule RefmdWeb.PublicationOG do
   styled with the publication's theme palette and bundled Latin/CJK fonts.
   """
 
-  alias Refmd.Protocol
-  alias Refmd.Sync.Publications
+  alias Refmd.{Publishing, Renderer}
   alias RefmdWeb.PublicationTheme
 
   @width 1200
@@ -42,7 +41,7 @@ defmodule RefmdWeb.PublicationOG do
   def render_png(publication, public_url) do
     svg = render_svg(publication, public_url)
     fonts_dir = Application.app_dir(:refmd, "priv/static/fonts")
-    Protocol.render_svg_to_png(svg, fonts_dir)
+    Renderer.render_svg_to_png(svg, fonts_dir)
   end
 
   defp render_svg(publication, public_url) do
@@ -127,7 +126,7 @@ defmodule RefmdWeb.PublicationOG do
   end
 
   defp resolve_palette(theme) do
-    sanitized = Publications.sanitize_theme(theme) || %{}
+    sanitized = Publishing.sanitize_theme(theme) || %{}
     mode = Map.get(sanitized, "mode", "system")
 
     if mode == "dark" do

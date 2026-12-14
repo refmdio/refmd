@@ -35,14 +35,7 @@ defmodule Refmd.Accounts.MethodsTest do
         ],
         fn ->
           assert Methods.enabled?(:oidc)
-
-          assert {:ok, "c"} =
-                   Refmd.Accounts.Secrets.secret_for(
-                     [:authentication, :strategies, :oidc, :client_id],
-                     nil,
-                     [],
-                     %{}
-                   )
+          assert %{client_id: "c"} = Methods.oidc_config()
 
           assert build_conn() |> get("/login") |> html_response(200) =~
                    "Sign in with your organization"

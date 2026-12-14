@@ -1,24 +1,29 @@
 defmodule Refmd.Accounts.Password do
   @moduledoc """
-  Password policy checks, updates, reset, and removal for user accounts.
+  Password policy checks, sign-in, updates, reset, and removal for user
+  accounts.
   """
 
   alias Refmd.Accounts
-  alias Refmd.Accounts.{Email, LoginCodes, Methods, SignOut, User}
+  alias Refmd.Accounts.{Config, Email, LoginCodes, Methods, SignOut, User}
 
   @min_length 12
 
-  @doc "Authenticates a user with email and password."
+  @doc "Authenticates a confirmed, active user with email and password."
   @spec sign_in(String.t(), String.t()) :: {:ok, User.t()} | :error
-  def sign_in(email, password) do
-    User
-    |> Ash.Query.for_read(:sign_in_with_password, %{email: email, password: password})
-    |> Ash.read_one()
-    |> case do
-      {:ok, %User{} = user} -> {:ok, user}
-      _ -> :error
+  def sign_in(email, password) when is_binary(email) and is_binary(password) do
+    case Accounts.get_user_by_email(email) do
+      {:ok, %User{disabled_at: nil, confirmed_at: %DateTime{}, hashed_password: hashed} = user}
+      when is_binary(hashed) and hashed != "" ->
+        if Argon2.verify_pass(password, hashed), do: {:ok, user}, else: :error
+
+      _ ->
+        Argon2.no_user_verify()
+        :error
     end
   end
+
+  def sign_in(_email, _password), do: :error
 
   @doc """
   Registers an unconfirmed user with a password and emails a confirmation code.
@@ -26,16 +31,9 @@ defmodule Refmd.Accounts.Password do
   """
   @spec register(String.t(), String.t(), String.t()) :: {:ok, User.t()} | {:error, term()}
   def register(email, password, confirmation) do
-    changeset =
-      Ash.Changeset.for_create(User, :register_with_password, %{
-        email: email,
-        password: password,
-        password_confirmation: confirmation
-      })
-
-    with true <- Methods.enabled?(:password),
+    with true <- Config.enabled?(:password),
          :ok <- discard_unconfirmed(email),
-         {:ok, user} <- Ash.create(changeset),
+         {:ok, user} <- Accounts.register_with_password(email, password, confirmation),
          {:ok, code} <- LoginCodes.issue(email, :confirm) do
       email |> Email.confirmation(code) |> Refmd.Mailer.deliver()
       {:ok, user}
@@ -46,9 +44,9 @@ defmodule Refmd.Accounts.Password do
   end
 
   defp discard_unconfirmed(email) do
-    case Accounts.get_user_by_email(email, authorize?: false) do
+    case Accounts.get_user_by_email(email) do
       {:ok, %User{confirmed_at: nil} = user} ->
-        Ash.destroy!(user, authorize?: false)
+        Accounts.delete_user!(user)
         :ok
 
       _ ->
@@ -73,8 +71,7 @@ defmodule Refmd.Accounts.Password do
   def change(%User{} = user, password, confirmation, current, reset_code \\ nil) do
     with :ok <- check_policy(password, confirmation),
          :ok <- verify_existing_password_or_code(user, current, reset_code),
-         {:ok, updated} <-
-           Accounts.set_password(user, password, confirmation, authorize?: false) do
+         {:ok, updated} <- Accounts.set_password(user, password, confirmation) do
       {:ok, updated} = SignOut.everywhere(updated)
       {:ok, updated}
     end
@@ -91,7 +88,7 @@ defmodule Refmd.Accounts.Password do
     reveal_rate_limit? = Keyword.get(opts, :reveal_rate_limit, false)
 
     cond do
-      not Methods.enabled?(:password) ->
+      not Config.enabled?(:password) ->
         if reveal_rate_limit?, do: {:error, :forbidden}, else: :ok
 
       address == "" ->
@@ -100,7 +97,7 @@ defmodule Refmd.Accounts.Password do
       true ->
         case Refmd.RateLimit.hit("password_reset:" <> String.downcase(address), 600_000, 5) do
           {:allow, _} ->
-            case Accounts.get_user_by_email(address, authorize?: false) do
+            case Accounts.get_user_by_email(address) do
               {:ok, %User{confirmed_at: %DateTime{}, disabled_at: nil}} ->
                 with {:ok, code} <- LoginCodes.issue(address, :password_reset) do
                   Email.password_reset_code(address, code) |> Refmd.Mailer.deliver()
@@ -133,10 +130,9 @@ defmodule Refmd.Accounts.Password do
   def reset_with_code(email, code, password, confirmation) when is_binary(email) do
     with :ok <- check_policy(password, confirmation),
          {:ok, %User{confirmed_at: %DateTime{}, disabled_at: nil} = user} <-
-           Accounts.get_user_by_email(email, authorize?: false),
-         :ok <- LoginCodes.verify_purpose(to_string(user.email), code, :password_reset),
-         {:ok, updated} <-
-           Accounts.set_password(user, password, confirmation, authorize?: false) do
+           Accounts.get_user_by_email(email),
+         :ok <- LoginCodes.verify_purpose(user.email, code, :password_reset),
+         {:ok, updated} <- Accounts.set_password(user, password, confirmation) do
       {:ok, updated} = SignOut.everywhere(updated)
       {:ok, updated}
     else
@@ -152,21 +148,19 @@ defmodule Refmd.Accounts.Password do
   @doc "Removes the user's password if another enabled sign-in method remains."
   @spec remove(User.t()) :: {:ok, User.t()} | {:error, :no_password | :last_method}
   def remove(%User{} = user) do
-    cond do
-      not has_password?(user) ->
-        {:error, :no_password}
-
-      true ->
-        with :ok <- Methods.can_remove_method?(user, :password),
-             {:ok, updated} <- Accounts.clear_password(user, authorize?: false) do
-          {:ok, updated}
-        end
+    if not has_password?(user) do
+      {:error, :no_password}
+    else
+      with :ok <- Methods.can_remove_method?(user, :password),
+           {:ok, updated} <- Accounts.clear_password(user) do
+        {:ok, updated}
+      end
     end
   end
 
   defp check_policy(password, confirmation) do
     cond do
-      not Methods.enabled?(:password) ->
+      not Config.enabled?(:password) ->
         {:error, :forbidden}
 
       not is_binary(password) or not is_binary(confirmation) ->
@@ -189,12 +183,12 @@ defmodule Refmd.Accounts.Password do
         :ok
 
       is_binary(reset_code) and String.trim(reset_code) != "" ->
-        case LoginCodes.verify_purpose(to_string(user.email), reset_code, :password_reset) do
+        case LoginCodes.verify_purpose(user.email, reset_code, :password_reset) do
           :ok -> :ok
           :error -> {:error, :invalid_code}
         end
 
-      valid_current?(current, user.hashed_password) ->
+      valid?(current, user.hashed_password) ->
         :ok
 
       true ->
@@ -208,13 +202,11 @@ defmodule Refmd.Accounts.Password do
     do: is_binary(hashed) and hashed != ""
 
   @doc "Whether `password` matches the stored `hashed` password."
-  @spec valid?(term(), String.t()) :: boolean()
-  def valid?(password, hashed) when is_binary(password) and is_binary(hashed) do
-    strategy = AshAuthentication.Info.strategy!(User, :password)
-    strategy.hash_provider.valid?(password, hashed)
+  @spec valid?(term(), String.t() | nil) :: boolean()
+  def valid?(password, hashed)
+      when is_binary(password) and is_binary(hashed) and hashed != "" do
+    Argon2.verify_pass(password, hashed)
   end
 
   def valid?(_, _), do: false
-
-  defp valid_current?(current, hashed), do: valid?(current, hashed)
 end

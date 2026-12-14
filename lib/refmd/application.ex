@@ -33,7 +33,6 @@ defmodule Refmd.Application do
         RefmdWeb.GitRelay.Limits,
         {Refmd.RateLimit, clean_period: :timer.minutes(10)},
         {Oban, Application.fetch_env!(:refmd, Oban)},
-        {AshAuthentication.Supervisor, otp_app: :refmd},
         # Start a worker by calling: Refmd.Worker.start_link(arg)
         # {Refmd.Worker, arg},
         # Start to serve requests, typically the last entry
