@@ -1231,13 +1231,14 @@ impl PluginView {
         modifiers: Vec<String>,
         cx: &mut Context<Self>,
     ) {
-        // Coalesce high-frequency pointermove and wheel events so interactive
-        // dragging/panning/zooming stays smooth without flooding the plugin.
-        if kind == "pointermove"
+        // Coalesce high-frequency pointermove, resize, and wheel events so
+        // interactive dragging/panning/zooming stays smooth without flooding
+        // the plugin.
+        if (kind == "pointermove" || kind == "resize")
             && let Some(prev) = self
                 .queue
                 .back_mut()
-                .filter(|ev| ev.target == target && ev.kind == "pointermove")
+                .filter(|ev| ev.target == target && ev.kind == kind)
         {
             prev.value = value;
             prev.modifiers = modifiers;

@@ -739,6 +739,7 @@ pub(super) struct StructuralIndex {
     pub(super) hover_triggers: Vec<(String, String)>,
     pub(super) list_specs: Vec<ListSpec>,
     pub(super) has_virtual_list: bool,
+    pub(super) has_pointer_surface: bool,
     pub(super) timers: Vec<(Option<String>, Option<i64>)>,
     pub(super) input_event_ids: HashSet<String>,
     pub(super) drop_kinds: HashSet<String>,
@@ -784,6 +785,12 @@ impl StructuralIndex {
                 }
                 if element.words("data-events").any(|word| word == "input") {
                     self.input_event_ids.insert(id_owned.clone());
+                }
+                if element
+                    .words("data-events")
+                    .any(|word| word == "pointermove")
+                {
+                    self.has_pointer_surface = true;
                 }
                 if element.tag == "input"
                     && element.attribute("type") == Some("radio")

@@ -95,8 +95,12 @@ impl<B: Hooks> Workbench<B> {
         let ribbon_open = self.shell.mobile_sheet == MobileSheet::Ribbon;
         let replace_main =
             right_open && self.shell.right == crate::shared::shell::RightView::Comments;
-        let is_canvas = self.active_tab().is_some_and(|open| {
-            !open.as_text && open.kind.as_deref() == Some("org.refmd.canvas/canvas")
+        let pointer_surface = self.active_tab().is_some_and(|open| {
+            !open.as_text
+                && open
+                    .view
+                    .as_ref()
+                    .is_some_and(|view| view.read(cx).has_pointer_surface())
         });
         let top_bar_height = if viewport_width < px(600.) {
             px(44.)
@@ -266,7 +270,7 @@ impl<B: Hooks> Workbench<B> {
                         MouseButton::Left,
                         cx.listener(move |this, event: &MouseDownEvent, _, _| {
                             if this.shell.mobile_sheet == MobileSheet::None {
-                                let pull_zone = if is_canvas {
+                                let pull_zone = if pointer_surface {
                                     px(48.)
                                 } else {
                                     px(PULL_DOWN_ZONE)
@@ -325,9 +329,10 @@ impl<B: Hooks> Workbench<B> {
                                 return;
                             }
                             // Horizontal mid-screen swipe (outside 24px OS edge-back margin)
-                            // opens or closes the slide-over drawers. Disabled while panning
-                            // an interactive Canvas board so dragging never opens a drawer.
-                            let in_horizontal_zone = !is_canvas
+                            // opens or closes the slide-over drawers. Disabled when the active
+                            // view declares an interactive pointer-drag surface (`pointermove`)
+                            // so panning/dragging never opens a drawer.
+                            let in_horizontal_zone = !pointer_surface
                                 && swipe.start.x > px(SWIPE_EDGE)
                                 && swipe.start.x < viewport_width - px(SWIPE_EDGE);
                             if !in_horizontal_zone

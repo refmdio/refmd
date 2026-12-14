@@ -268,6 +268,7 @@ impl PluginView {
             .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                 activate(this, modifiers_list(&event.modifiers()), cx)
             }))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
                 if matches!(event.keystroke.key.as_str(), "enter" | "space") {
                     keyed(this, modifiers_list(&event.keystroke.modifiers), cx);
@@ -345,6 +346,7 @@ impl PluginView {
         let mut field = div()
             .id(SharedString::from(format!("plugin-{id}")))
             .test_support()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
                 Input::new(state)
                     .appearance(false)
@@ -385,6 +387,7 @@ impl PluginView {
         let mut field = div()
             .id(SharedString::from(format!("plugin-{id}")))
             .test_support()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
                 Textarea::new(state)
                     .accessibility_id(SharedString::from(format!("plugin-{id}")))

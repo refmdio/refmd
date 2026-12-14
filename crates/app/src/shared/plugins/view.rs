@@ -672,6 +672,10 @@ pub struct PluginView {
     dismissed_focus_popover: Option<String>,
     /// Recorded trigger bounds for `popovertarget` and `data-hover` elements.
     trigger_bounds: Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
+    /// Whether a `pointerdown` started inside this view and has not yet ended.
+    pointer_active: bool,
+    /// Last `(width, height)` reported to elements declaring `data-events="resize"`.
+    reported_sizes: Rc<RefCell<HashMap<String, (i32, i32)>>>,
     /// Focus handle for active popovers so Escape closes reliably.
     popover_focus: FocusHandle,
     /// Set during `render()` when a one-shot `wanted_scroll` DOM target matched.
@@ -844,6 +848,8 @@ impl PluginView {
             focus_popover: None,
             dismissed_focus_popover: None,
             trigger_bounds: Rc::default(),
+            pointer_active: false,
+            reported_sizes: Rc::default(),
             popover_focus,
             scroll_matched_this_frame: Cell::new(false),
             wanted_focus: None,
@@ -1197,6 +1203,12 @@ impl PluginView {
         self.title.as_deref()
     }
 
+    /// Whether the currently rendered markup contains an interactive pointer
+    /// drag surface (`data-events="... pointermove ..."`).
+    pub fn has_pointer_surface(&self) -> bool {
+        self.structural_index.has_pointer_surface
+    }
+
     /// Header action buttons returned by the plugin's view answer (section 5.1):
     /// `(action_id, sanitized_title, parsed_icon)`.
     pub fn actions(&self) -> &[(String, String, Option<super::icon::PluginIcon>)] {
@@ -1220,6 +1232,10 @@ impl PluginView {
         }
         if let Some(author) = &self.author {
             params["author"] = author.clone().into();
+        }
+        let (vw, vh) = self.size.get();
+        if vw > 0. && vh > 0. {
+            params["viewport"] = json!({ "width": vw, "height": vh });
         }
         params["editable"] = self.editable.into();
     }

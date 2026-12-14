@@ -1188,8 +1188,10 @@ impl PluginView {
                 let focus = self.focus_handle(id, cx);
                 container = container.track_focus(&focus);
             }
+            if container.style().position.is_none() {
+                container = container.relative();
+            }
             container = container
-                .relative()
                 .child(
                     canvas(
                         |_, _, _| {},
@@ -1228,7 +1230,10 @@ impl PluginView {
                 if let Some(scroll_handle) = scroll_ctx.cloned() {
                     let view = cx.entity().downgrade();
                     let target_id = id.clone();
-                    container = container.relative().child(
+                    if container.style().position.is_none() {
+                        container = container.relative();
+                    }
+                    container = container.child(
                         canvas(
                             |_, _, _| {},
                             move |bounds, _, _, cx| {
@@ -1317,21 +1322,59 @@ impl PluginView {
                         }
                     }));
             }
-            // Generic element-local pointer and wheel events (`pointerdown`,
-            // `pointermove`, `pointerup`, `wheel`), usable by any plugin for
-            // interactive 2D surfaces, timelines, diagrams, or custom controls.
+            // Generic element-local pointer, resize, and wheel events
+            // (`pointerdown`, `pointermove`, `pointerup`, `wheel`, `resize`),
+            // usable by any plugin for interactive 2D surfaces, timelines,
+            // diagrams, or custom controls.
             let wants_pdown = events.iter().any(|e| e == "pointerdown");
             let wants_pmove = events.iter().any(|e| e == "pointermove");
             let wants_pup = events.iter().any(|e| e == "pointerup");
             let wants_wheel = events.iter().any(|e| e == "wheel");
-            if wants_pdown || wants_pmove || wants_pup || wants_wheel {
+            let wants_resize = events.iter().any(|e| e == "resize");
+            if wants_pdown || wants_pmove || wants_pup || wants_wheel || wants_resize {
                 let bounds_map = self.trigger_bounds.clone();
                 let measured_id = id.clone();
-                container = container.relative().child(
+                let reported_sizes = self.reported_sizes.clone();
+                let resize_view = cx.entity().downgrade();
+                if container.style().position.is_none() {
+                    container = container.relative();
+                }
+                container = container.child(
                     canvas(
                         |_, _, _| {},
-                        move |bounds, _, _, _| {
+                        move |bounds, _, _, cx| {
                             Self::record_trigger_bounds(&bounds_map, &measured_id, bounds);
+                            if wants_resize {
+                                let w = f32::from(bounds.size.width);
+                                let h = f32::from(bounds.size.height);
+                                if w > 1.0 && h > 1.0 {
+                                    let rounded = (w.round() as i32, h.round() as i32);
+                                    let changed = {
+                                        let mut sizes = reported_sizes.borrow_mut();
+                                        let prev = sizes.get(&measured_id).copied();
+                                        if prev != Some(rounded) {
+                                            sizes.insert(measured_id.clone(), rounded);
+                                            true
+                                        } else {
+                                            false
+                                        }
+                                    };
+                                    if changed {
+                                        let target = measured_id.clone();
+                                        let view = resize_view.clone();
+                                        cx.defer(move |cx| {
+                                            let _ = view.update(cx, |this, cx| {
+                                                this.event(
+                                                    &target,
+                                                    "resize",
+                                                    json!({ "width": w, "height": h }),
+                                                    cx,
+                                                );
+                                            });
+                                        });
+                                    }
+                                }
+                            }
                         },
                     )
                     .absolute()
@@ -1344,13 +1387,20 @@ impl PluginView {
                     _ => "other",
                 };
                 if wants_pdown {
+                    let focus = self.focus_handle(id, cx);
+                    if !clickable {
+                        container = container.track_focus(&focus);
+                    }
                     for btn in [MouseButton::Left, MouseButton::Middle, MouseButton::Right] {
                         let target = id.clone();
                         let bounds_read = self.trigger_bounds.clone();
                         let val_extra = data_value.clone();
+                        let focus_on_down = focus.clone();
                         container = container.on_mouse_down(
                             btn,
-                            cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                            cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                                window.focus(&focus_on_down, cx);
+                                this.pointer_active = true;
                                 let bounds = bounds_read
                                     .borrow()
                                     .get(&target)
@@ -1384,11 +1434,34 @@ impl PluginView {
                     let bounds_read = self.trigger_bounds.clone();
                     container = container.on_mouse_move(cx.listener(
                         move |this, event: &MouseMoveEvent, _, cx| {
+                            if !this.pointer_active {
+                                return;
+                            }
                             let bounds = bounds_read
                                 .borrow()
                                 .get(&target)
                                 .copied()
                                 .unwrap_or_default();
+                            if event.pressed_button.is_none() {
+                                this.pointer_active = false;
+                                if wants_pup {
+                                    let payload = json!({
+                                        "x": f32::from(event.position.x - bounds.origin.x),
+                                        "y": f32::from(event.position.y - bounds.origin.y),
+                                        "width": f32::from(bounds.size.width),
+                                        "height": f32::from(bounds.size.height),
+                                        "button": "left",
+                                    });
+                                    this.event_with_modifiers(
+                                        &target,
+                                        "pointerup",
+                                        payload,
+                                        modifiers_list(&event.modifiers),
+                                        cx,
+                                    );
+                                }
+                                return;
+                            }
                             let payload = json!({
                                 "x": f32::from(event.position.x - bounds.origin.x),
                                 "y": f32::from(event.position.y - bounds.origin.y),
@@ -1416,6 +1489,10 @@ impl PluginView {
                             .on_mouse_up(
                                 btn,
                                 cx.listener(move |this, event: &MouseUpEvent, _, cx| {
+                                    if !this.pointer_active {
+                                        return;
+                                    }
+                                    this.pointer_active = false;
                                     let bounds = bounds_read
                                         .borrow()
                                         .get(&target)
@@ -1441,6 +1518,10 @@ impl PluginView {
                             .on_mouse_up_out(
                                 btn,
                                 cx.listener(move |this, event: &MouseUpEvent, _, cx| {
+                                    if !this.pointer_active {
+                                        return;
+                                    }
+                                    this.pointer_active = false;
                                     let bounds = bounds_out
                                         .borrow()
                                         .get(&target_out)
