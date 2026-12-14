@@ -15,6 +15,8 @@ defmodule Refmd.AdminTest do
     token = RefmdWeb.SocketToken.issue(user)
     assert {:ok, _} = connect(RefmdWeb.UserSocket, %{}, connect_info: %{auth_token: token})
 
+    # Tokens are compared at millisecond precision.
+    Process.sleep(5)
     capture_io(fn -> assert Admin.run(["disable", email]) == 0 end)
     assert :error = connect(RefmdWeb.UserSocket, %{}, connect_info: %{auth_token: token})
     assert capture_io(fn -> Admin.run(["users"]) end) =~ email <> "\tdisabled"
