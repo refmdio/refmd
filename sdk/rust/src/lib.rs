@@ -106,9 +106,74 @@ pub fn params<T: DeserializeOwned>(params: Value) -> Result<T, Error> {
 pub fn view_key(params: &Value) -> String {
     params["instance"]
         .as_str()
+        .or_else(|| params["attachment"].as_str())
         .or_else(|| params["document"].as_str())
         .unwrap_or("default")
         .to_owned()
+}
+
+/// Result of splitting optional YAML frontmatter from a Markdown document.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FrontmatterSplit<'a> {
+    /// Leading UTF-8 BOM (`"\u{feff}"`) if present, otherwise `""`.
+    pub bom: &'a str,
+    /// Detected line ending (`"\r\n"` or `"\n"`).
+    pub line_ending: &'a str,
+    /// Raw frontmatter contents between opening `---` and closing `---`/`...`,
+    /// or `None` when the document has no valid frontmatter block.
+    pub frontmatter: Option<&'a str>,
+    /// Markdown body following the frontmatter (or the entire content without
+    /// BOM when no frontmatter is present).
+    pub body: &'a str,
+    /// Byte offset of `body` within the original `source` string.
+    pub body_offset: usize,
+}
+
+/// Splits optional YAML frontmatter from `source`, preserving an optional
+/// UTF-8 BOM, line endings, and ignoring indented `---` / `...` lines.
+pub fn split_frontmatter(source: &str) -> FrontmatterSplit<'_> {
+    let (bom, content, bom_len) = match source.strip_prefix('\u{feff}') {
+        Some(rest) => ("\u{feff}", rest, '\u{feff}'.len_utf8()),
+        None => ("", source, 0),
+    };
+    let (line_ending, open_len, rest_after_open) = if let Some(rest) = content.strip_prefix("---\r\n")
+    {
+        ("\r\n", 5usize, Some(rest))
+    } else if let Some(rest) = content.strip_prefix("---\n") {
+        ("\n", 4usize, Some(rest))
+    } else if content.contains("\r\n") {
+        ("\r\n", 0usize, None)
+    } else {
+        ("\n", 0usize, None)
+    };
+
+    if let Some(rest) = rest_after_open {
+        let mut offset = 0usize;
+        for raw in rest.split_inclusive('\n') {
+            let line = raw.strip_suffix('\n').unwrap_or(raw);
+            let line = line.strip_suffix('\r').unwrap_or(line);
+            if !line.starts_with([' ', '\t']) && matches!(line.trim(), "---" | "...") {
+                let fm = &rest[..offset];
+                let after = offset + raw.len();
+                return FrontmatterSplit {
+                    bom,
+                    line_ending,
+                    frontmatter: Some(fm),
+                    body: &rest[after..],
+                    body_offset: bom_len + open_len + after,
+                };
+            }
+            offset += raw.len();
+        }
+    }
+
+    FrontmatterSplit {
+        bom,
+        line_ending,
+        frontmatter: None,
+        body: content,
+        body_offset: bom_len,
+    }
 }
 
 /// Parses a JSON value from either raw JSON document text or a fenced
@@ -704,5 +769,22 @@ mod tests {
             pcat.t_count_with("ja", "n", 1, &[("dir", "docs")]),
             "docs に 1 件のファイル"
         );
+    }
+
+    #[test]
+    fn split_frontmatter_handles_bom_crlf_and_indented_fences() {
+        let doc = "\u{feff}---\r\ntitle: Hello\r\n  ---\r\n---\r\nBody\r\n";
+        let split = split_frontmatter(doc);
+        assert_eq!(split.bom, "\u{feff}");
+        assert_eq!(split.line_ending, "\r\n");
+        assert_eq!(split.frontmatter, Some("title: Hello\r\n  ---\r\n"));
+        assert_eq!(split.body, "Body\r\n");
+        assert_eq!(&doc[split.body_offset..], "Body\r\n");
+
+        let plain = "# Heading\nText";
+        let split = split_frontmatter(plain);
+        assert_eq!(split.frontmatter, None);
+        assert_eq!(split.body, plain);
+        assert_eq!(split.body_offset, 0);
     }
 }

@@ -6,10 +6,10 @@
       <div class="slides-setting-title">{{ t('default_theme') }}</div>
     </div>
     <div class="slides-setting-choices">
-      <button id="set-theme:default" class="slides-chip {% if theme_default %}active{% endif %}" data-click="set-theme:default">default</button>
-      <button id="set-theme:gaia" class="slides-chip {% if theme_gaia %}active{% endif %}" data-click="set-theme:gaia">gaia</button>
-      <button id="set-theme:uncover" class="slides-chip {% if theme_uncover %}active{% endif %}" data-click="set-theme:uncover">uncover</button>
-      <button id="set-theme:dark" class="slides-chip {% if theme_dark %}active{% endif %}" data-click="set-theme:dark">dark</button>
+      <button id="set-theme:default" class="slides-chip {% if theme_default %}active{% endif %}">default</button>
+      <button id="set-theme:gaia" class="slides-chip {% if theme_gaia %}active{% endif %}">gaia</button>
+      <button id="set-theme:uncover" class="slides-chip {% if theme_uncover %}active{% endif %}">uncover</button>
+      <button id="set-theme:dark" class="slides-chip {% if theme_dark %}active{% endif %}">dark</button>
     </div>
   </div>
 
@@ -18,8 +18,8 @@
       <div class="slides-setting-title">{{ t('default_size') }}</div>
     </div>
     <div class="slides-setting-choices">
-      <button id="set-size:16:9" class="slides-chip {% if size_16_9 %}active{% endif %}" data-click="set-size:16:9">16:9</button>
-      <button id="set-size:4:3" class="slides-chip {% if size_4_3 %}active{% endif %}" data-click="set-size:4:3">4:3</button>
+      <button id="set-size:16:9" class="slides-chip {% if size_16_9 %}active{% endif %}">16:9</button>
+      <button id="set-size:4:3" class="slides-chip {% if size_4_3 %}active{% endif %}">4:3</button>
     </div>
   </div>
 
@@ -28,7 +28,7 @@
       <div class="slides-setting-title">{{ t('default_paginate') }}</div>
     </div>
     <div class="slides-setting-choices">
-      <button id="toggle-paginate" class="slides-chip {% if default_paginate %}active{% endif %}" data-click="toggle-paginate">{% if default_paginate %}{{ t('on') }}{% else %}{{ t('off') }}{% endif %}</button>
+      <button id="toggle-paginate" class="slides-chip {% if default_paginate %}active{% endif %}">{% if default_paginate %}{{ t('on') }}{% else %}{{ t('off') }}{% endif %}</button>
     </div>
   </div>
 
@@ -37,7 +37,7 @@
       <div class="slides-setting-title">{{ t('default_follow') }}</div>
     </div>
     <div class="slides-setting-choices">
-      <button id="toggle-default-follow" class="slides-chip {% if default_follow %}active{% endif %}" data-click="toggle-default-follow">{% if default_follow %}{{ t('on') }}{% else %}{{ t('off') }}{% endif %}</button>
+      <button id="toggle-default-follow" class="slides-chip {% if default_follow %}active{% endif %}">{% if default_follow %}{{ t('on') }}{% else %}{{ t('off') }}{% endif %}</button>
     </div>
   </div>
 </div>

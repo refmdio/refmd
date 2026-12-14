@@ -72,85 +72,67 @@ pub fn set_property(markdown: &str, key: &str, value: &str) -> String {
         Some(format!("{key}: {}", yaml_scalar(trimmed_val)))
     };
 
-    let (bom, content) = match markdown.strip_prefix('\u{feff}') {
-        Some(rest) => ("\u{feff}", rest),
-        None => ("", markdown),
-    };
+    let split = refmd_plugin_sdk::split_frontmatter(markdown);
+    let bom = split.bom;
+    let content = &markdown[bom.len()..];
+    let line_end = split.line_ending;
 
-    let (line_end, rest_after_open) = if let Some(rest) = content.strip_prefix("---\r\n") {
-        ("\r\n", Some(rest))
-    } else if let Some(rest) = content.strip_prefix("---\n") {
-        ("\n", Some(rest))
-    } else if content.contains("\r\n") {
-        ("\r\n", None)
-    } else {
-        ("\n", None)
-    };
-
-    if let Some(rest) = rest_after_open {
-        let mut fm_lines: Vec<String> = Vec::new();
-        let mut body_start = None;
-        let mut offset = 0usize;
-        for raw in rest.split_inclusive('\n') {
-            let line = raw.strip_suffix('\n').unwrap_or(raw);
-            let line = line.strip_suffix('\r').unwrap_or(line);
-            if !line.starts_with([' ', '\t']) && matches!(line.trim(), "---" | "...") {
-                body_start = Some(offset + raw.len());
-                break;
-            }
-            fm_lines.push(line.to_owned());
-            offset += raw.len();
-        }
-        if let Some(body_offset) = body_start {
-            let mut found = false;
-            let mut updated_lines: Vec<String> = Vec::with_capacity(fm_lines.len() + 1);
-            let mut skipping_nested = false;
-            for line in fm_lines {
-                if skipping_nested {
-                    if line.starts_with([' ', '\t'])
-                        || line.starts_with("- ")
-                        || line == "-"
-                        || line.trim().is_empty()
-                    {
-                        continue;
-                    }
-                    skipping_nested = false;
-                }
-                if !line.starts_with([' ', '\t'])
-                    && let Some((k, _)) = line.split_once(':')
-                    && k.trim() == key
+    if let Some(fm) = split.frontmatter {
+        let fm_lines: Vec<String> = fm
+            .split_inclusive('\n')
+            .map(|raw| {
+                let line = raw.strip_suffix('\n').unwrap_or(raw);
+                line.strip_suffix('\r').unwrap_or(line).to_owned()
+            })
+            .collect();
+        let mut found = false;
+        let mut updated_lines: Vec<String> = Vec::with_capacity(fm_lines.len() + 1);
+        let mut skipping_nested = false;
+        for line in fm_lines {
+            if skipping_nested {
+                if line.starts_with([' ', '\t'])
+                    || line.starts_with("- ")
+                    || line == "-"
+                    || line.trim().is_empty()
                 {
-                    skipping_nested = true;
-                    if !found {
-                        found = true;
-                        if let Some(ref replacement) = new_line {
-                            updated_lines.push(replacement.clone());
-                        }
-                    }
                     continue;
                 }
-                updated_lines.push(line);
+                skipping_nested = false;
             }
-            if !found && let Some(ref replacement) = new_line {
-                updated_lines.push(replacement.clone());
+            if !line.starts_with([' ', '\t'])
+                && let Some((k, _)) = line.split_once(':')
+                && k.trim() == key
+            {
+                skipping_nested = true;
+                if !found {
+                    found = true;
+                    if let Some(ref replacement) = new_line {
+                        updated_lines.push(replacement.clone());
+                    }
+                }
+                continue;
             }
-            let body = &rest[body_offset..];
-            if updated_lines.is_empty() {
-                return format!("{bom}{}", body.trim_start_matches(['\r', '\n']));
-            }
-            let mut out = String::with_capacity(markdown.len() + 64);
-            out.push_str(bom);
-            out.push_str("---");
-            out.push_str(line_end);
-            for line in updated_lines {
-                out.push_str(&line);
-                out.push_str(line_end);
-            }
-            out.push_str("---");
-            out.push_str(line_end);
-            out.push_str(body);
-            return out;
+            updated_lines.push(line);
         }
+        if !found && let Some(ref replacement) = new_line {
+            updated_lines.push(replacement.clone());
+        }
+        let body = split.body;
+        if updated_lines.is_empty() {
+            return format!("{bom}{}", body.trim_start_matches(['\r', '\n']));
+        }
+        let mut out = String::with_capacity(markdown.len() + 64);
+        out.push_str(bom);
+        out.push_str("---");
+        out.push_str(line_end);
+        for line in updated_lines {
+            out.push_str(&line);
+            out.push_str(line_end);
+        }
+        out.push_str("---");
+        out.push_str(line_end);
+        out.push_str(body);
+        return out;
     }
 
     let Some(line) = new_line else {

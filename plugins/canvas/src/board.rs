@@ -111,59 +111,69 @@ impl CanvasDoc {
         }
     }
 
-    /// Replaces board state from an atomic `board` event emitted by `refmd-canvas`.
-    pub fn apply_board(&mut self, value: &Value) -> bool {
-        let mut mutated = false;
-        if let Some(nodes) = value["nodes"].as_array()
-            && self.nodes != *nodes
-        {
-            self.nodes = nodes.clone();
-            mutated = true;
-        }
-        if let Some(edges) = value["edges"].as_array()
-            && self.edges != *edges
-        {
-            self.edges = edges.clone();
-            mutated = true;
-        }
-        if let Some(shapes) = value["shapes"].as_array()
-            && self.shapes != *shapes
-        {
-            self.shapes = shapes.clone();
-            mutated = true;
-        }
-        mutated
-    }
-
-    /// Generates a unique node id that never collides with existing nodes.
-    fn next_file_id(&self) -> String {
-        let mut n = self.nodes.len() + 1;
+    fn next_id(&self, prefix: &str) -> String {
+        let mut n = self.nodes.len() + self.edges.len() + self.shapes.len() + 1;
         loop {
-            let candidate = format!("file-{n}");
-            if !self
+            let candidate = format!("{prefix}-{n}");
+            let used = self
                 .nodes
                 .iter()
-                .any(|node| node["id"].as_str() == Some(candidate.as_str()))
-            {
+                .chain(self.edges.iter())
+                .chain(self.shapes.iter())
+                .any(|item| item["id"].as_str() == Some(candidate.as_str()));
+            if !used {
                 return candidate;
             }
             n += 1;
         }
     }
 
-    /// Adds a workspace document reference (`file`) node at the requested
-    /// canvas center coordinate (or a staggered fallback position).
+    pub fn add_text_node_at(&mut self, center: (f64, f64)) -> String {
+        let width = 260.0;
+        let height = 140.0;
+        let id = self.next_id("card");
+        self.nodes.push(json!({
+            "id": id,
+            "type": "text",
+            "x": (center.0 - width * 0.5).round(),
+            "y": (center.1 - height * 0.5).round(),
+            "width": width,
+            "height": height,
+            "text": "",
+        }));
+        id
+    }
+
+    pub fn add_group_node_at(&mut self, center: (f64, f64), label: &str) -> String {
+        let width = 380.0;
+        let height = 260.0;
+        let id = self.next_id("group");
+        self.nodes.insert(
+            0,
+            json!({
+                "id": id,
+                "type": "group",
+                "x": (center.0 - width * 0.5).round(),
+                "y": (center.1 - height * 0.5).round(),
+                "width": width,
+                "height": height,
+                "label": label,
+            }),
+        );
+        id
+    }
+
     pub fn add_file_node_at(
         &mut self,
         doc_id: &str,
         title: &str,
         preview: &str,
         center: Option<(f64, f64)>,
-    ) {
+    ) -> String {
         let width = 300.0;
         let height = 200.0;
         let (x, y) = match center {
-            Some((cx, cy)) => (cx - width * 0.5, cy - height * 0.5),
+            Some((cx, cy)) => ((cx - width * 0.5).round(), (cy - height * 0.5).round()),
             None => {
                 let n = self.nodes.len();
                 (
@@ -172,7 +182,7 @@ impl CanvasDoc {
                 )
             }
         };
-        let id = self.next_file_id();
+        let id = self.next_id("file");
         self.nodes.push(json!({
             "id": id,
             "type": "file",
@@ -184,11 +194,149 @@ impl CanvasDoc {
             "title": title,
             "preview": preview,
         }));
+        id
     }
 
-    /// Adds a workspace document reference (`file`) node at a staggered position.
-    pub fn add_file_node(&mut self, doc_id: &str, title: &str, preview: &str) {
-        self.add_file_node_at(doc_id, title, preview, None);
+    pub fn add_file_node(&mut self, doc_id: &str, title: &str, preview: &str) -> String {
+        self.add_file_node_at(doc_id, title, preview, None)
+    }
+
+    pub fn add_edge(&mut self, from_id: &str, to_id: &str) -> Option<String> {
+        if from_id == to_id {
+            return None;
+        }
+        let exists = self.edges.iter().any(|e| {
+            e["fromNode"].as_str() == Some(from_id) && e["toNode"].as_str() == Some(to_id)
+        });
+        if exists {
+            return None;
+        }
+        let (from_side, to_side) = self.best_sides(from_id, to_id);
+        let id = self.next_id("edge");
+        self.edges.push(json!({
+            "id": id,
+            "fromNode": from_id,
+            "fromSide": from_side,
+            "toNode": to_id,
+            "toSide": to_side,
+            "toEnd": "arrow",
+        }));
+        Some(id)
+    }
+
+    fn best_sides(&self, from_id: &str, to_id: &str) -> (&'static str, &'static str) {
+        let Some(a) = self.node_rect(from_id) else {
+            return ("right", "left");
+        };
+        let Some(b) = self.node_rect(to_id) else {
+            return ("right", "left");
+        };
+        let dx = (b.0 + b.2 * 0.5) - (a.0 + a.2 * 0.5);
+        let dy = (b.1 + b.3 * 0.5) - (a.1 + a.3 * 0.5);
+        if dx.abs() >= dy.abs() {
+            if dx >= 0.0 {
+                ("right", "left")
+            } else {
+                ("left", "right")
+            }
+        } else if dy >= 0.0 {
+            ("bottom", "top")
+        } else {
+            ("top", "bottom")
+        }
+    }
+
+    pub fn node_rect(&self, id: &str) -> Option<(f64, f64, f64, f64)> {
+        let node = self.nodes.iter().find(|n| n["id"].as_str() == Some(id))?;
+        Some((
+            node["x"].as_f64().unwrap_or(0.0),
+            node["y"].as_f64().unwrap_or(0.0),
+            node["width"].as_f64().unwrap_or(240.0).max(80.0),
+            node["height"].as_f64().unwrap_or(120.0).max(50.0),
+        ))
+    }
+
+    pub fn delete_node(&mut self, id: &str) -> bool {
+        let before = self.nodes.len();
+        self.nodes.retain(|n| n["id"].as_str() != Some(id));
+        self.edges.retain(|e| {
+            e["fromNode"].as_str() != Some(id) && e["toNode"].as_str() != Some(id)
+        });
+        self.nodes.len() != before
+    }
+
+    pub fn duplicate_node(&mut self, id: &str) -> Option<String> {
+        let mut cloned = self
+            .nodes
+            .iter()
+            .find(|n| n["id"].as_str() == Some(id))?
+            .clone();
+        let new_id = self.next_id("node");
+        cloned["id"] = Value::String(new_id.clone());
+        let x = cloned["x"].as_f64().unwrap_or(0.0) + 32.0;
+        let y = cloned["y"].as_f64().unwrap_or(0.0) + 32.0;
+        cloned["x"] = json!(x);
+        cloned["y"] = json!(y);
+        self.nodes.push(cloned);
+        Some(new_id)
+    }
+
+    pub fn set_node_color(&mut self, id: &str, color: Option<&str>) -> bool {
+        let Some(node) = self.nodes.iter_mut().find(|n| n["id"].as_str() == Some(id)) else {
+            return false;
+        };
+        if let Some(obj) = node.as_object_mut() {
+            match color {
+                Some(c) if !c.is_empty() => {
+                    obj.insert("color".into(), Value::String(c.to_owned()));
+                }
+                _ => {
+                    obj.remove("color");
+                }
+            }
+            return true;
+        }
+        false
+    }
+
+    pub fn add_pen_stroke(&mut self, points: &[(f64, f64)]) -> Option<String> {
+        if points.len() < 2 {
+            return None;
+        }
+        let id = self.next_id("stroke");
+        let pts: Vec<Value> = points
+            .iter()
+            .map(|(x, y)| json!([x.round(), y.round()]))
+            .collect();
+        self.shapes.push(json!({
+            "id": id,
+            "kind": "pen",
+            "points": pts,
+            "strokeWidth": 2.5,
+        }));
+        Some(id)
+    }
+
+    pub fn content_bounds(&self) -> Option<(f64, f64, f64, f64)> {
+        let mut min_x = f64::INFINITY;
+        let mut min_y = f64::INFINITY;
+        let mut max_x = f64::NEG_INFINITY;
+        let mut max_y = f64::NEG_INFINITY;
+        for n in &self.nodes {
+            let x = n["x"].as_f64().unwrap_or(0.0);
+            let y = n["y"].as_f64().unwrap_or(0.0);
+            let w = n["width"].as_f64().unwrap_or(240.0);
+            let h = n["height"].as_f64().unwrap_or(120.0);
+            min_x = min_x.min(x);
+            min_y = min_y.min(y);
+            max_x = max_x.max(x + w);
+            max_y = max_y.max(y + h);
+        }
+        if min_x.is_finite() {
+            Some((min_x, min_y, max_x, max_y))
+        } else {
+            None
+        }
     }
 }
 
@@ -221,7 +369,6 @@ mod tests {
         );
 
         let mut reloaded = CanvasDoc::from_document(&serialized);
-        // Deleting an earlier node must not cause next file id to collide with `file-3`.
         reloaded.nodes.remove(0);
         reloaded.add_file_node("ws/doc2", "Second", "body");
         let ids: Vec<&str> = reloaded
@@ -232,12 +379,25 @@ mod tests {
         let unique: std::collections::BTreeSet<&str> = ids.iter().copied().collect();
         assert_eq!(ids.len(), unique.len(), "node ids must be unique: {ids:?}");
 
-        // A v2 board with empty nodes must NOT re-migrate freehand shapes.
         let v2_empty = r#"```json
 {"version":2,"nodes":[],"edges":[],"shapes":[{"id":"card-1","kind":"rect","x":0,"y":0,"width":10,"height":10}]}
 ```"#;
         let parsed = CanvasDoc::from_document(v2_empty);
         assert!(parsed.nodes.is_empty());
         assert_eq!(parsed.shapes.len(), 1);
+    }
+
+    #[test]
+    fn edges_and_duplicates_maintain_consistency() {
+        let mut doc = CanvasDoc::default();
+        let a = doc.add_text_node_at((100.0, 100.0));
+        let b = doc.add_text_node_at((500.0, 100.0));
+        let edge = doc.add_edge(&a, &b).unwrap();
+        assert!(!edge.is_empty());
+        assert!(doc.add_edge(&a, &b).is_none());
+        let dup = doc.duplicate_node(&a).unwrap();
+        assert_ne!(dup, a);
+        assert!(doc.delete_node(&a));
+        assert!(doc.edges.is_empty());
     }
 }

@@ -7,7 +7,7 @@ pub mod deck;
 
 use std::collections::HashMap;
 
-use refmd_plugin_sdk::{Error, Plugin, call};
+use refmd_plugin_sdk::{Error, Plugin};
 use serde_json::{Value, json};
 
 use deck::Deck;
@@ -251,10 +251,7 @@ pub struct SlidesPlugin {
 
 impl SlidesPlugin {
     fn persist_settings(&self) {
-        let _ = call::<_, Value>(
-            "settings.set",
-            &json!({ "value": self.settings.to_value() }),
-        );
+        let _ = refmd_plugin_sdk::host::settings_set(&self.settings.to_value());
     }
 
     fn handle_settings_event(&mut self, event: &Value) -> Value {

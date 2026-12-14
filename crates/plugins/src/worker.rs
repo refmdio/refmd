@@ -41,13 +41,15 @@ use js_sys::{Array, BigInt, Function, Int32Array, Object, Reflect, Uint8Array, W
 use serde_json::{Value, json};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::{JsCast, JsValue};
-use web_sys::{DedicatedWorkerGlobalScope, MessageEvent};
+use web_sys::{
+    DedicatedWorkerGlobalScope, MessageEvent, XmlHttpRequest, XmlHttpRequestResponseType,
+};
 
 use crate::PluginError;
 use crate::capability::{Capability, Grants};
 use crate::dispatch::{Dispatcher, Services};
 use crate::wasi::{
-    CLOCK_QUANTUM_NS, LogBuffer, LogStream, MAX_IOVS, MAX_RANDOM_BYTES, clock, errno, quantize_ns,
+    CLOCK_QUANTUM_NS, LogBuffer, MAX_IOVS, MAX_RANDOM_BYTES, clock, errno, quantize_ns,
     stdio_fdstat_bytes,
 };
 
@@ -529,30 +531,127 @@ impl Services for WorkerServices {
         Ok(Value::from(-(west as i64)))
     }
 
-    /// One HTTPS request by section 2.5, routed through the page's on-demand
-    /// zero-knowledge TLS 1.3 WebSocket relay worker so CORS-restricted Git
-    /// hosts work without exposing plaintext or PAT credentials to the relay.
+    /// One HTTPS request by section 2.5, made synchronously from the plugin
+    /// worker via browser-direct CORS `XmlHttpRequest`. The browser sends no
+    /// cookies to other origins, and only reaches servers that allow it by
+    /// CORS; RefMD's Git relay is never exposed to third-party plugins.
     fn fetch(&mut self, request: &Value) -> Result<Value, PluginError> {
-        let url = request["url"]
-            .as_str()
-            .ok_or_else(|| PluginError::invalid("no url"))?;
-        let capability = Capability::network_for(url)
-            .ok_or_else(|| PluginError::invalid("not an HTTPS URL without user information"))?;
-        if String::from(capability).strip_prefix("network:") == Some(self.origin.as_str()) {
-            return Err(PluginError::denied(
-                "plugins cannot reach the client's server",
-            ));
+        // Enforce active-workspace `Permission::PersonalPlugins` policy on the
+        // main thread before issuing any outbound request.
+        self.page("network.check", json!({}))?;
+        let origin = self.origin.clone();
+        self.paused(|_| fetch(request, &origin))
+    }
+}
+
+const MAX_BODY: usize = 64 << 20;
+const FETCH_TIMEOUT: u32 = 30_000;
+
+fn fetch(request: &Value, own_origin: &str) -> Result<Value, PluginError> {
+    use base64ct::{Base64, Encoding as _};
+    let url = request["url"]
+        .as_str()
+        .ok_or_else(|| PluginError::invalid("no url"))?;
+    let capability = Capability::network_for(url)
+        .ok_or_else(|| PluginError::invalid("not an HTTPS URL without user information"))?;
+    if String::from(capability).strip_prefix("network:") == Some(own_origin) {
+        return Err(PluginError::denied(
+            "plugins cannot reach the client's server",
+        ));
+    }
+    let method = request["method"].as_str().unwrap_or("GET");
+    if !["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"].contains(&method) {
+        return Err(PluginError::invalid("unsupported method"));
+    }
+    let body = match request["body"].as_str() {
+        Some(body) => {
+            Some(Base64::decode_vec(body).map_err(|_| PluginError::invalid("body is not base64"))?)
         }
-        self.page("network.fetch", request.clone())
+        None => None,
+    };
+    if body.as_ref().is_some_and(|body| body.len() > MAX_BODY) {
+        return Err(PluginError::limit("request body larger than 64 MiB"));
     }
-
-    fn ssh_exec(&mut self, request: &Value) -> Result<Value, PluginError> {
-        self.page("network.ssh_exec", request.clone())
+    let xhr = XmlHttpRequest::new().map_err(js_error)?;
+    xhr.open_with_async(method, url, false).map_err(js_error)?;
+    xhr.set_response_type(XmlHttpRequestResponseType::Arraybuffer);
+    // A worker's synchronous request may have a timeout, unlike a page's.
+    xhr.set_timeout(FETCH_TIMEOUT);
+    if let Some(headers) = request["headers"].as_object() {
+        for (name, value) in headers {
+            let lower = name.to_ascii_lowercase();
+            if ["host", "content-length", "connection", "cookie"].contains(&lower.as_str()) {
+                continue;
+            }
+            if let Some(value) = value.as_str() {
+                // Headers the browser forbids are refused by it; the
+                // request goes on without them.
+                let _ = xhr.set_request_header(name, value);
+            }
+        }
     }
-
-    fn ssh_keygen(&mut self, request: &Value) -> Result<Value, PluginError> {
-        self.page("ssh.keygen", request.clone())
+    let sent = match &body {
+        Some(body) => xhr.send_with_opt_u8_array(Some(body)),
+        None => xhr.send(),
+    };
+    sent.map_err(|error| {
+        if describe(&error).to_ascii_lowercase().contains("timeout") {
+            PluginError::failed("the server did not answer within 30 seconds")
+        } else {
+            PluginError::failed(describe(&error))
+        }
+    })?;
+    let status = xhr.status().map_err(js_error)?;
+    if status == 0 {
+        return Err(PluginError::failed(
+            "the request failed, or the server does not allow it from a browser",
+        ));
     }
+    // The browser follows redirects itself. One to another origin was made,
+    // but its answer is withheld: the plugin gets a redirect to it, as on
+    // the desktop, and needs a grant for that origin to follow it.
+    let final_url = xhr.response_url();
+    if crate::browser::redirected_away(url, &final_url) {
+        return Ok(json!({
+            "status": 302,
+            "headers": { "location": final_url },
+            "body": "",
+        }));
+    }
+    let mut headers = serde_json::Map::new();
+    for line in xhr
+        .get_all_response_headers()
+        .map_err(js_error)?
+        .split("\r\n")
+    {
+        if let Some((name, value)) = line.split_once(':') {
+            let name = name.trim().to_ascii_lowercase();
+            let value = value.trim();
+            match headers.get_mut(&name) {
+                Some(Value::String(existing)) => {
+                    existing.push_str(", ");
+                    existing.push_str(value);
+                }
+                _ => {
+                    headers.insert(name, value.into());
+                }
+            }
+        }
+    }
+    let response = xhr.response().map_err(js_error)?;
+    let body = if response.is_null() || response.is_undefined() {
+        Vec::new()
+    } else {
+        Uint8Array::new(&response).to_vec()
+    };
+    if body.len() > MAX_BODY {
+        return Err(PluginError::limit("response body larger than 64 MiB"));
+    }
+    Ok(json!({
+        "status": status,
+        "headers": headers,
+        "body": Base64::encode_string(&body),
+    }))
 }
 
 fn flush_logs_to_page() {
@@ -689,7 +788,8 @@ fn build_wasi_imports() -> Result<Object, PluginError> {
                 let Some(memory) = worker_memory() else {
                     return errno::FAULT;
                 };
-                let Ok(iov_bytes) = read(&memory, iovs_ptr as u32, (count * 8) as u32) else {
+                let Ok(iov_bytes) = read(&memory, iovs_ptr as u32, (count * 8) as u32, MAX_IOVS * 8)
+                else {
                     return errno::FAULT;
                 };
                 let mut total_written: u32 = 0;
@@ -699,7 +799,12 @@ fn build_wasi_imports() -> Result<Object, PluginError> {
                         continue;
                     }
                     let safe_len = len.min(crate::wasi::MAX_IOV_SLICE_BYTES as u32);
-                    let Ok(slice) = read(&memory, ptr, safe_len) else {
+                    let Ok(slice) = read(
+                        &memory,
+                        ptr,
+                        safe_len,
+                        crate::wasi::MAX_IOV_SLICE_BYTES,
+                    ) else {
                         return errno::FAULT;
                     };
                     collected.extend_from_slice(&slice);
@@ -786,7 +891,12 @@ fn build_wasi_imports() -> Result<Object, PluginError> {
                 let Some(memory) = worker_memory() else {
                     return errno::FAULT;
                 };
-                let Ok(subs) = read(&memory, in_ptr as u32, (count * 48) as u32) else {
+                let Ok(subs) = read(
+                    &memory,
+                    in_ptr as u32,
+                    (count * 48) as u32,
+                    crate::wasi::MAX_POLL_SUBSCRIPTIONS * 48,
+                ) else {
                     return errno::FAULT;
                 };
                 let now_real = (js_sys::Date::now().max(0.0) * 1_000_000.0) as u64;

@@ -45,11 +45,28 @@ function decodeLEB128(
   throw new Error("truncated LEB128 in WebAssembly module");
 }
 
+const REFMD_SECTIONS = new Set([
+  "refmd-plugin",
+  "refmd-templates",
+  "refmd-style",
+  "refmd-locales",
+  "refmd-script",
+]);
+
 /**
- * Strips any existing `refmd-*` custom sections from `wasm` so repeated
+ * Strips any existing canonical RefMD custom sections from `wasm` so repeated
  * `packPlugin` invocations are idempotent.
  */
 export function stripRefmdSections(wasm: Uint8Array): Uint8Array {
+  if (
+    wasm.length < 8 ||
+    wasm[0] !== 0x00 ||
+    wasm[1] !== 0x61 ||
+    wasm[2] !== 0x73 ||
+    wasm[3] !== 0x6d
+  ) {
+    throw new Error("input is not a valid WebAssembly module");
+  }
   const parts: Uint8Array[] = [wasm.subarray(0, 8)];
   let offset = 8;
   while (offset < wasm.length) {
@@ -68,7 +85,7 @@ export function stripRefmdSections(wasm: Uint8Array): Uint8Array {
       );
       if (nameStart + nameLen <= sectionEnd) {
         const name = decoder.decode(wasm.subarray(nameStart, nameStart + nameLen));
-        if (name.startsWith("refmd-")) {
+        if (REFMD_SECTIONS.has(name)) {
           keep = false;
         }
       }

@@ -161,6 +161,15 @@ impl HostBudget {
     }
 }
 
+/// Whether the browser followed a redirect from `requested` to a different
+/// network origin (`final_url`), whose response must be withheld until that
+/// origin is explicitly granted.
+pub fn redirected_away(requested: &str, final_url: &str) -> bool {
+    !final_url.is_empty()
+        && crate::capability::Capability::network_for(requested)
+            != crate::capability::Capability::network_for(final_url)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{HostBudget, REQUEST_DEADLINE};

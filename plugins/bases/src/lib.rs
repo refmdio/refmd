@@ -10,7 +10,10 @@ pub mod model;
 
 use std::collections::HashMap;
 
-use refmd_plugin_sdk::{Error, Plugin, call};
+use refmd_plugin_sdk::host::{
+    self, CreateDocument, DocumentQuery, EditDocument, OpenTarget,
+};
+use refmd_plugin_sdk::{Error, Plugin};
 use serde_json::{Value, json};
 
 use model::{
@@ -48,13 +51,11 @@ struct ViewState {
 impl ViewState {
     fn load_document(&mut self, document: &str) {
         self.document = document.to_owned();
-        if let Ok(got) = call::<_, Value>("document.get", &json!({ "document": document })) {
-            if let Some(ws) = got["workspace"].as_str() {
-                self.workspace = Some(ws.to_owned());
+        if let Ok(got) = host::document_get(document) {
+            if !got.workspace.is_empty() {
+                self.workspace = Some(got.workspace);
             }
-            if let Some(text) = got["text"].as_str() {
-                self.config = BaseConfig::from_document(text);
-            }
+            self.config = BaseConfig::from_document(&got.text);
         }
     }
 
@@ -68,20 +69,25 @@ impl ViewState {
     }
 
     fn query_workspace(&mut self, language: &str) {
-        let mut params = json!({
-            "fields": ["tags", "front_matter", "tasks", "modified"]
-        });
-        if let Some(ws) = &self.workspace {
-            params["workspace"] = Value::String(ws.clone());
-        }
-        match call::<_, Value>("documents.query", &params) {
-            Ok(val) => {
+        let query = DocumentQuery {
+            workspace: self.workspace.clone(),
+            fields: Some(vec![
+                "tags".into(),
+                "front_matter".into(),
+                "tasks".into(),
+                "modified".into(),
+            ]),
+            ..Default::default()
+        };
+        match host::documents_query(&query) {
+            Ok(items) => {
                 self.needs_grant = false;
-                self.rows = val
-                    .as_array()
+                self.rows = items
                     .into_iter()
-                    .flatten()
-                    .filter_map(|item| DocRow::from_query_item_in(item, language))
+                    .filter_map(|item| {
+                        let val = serde_json::to_value(item).ok()?;
+                        DocRow::from_query_item_in(&val, language)
+                    })
                     .filter(|row| {
                         row.document != self.document && row.doc_type != "org.refmd.bases/base"
                     })
@@ -108,17 +114,11 @@ impl ViewState {
         {
             return Some(parent);
         }
-        let folders = call::<_, Value>("folders.list", &json!({ "workspace": ws })).ok()?;
+        let folders = host::folders_list(Some(ws)).ok()?;
         folders
-            .as_array()?
-            .iter()
-            .find(|f| {
-                f["path"]
-                    .as_str()
-                    .is_some_and(|p| p.eq_ignore_ascii_case(wanted))
-            })
-            .and_then(|f| f["folder"].as_str())
-            .map(str::to_owned)
+            .into_iter()
+            .find(|f| f.path.eq_ignore_ascii_case(wanted))
+            .map(|f| f.folder)
     }
 
     /// Writes a frontmatter property on `target_doc` and re-queries the workspace.
@@ -131,26 +131,23 @@ impl ViewState {
         {
             return;
         }
-        let Ok(got) = call::<_, Value>("document.get", &json!({ "document": target_doc })) else {
+        let Ok(got) = host::document_get(target_doc) else {
             self.ui.notice = Some("write_failed".to_owned());
             return;
         };
-        let current = got["text"].as_str().unwrap_or_default();
+        let current = got.text.as_str();
         let updated = frontmatter::set_property(current, key, value);
-        if updated != current {
-            let res = call::<_, Value>(
-                "document.edit",
-                &json!({
-                    "document": target_doc,
-                    "start": 0,
-                    "end": current.len(),
-                    "insert": updated,
-                }),
-            );
-            if res.is_err() {
-                self.ui.notice = Some("write_failed".to_owned());
-                return;
-            }
+        if updated != current
+            && host::document_edit(&EditDocument::replace_range(
+                target_doc,
+                0,
+                current.len(),
+                &updated,
+            ))
+            .is_err()
+        {
+            self.ui.notice = Some("write_failed".to_owned());
+            return;
         }
         self.ui.notice = None;
         self.query_workspace(language);
@@ -193,24 +190,23 @@ impl ViewState {
             }
         }
         let body = frontmatter::build_new_document(&title, &initial_props, &view.tag);
-        let mut create_params = json!({
-            "workspace": ws,
-            "title": title,
-            "text": body,
-        });
         let target_folder = folder_override.as_deref().unwrap_or(&view.folder);
-        if let Some(parent_id) = self.resolve_folder_parent(&ws, target_folder) {
-            create_params["parent"] = Value::String(parent_id);
-        }
-        if let Ok(created) = call::<_, Value>("document.create", &create_params) {
+        let parent = self.resolve_folder_parent(&ws, target_folder);
+        let req = CreateDocument {
+            workspace: ws,
+            title,
+            kind: None,
+            parent,
+            text: Some(body),
+        };
+        if let Ok(created) = host::document_create(&req) {
             self.ui.notice = None;
             self.query_workspace(language);
-            if let Some(doc) = created["document"].as_str() {
-                let _ = call::<_, Value>(
-                    "workspace.open",
-                    &json!({ "document": doc, "place": "new_tab" }),
-                );
-            }
+            let _ = host::workspace_open(&OpenTarget {
+                document: Some(created.document),
+                place: Some("new_tab".into()),
+                ..Default::default()
+            });
         } else {
             self.ui.notice = Some("write_failed".to_owned());
         }
@@ -288,21 +284,18 @@ impl Plugin for BasesPlugin {
             "command.run" if params["command"] == "new-base" => {
                 if let Some(ws) = params["workspace"].as_str() {
                     let title = crate::locale::t(&self.language, "untitled_base");
-                    let created = call::<_, Value>(
-                        "document.create",
-                        &json!({
-                            "workspace": ws,
-                            "title": title,
-                            "type": "base",
-                            "text": BaseConfig::default().to_document(),
-                        }),
-                    )?;
-                    if let Some(doc) = created["document"].as_str() {
-                        let _ = call::<_, Value>(
-                            "workspace.open",
-                            &json!({ "document": doc, "place": "new_tab" }),
-                        );
-                    }
+                    let created = host::document_create(&CreateDocument {
+                        workspace: ws.to_owned(),
+                        title,
+                        kind: Some("base".into()),
+                        parent: None,
+                        text: Some(BaseConfig::default().to_document()),
+                    })?;
+                    let _ = host::workspace_open(&OpenTarget {
+                        document: Some(created.document),
+                        place: Some("new_tab".into()),
+                        ..Default::default()
+                    });
                 }
                 Ok(Value::Null)
             }
@@ -336,7 +329,10 @@ impl Plugin for BasesPlugin {
                         && let Ok(r_idx) = idx_s.parse::<usize>()
                         && let Some(doc_id) = state.index.row_docs.get(r_idx)
                     {
-                        let _ = call::<_, Value>("workspace.open", &json!({ "document": doc_id }));
+                        let _ = host::workspace_open(&OpenTarget {
+                            document: Some(doc_id.clone()),
+                            ..Default::default()
+                        });
                     }
                     return Ok(state.render(&self.language));
                 }
@@ -1108,8 +1104,10 @@ impl Plugin for BasesPlugin {
                         if let Ok(r_idx) = t["open:".len()..].parse::<usize>()
                             && let Some(doc_id) = state.index.row_docs.get(r_idx)
                         {
-                            let _ =
-                                call::<_, Value>("workspace.open", &json!({ "document": doc_id }));
+                            let _ = host::workspace_open(&OpenTarget {
+                                document: Some(doc_id.clone()),
+                                ..Default::default()
+                            });
                         }
                     }
                     _ => {}

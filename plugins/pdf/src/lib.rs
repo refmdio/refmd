@@ -37,6 +37,7 @@ const MAX_PAGES: usize = 20;
 #[derive(Default)]
 pub struct PdfViewer {
     views: HashMap<String, PdfViewState>,
+    language: String,
 }
 
 struct PdfViewState {
@@ -61,17 +62,8 @@ impl Default for PdfViewState {
     }
 }
 
-fn pdf_view_key(params: &Value) -> String {
-    params["instance"]
-        .as_str()
-        .or_else(|| params["attachment"].as_str())
-        .or_else(|| params["document"].as_str())
-        .unwrap_or("default")
-        .to_owned()
-}
-
 impl PdfViewState {
-    fn load_bytes(&mut self, name: String, bytes: Vec<u8>) {
+    fn load_bytes(&mut self, name: String, bytes: Vec<u8>, language: &str) {
         self.name = name;
         self.zoom_index = DEFAULT_ZOOM_INDEX;
         let data = Arc::new(bytes);
@@ -86,7 +78,7 @@ impl PdfViewState {
                 self.page_count = 0;
                 self.start_page = 1;
                 self.raw = None;
-                self.error = Some("This file is not a valid PDF document.".to_owned());
+                self.error = Some(crate::locale::t(language, "invalid"));
             }
         }
     }
@@ -170,21 +162,23 @@ impl PdfViewState {
         rendered
     }
 
-    fn view(&self) -> Value {
+    fn view(&self, language: &str) -> Value {
         let pages = if self.error.is_none() {
             self.render_pages()
         } else {
             Vec::new()
         };
-        let counter = if self.page_count > 0 {
-            format!(
-                "{} of {}",
-                self.start_page.clamp(1, self.page_count),
-                self.page_count
-            )
+        let current = if self.page_count > 0 {
+            self.start_page.clamp(1, self.page_count).to_string()
         } else {
-            "0 of 0".to_owned()
+            "0".to_owned()
         };
+        let total = self.page_count.to_string();
+        let counter = crate::locale::t_with(
+            language,
+            "page_counter",
+            &[("current", &current), ("total", &total)],
+        );
         let multi_page = self.page_count > 1;
         json!({
             "template": "viewer",
@@ -206,7 +200,10 @@ impl PdfViewState {
 
 impl Plugin for PdfViewer {
     fn handle(&mut self, method: &str, params: Value) -> Result<Value, Error> {
-        let key = pdf_view_key(&params);
+        if let Some(language) = params["language"].as_str() {
+            self.language = language.to_owned();
+        }
+        let key = refmd_plugin_sdk::view_key(&params);
         match method {
             "plugin.activate" => Ok(Value::Null),
             "view.close" => {
@@ -226,9 +223,9 @@ impl Plugin for PdfViewer {
                     };
                     let bytes = Base64::decode_vec(&reply.content)
                         .map_err(|_| Error::invalid("attachment content is not base64"))?;
-                    state.load_bytes(name, bytes);
+                    state.load_bytes(name, bytes, &self.language);
                 }
-                Ok(state.view())
+                Ok(state.view(&self.language))
             }
             "view.event" => {
                 let state = self.views.entry(key).or_default();
@@ -250,7 +247,7 @@ impl Plugin for PdfViewer {
                     }
                     _ => {}
                 }
-                Ok(state.view())
+                Ok(state.view(&self.language))
             }
             _ => Err(Error::new(
                 "not_found",
@@ -312,10 +309,10 @@ mod tests {
     #[test]
     fn renders_pdf_pages_to_png_data_urls() {
         let mut state = PdfViewState::default();
-        state.load_bytes("demo.pdf".into(), minimal_pdf());
+        state.load_bytes("demo.pdf".into(), minimal_pdf(), "en");
         assert_eq!(state.page_count, 1);
         assert!(state.error.is_none());
-        let view = state.view();
+        let view = state.view("en");
         assert_eq!(view["data"]["page_counter"].as_str(), Some("1 of 1"));
         let pages = view["data"]["pages"].as_array().expect("pages array");
         assert_eq!(pages.len(), 1);
@@ -328,9 +325,12 @@ mod tests {
     #[test]
     fn rejects_invalid_pdf() {
         let mut state = PdfViewState::default();
-        state.load_bytes("bad.pdf".into(), b"not a pdf".to_vec());
-        assert!(state.error.is_some());
-        assert!(state.view()["data"]["pages"].as_array().unwrap().is_empty());
+        state.load_bytes("bad.pdf".into(), b"not a pdf".to_vec(), "ja");
+        assert_eq!(
+            state.error.as_deref(),
+            Some("有効な PDF ファイルではありません。")
+        );
+        assert!(state.view("ja")["data"]["pages"].as_array().unwrap().is_empty());
     }
 
     #[test]
@@ -338,7 +338,7 @@ mod tests {
         let mut state = PdfViewState::default();
         state.apply_fragment(Some("page=3&height=400"));
         assert_eq!(state.start_page, 3);
-        state.load_bytes("demo.pdf".into(), minimal_pdf());
+        state.load_bytes("demo.pdf".into(), minimal_pdf(), "en");
         assert_eq!(state.start_page, 1);
     }
 
@@ -346,9 +346,9 @@ mod tests {
     fn view_event_handles_runtime_target_format_and_isolates_instances() {
         let mut viewer = PdfViewer::default();
         let mut state_a = PdfViewState::default();
-        state_a.load_bytes("a.pdf".into(), minimal_pdf());
+        state_a.load_bytes("a.pdf".into(), minimal_pdf(), "en");
         let mut state_b = PdfViewState::default();
-        state_b.load_bytes("b.pdf".into(), minimal_pdf());
+        state_b.load_bytes("b.pdf".into(), minimal_pdf(), "en");
         viewer.views.insert("inst-a".into(), state_a);
         viewer.views.insert("inst-b".into(), state_b);
 

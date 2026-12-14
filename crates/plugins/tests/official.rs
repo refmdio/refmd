@@ -261,8 +261,8 @@ fn every_official_plugin_locale_catalog_has_matching_keys() {
         checked += 1;
     }
     assert!(
-        checked >= 9,
-        "expected all 9 official plugins with locales/ catalogs, found {checked}"
+        checked >= 8,
+        "expected all 8 official plugins with locales/ catalogs, found {checked}"
     );
 }
 
@@ -297,7 +297,7 @@ fn every_official_plugin_manifest_declares_schema_and_static_schema_matches() {
         checked += 1;
     }
     assert!(
-        checked >= 9,
-        "expected all 9 official plugin manifests, found {checked}"
+        checked >= 8,
+        "expected all 8 official plugin manifests, found {checked}"
     );
 }

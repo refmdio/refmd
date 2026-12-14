@@ -24,40 +24,180 @@ extern "wasm" fn store32(pos : Int, val : Int) -> Unit =
   #|(func (param $p i32) (param $v i32) (i32.store (local.get $p) (local.get $v)))
 
 // Scratch arena in [1024, 65000), safely below MoonBit's heap-start-address (65536).
+let arena_start : Int = 1024
+
+let arena_end : Int = 65000
+
 let arena_head : Ref[Int] = { val: 1024 }
 
+/// Reset the linear-memory scratch arena at the start of a fresh host request.
+pub fn reset_arena() -> Unit {
+  arena_head.val = arena_start
+}
+
 /// Allocate `size` bytes from the linear-memory scratch arena for host FFI.
+/// Returns `0` if `size <= 0` or `size` exceeds the total scratch arena capacity.
 pub fn alloc(size : Int) -> Int {
-  if size <= 0 {
+  let aligned = (size + 7) & -8
+  if size <= 0 || aligned > arena_end - arena_start {
     return 0
   }
-  if arena_head.val + size > 65000 {
-    arena_head.val = 1024
+  if arena_head.val + aligned > arena_end {
+    arena_head.val = arena_start
   }
   let ptr = arena_head.val
-  arena_head.val = ptr + ((size + 7) & -8)
+  arena_head.val = ptr + aligned
   ptr
 }
 
-/// Release a host-allocated buffer (arena resets automatically across requests).
+/// Release a host-allocated buffer (call `reset_arena` at request boundaries).
 pub fn dealloc(_ptr : Int, _size : Int) -> Unit {
 }
 
-/// Copy an ASCII/UTF-8-compatible string into linear memory and return `(ptr, len)`.
-pub fn write_ascii(text : String) -> (Int, Int) {
-  let len = text.length()
-  let ptr = alloc(len)
-  for i = 0; i < len; i = i + 1 {
-    store8(ptr + i, text.code_unit_at(i).to_int() & 0x7f)
+/// Encode a MoonBit UTF-16 `String` into UTF-8 bytes in linear memory and return `(ptr, len)`.
+pub fn write_utf8(text : String) -> (Int, Int) {
+  let n = text.length()
+  let mut byte_len = 0
+  let mut i = 0
+  while i < n {
+    let cu = text.code_unit_at(i).to_int()
+    if cu >= 0xd800 && cu <= 0xdbff && i + 1 < n {
+      let lo = text.code_unit_at(i + 1).to_int()
+      if lo >= 0xdc00 && lo <= 0xdfff {
+        byte_len = byte_len + 4
+        i = i + 2
+        continue
+      }
+    }
+    if cu < 0x80 {
+      byte_len = byte_len + 1
+    } else if cu < 0x800 {
+      byte_len = byte_len + 2
+    } else {
+      byte_len = byte_len + 3
+    }
+    i = i + 1
   }
-  (ptr, len)
+  let ptr = alloc(byte_len)
+  if ptr == 0 {
+    return (0, 0)
+  }
+  let mut pos = ptr
+  let mut j = 0
+  while j < n {
+    let cu = text.code_unit_at(j).to_int()
+    if cu >= 0xd800 && cu <= 0xdbff && j + 1 < n {
+      let lo = text.code_unit_at(j + 1).to_int()
+      if lo >= 0xdc00 && lo <= 0xdfff {
+        let cp = 0x10000 + ((cu - 0xd800) << 10) + (lo - 0xdc00)
+        store8(pos, 0xf0 | ((cp >> 18) & 0x07))
+        store8(pos + 1, 0x80 | ((cp >> 12) & 0x3f))
+        store8(pos + 2, 0x80 | ((cp >> 6) & 0x3f))
+        store8(pos + 3, 0x80 | (cp & 0x3f))
+        pos = pos + 4
+        j = j + 2
+        continue
+      }
+    }
+    if cu < 0x80 {
+      store8(pos, cu)
+      pos = pos + 1
+    } else if cu < 0x800 {
+      store8(pos, 0xc0 | ((cu >> 6) & 0x1f))
+      store8(pos + 1, 0x80 | (cu & 0x3f))
+      pos = pos + 2
+    } else {
+      store8(pos, 0xe0 | ((cu >> 12) & 0x0f))
+      store8(pos + 1, 0x80 | ((cu >> 6) & 0x3f))
+      store8(pos + 2, 0x80 | (cu & 0x3f))
+      pos = pos + 3
+    }
+    j = j + 1
+  }
+  (ptr, byte_len)
 }
 
-/// Read `len` bytes from linear memory at `ptr` into a MoonBit `String`.
-pub fn read_ascii(ptr : Int, len : Int) -> String {
+/// Backward-compatible alias for [`write_utf8`].
+pub fn write_ascii(text : String) -> (Int, Int) {
+  write_utf8(text)
+}
+
+/// Decode `len` UTF-8 bytes from linear memory at `ptr` into a MoonBit `String`.
+pub fn read_utf8(ptr : Int, len : Int) -> String {
   let buf = StringBuilder::new()
-  for i = 0; i < len; i = i + 1 {
-    buf.write_char(Int::unsafe_to_char(load8(ptr + i)))
+  let mut i = 0
+  while i < len {
+    let b0 = load8(ptr + i)
+    if b0 < 0x80 {
+      buf.write_char(Int::unsafe_to_char(b0))
+      i = i + 1
+    } else if (b0 & 0xe0) == 0xc0 && i + 1 < len {
+      let b1 = load8(ptr + i + 1)
+      let cp = ((b0 & 0x1f) << 6) | (b1 & 0x3f)
+      buf.write_char(Int::unsafe_to_char(cp))
+      i = i + 2
+    } else if (b0 & 0xf0) == 0xe0 && i + 2 < len {
+      let b1 = load8(ptr + i + 1)
+      let b2 = load8(ptr + i + 2)
+      let cp = ((b0 & 0x0f) << 12) | ((b1 & 0x3f) << 6) | (b2 & 0x3f)
+      buf.write_char(Int::unsafe_to_char(cp))
+      i = i + 3
+    } else if (b0 & 0xf8) == 0xf0 && i + 3 < len {
+      let b1 = load8(ptr + i + 1)
+      let b2 = load8(ptr + i + 2)
+      let b3 = load8(ptr + i + 3)
+      let cp = ((b0 & 0x07) << 18) | ((b1 & 0x3f) << 12) | ((b2 & 0x3f) << 6) | (b3 & 0x3f)
+      buf.write_char(Int::unsafe_to_char(cp))
+      i = i + 4
+    } else {
+      buf.write_char('\u{FFFD}')
+      i = i + 1
+    }
+  }
+  buf.to_string()
+}
+
+/// Backward-compatible alias for [`read_utf8`].
+pub fn read_ascii(ptr : Int, len : Int) -> String {
+  read_utf8(ptr, len)
+}
+
+fn hex_digit(n : Int) -> Char {
+  let v = n & 0x0f
+  if v < 10 {
+    Int::unsafe_to_char(48 + v)
+  } else {
+    Int::unsafe_to_char(87 + v)
+  }
+}
+
+/// Escape `text` as a JSON string literal body (without surrounding quotes).
+pub fn json_escape(text : String) -> String {
+  let buf = StringBuilder::new()
+  let n = text.length()
+  for i = 0; i < n; i = i + 1 {
+    let cu = text.code_unit_at(i).to_int()
+    if cu == 34 {
+      buf.write_string("\\\"")
+    } else if cu == 92 {
+      buf.write_string("\\\\")
+    } else if cu == 8 {
+      buf.write_string("\\b")
+    } else if cu == 12 {
+      buf.write_string("\\f")
+    } else if cu == 10 {
+      buf.write_string("\\n")
+    } else if cu == 13 {
+      buf.write_string("\\r")
+    } else if cu == 9 {
+      buf.write_string("\\t")
+    } else if cu < 0x20 {
+      buf.write_string("\\u00")
+      buf.write_char(hex_digit(cu >> 4))
+      buf.write_char(hex_digit(cu))
+    } else {
+      buf.write_char(Int::unsafe_to_char(cu))
+    }
   }
   buf.to_string()
 }
@@ -76,7 +216,7 @@ pub fn unpack_slice(packed : Int64) -> (Int, Int) {
 
 /// Return a raw JSON response string as a packed `(ptr << 32) | len` handle.
 pub fn return_json(json_text : String) -> Int64 {
-  let (ptr, len) = write_ascii(json_text)
+  let (ptr, len) = write_utf8(json_text)
   pack_slice(ptr, len)
 }
 
@@ -88,13 +228,20 @@ pub fn return_ok(result_json : String) -> Int64 {
 /// Return a JSON-RPC error envelope `{"error":{"code":"...","message":"..."}}`.
 pub fn return_error(code : String, message : String) -> Int64 {
   return_json(
-    "{\"error\":{\"code\":\"" + code + "\",\"message\":\"" + message + "\"}}",
+    "{\"error\":{\"code\":\"" +
+    json_escape(code) +
+    "\",\"message\":\"" +
+    json_escape(message) +
+    "\"}}",
   )
 }
 
 /// Write a diagnostic line to WASI `stderr` (fd 2), streamed to RefMD's plugin log viewer.
 pub fn log_stderr(msg : String) -> Unit {
-  let (ptr, len) = write_ascii(msg)
+  let (ptr, len) = write_utf8(msg)
+  if ptr == 0 {
+    return
+  }
   // Place ciovec at address 512 and nwritten at 520 (below arena start 1024).
   store32(512, ptr)
   store32(516, len)
@@ -103,18 +250,25 @@ pub fn log_stderr(msg : String) -> Unit {
 
 /// Invoke a RefMD host capability (`refmd::call`) with a JSON request and read the JSON response.
 pub fn host_call(payload : String) -> String {
-  let (ptr, len) = write_ascii(payload)
+  let (ptr, len) = write_utf8(payload)
+  if ptr == 0 {
+    return ""
+  }
   let resp = refmd_host_call(ptr, len)
   let (rptr, rlen) = unpack_slice(resp)
   if rptr == 0 || rlen <= 0 {
     return ""
   }
-  read_ascii(rptr, rlen)
+  read_utf8(rptr, rlen)
 }
 
 /// Show a toast notification in RefMD via `notify`.
 pub fn host_notify(title : String, body : String) -> String {
   host_call(
-    "{\"method\":\"notify\",\"params\":{\"title\":\"" + title + "\",\"body\":\"" + body + "\"}}",
+    "{\"method\":\"notify\",\"params\":{\"title\":\"" +
+    json_escape(title) +
+    "\",\"body\":\"" +
+    json_escape(body) +
+    "\"}}",
   )
 }

@@ -1,10 +1,116 @@
-<section class="canvas-root">
-  <div class="canvas-stage">
-    <refmd-canvas id="board" class="canvas-surface" nodes="nodes" edges="edges" shapes="shapes" editable="{{ editable }}" tools="select pan pen line arrow rect ellipse eraser"></refmd-canvas>
+<section id="canvas-root" class="canvas-root" data-keys="Escape Backspace Delete Mod+z Mod+Shift+z Mod+d">
+  <div id="stage" class="canvas-stage" data-events="pointerdown pointermove pointerup wheel dblclick">
+    <svg class="canvas-svg" width="{{ stage_w }}" height="{{ stage_h }}" viewBox="0 0 {{ stage_w }} {{ stage_h }}" aria-hidden="true">
+      {% for dot in dots %}
+      <circle cx="{{ dot.x }}" cy="{{ dot.y }}" r="1.2" fill="{{ dot_color }}" />
+      {% endfor %}
+      {% for stroke in rendered_shapes %}
+      <path d="{{ stroke.d }}" stroke="{{ stroke.color }}" stroke-width="{{ stroke.width }}" fill="none" stroke-linecap="round" stroke-linejoin="round" />
+      {% endfor %}
+      {% for edge in rendered_edges %}
+      <path d="{{ edge.d }}" stroke="{{ edge.color }}" stroke-width="2" fill="none" />
+      {% if edge.arrow_d %}
+      <path d="{{ edge.arrow_d }}" fill="{{ edge.color }}" />
+      {% endif %}
+      {% endfor %}
+    </svg>
+
+    {% if is_empty %}
+    <div class="canvas-empty">
+      <span>{% if editable %}{{ t('empty_hint') }}{% else %}{{ t('empty_readonly') }}{% endif %}</span>
+    </div>
+    {% endif %}
+
+    {% for node in rendered_nodes %}
+    <div id="node:{{ node.id }}"
+         class="canvas-node canvas-node-{{ node.kind }}{% if node.selected %} is-selected{% endif %}{% if node.connecting %} is-connecting{% endif %}"
+         style="position: absolute; left: {{ node.sx }}px; top: {{ node.sy }}px; width: {{ node.sw }}px; height: {{ node.sh }}px;{% if node.border_color %} border-color: {{ node.border_color }};{% endif %}{% if node.bg_color %} background-color: {{ node.bg_color }};{% endif %}"
+         data-events="pointerdown dblclick">
+      {% if node.kind == 'group' %}
+        <div class="canvas-group-label">{{ node.label }}</div>
+      {% elif node.kind == 'file' %}
+        <div class="canvas-card-head">
+          <span class="canvas-card-title">{{ node.title }}</span>
+          <button id="open-node:{{ node.id }}" class="canvas-mini-btn" type="button">{{ t('open_note') }}</button>
+        </div>
+        <div class="canvas-card-body">
+          <refmd-markdown>{{ node.preview }}</refmd-markdown>
+        </div>
+      {% else %}
+        {% if node.editing and editable %}
+        <form id="edit-form:{{ node.id }}" class="canvas-edit-form">
+          <textarea id="edit-text:{{ node.id }}" class="canvas-edit-area" value="{{ editing_text }}"></textarea>
+          <div class="canvas-edit-actions">
+            <button id="save-edit" class="canvas-btn canvas-btn-primary" type="button">{{ t('done') }}</button>
+          </div>
+        </form>
+        {% else %}
+        <div class="canvas-card-body">
+          {% if node.text %}
+          <refmd-markdown>{{ node.text }}</refmd-markdown>
+          {% else %}
+          <span class="canvas-placeholder">{{ t('card_placeholder') }}</span>
+          {% endif %}
+        </div>
+        {% endif %}
+      {% endif %}
+      {% if editable and node.selected and not node.editing %}
+      <div id="resize:{{ node.id }}" class="canvas-resize-handle" data-events="pointerdown"></div>
+      {% endif %}
+    </div>
+    {% endfor %}
+
+    {% if connecting_from %}
+    <div class="canvas-banner">
+      <span>{{ t('connecting_hint') }}</span>
+      <button id="cancel-connect" class="canvas-mini-btn" type="button">{{ t('close') }}</button>
+    </div>
+    {% endif %}
+
+    {% if editable and selected_id %}
+    <div class="canvas-selection-bar">
+      {% if selected_is_text %}
+      <button id="act-edit" class="canvas-btn" type="button">{{ t('edit') }}</button>
+      {% endif %}
+      {% if selected_is_file %}
+      <button id="act-open" class="canvas-btn" type="button">{{ t('open_note') }}</button>
+      {% endif %}
+      <button id="act-connect" class="canvas-btn" type="button">{{ t('connect_from') }}</button>
+      <button id="act-dup" class="canvas-btn" type="button">{{ t('duplicate') }}</button>
+      <button id="color:0" class="canvas-swatch canvas-swatch-0" type="button" title="{{ t('color_default') }}"></button>
+      <button id="color:1" class="canvas-swatch canvas-swatch-1" type="button"></button>
+      <button id="color:2" class="canvas-swatch canvas-swatch-2" type="button"></button>
+      <button id="color:3" class="canvas-swatch canvas-swatch-3" type="button"></button>
+      <button id="color:4" class="canvas-swatch canvas-swatch-4" type="button"></button>
+      <button id="color:5" class="canvas-swatch canvas-swatch-5" type="button"></button>
+      <button id="color:6" class="canvas-swatch canvas-swatch-6" type="button"></button>
+      <button id="act-del" class="canvas-btn canvas-btn-danger" type="button">{{ t('delete') }}</button>
+    </div>
+    {% endif %}
+
+    <div class="canvas-dock">
+      {% if editable %}
+      <button id="tool:select" class="canvas-btn{% if tool == 'select' %} is-active{% endif %}" type="button">{{ t('tool_select') }}</button>
+      <button id="tool:pan" class="canvas-btn{% if tool == 'pan' %} is-active{% endif %}" type="button">{{ t('tool_pan') }}</button>
+      <button id="tool:pen" class="canvas-btn{% if tool == 'pen' %} is-active{% endif %}" type="button">{{ t('tool_pen') }}</button>
+      <span class="canvas-sep"></span>
+      <button id="add-card" class="canvas-btn" type="button">+ {{ t('add_card') }}</button>
+      <button id="add-note" class="canvas-btn" type="button">+ {{ t('add_note') }}</button>
+      <button id="add-group" class="canvas-btn" type="button">+ {{ t('add_group') }}</button>
+      <span class="canvas-sep"></span>
+      <button id="act-undo" class="canvas-btn" type="button">{{ t('undo') }}</button>
+      <button id="act-redo" class="canvas-btn" type="button">{{ t('redo') }}</button>
+      <span class="canvas-sep"></span>
+      {% endif %}
+      <button id="zoom-out" class="canvas-btn" type="button">−</button>
+      <button id="zoom-reset" class="canvas-btn" type="button">{{ zoom_pct }}%</button>
+      <button id="zoom-in" class="canvas-btn" type="button">+</button>
+      <button id="zoom-fit" class="canvas-btn" type="button">{{ t('zoom_fit') }}</button>
+    </div>
   </div>
 
   {% if picking_note and editable %}
-  <div id="picker-backdrop" class="canvas-picker-overlay">
+  <div id="picker-backdrop" class="canvas-picker-overlay" data-events="click">
     <form id="note-picker-form" class="canvas-picker" data-keys="Escape">
       <div class="canvas-picker-head">
         <span class="canvas-picker-title">{{ t('pick_note') }}</span>

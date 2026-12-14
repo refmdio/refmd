@@ -129,32 +129,12 @@ pub fn slide_for_offset(deck: &Deck, cursor: usize) -> usize {
 }
 
 fn split_front_matter(source: &str) -> (usize, Option<&str>) {
-    let bytes = source.as_bytes();
-    let Some(first_line_end) = source.find('\n') else {
-        return (0, None);
-    };
-    let first_line = source[..first_line_end].trim_end_matches('\r');
-    if first_line != "---" {
-        return (0, None);
+    let split = refmd_plugin_sdk::split_frontmatter(source);
+    if split.frontmatter.is_some() {
+        (split.body_offset, split.frontmatter)
+    } else {
+        (0, None)
     }
-
-    let mut offset = first_line_end + 1;
-    while offset <= bytes.len() {
-        let rest = &source[offset..];
-        let next_nl = rest.find('\n');
-        let line_len = next_nl.unwrap_or(rest.len());
-        let line = rest[..line_len].trim_end_matches('\r');
-        let line_end = offset + line_len + usize::from(next_nl.is_some());
-        if line == "---" || line == "..." {
-            return (line_end, Some(&source[first_line_end + 1..offset]));
-        }
-        if next_nl.is_none() {
-            break;
-        }
-        offset = line_end;
-    }
-
-    (0, None)
 }
 
 fn apply_front_matter(fm: &str, directives: &mut Directives) {

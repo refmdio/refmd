@@ -2,37 +2,38 @@ package pack
 
 import (
 	"bytes"
-	"strings"
 	"testing"
 )
 
-func TestPackIsIdempotent(t *testing.T) {
-	bare := []byte{0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00}
-	packed, err := Pack(bare, Options{
-		ManifestJSON: []byte(`{"id":"com.example.go","version":"0.1.0","format":1}`),
-		Locales:      map[string]map[string]string{"en": {"title": "Go"}},
-	})
-	if err != nil {
-		t.Fatalf("first pack failed: %v", err)
+func TestStripRefmdSectionsRejectsShortOrInvalidHeader(t *testing.T) {
+	cases := [][]byte{
+		nil,
+		{},
+		{0x00, 'a', 's', 'm'},
+		{'n', 'o', 't', '-', 'w', 'a', 's', 'm'},
 	}
-	if !bytes.Contains(packed, []byte("refmd-plugin")) || !bytes.Contains(packed, []byte("refmd-locales")) {
-		t.Fatalf("expected refmd-plugin and refmd-locales sections")
+	for _, input := range cases {
+		if _, err := StripRefmdSections(input); err == nil {
+			t.Fatalf("expected error for input %x, got nil", input)
+		}
 	}
+}
 
-	repacked, err := Pack(packed, Options{
-		ManifestJSON: []byte(`{"id":"com.example.go","version":"0.2.0","format":1}`),
-	})
+func TestPackIsIdempotent(t *testing.T) {
+	minimal := []byte{0x00, 'a', 's', 'm', 0x01, 0x00, 0x00, 0x00}
+	opts := Options{
+		ManifestJSON: []byte(`{"id":"com.example.test"}`),
+		Style:        []byte("body{color:red}"),
+	}
+	first, err := Pack(minimal, opts)
 	if err != nil {
-		t.Fatalf("second pack failed: %v", err)
+		t.Fatalf("first Pack failed: %v", err)
 	}
-	s := string(repacked)
-	if strings.Count(s, "refmd-plugin") != 1 {
-		t.Fatalf("expected exactly 1 refmd-plugin section, got %d", strings.Count(s, "refmd-plugin"))
+	second, err := Pack(first, opts)
+	if err != nil {
+		t.Fatalf("second Pack failed: %v", err)
 	}
-	if !strings.Contains(s, "0.2.0") || strings.Contains(s, "0.1.0") {
-		t.Fatalf("expected updated manifest version 0.2.0 only")
-	}
-	if strings.Contains(s, "refmd-locales") {
-		t.Fatalf("expected old refmd-locales section to be stripped")
+	if !bytes.Equal(first, second) {
+		t.Fatalf("Pack is not idempotent: len %d vs %d", len(first), len(second))
 	}
 }

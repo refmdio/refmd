@@ -7,35 +7,39 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-base64ct = { version = "1.8.3", features = ["alloc"] }
+base64ct.workspace = true
 quick-xml = "0.42.0"
-serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.154"
+serde.workspace = true
+serde_json.workspace = true
 wasmparser = { version = "0.264.0", default-features = false, features = ["std"] }
 
 # Desktop clients run plugins in Wasmtime; the web client uses the browser's
 # WebAssembly engine (docs/plugins.md, section 6).
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-getrandom = "0.4.4"
-wasmtime = { version = "51.0.1", default-features = false, features = ["cache", "cranelift", "parallel-compilation", "runtime", "std"] }
+getrandom = { version = "0.4.4", optional = true }
+wasmtime = { version = "51.0.1", default-features = false, features = ["cache", "cranelift", "parallel-compilation", "runtime", "std"], optional = true }
 # The local time zone a plugin asks for (`time.offset`).
-jiff = "1.1.0"
+jiff = { version = "1.1.0", optional = true }
 
 # The web client's plugin worker (src/worker.rs), a Rekindle worker built from
 # the `plugin-worker` binary.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-js-sys = { version = "0.3.107", optional = true }
-wasm-bindgen = { version = "=0.2.130", optional = true }
-wasm-bindgen-futures = { version = "0.4.80", optional = true }
-web-sys = { version = "0.3.107", optional = true, features = [
+js-sys = { workspace = true, optional = true }
+wasm-bindgen = { workspace = true, optional = true }
+wasm-bindgen-futures = { workspace = true, optional = true }
+web-sys = { workspace = true, optional = true, features = [
     "Crypto",
     "DedicatedWorkerGlobalScope",
     "MessageEvent",
     "WorkerGlobalScope",
     "WorkerLocation",
+    "XmlHttpRequest",
+    "XmlHttpRequestResponseType",
 ] }
 
 [features]
+default = ["native-runtime"]
+native-runtime = ["dep:getrandom", "dep:wasmtime", "dep:jiff"]
 plugin-worker = ["dep:js-sys", "dep:wasm-bindgen", "dep:wasm-bindgen-futures", "dep:web-sys"]
 
 [[bin]]
@@ -45,13 +49,6 @@ required-features = ["plugin-worker"]
 
 [dev-dependencies]
 wat = "1.264.0"
-
-[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
-futures = "0.3.34"
-refmd-git-transport = { path = "../git-transport", features = ["tls-http"] }
-tokio = { version = "1", features = ["rt", "net", "io-util"] }
-tokio-tungstenite = "0.30.0"
-url = "2.5.9"
 
 [lints]
 workspace = true

@@ -5,8 +5,16 @@ package pack
 import (
 	"encoding/json"
 	"errors"
-	"strings"
 )
+
+func isRefmdSection(name string) bool {
+	switch name {
+	case "refmd-plugin", "refmd-templates", "refmd-style", "refmd-locales", "refmd-script":
+		return true
+	default:
+		return false
+	}
+}
 
 // Options configures the custom sections to append to a WebAssembly module.
 type Options struct {
@@ -65,6 +73,9 @@ func decodeLEB128(src []byte, offset int) (uint32, int, error) {
 // StripRefmdSections removes any existing `refmd-*` custom sections from `wasm`
 // so repeated calls to Pack are idempotent.
 func StripRefmdSections(wasm []byte) ([]byte, error) {
+	if len(wasm) < 8 || wasm[0] != 0x00 || wasm[1] != 'a' || wasm[2] != 's' || wasm[3] != 'm' {
+		return nil, errors.New("invalid WebAssembly module header")
+	}
 	out := make([]byte, 0, len(wasm))
 	out = append(out, wasm[:8]...)
 	offset := 8
@@ -85,7 +96,7 @@ func StripRefmdSections(wasm []byte) ([]byte, error) {
 			nameLen, nameStart, err := decodeLEB128(wasm, payloadStart)
 			if err == nil && nameStart+int(nameLen) <= sectionEnd {
 				name := string(wasm[nameStart : nameStart+int(nameLen)])
-				if strings.HasPrefix(name, "refmd-") {
+				if isRefmdSection(name) {
 					keep = false
 				}
 			}

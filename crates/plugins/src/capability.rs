@@ -32,63 +32,24 @@ impl Capability {
                 host.to_ascii_lowercase()
             )));
         }
-        if let Some(rest) = url.strip_prefix("ssh://") {
-            let authority = rest.split(['/', '?', '#']).next()?;
-            let host_port = authority.rsplit_once('@').map_or(authority, |(_, hp)| hp);
-            if host_port.is_empty() {
-                return None;
-            }
-            let (host, port) = match host_port.rsplit_once(':') {
-                Some((h, p)) => (h, p.parse::<u16>().ok()?),
-                None => (host_port, 22),
-            };
-            return Self::ssh_for(host, port);
-        }
         None
     }
 
-    /// The capability needed to connect via SSH to `host:port`.
-    pub fn ssh_for(host: &str, port: u16) -> Option<Self> {
-        let host = host.trim().to_ascii_lowercase();
-        if host.is_empty() || port == 0 || !is_valid_host_name(&host) {
-            return None;
-        }
-        if port == 22 {
-            Some(Self::Network(format!("ssh://{host}")))
-        } else {
-            Some(Self::Network(format!("ssh://{host}:{port}")))
-        }
-    }
-
-    /// The network capability for an origin that a user entered, as an
-    /// origin or as any URL of it, such as `https://git.example.com/team/x`,
-    /// `ssh://git@github.com/team/x.git`, or `git@github.com:team/x.git`.
+    /// The network capability for an HTTPS origin that a user entered, as an
+    /// origin or as any URL of it, such as `https://api.example.com/v1`.
     pub fn user_origin(input: &str) -> Option<Self> {
         let input = input.trim();
-        if let Some(capability) = Self::network_for(input) {
-            let Self::Network(origin) = &capability else {
-                return None;
-            };
-            if let Some(host) = origin.strip_prefix("https://") {
-                let (name, port) = match host.rsplit_once(':') {
-                    Some((name, port)) => (name, Some(port)),
-                    None => (host, None),
-                };
-                let valid_port =
-                    port.is_none_or(|port| port.parse::<u16>().is_ok_and(|port| port > 0));
-                return (is_valid_host_name(name) && valid_port).then_some(capability);
-            }
-            return Some(capability);
-        }
-        // SCP-style SSH URL: `[user@]host:path`
-        if !input.contains("://")
-            && let Some((lhs, rhs)) = input.split_once(':')
-            && !rhs.is_empty()
-        {
-            let host = lhs.rsplit_once('@').map_or(lhs, |(_, h)| h);
-            return Self::ssh_for(host, 22);
-        }
-        None
+        let capability = Self::network_for(input)?;
+        let Self::Network(origin) = &capability else {
+            return None;
+        };
+        let host = origin.strip_prefix("https://")?;
+        let (name, port) = match host.rsplit_once(':') {
+            Some((name, port)) => (name, Some(port)),
+            None => (host, None),
+        };
+        let valid_port = port.is_none_or(|port| port.parse::<u16>().is_ok_and(|port| port > 0));
+        (is_valid_host_name(name) && valid_port).then_some(capability)
     }
 }
 
@@ -210,18 +171,6 @@ mod tests {
         assert!(
             !Grants::default()
                 .exposes_documents_with(&Capability::Network("https://example.com".into()))
-        );
-        assert_eq!(
-            Capability::user_origin("git@github.com:org/notes.git"),
-            Some(Capability::Network("ssh://github.com".into()))
-        );
-        assert_eq!(
-            Capability::user_origin("ssh://git@git.example.com:2222/org/notes.git"),
-            Some(Capability::Network("ssh://git.example.com:2222".into()))
-        );
-        assert_eq!(
-            Capability::try_from("network:ssh://github.com".to_owned()),
-            Ok(Capability::Network("ssh://github.com".into()))
         );
     }
 }
