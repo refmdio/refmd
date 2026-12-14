@@ -1,34 +1,34 @@
-# Git Synchronization Plugin
+# Git Synchronization
 
-The official Git plugin, `org.refmd.git`, synchronizes the Markdown documents
-of a workspace with a branch of a Git repository over HTTPS (requirement
-F-EXT-3). It runs inside the client like any plugin ([Plugins](../plugins.md)),
-so a repository receives plaintext only from devices on which a user has
-granted the plugin access to the documents and to the repository's server.
+Git synchronization is a built-in client feature (`Settings → Features → Git
+synchronization`, implemented natively in `crates/git-sync` and
+`crates/git-transport`) that synchronizes the Markdown documents of a workspace
+with a branch of a Git repository over HTTPS or SSH (requirement F-EXT-3). It
+runs inside the client—using direct PQC TLS 1.3 / SSHv2 on desktop and an
+on-demand WebAssembly worker over RefMD's zero-knowledge tunnel relay on the
+web—so a repository receives plaintext only from devices where a user has
+enabled and configured Git synchronization for that workspace.
 
-## 1. Capabilities
+## 1. Access & Privacy Model
 
-| Capability | Used for |
+| Scope | Used for |
 | --- | --- |
-| `documents:read` | Reading the documents to commit |
-| `documents:write` | Applying changes made in the repository |
-| `credentials` | Keeping the repository's token or password on the device |
-| `notifications` | Reporting conflicts, documents deleted in the repository, and failures |
-| `network:{origin}` | Talking to the repository's server, such as `network:https://github.com` |
+| Workspace documents | Reading Markdown documents to commit and applying changes pulled from the repository |
+| Device-local credentials | Keeping repository tokens, passwords, and SSH keys encrypted on the device (`workspace:{workspace}`) |
+| Remote repository transport | Connecting directly (desktop) or through the zero-knowledge relay (web) to the configured Git host |
 
-The manifest declares `network:user`, because the repository's server is the
-user's choice. The user grants the origin of the repository URL, its scheme,
-host, and port, which the configuration dialog shows ([Plugins](../plugins.md),
-section 3). Granting it together with `documents:read` sends document
-plaintext to that server (threat model, N13).
+The repository URL, branch, folder, and user name are kept in workspace
+settings, while credentials and SSH private keys stay on the device where they
+were entered. Enabling Git synchronization sends document plaintext to the
+configured Git server (threat model, N13).
 
 ## 2. Configuration
 
-The command **Git: Configure synchronization** (and the right-sidebar **Git**
-panel) opens the configuration view for the active workspace, showing the
-connection status, `HEAD` commit hash, tracked/excluded counts, synced files
-list, and actions (**Sync now**, **Test connection**, **Save**, **Forget
-secret**, **Re-export excluded notes**), with these fields:
+Open **Settings → Features → Git synchronization** (or run **Git: Configure
+synchronization** / click the Git ribbon button) to configure the active
+workspace, inspect connection status, `HEAD` commit hash, tracked/excluded
+counts, and synced files, and run **Sync now**, **Test connection**, **Save**,
+**Forget secret**, or **Re-export excluded notes**:
 
 | Field | Meaning |
 | --- | --- |

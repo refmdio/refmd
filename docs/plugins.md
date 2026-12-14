@@ -501,7 +501,7 @@ markup that is not well formed, and the client draws these elements:
 | Links | `a` | Section 5.8 |
 | Images | `img`, `svg` | Section 5.8 |
 | Menus and popovers | `refmd-menu`, and any element with `popover` | Section 5.4 |
-| Client parts | `refmd-icon`, `refmd-markdown`, `refmd-list`, `refmd-editor`, `refmd-timer`, `refmd-clock`, `refmd-canvas` | Section 5.7 |
+| Client parts | `refmd-icon`, `refmd-markdown`, `refmd-list`, `refmd-timer`, `refmd-clock` | Section 5.7 |
 
 Other elements are drawn as their content. `script`, `style`, `iframe`,
 `object`, `embed`, `video`, `audio`, and `canvas` elements are left out with
@@ -548,7 +548,8 @@ What the user does in a view is sent to the plugin as `view.event`, with
 | `toggle` | A `details` element opens or closes | `details` whose `data-events` has `toggle` | `true` when open |
 | `visible` | The element is scrolled into view | Elements whose `data-events` has `visible` | `null` |
 | `end` | A countdown reaches zero | `refmd-timer` | `null` |
-| `shapes` | A stroke or a move on a drawing surface ends | `refmd-canvas` | `{"added", "changed", "removed"}` (section 5.10) |
+| `pointerdown`, `pointermove`, `pointerup` | Pointer interaction on the element (`pointermove` coalesced per frame) | Elements whose `data-events` names them | `{"x", "y", "button"}` (element-local coordinates) |
+| `wheel` | Scroll/zoom wheel input over the element (coalesced per frame) | Elements whose `data-events` has `wheel` | `{"x", "y", "dx", "dy"}` (element-local coordinates) |
 
 `target` is the element's `id`; an element without one sends nothing.
 `fields` holds the value of every field of the view whose value changed since
@@ -636,11 +637,9 @@ These elements are parts the client draws itself:
 | --- | --- | --- |
 | `refmd-icon` | `name`, a Lucide icon of the clients' set (section 4); `label`, optional | An icon in the color of the text around it, named by `label` for screen readers, or decorative without it |
 | `refmd-markdown` | `document`, optional, the document its links and attachments belong to; `marks`, optional, a regular expression, with `mark-class`; `data-events="checkbox dblclick"` | Markdown, the element's text, drawn as the client draws the view of a document. Text matching `marks`, outside code and URLs/links, is drawn with the class `mark-class`, and, when the element has an `id`, a click on it sends a `click` event whose `target` is the element's `id` and whose `value` is the matched text, as for tags in an entry. With `data-events="checkbox"`, clicking a task-list checkbox sends a `checkbox` event with `{"index", "checked"}`. |
-| `refmd-list` | `items`, the name of an array in the data; `template`; `key`, the name of each item's identifier | A long list, drawn as it is scrolled: the client fills `template` with each item it shows, as the variable `item`, so that a list of thousands of items costs only what is visible. Updates add, replace, and remove items by their key (section 5.9) |
-| `refmd-editor` | `document`, a document the plugin may read; or `id` and `value`, a field | The client's Markdown editor: of a document, with collaboration, or as a field whose value is Markdown, which sends `change` and `input` as other fields |
+| `refmd-list` | `items`, the name of an array in the data; `template`; `key`, the name of each item's identifier | A long list, drawn as it is scrolled: the client fills `template` with each item it shows, as the variable `item`, so that a list of thousands of items costs only what is visible. Updates add, replace, and remove items by their key (section 5.9). Views that embed a `refmd-list` declare `overflow-y: hidden` on their root container when they want the list itself to own vertical scrolling. |
 | `refmd-timer` | `from` or `until`, a time in milliseconds since 1970-01-01T00:00:00Z; `format`, `strftime` fields | The time elapsed since `from`, or left until `until`, updated by the client every second; it sends `end` when a countdown reaches zero |
 | `refmd-clock` | `format` | The local time, updated by the client |
-| `refmd-canvas` | Section 5.10 | A drawing surface |
 
 Regular expressions are those of Rust's `regex` crate, which run in time
 linear in the text, at most 1 KiB long.
@@ -651,10 +650,10 @@ linear in the text, at most 1 KiB long.
   identifier, which opens it, or an `https:` address of an origin the plugin
   was granted, which opens after the user confirms it, as other links do
   (threat model, C11). Other addresses are refused. Inside `refmd-markdown`
-  rendered by official bundled document-type plugins for a user document
-  (such as Journal, Slides, or Canvas), links follow the standard document
-  policy (confirmation dialog for `http`/`https`/`mailto`, `[[wikilinks]]`,
-  and attachments of the open document).
+  rendered by any plugin (preinstalled or third-party) for a document it has
+  read access to, links follow the same standard document policy (confirmation
+  dialog for `http`/`https`/`mailto`, `[[wikilinks]]`, and attachments of the
+  open document).
 - **Images.** `src` is a `data:` URL of a PNG, JPEG, GIF, WebP, or SVG image,
   or `attachment:` followed by an attachment of a document the plugin may
   read; `svg` elements are inline SVG. The client never fetches an image from
@@ -695,27 +694,14 @@ loses nothing; updates draw less, which matters for large views.
 background task fetched new data, a `documents.changed` event changed what a
 view of all documents shows, or an event of one view changes another.
 
-### 5.10 Drawing surface
+### 5.10 Interactive 2D surfaces
 
-`refmd-canvas` is an infinite canvas and drawing surface, such as a whiteboard
-or a JSON Canvas board. It supports two modes (and both together):
-
-- **JSON Canvas mode (`nodes`, `edges`, `editable`):** `nodes` and `edges`
-  name arrays in the data following JSON Canvas 1.0 (`text` Markdown cards,
-  `file` workspace document cards, and `group` containers that carry nested
-  nodes, connected by cubic Bezier `edges` with side handles, directional
-  arrows, colors, and labels). The client handles pan/zoom (wheel/pinch and
-  fit-to-view), double-click card creation and inline editing, 8-direction
-  resizing, box marquee and `Shift`-click multi-selection, smart snap guides,
-  alignment/distribution, undo/redo, and copy/paste locally, emitting atomic
-  `board` events (`{"nodes", "edges", "shapes"}`), `open-file`, and
-  `request-add-file`.
-- **Freehand shapes (`shapes`, `tools`):** `shapes` names an array of vector
-  shapes (`path`, `line`, `arrow`, `rect`, `ellipse`, `text`, or `image`),
-  and `tools` lists tools (`select`, `pan`, `pen`, `line`, `arrow`, `rect`,
-  `ellipse`, `text`, `eraser`). In shapes-only mode it emits `shapes` delta
-  events (`{"added", "changed", "removed"}`). Shapes with text are read by
-  screen readers in their order.
+Plugins build interactive 2D surfaces—such as whiteboards, node graphs, or
+JSON Canvas boards—from standard public primitives: positioned HTML containers
+(`position: absolute`), inline `<svg>` layers, `<refmd-markdown>` cards, and
+element-local `data-events="pointerdown pointermove pointerup wheel"` events
+(section 5.4). Preinstalled and third-party plugins use the exact same surface
+primitives and public SDK; there is no canvas-specific host widget.
 
 ### 5.11 Accessibility
 
@@ -1196,21 +1182,21 @@ offers to save it or open it in another application.
 
 ## 8. Installation
 
-- **Official plugins** are bundled with the clients and updated with the client:
+- **Preinstalled plugins** are bundled with the clients and run under the exact
+  same runtime, capability, and security rules as third-party plugins:
   - Personal-scope defaults: `org.refmd.mermaid` (Mermaid diagram renderer),
     `org.refmd.math` (LaTeX math renderer), `org.refmd.pdf` (in-app PDF
-    attachment viewer).
+    attachment viewer), `org.refmd.converter` (document import/export).
   - Workspace-scope defaults (enabled): `org.refmd.slides` (Markdown slide deck
     preview), `org.refmd.journal` (timestamped micro-journal timeline;
     [Journal](plugins/journal.md)), `org.refmd.bases` (Table/Cards/Kanban
     database views over front matter and tags), `org.refmd.canvas` (infinite
-    whiteboard with cards, groups, arrows, and freehand vector shapes).
-  - Workspace-scope default (disabled): `org.refmd.git` (bidirectional HTTPS
-    Git repository sync; [Git](plugins/git.md)).
-  Separately, the client ships eleven toggleable built-in features (Core
-  Plugins: backlinks, outgoing links, outline, hover page preview, front-matter
-  properties, bookmarks, daily notes, note composer, slash commands, templates,
-  and workspace presets) in Settings → Core plugins. The desktop client
+    whiteboard built on standard SVG, positioned cards, and pointer events).
+  Separately, the client ships toggleable built-in **Features** (backlinks,
+  outgoing links, outline, hover page preview, front-matter properties,
+  bookmarks, daily notes, note composer, slash commands, templates, workspace
+  presets, Neovim mode, and Git repository synchronization; [Git](plugins/git.md))
+  in Settings → Features. The desktop client
   embeds the modules built in `plugins/` (`cargo build --release --target
   wasm32-wasip1`) when they exist at build time. Otherwise, and
   when `REFMD_PLUGIN_DIR` names a directory, it reads them at run time. A
@@ -1363,12 +1349,12 @@ named beside it.
 
 | Kind of plugin | Built with |
 | --- | --- |
-| A whiteboard of drawings and diagrams kept in a document | A document type with `refmd-canvas`; embedded in other documents with a renderer |
+| A whiteboard of drawings and diagrams kept in a document | A document type with `<svg>`, positioned cards, and `pointerdown`/`pointermove`/`pointerup`/`wheel` events; embedded in other documents with a renderer |
 | Templates that fill new documents and are inserted on request, with questions | `document.created`, commands, choices, insertions |
 | Queries that list documents and tasks by their metadata, in code blocks and in the text | Renderers answering views, inline parts, `documents.query`, `documents.changed` |
 | Tasks across documents, with due dates and recurrence | `documents.query` (`tasks`), renderers, decorations, keys, a view of its own |
 | Conversation with a language model about the open document, through a server the user chooses | A view in the right sidebar, `network:user`, commands, insertions |
-| Synchronization with a Git repository | Background tasks, `network:user`, `documents:read` and `documents:write` ([Git](plugins/git.md)) |
+| Synchronization with external HTTP APIs | Background tasks, `network:user`, `documents:read` and `documents:write` (Git sync itself is a built-in feature; [Git](plugins/git.md)) |
 | Table editing in plain Markdown, moving between cells with Tab and Enter | Keys in the `table` context, decorations |
 | Outlining: moving list items and their children with keys, folding | Keys in the `list` context |
 | Expanding typed shortcuts in mathematics | Keys in the `math` context, widgets |
@@ -1402,7 +1388,7 @@ named beside it.
 | Banners, breadcrumbs, and toolbars above documents | Document headers |
 | Grammar and spelling checks with suggestions | Decorations with `id`, `decoration.activate`, `network:{origin}` |
 | Charts, statistics, and records of values across documents | Renderers, `documents.query` |
-| Maps with markers | `refmd-canvas` with images of map tiles the plugin fetches |
+| Maps with markers | Positioned containers, inline `<svg>`, and `pointerdown`/`pointermove`/`pointerup`/`wheel` events with map tiles the plugin fetches |
 | Countdown timers and time tracking | `refmd-timer`, plugin data, notifications |
 | Reminders of tasks | Background tasks, `documents.query`, notifications |
 | Text recognition in images and PDF attachments | `attachment.get`, within the CPU time of background tasks |
@@ -1418,9 +1404,10 @@ Synchronization and backup are the client's own, end-to-end encrypted
 (F-EDIT-1, requirement 2.4); theme settings are the themes' (F-APP-3).
 
 In the web client, a plugin reaches only servers that allow it by CORS, so
-that synchronization with most Git hosts and reading calendars from most
-services need the desktop client, and background tasks run only while the
-workbench is open in a tab (section 8).
+that reading calendars or APIs without CORS headers needs the desktop client,
+and background tasks run only while the workbench is open in a tab (section 8).
+Built-in Git synchronization is unaffected because it uses RefMD's own
+post-quantum transport and zero-knowledge relay ([Git](plugins/git.md)).
 
 ## 11. Rationale
 

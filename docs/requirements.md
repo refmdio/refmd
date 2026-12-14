@@ -276,7 +276,7 @@ current browser on the same hardware, with a network round-trip time of at most
 
 ### 2.8 Technology and Licensing
 
-- The server is written in Elixir with Phoenix and Ash, and stores data in
+- The server is written in Elixir with Phoenix and Ecto, and stores data in
   PostgreSQL. The clients are written in Rust, and the desktop and web
   interfaces use GPUI and GPUI Kit.
 - One Rust core implements cryptography, canonical encoding, verification, and

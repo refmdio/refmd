@@ -18,7 +18,7 @@ pinned in the lock files of the repository.
         ┌───────────────┴──┐   ┌─────────┴────────┐  ┌───┴──────────────┐
         │ Desktop client   │   │ Web client       │  │ Server           │
         │ GPUI + GPUI Kit  │   │ GPUI + GPUI Kit  │  │ Elixir · Phoenix │
-        │ Command-line     │   │ in the browser   │  │ Ash · PostgreSQL │
+        │ Command-line     │   │ in the browser   │  │ Ecto · PostgreSQL│
         └──────────────────┘   └──────────────────┘  └──────────────────┘
 ```
 
@@ -40,13 +40,14 @@ pinned in the lock files of the repository.
 | --- | --- |
 | Language and runtime | Elixir on Erlang/OTP 29 or later, built with OpenSSL 3.5 or later for ML-DSA |
 | Web framework | Phoenix, served by Bandit |
-| Domain and data layer | Ash with AshPostgres |
+| Data layer | Ecto with PostgreSQL |
 | Database | PostgreSQL 19 or later |
 | Real-time transport | Phoenix Channels |
 | Background jobs | Oban |
 | Object storage | S3-compatible storage, or the local file system for single-node deployments |
 | Email | Swoosh |
-| Password, OpenID Connect, and GitHub login | AshAuthentication |
+| Password login | Ecto and Argon2id, with signed session tokens stored in PostgreSQL |
+| OpenID Connect and GitHub login | Assent (`Assent.Strategy.OIDC` and `Assent.Strategy.Github`) |
 | Email and operator one-time login codes | Implemented in the server, stored as HMAC-SHA256 values |
 | Passkey login | WebAuthn through Wax |
 | Native and command-line client login | OAuth 2.0 authorization code flow with PKCE through the system browser (RFC 8252), provided by Attesto Phoenix, with access tokens signed with ML-DSA-87 |
@@ -54,8 +55,8 @@ pinned in the lock files of the repository.
 | Rust core binding | Rustler (compiled from source as a NIF) |
 
 Accounts, login, OAuth, access control, storage, real-time relay, background
-jobs, and administration are implemented in Elixir. Access control is expressed
-as Ash policies over the authorization state that the core has evaluated.
+jobs, and administration are implemented in Elixir contexts using Ecto over
+PostgreSQL and the authorization state that the Rust core has evaluated.
 
 NIF calls that can take longer than one millisecond run on dirty schedulers.
 A failure inside the core is returned to Elixir as an error and never
@@ -113,8 +114,8 @@ command is listed in a command palette, and its keyboard shortcut can be
 changed. The workbench matches shortcuts itself, before GPUI's key bindings, so
 a shortcut that is changed or removed stops working at once. The layout of the
 panes and tabs and zoom remain device-local settings, while personal
-preferences (such as keyboard shortcuts, default open mode, bookmarks, core
-plugins, Neovim configuration, appearance, and language) are synchronized
+preferences (such as keyboard shortcuts, default open mode, bookmarks,
+built-in features, Neovim configuration, appearance, and language) are synchronized
 end-to-end encrypted across the account's full devices. The carets and
 selections of others who have a document open are drawn in their colors, from
 encrypted presence messages ([Synchronization and Server API](sync.md), section

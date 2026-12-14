@@ -85,7 +85,7 @@ changes. If the request is denied, the client tells the user what may be lost.
 | Search | A full-text index of titles, bodies, and tags, with the trigram tokenizer, and the documents changed since they were indexed |
 | Outbox | Submissions that await the server's reply, in their exact bytes |
 | Attachments | Encrypted chunks, decrypted when displayed |
-| Device settings | Installed plugins and their grants, window layout, text size/zoom, attachment cache size limit, member addresses, verified members and identity keys, and encrypted copies of synchronized account preferences (`bookmarks`, `open_mode`, `keymap`, `core_plugins`, `nvim_*`, `appearance`, `language`) with per-key LWW timestamps |
+| Device settings | Installed plugins and their grants, window layout, text size/zoom, attachment cache size limit, member addresses, verified members and identity keys, and encrypted copies of synchronized account preferences (`bookmarks`, `open_mode`, `keymap`, `features`, `nvim_*`, `appearance`, `language`) with per-key LWW timestamps |
 
 Decrypted document text exists only inside the encrypted database and in
 memory.
