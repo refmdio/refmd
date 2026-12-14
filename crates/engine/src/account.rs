@@ -38,22 +38,10 @@ pub struct CreatedAccount {
 const KEM: KemSuite = KemSuite::MlKem1024HkdfSha384Aes256Gcm;
 const SIGNATURE: SignatureSuite = SignatureSuite::MlDsa87;
 
-/// Creates a new account with this device as its first full device, stores
-/// the device keys and account secrets, and queues the account's first
-/// records and recovery backup in the outbox.
+#[cfg(test)]
 pub fn create_account(store: &mut Store, created: Timestamp) -> Result<CreatedAccount, Error> {
-    create_account_named(store, "", created)
-}
-
-/// Creates an account like [`create_account`], naming this device
-/// `description` in its certificate, as an enrollment request would.
-pub fn create_account_named(
-    store: &mut Store,
-    description: &str,
-    created: Timestamp,
-) -> Result<CreatedAccount, Error> {
     let recovery = RecoveryKey::generate()?;
-    create_account_with_recovery(store, description, recovery, created)
+    create_account_with_recovery(store, "", recovery, created)
 }
 
 /// Creates an account using a caller-generated `recovery` key so the user can

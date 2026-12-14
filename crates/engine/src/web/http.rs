@@ -3,10 +3,9 @@
 //! bounds, account lookup and invitations (section 11.3), and attachment
 //! chunks (section 12).
 
-use base64ct::{Base64, Base64Unpadded, Encoding};
 use js_sys::Reflect;
 use refmd_protocol::sync::ObjectBatch;
-use refmd_protocol::wire::{Id, decode};
+use refmd_protocol::wire::Id;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{Request, RequestCredentials, RequestInit, Response};
@@ -14,6 +13,44 @@ use zeroize::Zeroizing;
 
 use super::keys::describe;
 use super::messages::{decode_id, encode_id};
+use crate::api_client::{self, ApiError, ApiTransport, RawResponse};
+
+/// Browser cookie-authenticated transport for [`crate::api_client`].
+pub struct WebTransport;
+
+impl ApiTransport for WebTransport {
+    type Error = TokenError;
+
+    async fn request(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<(&str, &[u8])>,
+    ) -> Result<RawResponse, TokenError> {
+        let reply = request(method, path, body).await?;
+        Ok(RawResponse {
+            status: reply.status,
+            body: reply.body,
+        })
+    }
+}
+
+pub(super) fn map_token_error(error: ApiError<TokenError>) -> TokenError {
+    match error {
+        ApiError::Transport(err) => err,
+        ApiError::Server(status) => TokenError::Server(status),
+        ApiError::Code(code) | ApiError::Publication(code) => TokenError::Network(code),
+    }
+}
+
+pub(super) fn map_web_ui_error(error: ApiError<TokenError>) -> String {
+    match error {
+        ApiError::Publication(reason) => {
+            format!("The server refused the publication ({reason}).")
+        }
+        other => other.into_ui_error(|status| format!("The server answered with status {status}.")),
+    }
+}
 
 /// A credential for the server's socket.
 pub struct SocketToken {
@@ -208,114 +245,26 @@ pub async fn lookup_account(
         String::from(js_sys::encode_uri_component(email.trim())),
         encode_id(&workspace)
     );
-    let reply = request("GET", &query, None).await?;
-    if reply.status == 404 {
-        return Ok(None);
-    }
-    let status = reply.status;
-    let json = reply
-        .json()
-        .filter(|_| status == 200)
-        .ok_or(TokenError::Server(status))?;
-    let account = json["account"]
-        .as_str()
-        .and_then(decode_id)
-        .ok_or(TokenError::Server(status))?;
-    let log = json["log"].as_str().unwrap_or("");
-    let bytes = Base64::decode_vec(log)
-        .or_else(|_| Base64Unpadded::decode_vec(log))
-        .map_err(|_| TokenError::Server(status))?;
-    let batch = decode(&bytes).map_err(|_| TokenError::Server(status))?;
-    Ok(Some((account, batch)))
+    api_client::lookup_account_path(&WebTransport, &query)
+        .await
+        .map_err(map_token_error)
 }
 
 /// Hands the server a signed invitation of an address without an account,
 /// which it holds and emails (sync, section 11.3).
 pub async fn invite(invitation: &refmd_protocol::sync::Invitation) -> Result<(), TokenError> {
-    let body = invitation_body(invitation).to_string();
-    let reply = request(
-        "POST",
-        "/api/invitations",
-        Some(("application/json", body.as_bytes())),
-    )
-    .await?;
-    if (200..300).contains(&reply.status) {
-        Ok(())
-    } else {
-        Err(TokenError::Server(reply.status))
-    }
+    api_client::submit_invitation(&WebTransport, invitation)
+        .await
+        .map_err(map_token_error)
 }
 
-pub use refmd_web_api::AuthMethods;
+pub use refmd_model::AuthMethods;
 
 /// Fetches the signed-in user's configured and available sign-in methods.
 pub async fn auth_methods() -> Result<AuthMethods, TokenError> {
-    let reply = request("GET", "/api/account/auth", None).await?;
-    let status = reply.status;
-    let json = reply
-        .json()
-        .filter(|_| status == 200)
-        .ok_or(TokenError::Server(status))?;
-    Ok(crate::channel_wire::parse_auth_methods(&json))
-}
-
-/// Sets or changes the signed-in user's password. Returns a structured error
-/// code (e.g. `"current_password_invalid"`, `"password_too_short"`,
-/// `"password_mismatch"`) on validation failure.
-pub async fn set_password(
-    current_password: Option<&str>,
-    reset_code: Option<&str>,
-    password: &str,
-    password_confirmation: &str,
-) -> Result<(), String> {
-    let mut body = serde_json::json!({
-        "password": password,
-        "password_confirmation": password_confirmation,
-    });
-    if let Some(current) = current_password {
-        body["current_password"] = serde_json::Value::String(current.to_owned());
-    }
-    if let Some(code) = reset_code {
-        body["reset_code"] = serde_json::Value::String(code.to_owned());
-    }
-    json_action("POST", "/api/account/password", Some(&body)).await
-}
-
-pub async fn json_action(
-    method: &str,
-    path: &str,
-    body: Option<&serde_json::Value>,
-) -> Result<(), String> {
-    let bytes = body
-        .map(serde_json::to_vec)
-        .transpose()
-        .map_err(|error| error.to_string())?;
-    let payload = bytes.as_deref().map(|slice| ("application/json", slice));
-    let reply = request(method, path, payload)
+    api_client::auth_methods(&WebTransport)
         .await
-        .map_err(|error| error.to_string())?;
-    if (200..300).contains(&reply.status) {
-        return Ok(());
-    }
-    if let Some(code) = reply
-        .json()
-        .and_then(|json| json["error"].as_str().map(str::to_owned))
-    {
-        return Err(code);
-    }
-    Err(TokenError::Server(reply.status).to_string())
-}
-
-/// The body of an invitation request (sync, section 11.3): the workspace,
-/// whose managers the server checks the caller against, and the signed
-/// invitation, both in base64url without padding.
-pub(crate) fn invitation_body(invitation: &refmd_protocol::sync::Invitation) -> serde_json::Value {
-    serde_json::json!({
-        "workspace": encode_id(&invitation.tbs.workspace),
-        "invitation": base64ct::Base64UrlUnpadded::encode_string(
-            &refmd_protocol::wire::encode(invitation)
-        ),
-    })
+        .map_err(map_token_error)
 }
 
 /// The invitations the server holds for a workspace, as (email, signed
@@ -323,35 +272,9 @@ pub(crate) fn invitation_body(invitation: &refmd_protocol::sync::Invitation) -> 
 pub async fn held_invitations(
     workspace: Id,
 ) -> Result<Vec<(String, refmd_protocol::sync::Invitation, bool)>, TokenError> {
-    let reply = request(
-        "GET",
-        &format!("/api/invitations?workspace={}", encode_id(&workspace)),
-        None,
-    )
-    .await?;
-    let status = reply.status;
-    let json = reply
-        .json()
-        .filter(|_| status == 200)
-        .ok_or(TokenError::Server(status))?;
-    Ok(json["invitations"]
-        .as_array()
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(|item| {
-                    let bytes =
-                        base64ct::Base64UrlUnpadded::decode_vec(item["invitation"].as_str()?)
-                            .ok()?;
-                    Some((
-                        item["email"].as_str()?.to_owned(),
-                        decode(&bytes).ok()?,
-                        item["accepted"].as_bool().unwrap_or(false),
-                    ))
-                })
-                .collect()
-        })
-        .unwrap_or_default())
+    api_client::held_invitations(&WebTransport, workspace)
+        .await
+        .map_err(map_token_error)
 }
 
 /// Uploads one encrypted attachment chunk (sync, section 12).
@@ -361,11 +284,7 @@ pub async fn upload_chunk(
     index: u32,
     bytes: &[u8],
 ) -> Result<(), TokenError> {
-    let path = format!(
-        "/api/workspaces/{}/attachments/{}/chunks/{index}",
-        encode_id(&workspace),
-        encode_id(&attachment)
-    );
+    let path = api_client::chunk_path(workspace, attachment, index);
     let reply = request("PUT", &path, Some(("application/octet-stream", bytes))).await?;
     if (200..300).contains(&reply.status) {
         Ok(())
@@ -380,11 +299,7 @@ pub async fn download_chunk(
     attachment: Id,
     index: u32,
 ) -> Result<Vec<u8>, TokenError> {
-    let path = format!(
-        "/api/workspaces/{}/attachments/{}/chunks/{index}",
-        encode_id(&workspace),
-        encode_id(&attachment)
-    );
+    let path = api_client::chunk_path(workspace, attachment, index);
     let reply = request("GET", &path, None).await?;
     if (200..300).contains(&reply.status) {
         Ok(reply.body)
@@ -401,11 +316,7 @@ pub async fn upload_guest_chunk(
     index: u32,
     bytes: &[u8],
 ) -> Result<(), TokenError> {
-    let path = format!(
-        "/api/guests/workspaces/{}/attachments/{}/chunks/{index}",
-        encode_id(&workspace),
-        encode_id(&attachment)
-    );
+    let path = api_client::guest_chunk_path(workspace, attachment, index);
     let reply = send_with_bearer(
         "PUT",
         &path,
@@ -427,11 +338,7 @@ pub async fn download_guest_chunk(
     attachment: Id,
     index: u32,
 ) -> Result<Vec<u8>, TokenError> {
-    let path = format!(
-        "/api/guests/workspaces/{}/attachments/{}/chunks/{index}",
-        encode_id(&workspace),
-        encode_id(&attachment)
-    );
+    let path = api_client::guest_chunk_path(workspace, attachment, index);
     let reply = send_with_bearer("GET", &path, Some(token), None).await?;
     if (200..300).contains(&reply.status) {
         Ok(reply.body)
@@ -483,16 +390,9 @@ pub async fn link_info(
         return Err(link_error(&reply));
     }
     let json = reply.json().ok_or_else(|| link_error(&reply))?;
-    let level = match json["level"].as_str() {
-        Some("view") => crate::ShareLevel::View,
-        Some("comment") => crate::ShareLevel::Comment,
-        Some("edit") => crate::ShareLevel::Edit,
-        _ => return Err(link_error(&reply)),
-    };
-    Ok(LinkInfo {
-        level,
-        expires: json["expires"].as_u64(),
-    })
+    let (level, expires) =
+        crate::channel_wire::parse_link_info(&json).ok_or_else(|| link_error(&reply))?;
+    Ok(LinkInfo { level, expires })
 }
 
 /// Registers a guest certificate with a share link and returns the guest
@@ -505,11 +405,9 @@ pub async fn register_guest(
     certificate: &[u8],
     renewal: &[u8],
 ) -> Result<Zeroizing<String>, String> {
-    use base64ct::Base64UrlUnpadded;
-    let mut body = guest_body(workspace, link, access_token);
-    body["certificate"] = Base64UrlUnpadded::encode_string(certificate).into();
-    body["renewal"] = Base64UrlUnpadded::encode_string(renewal).into();
-    let body = body.to_string();
+    let body =
+        crate::channel_wire::register_guest_body(workspace, link, access_token, certificate, renewal)
+            .to_string();
     let reply = send(
         "POST",
         "/api/guests",

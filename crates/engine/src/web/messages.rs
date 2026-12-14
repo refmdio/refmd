@@ -8,12 +8,12 @@ use crate::{Changes, Id};
 
 /// Encodes an identifier for a message.
 pub fn encode_id(id: &Id) -> String {
-    refmd_web_api::encode_id(&id.0)
+    crate::encode_id(id)
 }
 
 /// Decodes an identifier of a message.
 pub fn decode_id(text: &str) -> Option<Id> {
-    refmd_web_api::decode_id(text).map(Id)
+    crate::decode_id(text)
 }
 
 /// The message that reports a set of changes.

@@ -95,3 +95,59 @@ pub fn find_closing_ticks(bytes: &[u8], mut i: usize, to: usize, count: usize) -
     }
     None
 }
+
+/// Applies `transform` to every slice of `text` that lies outside fenced code
+/// blocks (` ``` ` / ` ~~~ `) and outside inline backtick code spans, preserving
+/// code verbatim.
+pub fn map_outside_code(text: &str, mut transform: impl FnMut(&str) -> String) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut in_fence: Option<(u8, usize)> = None;
+    for line in text.split_inclusive('\n') {
+        let content = line.strip_suffix('\n').unwrap_or(line);
+        let content = content.strip_suffix('\r').unwrap_or(content);
+        if update_fence(&mut in_fence, content) {
+            out.push_str(line);
+            continue;
+        }
+        let bytes = line.as_bytes();
+        let mut i = 0;
+        let mut plain_start = 0;
+        while i < bytes.len() {
+            if bytes[i] == b'`' {
+                let run = bytes[i..].iter().take_while(|&&b| b == b'`').count();
+                if let Some(close) = find_closing_ticks(bytes, i + run, bytes.len(), run) {
+                    if plain_start < i {
+                        out.push_str(&transform(&line[plain_start..i]));
+                    }
+                    let span_end = close + run;
+                    out.push_str(&line[i..span_end]);
+                    i = span_end;
+                    plain_start = i;
+                    continue;
+                }
+                i += run;
+            } else {
+                i += 1;
+            }
+        }
+        if plain_start < line.len() {
+            out.push_str(&transform(&line[plain_start..]));
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn map_outside_code_skips_fenced_and_inline_code() {
+        let input = "before [a](attachments/a.png)\n```md\n[b](attachments/b.png)\n```\ninline `[c](attachments/c.png)` and [d](attachments/d.png)\n";
+        let result = map_outside_code(input, |chunk| chunk.replace("attachments/", "REPLACED/"));
+        assert_eq!(
+            result,
+            "before [a](REPLACED/a.png)\n```md\n[b](attachments/b.png)\n```\ninline `[c](attachments/c.png)` and [d](REPLACED/d.png)\n"
+        );
+    }
+}

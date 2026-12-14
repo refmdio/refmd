@@ -1,15 +1,12 @@
 //! The messages between the web client's user interface, on the page's main
-//! thread, and its engine in a dedicated worker (docs/storage.md, section 3),
-//! and helpers both sides share. Messages are JSON text; identifiers are 16
-//! bytes encoded as base64url without padding.
+//! thread, and its engine in a dedicated worker (docs/storage.md, section 3).
+//! Shared domain DTOs and helpers live in `refmd-model` and are re-exported
+//! here for convenience.
 
-pub mod dto;
 pub mod rpc;
-pub mod util;
 
-pub use dto::*;
+pub use refmd_model::*;
 pub use rpc::*;
-pub use util::*;
 
 #[cfg(test)]
 mod tests {
@@ -30,22 +27,6 @@ mod tests {
         };
         let text = serde_json::to_string(&call).unwrap();
         assert_eq!(serde_json::from_str::<Call>(&text).unwrap(), call);
-    }
-
-    #[test]
-    fn identifiers_round_trip() {
-        let id = [0xfb; 16];
-        assert_eq!(encode_id(&id), "-_v7-_v7-_v7-_v7-_v7-w");
-        assert_eq!(decode_id(&encode_id(&id)), Some(id));
-        assert_eq!(decode_id("short"), None);
-    }
-
-    #[test]
-    fn splices_change_only_the_differing_span() {
-        assert_eq!(splice("abc", "abc"), None);
-        assert_eq!(splice("abc", "abXc"), Some((2, 0, "X")));
-        assert_eq!(splice("hello world", "hello"), Some((5, 6, "")));
-        assert_eq!(splice("wörld", "würld"), Some((1, 2, "ü")));
     }
 
     #[test]

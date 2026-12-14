@@ -349,8 +349,16 @@ impl Engine {
     }
 }
 
+/// A cursor or selection of another device arrived.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PresenceEvent {
+    pub workspace: Id,
+    pub resource: Id,
+    pub peer: Peer,
+}
+
 #[cfg(not(target_arch = "wasm32"))]
-pub use hub::{PresenceEvent, PresenceHub};
+pub use hub::PresenceHub;
 
 #[cfg(not(target_arch = "wasm32"))]
 mod hub {
@@ -363,7 +371,7 @@ mod hub {
     use refmd_protocol::wire::Id;
     use tokio::sync::mpsc;
 
-    use super::{Generations, Peer};
+    use super::{Generations, PresenceEvent};
     use crate::Engine;
     use crate::client::Client;
 
@@ -373,14 +381,6 @@ mod hub {
         Open(Document),
         Update(Document, usize, usize),
         Close(Document),
-    }
-
-    /// A cursor or selection of another device arrived.
-    #[derive(Clone, Debug, PartialEq, Eq)]
-    pub struct PresenceEvent {
-        pub workspace: Id,
-        pub resource: Id,
-        pub peer: Peer,
     }
 
     /// The presence of the documents this device has open: what it sends,

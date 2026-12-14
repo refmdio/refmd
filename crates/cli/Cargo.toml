@@ -11,16 +11,16 @@ name = "refmd"
 path = "src/main.rs"
 
 [dependencies]
-base64ct = { version = "1.8.3", features = ["alloc"] }
+base64ct.workspace = true
 clap = { version = "4.6.10", features = ["derive", "env"] }
 dirs = "7.0.0"
 refmd-engine = { path = "../engine", features = ["platform-keys"] }
-refmd-plugins = { path = "../plugins" }
+refmd-plugins = { path = "../plugins", default-features = false }
 refmd-protocol = { path = "../protocol" }
-serde_json = "1.0.154"
-sha2 = "0.11.3"
+serde_json.workspace = true
+sha2.workspace = true
 tempfile = "3.23.0"
-tokio = { version = "1.54.1", features = ["time"] }
+tokio = { workspace = true, features = ["time"] }
 
 [dev-dependencies]
 refmd-engine = { path = "../engine", features = ["platform-keys", "test-support"] }

@@ -818,10 +818,10 @@ impl Engine {
 impl Engine {
     /// The audit log of a workspace as the clients show it, with the names
     /// this device knows for accounts and roles.
-    pub fn audit_rows(&self, workspace: Id) -> Result<refmd_web_api::AuditLog, Error> {
-        use refmd_web_api::{AuditKind, AuditRow, encode_id};
+    pub fn audit_rows(&self, workspace: Id) -> Result<refmd_model::AuditLog, Error> {
+        use refmd_model::{AuditKind, AuditRow, encode_id};
         if !self.can_view_audit(workspace) {
-            return Ok(refmd_web_api::AuditLog::default());
+            return Ok(refmd_model::AuditLog::default());
         }
         let log = self.audit_log(workspace)?;
         let roles: BTreeMap<Id, String> = self
@@ -904,7 +904,7 @@ impl Engine {
                 }
             })
             .collect();
-        Ok(refmd_web_api::AuditLog {
+        Ok(refmd_model::AuditLog {
             permitted: true,
             rows,
             unreadable: log.unreadable as u32,

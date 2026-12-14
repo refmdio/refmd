@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use refmd_protocol::acceptance::Context;
 use refmd_protocol::account::{AccountLog, AccountRecord};
-use refmd_protocol::authorization::{Operation, ShareLevel};
+use refmd_protocol::authorization::ShareLevel;
 use refmd_protocol::keys::{
     DerivedKey, GuestCertificate, GuestCertificateContent, LinkId, LinkSecrets, derived_key,
     guest_certificate_hash, guest_profile, open_guest_keys, open_guest_profile,
@@ -28,7 +28,7 @@ use zeroize::Zeroizing;
 
 use crate::engine::Status;
 use crate::store::Store;
-use crate::{Changes, DocumentSummary, Error, Scope, counters, document, outbox, secrets};
+use crate::{Changes, DocumentSummary, Error, Scope, SearchHit, counters, document, outbox, secrets};
 
 /// The names of a guest's secrets.
 mod name {
@@ -710,26 +710,15 @@ impl GuestEngine {
     /// The accounts that the workspace's entries name and this guest does not
     /// hold a log of.
     pub fn missing_accounts(&self) -> Result<Vec<Id>, Error> {
-        let mut missing = BTreeSet::new();
+        let mut objects = Vec::new();
         for status in [Status::Accepted, Status::Pending] {
             for (_, object) in self.objects_with_status(status, Some(AUTHORIZATION_ENTRY))? {
-                if let Ok(AnyObject::AuthorizationEntry(entry)) = object.parse() {
-                    let mut accounts = vec![entry.tbs.author_account];
-                    match &entry.tbs.operation {
-                        Operation::AddMember(operation) => accounts.push(operation.account),
-                        Operation::ChangeMemberRole(operation) => accounts.push(operation.account),
-                        Operation::RemoveMember(operation) => accounts.push(operation.account),
-                        _ => {}
-                    }
-                    missing.extend(
-                        accounts
-                            .into_iter()
-                            .filter(|account| !self.accounts.contains_key(account)),
-                    );
-                }
+                objects.push(object);
             }
         }
-        Ok(missing.into_iter().collect())
+        Ok(crate::queries::missing_accounts_from(objects, |account| {
+            self.accounts.contains_key(account)
+        }))
     }
 
     /// The principals' accounts, with the number of records held of each.
@@ -790,6 +779,22 @@ impl GuestEngine {
             return Ok(Vec::new());
         }
         crate::queries::visible_documents_in(self.store.connection(), self.workspace)
+    }
+
+    /// Searches the titles, bodies, and tags of documents shared by this link
+    /// using the SQLite FTS5 trigram index shared with [`crate::Engine`].
+    pub fn search(&self, query: &str) -> Result<Vec<SearchHit>, Error> {
+        if !self.anchored {
+            return Ok(Vec::new());
+        }
+        let mut allowed = BTreeSet::new();
+        allowed.insert(self.workspace);
+        crate::queries::search_in(self.store.connection(), query, &allowed)
+    }
+
+    /// How many changed documents wait to be indexed for search.
+    pub fn index_pending_count(&self) -> Result<u64, Error> {
+        crate::queries::index_pending_count_in(self.store.connection())
     }
 
     /// The body of a document as stored.

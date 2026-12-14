@@ -418,25 +418,19 @@ pub async fn answer(call: Call) -> Result<Reply, String> {
             let attachment = id(&attachment)?;
             guest_attachment_data(attachment).await
         }
-        Call::Search { query } => {
-            let query = query.to_lowercase();
-            with_guest(|guest| {
-                let mut hits = Vec::new();
-                for summary in guest.documents()? {
-                    let text = guest.document_text(summary.resource)?;
-                    if summary.title.to_lowercase().contains(&query)
-                        || text.to_lowercase().contains(&query)
-                    {
-                        hits.push(Hit {
-                            workspace: encode_id(&guest.workspace()),
-                            resource: encode_id(&summary.resource),
-                            title: summary.title,
-                        });
-                    }
-                }
-                Ok(Reply::Hits { hits, unindexed: 0 })
-            })
-        }
+        Call::Search { query } => with_guest(|guest| {
+            let hits = guest
+                .search(&query)?
+                .into_iter()
+                .map(|hit| Hit {
+                    workspace: encode_id(&hit.workspace),
+                    resource: encode_id(&hit.resource),
+                    title: hit.title,
+                })
+                .collect();
+            let unindexed = guest.index_pending_count()?;
+            Ok(Reply::Hits { hits, unindexed })
+        }),
         // A guest's interface keeps its settings for the page only.
         Call::Setting { .. } => Ok(Reply::Setting { value: None }),
         Call::SetSetting { .. } => Ok(Reply::Done),

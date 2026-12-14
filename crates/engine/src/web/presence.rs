@@ -18,6 +18,7 @@ use wasm_bindgen_futures::spawn_local;
 
 use super::messages::encode_id;
 use crate::Error;
+pub use crate::presence::PresenceEvent;
 use crate::presence::{Generations, Peer};
 
 type Document = (Id, Id);
@@ -75,14 +76,6 @@ enum Command {
     Open(Document),
     Update(Document, usize, usize),
     Close(Document),
-}
-
-/// Another device's selection in an open document.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PresenceEvent {
-    pub workspace: Id,
-    pub resource: Id,
-    pub peer: Peer,
 }
 
 /// The presence of the documents the page has open.
@@ -222,11 +215,7 @@ async fn join<E: PresenceEngine>(
     if joined.contains_key(&document) {
         return;
     }
-    let topic = format!(
-        "resource:{}:{}",
-        encode_id(&document.0),
-        encode_id(&document.1)
-    );
+    let topic = crate::channel_wire::resource_topic(document.0, document.1);
     let Ok(channel) = socket.channel(topic, static_join_payload(json!({}))) else {
         return;
     };

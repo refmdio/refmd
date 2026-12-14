@@ -30,6 +30,7 @@ pub const MAX_CHUNKS: u32 = 100;
 pub(crate) const TAG_LENGTH: usize = 16;
 
 /// The default size of the attachment chunk cache of a native client.
+#[cfg(not(target_arch = "wasm32"))]
 pub const DEFAULT_CACHE_LIMIT: u64 = 1024 * 1024 * 1024;
 
 /// The device setting that changes the cache's size limit, in bytes.

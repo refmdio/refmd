@@ -635,3 +635,70 @@ fn guests_read_and_edit_level_guests_attach_files() {
             .is_err()
     );
 }
+
+#[test]
+fn guest_search_uses_fts_titles_and_tags() {
+    let mut server = LocalServer::default();
+    let mut alice = Engine::open(store()).unwrap();
+    alice.create_account(1).unwrap();
+    server.sync(&mut alice).unwrap();
+    let workspace = alice.create_workspace("Team", 2).unwrap();
+    server.sync(&mut alice).unwrap();
+    let folder = alice
+        .create_document(workspace, "Shared", KIND_FOLDER, None, 3)
+        .unwrap();
+    let roadmap = alice
+        .create_document(workspace, "Q4 Plan", KIND_MARKDOWN, Some(folder), 4)
+        .unwrap();
+    let private = alice
+        .create_document(workspace, "Private", KIND_MARKDOWN, None, 5)
+        .unwrap();
+    alice
+        .set_document_text(
+            workspace,
+            roadmap,
+            "Shipping encrypted milestones next week.",
+            6,
+        )
+        .unwrap();
+    alice
+        .set_document_tags(workspace, roadmap, &["launch".into()], 6)
+        .unwrap();
+    alice
+        .set_document_text(
+            workspace,
+            private,
+            "Secret encrypted notes outside shared folder.",
+            7,
+        )
+        .unwrap();
+    alice
+        .set_document_tags(workspace, private, &["launch".into()], 7)
+        .unwrap();
+    server.sync(&mut alice).unwrap();
+    let link = alice
+        .create_share_link(workspace, folder, ShareLevel::Edit, None, 8)
+        .unwrap();
+    server.sync(&mut alice).unwrap();
+
+    let mut guest = join(&mut server, &alice, workspace, link);
+    catch_up(&server, &mut guest);
+
+    // Body trigram search (>= 3 chars) finds only the shared document.
+    let body_hits = guest.search("milestones").unwrap();
+    assert_eq!(body_hits.len(), 1);
+    assert_eq!(body_hits[0].resource, roadmap);
+
+    // Short query (< 3 chars) matches document titles.
+    let short_hits = guest.search("Q4").unwrap();
+    assert_eq!(short_hits.len(), 1);
+    assert_eq!(short_hits[0].resource, roadmap);
+
+    // Tag query (#tag) uses the shared tag index and excludes private docs.
+    let tag_hits = guest.search("#launch").unwrap();
+    assert_eq!(tag_hits.len(), 1);
+    assert_eq!(tag_hits[0].resource, roadmap);
+
+    // Empty / whitespace query returns nothing.
+    assert!(guest.search("   ").unwrap().is_empty());
+}

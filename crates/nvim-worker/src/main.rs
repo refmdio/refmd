@@ -22,6 +22,7 @@ mod wasm {
         WebAssembly,
     };
     use refmd_nvim_worker::vfs::{Vfs, join_path};
+    use refmd_nvim_worker::{RING_HEADER, build_wasi_args, build_wasi_env, plan_ring_read};
     use wasm_bindgen::prelude::*;
     use wasm_bindgen::{JsCast, JsValue};
     use wasm_bindgen_futures::{JsFuture, spawn_local};
@@ -54,13 +55,12 @@ mod wasm {
     const FILETYPE_DIRECTORY: u8 = 3;
     const FILETYPE_REGULAR_FILE: u8 = 4;
 
-    // SharedArrayBuffer layout:
+    // SharedArrayBuffer layout (header size = `RING_HEADER`):
     // bytes 0..4  : head (i32, consumer read index)
     // bytes 4..8  : tail (i32, producer write index)
     // bytes 8..12 : closed (i32, 0 = open, 1 = closed)
     // bytes 12..16: wait_slot (i32, used for Atomics.wait timer sleeps)
     // bytes 16..  : ring buffer bytes
-    const RING_HEADER: usize = 16;
 
     enum OpenFd {
         Dir { path: String },
@@ -110,38 +110,8 @@ mod wasm {
                     path: String::new(),
                 },
             );
-            let mut raw_args = vec!["nvim", "--headless", "--embed", "-i", "NONE", "-n"];
-            if has_init {
-                raw_args.extend(["-u", "/nvim/home/.config/nvim/init.lua"]);
-            } else {
-                raw_args.extend(["-u", "NORC"]);
-            }
-            let args = raw_args
-                .into_iter()
-                .map(|s| {
-                    let mut b = s.as_bytes().to_vec();
-                    b.push(0);
-                    b
-                })
-                .collect();
-            let env = [
-                "VIMRUNTIME=/nvim/runtime",
-                "HOME=/nvim/home",
-                "PWD=/nvim",
-                "XDG_CONFIG_HOME=/nvim/home/.config",
-                "XDG_DATA_HOME=/nvim/home/.local/share",
-                "XDG_STATE_HOME=/nvim/home/.local/state",
-                "TMPDIR=/nvim/tmp",
-                "COLUMNS=120",
-                "LINES=40",
-            ]
-            .into_iter()
-            .map(|s| {
-                let mut b = s.as_bytes().to_vec();
-                b.push(0);
-                b
-            })
-            .collect();
+            let args = build_wasi_args(has_init);
+            let env = build_wasi_env();
 
             Self {
                 memory: None,
@@ -200,33 +170,27 @@ mod wasm {
             }
             let head = Atomics::load(&self.ring_ctrl, 0).unwrap_or(0) as usize;
             let tail = Atomics::load(&self.ring_ctrl, 1).unwrap_or(0) as usize;
-            if head == tail {
+            let Some(plan) = plan_ring_read(self.ring_cap, head, tail, max_len) else {
                 let closed = Atomics::load(&self.ring_ctrl, 2).unwrap_or(0);
-                return if closed != 0 {
+                return if head == tail && closed != 0 {
                     Ok(Vec::new())
                 } else {
                     Err(EAGAIN)
                 };
-            }
-            let avail = if tail >= head {
-                tail - head
-            } else {
-                self.ring_cap - head + tail
             };
-            let take = avail.min(max_len);
-            let mut out = vec![0u8; take];
-            let first = take.min(self.ring_cap - head);
+            let mut out = vec![0u8; plan.total()];
             self.ring_data
-                .subarray(head as u32, (head + first) as u32)
-                .copy_to(&mut out[..first]);
-            if take > first {
-                let rem = take - first;
+                .subarray(
+                    plan.first_start as u32,
+                    (plan.first_start + plan.first_len) as u32,
+                )
+                .copy_to(&mut out[..plan.first_len]);
+            if plan.second_len > 0 {
                 self.ring_data
-                    .subarray(0, rem as u32)
-                    .copy_to(&mut out[first..]);
+                    .subarray(0, plan.second_len as u32)
+                    .copy_to(&mut out[plan.first_len..]);
             }
-            let new_head = (head + take) % self.ring_cap;
-            let _ = Atomics::store(&self.ring_ctrl, 0, new_head as i32);
+            let _ = Atomics::store(&self.ring_ctrl, 0, plan.new_head as i32);
             Ok(out)
         }
 
@@ -399,24 +363,37 @@ mod wasm {
         let env = Object::new();
         let wasi = Object::new();
 
+        register_env_shims(&env);
+        register_process_and_clock(&wasi, state.clone());
+        register_fd_ops(&wasi, state.clone());
+        register_path_ops(&wasi, state);
+
+        let _ = Reflect::set(&imports, &"env".into(), &env);
+        let _ = Reflect::set(&imports, &"wasi_snapshot_preview1".into(), &wasi);
+        imports
+    }
+
+    fn register_env_shims(env: &Object) {
         // env shims
         {
             let f = Closure::<dyn FnMut(i32, i32) -> i32>::new(|_, _| 0);
-            let _ = Reflect::set(&env, &"flock".into(), f.as_ref());
+            let _ = Reflect::set(env, &"flock".into(), f.as_ref());
             f.forget();
         }
-        set_fn(&env, "getpid", Closure::new(|| 1));
+        set_fn(env, "getpid", Closure::new(|| 1));
         {
             let f = Closure::<dyn FnMut(i32, i32) -> i32>::new(|_, _| 0);
-            let _ = Reflect::set(&env, &"uv_utf16_length_as_wtf8".into(), f.as_ref());
+            let _ = Reflect::set(env, &"uv_utf16_length_as_wtf8".into(), f.as_ref());
             f.forget();
         }
         {
             let f = Closure::<dyn FnMut() -> i64>::new(|| 0);
-            let _ = Reflect::set(&env, &"clock".into(), f.as_ref());
+            let _ = Reflect::set(env, &"clock".into(), f.as_ref());
             f.forget();
         }
+    }
 
+    fn register_process_and_clock(wasi: &Object, state: Rc<RefCell<WasiState>>) {
         // args_sizes_get
         {
             let s = state.clone();
@@ -563,9 +540,12 @@ mod wasm {
                     ESUCCESS
                 },
             );
-            let _ = Reflect::set(&wasi, &"poll_oneoff".into(), f.as_ref());
+            let _ = Reflect::set(wasi, &"poll_oneoff".into(), f.as_ref());
             f.forget();
         }
+    }
+
+    fn register_fd_ops(wasi: &Object, state: Rc<RefCell<WasiState>>) {
         // fd_prestat_get
         {
             let s = state.clone();
@@ -981,9 +961,12 @@ mod wasm {
                     ESUCCESS
                 },
             );
-            let _ = Reflect::set(&wasi, &"fd_readdir".into(), f.as_ref());
+            let _ = Reflect::set(wasi, &"fd_readdir".into(), f.as_ref());
             f.forget();
         }
+    }
+
+    fn register_path_ops(wasi: &Object, state: Rc<RefCell<WasiState>>) {
         // path_open (9 WASI args -> 5-arg Rust closure via thin JS adapter since
         // wasm-bindgen Closure supports up to 8 parameters)
         {
@@ -1166,12 +1149,8 @@ mod wasm {
                     }
                 },
             );
-            let _ = Reflect::set(&wasi, &"path_rename".into(), f.as_ref());
+            let _ = Reflect::set(wasi, &"path_rename".into(), f.as_ref());
             f.forget();
         }
-
-        let _ = Reflect::set(&imports, &"env".into(), &env);
-        let _ = Reflect::set(&imports, &"wasi_snapshot_preview1".into(), &wasi);
-        imports
     }
 }

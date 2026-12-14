@@ -18,8 +18,9 @@ phoenix-channel-runtime = "0.1.2"
 # Front matter, headings, and tasks for plugins' queries of metadata.
 refmd-markdown = { path = "../markdown", default-features = false }
 refmd-protocol = { path = "../protocol" }
-# The rows of the audit log that both clients show.
-refmd-web-api = { path = "../web-api" }
+# Shared domain DTOs, permission bitmasks, and encoding utilities.
+refmd-model = { path = "../model" }
+serde.workspace = true
 serde_json = "1.0.154"
 zeroize = "1.9.2"
 
@@ -76,6 +77,7 @@ sqlite-wasm-rs = { version = "0.6.3", features = ["wasm-bindgen", "sqlcipher"] }
 gloo-timers = { version = "0.4.1", features = ["futures"] }
 js-sys = "0.3.107"
 phoenix-channel-runtime-web = "0.1.2"
+refmd-web-api = { path = "../web-api" }
 rsqlite-vfs = "0.2.0"
 serde = { version = "1.0.229", features = ["derive"] }
 sqlite-wasm-vfs = { version = "0.3.0", features = ["sahpool"] }
@@ -110,6 +112,7 @@ wasm-bindgen-test = "0.3.80"
 
 # The native tests use files and sockets.
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+refmd-web-api = { path = "../web-api" }
 tempfile = "3.23.0"
 
 [[bin]]

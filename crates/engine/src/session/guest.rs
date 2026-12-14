@@ -9,7 +9,6 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use base64ct::{Base64UrlUnpadded, Encoding};
 use futures::FutureExt;
 use phoenix_channel_client::{ConnectionConfig, SubscriptionEvent};
 use phoenix_channel_runtime::{Payload, ReplyStatus};
@@ -253,11 +252,9 @@ impl GuestLinkSession {
         };
         for chunk in chunks {
             let url = Url::parse(&format!(
-                "{}/api/guests/workspaces/{}/attachments/{}/chunks/{}",
+                "{}{}",
                 self.origin,
-                encode_id(&chunk.workspace),
-                encode_id(&chunk.attachment),
-                chunk.index
+                crate::api_client::guest_chunk_path(chunk.workspace, chunk.attachment, chunk.index)
             ))
             .map_err(|error| error.to_string())?;
             let auth = format!("Bearer {}", token.as_str());
@@ -379,7 +376,7 @@ fn endpoints(url: &ShareLinkUrl) -> (String, String, bool) {
 }
 
 fn encode_id(id: &Id) -> String {
-    Base64UrlUnpadded::encode_string(&id.0)
+    crate::encode_id(id)
 }
 
 fn now_ms() -> u64 {
@@ -419,16 +416,9 @@ pub async fn link_info(
         return Err(link_error(&response));
     }
     let json = response.json().ok_or_else(|| link_error(&response))?;
-    let level = match json["level"].as_str() {
-        Some("view") => ShareLevel::View,
-        Some("comment") => ShareLevel::Comment,
-        Some("edit") => ShareLevel::Edit,
-        _ => return Err(link_error(&response)),
-    };
-    Ok(LinkInfo {
-        level,
-        expires: json["expires"].as_u64(),
-    })
+    let (level, expires) =
+        crate::channel_wire::parse_link_info(&json).ok_or_else(|| link_error(&response))?;
+    Ok(LinkInfo { level, expires })
 }
 
 /// Registers a guest certificate (or renews its token) with a share link.
@@ -441,10 +431,9 @@ pub async fn register_guest(
     renewal: &[u8],
 ) -> Result<Zeroizing<String>, String> {
     let url = Url::parse(&format!("{origin}/api/guests")).map_err(|error| error.to_string())?;
-    let mut body = guest_body(workspace, link, access_token);
-    body["certificate"] = Base64UrlUnpadded::encode_string(certificate).into();
-    body["renewal"] = Base64UrlUnpadded::encode_string(renewal).into();
-    let body = body.to_string();
+    let body =
+        crate::channel_wire::register_guest_body(workspace, link, access_token, certificate, renewal)
+            .to_string();
     let response = http::request(
         "POST",
         &url,

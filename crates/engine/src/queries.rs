@@ -140,17 +140,6 @@ impl Engine {
         String::from_utf8(self.private_settings(workspace)?.name).ok()
     }
 
-    /// The plugins a workspace recommends to its members (plugins,
-    /// section 7).
-    pub fn recommended_plugins(
-        &self,
-        workspace: Id,
-    ) -> Vec<refmd_protocol::authorization::RecommendedPlugin> {
-        self.private_settings(workspace)
-            .map(|settings| settings.recommended_plugins)
-            .unwrap_or_default()
-    }
-
     fn private_settings(&self, workspace: Id) -> Option<PrivateSettings> {
         let view = self.workspace(&workspace)?;
         let metadata = view.log().current().settings().private_settings.clone();
@@ -172,26 +161,6 @@ impl Engine {
 
     /// Searches the titles and bodies of every document on this device.
     pub fn search(&self, query: &str) -> Result<Vec<SearchHit>, Error> {
-        // A search indexes a few changed documents itself, so that it finds
-        // recent edits, and answers from what is indexed otherwise; the rest
-        // is indexed in the background (see `index_pending_count`).
-        self.index_some_documents(SEARCH_INDEX_STEP)?;
-        let hits = if let Some(hits) = self.search_tags(query)? {
-            hits
-        } else if query.chars().count() < 3 {
-            // The trigram index matches substrings of three or more
-            // characters; shorter queries match titles only.
-            self.search_titles(query)?
-        } else {
-            crate::document::search(self.store().connection(), query)?
-                .into_iter()
-                .map(|(workspace, resource, title)| SearchHit {
-                    workspace,
-                    resource,
-                    title,
-                })
-                .collect()
-        };
         // Only the workspaces the account belongs to are searched: a device
         // keeps what it held of a workspace its account was removed from,
         // and its search must not reveal it. Documents in the trash, or
@@ -201,23 +170,7 @@ impl Engine {
             .into_iter()
             .map(|workspace| workspace.workspace)
             .collect();
-        let mut visible = std::collections::BTreeMap::new();
-        Ok(hits
-            .into_iter()
-            .filter(|hit| member.contains(&hit.workspace))
-            .filter(|hit| {
-                visible
-                    .entry(hit.workspace)
-                    .or_insert_with(|| {
-                        self.documents(hit.workspace)
-                            .unwrap_or_default()
-                            .into_iter()
-                            .map(|document| document.resource)
-                            .collect::<BTreeSet<Id>>()
-                    })
-                    .contains(&hit.resource)
-            })
-            .collect())
+        search_in(self.store().connection(), query, &member)
     }
 
     /// Whether this device holds the collaborative state of a document. A
@@ -255,11 +208,7 @@ impl Engine {
     /// How many changed documents wait to be indexed for search. Until none
     /// do, searches may miss some of them.
     pub fn index_pending_count(&self) -> Result<u64, Error> {
-        Ok(self.store().connection().query_row(
-            "SELECT count(*) FROM search_pending",
-            [],
-            |row| row.get::<_, i64>(0),
-        )? as u64)
+        index_pending_count_in(self.store().connection())
     }
 
     /// Indexes at most `limit` of the documents changed since they were last
@@ -267,37 +216,6 @@ impl Engine {
     /// searches stay fast. Returns how many it indexed.
     pub fn index_some_documents(&self, limit: usize) -> Result<usize, Error> {
         crate::document::index_pending(self.store().connection(), Some(limit))
-    }
-
-    fn search_titles(&self, query: &str) -> Result<Vec<SearchHit>, Error> {
-        if query.is_empty() {
-            return Ok(Vec::new());
-        }
-        let mut statement = self.store().connection().prepare(
-            "SELECT workspace, resource, title FROM documents
-             WHERE trashed_at IS NULL AND kind != 'plugin-data'
-             AND instr(lower(title), lower(?1)) > 0
-             ORDER BY title COLLATE NOCASE LIMIT 50",
-        )?;
-        let rows = statement.query_map([query], |row| {
-            Ok((
-                row.get::<_, Vec<u8>>(0)?,
-                row.get::<_, Vec<u8>>(1)?,
-                row.get::<_, String>(2)?,
-            ))
-        })?;
-        let mut hits = Vec::new();
-        for row in rows {
-            let (workspace, resource, title) = row?;
-            if let (Ok(workspace), Ok(resource)) = (workspace.try_into(), resource.try_into()) {
-                hits.push(SearchHit {
-                    workspace: Id(workspace),
-                    resource: Id(resource),
-                    title,
-                });
-            }
-        }
-        Ok(hits)
     }
 
     /// The stored records of an account's log, in order.
@@ -364,24 +282,13 @@ impl Engine {
     /// The accounts that a workspace's authorization entries name and whose
     /// logs this device does not hold, so that it can request them.
     pub fn missing_accounts(&self, workspace: Id) -> Result<Vec<Id>, Error> {
-        let mut missing = BTreeSet::new();
-        for (_, object, _) in self.stored_objects(workspace, Some(16))? {
-            if let Ok(AnyObject::AuthorizationEntry(entry)) = object.parse() {
-                let mut accounts = vec![entry.tbs.author_account];
-                match &entry.tbs.operation {
-                    Operation::AddMember(operation) => accounts.push(operation.account),
-                    Operation::ChangeMemberRole(operation) => accounts.push(operation.account),
-                    Operation::RemoveMember(operation) => accounts.push(operation.account),
-                    _ => {}
-                }
-                missing.extend(
-                    accounts
-                        .into_iter()
-                        .filter(|account| self.account_log(account).is_none()),
-                );
-            }
-        }
-        Ok(missing.into_iter().collect())
+        let objects = self
+            .stored_objects(workspace, Some(16))?
+            .into_iter()
+            .map(|(_, object, _)| object);
+        Ok(missing_accounts_from(objects, |account| {
+            self.account_log(account).is_some()
+        }))
     }
 
     /// The accounts whose logs a workspace's principals need, with the number
@@ -515,6 +422,111 @@ impl Engine {
             .flatten()
             .map(|version| version as u64))
     }
+}
+
+/// Number of changed documents awaiting FTS5 search indexing in `connection`.
+pub(crate) fn index_pending_count_in(connection: &rusqlite::Connection) -> Result<u64, Error> {
+    Ok(connection.query_row("SELECT count(*) FROM search_pending", [], |row| {
+        row.get::<_, i64>(0)
+    })? as u64)
+}
+
+/// Searches documents in `connection` using FTS5 trigram, `#tag`, or short
+/// title lookup, restricted to visible (non-trashed) documents inside
+/// `allowed_workspaces`. Shared by [`Engine`] and [`crate::guest::GuestEngine`].
+pub(crate) fn search_in(
+    connection: &rusqlite::Connection,
+    query: &str,
+    allowed_workspaces: &BTreeSet<Id>,
+) -> Result<Vec<SearchHit>, Error> {
+    crate::document::index_pending(connection, Some(SEARCH_INDEX_STEP))?;
+    let hits = if let Some(hits) = crate::references::search_tags_in(connection, query)? {
+        hits
+    } else if query.chars().count() < 3 {
+        search_titles_in(connection, query)?
+    } else {
+        crate::document::search(connection, query)?
+            .into_iter()
+            .map(|(workspace, resource, title)| SearchHit {
+                workspace,
+                resource,
+                title,
+            })
+            .collect()
+    };
+    let mut visible = std::collections::BTreeMap::new();
+    Ok(hits
+        .into_iter()
+        .filter(|hit| allowed_workspaces.contains(&hit.workspace))
+        .filter(|hit| {
+            visible
+                .entry(hit.workspace)
+                .or_insert_with(|| {
+                    visible_documents_in(connection, hit.workspace)
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|document| document.resource)
+                        .collect::<BTreeSet<Id>>()
+                })
+                .contains(&hit.resource)
+        })
+        .collect())
+}
+
+fn search_titles_in(
+    connection: &rusqlite::Connection,
+    query: &str,
+) -> Result<Vec<SearchHit>, Error> {
+    if query.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut statement = connection.prepare(
+        "SELECT workspace, resource, title FROM documents
+         WHERE trashed_at IS NULL AND kind != 'plugin-data'
+         AND instr(lower(title), lower(?1)) > 0
+         ORDER BY title COLLATE NOCASE LIMIT 50",
+    )?;
+    let rows = statement.query_map([query], |row| {
+        Ok((
+            row.get::<_, Vec<u8>>(0)?,
+            row.get::<_, Vec<u8>>(1)?,
+            row.get::<_, String>(2)?,
+        ))
+    })?;
+    let mut hits = Vec::new();
+    for row in rows {
+        let (workspace, resource, title) = row?;
+        if let (Ok(workspace), Ok(resource)) = (workspace.try_into(), resource.try_into()) {
+            hits.push(SearchHit {
+                workspace: Id(workspace),
+                resource: Id(resource),
+                title,
+            });
+        }
+    }
+    Ok(hits)
+}
+
+/// Extracts account identifiers referenced by authorization entries whose logs
+/// are not yet held locally. Shared by [`Engine`] and [`crate::guest::GuestEngine`].
+pub(crate) fn missing_accounts_from(
+    objects: impl IntoIterator<Item = Object>,
+    has_account: impl Fn(&Id) -> bool,
+) -> Vec<Id> {
+    let mut missing = BTreeSet::new();
+    for object in objects {
+        if let Ok(AnyObject::AuthorizationEntry(entry)) = object.parse() {
+            let mut accounts = vec![entry.tbs.author_account];
+            match &entry.tbs.operation {
+                Operation::AddMember(operation) => accounts.push(operation.account),
+                Operation::ChangeMemberRole(operation) => accounts.push(operation.account),
+                Operation::RemoveMember(operation) => accounts.push(operation.account),
+                _ => {}
+            }
+            missing.extend(accounts.into_iter().filter(|account| !has_account(account)));
+        }
+    }
+    missing.into_iter().collect()
 }
 
 pub(crate) fn all_documents_in(

@@ -1,8 +1,6 @@
 //! Workspace settings: the name and the retention periods, which the
 //! server bounds (sync, section 2.2).
 
-#[cfg(test)]
-use refmd_protocol::authorization::RecommendedPlugin;
 use refmd_protocol::authorization::{EncryptedMetadata, PrivateSettings, WorkspaceSettings};
 use refmd_protocol::keys::{WorkspaceEpoch, workspace_metadata_key};
 use refmd_protocol::wire::label::aead;
@@ -198,44 +196,13 @@ impl Engine {
         if name.is_empty() {
             return Err(Error::Refused("empty name"));
         }
-        let recommended = self.recommended_plugins(workspace);
         self.store_settings_change(
             workspace,
             settings.trash_days,
             settings.history_days,
             &PrivateSettings {
                 name: name.as_bytes().to_vec(),
-                recommended_plugins: recommended,
-            },
-        )?;
-        self.change_members(workspace, Intent::ChangeSettings, created)
-    }
-
-    /// Replaces the plugins a workspace recommends to its members (F-EXT-6),
-    /// keeping its name and retention periods.
-    #[cfg(test)]
-    pub fn set_recommended_plugins(
-        &mut self,
-        workspace: Id,
-        plugins: Vec<RecommendedPlugin>,
-        created: Timestamp,
-    ) -> Result<(), Error> {
-        let current = self
-            .workspace_settings(workspace)
-            .ok_or(Error::NoWorkspace)?;
-        let mut seen = std::collections::BTreeSet::new();
-        if plugins.iter().any(|plugin| {
-            plugin.id.is_empty() || plugin.url.is_empty() || !seen.insert(plugin.id.clone())
-        }) {
-            return Err(Error::Refused("invalid recommendation"));
-        }
-        self.store_settings_change(
-            workspace,
-            current.trash_days,
-            current.history_days,
-            &PrivateSettings {
-                name: current.name.into_bytes(),
-                recommended_plugins: plugins,
+                recommended_plugins: Vec::new(),
             },
         )?;
         self.change_members(workspace, Intent::ChangeSettings, created)
@@ -386,34 +353,5 @@ mod tests {
             alice.workspaces().unwrap()[0].name.as_deref(),
             Some("Team notes")
         );
-
-        // Recommended plugins, kept by later changes of the name.
-        let board = RecommendedPlugin {
-            id: b"org.example.board".to_vec(),
-            url: b"https://example.com/board.wasm".to_vec(),
-            module: refmd_protocol::wire::Hash([7; 48]),
-        };
-        assert!(matches!(
-            alice.set_recommended_plugins(workspace, vec![board.clone(), board.clone()], 4),
-            Err(Error::Refused(_))
-        ));
-        alice
-            .set_recommended_plugins(workspace, vec![board.clone()], 4)
-            .unwrap();
-        server.sync(&mut alice).unwrap();
-        assert_eq!(alice.recommended_plugins(workspace), vec![board.clone()]);
-        alice
-            .change_workspace_settings(
-                workspace,
-                &WorkspaceSettingsSummary {
-                    name: "Team".into(),
-                    ..changed
-                },
-                5,
-            )
-            .unwrap();
-        server.sync(&mut alice).unwrap();
-        assert_eq!(alice.recommended_plugins(workspace), vec![board]);
-        assert_eq!(alice.workspace_settings(workspace).unwrap().name, "Team");
     }
 }

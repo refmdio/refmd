@@ -175,14 +175,14 @@ fn holders_of_view_audit_read_what_members_did() {
         .rows
         .iter()
         .find(|row| {
-            row.action == refmd_web_api::AuditKind::AddedMember
+            row.action == refmd_model::AuditKind::AddedMember
                 && row.subject_name.as_deref() == Some("bob@example.com")
         })
         .unwrap();
     assert_eq!(added.role_name.as_deref(), Some("Admin"));
     assert_eq!(
         added.subject.as_deref(),
-        Some(refmd_web_api::encode_id(&b.0).as_str())
+        Some(refmd_model::encode_id(&b.0).as_str())
     );
     assert!(!carol.audit_rows(workspace).unwrap().permitted);
 }

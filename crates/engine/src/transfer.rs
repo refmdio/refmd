@@ -111,7 +111,7 @@ pub struct Export {
 /// and names Windows reserves for devices, with any extension, get `_`
 /// before the extension.
 pub fn file_name(title: &str) -> String {
-    refmd_web_api::sanitize_file_name(title, "Untitled")
+    refmd_model::sanitize_file_name(title, "Untitled")
 }
 
 /// Picks `name`, or `name (2)`, `name (3)`, ..., so that names within one

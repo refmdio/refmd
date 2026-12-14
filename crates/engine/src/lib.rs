@@ -3,27 +3,28 @@
 //!
 //! The GPUI application and the command-line client use this crate.
 
-pub mod account;
-pub mod attachments;
-pub mod audit;
-pub mod channel_wire;
+mod account;
+mod api_client;
+mod attachments;
+mod audit;
+mod channel_wire;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod client;
-pub mod comments;
-pub mod counters;
+mod comments;
+mod counters;
 pub mod document;
-pub mod engine;
-pub mod enrollment;
-pub mod forget;
-pub mod forks;
+mod engine;
+mod enrollment;
+mod forget;
+mod forks;
 pub mod guest;
-pub mod history;
-pub mod invitations;
+mod history;
+mod invitations;
 pub mod keystore;
-pub mod links;
+mod links;
 pub mod members;
-pub mod names;
-pub mod notifications;
+mod names;
+mod notifications;
 pub mod outbox;
 #[cfg(all(feature = "platform-keys", not(target_arch = "wasm32")))]
 pub mod platform_keys;
@@ -32,21 +33,21 @@ pub mod plugins;
 pub mod preferences;
 pub mod presence;
 pub mod publication;
-pub mod queries;
-pub mod references;
-pub mod restricted;
-pub mod revocation;
-pub mod secrets;
+mod queries;
+mod references;
+mod restricted;
+mod revocation;
+mod secrets;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod session;
-pub mod settings;
+mod settings;
 mod snapshots;
-pub mod starter;
+mod starter;
 pub mod store;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
 pub mod transfer;
-pub mod tree;
+mod tree;
 #[cfg(any(target_arch = "wasm32", test))]
 pub mod web;
 
@@ -66,9 +67,19 @@ pub use queries::{DocumentSummary, SearchHit, WorkspaceSummary};
 pub use refmd_protocol::authorization::ShareLevel;
 pub use refmd_protocol::authorization::{Permission, Permissions};
 pub use refmd_protocol::wire::Id;
-pub use refmd_web_api::{civil_from_days, days_from_civil};
+pub use refmd_model::civil_from_days;
 pub use settings::{DayBounds, Retention, WorkspaceSettingsSummary};
 pub use tree::ServerRequest;
+
+/// Encodes a 16-byte protocol identifier as unpadded base64url.
+pub(crate) fn encode_id(id: &Id) -> String {
+    refmd_model::encode_id(&id.0)
+}
+
+/// Decodes an unpadded base64url string into a 16-byte protocol identifier.
+pub(crate) fn decode_id(text: &str) -> Option<Id> {
+    refmd_model::decode_id(text).map(Id)
+}
 
 /// An account or a workspace (sync, section 3.2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]

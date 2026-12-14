@@ -4,13 +4,13 @@
 
 use std::sync::{Arc, Mutex};
 
-use base64ct::{Base64, Base64Unpadded, Encoding};
-use refmd_protocol::sync::{AnyObject, ObjectBatch};
-use refmd_protocol::wire::{Id, decode};
+use refmd_protocol::sync::AnyObject;
+use refmd_protocol::wire::Id;
 
 use super::SessionError;
-use super::auth::{AuthError, Credentials, Server, decode_id, encode_id};
+use super::auth::{AuthError, Credentials, Server, encode_id};
 use super::http;
+use crate::api_client::{self, ApiError, ApiTransport, RawResponse};
 use crate::{Engine, Error};
 
 /// The retention periods and attachment size limit a server accepts, from
@@ -49,7 +49,7 @@ pub struct PublishOptions {
     pub theme: Option<serde_json::Value>,
 }
 
-pub use refmd_web_api::AuthMethods;
+pub use refmd_model::AuthMethods;
 
 /// A document's publication as the server reports it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -68,20 +68,19 @@ impl PublicationState {
     }
 }
 
-fn publication_error(response: &http::Response) -> SessionError {
-    let reason = response
-        .json()
-        .and_then(|json| json["error"].as_str().map(str::to_owned))
-        .unwrap_or_else(|| format!("status {}", response.status));
-    SessionError::Connection(format!("the server refused the publication ({reason})"))
+fn map_session_error(error: ApiError<SessionError>) -> SessionError {
+    match error {
+        ApiError::Transport(err) => err,
+        ApiError::Server(status) => SessionError::Auth(AuthError::Server(status)),
+        ApiError::Code(code) => SessionError::Connection(code),
+        ApiError::Publication(reason) => {
+            SessionError::Connection(format!("the server refused the publication ({reason})"))
+        }
+    }
 }
 
-fn chunk_path(workspace: Id, attachment: Id, index: u32) -> String {
-    format!(
-        "/api/workspaces/{}/attachments/{}/chunks/{index}",
-        encode_id(&workspace),
-        encode_id(&attachment)
-    )
+fn map_ui_error(error: ApiError<SessionError>) -> String {
+    error.into_ui_error(|status| SessionError::Auth(AuthError::Server(status)).to_string())
 }
 
 /// A handle for the server's HTTP API that can move to another thread.
@@ -92,9 +91,33 @@ pub struct Api {
     engine: Arc<Mutex<Engine>>,
 }
 
-/// Bytes as base64url without padding, as the API carries them.
-fn encode_id_bytes(bytes: &[u8]) -> String {
-    base64ct::Base64UrlUnpadded::encode_string(bytes)
+impl ApiTransport for Api {
+    type Error = SessionError;
+
+    async fn request(
+        &self,
+        method: &str,
+        path_and_query: &str,
+        body: Option<(&str, &[u8])>,
+    ) -> Result<RawResponse, SessionError> {
+        let token = self.credentials.access_token().await?;
+        let authorization = format!("Bearer {}", token.as_str());
+        let url = self
+            .server
+            .url()
+            .join(path_and_query)
+            .map_err(|error| SessionError::Connection(error.to_string()))?;
+        let response = http::request(method, &url, &[("Authorization", &authorization)], body)
+            .await
+            .map_err(AuthError::from)?;
+        if response.status == 401 {
+            return Err(SessionError::Auth(AuthError::SignedOut));
+        }
+        Ok(RawResponse {
+            status: response.status,
+            body: response.body,
+        })
+    }
 }
 
 /// The current time in milliseconds since the Unix epoch.
@@ -129,60 +152,21 @@ impl Api {
         }
     }
 
-    async fn request(
-        &self,
-        method: &str,
-        path_and_query: &str,
-        body: Option<&serde_json::Value>,
-    ) -> Result<http::Response, SessionError> {
-        let token = self.credentials.access_token().await?;
-        let authorization = format!("Bearer {}", token.as_str());
-        let url = self
-            .server
-            .url()
-            .join(path_and_query)
-            .map_err(|error| SessionError::Connection(error.to_string()))?;
-        let encoded = body.map(|body| body.to_string());
-        let response = http::request(
-            method,
-            &url,
-            &[("Authorization", &authorization)],
-            encoded
-                .as_deref()
-                .map(|body| ("application/json", body.as_bytes())),
-        )
-        .await
-        .map_err(AuthError::from)?;
-        if response.status == 401 {
-            return Err(SessionError::Auth(AuthError::SignedOut));
-        }
-        Ok(response)
-    }
-
     /// Ends every session of the account and refuses the tokens issued
     /// before now, which closes the connections of every device, this one
     /// included: the only way to stop a removed device from receiving
     /// ciphertext (threat model, N18). This device must sign in again.
     pub async fn sign_out_everywhere(&self) -> Result<(), SessionError> {
-        let response = self
-            .request("POST", "/api/sign-out-everywhere", None)
-            .await?;
-        if (200..300).contains(&response.status) {
-            Ok(())
-        } else {
-            Err(SessionError::Auth(AuthError::Server(response.status)))
-        }
+        api_client::sign_out_everywhere(self)
+            .await
+            .map_err(map_session_error)
     }
 
     /// Fetches the signed-in user's configured and available sign-in methods.
     pub async fn auth_methods(&self) -> Result<AuthMethods, SessionError> {
-        let response = self.request("GET", "/api/account/auth", None).await?;
-        if response.status != 200 {
-            return Err(SessionError::Auth(AuthError::Server(response.status)));
-        }
-        let json: serde_json::Value = serde_json::from_slice(&response.body)
-            .map_err(|_| SessionError::Auth(AuthError::Server(response.status)))?;
-        Ok(crate::channel_wire::parse_auth_methods(&json))
+        api_client::auth_methods(self)
+            .await
+            .map_err(map_session_error)
     }
 
     /// Sets or changes the signed-in user's password (using `current_password`
@@ -194,65 +178,51 @@ impl Api {
         password: &str,
         password_confirmation: &str,
     ) -> Result<(), String> {
-        let mut body = serde_json::json!({
-            "password": password,
-            "password_confirmation": password_confirmation,
-        });
-        if let Some(current) = current_password {
-            body["current_password"] = serde_json::Value::String(current.to_owned());
-        }
-        if let Some(code) = reset_code {
-            body["reset_code"] = serde_json::Value::String(code.to_owned());
-        }
-        let response = self
-            .request("POST", "/api/account/password", Some(&body))
-            .await
-            .map_err(|error| error.to_string())?;
-        if (200..300).contains(&response.status) {
-            return Ok(());
-        }
-        if let Ok(json) = serde_json::from_slice::<serde_json::Value>(&response.body)
-            && let Some(code) = json["error"].as_str()
-        {
-            return Err(code.to_owned());
-        }
-        Err(SessionError::Auth(AuthError::Server(response.status)).to_string())
+        api_client::set_password(
+            self,
+            current_password,
+            reset_code,
+            password,
+            password_confirmation,
+        )
+        .await
+        .map_err(map_ui_error)
     }
 
     pub async fn request_password_reset_code(&self) -> Result<(), String> {
-        self.simple_action("POST", "/api/account/password/reset/code", None)
+        api_client::request_password_reset_code(self)
             .await
+            .map_err(map_ui_error)
     }
 
     pub async fn remove_password(&self) -> Result<(), String> {
-        self.simple_action("DELETE", "/api/account/password", None)
+        api_client::remove_password(self)
             .await
+            .map_err(map_ui_error)
     }
 
     pub async fn rename_passkey(&self, id: &str, label: &str) -> Result<(), String> {
-        let body = serde_json::json!({ "label": label });
-        self.simple_action("PATCH", &format!("/api/account/passkeys/{id}"), Some(&body))
+        api_client::rename_passkey(self, id, label)
             .await
+            .map_err(map_ui_error)
     }
 
     pub async fn delete_passkey(&self, id: &str) -> Result<(), String> {
-        self.simple_action("DELETE", &format!("/api/account/passkeys/{id}"), None)
+        api_client::delete_passkey(self, id)
             .await
+            .map_err(map_ui_error)
     }
 
     pub async fn unlink_provider(&self, provider: &str) -> Result<(), String> {
-        self.simple_action(
-            "DELETE",
-            &format!("/api/account/identities/{provider}"),
-            None,
-        )
-        .await
+        api_client::unlink_provider(self, provider)
+            .await
+            .map_err(map_ui_error)
     }
 
     pub async fn request_email_change(&self, email: &str) -> Result<(), String> {
-        let body = serde_json::json!({ "email": email });
-        self.simple_action("POST", "/api/account/email/request", Some(&body))
+        api_client::request_email_change(self, email)
             .await
+            .map_err(map_ui_error)
     }
 
     pub async fn confirm_email_change(
@@ -261,63 +231,23 @@ impl Api {
         code: &str,
         current_password: Option<&str>,
     ) -> Result<(), String> {
-        let mut body = serde_json::json!({ "email": email, "code": code });
-        if let Some(pw) = current_password {
-            body["current_password"] = serde_json::Value::String(pw.to_owned());
-        }
-        self.simple_action("POST", "/api/account/email/confirm", Some(&body))
+        api_client::confirm_email_change(self, email, code, current_password)
             .await
-    }
-
-    async fn simple_action(
-        &self,
-        method: &str,
-        path: &str,
-        body: Option<&serde_json::Value>,
-    ) -> Result<(), String> {
-        let response = self
-            .request(method, path, body)
-            .await
-            .map_err(|error| error.to_string())?;
-        if (200..300).contains(&response.status) {
-            return Ok(());
-        }
-        if let Ok(json) = serde_json::from_slice::<serde_json::Value>(&response.body)
-            && let Some(code) = json["error"].as_str()
-        {
-            return Err(code.to_owned());
-        }
-        Err(SessionError::Auth(AuthError::Server(response.status)).to_string())
+            .map_err(map_ui_error)
     }
 
     /// Previews personal and blocking shared workspaces before deleting the account.
-    pub async fn deletion_preview(&self) -> Result<refmd_web_api::AccountDeletionPreview, String> {
-        let response = self
-            .request("GET", "/api/account/deletion-preview", None)
+    pub async fn deletion_preview(&self) -> Result<refmd_model::AccountDeletionPreview, String> {
+        api_client::deletion_preview(self)
             .await
-            .map_err(|error| error.to_string())?;
-        if response.status != 200 {
-            return Err(SessionError::Auth(AuthError::Server(response.status)).to_string());
-        }
-        serde_json::from_slice(&response.body)
-            .map_err(|_| SessionError::Auth(AuthError::Server(response.status)).to_string())
+            .map_err(map_ui_error)
     }
 
     /// Emails a one-time confirmation code for account deletion.
     pub async fn send_delete_account_code(&self) -> Result<(), String> {
-        let response = self
-            .request("POST", "/api/account/delete/code", None)
+        api_client::send_delete_account_code(self)
             .await
-            .map_err(|error| error.to_string())?;
-        if (200..300).contains(&response.status) {
-            return Ok(());
-        }
-        if let Ok(json) = serde_json::from_slice::<serde_json::Value>(&response.body)
-            && let Some(code) = json["error"].as_str()
-        {
-            return Err(code.to_owned());
-        }
-        Err(SessionError::Auth(AuthError::Server(response.status)).to_string())
+            .map_err(map_ui_error)
     }
 
     /// Permanently deletes the signed-in user's account after re-authentication.
@@ -326,113 +256,52 @@ impl Api {
         password: Option<&str>,
         code: Option<&str>,
     ) -> Result<(), String> {
-        let mut body = serde_json::json!({});
-        if let Some(password) = password {
-            body["password"] = serde_json::Value::String(password.to_owned());
-        }
-        if let Some(code) = code {
-            body["code"] = serde_json::Value::String(code.to_owned());
-        }
-        let response = self
-            .request("POST", "/api/account/delete", Some(&body))
+        api_client::delete_account(self, password, code)
             .await
-            .map_err(|error| error.to_string())?;
-        if (200..300).contains(&response.status) {
-            return Ok(());
-        }
-        if let Ok(json) = serde_json::from_slice::<serde_json::Value>(&response.body)
-            && let Some(code) = json["error"].as_str()
-        {
-            return Err(code.to_owned());
-        }
-        Err(SessionError::Auth(AuthError::Server(response.status)).to_string())
+            .map_err(map_ui_error)
     }
 
-    pub async fn account_usage(&self) -> Result<refmd_web_api::AccountUsage, String> {
-        let response = self
-            .request("GET", "/api/account/usage", None)
-            .await
-            .map_err(|error| error.to_string())?;
-        if response.status != 200 {
-            return Err(SessionError::Auth(AuthError::Server(response.status)).to_string());
-        }
-        serde_json::from_slice(&response.body)
-            .map_err(|_| SessionError::Auth(AuthError::Server(response.status)).to_string())
+    pub async fn account_usage(&self) -> Result<refmd_model::AccountUsage, String> {
+        api_client::account_usage(self).await.map_err(map_ui_error)
     }
 
-    pub async fn sessions(&self) -> Result<Vec<refmd_web_api::SessionItem>, String> {
-        let response = self
-            .request("GET", "/api/account/sessions", None)
-            .await
-            .map_err(|error| error.to_string())?;
-        if response.status != 200 {
-            return Err(SessionError::Auth(AuthError::Server(response.status)).to_string());
-        }
-        let json: serde_json::Value = serde_json::from_slice(&response.body)
-            .map_err(|_| SessionError::Auth(AuthError::Server(response.status)).to_string())?;
-        serde_json::from_value(json["sessions"].clone())
-            .map_err(|_| SessionError::Auth(AuthError::Server(response.status)).to_string())
+    pub async fn sessions(&self) -> Result<Vec<refmd_model::SessionItem>, String> {
+        api_client::sessions(self).await.map_err(map_ui_error)
     }
 
     pub async fn revoke_session(&self, kind: &str, id: &str) -> Result<(), String> {
-        self.simple_action(
-            "DELETE",
-            &format!("/api/account/sessions/{kind}/{id}"),
-            None,
-        )
-        .await
+        api_client::revoke_session(self, kind, id)
+            .await
+            .map_err(map_ui_error)
     }
 
     pub async fn received_invitations(
         &self,
-    ) -> Result<Vec<refmd_web_api::ReceivedInvitationItem>, String> {
-        let response = self
-            .request("GET", "/api/account/invitations", None)
+    ) -> Result<Vec<refmd_model::ReceivedInvitationItem>, String> {
+        api_client::received_invitations(self)
             .await
-            .map_err(|error| error.to_string())?;
-        if response.status != 200 {
-            return Err(SessionError::Auth(AuthError::Server(response.status)).to_string());
-        }
-        let json: serde_json::Value = serde_json::from_slice(&response.body)
-            .map_err(|_| SessionError::Auth(AuthError::Server(response.status)).to_string())?;
-        serde_json::from_value(json["invitations"].clone())
-            .map_err(|_| SessionError::Auth(AuthError::Server(response.status)).to_string())
+            .map_err(map_ui_error)
     }
 
     pub async fn decline_invitation(&self, id: &str) -> Result<(), String> {
-        self.simple_action(
-            "POST",
-            &format!("/api/account/invitations/{id}/decline"),
-            None,
-        )
-        .await
+        api_client::decline_invitation(self, id)
+            .await
+            .map_err(map_ui_error)
     }
 
     pub async fn resend_invitation(&self, workspace: Id, email: &str) -> Result<(), String> {
-        let body = serde_json::json!({
-            "workspace": refmd_web_api::encode_id(&workspace.0),
-            "email": email,
-        });
-        self.simple_action("POST", "/api/invitations/resend", Some(&body))
+        api_client::resend_invitation(self, workspace, email)
             .await
+            .map_err(map_ui_error)
     }
 
     pub async fn workspace_publications(
         &self,
         workspace: Id,
-    ) -> Result<Vec<refmd_web_api::WorkspacePublicationItem>, String> {
-        let ws = refmd_web_api::encode_id(&workspace.0);
-        let response = self
-            .request("GET", &format!("/api/workspaces/{ws}/publications"), None)
+    ) -> Result<Vec<refmd_model::WorkspacePublicationItem>, String> {
+        api_client::workspace_publications(self, workspace)
             .await
-            .map_err(|error| error.to_string())?;
-        if response.status != 200 {
-            return Err(SessionError::Auth(AuthError::Server(response.status)).to_string());
-        }
-        let json: serde_json::Value = serde_json::from_slice(&response.body)
-            .map_err(|_| SessionError::Auth(AuthError::Server(response.status)).to_string())?;
-        serde_json::from_value(json["publications"].clone())
-            .map_err(|_| SessionError::Auth(AuthError::Server(response.status)).to_string())
+            .map_err(map_ui_error)
     }
 
     /// The draft of a document's publication, for the client to finish.
@@ -470,29 +339,23 @@ impl Api {
             .lock()
             .map_err(|_| Error::Internal("engine lock"))?
             .sign_publication(workspace, resource, &publication.markdown, now())?;
-        let body = serde_json::json!({
-            "request": Base64::encode_string(&refmd_protocol::wire::encode(&request)),
-            "title": publication.title,
-            "markdown": publication.markdown,
-            "listed": options.listed,
-            "language": options.language,
-            "theme": options.theme,
-        });
-        let response = self
-            .request("POST", "/api/publications", Some(&body))
-            .await?;
-        if response.status != 200 && response.status != 201 {
-            return Err(publication_error(&response));
-        }
+        let url = api_client::publish_signed(
+            self,
+            &request,
+            &publication.title,
+            &publication.markdown,
+            options.listed,
+            options.language.as_deref(),
+            options.theme.as_ref(),
+        )
+        .await
+        .map_err(map_session_error)?;
         self.record_audit(
             workspace,
             refmd_protocol::content::AuditOperation::Publish,
             resource,
         )?;
-        response
-            .json()
-            .and_then(|json| json["url"].as_str().map(str::to_owned))
-            .ok_or(SessionError::Auth(AuthError::Server(response.status)))
+        Ok(url)
     }
 
     /// The publication of a document, if it is published: its address and
@@ -502,20 +365,10 @@ impl Api {
         workspace: Id,
         resource: Id,
     ) -> Result<Option<PublicationState>, SessionError> {
-        let body = serde_json::json!({
-            "workspace": encode_id(&workspace),
-            "resource": encode_id(&resource),
-        });
-        let response = self
-            .request("POST", "/api/publications/status", Some(&body))
-            .await?;
-        match response.status {
-            200 => Ok(response
-                .json()
-                .and_then(|json| PublicationState::from_json(&json))),
-            404 => Ok(None),
-            _ => Err(publication_error(&response)),
-        }
+        api_client::publication_status(self, workspace, resource)
+            .await
+            .map(|state| state.map(|(url, listed)| PublicationState { url, listed }))
+            .map_err(map_session_error)
     }
 
     /// Withdraws a document's publication.
@@ -525,22 +378,15 @@ impl Api {
             .lock()
             .map_err(|_| Error::Internal("engine lock"))?
             .withdraw_request(workspace, resource, now())?;
-        let body = serde_json::json!({
-            "request": Base64::encode_string(&refmd_protocol::wire::encode(&request)),
-        });
-        let response = self
-            .request("POST", "/api/publications/withdraw", Some(&body))
-            .await?;
-        if (200..300).contains(&response.status) {
-            self.record_audit(
-                workspace,
-                refmd_protocol::content::AuditOperation::Withdraw,
-                resource,
-            )?;
-            Ok(())
-        } else {
-            Err(publication_error(&response))
-        }
+        api_client::withdraw_signed(self, &request)
+            .await
+            .map_err(map_session_error)?;
+        self.record_audit(
+            workspace,
+            refmd_protocol::content::AuditOperation::Withdraw,
+            resource,
+        )?;
+        Ok(())
     }
 
     /// Records an audit entry about an operation the server performed.
@@ -570,7 +416,7 @@ impl Api {
         let url = self
             .server
             .url()
-            .join(&chunk_path(workspace, attachment, index))
+            .join(&api_client::chunk_path(workspace, attachment, index))
             .map_err(|error| SessionError::Connection(error.to_string()))?;
         let response = http::request(
             "PUT",
@@ -600,7 +446,7 @@ impl Api {
         let url = self
             .server
             .url()
-            .join(&chunk_path(workspace, attachment, index))
+            .join(&api_client::chunk_path(workspace, attachment, index))
             .map_err(|error| SessionError::Connection(error.to_string()))?;
         let mut response = http::request("GET", &url, &[("Authorization", &authorization)], None)
             .await
@@ -670,25 +516,13 @@ impl Api {
             .append_pair("email", email.trim())
             .append_pair("workspace", &encode_id(&workspace))
             .finish();
-        let response = self
-            .request("GET", &format!("/api/accounts?{query}"), None)
-            .await?;
-        if response.status == 404 {
+        let Some((account, batch)) =
+            api_client::lookup_account_path(self, &format!("/api/accounts?{query}"))
+                .await
+                .map_err(map_session_error)?
+        else {
             return Ok(None);
-        }
-        let json = response
-            .json()
-            .filter(|_| response.status == 200)
-            .ok_or(SessionError::Auth(AuthError::Server(response.status)))?;
-        let account = json["account"]
-            .as_str()
-            .and_then(decode_id)
-            .ok_or(SessionError::Auth(AuthError::Server(response.status)))?;
-        let log = json["log"].as_str().unwrap_or("");
-        let bytes = Base64::decode_vec(log)
-            .or_else(|_| Base64Unpadded::decode_vec(log))
-            .map_err(|_| SessionError::Auth(AuthError::Server(response.status)))?;
-        let batch: ObjectBatch = decode(&bytes).map_err(Error::from)?;
+        };
         let mut engine = self
             .engine
             .lock()
@@ -710,35 +544,9 @@ impl Api {
         &self,
         workspace: Id,
     ) -> Result<Vec<crate::PendingInvitation>, SessionError> {
-        let response = self
-            .request(
-                "GET",
-                &format!("/api/invitations?workspace={}", encode_id(&workspace)),
-                None,
-            )
-            .await?;
-        let json = response
-            .json()
-            .filter(|_| response.status == 200)
-            .ok_or(SessionError::Auth(AuthError::Server(response.status)))?;
-        let held: Vec<(String, refmd_protocol::sync::Invitation, bool)> = json["invitations"]
-            .as_array()
-            .map(|items| {
-                items
-                    .iter()
-                    .filter_map(|item| {
-                        let bytes =
-                            base64ct::Base64UrlUnpadded::decode_vec(item["invitation"].as_str()?)
-                                .ok()?;
-                        Some((
-                            item["email"].as_str()?.to_owned(),
-                            decode(&bytes).ok()?,
-                            item["accepted"].as_bool().unwrap_or(false),
-                        ))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        let held = api_client::held_invitations(self, workspace)
+            .await
+            .map_err(map_session_error)?;
         Ok(self
             .engine
             .lock()
@@ -763,16 +571,9 @@ impl Api {
             .lock()
             .map_err(|_| Error::Internal("engine lock"))?
             .sign_invitation(workspace, email, role, now())?;
-        let body = serde_json::json!({
-            "workspace": encode_id(&workspace),
-            "invitation": encode_id_bytes(&refmd_protocol::wire::encode(&invitation)),
-        });
-        let response = self
-            .request("POST", "/api/invitations", Some(&body))
-            .await?;
-        if !(200..300).contains(&response.status) {
-            return Err(SessionError::Auth(AuthError::Server(response.status)));
-        }
+        api_client::submit_invitation(self, &invitation)
+            .await
+            .map_err(map_session_error)?;
         Ok(Invited::Pending)
     }
 }
@@ -781,6 +582,9 @@ impl Api {
 mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
+
+    use base64ct::{Base64, Encoding};
+    use refmd_protocol::sync::ObjectBatch;
 
     use super::*;
     use crate::session::auth::{DESKTOP_CLIENT, Tokens};

@@ -85,42 +85,50 @@ fn id(bytes: Vec<u8>) -> Option<Id> {
     Some(Id(bytes.try_into().ok()?))
 }
 
+/// Documents matching a `#tag` query in `connection`; returns `None` for
+/// non-tag queries. Shared by both [`Engine`] and [`crate::guest::GuestEngine`].
+pub(crate) fn search_tags_in(
+    connection: &rusqlite::Connection,
+    query: &str,
+) -> Result<Option<Vec<SearchHit>>, Error> {
+    let Some(tag) = query.trim().strip_prefix('#') else {
+        return Ok(None);
+    };
+    let Some(tag) = normalize_tag(tag) else {
+        return Ok(Some(Vec::new()));
+    };
+    let mut statement = connection.prepare(
+        "SELECT t.workspace, t.resource, d.title FROM document_tags t
+         JOIN documents d ON d.workspace = t.workspace AND d.resource = t.resource
+         WHERE t.tag = ?1 AND d.trashed_at IS NULL
+         ORDER BY d.title LIMIT 200",
+    )?;
+    let rows = statement.query_map([tag], |row| {
+        Ok((
+            row.get::<_, Vec<u8>>(0)?,
+            row.get::<_, Vec<u8>>(1)?,
+            row.get::<_, String>(2)?,
+        ))
+    })?;
+    let mut hits = Vec::new();
+    for row in rows {
+        let (workspace, resource, title) = row?;
+        if let (Some(workspace), Some(resource)) = (id(workspace), id(resource)) {
+            hits.push(SearchHit {
+                workspace,
+                resource,
+                title,
+            });
+        }
+    }
+    Ok(Some(hits))
+}
+
 impl Engine {
     /// The documents with a tag, for a search that starts with `#`; `None`
     /// for other searches.
     pub fn search_tags(&self, query: &str) -> Result<Option<Vec<SearchHit>>, Error> {
-        let Some(tag) = query.trim().strip_prefix('#') else {
-            return Ok(None);
-        };
-        let Some(tag) = normalize_tag(tag) else {
-            return Ok(Some(Vec::new()));
-        };
-        let connection = self.store().connection();
-        let mut statement = connection.prepare(
-            "SELECT t.workspace, t.resource, d.title FROM document_tags t
-             JOIN documents d ON d.workspace = t.workspace AND d.resource = t.resource
-             WHERE t.tag = ?1 AND d.trashed_at IS NULL
-             ORDER BY d.title LIMIT 200",
-        )?;
-        let rows = statement.query_map([tag], |row| {
-            Ok((
-                row.get::<_, Vec<u8>>(0)?,
-                row.get::<_, Vec<u8>>(1)?,
-                row.get::<_, String>(2)?,
-            ))
-        })?;
-        let mut hits = Vec::new();
-        for row in rows {
-            let (workspace, resource, title) = row?;
-            if let (Some(workspace), Some(resource)) = (id(workspace), id(resource)) {
-                hits.push(SearchHit {
-                    workspace,
-                    resource,
-                    title,
-                });
-            }
-        }
-        Ok(Some(hits))
+        search_tags_in(self.store().connection(), query)
     }
 
     /// The tags used in a workspace, with how many documents carry each, by

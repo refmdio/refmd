@@ -20,7 +20,7 @@ use tokio::sync::{mpsc, watch};
 
 pub use crate::channel_wire::{ClientError, ScopeEvent, Sent, topic, workspace_list};
 use crate::channel_wire::{
-    base64url, binary, dismiss_invitation_on, fetch_resource_on, flush_channel, json_payload,
+    binary, dismiss_invitation_on, fetch_resource_on, flush_channel, json_payload,
     parse_devices_online, parse_invitation_accepted, parse_invitations_waiting, parse_trash_state,
     request_account_records_on, resource_request_on,
 };
@@ -371,11 +371,7 @@ impl Client {
         workspace: Id,
         resource: Id,
     ) -> Result<NativeChannel, ClientError> {
-        let topic = format!(
-            "resource:{}:{}",
-            base64url(&workspace.0),
-            base64url(&resource.0)
-        );
+        let topic = crate::channel_wire::resource_topic(workspace, resource);
         Ok(self.socket.channel(topic, json!({})).await?)
     }
 

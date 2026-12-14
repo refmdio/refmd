@@ -372,6 +372,36 @@ pub(super) fn changed() {
     });
 }
 
+#[derive(Default)]
+pub(super) struct TabChanges {
+    workspaces: Vec<String>,
+    documents: Vec<(String, String)>,
+    account: bool,
+}
+
+impl TabChanges {
+    pub(super) fn workspace(&mut self, workspace: impl Into<String>) {
+        let workspace = workspace.into();
+        if !self.workspaces.contains(&workspace) {
+            self.workspaces.push(workspace);
+        }
+    }
+
+    pub(super) fn document(&mut self, workspace: impl Into<String>, resource: impl Into<String>) {
+        let workspace = workspace.into();
+        let resource = resource.into();
+        self.workspace(workspace.clone());
+        let key = (workspace, resource);
+        if !self.documents.contains(&key) {
+            self.documents.push(key);
+        }
+    }
+
+    pub(super) fn account(&mut self) {
+        self.account = true;
+    }
+}
+
 fn notify_other_tabs(
     source_tab: Option<&str>,
     workspaces: Vec<String>,
@@ -401,93 +431,6 @@ fn notify_other_tabs(
             account_messages: account,
         },
     );
-}
-
-fn handler_change_hint(call: &Call) -> (Vec<String>, Vec<(String, String)>, bool) {
-    match call {
-        Call::MoveDocument { workspace, .. }
-        | Call::TrashDocument { workspace, .. }
-        | Call::RestoreDocument { workspace, .. }
-        | Call::PurgeDocument { workspace, .. }
-        | Call::DeleteWorkspace { workspace }
-        | Call::ImportFiles { workspace, .. }
-        | Call::SaveWorkspaceSettings { workspace, .. }
-        | Call::SetWorkspacePlugins { workspace, .. }
-        | Call::Invite { workspace, .. }
-        | Call::CancelInvitation { workspace, .. }
-        | Call::ChangeMemberRole { workspace, .. }
-        | Call::PromoteToOwner { workspace, .. }
-        | Call::TransferOwnership { workspace, .. }
-        | Call::RemoveMember { workspace, .. }
-        | Call::DefineRole { workspace, .. }
-        | Call::ChangeRole { workspace, .. }
-        | Call::DeleteRole { workspace, .. }
-        | Call::CreateShareLink { workspace, .. }
-        | Call::RevokeShareLink { workspace, .. }
-        | Call::ChangeShareLink { workspace, .. } => (vec![workspace.clone()], Vec::new(), false),
-        Call::SetDocumentTags {
-            workspace,
-            resource,
-            ..
-        }
-        | Call::RestoreVersion {
-            workspace,
-            resource,
-            ..
-        }
-        | Call::Attach {
-            workspace,
-            resource,
-            ..
-        }
-        | Call::PostComment {
-            workspace,
-            resource,
-            ..
-        }
-        | Call::EditComment {
-            workspace,
-            resource,
-            ..
-        }
-        | Call::DeleteComment {
-            workspace,
-            resource,
-            ..
-        }
-        | Call::ResolveThread {
-            workspace,
-            resource,
-            ..
-        }
-        | Call::Publish {
-            workspace,
-            resource,
-            ..
-        }
-        | Call::WithdrawPublication {
-            workspace,
-            resource,
-        } => (
-            vec![workspace.clone()],
-            vec![(workspace.clone(), resource.clone())],
-            false,
-        ),
-        Call::DismissFork { scope } => match scope {
-            refmd_web_api::ForkScope::Workspace { id } => (vec![id.clone()], Vec::new(), true),
-            refmd_web_api::ForkScope::Account { .. } => (Vec::new(), Vec::new(), true),
-        },
-        Call::SetPluginSetting { .. }
-        | Call::DeletePluginSecrets { .. }
-        | Call::SetMemberDisplayName { .. }
-        | Call::MarkNotificationsRead { .. }
-        | Call::RemoveDevice { .. }
-        | Call::ChangeDeviceWorkspaces { .. }
-        | Call::ApproveEnrollment { .. }
-        | Call::DenyEnrollment { .. }
-        | Call::SetIdentityVerified { .. } => (Vec::new(), Vec::new(), true),
-        _ => (Vec::new(), Vec::new(), false),
-    }
 }
 
 fn needs_active_session(call: &Call) -> bool {
@@ -762,9 +705,14 @@ async fn answer_for_tab(source_tab: Option<&str>, call: Call) -> Result<Reply, S
             .await
             .map(|start| Reply::Started { start }),
         other => {
-            let (ws, docs, acc) = handler_change_hint(&other);
-            let reply = handlers::answer(other).await?;
-            notify_other_tabs(source_tab, ws, docs, acc);
+            let mut tab_changes = TabChanges::default();
+            let reply = handlers::answer(other, &mut tab_changes).await?;
+            notify_other_tabs(
+                source_tab,
+                tab_changes.workspaces,
+                tab_changes.documents,
+                tab_changes.account,
+            );
             Ok(reply)
         }
     }

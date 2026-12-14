@@ -3,12 +3,14 @@
 //! read line by line outside code blocks and front matter, as the clients'
 //! outline reads headings.
 
-/// A heading: its level, 1 to 6, its text, and the byte offset of its line.
+/// A heading: its level, 1 to 6, its text, the byte offset of its line, and
+/// its 0-based line number.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Heading {
     pub level: u8,
     pub text: String,
     pub offset: usize,
+    pub line: usize,
 }
 
 /// A task list item: its text, whether it is done, the byte offset of its
@@ -46,7 +48,7 @@ fn prose_lines(text: &str) -> impl Iterator<Item = (&str, usize, usize)> {
 /// The ATX headings of `text`: `#` to `######` followed by a space.
 pub fn headings(text: &str) -> Vec<Heading> {
     prose_lines(text)
-        .filter_map(|(line, offset, _)| {
+        .filter_map(|(line, offset, number)| {
             let indent = line.len() - line.trim_start_matches(' ').len();
             if indent > 3 {
                 return None;
@@ -64,6 +66,7 @@ pub fn headings(text: &str) -> Vec<Heading> {
                 level: level as u8,
                 text: text.to_owned(),
                 offset,
+                line: number,
             })
         })
         .collect()
@@ -127,11 +130,13 @@ mod tests {
                     level: 1,
                     text: "Plan".into(),
                     offset: offset("# Plan"),
+                    line: 4,
                 },
                 Heading {
                     level: 2,
                     text: "Next steps".into(),
                     offset: offset("## Next"),
+                    line: 12,
                 },
             ]
         );

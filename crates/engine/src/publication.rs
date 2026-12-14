@@ -128,31 +128,33 @@ pub fn inline_attachments(
     attachments: &BTreeMap<String, Id>,
     data: impl Fn(Id) -> Option<Vec<u8>>,
 ) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(index) = rest.find("](") {
-        let (before, after) = rest.split_at(index + 2);
-        out.push_str(before);
-        let url_end = after.find(')').unwrap_or(after.len());
-        let url = &after[..url_end];
-        let key = url.trim().strip_prefix("./").unwrap_or(url.trim());
-        let id = key
-            .strip_prefix("attachments/")
-            .filter(|name| !name.is_empty() && !name.contains("..") && !name.contains('\\'))
-            .and_then(|_| attachments.get(key).copied());
-        match id.and_then(&data) {
-            Some(bytes) => {
-                out.push_str("data:");
-                out.push_str(media_type(&bytes));
-                out.push_str(";base64,");
-                out.push_str(&Base64::encode_string(&bytes));
+    refmd_markdown::syntax::map_outside_code(text, |chunk| {
+        let mut out = String::with_capacity(chunk.len());
+        let mut rest = chunk;
+        while let Some(index) = rest.find("](") {
+            let (before, after) = rest.split_at(index + 2);
+            out.push_str(before);
+            let url_end = after.find(')').unwrap_or(after.len());
+            let url = &after[..url_end];
+            let key = url.trim().strip_prefix("./").unwrap_or(url.trim());
+            let id = key
+                .strip_prefix("attachments/")
+                .filter(|name| !name.is_empty() && !name.contains("..") && !name.contains('\\'))
+                .and_then(|_| attachments.get(key).copied());
+            match id.and_then(&data) {
+                Some(bytes) => {
+                    out.push_str("data:");
+                    out.push_str(media_type(&bytes));
+                    out.push_str(";base64,");
+                    out.push_str(&Base64::encode_string(&bytes));
+                }
+                None => out.push_str(url),
             }
-            None => out.push_str(url),
+            rest = &after[url_end..];
         }
-        rest = &after[url_end..];
-    }
-    out.push_str(rest);
-    out
+        out.push_str(rest);
+        out
+    })
 }
 
 fn media_type(bytes: &[u8]) -> &'static str {

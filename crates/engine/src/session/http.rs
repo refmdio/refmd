@@ -117,7 +117,7 @@ fn roots() -> rustls::RootCertStore {
     roots
 }
 
-pub(crate) trait Stream: AsyncRead + AsyncWrite + Unpin + Send {}
+pub trait Stream: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Stream for T {}
 
 /// Sends a request to the RefMD server and reads the whole response.
@@ -130,6 +130,13 @@ pub async fn request(
     tokio::time::timeout(TIMEOUT, send(method, url, headers, body))
         .await
         .map_err(|_| HttpError::Timeout)?
+}
+
+/// Opens a connection to any HTTP/HTTPS server using [`other_tls`] (hybrid
+/// post-quantum TLS 1.3 preferred, with standard TLS fallback for external
+/// hosts).
+pub async fn connect_other(url: &Url) -> Result<(Box<dyn Stream>, String), HttpError> {
+    connect(url, other_tls()).await
 }
 
 /// Opens a connection to the URL's server, over TLS for `https` with `tls`.

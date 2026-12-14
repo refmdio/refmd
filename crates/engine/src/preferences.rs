@@ -20,7 +20,15 @@ use crate::outbox;
 use crate::secrets::{self, name};
 use crate::{Error, Scope};
 
-pub use refmd_web_api::MAX_SYNCED_THEME_BYTES;
+pub use refmd_model::MAX_SYNCED_THEME_BYTES;
+
+/// Maximum serialized length of a base64-encoded synced `.refmd-theme` package
+/// (`ceil(MAX_SYNCED_THEME_BYTES / 3) * 4`).
+const MAX_SYNCED_THEME_ENCODED_LEN: usize = MAX_SYNCED_THEME_BYTES.div_ceil(3) * 4;
+
+fn exceeds_setting_limit(key: &str, value: &str) -> bool {
+    key == "theme_package" && value.len() > MAX_SYNCED_THEME_ENCODED_LEN
+}
 
 /// All UI setting keys (without the `"ui."` prefix) synchronized across an
 /// account's full devices, in alphabetical order.
@@ -59,6 +67,9 @@ impl Engine {
     ///
     /// Returns `true` when an outbound sync object was queued.
     pub fn set_ui_setting(&mut self, key: &str, value: &str, updated: u64) -> Result<bool, Error> {
+        if exceeds_setting_limit(key, value) {
+            return Err(Error::Refused("theme_package_too_large"));
+        }
         self.set_device_setting(&value_key(key), Some(value.as_bytes()))?;
         if !is_synced_ui_setting(key) {
             return Ok(false);
@@ -156,6 +167,13 @@ impl Engine {
         let mut changed = false;
         for entry in payload.entries {
             if !is_synced_ui_setting(&entry.key) {
+                continue;
+            }
+            if entry
+                .value
+                .as_deref()
+                .is_some_and(|value| exceeds_setting_limit(&entry.key, value))
+            {
                 continue;
             }
             let current_ts = self.ui_setting_timestamp(&entry.key)?;
@@ -273,5 +291,12 @@ mod tests {
             pc.device_setting("ui.open_mode").unwrap(),
             Some(b"source".to_vec())
         );
+
+        // Oversized theme packages exceeding MAX_SYNCED_THEME_BYTES are refused.
+        let oversized = "A".repeat(super::MAX_SYNCED_THEME_ENCODED_LEN + 1);
+        assert!(matches!(
+            pc.set_ui_setting("theme_package", &oversized, 400),
+            Err(crate::Error::Refused("theme_package_too_large"))
+        ));
     }
 }

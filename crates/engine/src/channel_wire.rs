@@ -2,6 +2,7 @@
 //! shared by both the native (`client`, `session::sync`) and web worker
 //! (`web::channel`, `web::session`) synchronization stacks.
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::Duration;
 
 use base64ct::{Base64UrlUnpadded, Encoding as _};
@@ -21,6 +22,7 @@ pub const RETRYABLE: [&str; 3] = ["pending", "quota", "rate_limited"];
 pub const CONFLICT: &str = "conflict";
 
 /// Delays between attempts to connect.
+#[cfg(not(target_arch = "wasm32"))]
 pub const RETRY_DELAYS: [Duration; 6] = [
     Duration::from_secs(1),
     Duration::from_secs(2),
@@ -139,15 +141,12 @@ pub fn workspace_list(value: &serde_json::Value) -> Vec<Id> {
 
 /// Decodes an unpadded base64url 16-byte identifier.
 pub fn decode_id(text: &str) -> Option<Id> {
-    Some(Id(Base64UrlUnpadded::decode_vec(text)
-        .ok()?
-        .try_into()
-        .ok()?))
+    crate::decode_id(text)
 }
 
 /// Encodes bytes as unpadded base64url.
 pub fn base64url(bytes: &[u8]) -> String {
-    Base64UrlUnpadded::encode_string(bytes)
+    refmd_model::encode_bytes(bytes)
 }
 
 /// The channel topic of a scope.
@@ -157,6 +156,40 @@ pub fn topic(scope: Scope) -> String {
         Scope::Workspace(id) => ("workspace", id),
     };
     format!("{prefix}:{}", base64url(&id.0))
+}
+
+/// The presence channel topic of a document (`resource:{workspace}:{resource}`).
+pub fn resource_topic(workspace: Id, resource: Id) -> String {
+    format!(
+        "resource:{}:{}",
+        crate::encode_id(&workspace),
+        crate::encode_id(&resource)
+    )
+}
+
+/// Parses `POST /api/guests/link` JSON into `(ShareLevel, Option<u64>)`.
+pub fn parse_link_info(json: &serde_json::Value) -> Option<(crate::ShareLevel, Option<u64>)> {
+    let level = match json["level"].as_str()? {
+        "view" => crate::ShareLevel::View,
+        "comment" => crate::ShareLevel::Comment,
+        "edit" => crate::ShareLevel::Edit,
+        _ => return None,
+    };
+    Some((level, json["expires"].as_u64()))
+}
+
+/// Builds the JSON body for `POST /api/guests` (guest registration/renewal).
+pub fn register_guest_body(
+    workspace: Id,
+    link: Id,
+    access_token: &[u8; 32],
+    certificate: &[u8],
+    renewal: &[u8],
+) -> serde_json::Value {
+    let mut body = guest_body(workspace, link, access_token);
+    body["certificate"] = base64url(certificate).into();
+    body["renewal"] = base64url(renewal).into();
+    body
 }
 
 /// Extracts raw binary bytes from a channel payload.
@@ -258,15 +291,15 @@ pub fn parse_server_info(json: &serde_json::Value) -> (crate::Retention, Option<
     (retention, attachment_bytes)
 }
 
-/// Parses `GET /api/account/auth` JSON into [`refmd_web_api::AuthMethods`].
-pub fn parse_auth_methods(json: &serde_json::Value) -> refmd_web_api::AuthMethods {
+/// Parses `GET /api/account/auth` JSON into [`refmd_model::AuthMethods`].
+pub fn parse_auth_methods(json: &serde_json::Value) -> refmd_model::AuthMethods {
     let passkeys = json["passkeys"]
         .as_array()
         .map(|items| {
             items
                 .iter()
                 .filter_map(|v| {
-                    Some(refmd_web_api::PasskeyInfo {
+                    Some(refmd_model::PasskeyInfo {
                         id: v["id"].as_str()?.to_owned(),
                         label: v["label"].as_str().map(str::to_owned),
                         inserted_at: v["inserted_at"].as_str().unwrap_or_default().to_owned(),
@@ -285,7 +318,7 @@ pub fn parse_auth_methods(json: &serde_json::Value) -> refmd_web_api::AuthMethod
                 .collect()
         })
         .unwrap_or_default();
-    refmd_web_api::AuthMethods {
+    refmd_model::AuthMethods {
         email: json["email"].as_str().unwrap_or_default().to_owned(),
         has_password: json["has_password"].as_bool().unwrap_or(false),
         passkey_count: json["passkey_count"].as_u64().unwrap_or(0) as u32,

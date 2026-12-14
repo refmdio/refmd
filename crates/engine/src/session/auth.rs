@@ -430,13 +430,12 @@ pub async fn socket_token(server: &Server, access: &str) -> Result<SocketToken, 
 
 /// Decodes an identifier encoded as base64url without padding.
 pub fn decode_id(text: &str) -> Option<Id> {
-    let bytes = Base64UrlUnpadded::decode_vec(text).ok()?;
-    Some(Id(bytes.try_into().ok()?))
+    crate::decode_id(text)
 }
 
 /// Encodes an identifier as base64url without padding.
 pub fn encode_id(id: &Id) -> String {
-    Base64UrlUnpadded::encode_string(&id.0)
+    crate::encode_id(id)
 }
 
 /// The signed-in credentials of a client, which renew themselves and report

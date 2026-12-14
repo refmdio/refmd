@@ -157,15 +157,18 @@ fn parse_width_spec(spec: &str) -> Option<u32> {
     parse_size_spec(spec).map(|(w, _)| w)
 }
 
-/// Extracts all unique inline `#tag` / `#parent/child` names from Markdown text,
-/// skipping front matter, fenced code blocks, inline code spans, and `%%...%%`
-/// comments.
-pub fn inline_tags(text: &str) -> Vec<String> {
-    let body = front_matter::split(text).1;
-    let mut tags = Vec::new();
+/// Extracts all inline `#tag` / `#parent/child` spans `(byte_range, normalized_tag)`
+/// from Markdown text, skipping front matter, fenced code blocks, inline code
+/// spans, and `%%...%%` comments.
+pub fn inline_tag_spans(text: &str) -> Vec<(std::ops::Range<usize>, String)> {
+    let start = front_matter::end(text).unwrap_or(0);
+    let mut spans = Vec::new();
     let mut in_fence: Option<(u8, usize)> = None;
-    for line in body.lines() {
+    let mut line_offset = start;
+    for raw_line in text[start..].split_inclusive('\n') {
+        let line = raw_line.trim_end_matches(['\n', '\r']);
         if update_fence(&mut in_fence, line) {
+            line_offset += raw_line.len();
             continue;
         }
         let bytes = line.as_bytes();
@@ -204,10 +207,10 @@ pub fn inline_tags(text: &str) -> Vec<String> {
                         let raw = &line[i + 1..end];
                         let has_alpha = raw.chars().any(|c| c.is_alphabetic() || c == '_');
                         if !raw.is_empty() && has_alpha {
-                            let tag = raw.to_ascii_lowercase();
-                            if !tags.contains(&tag) {
-                                tags.push(tag);
-                            }
+                            spans.push((
+                                (line_offset + i)..(line_offset + end),
+                                raw.to_ascii_lowercase(),
+                            ));
                         }
                         i = end;
                         continue;
@@ -220,8 +223,32 @@ pub fn inline_tags(text: &str) -> Vec<String> {
                 }
             }
         }
+        line_offset += raw_line.len();
+    }
+    spans
+}
+
+/// Extracts all unique inline `#tag` / `#parent/child` names from Markdown text,
+/// skipping front matter, fenced code blocks, inline code spans, and `%%...%%`
+/// comments.
+pub fn inline_tags(text: &str) -> Vec<String> {
+    let mut tags = Vec::new();
+    for (_, tag) in inline_tag_spans(text) {
+        if !tags.contains(&tag) {
+            tags.push(tag);
+        }
     }
     tags
+}
+
+/// Returns the inline tag covering byte `offset` (inclusive of both the `#`
+/// and the end of the tag), ignoring front matter, code blocks, inline code,
+/// comments, and URL fragments.
+pub fn tag_at(text: &str, offset: usize) -> Option<String> {
+    inline_tag_spans(text)
+        .into_iter()
+        .find(|(range, _)| offset >= range.start && offset <= range.end)
+        .map(|(_, tag)| tag)
 }
 
 /// Extracts all `![[...]]` embeds in `text`, skipping fenced code blocks and

@@ -544,7 +544,7 @@ pub enum AuditKind {
 }
 
 /// The settings of a workspace that its members change.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkspaceSettings {
     pub name: String,
     pub trash_days: u32,
@@ -558,11 +558,26 @@ pub struct DayRange {
     pub max: u32,
 }
 
+impl DayRange {
+    pub fn contains(&self, days: u32) -> bool {
+        (self.min..=self.max).contains(&days)
+    }
+}
+
 /// The retention periods the server accepts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Retention {
     pub trash_days: DayRange,
     pub history_days: DayRange,
+}
+
+impl Default for Retention {
+    fn default() -> Self {
+        Self {
+            trash_days: DayRange { min: 1, max: 3650 },
+            history_days: DayRange { min: 1, max: 3650 },
+        }
+    }
 }
 
 /// The connection state.
