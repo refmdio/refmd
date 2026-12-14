@@ -24,7 +24,16 @@ impl<B: Hooks> RenderedEditor<B> {
         if self.read_only {
             return false;
         }
-        if self.props_input.focus_handle(cx).is_focused(window) {
+        if self.handle_title_keystroke(keystroke, window, cx) {
+            return true;
+        }
+        if self.props_input.focus_handle(cx).is_focused(window)
+            || (self.focus.is_focused(window)
+                && matches!(
+                    self.props_edit,
+                    Some(super::ActivePropEdit::Checkbox { .. })
+                ))
+        {
             return self.handle_prop_input_keystroke(keystroke, window, cx);
         }
         let plain = keystroke.modifiers == Modifiers::default();
@@ -181,6 +190,10 @@ impl<B: Hooks> RenderedEditor<B> {
             .focus_handle(cx)
             .is_focused(window)
             || self.props_input.focus_handle(cx).is_focused(window)
+            || matches!(
+                self.props_edit,
+                Some(super::ActivePropEdit::Checkbox { .. })
+            )
         {
             return;
         }

@@ -441,6 +441,8 @@ impl<B: Hooks> RenderedEditor<B> {
         self.doc_selection = None;
         self.active_table = None;
         self.table_menu = None;
+        self.props_edit = None;
+        self.props_menu = None;
         self.active = Some(range);
         self.scroll_to_caret.set(true);
         let caret = if at_end { source.len() } else { 0 };
@@ -464,8 +466,136 @@ impl<B: Hooks> RenderedEditor<B> {
         self.active = None;
         self.active_table = None;
         self.table_menu = None;
+        self.props_edit = None;
+        self.props_menu = None;
         window.focus(&self.focus, cx);
         cx.notify();
+    }
+
+    /// Moves focus smoothly into the inline document title, placing the caret
+    /// at the end (`at_end = true`) or at `col_chars` (preserving column).
+    pub(super) fn focus_title(
+        &mut self,
+        col_chars: Option<usize>,
+        at_end: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.read_only || !self.editor.read(cx).editable() {
+            return false;
+        }
+        self.active = None;
+        self.active_table = None;
+        self.table_menu = None;
+        self.props_edit = None;
+        self.props_menu = None;
+        self.doc_selection = None;
+        let title = self.editor.read(cx).title_input().clone();
+        title.update(cx, |input, cx| {
+            let value = input.value().to_string();
+            let caret = if at_end {
+                value.len()
+            } else if let Some(col) = col_chars {
+                char_col_to_byte(&value, col)
+            } else {
+                0
+            };
+            input.set_selected_range(caret..caret, cx);
+            input.focus(window, cx);
+        });
+        self.scroll.set_offset(point(px(0.), px(0.)));
+        cx.notify();
+        true
+    }
+
+    /// Moves focus smoothly into the first editable body unit (skipping
+    /// structured frontmatter in Live Preview), preserving optional `col_chars`.
+    pub(super) fn focus_first_body_unit(
+        &mut self,
+        col_chars: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.read_only || !self.editor.read(cx).editable() {
+            return false;
+        }
+        self.props_edit = None;
+        self.props_menu = None;
+        let first_idx = self
+            .units
+            .iter()
+            .enumerate()
+            .find(|(idx, _)| !self.is_structured_frontmatter_unit(*idx, cx))
+            .map(|(idx, _)| idx);
+        let Some(idx) = first_idx else {
+            self.append_block(window, cx);
+            return true;
+        };
+        let first = self.units[idx].clone();
+        self.last_block = idx;
+        if first.kind == LiveUnitKind::Table {
+            self.edit_table_cell_in_range_at(first.range, 0, 0, false, window, cx);
+        } else {
+            let range = first.range;
+            let target = &self.text[range.clone()];
+            let first_line_end = target.find('\n').unwrap_or(target.len());
+            let caret = col_chars.map_or(0, |col| char_col_to_byte(&target[..first_line_end], col));
+            self.edit_range_at(range, caret, window, cx);
+            self.preferred_col = col_chars;
+        }
+        true
+    }
+
+    /// Handles Down / Right-at-end arrow transitions out of the inline document
+    /// title into Properties (when expanded in Live Preview) or the first body
+    /// unit.
+    pub(super) fn handle_title_keystroke(
+        &mut self,
+        keystroke: &Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.read_only || !self.editor.read(cx).editable() {
+            return false;
+        }
+        let title = self.editor.read(cx).title_input().clone();
+        if !title.focus_handle(cx).is_focused(window) {
+            return false;
+        }
+        if keystroke.modifiers != Modifiers::default() {
+            return false;
+        }
+        let (value, cursor, has_selection, composing) = {
+            let input = title.read(cx);
+            (
+                input.value().to_string(),
+                input.cursor(),
+                !input.selected_range().is_empty(),
+                input.is_composing(),
+            )
+        };
+        if composing || has_selection {
+            return false;
+        }
+        let cursor = cursor.min(value.len());
+        match keystroke.key.as_str() {
+            "down" => {
+                self.editor.update(cx, |editor, cx| editor.save_now(cx));
+                let col_chars = value[..cursor].chars().count();
+                if self.enter_properties_from_title(window, cx) {
+                    return true;
+                }
+                self.focus_first_body_unit(Some(col_chars), window, cx)
+            }
+            "right" if cursor == value.len() => {
+                self.editor.update(cx, |editor, cx| editor.save_now(cx));
+                if self.enter_properties_from_title(window, cx) {
+                    return true;
+                }
+                self.focus_first_body_unit(Some(0), window, cx)
+            }
+            _ => false,
+        }
     }
 
     /// Moves to the block above or below when the caret leaves the edited
@@ -498,11 +628,22 @@ impl<B: Hooks> RenderedEditor<B> {
                     .position(|unit| unit.range.start > cell.table_range.end)
             };
             if let Some(index) = next {
+                if up && self.is_structured_frontmatter_unit(index, cx) {
+                    self.active_table = None;
+                    if self.enter_properties_from_body(true, false, window, cx) {
+                        return true;
+                    }
+                    return self.focus_title(Some(0), false, window, cx);
+                }
                 self.active_table = None;
                 let range = self.units[index].range.clone();
                 self.last_block = index;
                 self.edit_range_at(range, 0, window, cx);
                 return true;
+            }
+            if up {
+                self.active_table = None;
+                return self.focus_title(Some(0), false, window, cx);
             }
             if !up && self.editor.read(cx).editable() {
                 self.active_table = None;
@@ -562,6 +703,9 @@ impl<B: Hooks> RenderedEditor<B> {
                 .position(|unit| unit.range.start > active.end)
         };
         let Some(index) = next else {
+            if up {
+                return self.focus_title(Some(col_chars), false, window, cx);
+            }
             // At the bottom of a closed multi-line block (Code / Table /
             // FrontMatter) at the end of the document, pressing Down creates a
             // new blank line below so the user can always exit the block.
@@ -588,6 +732,12 @@ impl<B: Hooks> RenderedEditor<B> {
             return false;
         };
         if self.is_structured_frontmatter_unit(index, cx) {
+            if up {
+                if self.enter_properties_from_body(col_chars == 0, false, window, cx) {
+                    return true;
+                }
+                return self.focus_title(Some(col_chars), false, window, cx);
+            }
             return false;
         }
         if self.units[index].kind == LiveUnitKind::Table {
@@ -676,12 +826,21 @@ impl<B: Hooks> RenderedEditor<B> {
                     .iter()
                     .rposition(|unit| unit.range.end < cell.table_range.start)
                 {
+                    if self.is_structured_frontmatter_unit(prev, cx) {
+                        self.active_table = None;
+                        if self.enter_properties_from_body(false, true, window, cx) {
+                            return true;
+                        }
+                        return self.focus_title(None, true, window, cx);
+                    }
                     self.active_table = None;
                     let range = self.units[prev].range.clone();
                     self.last_block = prev;
                     self.edit_range(range, true, window, cx);
                     return true;
                 }
+                self.active_table = None;
+                return self.focus_title(None, true, window, cx);
             } else if !left && cursor == len {
                 if cell.col + 1 < cols {
                     self.edit_table_cell_in_range_at(
@@ -729,7 +888,10 @@ impl<B: Hooks> RenderedEditor<B> {
                 .rposition(|unit| unit.range.end < active.start)
             {
                 if self.is_structured_frontmatter_unit(prev, cx) {
-                    return false;
+                    if self.enter_properties_from_body(false, true, window, cx) {
+                        return true;
+                    }
+                    return self.focus_title(None, true, window, cx);
                 }
                 let range = self.units[prev].range.clone();
                 self.last_block = prev;
@@ -749,6 +911,7 @@ impl<B: Hooks> RenderedEditor<B> {
                 }
                 return true;
             }
+            return self.focus_title(None, true, window, cx);
         } else if !left
             && cursor == len
             && let Some(next) = self
@@ -880,6 +1043,8 @@ impl<B: Hooks> RenderedEditor<B> {
         self.doc_selection = None;
         self.active_table = None;
         self.table_menu = None;
+        self.props_edit = None;
+        self.props_menu = None;
         let doc_cursor = range.start + caret;
         self.active = Some(range);
         self.scroll_to_caret.set(true);

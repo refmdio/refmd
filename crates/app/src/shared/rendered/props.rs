@@ -86,6 +86,102 @@ impl<B: Hooks> RenderedEditor<B> {
         cx.notify();
     }
 
+    /// Returns the active expanded frontmatter block when Properties are shown
+    /// in Live Preview and contain at least one entry.
+    pub(super) fn structured_properties_block(&self, cx: &App) -> Option<FrontMatterBlock> {
+        if self.display_mode.is_source()
+            || self.read_only
+            || self.props_collapsed
+            || !properties::is_enabled(cx)
+        {
+            return None;
+        }
+        let ModelResult::Valid(block) = properties::parse_model(&self.text, &self.props_types)
+        else {
+            return None;
+        };
+        (!block.entries.is_empty()).then_some(block)
+    }
+
+    /// Enters the first Properties row when moving down/right from the Title.
+    pub(super) fn enter_properties_from_title(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.structured_properties_block(cx).is_none() {
+            return false;
+        }
+        self.focus_property_row(0, true, false, window, cx)
+    }
+
+    /// Enters the last Properties row when moving up/left from the first body unit.
+    pub(super) fn enter_properties_from_body(
+        &mut self,
+        key_col: bool,
+        at_end: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(block) = self.structured_properties_block(cx) else {
+            return false;
+        };
+        let last = block.entries.len().saturating_sub(1);
+        self.focus_property_row(last, key_col, at_end, window, cx)
+    }
+
+    /// Focuses a specific Properties row (`key_col = true` for key, `false` for value).
+    pub(super) fn focus_property_row(
+        &mut self,
+        row_idx: usize,
+        key_col: bool,
+        at_end: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(block) = self.structured_properties_block(cx) else {
+            return false;
+        };
+        let Some(entry) = block.entries.get(row_idx) else {
+            return false;
+        };
+        if key_col || !entry.editable {
+            self.start_prop_key_edit_at(entry.key.clone(), at_end, window, cx);
+            return true;
+        }
+        if entry.prop_type == PropertyType::Checkbox {
+            self.active = None;
+            self.active_table = None;
+            self.table_menu = None;
+            self.props_menu = None;
+            self.props_edit = Some(ActivePropEdit::Checkbox {
+                key: entry.key.clone(),
+            });
+            window.focus(&self.focus, cx);
+            cx.notify();
+            return true;
+        }
+        if entry.prop_type.is_list() {
+            self.start_prop_list_item_edit(entry.key.clone(), entry.prop_type, window, cx);
+            return true;
+        }
+        let initial = match &entry.value {
+            Some(PropertyValue::Text(s)) => s.clone(),
+            Some(PropertyValue::Number(n)) => properties::format_number(*n),
+            Some(PropertyValue::Bool(b)) => if *b { "true" } else { "false" }.to_owned(),
+            _ => String::new(),
+        };
+        self.start_prop_value_edit_at(
+            entry.key.clone(),
+            entry.prop_type,
+            initial,
+            at_end,
+            window,
+            cx,
+        );
+        true
+    }
+
     fn start_prop_key_edit(&mut self, key: String, window: &mut Window, cx: &mut Context<Self>) {
         if self.read_only || !self.editor.read(cx).editable() {
             return;
@@ -104,11 +200,48 @@ impl<B: Hooks> RenderedEditor<B> {
         cx.notify();
     }
 
+    fn start_prop_key_edit_at(
+        &mut self,
+        key: String,
+        at_end: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.read_only || !self.editor.read(cx).editable() {
+            return;
+        }
+        self.active = None;
+        self.active_table = None;
+        self.table_menu = None;
+        self.props_menu = None;
+        let caret = if at_end { key.len() } else { 0 };
+        self.props_edit = Some(ActivePropEdit::Key { key: key.clone() });
+        self.props_input.update(cx, |input, cx| {
+            input.set_placeholder(tr("properties.property_name"), window, cx);
+            input.set_value(key, window, cx);
+            input.set_selected_range(caret..caret, cx);
+            input.focus(window, cx);
+        });
+        cx.notify();
+    }
+
     fn start_prop_value_edit(
         &mut self,
         key: String,
         prop_type: PropertyType,
         initial: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.start_prop_value_edit_at(key, prop_type, initial, true, window, cx);
+    }
+
+    fn start_prop_value_edit_at(
+        &mut self,
+        key: String,
+        prop_type: PropertyType,
+        initial: String,
+        at_end: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -125,12 +258,12 @@ impl<B: Hooks> RenderedEditor<B> {
             PropertyType::Number => "0".into(),
             _ => tr("properties.empty"),
         };
-        let end = initial.len();
+        let caret = if at_end { initial.len() } else { 0 };
         self.props_edit = Some(ActivePropEdit::Value { key, prop_type });
         self.props_input.update(cx, |input, cx| {
             input.set_placeholder(placeholder, window, cx);
             input.set_value(initial, window, cx);
-            input.set_selected_range(end..end, cx);
+            input.set_selected_range(caret..caret, cx);
             input.focus(window, cx);
         });
         cx.notify();
@@ -365,6 +498,7 @@ impl<B: Hooks> RenderedEditor<B> {
             ActivePropEdit::ListItem { key, prop_type } => {
                 self.append_prop_list_item(&key, prop_type, &raw, keep_list_open, window, cx);
             }
+            ActivePropEdit::Checkbox { .. } => {}
             ActivePropEdit::AddKey => {
                 let name = raw.trim().to_owned();
                 if name.is_empty() {
@@ -401,30 +535,110 @@ impl<B: Hooks> RenderedEditor<B> {
         }
     }
 
-    /// Handles keystrokes while `self.props_input` has focus so global editor
-    /// navigation/Neovim never steal property typing.
+    /// Handles keystrokes while editing a property (`props_input` or focused
+    /// checkbox row), providing seamless arrow/Tab navigation across Title,
+    /// Properties rows, and the document body.
     pub(super) fn handle_prop_input_keystroke(
         &mut self,
         keystroke: &Keystroke,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.props_input.focus_handle(cx).is_focused(window) {
+        let input_focused = self.props_input.focus_handle(cx).is_focused(window);
+        let checkbox_focused = self.focus.is_focused(window)
+            && matches!(self.props_edit, Some(ActivePropEdit::Checkbox { .. }));
+        if !input_focused && !checkbox_focused {
             return false;
         }
-        if self.props_input.read(cx).is_composing() {
+        if input_focused && self.props_input.read(cx).is_composing() {
             return false;
         }
         let plain = keystroke.modifiers == Modifiers::default();
-        if plain && keystroke.key == "enter" {
-            self.commit_prop_edit(true, window, cx);
-            return true;
-        }
+        let shift_only = keystroke.modifiers.shift
+            && !keystroke.modifiers.control
+            && !keystroke.modifiers.alt
+            && !keystroke.modifiers.platform;
+
         if plain && keystroke.key == "escape" {
             self.cancel_prop_edit(cx);
             window.focus(&self.focus, cx);
             return true;
         }
+
+        // Focused checkbox row: Space/Enter toggles, arrows/Tab navigate cleanly.
+        if let Some(ActivePropEdit::Checkbox { key }) = self.props_edit.clone()
+            && checkbox_focused
+        {
+            if plain && (keystroke.key == "space" || keystroke.key == "enter") {
+                if let Some(block) = self.structured_properties_block(cx)
+                    && let Some(entry) = block.entries.iter().find(|e| e.key == key)
+                {
+                    let checked = matches!(entry.value, Some(PropertyValue::Bool(true)));
+                    self.toggle_prop_checkbox(&key, !checked, window, cx);
+                }
+                return true;
+            }
+            if plain && matches!(keystroke.key.as_str(), "up" | "down" | "left" | "right") {
+                return self.navigate_from_prop_edit(
+                    ActivePropEdit::Checkbox { key },
+                    keystroke.key.as_str(),
+                    false,
+                    window,
+                    cx,
+                );
+            }
+            if (plain || shift_only) && keystroke.key == "tab" {
+                return self.navigate_from_prop_edit(
+                    ActivePropEdit::Checkbox { key },
+                    "tab",
+                    shift_only,
+                    window,
+                    cx,
+                );
+            }
+            return false;
+        }
+
+        if plain && keystroke.key == "enter" {
+            self.commit_prop_edit(true, window, cx);
+            return true;
+        }
+
+        if let Some(edit_kind) = self.props_edit.clone() {
+            let (val_len, cursor, has_selection) = {
+                let input = self.props_input.read(cx);
+                let len = input.value().len();
+                let sel = input.selected_range();
+                (len, input.cursor().min(len), !sel.is_empty())
+            };
+            if plain && matches!(keystroke.key.as_str(), "up" | "down") {
+                self.commit_prop_edit(false, window, cx);
+                return self.navigate_from_prop_edit(
+                    edit_kind,
+                    keystroke.key.as_str(),
+                    false,
+                    window,
+                    cx,
+                );
+            }
+            if (plain || shift_only) && keystroke.key == "tab" {
+                if matches!(edit_kind, ActivePropEdit::AddKey) && !shift_only {
+                    self.commit_prop_edit(true, window, cx);
+                    return true;
+                }
+                self.commit_prop_edit(false, window, cx);
+                return self.navigate_from_prop_edit(edit_kind, "tab", shift_only, window, cx);
+            }
+            if plain && !has_selection && keystroke.key == "left" && cursor == 0 {
+                self.commit_prop_edit(false, window, cx);
+                return self.navigate_from_prop_edit(edit_kind, "left", false, window, cx);
+            }
+            if plain && !has_selection && keystroke.key == "right" && cursor == val_len {
+                self.commit_prop_edit(false, window, cx);
+                return self.navigate_from_prop_edit(edit_kind, "right", false, window, cx);
+            }
+        }
+
         if let Some(ActivePropEdit::ListItem { key, prop_type }) = self.props_edit.clone() {
             if keystroke.key_char.as_deref() == Some(",") {
                 let raw = self.props_input.read(cx).value().to_string();
@@ -446,6 +660,108 @@ impl<B: Hooks> RenderedEditor<B> {
             }
         }
         false
+    }
+
+    fn navigate_from_prop_edit(
+        &mut self,
+        from: ActivePropEdit,
+        direction: &str,
+        shift: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let block = self.structured_properties_block(cx);
+        let len = block.as_ref().map_or(0, |b| b.entries.len());
+
+        let (row_idx, is_key_col) = match &from {
+            ActivePropEdit::AddKey => match direction {
+                "up" | "left" => {
+                    if len > 0 {
+                        return self.focus_property_row(len - 1, false, true, window, cx);
+                    }
+                    return self.focus_title(None, direction == "left", window, cx);
+                }
+                "tab" if shift => {
+                    if len > 0 {
+                        return self.focus_property_row(len - 1, false, true, window, cx);
+                    }
+                    return self.focus_title(None, true, window, cx);
+                }
+                "down" | "right" | "tab" => {
+                    return self.focus_first_body_unit(Some(0), window, cx);
+                }
+                _ => return false,
+            },
+            ActivePropEdit::Key { key } => {
+                let idx = block
+                    .as_ref()
+                    .and_then(|b| b.entries.iter().position(|e| e.key == *key));
+                (idx, true)
+            }
+            ActivePropEdit::Value { key, .. }
+            | ActivePropEdit::ListItem { key, .. }
+            | ActivePropEdit::Checkbox { key } => {
+                let idx = block
+                    .as_ref()
+                    .and_then(|b| b.entries.iter().position(|e| e.key == *key));
+                (idx, false)
+            }
+        };
+
+        let Some(row) = row_idx else {
+            return match direction {
+                "up" | "left" => self.focus_title(None, direction == "left", window, cx),
+                _ => self.focus_first_body_unit(Some(0), window, cx),
+            };
+        };
+
+        match (direction, shift, is_key_col) {
+            ("up", _, key_col) => {
+                if row > 0 {
+                    self.focus_property_row(row - 1, key_col, false, window, cx)
+                } else {
+                    self.focus_title(Some(0), false, window, cx)
+                }
+            }
+            ("down", _, key_col) => {
+                if row + 1 < len {
+                    self.focus_property_row(row + 1, key_col, false, window, cx)
+                } else {
+                    self.focus_first_body_unit(Some(0), window, cx)
+                }
+            }
+            ("left", _, true) | ("tab", true, true) => {
+                if row > 0 {
+                    self.focus_property_row(row - 1, false, true, window, cx)
+                } else {
+                    self.focus_title(None, true, window, cx)
+                }
+            }
+            ("right", _, true) | ("tab", false, true) => {
+                let entry_editable = block
+                    .as_ref()
+                    .and_then(|b| b.entries.get(row))
+                    .is_some_and(|e| e.editable);
+                if entry_editable {
+                    self.focus_property_row(row, false, false, window, cx)
+                } else if row + 1 < len {
+                    self.focus_property_row(row + 1, true, false, window, cx)
+                } else {
+                    self.focus_first_body_unit(Some(0), window, cx)
+                }
+            }
+            ("left", _, false) | ("tab", true, false) => {
+                self.focus_property_row(row, true, true, window, cx)
+            }
+            ("right", _, false) | ("tab", false, false) => {
+                if row + 1 < len {
+                    self.focus_property_row(row + 1, true, false, window, cx)
+                } else {
+                    self.focus_first_body_unit(Some(0), window, cx)
+                }
+            }
+            _ => false,
+        }
     }
 
     /// Renders the Properties widget for a valid frontmatter block (interactive
@@ -1068,6 +1384,11 @@ impl<B: Hooks> RenderedEditor<B> {
 
         if prop_type == PropertyType::Checkbox {
             let checked = matches!(entry.value, Some(PropertyValue::Bool(true)));
+            let focused = editable
+                && matches!(
+                    self.props_edit.as_ref(),
+                    Some(ActivePropEdit::Checkbox { key: k }) if k == &key
+                );
             let k_cb = key.clone();
             return div()
                 .id(ElementId::NamedInteger(
@@ -1076,6 +1397,13 @@ impl<B: Hooks> RenderedEditor<B> {
                 ))
                 .test_support()
                 .h(px(22.))
+                .px(px(2.))
+                .rounded(px(4.))
+                .when(focused, |this| {
+                    this.bg(primary.opacity(0.12))
+                        .border_1()
+                        .border_color(primary.opacity(0.6))
+                })
                 .flex()
                 .items_center()
                 .when(editable, |this| {

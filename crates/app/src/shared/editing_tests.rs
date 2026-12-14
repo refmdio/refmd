@@ -1683,6 +1683,133 @@ fn front_matter_shows_as_properties(cx: &mut TestAppContext) {
     });
 }
 
+#[gpui_kit::test]
+fn cursor_navigation_moves_smoothly_between_body_properties_and_title(cx: &mut TestAppContext) {
+    use gpui_kit::Focusable as _;
+    init(cx);
+    let (backend, _) = Memory::new();
+    backend.texts.borrow_mut().insert(
+        ALPHA,
+        "---\ntags: [work]\ndraft: true\nauthor: Alice\n---\n\n# Body Heading".to_owned(),
+    );
+    let (handle, workbench) = open(cx, &backend);
+    act(cx, handle, &workbench, |wb, window, cx| {
+        wb.set_open_mode(super::layout::OpenMode::Rendered, cx);
+        wb.open_document(ALPHA, window, cx);
+        window.focus(&wb.focus, cx);
+    });
+    let (rendered, title_input) = cx.read(|cx| {
+        let tab = workbench.read(cx).active_tab().unwrap();
+        (
+            tab.rendered.clone().unwrap(),
+            tab.editor.read(cx).title_input().clone(),
+        )
+    });
+
+    // Start editing the first body unit (`# Body Heading`) at column 0.
+    act(cx, handle, &workbench, |wb, window, cx| {
+        let r = wb.active_tab().unwrap().rendered.clone().unwrap();
+        r.update(cx, |r, cx| {
+            let body_idx = r
+                .units()
+                .iter()
+                .position(|u| u.kind == super::rendered_markdown::LiveUnitKind::Heading(1))
+                .unwrap();
+            r.edit_unit(body_idx, false, window, cx);
+        });
+    });
+
+    // Up from `# Body Heading` moves to the blank line above it, then Up again
+    // enters the last property row (`author`), climbing through `draft` -> `tags`
+    // -> inline Title.
+    press(cx, handle, "up");
+    cx.read(|cx| {
+        assert_eq!(rendered.read(cx).input().read(cx).value().as_ref(), "");
+    });
+    press(cx, handle, "up");
+    cx.read(|cx| {
+        assert_eq!(rendered.read(cx).active_range(), None);
+        assert_eq!(rendered.read(cx).props_input_value(cx), "author");
+    });
+    press(cx, handle, "up");
+    cx.read(|cx| {
+        assert_eq!(rendered.read(cx).props_input_value(cx), "draft");
+    });
+    // Tab moves from `draft` key to `draft` checkbox; Space toggles it in YAML!
+    press(cx, handle, "tab");
+    press(cx, handle, "space");
+    cx.read(|cx| {
+        assert!(
+            rendered.read(cx).text().contains("draft: false"),
+            "Space on focused checkbox property must toggle it: {:?}",
+            rendered.read(cx).text()
+        );
+    });
+    // Shift+Tab returns to `draft` key; Up -> `tags` -> Up -> inline Title!
+    press(cx, handle, "shift-tab");
+    press(cx, handle, "up");
+    cx.read(|cx| {
+        assert_eq!(rendered.read(cx).props_input_value(cx), "tags");
+    });
+    press(cx, handle, "up");
+    cx.update_window(handle, |_, window, cx| {
+        assert!(
+            title_input.focus_handle(cx).is_focused(window),
+            "pressing Up from top property row must focus inline Title"
+        );
+    })
+    .unwrap();
+
+    // Down from inline Title enters first property (`tags`), then Down ->
+    // `draft` -> `author` -> first body unit (blank line) -> `# Body Heading`.
+    press(cx, handle, "down");
+    cx.read(|cx| {
+        assert_eq!(rendered.read(cx).props_input_value(cx), "tags");
+    });
+    press(cx, handle, "down");
+    press(cx, handle, "down");
+    cx.read(|cx| {
+        assert_eq!(rendered.read(cx).props_input_value(cx), "author");
+    });
+    press(cx, handle, "down");
+    cx.read(|cx| {
+        assert_eq!(rendered.read(cx).input().read(cx).value().as_ref(), "");
+    });
+    press(cx, handle, "down");
+    cx.read(|cx| {
+        assert_eq!(
+            rendered.read(cx).input().read(cx).value().as_ref(),
+            "# Body Heading"
+        );
+    });
+
+    // Left at offset 0 of `# Body Heading` -> blank line -> Left again enters
+    // last property value (`Alice`).
+    press(cx, handle, "left");
+    press(cx, handle, "left");
+    cx.read(|cx| {
+        assert_eq!(rendered.read(cx).props_input_value(cx), "Alice");
+    });
+
+    act(cx, handle, &workbench, |wb, window, cx| {
+        wb.set_mode(Mode::Source, window, cx);
+        let r = wb.active_tab().unwrap().rendered.clone().unwrap();
+        r.update(cx, |r, cx| r.edit_unit(0, false, window, cx));
+    });
+    press(cx, handle, "up");
+    cx.update_window(handle, |_, window, cx| {
+        assert!(
+            title_input.focus_handle(cx).is_focused(window),
+            "pressing Up on line 0 in Source mode must focus inline Title"
+        );
+    })
+    .unwrap();
+    press(cx, handle, "down");
+    cx.read(|cx| {
+        assert_eq!(rendered.read(cx).input().read(cx).value().as_ref(), "---");
+    });
+}
+
 /// Line-native Live Preview: blank lines split into a new active line,
 /// Backspace/Delete merge adjacent lines, Left/Right cross line boundaries,
 /// formatting shortcuts wrap selections, and clicking below appends a line.

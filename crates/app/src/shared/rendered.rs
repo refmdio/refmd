@@ -85,15 +85,19 @@ pub(super) enum ActivePropEdit {
         key: String,
         prop_type: PropertyType,
     },
+    Checkbox {
+        key: String,
+    },
     AddKey,
 }
 
 impl ActivePropEdit {
     pub(super) fn key(&self) -> Option<&str> {
         match self {
-            Self::Key { key } | Self::Value { key, .. } | Self::ListItem { key, .. } => {
-                Some(key.as_str())
-            }
+            Self::Key { key }
+            | Self::Value { key, .. }
+            | Self::ListItem { key, .. }
+            | Self::Checkbox { key } => Some(key.as_str()),
             Self::AddKey => None,
         }
     }
@@ -415,6 +419,11 @@ impl<B: Hooks> RenderedEditor<B> {
     #[cfg(test)]
     pub fn units(&self) -> &[LiveUnit] {
         &self.units
+    }
+
+    #[cfg(test)]
+    pub fn props_input_value(&self, cx: &App) -> String {
+        self.props_input.read(cx).value().to_string()
     }
 
     /// Loads the current workspace's non-trashed document titles so hovering
