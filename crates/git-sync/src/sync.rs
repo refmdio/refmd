@@ -113,6 +113,16 @@ impl Outcome {
     }
 }
 
+/// Returns whether a document listed by the host is a plain Markdown note
+/// eligible for `.md` Git synchronization.
+///
+/// `refmd-engine` reports standard Markdown documents with `type: "markdown"`,
+/// while minimal test hosts may omit `type` (`None`). Custom plugin document
+/// types (e.g. `org.refmd.canvas/canvas`) and folders are skipped.
+fn is_markdown_document(kind: Option<&str>) -> bool {
+    matches!(kind, None | Some("" | "markdown"))
+}
+
 /// Inspects local documents against the last synchronized state without making
 /// any network requests.
 pub async fn inspect_workspace(
@@ -125,7 +135,7 @@ pub async fn inspect_workspace(
     };
     let mut locals: BTreeMap<String, Local> = BTreeMap::new();
     for info in docs {
-        if info.workspace != workspace || info.kind.is_some() {
+        if info.workspace != workspace || !is_markdown_document(info.kind.as_deref()) {
             continue;
         }
         if let Ok(text) = host.document_text(&info.document).await {
@@ -310,7 +320,7 @@ async fn run(
     // The workspace's Markdown documents.
     let mut locals: BTreeMap<String, Local> = BTreeMap::new();
     for info in host.documents(Some(workspace)).await? {
-        if info.workspace != workspace || info.kind.is_some() {
+        if info.workspace != workspace || !is_markdown_document(info.kind.as_deref()) {
             continue;
         }
         let text = host.document_text(&info.document).await?;
@@ -1038,5 +1048,15 @@ mod tests {
         assert_eq!(&"日本人"[start..new_end], "人");
         let (start, old_end, _) = changed_range("aé", "aè");
         assert!("aé".is_char_boundary(start) && "aé".is_char_boundary(old_end));
+    }
+
+    #[test]
+    fn markdown_document_filter_accepts_engine_markdown_kind_and_skips_custom_types() {
+        assert!(is_markdown_document(None));
+        assert!(is_markdown_document(Some("")));
+        assert!(is_markdown_document(Some("markdown")));
+        assert!(!is_markdown_document(Some("folder")));
+        assert!(!is_markdown_document(Some("org.refmd.canvas/canvas")));
+        assert!(!is_markdown_document(Some("org.refmd.bases/base")));
     }
 }
