@@ -133,6 +133,7 @@ app_icons!(
     Table,
     Tag,
     Tags,
+    Terminal,
     TextSearch,
     Trash,
     TriangleAlert,
@@ -246,5 +247,60 @@ mod tests {
             }
         }
         assert!(checked > 20, "expected to verify official plugin icons");
+    }
+
+    /// Every `IconName::*` / `Lucide::*` referenced by application UI code must
+    /// be embedded in `AppIcons` or `WebIcons` (`gpui_kit::assets::Assets`) so
+    /// Web never renders a blank icon.
+    #[test]
+    fn every_app_source_icon_is_embedded_for_web() {
+        let src_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let icon_ref = regex::Regex::new(r"\b(?:IconName|Lucide)::([A-Z][A-Za-z0-9]+)\b").unwrap();
+        let mut stack = vec![src_root];
+        let mut checked = 0usize;
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(&dir).expect("read src dir").flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    stack.push(path);
+                    continue;
+                }
+                if path.extension().and_then(|e| e.to_str()) != Some("rs") {
+                    continue;
+                }
+                let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                if file_name == "icons.rs" || file_name == "web.rs" || file_name.contains("test") {
+                    continue;
+                }
+                let text = std::fs::read_to_string(&path).expect("read source file");
+                for cap in icon_ref.captures_iter(&text) {
+                    let variant = &cap[1];
+                    if variant == "ALL" {
+                        continue;
+                    }
+                    let Some(icon) = gpui_kit::assets::IconName::ALL
+                        .iter()
+                        .copied()
+                        .find(|icon| format!("{icon:?}") == variant)
+                    else {
+                        continue;
+                    };
+                    let asset_path = icon.path();
+                    let in_app = super::AppIcons.load(&asset_path).ok().flatten().is_some();
+                    let in_kit = gpui_kit::assets::Assets
+                        .load(&asset_path)
+                        .ok()
+                        .flatten()
+                        .is_some();
+                    assert!(
+                        in_app || in_kit,
+                        "icon {variant} ({asset_path}) used in {} is missing from AppIcons (broken on Web)",
+                        path.display()
+                    );
+                    checked += 1;
+                }
+            }
+        }
+        assert!(checked > 50, "expected to verify application icons");
     }
 }
