@@ -26,8 +26,9 @@ use gpui_kit::*;
 use crate::i18n::{tr, tr_with};
 use crate::shared::backend::settle;
 use crate::shared::manage::{
-    AccountDeletionPreview, AccountUsage, AuthMethods, DeviceItem, Manage, MemberItem,
-    ReceivedInvitationItem, SessionItem, WRONG_RECOVERY_KEY,
+    AccountDeletionPreview, AccountUsage, AuthMethods, DeviceItem, FederatedHandleInfo,
+    FederatedInviteItem, Manage, MemberItem, ReceivedInvitationItem, SessionItem,
+    WRONG_RECOVERY_KEY,
 };
 use crate::shared::model::{ItemId, WorkspaceItem};
 
@@ -107,6 +108,15 @@ pub struct AccountPanel<B: Manage> {
     session_status: Option<(SharedString, bool)>,
     /// Workspace invitations received by this user's email.
     received_invitations: Vec<ReceivedInvitationItem>,
+    /// Federated handle status and inline edit state.
+    handle_info: FederatedHandleInfo,
+    handle_input: Entity<InputState>,
+    handle_busy: bool,
+    handle_status: Option<(SharedString, bool)>,
+    /// Pending Stage-1 federated workspace invitations.
+    federated_invites: Vec<FederatedInviteItem>,
+    federated_invite_busy: Option<String>,
+    federated_invite_status: Option<(SharedString, bool)>,
     /// How many objects from the server this device could not read.
     skipped: u64,
     /// Cryptographic identity reset inline form state (full devices only).
@@ -181,7 +191,14 @@ impl<B: Manage> AccountPanel<B> {
         let reset_name_input =
             cx.new(|cx| InputState::new(window, cx).placeholder(tr("account.your_name")));
         let reset_confirm_input = cx.new(|cx| InputState::new(window, cx));
+        let handle_input = cx
+            .new(|cx| InputState::new(window, cx).placeholder(tr("federation.handle_placeholder")));
         let subscriptions = vec![
+            cx.subscribe_in(&handle_input, window, |this, _, event, _, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.claim_federated_handle(cx);
+                }
+            }),
             cx.subscribe_in(&device_search, window, |_, _, event, _, cx| {
                 if matches!(event, InputEvent::Change) {
                     cx.notify();
@@ -257,6 +274,13 @@ impl<B: Manage> AccountPanel<B> {
             sessions: Vec::new(),
             session_status: None,
             received_invitations: Vec::new(),
+            handle_info: FederatedHandleInfo::default(),
+            handle_input,
+            handle_busy: false,
+            handle_status: None,
+            federated_invites: Vec::new(),
+            federated_invite_busy: None,
+            federated_invite_status: None,
             skipped: 0,
             resetting_identity: false,
             reset_name_input,
@@ -420,6 +444,20 @@ impl<B: Manage> AccountPanel<B> {
         settle(self, cx, reply, |this, result, cx| {
             if let Ok(invitations) = result {
                 this.received_invitations = invitations;
+            }
+            cx.notify();
+        });
+        let reply = self.backend.account_handle();
+        settle(self, cx, reply, |this, result, cx| {
+            if let Ok(info) = result {
+                this.handle_info = info;
+            }
+            cx.notify();
+        });
+        let reply = self.backend.federated_invites();
+        settle(self, cx, reply, |this, result, cx| {
+            if let Ok(invites) = result {
+                this.federated_invites = invites;
             }
             cx.notify();
         });
@@ -933,6 +971,14 @@ impl<B: Manage> Render for AccountPanel<B> {
             .when_some(self.usage.clone(), |this, usage| {
                 this.child(self.render_usage(&usage, cx))
             })
+            .when(
+                self.handle_info.federation_enabled || self.handle_info.full_handle.is_some(),
+                |this| this.child(self.render_federated_handle(cx)),
+            )
+            .when(
+                !self.federated_invites.is_empty() || self.federated_invite_status.is_some(),
+                |this| this.child(self.render_federated_invites(cx)),
+            )
             .when(!self.received_invitations.is_empty(), |this| {
                 this.child(self.render_received_invitations(cx))
             })

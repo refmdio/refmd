@@ -984,6 +984,97 @@ impl Manage for Backend {
         })
     }
 
+    fn account_handle(&self) -> Reply<crate::shared::manage::FederatedHandleInfo> {
+        let Some(api) = self.api() else {
+            return answer(Ok(crate::shared::manage::FederatedHandleInfo::default()));
+        };
+        if self.require_connection().is_err() {
+            return answer(Ok(crate::shared::manage::FederatedHandleInfo::default()));
+        }
+        in_background(move || {
+            refmd_engine::session::run_blocking(api.account_handle())
+                .map_err(|error| error.to_string())
+                .and_then(|result| result.map_err(|error| error.to_string()))
+        })
+    }
+
+    fn claim_handle(&self, localpart: String) -> Reply<String> {
+        if let Err(error) = self.require_connection() {
+            return answer(Err(error));
+        }
+        let Some(api) = self.api() else {
+            return answer(Err("Sign in first.".to_owned()));
+        };
+        let waker = self.waker();
+        let fut = in_background(move || {
+            refmd_engine::session::run_blocking(api.claim_handle(&localpart))
+                .map_err(|error| error.to_string())
+                .and_then(|result| result.map_err(|error| error.to_string()))
+        });
+        Box::pin(async move {
+            let res = fut.await;
+            if res.is_ok()
+                && let Some(wake) = waker
+            {
+                wake();
+            }
+            res
+        })
+    }
+
+    fn federated_invites(&self) -> Reply<Vec<crate::shared::manage::FederatedInviteItem>> {
+        let Some(api) = self.api() else {
+            return answer(Ok(Vec::new()));
+        };
+        if self.require_connection().is_err() {
+            return answer(Ok(Vec::new()));
+        }
+        in_background(move || {
+            refmd_engine::session::run_blocking(api.list_federated_invites())
+                .map_err(|error| error.to_string())
+                .and_then(|result| result.map_err(|error| error.to_string()))
+        })
+    }
+
+    fn accept_federated_invite(&self, id: String, invite: String) -> Reply<ItemId> {
+        if let Err(error) = self.require_connection() {
+            return answer(Err(error));
+        }
+        let Some(api) = self.api() else {
+            return answer(Err("Sign in first.".to_owned()));
+        };
+        let waker = self.waker();
+        let fut = in_background(move || {
+            refmd_engine::session::run_blocking(api.accept_federated_invite_b64(&id, &invite))
+                .map_err(|error| error.to_string())
+                .and_then(|result| result.map_err(|error| error.to_string()))
+                .map(ItemId::from)
+        });
+        Box::pin(async move {
+            let res = fut.await;
+            if res.is_ok()
+                && let Some(wake) = waker
+            {
+                wake();
+            }
+            res
+        })
+    }
+
+    fn decline_federated_invite(&self, id: String) -> Reply<()> {
+        if let Err(error) = self.require_connection() {
+            return answer(Err(error));
+        }
+        let Some(api) = self.api() else {
+            return answer(Err("Sign in first.".to_owned()));
+        };
+        in_background(move || {
+            refmd_engine::session::run_blocking(api.decline_federated_invite(&id))
+                .map_err(|error| error.to_string())
+                .and_then(|result| result.map_err(|error| error.to_string()))
+        })
+    }
+
     fn resend_invitation(&self, workspace: ItemId, email: String) -> Reply<()> {
         if let Err(error) = self.require_connection() {
             return answer(Err(error));

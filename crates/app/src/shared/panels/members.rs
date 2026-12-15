@@ -52,8 +52,76 @@ pub fn parse_addresses(text: &str) -> Vec<String> {
     addresses
 }
 
-/// Whether `address` looks like an email address.
+/// Whether `address` looks like a canonical `@localpart:server` federated handle.
+fn is_federated_handle(address: &str) -> bool {
+    let lower = address.trim().to_ascii_lowercase();
+    let Some(rest) = lower.strip_prefix('@') else {
+        return false;
+    };
+    let Some((localpart, server)) = rest.split_once(':') else {
+        return false;
+    };
+    const RESERVED: [&str; 12] = [
+        "admin",
+        "administrator",
+        "root",
+        "system",
+        "support",
+        "security",
+        "postmaster",
+        "hostmaster",
+        "abuse",
+        "noreply",
+        "refmd",
+        "federation",
+    ];
+    let local_ok = !localpart.is_empty()
+        && localpart.len() <= 64
+        && localpart
+            .bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_alphanumeric())
+        && localpart
+            .bytes()
+            .last()
+            .is_some_and(|b| b.is_ascii_alphanumeric())
+        && localpart.bytes().all(|b| {
+            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-')
+        })
+        && !localpart.contains("..")
+        && !RESERVED.contains(&localpart);
+    if !local_ok {
+        return false;
+    }
+    let (host, port_ok) = match server.rsplit_once(':') {
+        Some((h, p)) => (h, p.parse::<u16>().is_ok_and(|n| n > 0)),
+        None => (server, true),
+    };
+    if !port_ok || host.is_empty() || host.len() > 253 || host.contains("..") {
+        return false;
+    }
+    let mut count = 0usize;
+    for label in host.split('.') {
+        count += 1;
+        if label.is_empty()
+            || label.len() > 63
+            || label.starts_with('-')
+            || label.ends_with('-')
+            || !label
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        {
+            return false;
+        }
+    }
+    count >= 2 || host == "localhost"
+}
+
+/// Whether `address` looks like an email address or a federated `@user:server` handle.
 fn is_address(address: &str) -> bool {
+    if is_federated_handle(address) {
+        return true;
+    }
     match address.split_once('@') {
         Some((local, domain)) => !local.is_empty() && !domain.is_empty() && !domain.contains('@'),
         None => false,
@@ -101,7 +169,7 @@ impl<B: Manage> MembersPanel<B> {
             TextareaState::new(window, cx)
                 .auto_grow(3, 3)
                 .submit_on_enter(true)
-                .placeholder("name@example.com")
+                .placeholder("name@example.com, @user:server")
         });
         let subscription = cx.subscribe_in(&email, window, |this, _, event, window, cx| {
             if let InputEvent::PressEnter { shift: false, .. } = event {
@@ -1018,5 +1086,19 @@ mod role_tests {
         );
         // A workspace's own role keeps its name.
         assert_eq!(super::role_label("Reviewers").as_ref(), "Reviewers");
+    }
+
+    #[test]
+    fn address_validation_accepts_emails_and_federated_handles() {
+        assert!(super::is_address("alice@example.com"));
+        assert!(super::is_address("@alice:example.com"));
+        assert!(super::is_address("@Alice:Example.com"));
+        assert!(super::is_address("@bob.smith:notes.example.org:8443"));
+        assert!(!super::is_address("@notahandle"));
+        assert!(!super::is_address("@:example.com"));
+        assert!(!super::is_address("@alice:"));
+        assert!(!super::is_address("@alice:.."));
+        assert!(!super::is_address("@admin:example.com"));
+        assert!(!super::is_address("plain-text"));
     }
 }

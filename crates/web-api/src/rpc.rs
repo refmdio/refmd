@@ -493,6 +493,23 @@ pub enum Call {
     DeclineInvitation {
         id: String,
     },
+    /// Federated handle status for the signed-in account.
+    AccountHandle,
+    /// Claims or updates the signed-in account's federated handle localpart.
+    ClaimHandle {
+        localpart: String,
+    },
+    /// Pending Stage-1 federated workspace invitations addressed to this account.
+    FederatedInvites,
+    /// Accepts a Stage-1 federated workspace invitation by signing AcceptInvite.
+    AcceptFederatedInvite {
+        id: String,
+        invite: String,
+    },
+    /// Declines a pending Stage-1 federated workspace invitation locally.
+    DeclineFederatedInvite {
+        id: String,
+    },
     /// Re-sends the invitation email for a held workspace invitation.
     ResendInvitation {
         workspace: String,
@@ -784,6 +801,18 @@ pub enum Reply {
     },
     ReceivedInvitations {
         invitations: Vec<ReceivedInvitationItem>,
+    },
+    AccountHandle {
+        info: FederatedHandleInfo,
+    },
+    HandleClaimed {
+        full_handle: String,
+    },
+    FederatedInvites {
+        invites: Vec<FederatedInviteItem>,
+    },
+    FederatedInviteAccepted {
+        workspace: String,
     },
     WorkspacePublications {
         publications: Vec<WorkspacePublicationItem>,

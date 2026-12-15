@@ -314,6 +314,34 @@ pub struct ReceivedInvitationItem {
     pub accepted: bool,
 }
 
+/// Federated handle status returned by `GET /api/account/handle`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FederatedHandleInfo {
+    pub handle: Option<String>,
+    pub server_name: String,
+    pub full_handle: Option<String>,
+    pub federation_enabled: bool,
+}
+
+/// A pending Stage-1 federated workspace invitation returned by
+/// `GET /api/federated-invites`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FederatedInviteItem {
+    pub id: String,
+    pub invite_hash: String,
+    pub workspace: String,
+    pub inviter_account: String,
+    pub inviter_server: String,
+    pub role: String,
+    pub invite: String,
+    pub expires_at: String,
+    pub received_at: String,
+    /// Decrypted workspace name preview (filled locally by the client engine
+    /// from the HPKE preview ciphertext, never sent by the server).
+    #[serde(default)]
+    pub preview_name: Option<String>,
+}
+
 /// One attachment referenced by a document in a workspace.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkspaceAttachmentItem {

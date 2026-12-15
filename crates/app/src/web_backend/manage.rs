@@ -569,6 +569,58 @@ impl<T: Transport> Manage for WebBackend<T> {
         self.done(Call::DeclineInvitation { id })
     }
 
+    fn account_handle(&self) -> Reply<crate::shared::manage::FederatedHandleInfo> {
+        if !self.connected() {
+            return Box::pin(futures::future::ready(Ok(
+                crate::shared::manage::FederatedHandleInfo::default(),
+            )));
+        }
+        self.ask(Call::AccountHandle, |answer| match answer {
+            Answer::AccountHandle { info } => Some(info),
+            _ => None,
+        })
+    }
+
+    fn claim_handle(&self, localpart: String) -> Reply<String> {
+        if let Some(refused) = self.offline() {
+            return refused;
+        }
+        self.ask(Call::ClaimHandle { localpart }, |answer| match answer {
+            Answer::HandleClaimed { full_handle } => Some(full_handle),
+            _ => None,
+        })
+    }
+
+    fn federated_invites(&self) -> Reply<Vec<crate::shared::manage::FederatedInviteItem>> {
+        if !self.connected() {
+            return Box::pin(futures::future::ready(Ok(Vec::new())));
+        }
+        self.ask(Call::FederatedInvites, |answer| match answer {
+            Answer::FederatedInvites { invites } => Some(invites),
+            _ => None,
+        })
+    }
+
+    fn accept_federated_invite(&self, id: String, invite: String) -> Reply<ItemId> {
+        if let Some(refused) = self.offline() {
+            return refused;
+        }
+        self.ask(
+            Call::AcceptFederatedInvite { id, invite },
+            |answer| match answer {
+                Answer::FederatedInviteAccepted { workspace } => ItemId::decode(&workspace),
+                _ => None,
+            },
+        )
+    }
+
+    fn decline_federated_invite(&self, id: String) -> Reply<()> {
+        if let Some(refused) = self.offline() {
+            return refused;
+        }
+        self.done(Call::DeclineFederatedInvite { id })
+    }
+
     fn resend_invitation(&self, workspace: ItemId, email: String) -> Reply<()> {
         if let Some(refused) = self.offline() {
             return refused;

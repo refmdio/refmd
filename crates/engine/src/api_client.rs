@@ -509,32 +509,10 @@ pub async fn lookup_account_path<T: ApiTransport>(
     Ok(Some((account, batch)))
 }
 
-#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 mod federation_endpoints {
     use super::*;
 
-    /// Federated handle status returned by `GET /api/account/handle`.
-    #[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
-    pub struct HandleInfo {
-        pub handle: Option<String>,
-        pub server_name: String,
-        pub full_handle: Option<String>,
-        pub federation_enabled: bool,
-    }
-
-    /// A pending Stage-1 federated invite returned by `GET /api/federated-invites`.
-    #[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
-    pub struct FederatedInviteItem {
-        pub id: String,
-        pub invite_hash: String,
-        pub workspace: String,
-        pub inviter_account: String,
-        pub inviter_server: String,
-        pub role: String,
-        pub invite: String,
-        pub expires_at: String,
-        pub received_at: String,
-    }
+    pub use refmd_model::{FederatedHandleInfo as HandleInfo, FederatedInviteItem};
 
     /// Fetches the current user's handle status from `GET /api/account/handle`.
     pub async fn account_handle<T: ApiTransport>(
@@ -679,5 +657,4 @@ mod federation_endpoints {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 pub use federation_endpoints::*;

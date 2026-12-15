@@ -1022,6 +1022,8 @@ fn invites_changes_roles_and_removes_members(cx: &mut TestAppContext) {
             .unwrap()
             .workspace(&workspace)
             .unwrap()
+            .frozen_legacy_v1()
+            .unwrap()
             .log()
             .current()
             .epoch(),
@@ -1071,9 +1073,8 @@ pub(super) fn member_of(
         .unwrap()
         .workspace(&workspace)
         .unwrap()
-        .log()
-        .current()
-        .members()
+        .current_state()
+        .members
         .contains_key(&account)
 }
 

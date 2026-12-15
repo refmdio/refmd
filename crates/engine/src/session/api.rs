@@ -4,6 +4,7 @@
 
 use std::sync::{Arc, Mutex};
 
+use base64ct::Encoding as _;
 use refmd_protocol::sync::AnyObject;
 use refmd_protocol::wire::Id;
 
@@ -13,9 +14,10 @@ use super::http;
 use crate::api_client::{self, ApiError, ApiTransport, RawResponse};
 use crate::{Engine, Error};
 
-/// The retention periods and attachment size limit a server accepts, from
-/// `GET /api/server` (sync, section 2.2), which needs no authentication.
-pub async fn server_info(server: &Server) -> Result<(crate::Retention, Option<u64>), SessionError> {
+/// The retention periods, attachment size limit, and capabilities a server
+/// accepts, from `GET /api/server` (sync, section 2.2), which needs no
+/// authentication.
+pub async fn server_info(server: &Server) -> Result<crate::channel_wire::ServerInfo, SessionError> {
     let url = server
         .url()
         .join("/api/server")
@@ -34,7 +36,7 @@ pub async fn server_info(server: &Server) -> Result<(crate::Retention, Option<u6
 /// (sync, section 2.2), which needs no authentication.
 #[cfg(test)]
 pub async fn server_retention(server: &Server) -> Result<crate::Retention, SessionError> {
-    Ok(server_info(server).await?.0)
+    Ok(server_info(server).await?.retention)
 }
 
 /// How a document is published.
@@ -538,15 +540,69 @@ impl Api {
             .pending_invitations(workspace, &held, now()))
     }
 
-    /// Invites `email` to a workspace with `role`: looks up its account, or
-    /// signs an invitation that the server holds until the address has one
-    /// (sync, section 11.3).
+    /// Invites `email` (or a federated `@localpart:server` handle) to a
+    /// workspace with `role`: looks up its account, sends a Stage-1 federated
+    /// invite for handles, or signs a server-held email invitation (sync,
+    /// section 11.3).
     pub async fn invite(
         &self,
         email: &str,
         workspace: Id,
         role: Id,
     ) -> Result<Invited, SessionError> {
+        if let Some(crate::federation::InviteTarget::FederatedHandle(handle)) =
+            crate::federation::InviteTarget::parse(email)
+        {
+            let handle_str = handle.to_string();
+            let Some((account, home_server)) = self.lookup_handle(&handle_str, workspace).await?
+            else {
+                return Err(SessionError::Connection("handle not found".into()));
+            };
+            let raw_invite = {
+                let engine = self
+                    .engine
+                    .lock()
+                    .map_err(|_| Error::Internal("engine lock"))?;
+                if engine
+                    .members(workspace)?
+                    .iter()
+                    .any(|member| member.account == account)
+                {
+                    return Ok(Invited::Account(account));
+                }
+                if !engine
+                    .workspace(&workspace)
+                    .is_some_and(|view| view.is_v2())
+                {
+                    return Err(SessionError::Engine(Error::Refused(
+                        "workspace must be upgraded before sending federated invites",
+                    )));
+                }
+                let invitee_log = engine
+                    .account_log(&account)
+                    .ok_or(Error::Refused("account log"))?
+                    .clone();
+                let auth_ref = engine.workspace_auth_ref_v2(workspace)?;
+                let preview = engine.workspace_name(workspace).unwrap_or_default();
+                let created = now();
+                let expires = created.saturating_add(7 * 24 * 60 * 60 * 1000);
+                let invite = engine.create_federated_invite(
+                    workspace,
+                    account,
+                    &invitee_log,
+                    Some(&home_server),
+                    role,
+                    &preview,
+                    auth_ref,
+                    expires,
+                    created,
+                )?;
+                refmd_protocol::wire::encode(&invite)
+            };
+            self.send_federated_invite(workspace, &home_server, &raw_invite)
+                .await?;
+            return Ok(Invited::Pending);
+        }
         if let Some(account) = self.lookup_account(email, workspace).await? {
             return Ok(Invited::Account(account));
         }
@@ -568,21 +624,37 @@ impl Api {
             .map_err(map_session_error)
     }
 
-    /// Claims a local handle (`POST /api/account/handle`) and returns `@localpart:server`.
+    /// Claims a local handle (`POST /api/account/handle`), signs a
+    /// `HomeServerRecord` into this account's log on a full device if not
+    /// already recorded, and returns `@localpart:server`.
     pub async fn claim_handle(&self, localpart: &str) -> Result<String, SessionError> {
-        api_client::claim_handle(self, localpart)
+        let full_handle = api_client::claim_handle(self, localpart)
             .await
-            .map_err(map_session_error)
+            .map_err(map_session_error)?;
+        if let Some(parsed) = refmd_protocol::federation::FederatedHandle::parse(&full_handle) {
+            let mut engine = self
+                .engine
+                .lock()
+                .map_err(|_| Error::Internal("engine lock"))?;
+            if engine.is_full_device()?
+                && engine.home_server()?.as_deref() != Some(parsed.server_name.as_str())
+            {
+                engine.set_home_server(&parsed.server_name, now())?;
+            }
+        }
+        Ok(full_handle)
     }
 
     /// Resolves a federated handle (`@localpart:server_name`) via the homeserver,
-    /// verifies and ingests its `AccountLog` into the local engine, and returns
-    /// `(account_id, home_server)`.
+    /// verifies its `AccountLog` and cryptographically attested `HomeServerRecord`,
+    /// ingests the log into the local engine, and returns `(account_id, home_server)`.
     pub async fn lookup_handle(
         &self,
         handle: &str,
         workspace: Id,
     ) -> Result<Option<(Id, String)>, SessionError> {
+        let parsed = refmd_protocol::federation::FederatedHandle::parse(handle)
+            .ok_or(SessionError::Engine(Error::Refused("invalid handle")))?;
         let Some((account, home_server, batch)) =
             api_client::lookup_account_by_handle(self, handle, workspace)
                 .await
@@ -590,6 +662,9 @@ impl Api {
         else {
             return Ok(None);
         };
+        if !home_server.eq_ignore_ascii_case(&parsed.server_name) {
+            return Err(SessionError::Engine(Error::Refused("home server mismatch")));
+        }
         let mut engine = self
             .engine
             .lock()
@@ -599,19 +674,41 @@ impl Api {
                 engine.add_account_record(account, &record)?;
             }
         }
-        if engine.account_log(&account).is_none() {
+        let Some(log) = engine.account_log(&account) else {
             return Err(SessionError::Engine(Error::Refused("account log")));
+        };
+        if log.account() != account
+            || !log
+                .home_server()
+                .is_some_and(|hs| hs.eq_ignore_ascii_case(&parsed.server_name))
+        {
+            return Err(SessionError::Engine(Error::Refused(
+                "unverified home server in account log",
+            )));
         }
-        Ok(Some((account, home_server)))
+        Ok(Some((account, parsed.server_name)))
     }
 
-    /// Lists pending Stage-1 federated invitations (`GET /api/federated-invites`).
+    /// Lists pending Stage-1 federated invitations (`GET /api/federated-invites`),
+    /// decrypting any HPKE workspace-name previews locally.
     pub async fn list_federated_invites(
         &self,
     ) -> Result<Vec<api_client::FederatedInviteItem>, SessionError> {
-        api_client::list_federated_invites(self)
+        let mut invites = api_client::list_federated_invites(self)
             .await
-            .map_err(map_session_error)
+            .map_err(map_session_error)?;
+        if let Ok(engine) = self.engine.lock() {
+            for item in &mut invites {
+                if let Ok(raw) = base64ct::Base64::decode_vec(&item.invite)
+                    && let Ok(parsed) = refmd_protocol::wire::decode::<
+                        refmd_protocol::federation::FederatedInvite,
+                    >(&raw)
+                {
+                    item.preview_name = engine.open_federated_invite_preview(&parsed);
+                }
+            }
+        }
+        Ok(invites)
     }
 
     /// Sends a Stage-1 signed `FederatedInvite` via `POST /api/federated-invites`.
@@ -635,6 +732,31 @@ impl Api {
         api_client::accept_federated_invite(self, invite_id, accept_entry_bytes)
             .await
             .map_err(map_session_error)
+    }
+
+    /// Decodes a base64 `FederatedInvite`, signs the Stage-2 `AcceptInvite`
+    /// entry locally, and submits it to `POST /api/federated-invites/:id/accept`.
+    pub async fn accept_federated_invite_b64(
+        &self,
+        invite_id: &str,
+        raw_invite_b64: &str,
+    ) -> Result<Id, SessionError> {
+        let raw = base64ct::Base64::decode_vec(raw_invite_b64)
+            .map_err(|_| SessionError::Connection("invalid invite encoding".into()))?;
+        let parsed: refmd_protocol::federation::FederatedInvite =
+            refmd_protocol::wire::decode(&raw)
+                .map_err(|_| SessionError::Connection("invalid invite payload".into()))?;
+        let entry_bytes = {
+            let engine = self
+                .engine
+                .lock()
+                .map_err(|_| Error::Internal("engine lock"))?;
+            let parents = parsed.tbs.signer.authorization.heads.clone();
+            let entry =
+                engine.accept_federated_invite_entry(&parsed, parents.clone(), parents, now())?;
+            refmd_protocol::wire::encode(&entry)
+        };
+        self.accept_federated_invite(invite_id, &entry_bytes).await
     }
 
     /// Declines a pending federated invite locally.

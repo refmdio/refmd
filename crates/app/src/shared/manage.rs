@@ -8,8 +8,9 @@ use super::model::{DocumentItem, ItemId};
 #[cfg(not(target_arch = "wasm32"))]
 pub use refmd_model::DayRange;
 pub use refmd_model::{
-    AccountDeletionPreview, AccountUsage, AuthMethods, ReceivedInvitationItem, Retention,
-    SessionItem, ShareLevel, WorkspaceAttachmentItem, WorkspacePublicationItem, WorkspaceSettings,
+    AccountDeletionPreview, AccountUsage, AuthMethods, FederatedHandleInfo, FederatedInviteItem,
+    ReceivedInvitationItem, Retention, SessionItem, ShareLevel, WorkspaceAttachmentItem,
+    WorkspacePublicationItem, WorkspaceSettings,
 };
 
 /// A member of a workspace.
@@ -495,6 +496,26 @@ pub trait Manage: Backend {
     }
 
     fn decline_invitation(&self, _id: String) -> Reply<()> {
+        unsupported()
+    }
+
+    fn account_handle(&self) -> Reply<FederatedHandleInfo> {
+        Box::pin(futures::future::ready(Ok(FederatedHandleInfo::default())))
+    }
+
+    fn claim_handle(&self, _localpart: String) -> Reply<String> {
+        unsupported()
+    }
+
+    fn federated_invites(&self) -> Reply<Vec<FederatedInviteItem>> {
+        Box::pin(futures::future::ready(Ok(Vec::new())))
+    }
+
+    fn accept_federated_invite(&self, _id: String, _invite: String) -> Reply<ItemId> {
+        unsupported()
+    }
+
+    fn decline_federated_invite(&self, _id: String) -> Reply<()> {
         unsupported()
     }
 
