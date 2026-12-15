@@ -330,6 +330,7 @@ defmodule Refmd.Federation.Sync do
             entry_hash: entry_hash
           }} <- Protocol.authorization_entry_v2_info(entry_bytes),
          true <- is_nil(invitee_hs) or String.downcase(invitee_hs) == origin_server,
+         true <- Objects.exists?(:workspace, workspace),
          false <- entry_hash_exists?(workspace, entry_hash),
          :ok <- Accounts.ingest_account_records(account, records, origin_server),
          :ok <- verify_account_origin(account, origin_server),
@@ -378,11 +379,15 @@ defmodule Refmd.Federation.Sync do
 
   @doc "Imports initial workspace state returned from `POST /workspaces/:ws/join`."
   @spec import_join_state(binary(), String.t(), map()) :: :ok | {:error, term()}
-  def import_join_state(<<_::128>> = workspace, origin_server, %{
-        "accounts" => accounts_list,
-        "objects" => objects_list,
-        "peers" => peers_list
-      })
+  def import_join_state(
+        <<_::128>> = workspace,
+        origin_server,
+        %{
+          "accounts" => accounts_list,
+          "objects" => objects_list,
+          "peers" => peers_list
+        } = payload
+      )
       when is_list(accounts_list) and is_list(objects_list) and is_list(peers_list) do
     with :ok <- import_accounts_payload(accounts_list, origin_server, :join),
          {:ok, decoded_objects} <- decode_typed_objects(objects_list, @max_join_objects),
@@ -394,6 +399,10 @@ defmodule Refmd.Federation.Sync do
           register_peer(workspace, peer)
         end
       end)
+
+      if Map.get(payload, "truncated") == true do
+        schedule_backfill(workspace, origin_server)
+      end
 
       :ok
     end
@@ -489,7 +498,7 @@ defmodule Refmd.Federation.Sync do
         :ok
 
       _ ->
-        :ets.insert(@cooldown_table, {key, now_ms + @backfill_cooldown_ms})
+        Refmd.Federation.State.put_cooldown(key, now_ms + @backfill_cooldown_ms, now_ms)
 
         Task.Supervisor.start_child(Refmd.Federation.TaskSupervisor, fn ->
           backfill_from_peer(workspace, origin_server)
@@ -711,13 +720,13 @@ defmodule Refmd.Federation.Sync do
             origin: origin
           }} <-
            find_stored_manifest(workspace, attachment),
-         true <- index < count and count > 0,
+         true <- index < count and count > 0 and count <= Attachments.max_chunks(),
          peers = prioritized_peers(workspace, origin),
          true <- peers != [] do
       Enum.find_value(peers, {:error, :not_found}, fn peer ->
-        with {:ok, chunks} <- download_all_chunks(peer, workspace, attachment, count),
+        with {:ok, chunks, total_bytes} <-
+               download_all_chunks(peer, workspace, attachment, count),
              true <- verify_manifest_chunks(manifest_type, manifest_bytes, chunks),
-             total_bytes = Enum.sum(Enum.map(chunks, &byte_size/1)),
              :ok <- Quotas.check(:workspace, workspace, total_bytes) do
           chunks
           |> Enum.with_index()
@@ -775,24 +784,33 @@ defmodule Refmd.Federation.Sync do
   defp download_all_chunks(peer, workspace, attachment, count) do
     ws_b64 = Base.url_encode64(workspace, padding: false)
     att_b64 = Base.url_encode64(attachment, padding: false)
+    max_chunk = Attachments.max_chunk()
+    max_total = Attachments.max_bytes() + count * 1024
 
-    Enum.reduce_while(0..(count - 1), {:ok, []}, fn idx, {:ok, acc} ->
+    Enum.reduce_while(0..(count - 1), {:ok, [], 0}, fn idx, {:ok, acc, total} ->
       path = "/_refmd/federation/v1/workspaces/#{ws_b64}/attachments/#{att_b64}/chunks/#{idx}"
 
       case HttpClient.signed_request(:get, peer, path, nil,
              deadline_ms: 10_000,
-             body_limit: Attachments.max_chunk() + 1024
+             body_limit: max_chunk + 1024
            ) do
         {:ok, %{status: 200, body: data}}
-        when is_binary(data) and byte_size(data) > 0 and byte_size(data) <= 1_049_600 ->
-          {:cont, {:ok, [data | acc]}}
+        when is_binary(data) and byte_size(data) > 0 and byte_size(data) <= max_chunk ->
+          next_total = total + byte_size(data)
+
+          if next_total <= max_total and
+               Quotas.check(:workspace, workspace, next_total) == :ok do
+            {:cont, {:ok, [data | acc], next_total}}
+          else
+            {:halt, :error}
+          end
 
         _ ->
           {:halt, :error}
       end
     end)
     |> case do
-      {:ok, chunks} -> {:ok, Enum.reverse(chunks)}
+      {:ok, chunks, total} -> {:ok, Enum.reverse(chunks), total}
       :error -> :error
     end
   end

@@ -21,24 +21,36 @@ defmodule Refmd.Federation.Outbox do
   @priority_account_record 0
   @priority_workspace_object 10
 
-  @doc "Enqueues workspace objects to every federated peer except `origin_server`."
-  @spec enqueue_workspace_objects(binary(), [{non_neg_integer(), binary()}], String.t() | nil) ::
-          :ok
-  def enqueue_workspace_objects(workspace, objects, origin_server \\ nil)
+  @doc """
+  Enqueues workspace objects to every federated peer except `origin_server`.
+  `extra_peers` may carry peers that were just removed by an authorization entry
+  in this batch so they still receive the `RemoveMember` entry (`design_spec.md` §3.4).
+  """
+  @spec enqueue_workspace_objects(
+          binary(),
+          [{non_neg_integer(), binary()}],
+          String.t() | nil,
+          [String.t()]
+        ) :: :ok
+  def enqueue_workspace_objects(workspace, objects, origin_server \\ nil, extra_peers \\ [])
 
-  def enqueue_workspace_objects(_workspace, [], _origin_server), do: :ok
+  def enqueue_workspace_objects(_workspace, [], _origin_server, _extra_peers), do: :ok
 
-  def enqueue_workspace_objects(<<_::128>> = workspace, objects, origin_server)
-      when is_list(objects) do
+  def enqueue_workspace_objects(<<_::128>> = workspace, objects, origin_server, extra_peers)
+      when is_list(objects) and is_list(extra_peers) do
     if Config.enabled?() do
       self_server = Config.server_name()
 
-      peers =
+      db_peers =
         from(p in "workspace_federation_peers",
           where: p.workspace == ^workspace,
           select: p.server_name
         )
         |> Repo.all()
+
+      peers =
+        (db_peers ++ extra_peers)
+        |> Enum.uniq()
         |> Enum.reject(&(&1 == self_server or &1 == origin_server))
         |> Enum.filter(&Config.peer_allowed?/1)
 

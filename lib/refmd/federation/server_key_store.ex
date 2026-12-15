@@ -362,7 +362,11 @@ defmodule Refmd.Federation.ServerKeyStore do
         {:error, :unknown_key_id}
 
       _ ->
-        :ets.insert(@cooldown_table, {{:key_refresh, server}, now_ms + @refresh_cooldown_ms})
+        Refmd.Federation.State.put_cooldown(
+          {:key_refresh, server},
+          now_ms + @refresh_cooldown_ms,
+          now_ms
+        )
 
         with {:ok, %{status: 200, body: body}} <-
                HttpClient.unsigned_get(server, "/_refmd/key/v1/server",

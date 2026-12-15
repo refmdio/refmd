@@ -509,6 +509,20 @@ defmodule RefmdWeb.FederationTest do
       assert {:ok, %{"objects" => [%{"type" => 32}]}} = Jason.decode(body)
       assert Repo.all(from(o in "federation_outbox", select: o.id)) == []
     end
+
+    test "outbox delivers removal entries to extra_peers even after workspace_federation_peers is pruned" do
+      ws = :crypto.strong_rand_bytes(16)
+
+      Outbox.enqueue_workspace_objects(
+        ws,
+        [{ObjectType.authorization_entry_v2(), <<9, 8, 7>>}],
+        nil,
+        ["removed-peer.test:8448"]
+      )
+
+      assert ["removed-peer.test:8448"] ==
+               Repo.all(from(o in "federation_outbox", select: o.destination))
+    end
   end
 
   describe "WorkspaceChannel capability gate for v2 workspaces" do

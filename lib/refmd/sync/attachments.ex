@@ -29,7 +29,9 @@ defmodule Refmd.Sync.Attachments do
     end
   end
 
-  defp max_chunks do
+  @doc "Maximum chunk count allowed for a single attachment."
+  @spec max_chunks() :: pos_integer()
+  def max_chunks do
     div(max_bytes() + @chunk_plaintext_bytes - 1, @chunk_plaintext_bytes)
   end
 
@@ -149,6 +151,30 @@ defmodule Refmd.Sync.Attachments do
             c.uploader == ^certificate
       )
       |> Repo.exists?()
+  end
+
+  @doc "Metadata-only chunk-count bound check for S2S-originated v1 manifests."
+  @spec check_manifest_bounds(binary()) :: :ok | :too_large
+  def check_manifest_bounds(manifest) do
+    limit = max_chunks()
+
+    case Protocol.attachment_manifest_check(manifest, []) do
+      {:ok, _attachment, _resource, count, _} when count > 0 and count <= limit -> :ok
+      {:ok, _attachment, _resource, _count, _} -> :too_large
+      _ -> :ok
+    end
+  end
+
+  @doc "Metadata-only chunk-count bound check for S2S-originated v2 manifests."
+  @spec check_manifest_v2_bounds(binary()) :: :ok | :too_large
+  def check_manifest_v2_bounds(manifest) do
+    limit = max_chunks()
+
+    case Protocol.attachment_manifest_v2_check(manifest, []) do
+      {:ok, _attachment, _resource, count, _} when count > 0 and count <= limit -> :ok
+      {:ok, _attachment, _resource, _count, _} -> :too_large
+      _ -> :ok
+    end
   end
 
   @doc """

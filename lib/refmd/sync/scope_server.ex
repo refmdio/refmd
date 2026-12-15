@@ -297,6 +297,27 @@ defmodule Refmd.Sync.ScopeServer do
     end)
   end
 
+  # S2S-originated manifests skip local chunk upload presence checks (chunks are
+  # fetched on demand from peers), but still enforce `chunk_count <= max_chunks()`
+  # so a peer cannot inject an unbounded manifest that triggers OOM on download.
+  defp attachments_present(%{kind: :workspace}, objects, origin_server)
+       when is_binary(origin_server) do
+    objects
+    |> Enum.with_index()
+    |> Enum.find_value(:ok, fn
+      {{ObjectType.attachment_manifest(), bytes}, index} ->
+        if Refmd.Sync.Attachments.check_manifest_bounds(bytes) == :too_large,
+          do: {:error, rejection(:too_large, index, nil)}
+
+      {{ObjectType.attachment_manifest_v2(), bytes}, index} ->
+        if Refmd.Sync.Attachments.check_manifest_v2_bounds(bytes) == :too_large,
+          do: {:error, rejection(:too_large, index, nil)}
+
+      _ ->
+        nil
+    end)
+  end
+
   defp attachments_present(_state, _objects, _origin_server), do: :ok
 
   defp mark_attachments(%{kind: :workspace, id: workspace}, objects, positions) do
