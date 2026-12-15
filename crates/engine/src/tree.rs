@@ -280,7 +280,7 @@ impl Engine {
         content: Option<refmd_protocol::wire::Hash>,
         created: Timestamp,
     ) -> Result<refmd_protocol::sync::ServerRequest, Error> {
-        let (keys, signer) = self.content_signer_pub(workspace)?;
+        let (keys, signer) = self.request_signer(workspace)?;
         Ok(refmd_protocol::sync::ServerRequestContent {
             workspace,
             resource,

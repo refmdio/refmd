@@ -864,6 +864,34 @@ fn federated_workspace_view_apply<'a>(
     submission_result(env, result)
 }
 
+/// Admits an encoded `Submission` to a federated workspace view with temporary
+/// extra account logs available during verification. On rejection the view is
+/// rolled back untouched.
+#[rustler::nif(schedule = "DirtyCpu")]
+fn federated_workspace_view_apply_with_accounts<'a>(
+    env: Env<'a>,
+    view: ResourceArc<FederatedWorkspaceViewResource>,
+    bytes: Binary,
+    extra_accounts: Vec<ResourceArc<AccountViewResource>>,
+) -> NifResult<Term<'a>> {
+    let Ok(submission) = submission(&bytes) else {
+        return Ok(invalid(env));
+    };
+    let extra_logs: Vec<_> = extra_accounts
+        .iter()
+        .filter_map(|acct| acct.lock().log().cloned())
+        .collect();
+    let result = {
+        let mut locked = view.lock();
+        let result = locked.apply_with_accounts(&submission, &extra_logs);
+        if result.is_ok() {
+            view.publish(&locked);
+        }
+        result
+    };
+    submission_result(env, result)
+}
+
 /// Copies the verified log of an account view into a federated workspace view.
 #[rustler::nif(schedule = "DirtyCpu")]
 fn federated_workspace_view_update_account(
@@ -1811,6 +1839,96 @@ fn federated_workspace_view_verify_invite<'a>(
     ];
     let map = Term::map_from_term_arrays(env, &keys, &values)?;
     Ok((atoms::ok(), map).encode(env))
+}
+
+/// Extracts up to 64 account IDs (in encounter order) referenced by
+/// authorization or key-delivery objects inside an encoded `Submission` so a
+/// workspace scope server can preload existing account logs before evaluating
+/// the batch.
+#[rustler::nif(schedule = "DirtyCpu")]
+fn submission_referenced_accounts<'a>(env: Env<'a>, bytes: Binary) -> NifResult<Vec<Term<'a>>> {
+    use refmd_protocol::sync::ObjectType;
+
+    const MAX_REFERENCED_ACCOUNTS: usize = 64;
+    let Ok(sub) = submission(&bytes) else {
+        return Ok(Vec::new());
+    };
+    let mut seen = std::collections::BTreeSet::new();
+    let mut ordered = Vec::new();
+    fn record_account(id: Id, seen: &mut std::collections::BTreeSet<Id>, ordered: &mut Vec<Id>) {
+        if ordered.len() < MAX_REFERENCED_ACCOUNTS && seen.insert(id) {
+            ordered.push(id);
+        }
+    }
+    for object in &sub.objects {
+        if ordered.len() >= MAX_REFERENCED_ACCOUNTS {
+            break;
+        }
+        if !matches!(
+            object.object_type,
+            ObjectType::AuthorizationEntry
+                | ObjectType::WorkspaceKeyDelivery
+                | ObjectType::AuditKeyDelivery
+                | ObjectType::AuthorizationEntryV2
+                | ObjectType::WorkspaceKeyDeliveryV2
+                | ObjectType::AuditKeyDeliveryV2
+        ) {
+            continue;
+        }
+        let Ok(parsed) = object.parse() else {
+            continue;
+        };
+        match parsed {
+            refmd_protocol::sync::AnyObject::AuthorizationEntryV2(entry) => {
+                record_account(entry.tbs.author_account, &mut seen, &mut ordered);
+                match &entry.tbs.operation {
+                    refmd_protocol::federation::OperationV2::AddMember(op) => {
+                        record_account(op.account, &mut seen, &mut ordered)
+                    }
+                    refmd_protocol::federation::OperationV2::AcceptInvite(op) => {
+                        record_account(op.invite.tbs.inviter_account, &mut seen, &mut ordered);
+                        record_account(op.acceptance.tbs.invitee_account, &mut seen, &mut ordered);
+                    }
+                    refmd_protocol::federation::OperationV2::ChangeMemberRole(op) => {
+                        record_account(op.account, &mut seen, &mut ordered)
+                    }
+                    refmd_protocol::federation::OperationV2::RemoveMember(op) => {
+                        record_account(op.account, &mut seen, &mut ordered)
+                    }
+                    _ => {}
+                }
+            }
+            refmd_protocol::sync::AnyObject::WorkspaceKeyDeliveryV2(d) => {
+                record_account(d.tbs.context.recipient_account, &mut seen, &mut ordered);
+            }
+            refmd_protocol::sync::AnyObject::AuditKeyDeliveryV2(d) => {
+                record_account(d.tbs.context.recipient_account, &mut seen, &mut ordered);
+            }
+            refmd_protocol::sync::AnyObject::AuthorizationEntry(entry) => {
+                record_account(entry.tbs.author_account, &mut seen, &mut ordered);
+                match &entry.tbs.operation {
+                    refmd_protocol::authorization::Operation::AddMember(op) => {
+                        record_account(op.account, &mut seen, &mut ordered)
+                    }
+                    refmd_protocol::authorization::Operation::ChangeMemberRole(op) => {
+                        record_account(op.account, &mut seen, &mut ordered)
+                    }
+                    refmd_protocol::authorization::Operation::RemoveMember(op) => {
+                        record_account(op.account, &mut seen, &mut ordered)
+                    }
+                    _ => {}
+                }
+            }
+            refmd_protocol::sync::AnyObject::WorkspaceKeyDelivery(d) => {
+                record_account(d.tbs.context.recipient_account, &mut seen, &mut ordered);
+            }
+            refmd_protocol::sync::AnyObject::AuditKeyDelivery(d) => {
+                record_account(d.tbs.context.recipient_account, &mut seen, &mut ordered);
+            }
+            _ => {}
+        }
+    }
+    Ok(ordered.into_iter().map(|id| binary(env, &id.0)).collect())
 }
 
 rustler::init!("Elixir.Refmd.Protocol");

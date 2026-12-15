@@ -460,16 +460,22 @@ impl FederatedWorkspaceView {
     }
 
     /// Updates an account's verified log, clears the DAG resolution cache, and
-    /// immediately re-resolves the current DAG state so newly learned device
+    /// immediately re-resolves the current DAG state when the account is an
+    /// active member or previously known principal so newly learned device
     /// revocations and home-server updates take effect right away.
     pub fn update_account(&mut self, log: AccountLog) {
+        let account = log.account();
+        let relevant = self.current_state.members.contains_key(&account)
+            || self.directory.accounts.contains_key(&account);
         if let Some(legacy) = self.legacy_v1.as_mut() {
             legacy.update_account(log.clone());
         }
-        self.directory.accounts.insert(log.account(), log);
-        self.dag.clear_cache();
-        if let Ok(resolved) = self.dag.resolve_current(&self.directory.accounts) {
-            self.current_state = resolved;
+        self.directory.accounts.insert(account, log);
+        if relevant {
+            self.dag.clear_cache();
+            if let Ok(resolved) = self.dag.resolve_current(&self.directory.accounts) {
+                self.current_state = resolved;
+            }
         }
     }
 
@@ -505,6 +511,63 @@ impl FederatedWorkspaceView {
                     }
                     return Err((index, rejection));
                 }
+            }
+        }
+        Ok(admitted)
+    }
+
+    /// Evaluates and atomically applies a submission while temporarily making
+    /// `extra_accounts` available for verification (such as newly added or
+    /// invited members). On any rejection the entire view — including
+    /// `directory.accounts` — is rolled back untouched; on success only
+    /// accounts referenced by the admitted objects (or active members) are
+    /// retained.
+    pub fn apply_with_accounts(
+        &mut self,
+        submission: &Submission,
+        extra_accounts: &[AccountLog],
+    ) -> Result<Vec<Admitted>, (usize, Rejection)> {
+        if extra_accounts.is_empty() {
+            return self.apply(submission);
+        }
+        let saved = self.clone();
+        let mut newly_inserted = Vec::new();
+        for log in extra_accounts {
+            let acct = log.account();
+            if !self.directory.accounts.contains_key(&acct) {
+                newly_inserted.push(acct);
+            }
+            if let Some(legacy) = self.legacy_v1.as_mut() {
+                legacy.update_account(log.clone());
+            }
+            self.directory.accounts.insert(acct, log.clone());
+        }
+        if newly_inserted.len() < extra_accounts.len() {
+            self.dag.clear_cache();
+            if let Ok(resolved) = self.dag.resolve_current(&self.directory.accounts) {
+                self.current_state = resolved;
+            }
+        }
+        let mut admitted = Vec::with_capacity(submission.objects.len());
+        for (index, object) in submission.objects.iter().enumerate() {
+            match self.admit(object) {
+                Ok(item) => admitted.push(item),
+                Err(rejection) => {
+                    *self = saved;
+                    return Err((index, rejection));
+                }
+            }
+        }
+        let mut kept: BTreeSet<Id> = self.current_state.members.keys().copied().collect();
+        for item in &admitted {
+            kept.extend(item.summary.accounts.iter().copied());
+            if let Some(recipient) = item.summary.recipient_account {
+                kept.insert(recipient);
+            }
+        }
+        for acct in newly_inserted {
+            if !kept.contains(&acct) {
+                self.directory.accounts.remove(&acct);
             }
         }
         Ok(admitted)

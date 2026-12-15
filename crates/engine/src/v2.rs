@@ -2932,4 +2932,128 @@ mod tests {
         server.sync(&mut viewer).unwrap();
         assert!(!viewer.workspace(&workspace).unwrap().is_v2());
     }
+
+    #[test]
+    fn v2_workspace_signs_and_verifies_server_requests_and_invitations() {
+        let mut server = LocalServer::default();
+        let mut alice = fresh_engine();
+        alice.set_server_dag_v2(true).unwrap();
+        let alice_account = alice.create_account(1).unwrap().account;
+        server.sync(&mut alice).unwrap();
+
+        let workspace = alice.create_workspace("Signed Ops", 2).unwrap();
+        server.sync(&mut alice).unwrap();
+        assert!(alice.workspace(&workspace).unwrap().is_v2());
+
+        let doc = alice
+            .create_document(workspace, "Note", KIND_MARKDOWN, None, 3)
+            .unwrap();
+        server.sync(&mut alice).unwrap();
+
+        let now = 10_000;
+        let trash_req = alice
+            .sign_server_request(
+                workspace,
+                doc,
+                refmd_protocol::sync::ServerOperation::Trash,
+                None,
+                now,
+            )
+            .unwrap();
+        let accepted_account = alice
+            .workspace(&workspace)
+            .unwrap()
+            .accept_server_request(&trash_req, now)
+            .unwrap();
+        assert_eq!(accepted_account, alice_account);
+
+        let pub_hash = refmd_protocol::wire::Hash([0xAB; 48]);
+        let publish_req = alice
+            .sign_server_request(
+                workspace,
+                doc,
+                refmd_protocol::sync::ServerOperation::Publish,
+                Some(pub_hash),
+                now,
+            )
+            .unwrap();
+        assert_eq!(
+            alice
+                .workspace(&workspace)
+                .unwrap()
+                .accept_server_request(&publish_req, now)
+                .unwrap(),
+            alice_account
+        );
+
+        let editor = alice
+            .roles(workspace)
+            .unwrap()
+            .into_iter()
+            .find(|(_, name, _)| name == "Editor")
+            .unwrap()
+            .0;
+        let invite = alice
+            .sign_invitation(workspace, "Bob@Example.com", editor, now)
+            .unwrap();
+        let grant = alice
+            .workspace(&workspace)
+            .unwrap()
+            .accept_invitation(&invite, "bob@example.com", now)
+            .unwrap();
+        assert_eq!(grant.inviter, alice_account);
+        assert_eq!(grant.role, editor);
+
+        // Also verify an upgraded v1 -> v2 workspace across ProtocolUpgrade.
+        alice.set_server_dag_v2(false).unwrap();
+        let legacy_ws = alice.create_workspace("Upgraded Ops", 20).unwrap();
+        server.sync(&mut alice).unwrap();
+        assert!(!alice.workspace(&legacy_ws).unwrap().is_v2());
+        let legacy_doc = alice
+            .create_document(legacy_ws, "Before Upgrade", KIND_MARKDOWN, None, 21)
+            .unwrap();
+        server.sync(&mut alice).unwrap();
+
+        alice.set_server_dag_v2(true).unwrap();
+        alice
+            .set_document_text(legacy_ws, legacy_doc, "after upgrade", 22)
+            .unwrap();
+        server.sync(&mut alice).unwrap();
+        assert!(alice.workspace(&legacy_ws).unwrap().is_v2());
+
+        let upgraded_trash = alice
+            .sign_server_request(
+                legacy_ws,
+                legacy_doc,
+                refmd_protocol::sync::ServerOperation::Trash,
+                None,
+                now,
+            )
+            .unwrap();
+        assert_eq!(
+            alice
+                .workspace(&legacy_ws)
+                .unwrap()
+                .accept_server_request(&upgraded_trash, now)
+                .unwrap(),
+            alice_account
+        );
+        let upgraded_editor = alice
+            .roles(legacy_ws)
+            .unwrap()
+            .into_iter()
+            .find(|(_, name, _)| name == "Editor")
+            .unwrap()
+            .0;
+        let upgraded_invite = alice
+            .sign_invitation(legacy_ws, "carol@example.com", upgraded_editor, now)
+            .unwrap();
+        let upgraded_grant = alice
+            .workspace(&legacy_ws)
+            .unwrap()
+            .accept_invitation(&upgraded_invite, "carol@example.com", now)
+            .unwrap();
+        assert_eq!(upgraded_grant.inviter, alice_account);
+        assert_eq!(upgraded_grant.role, upgraded_editor);
+    }
 }

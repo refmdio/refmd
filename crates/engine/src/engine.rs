@@ -1200,6 +1200,46 @@ impl Engine {
         self.content_signer(workspace)
     }
 
+    /// This device's keys and `Signer` for protocol-shared signed requests
+    /// (`ServerRequest`, `Invitation`) on both legacy v1 and v2 workspaces.
+    pub(crate) fn request_signer(
+        &self,
+        workspace: Id,
+    ) -> Result<(crate::account::DeviceKeys, Signer), Error> {
+        let (keys, certificate, _account, log) = self.identity()?;
+        let authorization = if let Some(view) = self.workspaces.get(&workspace) {
+            if let Some(legacy) = view.legacy_v1_active() {
+                legacy.log().current_ref()
+            } else {
+                AuthorizationRef {
+                    sequence: 0,
+                    entry: view
+                        .dag()
+                        .current_heads()
+                        .heads
+                        .first()
+                        .copied()
+                        .unwrap_or(Hash::ZERO),
+                }
+            }
+        } else if let Some(auth_ref) = self.pending_workspace_auth_ref(workspace)? {
+            auth_ref
+        } else if let Some(head) = self.pending_v2_auth_head(workspace)? {
+            AuthorizationRef {
+                sequence: 0,
+                entry: head,
+            }
+        } else {
+            return Err(Error::NoWorkspace);
+        };
+        let signer = Signer {
+            certificate,
+            account_sequence: log.sequence(),
+            authorization,
+        };
+        Ok((keys, signer))
+    }
+
     /// This device's signer in the latest verified state of a workspace, or in
     /// the queued creation entry of a workspace created locally and not yet
     /// synced to the server.

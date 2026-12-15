@@ -145,7 +145,7 @@ impl Engine {
         if email.is_empty() || email.len() > refmd_protocol::sync::MAX_EMAIL as usize {
             return Err(Error::Refused("email address"));
         }
-        let (keys, signer) = self.content_signer_pub(workspace)?;
+        let (keys, signer) = self.request_signer(workspace)?;
         let invitation = InvitationContent {
             workspace,
             email,

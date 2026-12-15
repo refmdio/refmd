@@ -201,9 +201,9 @@ defmodule Refmd.Sync.ScopeServer do
     # Everything that needs other processes happens before the transaction,
     # which then only checks that no other node stored objects meanwhile.
     with {:ok, state} <- ensure_view(state),
-         {:ok, creator} <- creator_view(state, principal, objects),
+         {:ok, account_views} <- submission_account_views(state, principal, objects, submission),
          :ok <- attachments_present(state, objects, origin_server) do
-      case transaction(state, submission, objects, creator, principal, origin_server) do
+      case transaction(state, submission, objects, account_views, principal, origin_server) do
         {:ok, {positions, state, admitted}} ->
           state = track_accounts(state, admitted)
 
@@ -365,48 +365,98 @@ defmodule Refmd.Sync.ScopeServer do
 
   defp mark_attachments(_state, _objects, _positions), do: :ok
 
-  # The account view needed to create a workspace that has no view yet.
-  # For federated join imports (`principal == nil`), extracts ONLY the creator's
-  # `author_account` from the creation entry instead of loading every account scope.
-  defp creator_view(%{kind: :workspace, view: nil}, nil, objects) do
-    creator =
-      case objects do
-        [{ObjectType.authorization_entry_v2(), bytes} | _] ->
-          case Protocol.authorization_entry_v2_info(bytes) do
-            {:ok, %{author_account: acct}} -> acct
-            _ -> nil
-          end
+  # Account views needed to evaluate a workspace submission without mutating
+  # `state.view` prior to verification:
+  # - When `state.view == nil` (workspace creation), returns the creator's
+  #   account view plus any existing account scopes referenced by the batch.
+  # - When `state.view != nil`, skips the NIF completely unless the batch
+  #   contains an authorization or key-delivery object, and loads only existing
+  #   account scopes not already tracked in `state.accounts`.
+  defp submission_account_views(%{kind: :workspace, view: nil}, nil, objects, submission) do
+    views =
+      objects
+      |> referenced_accounts(submission)
+      |> existing_account_scopes()
+      |> load_account_views()
 
-        [{ObjectType.authorization_entry(), bytes} | _] ->
-          case Protocol.authorization_entry_v1_info(bytes) do
-            {:ok, %{author_account: acct}} -> acct
-            _ -> nil
-          end
-
-        _ ->
-          nil
-      end
-
-    case creator do
-      nil ->
-        {:ok, []}
-
-      acct ->
-        case view(:account, acct) do
-          {:ok, v} when v != nil -> {:ok, [v]}
-          _ -> {:ok, []}
-        end
-    end
+    {:ok, views}
   end
 
-  defp creator_view(%{kind: :workspace, view: nil}, principal, _objects) do
+  defp submission_account_views(%{kind: :workspace, view: nil}, principal, objects, submission) do
     case view(:account, principal) do
-      {:ok, v} when v != nil -> {:ok, [v]}
-      error -> error
+      {:ok, v} when v != nil ->
+        extras =
+          objects
+          |> referenced_accounts(submission)
+          |> Enum.reject(&(&1 == principal))
+          |> existing_account_scopes()
+          |> load_account_views()
+
+        {:ok, [v | extras]}
+
+      error ->
+        error
     end
   end
 
-  defp creator_view(_state, _principal, _objects), do: {:ok, []}
+  defp submission_account_views(
+         %{kind: :workspace, view: view} = state,
+         _principal,
+         objects,
+         submission
+       )
+       when view != nil do
+    missing =
+      objects
+      |> referenced_accounts(submission)
+      |> Enum.reject(&MapSet.member?(state.accounts, &1))
+
+    if missing == [] do
+      {:ok, []}
+    else
+      {:ok, missing |> existing_account_scopes() |> load_account_views()}
+    end
+  end
+
+  defp submission_account_views(_state, _principal, _objects, _submission), do: {:ok, []}
+
+  defp referenced_accounts(objects, submission) do
+    if Enum.any?(objects, fn {type, _} -> account_referencing_type?(type) end) do
+      Protocol.submission_referenced_accounts(submission)
+    else
+      []
+    end
+  end
+
+  defp account_referencing_type?(type) do
+    type in [
+      ObjectType.authorization_entry(),
+      ObjectType.workspace_key_delivery(),
+      ObjectType.audit_key_delivery(),
+      ObjectType.authorization_entry_v2(),
+      ObjectType.workspace_key_delivery_v2(),
+      ObjectType.audit_key_delivery_v2()
+    ]
+  end
+
+  defp existing_account_scopes([]), do: []
+
+  defp existing_account_scopes(account_ids) do
+    from(s in "scopes",
+      where: s.kind == "account" and s.scope_id in ^account_ids and s.last_position > 0,
+      select: s.scope_id
+    )
+    |> Repo.all()
+  end
+
+  defp load_account_views(account_ids) do
+    Enum.flat_map(account_ids, fn acct ->
+      case view(:account, acct) do
+        {:ok, v} when v != nil -> [v]
+        _ -> []
+      end
+    end)
+  end
 
   defp transaction(state, submission, objects, creator_views, principal, origin_server) do
     Repo.transaction(fn ->
@@ -572,11 +622,22 @@ defmodule Refmd.Sync.ScopeServer do
     end
   end
 
-  defp evaluate(%{kind: :workspace} = state, submission, _creator_views) do
+  defp evaluate(%{kind: :workspace} = state, submission, []) do
     result(Protocol.federated_workspace_view_apply(state.view, submission), state)
   end
 
-  defp evaluate(%{kind: :account} = state, submission, _creator_views) do
+  defp evaluate(%{kind: :workspace} = state, submission, extra_account_views) do
+    result(
+      Protocol.federated_workspace_view_apply_with_accounts(
+        state.view,
+        submission,
+        extra_account_views
+      ),
+      state
+    )
+  end
+
+  defp evaluate(%{kind: :account} = state, submission, _account_views) do
     result(Protocol.account_view_apply(state.view, submission), state)
   end
 
@@ -606,13 +667,15 @@ defmodule Refmd.Sync.ScopeServer do
     }
   end
 
-  defp refresh_accounts(state) do
+  defp refresh_accounts(%{kind: :workspace, view: view} = state) when view != nil do
     for account <- state.accounts do
-      with {:ok, account_view} <- view(:account, account) do
-        Protocol.federated_workspace_view_update_account(state.view, account_view)
+      with {:ok, account_view} when account_view != nil <- view(:account, account) do
+        Protocol.federated_workspace_view_update_account(view, account_view)
       end
     end
   end
+
+  defp refresh_accounts(_state), do: :ok
 
   defp insert(state, objects, admitted, last, added, creator, origin_server) do
     now = DateTime.utc_now()
@@ -719,7 +782,29 @@ defmodule Refmd.Sync.ScopeServer do
 
         %{state | accounts: accounts}
       else
-        state
+        new_accounts =
+          from(o in "objects",
+            where:
+              o.scope_kind == "workspace" and o.scope_id == ^state.id and
+                o.position > ^state.position,
+            select: o.account_ids
+          )
+          |> Repo.all()
+          |> List.flatten()
+          |> MapSet.new()
+          |> MapSet.difference(state.accounts)
+
+        if MapSet.size(new_accounts) > 0 do
+          for acct <- existing_account_scopes(MapSet.to_list(new_accounts)) do
+            with {:ok, account_view} when account_view != nil <- view(:account, acct) do
+              Protocol.federated_workspace_view_update_account(state.view, account_view)
+            end
+          end
+
+          %{state | accounts: MapSet.union(state.accounts, new_accounts)}
+        else
+          state
+        end
       end
 
     state = subscribe_accounts(state, state.accounts)

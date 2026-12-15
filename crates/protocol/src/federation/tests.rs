@@ -1499,3 +1499,109 @@ fn audit_regressions_tofu_replay_folder_link_condorcet_and_covered_bounds() {
         assert_eq!(select_base_snapshot_v2(&dag, p), first_winner);
     }
 }
+
+#[test]
+fn apply_with_accounts_rolls_back_on_rejection_and_retains_on_accept() {
+    use crate::account::KeyRecord;
+    use crate::sync::{AnyObject, Submission};
+
+    let owner = TestAccount::new(1);
+    let mut bob = TestAccount::new(2);
+    let bob_enc_rec = signed(
+        &bob.certification,
+        sig_label::ACCOUNT_ENCRYPTION_KEY,
+        bob.log.next_content(
+            5,
+            AccountRecordBody::AccountEncryptionKey(KeyRecord {
+                generation: 0,
+                key: crate::testing::kem_public(),
+            }),
+        ),
+    )
+    .unwrap();
+    bob.log.apply(&bob_enc_rec).unwrap();
+    let stranger = TestAccount::new(3);
+    let ws = Id([0x55; 16]);
+    let wk = [0x22; 32];
+
+    let (create, wk_id) = create_ws_v2(ws, &owner, &wk);
+    let h0 = authorization_entry_hash_v2(&create);
+    let mut accounts = BTreeMap::new();
+    accounts.insert(owner.account, owner.log.clone());
+    let mut view = FederatedWorkspaceView::create_v2(&create, accounts).unwrap();
+
+    // Rejected submission signed by non-member must roll back extra_accounts completely.
+    let forged = sign_v2(
+        ws,
+        vec![h0],
+        vec![h0],
+        20,
+        &stranger,
+        OperationV2::AddMember(AddMemberV2 {
+            account: bob.account,
+            identity_fingerprint: bob.log.fingerprint(),
+            role: Id::OWNER_ROLE,
+            home_server: None,
+            address: None,
+        }),
+    );
+    let bad_sub = Submission {
+        objects: vec![AnyObject::AuthorizationEntryV2(forged).to_object()],
+    };
+    assert!(
+        view.apply_with_accounts(&bad_sub, &[bob.log.clone(), stranger.log.clone()])
+            .is_err()
+    );
+    assert!(!view.directory().accounts.contains_key(&bob.account));
+    assert!(!view.directory().accounts.contains_key(&stranger.account));
+
+    // Accepted AddMember + WorkspaceKeyDeliveryV2 retains bob, and drops unreferenced stranger.
+    let add_bob = sign_v2(
+        ws,
+        vec![h0],
+        vec![h0],
+        30,
+        &owner,
+        OperationV2::AddMember(AddMemberV2 {
+            account: bob.account,
+            identity_fingerprint: bob.log.fingerprint(),
+            role: Id::OWNER_ROLE,
+            home_server: None,
+            address: None,
+        }),
+    );
+    let h_add = authorization_entry_hash_v2(&add_bob);
+    let bob_enc = bob.log.usable_encryption_key().unwrap();
+    let delivery = deliver_workspace_key_v2(
+        WorkspaceKeyContextV2 {
+            workspace: ws,
+            workspace_key_id: wk_id,
+            recipient_account: bob.account,
+            encryption_generation: bob_enc.generation,
+        },
+        &wk,
+        &bob_enc.key,
+        SignerV2 {
+            certificate: owner.device_certificate,
+            account_sequence: owner.log.sequence(),
+            authorization: AuthorizationRefV2 { heads: vec![h_add] },
+        },
+        &owner.device_signing,
+    )
+    .unwrap();
+    let good_sub = Submission {
+        objects: vec![
+            AnyObject::AuthorizationEntryV2(add_bob).to_object(),
+            AnyObject::WorkspaceKeyDeliveryV2(delivery).to_object(),
+        ],
+    };
+    let admitted = view
+        .apply_with_accounts(&good_sub, &[bob.log.clone(), stranger.log.clone()])
+        .unwrap();
+    assert_eq!(admitted.len(), 2);
+    assert!(view.directory().accounts.contains_key(&bob.account));
+    assert!(
+        !view.directory().accounts.contains_key(&stranger.account),
+        "unreferenced extra account must be pruned after apply"
+    );
+}

@@ -189,6 +189,15 @@ defmodule Refmd.Protocol do
   def federated_workspace_view_apply(_view, _submission),
     do: :erlang.nif_error(:nif_not_loaded)
 
+  @doc "Admits an encoded submission to a federated workspace view with temporary extra account logs (rolled back on rejection)."
+  @spec federated_workspace_view_apply_with_accounts(
+          federated_workspace_view(),
+          binary(),
+          [account_view()]
+        ) :: result()
+  def federated_workspace_view_apply_with_accounts(_view, _submission, _extra_accounts),
+    do: :erlang.nif_error(:nif_not_loaded)
+
   @doc "Updates a principal's verified account log in a federated workspace view."
   @spec federated_workspace_view_update_account(federated_workspace_view(), account_view()) ::
           boolean()
@@ -374,4 +383,8 @@ defmodule Refmd.Protocol do
         ) :: {:ok, map()} | {:error, :invalid}
   def federated_workspace_view_verify_invite(_view, _invite, _inviter_account, _now_ts),
     do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc "Extracts account IDs referenced by authorization or key-delivery objects in an encoded `Submission`."
+  @spec submission_referenced_accounts(binary()) :: [id()]
+  def submission_referenced_accounts(_submission), do: :erlang.nif_error(:nif_not_loaded)
 end
