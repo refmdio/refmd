@@ -21,8 +21,9 @@ use wasm_bindgen_futures::spawn_local;
 pub use crate::channel_wire::{ClientError, ScopeEvent, Sent, topic};
 use crate::channel_wire::{
     binary, dismiss_invitation_on, fetch_resource_on, flush_channel, json_payload,
-    parse_devices_online, parse_invitation_accepted, parse_invitations_waiting, parse_trash_state,
-    request_account_records_on, resource_request_on, workspace_list,
+    parse_devices_online, parse_federated_invite_received, parse_invitation_accepted,
+    parse_invitations_waiting, parse_trash_state, request_account_records_on, resource_request_on,
+    workspace_list,
 };
 use crate::{Changes, Engine, Error, Scope};
 
@@ -125,6 +126,7 @@ impl Client {
         let mut expired = channel.subscribe("enrollment_expired")?;
         let mut online = channel.subscribe("devices_online")?;
         let mut waiting = channel.subscribe("invitations_waiting")?;
+        let mut federated_invites = channel.subscribe("federated_invite_received")?;
         let mut trash = channel.subscribe("trash_state")?;
         let reply = match channel.join().await {
             Ok(reply) => reply,
@@ -262,6 +264,17 @@ impl Client {
                     && let Some(count) = parse_invitations_waiting(&payload)
                 {
                     let _ = sender.unbounded_send((scope, ScopeEvent::InvitationsWaiting(count)));
+                }
+            }
+        });
+        let sender = events.clone();
+        spawn_local(async move {
+            while let Some(event) = federated_invites.next().await {
+                if let SubscriptionEvent::Message(payload) = event
+                    && let Some(workspace) = parse_federated_invite_received(&payload)
+                {
+                    let _ = sender
+                        .unbounded_send((scope, ScopeEvent::FederatedInviteReceived(workspace)));
                 }
             }
         });

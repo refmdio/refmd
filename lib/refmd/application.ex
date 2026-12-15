@@ -29,6 +29,8 @@ defmodule Refmd.Application do
         if(Refmd.Cluster.mode() == :postgres, do: Refmd.Cluster.Postgres),
         Refmd.Sync.Enrollments,
         Refmd.Sync.Scopes,
+        Refmd.Federation.State,
+        {Task.Supervisor, name: Refmd.Federation.TaskSupervisor},
         Refmd.Federation.ServerKeyStore,
         RefmdWeb.ChannelLimits,
         RefmdWeb.GitRelay.Limits,

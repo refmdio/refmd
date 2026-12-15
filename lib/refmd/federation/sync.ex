@@ -1,29 +1,34 @@
 defmodule Refmd.Federation.Sync do
   @moduledoc """
   Full-mesh S2S workspace replication, join handshake, causal DAG backfill,
-  authenticated remote attachment chunk fetching, peer membership tracking,
-  and last-local-member leave cleanup with 30-day removal proofs.
+  manifest-verified remote attachment chunk fetching, peer membership tracking,
+  and asynchronous last-local-member leave cleanup with 30-day removal proofs.
   """
 
   import Ecto.Query
 
   alias Refmd.Federation.{Accounts, Config, HttpClient}
   alias Refmd.{Protocol, Repo}
-  alias Refmd.Sync.{Attachments, Codec, ObjectType, Objects, Scopes}
+  alias Refmd.Sync.{Attachments, Codec, ObjectType, Objects, Quotas, Scopes}
 
   require ObjectType
 
   @max_txn_objects 200
+  @max_join_objects 1_000
+  @max_account_records_items 64
   @max_backfill_limit 200
   @max_backfill_bytes 8 * 1024 * 1024
+  @backfill_cooldown_ms 10_000
+  @cooldown_table :refmd_federation_cooldowns
   @proof_ttl_days 30
 
   ## Peer membership & ACL
 
   @doc """
   Checks whether `origin_server` is currently an authorized participating peer
-  of `workspace` (either recorded in `workspace_federation_peers` or owning an
-  active member in the resolved workspace state). Servers with zero active
+  of `workspace` (owns at least one active non-local member in the resolved
+  workspace state whose verified `AccountLog.home_server()` or authenticated
+  `remote_accounts` record matches `origin_server`). Servers with zero active
   members are rejected (`false`).
   """
   @spec authorized_peer?(binary(), String.t()) :: boolean()
@@ -43,19 +48,16 @@ defmodule Refmd.Federation.Sync do
             true
 
           true ->
-            # Also check active members whose cached remote_accounts home_server matches.
             member_ids = Enum.map(state.members, &elem(&1, 0))
+            remote_member_ids = Enum.reject(member_ids, &Accounts.local_account?/1)
 
-            if member_ids == [] do
-              false
-            else
+            remote_member_ids != [] and
               from(r in "remote_accounts",
-                where: r.account_id in ^member_ids and r.home_server == ^origin,
+                where: r.account_id in ^remote_member_ids and r.home_server == ^origin,
                 select: 1,
                 limit: 1
               )
               |> Repo.exists?()
-            end
         end
 
       _ ->
@@ -105,27 +107,27 @@ defmodule Refmd.Federation.Sync do
 
   @doc """
   Reconciles `workspace_federation_peers` against the current resolved workspace
-  state, and if the last local member has left the workspace (zero active local
-  members remain), saves 30-day removal proofs in `removed_workspace_proofs` and
-  hard-deletes the workspace's local objects so re-joining later never hits
-  stale soft-deleted `digest` residue.
+  state. If the last local member has left a federated workspace, dispatches
+  asynchronous cleanup (saving 30-day removal proofs for ALL historical local
+  members before hard-deleting workspace objects) under `TaskSupervisor` so
+  `ScopeServer` never terminates itself synchronously.
   """
   @spec reconcile_peers_and_leave(binary(), term(), [binary()]) :: :ok
-  def reconcile_peers_and_leave(<<_::128>> = workspace, view, recently_affected_accounts \\ [])
+  def reconcile_peers_and_leave(<<_::128>> = workspace, view, _recently_affected \\ [])
       when view != nil do
     state = Protocol.federated_workspace_view_state(view)
     member_ids = Enum.map(state.members, &elem(&1, 0))
+    remote_member_ids = Enum.reject(member_ids, &Accounts.local_account?/1)
     self_server = Config.server_name()
 
-    # Determine participating remote servers from verified AccountLogs + remote_accounts cache.
     from_view = Protocol.federated_workspace_view_participating_servers(view)
 
     from_cache =
-      if member_ids == [] do
+      if remote_member_ids == [] do
         []
       else
         from(r in "remote_accounts",
-          where: r.account_id in ^member_ids,
+          where: r.account_id in ^remote_member_ids,
           distinct: true,
           select: r.home_server
         )
@@ -140,7 +142,6 @@ defmodule Refmd.Federation.Sync do
 
     Enum.each(active_remote_peers, &register_peer(workspace, &1))
 
-    # Prune peers that no longer have any active member in the workspace.
     if active_remote_peers == [] do
       from(p in "workspace_federation_peers", where: p.workspace == ^workspace)
       |> Repo.delete_all()
@@ -151,7 +152,6 @@ defmodule Refmd.Federation.Sync do
       |> Repo.delete_all()
     end
 
-    # Check if this server still hosts any local active member.
     local_member_exists? =
       member_ids != [] and
         from(u in Refmd.Accounts.User,
@@ -162,87 +162,112 @@ defmodule Refmd.Federation.Sync do
         |> Repo.exists?()
 
     if not local_member_exists? and not state.deleted and active_remote_peers != [] do
-      handle_last_local_member_left(workspace, recently_affected_accounts)
+      Task.Supervisor.start_child(Refmd.Federation.TaskSupervisor, fn ->
+        handle_last_local_member_left(workspace)
+      end)
     end
 
     :ok
   end
 
-  defp handle_last_local_member_left(workspace, affected_accounts) do
-    local_removed =
-      if affected_accounts == [] do
-        []
-      else
-        from(u in Refmd.Accounts.User,
-          where: u.account_id in ^affected_accounts,
-          select: u.account_id
-        )
-        |> Repo.all()
+  @doc false
+  def handle_last_local_member_left(workspace) do
+    # Re-check that zero local members remain before purging.
+    still_no_local? =
+      case Scopes.view(:workspace, workspace) do
+        {:ok, view} when view != nil ->
+          state = Protocol.federated_workspace_view_state(view)
+          member_ids = Enum.map(state.members, &elem(&1, 0))
+
+          not state.deleted and
+            not (member_ids != [] and
+                   from(u in Refmd.Accounts.User,
+                     where: u.account_id in ^member_ids and is_nil(u.disabled_at),
+                     select: 1,
+                     limit: 1
+                   )
+                   |> Repo.exists?())
+
+        _ ->
+          false
       end
 
-    # Store 30-day removal proofs for offline local devices before hard-deleting objects.
-    expires_at = DateTime.add(DateTime.utc_now(), @proof_ttl_days * 86_400, :second)
-    now = DateTime.utc_now()
+    if still_no_local? do
+      expires_at = DateTime.add(DateTime.utc_now(), @proof_ttl_days * 86_400, :second)
+      now = DateTime.utc_now()
 
-    auth_entries =
-      from(o in "objects",
-        where:
-          o.scope_kind == "workspace" and o.scope_id == ^workspace and
-            o.object_type in ^ObjectType.authorization_types(),
-        order_by: o.position,
-        select: {o.position, o.stored_at, o.object_type, o.bytes, o.account_ids}
-      )
-      |> Repo.all()
-
-    if auth_entries != [] and local_removed != [] do
-      entries_batch =
-        auth_entries
-        |> Enum.map(fn {pos, stored, type, bytes, _} ->
-          {pos, Objects.to_unix_ms(stored), type, bytes}
-        end)
-        |> Codec.encode_batch(true)
+      auth_entries =
+        from(o in "objects",
+          where:
+            o.scope_kind == "workspace" and o.scope_id == ^workspace and
+              o.object_type in ^ObjectType.authorization_types(),
+          order_by: o.position,
+          select: {o.position, o.stored_at, o.object_type, o.bytes, o.account_ids}
+        )
+        |> Repo.all()
 
       account_ids =
         auth_entries
         |> Enum.flat_map(fn {_, _, _, _, ids} -> ids || [] end)
         |> Enum.uniq()
 
-      accounts_json =
-        account_ids
-        |> Enum.map(fn id ->
-          %{
-            "account" => Base.url_encode64(id, padding: false),
-            "records" => Base.encode64(Objects.account_log_batch(id))
-          }
-        end)
-        |> Jason.encode!()
+      # Store 30-day removal proofs for ALL historical local principals so earlier
+      # offline-removed local devices also receive verified removal proofs.
+      local_removed =
+        if account_ids == [] do
+          []
+        else
+          from(u in Refmd.Accounts.User,
+            where: u.account_id in ^account_ids,
+            select: u.account_id
+          )
+          |> Repo.all()
+        end
 
-      rows =
-        Enum.map(local_removed, fn acct ->
-          %{
-            id: Ecto.UUID.bingenerate(),
-            workspace: workspace,
-            account: acct,
-            entries_batch: entries_batch,
-            accounts_json: accounts_json,
-            expires_at: expires_at,
-            inserted_at: now,
-            updated_at: now
-          }
-        end)
+      if auth_entries != [] and local_removed != [] do
+        entries_batch =
+          auth_entries
+          |> Enum.map(fn {pos, stored, type, bytes, _} ->
+            {pos, Objects.to_unix_ms(stored), type, bytes}
+          end)
+          |> Codec.encode_batch(true)
 
-      Repo.insert_all("removed_workspace_proofs", rows,
-        on_conflict: {:replace, [:entries_batch, :accounts_json, :expires_at, :updated_at]},
-        conflict_target: [:workspace, :account]
-      )
+        accounts_json =
+          account_ids
+          |> Enum.map(fn id ->
+            %{
+              "account" => Base.url_encode64(id, padding: false),
+              "records" => Base.encode64(Objects.account_log_batch(id))
+            }
+          end)
+          |> Jason.encode!()
+
+        rows =
+          Enum.map(local_removed, fn acct ->
+            %{
+              id: Ecto.UUID.bingenerate(),
+              workspace: workspace,
+              account: acct,
+              entries_batch: entries_batch,
+              accounts_json: accounts_json,
+              expires_at: expires_at,
+              inserted_at: now,
+              updated_at: now
+            }
+          end)
+
+        Repo.insert_all("removed_workspace_proofs", rows,
+          on_conflict: {:replace, [:entries_batch, :accounts_json, :expires_at, :updated_at]},
+          conflict_target: [:workspace, :account]
+        )
+      end
+
+      from(p in "workspace_federation_peers", where: p.workspace == ^workspace)
+      |> Repo.delete_all()
+
+      Refmd.Sync.Retention.purge_workspace(workspace)
     end
 
-    # Hard-delete workspace objects, peers, and cached ScopeServer state so a
-    # future re-join starts cleanly without soft-deleted digest collisions.
-    from(p in "workspace_federation_peers", where: p.workspace == ^workspace)
-    |> Repo.delete_all()
-
-    Refmd.Sync.Retention.purge_workspace(workspace)
     :ok
   end
 
@@ -275,9 +300,14 @@ defmodule Refmd.Federation.Sync do
 
   @doc """
   Handles inbound `POST /_refmd/federation/v1/workspaces/:workspace/join`.
-  Validates and applies the invitee's `AcceptInvite` entry, registers the
-  joining homeserver as a peer, and returns the workspace's full state +
-  account logs + peer list so the joining homeserver can initialize its replica.
+  Validates:
+  - `accept_entry` is an `AcceptInvite` for `workspace` whose `invitee_account`
+    equals `account` (never a local user).
+  - `entry_hash` is NOT already stored in `objects` (blocks removed-peer replay).
+  - `origin_server` matches `invitee_home_server` (when set) and the invitee's
+    verified `AccountLog.home_server()` (when set).
+  - Only persists `account_records` and registers `origin_server` as a peer
+    AFTER `AcceptInvite` is cryptographically accepted by `ScopeServer`.
   """
   @spec handle_join(String.t(), binary(), map()) :: {:ok, map()} | {:error, atom() | map()}
   def handle_join(origin_server, <<_::128>> = workspace, %{
@@ -288,25 +318,63 @@ defmodule Refmd.Federation.Sync do
       when is_binary(entry_b64) and is_binary(account_b64) and is_list(records_b64) do
     with {:ok, entry_bytes} <- Base.decode64(entry_b64),
          {:ok, <<_::128>> = account} <- Base.url_decode64(account_b64, padding: false),
+         false <- Accounts.local_account?(account),
          {:ok, records} <- decode_b64_list(records_b64),
-         {:ok, %{workspace: ^workspace, operation: "accept_invite"}} <-
-           Protocol.authorization_entry_v2_info(entry_bytes),
+         {:ok,
+          %{
+            workspace: ^workspace,
+            operation: "accept_invite",
+            author_account: ^account,
+            invitee_account: ^account,
+            invitee_home_server: invitee_hs,
+            entry_hash: entry_hash
+          }} <- Protocol.authorization_entry_v2_info(entry_bytes),
+         true <- is_nil(invitee_hs) or String.downcase(invitee_hs) == origin_server,
+         false <- entry_hash_exists?(workspace, entry_hash),
          :ok <- Accounts.ingest_account_records(account, records, origin_server),
+         :ok <- verify_account_origin(account, origin_server),
          submission =
            Codec.encode_submission([{ObjectType.authorization_entry_v2(), entry_bytes}]),
          {:ok, _positions} <-
            Scopes.submit_federated(:workspace, workspace, submission, account, origin_server) do
-      Accounts.upsert_remote_account(account, origin_server)
+      _ = Accounts.upsert_remote_account(account, origin_server)
       register_peer(workspace, origin_server)
       export_state(workspace)
     else
       {:error, %{reason: reason}} -> {:error, reason}
       {:error, reason} -> {:error, reason}
+      true -> {:error, :forbidden}
+      false -> {:error, :forbidden}
       _ -> {:error, :invalid}
     end
   end
 
   def handle_join(_origin, _workspace, _params), do: {:error, :invalid}
+
+  defp entry_hash_exists?(workspace, entry_hash) do
+    from(o in "objects",
+      where:
+        o.scope_kind == "workspace" and o.scope_id == ^workspace and
+          o.entry_hash == ^entry_hash,
+      select: 1,
+      limit: 1
+    )
+    |> Repo.exists?()
+  end
+
+  defp verify_account_origin(account, origin_server) do
+    case Scopes.view(:account, account) do
+      {:ok, view} when view != nil ->
+        case Protocol.account_view_home_server(view) do
+          nil -> :ok
+          hs when hs == origin_server -> :ok
+          _ -> {:error, :forbidden}
+        end
+
+      _ ->
+        {:error, :invalid}
+    end
+  end
 
   @doc "Imports initial workspace state returned from `POST /workspaces/:ws/join`."
   @spec import_join_state(binary(), String.t(), map()) :: :ok | {:error, term()}
@@ -316,13 +384,13 @@ defmodule Refmd.Federation.Sync do
         "peers" => peers_list
       })
       when is_list(accounts_list) and is_list(objects_list) and is_list(peers_list) do
-    with :ok <- import_accounts_payload(accounts_list, origin_server),
-         {:ok, decoded_objects} <- decode_typed_objects(objects_list),
+    with :ok <- import_accounts_payload(accounts_list, origin_server, :join),
+         {:ok, decoded_objects} <- decode_typed_objects(objects_list, @max_join_objects),
          :ok <- apply_imported_objects(workspace, decoded_objects, origin_server) do
       register_peer(workspace, origin_server)
 
       Enum.each(peers_list, fn peer ->
-        if is_binary(peer) and peer != Config.server_name() do
+        if is_binary(peer) and peer != Config.server_name() and Config.peer_allowed?(peer) do
           register_peer(workspace, peer)
         end
       end)
@@ -338,36 +406,39 @@ defmodule Refmd.Federation.Sync do
   @doc """
   Processes an inbound `PUT /_refmd/federation/v1/transactions/:txn_id`.
 
-  1. Applies `account_records` first (priority lane) for any known principal.
-  2. Verifies `origin_server` is an authorized peer of `workspace` before
-     admitting any workspace objects.
-  3. Applies objects idempotently via `Scopes.submit_federated/5`.
-  4. If any object is rejected with `:pending` (missing causal parents),
-     schedules bounded causal backfill from `origin_server`.
+  Enforces workspace ACL BEFORE accepting any `account_records` (preventing
+  unauthenticated `remote_accounts` poisoning), caps transaction sizes
+  (`<= 200` objects, `<= 64` account record batches), applies objects in
+  batches, and schedules supervised singleflight backfill on `:pending`.
   """
   @spec receive_transaction(String.t(), String.t(), map()) :: {:ok, map()} | {:error, atom()}
   def receive_transaction(origin_server, _txn_id, payload) when is_map(payload) do
     acct_records = Map.get(payload, "account_records", [])
 
-    with :ok <- import_accounts_payload(acct_records, origin_server) do
-      case Map.get(payload, "workspace") do
-        nil ->
+    case Map.get(payload, "workspace") do
+      nil ->
+        # Priority AccountRecord-only push: only accept records for accounts
+        # that ALREADY participate in a workspace with `origin_server` and whose
+        # verified home_server matches `origin_server`.
+        with :ok <- import_accounts_payload(acct_records, origin_server, :priority_only) do
           {:ok, %{accepted: 0, pending: 0}}
+        end
 
-        ws_b64 when is_binary(ws_b64) ->
-          with {:ok, <<_::128>> = workspace} <- Base.url_decode64(ws_b64, padding: false),
-               true <- authorized_peer?(workspace, origin_server),
-               {:ok, objects} <- decode_typed_objects(Map.get(payload, "objects", [])) do
-            apply_transaction_objects(workspace, objects, origin_server)
-          else
-            false -> {:error, :forbidden}
-            {:error, reason} -> {:error, reason}
-            _ -> {:error, :invalid}
-          end
+      ws_b64 when is_binary(ws_b64) ->
+        with {:ok, <<_::128>> = workspace} <- Base.url_decode64(ws_b64, padding: false),
+             true <- authorized_peer?(workspace, origin_server),
+             :ok <- import_accounts_payload(acct_records, origin_server, {:workspace, workspace}),
+             {:ok, objects} <-
+               decode_typed_objects(Map.get(payload, "objects", []), @max_txn_objects) do
+          apply_transaction_objects(workspace, objects, origin_server)
+        else
+          false -> {:error, :forbidden}
+          {:error, reason} -> {:error, reason}
+          _ -> {:error, :invalid}
+        end
 
-        _ ->
-          {:error, :invalid}
-      end
+      _ ->
+        {:error, :invalid}
     end
   end
 
@@ -376,27 +447,56 @@ defmodule Refmd.Federation.Sync do
   defp apply_transaction_objects(_workspace, [], _origin), do: {:ok, %{accepted: 0, pending: 0}}
 
   defp apply_transaction_objects(workspace, objects, origin_server) do
+    # Try submitting chunks of up to 50 objects in a single transaction first;
+    # fall back to item-by-item only when a chunk rejects so valid objects apply
+    # and pending ones trigger bounded backfill.
     {accepted, pending} =
-      Enum.reduce(objects, {0, 0}, fn {type, bytes}, {acc_ok, acc_pending} ->
-        submission = Codec.encode_submission([{type, bytes}])
+      objects
+      |> Enum.chunk_every(50)
+      |> Enum.reduce({0, 0}, fn chunk, {acc_ok, acc_pending} ->
+        submission = Codec.encode_submission(chunk)
 
         case Scopes.submit_federated(:workspace, workspace, submission, nil, origin_server) do
           {:ok, _positions} ->
-            {acc_ok + 1, acc_pending}
+            {acc_ok + length(chunk), acc_pending}
 
-          {:error, %{reason: :pending}} ->
-            {acc_ok, acc_pending + 1}
+          {:error, _} ->
+            Enum.reduce(chunk, {acc_ok, acc_pending}, fn {type, bytes}, {ok_n, pend_n} ->
+              sub = Codec.encode_submission([{type, bytes}])
 
-          {:error, _other} ->
-            {acc_ok, acc_pending}
+              case Scopes.submit_federated(:workspace, workspace, sub, nil, origin_server) do
+                {:ok, _} -> {ok_n + 1, pend_n}
+                {:error, %{reason: :pending}} -> {ok_n, pend_n + 1}
+                {:error, _} -> {ok_n, pend_n}
+              end
+            end)
         end
       end)
 
     if pending > 0 do
-      Task.start(fn -> backfill_from_peer(workspace, origin_server) end)
+      schedule_backfill(workspace, origin_server)
     end
 
     {:ok, %{accepted: accepted, pending: pending}}
+  end
+
+  defp schedule_backfill(workspace, origin_server) do
+    now_ms = Refmd.Clock.now_ms()
+    key = {:backfill, workspace, origin_server}
+
+    case :ets.lookup(@cooldown_table, key) do
+      [{_, until_ms}] when until_ms > now_ms ->
+        :ok
+
+      _ ->
+        :ets.insert(@cooldown_table, {key, now_ms + @backfill_cooldown_ms})
+
+        Task.Supervisor.start_child(Refmd.Federation.TaskSupervisor, fn ->
+          backfill_from_peer(workspace, origin_server)
+        end)
+
+        :ok
+    end
   end
 
   @doc """
@@ -423,15 +523,21 @@ defmodule Refmd.Federation.Sync do
             }
           end)
 
-        objects =
+        rows =
           from(o in "objects",
             where:
               o.scope_kind == "workspace" and o.scope_id == ^workspace and is_nil(o.deleted_at),
             order_by: o.position,
-            limit: 1000,
+            limit: ^(@max_join_objects + 1),
             select: {o.object_type, o.bytes}
           )
           |> Repo.all()
+
+        truncated? = length(rows) > @max_join_objects
+
+        objects =
+          rows
+          |> Enum.take(@max_join_objects)
           |> Enum.map(fn {type, bytes} ->
             %{"type" => type, "bytes" => Base.encode64(bytes)}
           end)
@@ -440,6 +546,7 @@ defmodule Refmd.Federation.Sync do
          %{
            "workspace" => Base.url_encode64(workspace, padding: false),
            "is_v2" => state.is_v2,
+           "truncated" => truncated?,
            "heads" => heads,
            "peers" => peers,
            "accounts" => accounts,
@@ -454,7 +561,8 @@ defmodule Refmd.Federation.Sync do
   @doc """
   Computes up to `limit` causal DAG entries missing from `known_heads` (bounded
   to `@max_backfill_limit` entries and `@max_backfill_bytes` total payload) for
-  `POST /_refmd/federation/v1/workspaces/:workspace/missing`.
+  `POST /_refmd/federation/v1/workspaces/:workspace/missing`. Resolves legacy v1
+  authorization entries even when `entry_hash IS NULL`.
   """
   @spec export_missing(binary(), [binary()], pos_integer()) :: {:ok, map()} | {:error, :not_found}
   def export_missing(<<_::128>> = workspace, known_heads, limit) do
@@ -478,6 +586,29 @@ defmodule Refmd.Federation.Sync do
               )
               |> Repo.all()
               |> Map.new(fn {h, type, bytes, accts} -> {h, {type, bytes, accts}} end)
+
+            # Backfill-safe lookup for pre-migration legacy v1 rows with `entry_hash IS NULL`.
+            by_hash =
+              if map_size(by_hash) < length(missing_hashes) do
+                v1_rows =
+                  from(o in "objects",
+                    where:
+                      o.scope_kind == "workspace" and o.scope_id == ^workspace and
+                        o.object_type == ^ObjectType.authorization_entry() and
+                        is_nil(o.entry_hash) and is_nil(o.deleted_at),
+                    select: {o.object_type, o.bytes, o.account_ids}
+                  )
+                  |> Repo.all()
+
+                Enum.reduce(v1_rows, by_hash, fn {type, bytes, accts}, acc ->
+                  case Protocol.authorization_entry_v1_info(bytes) do
+                    {:ok, %{entry_hash: h}} -> Map.put_new(acc, h, {type, bytes, accts})
+                    _ -> acc
+                  end
+                end)
+              else
+                by_hash
+              end
 
             Enum.reduce_while(missing_hashes, {[], 0, MapSet.new()}, fn hash,
                                                                         {acc, bytes_so_far,
@@ -544,8 +675,8 @@ defmodule Refmd.Federation.Sync do
              body_limit: @max_backfill_bytes
            ),
          {:ok, %{"objects" => objs, "accounts" => accts}} <- Jason.decode(body),
-         :ok <- import_accounts_payload(accts, peer_server),
-         {:ok, decoded} <- decode_typed_objects(objs) do
+         :ok <- import_accounts_payload(accts, peer_server, {:workspace, workspace}),
+         {:ok, decoded} <- decode_typed_objects(objs, @max_backfill_limit) do
       apply_imported_objects(workspace, decoded, peer_server)
     else
       _ -> {:error, :backfill_failed}
@@ -553,50 +684,141 @@ defmodule Refmd.Federation.Sync do
   end
 
   @doc """
-  On-demand S2S attachment chunk fetch from participating peer servers with
-  local cache population (`design_spec.md` §3.4).
+  Manifest-verified on-demand S2S attachment chunk fetch from participating peer
+  servers (`design_spec.md` §3.4).
+
+  1. Looks up the stored `AttachmentManifest` / `AttachmentManifestV2` for
+     `(workspace, attachment)` — rejects unknown attachments or out-of-range
+     `index >= chunk_count`.
+  2. Prefers the manifest's `origin_server`, then other participating peers.
+  3. Fetches all `0..(chunk_count - 1)` chunks from a candidate peer and
+     cryptographically verifies the complete sequence against
+     `Protocol.attachment_manifest[_v2]_check/2` (`complete == true`) BEFORE
+     persisting any chunk to storage (eliminating cache poisoning and storage
+     flooding).
   """
   @spec fetch_remote_chunk(binary(), binary(), non_neg_integer()) ::
           {:ok, binary()} | {:error, :not_found}
   def fetch_remote_chunk(<<_::128>> = workspace, <<_::128>> = attachment, index)
       when is_integer(index) and index >= 0 do
-    if not Config.enabled?() do
-      {:error, :not_found}
-    else
-      ws_b64 = Base.url_encode64(workspace, padding: false)
-      att_b64 = Base.url_encode64(attachment, padding: false)
-      path = "/_refmd/federation/v1/workspaces/#{ws_b64}/attachments/#{att_b64}/chunks/#{index}"
+    with true <- Config.enabled?(),
+         {:ok,
+          %{
+            position: manifest_pos,
+            type: manifest_type,
+            bytes: manifest_bytes,
+            chunk_count: count,
+            origin: origin
+          }} <-
+           find_stored_manifest(workspace, attachment),
+         true <- index < count and count > 0,
+         peers = prioritized_peers(workspace, origin),
+         true <- peers != [] do
+      Enum.find_value(peers, {:error, :not_found}, fn peer ->
+        with {:ok, chunks} <- download_all_chunks(peer, workspace, attachment, count),
+             true <- verify_manifest_chunks(manifest_type, manifest_bytes, chunks),
+             total_bytes = Enum.sum(Enum.map(chunks, &byte_size/1)),
+             :ok <- Quotas.check(:workspace, workspace, total_bytes) do
+          chunks
+          |> Enum.with_index()
+          |> Enum.each(fn {data, idx} ->
+            _ = Attachments.cache_federated_chunk(workspace, attachment, idx, data, manifest_pos)
+          end)
 
-      list_peers(workspace)
-      |> Enum.find_value({:error, :not_found}, fn peer ->
-        case HttpClient.signed_request(:get, peer, path, nil,
-               deadline_ms: 10_000,
-               body_limit: Attachments.max_chunk() + 1024
-             ) do
-          {:ok, %{status: 200, body: data}}
-          when is_binary(data) and byte_size(data) > 0 and byte_size(data) <= 1_049_600 ->
-            _ = Attachments.cache_federated_chunk(workspace, attachment, index, data)
-            {:ok, data}
-
-          _ ->
-            nil
+          {:ok, Enum.at(chunks, index)}
+        else
+          _ -> nil
         end
       end)
+    else
+      _ -> {:error, :not_found}
     end
   end
 
-  ## Helpers
+  defp find_stored_manifest(workspace, attachment) do
+    manifest_types = [ObjectType.attachment_manifest(), ObjectType.attachment_manifest_v2()]
 
-  defp import_accounts_payload(list, origin_server) when is_list(list) do
+    from(o in "objects",
+      where:
+        o.scope_kind == "workspace" and o.scope_id == ^workspace and
+          o.object_type in ^manifest_types and is_nil(o.deleted_at),
+      order_by: [desc: o.position],
+      select: {o.position, o.object_type, o.bytes, o.origin_server}
+    )
+    |> Repo.all()
+    |> Enum.find_value({:error, :not_found}, fn {pos, type, bytes, origin} ->
+      check =
+        if type == ObjectType.attachment_manifest_v2(),
+          do: Protocol.attachment_manifest_v2_check(bytes, []),
+          else: Protocol.attachment_manifest_check(bytes, [])
+
+      case check do
+        {:ok, ^attachment, _resource, count, _} ->
+          {:ok, %{position: pos, type: type, bytes: bytes, chunk_count: count, origin: origin}}
+
+        _ ->
+          nil
+      end
+    end)
+  end
+
+  defp prioritized_peers(workspace, origin) do
+    peers = list_peers(workspace)
+
+    if is_binary(origin) and origin in peers do
+      [origin | Enum.reject(peers, &(&1 == origin))]
+    else
+      peers
+    end
+  end
+
+  defp download_all_chunks(peer, workspace, attachment, count) do
+    ws_b64 = Base.url_encode64(workspace, padding: false)
+    att_b64 = Base.url_encode64(attachment, padding: false)
+
+    Enum.reduce_while(0..(count - 1), {:ok, []}, fn idx, {:ok, acc} ->
+      path = "/_refmd/federation/v1/workspaces/#{ws_b64}/attachments/#{att_b64}/chunks/#{idx}"
+
+      case HttpClient.signed_request(:get, peer, path, nil,
+             deadline_ms: 10_000,
+             body_limit: Attachments.max_chunk() + 1024
+           ) do
+        {:ok, %{status: 200, body: data}}
+        when is_binary(data) and byte_size(data) > 0 and byte_size(data) <= 1_049_600 ->
+          {:cont, {:ok, [data | acc]}}
+
+        _ ->
+          {:halt, :error}
+      end
+    end)
+    |> case do
+      {:ok, chunks} -> {:ok, Enum.reverse(chunks)}
+      :error -> :error
+    end
+  end
+
+  defp verify_manifest_chunks(ObjectType.attachment_manifest_v2(), manifest_bytes, chunks) do
+    match?({:ok, _, _, _, true}, Protocol.attachment_manifest_v2_check(manifest_bytes, chunks))
+  end
+
+  defp verify_manifest_chunks(ObjectType.attachment_manifest(), manifest_bytes, chunks) do
+    match?({:ok, _, _, _, true}, Protocol.attachment_manifest_check(manifest_bytes, chunks))
+  end
+
+  ## Account records import (strictly verified — NEVER trusts untrusted JSON home_server)
+
+  defp import_accounts_payload(list, origin_server, context)
+       when is_list(list) and length(list) <= @max_account_records_items do
     Enum.reduce_while(list, :ok, fn item, :ok ->
       with %{"account" => acct_b64, "records" => recs_b64} <- item,
            {:ok, <<_::128>> = account} <- Base.url_decode64(acct_b64, padding: false),
            {:ok, records} <- decode_b64_list(recs_b64),
+           :ok <- check_account_import_allowed(account, origin_server, context),
            :ok <- Accounts.ingest_account_records(account, records, origin_server) do
-        hs = Map.get(item, "home_server")
-
-        if is_binary(hs) and hs != Config.server_name() and Protocol.validate_server_name(hs) do
-          Accounts.upsert_remote_account(account, hs)
+        # Derive home_server EXCLUSIVELY from the cryptographically verified AccountLog.
+        with {:ok, view} when view != nil <- Scopes.view(:account, account),
+             verified_hs when is_binary(verified_hs) <- Protocol.account_view_home_server(view) do
+          _ = Accounts.upsert_remote_account(account, verified_hs)
         end
 
         {:cont, :ok}
@@ -606,9 +828,30 @@ defmodule Refmd.Federation.Sync do
     end)
   end
 
-  defp import_accounts_payload(_, _), do: {:error, :invalid_account_records}
+  defp import_accounts_payload(_, _, _), do: {:error, :invalid_account_records}
 
-  defp decode_typed_objects(list) when is_list(list) and length(list) <= @max_txn_objects * 5 do
+  defp check_account_import_allowed(_account, _origin, :join), do: :ok
+  defp check_account_import_allowed(_account, _origin, {:workspace, _ws}), do: :ok
+
+  defp check_account_import_allowed(account, origin_server, :priority_only) do
+    # Only allow priority-only AccountRecord pushes from a server that already
+    # shares a workspace with this account (or is its verified home server).
+    known_hs =
+      case Scopes.view(:account, account) do
+        {:ok, view} when view != nil -> Protocol.account_view_home_server(view)
+        _ -> nil
+      end
+
+    cached_hs = Accounts.remote_home_server(account)
+
+    if known_hs == origin_server or cached_hs == origin_server do
+      :ok
+    else
+      {:error, :forbidden}
+    end
+  end
+
+  defp decode_typed_objects(list, max_len) when is_list(list) and length(list) <= max_len do
     Enum.reduce_while(list, {:ok, []}, fn item, {:ok, acc} ->
       with %{"type" => type, "bytes" => b64} when is_integer(type) and is_binary(b64) <- item,
            {:ok, bytes} <- Base.decode64(b64) do
@@ -623,7 +866,7 @@ defmodule Refmd.Federation.Sync do
     end
   end
 
-  defp decode_typed_objects(_), do: {:error, :too_many_objects}
+  defp decode_typed_objects(_, _), do: {:error, :too_many_objects}
 
   defp apply_imported_objects(_workspace, [], _origin), do: :ok
 

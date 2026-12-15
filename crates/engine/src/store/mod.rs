@@ -137,14 +137,31 @@ impl Store {
     fn unlock(connection: Connection, key: &DatabaseKey) -> Result<Self, StoreError> {
         configure_process()?;
         connection.execute_batch(&key.pragma())?;
+        // Configure busy_timeout before the first read so transient lock
+        // contention is not misclassified as a wrong database key.
+        connection.execute_batch("PRAGMA busy_timeout = 5000;")?;
         // SQLCipher reports a wrong key on the first read.
-        let readable = connection.query_row("SELECT count(*) FROM sqlite_master", [], |row| {
+        if let Err(error) = connection.query_row("SELECT count(*) FROM sqlite_master", [], |row| {
             row.get::<_, i64>(0)
-        });
-        if readable.is_err() {
-            return Err(StoreError::WrongKey);
+        }) {
+            let is_busy = matches!(
+                error,
+                rusqlite::Error::SqliteFailure(
+                    rusqlite::ffi::Error {
+                        code: rusqlite::ErrorCode::DatabaseBusy
+                            | rusqlite::ErrorCode::DatabaseLocked,
+                        ..
+                    },
+                    _
+                )
+            );
+            return Err(if is_busy {
+                StoreError::Sqlite(error)
+            } else {
+                StoreError::WrongKey
+            });
         }
-        connection.execute_batch("PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;")?;
+        connection.execute_batch("PRAGMA foreign_keys = ON;")?;
         #[cfg(not(target_arch = "wasm32"))]
         connection.execute_batch("PRAGMA journal_mode = WAL;")?;
         let mut store = Self { connection };

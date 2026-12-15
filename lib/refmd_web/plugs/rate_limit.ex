@@ -70,6 +70,7 @@ defmodule RefmdWeb.Plugs.RateLimit do
     lookup: {{@minute, 100}, nil},
     s2s_lookup: {{@minute, 60}, nil},
     s2s_invite: {{@minute, 30}, nil},
+    s2s_general: {{@minute, 300}, nil},
     git_relay: {{@minute, 30}, nil}
   }
 
@@ -90,8 +91,14 @@ defmodule RefmdWeb.Plugs.RateLimit do
 
   defp route_class("GET", _path, ["p", _slug, "og.png"]), do: {:ok, :og_image}
 
+  defp route_class("GET", _path, ["_refmd", "federation", "v1", "accounts", "resolve"]),
+    do: {:ok, :s2s_lookup}
+
   defp route_class("POST", _path, ["_refmd", "federation", "v1", "invites", _ws]),
     do: {:ok, :s2s_invite}
+
+  defp route_class(_method, _path, ["_refmd", "federation" | _rest]),
+    do: {:ok, :s2s_general}
 
   defp route_class("POST", "/login/continue", _segments) do
     if Refmd.Accounts.Config.enabled?(:password), do: {:ok, :sign_in}, else: {:ok, :mail}

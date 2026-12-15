@@ -12,7 +12,7 @@ defmodule RefmdWeb.LinkChannel do
   use Phoenix.Channel
 
   alias Refmd.Protocol
-  alias Refmd.Sync.{Guests, ObjectType}
+  alias Refmd.Sync.{Guests, ObjectType, Scopes}
   alias RefmdWeb.{PrincipalLogs, ScopeStream}
 
   require ObjectType
@@ -26,9 +26,11 @@ defmodule RefmdWeb.LinkChannel do
          {:ok, link} <- ScopeStream.decode_id(link64),
          true <- workspace == guest.workspace and link == guest.link,
          true <- Guests.link_active?(workspace, link),
+         :ok <- check_client_capabilities(workspace, params),
          :ok <- RefmdWeb.ChannelLimits.admit(socket, :joined) do
       socket =
         socket
+        |> assign(:dag_v2, client_dag_v2?(params))
         |> assign(:coverage, coverage(workspace, link))
         |> ScopeStream.start(
           :workspace,
@@ -41,7 +43,31 @@ defmodule RefmdWeb.LinkChannel do
 
       {:ok, socket}
     else
+      {:error, :upgrade_required} -> {:error, %{reason: "upgrade_required"}}
       _ -> {:error, %{reason: "forbidden"}}
+    end
+  end
+
+  defp check_client_capabilities(workspace, params) do
+    dag_v2? = client_dag_v2?(params)
+
+    case Scopes.view(:workspace, workspace) do
+      {:ok, view} when view != nil ->
+        if Protocol.federated_workspace_view_state(view).is_v2 and not dag_v2? do
+          {:error, :upgrade_required}
+        else
+          :ok
+        end
+
+      _ ->
+        :ok
+    end
+  end
+
+  defp client_dag_v2?(params) do
+    case Map.get(params, "capabilities") do
+      list when is_list(list) -> "dag_v2" in list
+      _ -> false
     end
   end
 
@@ -127,7 +153,10 @@ defmodule RefmdWeb.LinkChannel do
   def handle_in(_event, _payload, socket), do: {:reply, {:error, %{reason: "invalid"}}, socket}
 
   @impl true
-  def handle_info(:catch_up, socket), do: {:noreply, ScopeStream.catch_up(socket)}
+  def handle_info(:catch_up, socket) do
+    socket = ScopeStream.catch_up(socket)
+    if socket.assigns[:upgrade_required], do: {:stop, :normal, socket}, else: {:noreply, socket}
+  end
 
   def handle_info({:account_updated, account}, socket),
     do: {:noreply, PrincipalLogs.updated(socket, account)}
@@ -149,9 +178,13 @@ defmodule RefmdWeb.LinkChannel do
       |> ScopeStream.stored(entries)
       |> PrincipalLogs.follow(Enum.flat_map(entries, &Map.get(&1.summary, :accounts, [])))
 
-    ScopeStream.check_revoked(socket, entries, fn ->
-      Guests.link_active?(workspace, socket.assigns.guest.link)
-    end)
+    if socket.assigns[:upgrade_required] do
+      {:stop, :normal, socket}
+    else
+      ScopeStream.check_revoked(socket, entries, fn ->
+        Guests.link_active?(workspace, socket.assigns.guest.link)
+      end)
+    end
   end
 
   def handle_info(_message, socket), do: {:noreply, socket}

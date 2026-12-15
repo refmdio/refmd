@@ -22,8 +22,10 @@ defmodule RefmdWeb.AccountChannel do
 
   alias Refmd.Accounts
   alias Refmd.Accounts.Invitations
-  alias Refmd.Sync.{Enrollments, Memberships, Objects, Scopes}
+  alias Refmd.Sync.{Enrollments, Memberships, ObjectType, Objects, Scopes}
   alias RefmdWeb.{Presence, ScopeStream}
+
+  require ObjectType
 
   intercept ["presence_diff"]
 
@@ -38,11 +40,18 @@ defmodule RefmdWeb.AccountChannel do
         if Map.has_key?(params, "full"), do: send(self(), {:track, params["full"] == true})
       end
 
+      dag_v2? =
+        case Map.get(params, "capabilities") do
+          list when is_list(list) -> "dag_v2" in list
+          _ -> false
+        end
+
       socket =
         socket
         |> assign(:claiming, claiming?)
-        |> ScopeStream.start(:account, account, ScopeStream.after_position(params), fn _ ->
-          true
+        |> assign(:dag_v2, dag_v2?)
+        |> ScopeStream.start(:account, account, ScopeStream.after_position(params), fn row ->
+          dag_v2? or row.object_type != ObjectType.scoped_keys_delivery_v2()
         end)
 
       workspaces = if claiming?, do: [], else: Memberships.list(account)

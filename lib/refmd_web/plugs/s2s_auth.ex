@@ -3,30 +3,34 @@ defmodule RefmdWeb.Plugs.S2sAuth do
   Authenticates inbound server-to-server (`/_refmd/federation/v1/*`) requests
   signed with FIPS 204 ML-DSA-87 (`ctx = "refmd.v1.s2s-request"`).
 
-  Verifies:
-  1. Federation is enabled (`Refmd.Federation.Config.enabled?/0`).
-  2. `Authorization: Refmd-S2S origin="...",key_id="...",ts="...",nonce="...",sig="..."`
-     parses cleanly with canonical parameters.
-  3. `origin` is permitted by allowlist/denylist and is not self.
-  4. `ts` is within ±5 minutes of `Refmd.Clock.now_ms()`.
-  5. `(origin, nonce)` has not been seen within the ±5-minute replay window
-     (bounded ETS cache).
-  6. `origin`'s ML-DSA-87 public key for `key_id` is resolved and TOFU-pinned
-     via `Refmd.Federation.ServerKeyStore.fetch_remote_key/2`.
-  7. Signature verifies over `(key_id, origin, self_server_name, method,
-     raw_path_and_query, ts, nonce, raw_body)`.
+  Security properties enforced:
+  1. Federation enabled (`Refmd.Federation.Config.enabled?/0`).
+  2. Strict, unsmuggleable `Authorization: Refmd-S2S ...` header parsing
+     (anchored grammar, duplicate keys rejected, canonical lowercase `origin`).
+  3. Per-origin rate limiting before outbound key fetches.
+  4. Strict body integrity on body-bearing methods (`POST`/`PUT`/`PATCH`/`DELETE`):
+     requires `Content-Type: application/json`, rejects `multipart/*`,
+     `application/x-www-form-urlencoded`, `_method` overrides, and fails closed
+     if `conn.private[:refmd_raw_body]` was not captured for a non-empty request.
+  5. Timestamp within ±5 minutes of `Refmd.Clock.now_ms()`.
+  6. Multi-replica PostgreSQL replay protection (`federation_s2s_nonces` with
+     atomic `INSERT ... ON CONFLICT DO NOTHING`), immune to ETS wipe DoS and
+     multi-replica replay.
+  7. TOFU-pinned ML-DSA-87 key lookup and signature verification over exact
+     `(key_id, origin, self_server_name, method, raw_path_and_query, ts, nonce, raw_body)`.
   """
 
   @behaviour Plug
 
+  import Ecto.Query
   import Plug.Conn
 
   alias Refmd.Federation.{Config, ServerKeyStore}
-  alias Refmd.Protocol
+  alias Refmd.{Protocol, Repo}
 
-  @nonce_table :refmd_s2s_nonces
   @clock_skew_ms 5 * 60 * 1000
-  @max_nonces 100_000
+  @origin_rate_limit {60_000, 600}
+  @body_methods ["POST", "PUT", "PATCH", "DELETE"]
 
   @impl true
   def init(opts), do: opts
@@ -43,27 +47,28 @@ defmodule RefmdWeb.Plugs.S2sAuth do
     end
   end
 
-  @doc "Clears the in-memory S2S nonce replay table (for tests)."
+  @doc "Clears recorded S2S nonces in DB (for tests)."
   def clear_nonces do
-    ensure_nonce_table()
-    :ets.delete_all_objects(@nonce_table)
+    from(n in "federation_s2s_nonces") |> Repo.delete_all()
     :ok
   end
 
   defp authenticate(conn) do
     now_ms = Refmd.Clock.now_ms()
     destination = Config.server_name()
-    raw_body = conn.private[:refmd_raw_body] || ""
 
     raw_path_and_query =
       if conn.query_string == "",
         do: conn.request_path,
         else: conn.request_path <> "?" <> conn.query_string
 
-    with [auth_header] <- get_req_header(conn, "authorization"),
+    with :ok <- check_body_integrity(conn),
+         {:ok, raw_body} <- extract_raw_body(conn),
+         [auth_header] <- get_req_header(conn, "authorization"),
          {:ok, %{origin: origin, key_id: key_id, ts: ts, nonce: nonce, sig: sig}} <-
            parse_auth_header(auth_header),
          true <- Config.peer_allowed?(origin),
+         :ok <- check_origin_rate_limit(origin),
          true <- abs(now_ms - ts) <= @clock_skew_ms,
          :ok <- check_not_replayed(origin, nonce, now_ms),
          {:ok, public_key} <- ServerKeyStore.fetch_remote_key(origin, key_id),
@@ -83,6 +88,18 @@ defmodule RefmdWeb.Plugs.S2sAuth do
          :ok <- record_nonce(origin, nonce, now_ms) do
       assign(conn, :s2s_origin, origin)
     else
+      {:error, :unsupported_media_type} ->
+        conn
+        |> put_resp_content_type("application/json")
+        |> send_resp(415, ~s({"error":"unsupported_media_type"}))
+        |> halt()
+
+      {:error, :rate_limited} ->
+        conn
+        |> put_resp_content_type("application/json")
+        |> send_resp(429, ~s({"error":"rate_limited"}))
+        |> halt()
+
       {:error, :replayed} ->
         unauthorized(conn, "replayed")
 
@@ -91,26 +108,100 @@ defmodule RefmdWeb.Plugs.S2sAuth do
     end
   end
 
-  defp parse_auth_header("Refmd-S2S " <> rest) do
-    params =
-      Regex.scan(~r/([a-z_]+)="([^"]*)"/, rest)
-      |> Map.new(fn [_, k, v] -> {k, v} end)
+  defp check_body_integrity(conn) do
+    cond do
+      Map.has_key?(conn.params, "_method") ->
+        {:error, :unsupported_media_type}
 
-    with %{
-           "origin" => origin,
-           "key_id" => key_id,
-           "ts" => ts_str,
-           "nonce" => nonce_b64,
-           "sig" => sig_b64
-         } <-
-           params,
+      conn.method in @body_methods ->
+        case get_req_header(conn, "content-type") do
+          [ct] ->
+            media =
+              ct |> String.split(";", parts: 2) |> hd() |> String.trim() |> String.downcase()
+
+            if media == "application/json", do: :ok, else: {:error, :unsupported_media_type}
+
+          _ ->
+            if has_body_headers?(conn), do: {:error, :unsupported_media_type}, else: :ok
+        end
+
+      true ->
+        if has_body_headers?(conn), do: {:error, :unsupported_media_type}, else: :ok
+    end
+  end
+
+  defp extract_raw_body(conn) do
+    case Map.fetch(conn.private, :refmd_raw_body) do
+      {:ok, raw} when is_binary(raw) ->
+        {:ok, raw}
+
+      :error ->
+        # Fail closed if body headers were present but RawBodyReader never ran
+        # (e.g., multipart/form-data or unparsed content-type).
+        if has_body_headers?(conn) do
+          {:error, :unsupported_media_type}
+        else
+          {:ok, ""}
+        end
+    end
+  end
+
+  defp has_body_headers?(conn) do
+    content_length? =
+      case get_req_header(conn, "content-length") do
+        [len] ->
+          case Integer.parse(String.trim(len)) do
+            {n, ""} -> n > 0
+            _ -> true
+          end
+
+        [] ->
+          false
+
+        _ ->
+          true
+      end
+
+    transfer_encoding? = get_req_header(conn, "transfer-encoding") != []
+    content_length? or transfer_encoding?
+  end
+
+  defp parse_auth_header("Refmd-S2S " <> rest) do
+    parts = String.split(rest, ",")
+
+    parsed =
+      Enum.reduce_while(parts, {:ok, %{}}, fn part, {:ok, acc} ->
+        trimmed = String.trim(part)
+
+        case Regex.run(~r/\A([a-z_]+)="([^"]*)"\z/, trimmed) do
+          [_, key, value] ->
+            if Map.has_key?(acc, key) do
+              {:halt, {:error, :duplicate_param}}
+            else
+              {:cont, {:ok, Map.put(acc, key, value)}}
+            end
+
+          _ ->
+            {:halt, {:error, :malformed_header}}
+        end
+      end)
+
+    with {:ok,
+          %{
+            "origin" => origin,
+            "key_id" => key_id,
+            "ts" => ts_str,
+            "nonce" => nonce_b64,
+            "sig" => sig_b64
+          } = params} <- parsed,
          true <- map_size(params) == 5,
+         true <- origin == String.downcase(origin),
          {ts, ""} when ts > 0 <- Integer.parse(ts_str),
          {:ok, <<_::128>> = nonce} <- Base.url_decode64(nonce_b64, padding: false),
          {:ok, sig} when byte_size(sig) > 0 <- Base.url_decode64(sig_b64, padding: false) do
       {:ok,
        %{
-         origin: String.downcase(origin),
+         origin: origin,
          key_id: key_id,
          ts: ts,
          nonce: nonce,
@@ -123,41 +214,47 @@ defmodule RefmdWeb.Plugs.S2sAuth do
 
   defp parse_auth_header(_), do: {:error, :malformed_header}
 
-  defp check_not_replayed(origin, nonce, now_ms) do
-    ensure_nonce_table()
+  defp check_origin_rate_limit(origin) do
+    {scale, limit} = @origin_rate_limit
 
-    case :ets.lookup(@nonce_table, {origin, nonce}) do
-      [{_, expires_ms}] when expires_ms > now_ms -> {:error, :replayed}
-      _ -> :ok
+    case Refmd.RateLimit.hit("s2s:origin:" <> origin, scale, limit) do
+      {:allow, _} -> :ok
+      {:deny, _} -> {:error, :rate_limited}
     end
   end
 
+  defp check_not_replayed(origin, nonce, now_ms) do
+    now_dt = DateTime.from_unix!(now_ms, :millisecond)
+
+    exists? =
+      from(n in "federation_s2s_nonces",
+        where: n.origin == ^origin and n.nonce == ^nonce and n.expires_at > ^now_dt,
+        select: 1,
+        limit: 1
+      )
+      |> Repo.exists?()
+
+    if exists?, do: {:error, :replayed}, else: :ok
+  end
+
   defp record_nonce(origin, nonce, now_ms) do
-    ensure_nonce_table()
+    now_dt = DateTime.from_unix!(now_ms, :millisecond)
+    expires_at = DateTime.from_unix!(now_ms + 2 * @clock_skew_ms, :millisecond)
 
-    if :ets.info(@nonce_table, :size) >= @max_nonces do
-      # Evict expired nonces; if still full, reset oldest window.
-      :ets.select_delete(@nonce_table, [{{:_, :"$1"}, [{:<, :"$1", now_ms}], [true]}])
+    %{rows: rows} =
+      Repo.query!(
+        """
+        INSERT INTO federation_s2s_nonces (origin, nonce, expires_at)
+        VALUES ($1, $2, $3)
+        ON CONFLICT (origin, nonce) DO UPDATE
+          SET expires_at = EXCLUDED.expires_at
+          WHERE federation_s2s_nonces.expires_at <= $4
+        RETURNING 1
+        """,
+        [origin, nonce, expires_at, now_dt]
+      )
 
-      if :ets.info(@nonce_table, :size) >= @max_nonces do
-        :ets.delete_all_objects(@nonce_table)
-      end
-    end
-
-    expires_ms = now_ms + 2 * @clock_skew_ms
-
-    if :ets.insert_new(@nonce_table, {{origin, nonce}, expires_ms}) do
-      :ok
-    else
-      case :ets.lookup(@nonce_table, {origin, nonce}) do
-        [{_, prev_exp}] when prev_exp <= now_ms ->
-          :ets.insert(@nonce_table, {{origin, nonce}, expires_ms})
-          :ok
-
-        _ ->
-          {:error, :replayed}
-      end
-    end
+    if rows == [], do: {:error, :replayed}, else: :ok
   end
 
   defp unauthorized(conn, reason) do
@@ -165,21 +262,5 @@ defmodule RefmdWeb.Plugs.S2sAuth do
     |> put_resp_content_type("application/json")
     |> send_resp(401, Jason.encode!(%{error: reason}))
     |> halt()
-  end
-
-  defp ensure_nonce_table do
-    if :ets.whereis(@nonce_table) == :undefined do
-      try do
-        :ets.new(@nonce_table, [
-          :named_table,
-          :public,
-          :set,
-          read_concurrency: true,
-          write_concurrency: true
-        ])
-      rescue
-        ArgumentError -> :ok
-      end
-    end
   end
 end

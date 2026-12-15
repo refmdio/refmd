@@ -26,9 +26,11 @@ defmodule RefmdWeb.WorkspaceChannel do
          :ok <- check_client_capabilities(workspace, kind, params),
          :ok <- RefmdWeb.ChannelLimits.admit(socket, kind) do
       visible? = &visible?(&1, account)
+      dag_v2? = client_dag_v2?(params)
 
       socket =
         socket
+        |> assign(:dag_v2, dag_v2?)
         |> ScopeStream.start(:workspace, workspace, ScopeStream.after_position(params), visible?)
         |> PrincipalLogs.follow(PrincipalLogs.principals(workspace))
 
@@ -52,15 +54,11 @@ defmodule RefmdWeb.WorkspaceChannel do
   defp check_client_capabilities(_workspace, :creating, _params), do: :ok
 
   defp check_client_capabilities(workspace, :joined, params) do
-    caps =
-      case Map.get(params, "capabilities") do
-        list when is_list(list) -> list
-        _ -> []
-      end
+    dag_v2? = client_dag_v2?(params)
 
     case Scopes.view(:workspace, workspace) do
       {:ok, view} when view != nil ->
-        if Protocol.federated_workspace_view_state(view).is_v2 and "dag_v2" not in caps do
+        if Protocol.federated_workspace_view_state(view).is_v2 and not dag_v2? do
           {:error, :upgrade_required}
         else
           :ok
@@ -68,6 +66,13 @@ defmodule RefmdWeb.WorkspaceChannel do
 
       _ ->
         :ok
+    end
+  end
+
+  defp client_dag_v2?(params) do
+    case Map.get(params, "capabilities") do
+      list when is_list(list) -> "dag_v2" in list
+      _ -> false
     end
   end
 
@@ -158,7 +163,14 @@ defmodule RefmdWeb.WorkspaceChannel do
     {objects, complete?} =
       Objects.resource_page(workspace, socket.assigns.account, resource, cursor)
 
-    {:reply, {:ok, {:binary, Codec.encode_batch(objects, complete?)}}, socket}
+    v2_types = ObjectType.v2_workspace_types()
+
+    if not Map.get(socket.assigns, :dag_v2, false) and
+         Enum.any?(objects, fn {_pos, _at, type, _bytes} -> type in v2_types end) do
+      {:reply, {:error, %{reason: "upgrade_required"}}, socket}
+    else
+      {:reply, {:ok, {:binary, Codec.encode_batch(objects, complete?)}}, socket}
+    end
   end
 
   # Trash state for the trash retention period (docs/sync.md, section 8.4),
@@ -206,7 +218,10 @@ defmodule RefmdWeb.WorkspaceChannel do
   end
 
   @impl true
-  def handle_info(:catch_up, socket), do: {:noreply, ScopeStream.catch_up(socket)}
+  def handle_info(:catch_up, socket) do
+    socket = ScopeStream.catch_up(socket)
+    if socket.assigns[:upgrade_required], do: {:stop, :normal, socket}, else: {:noreply, socket}
+  end
 
   def handle_info(:trash_state, socket) do
     push_trash_state(socket)
@@ -222,8 +237,12 @@ defmodule RefmdWeb.WorkspaceChannel do
       |> ScopeStream.stored(entries)
       |> PrincipalLogs.follow(Enum.flat_map(entries, &Map.get(&1.summary, :accounts, [])))
 
-    # A principal removed by an entry loses the channel at once.
-    ScopeStream.check_revoked(socket, entries, fn -> still_member?(socket) end)
+    if socket.assigns[:upgrade_required] do
+      {:stop, :normal, socket}
+    else
+      # A principal removed by an entry loses the channel at once.
+      ScopeStream.check_revoked(socket, entries, fn -> still_member?(socket) end)
+    end
   end
 
   def handle_info(_message, socket), do: {:noreply, socket}

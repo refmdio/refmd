@@ -21,8 +21,8 @@ use tokio::sync::{mpsc, watch};
 pub use crate::channel_wire::{ClientError, ScopeEvent, Sent, topic, workspace_list};
 use crate::channel_wire::{
     binary, dismiss_invitation_on, fetch_resource_on, flush_channel, json_payload,
-    parse_devices_online, parse_invitation_accepted, parse_invitations_waiting, parse_trash_state,
-    request_account_records_on, resource_request_on,
+    parse_devices_online, parse_federated_invite_received, parse_invitation_accepted,
+    parse_invitations_waiting, parse_trash_state, request_account_records_on, resource_request_on,
 };
 use crate::{Changes, Engine, Error, Scope};
 
@@ -146,6 +146,7 @@ impl Client {
         let mut expired = channel.subscribe("enrollment_expired");
         let mut online = channel.subscribe("devices_online");
         let mut waiting = channel.subscribe("invitations_waiting");
+        let mut federated_invites = channel.subscribe("federated_invite_received");
         let mut trash = channel.subscribe("trash_state");
         let reply = match channel.join().await {
             Ok(reply) => reply,
@@ -287,6 +288,16 @@ impl Client {
                     && let Some(count) = parse_invitations_waiting(&payload)
                 {
                     let _ = sender.send((scope, ScopeEvent::InvitationsWaiting(count)));
+                }
+            }
+        });
+        let sender = events.clone();
+        tokio::spawn(async move {
+            while let Ok(event) = federated_invites.next().await {
+                if let SubscriptionEvent::Message(payload) = event
+                    && let Some(workspace) = parse_federated_invite_received(&payload)
+                {
+                    let _ = sender.send((scope, ScopeEvent::FederatedInviteReceived(workspace)));
                 }
             }
         });

@@ -234,6 +234,9 @@ impl ServerKeyDocument {
             return Err(Error::InvalidValue);
         }
         check_unique_server_keys(&content.verify_keys, &content.old_verify_keys)?;
+        if content.verify_keys.len() > 8 || content.old_verify_keys.len() > 16 {
+            return Err(Error::InvalidValue);
+        }
         let mut seen_att = std::collections::BTreeSet::new();
         for att in &self.rotation_attestations {
             if !seen_att.insert(att.previous_key_id.as_slice()) {
@@ -244,6 +247,11 @@ impl ServerKeyDocument {
             || content.valid_until_ts.saturating_sub(now_ms) > SERVER_KEY_MAX_VALIDITY_MS
         {
             return Err(Error::InvalidValue);
+        }
+        for old in &content.old_verify_keys {
+            if old.expired_ts > content.valid_until_ts {
+                return Err(Error::InvalidValue);
+            }
         }
         let active = content
             .verify_keys

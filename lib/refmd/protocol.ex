@@ -174,6 +174,10 @@ defmodule Refmd.Protocol do
   @spec account_view_home_server(account_view()) :: binary() | nil
   def account_view_home_server(_view), do: :erlang.nif_error(:nif_not_loaded)
 
+  @doc "The verified identity fingerprint of an account view's log, or `nil`."
+  @spec account_view_fingerprint(account_view()) :: hash() | nil
+  def account_view_fingerprint(_view), do: :erlang.nif_error(:nif_not_loaded)
+
   @doc "Creates a unified federated workspace view from a v1 or v2 creation entry."
   @spec federated_workspace_view_create(binary(), [account_view()]) ::
           {:ok, federated_workspace_view()} | {:error, rejection()}
@@ -248,6 +252,10 @@ defmodule Refmd.Protocol do
   @doc "Inspects an encoded `AuthorizationEntryV2` without mutating any view."
   @spec authorization_entry_v2_info(binary()) :: {:ok, map()} | {:error, :invalid}
   def authorization_entry_v2_info(_bytes), do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc "Inspects an encoded legacy v1 `AuthorizationEntry` without mutating any view."
+  @spec authorization_entry_v1_info(binary()) :: {:ok, map()} | {:error, :invalid}
+  def authorization_entry_v1_info(_bytes), do: :erlang.nif_error(:nif_not_loaded)
 
   @doc "Extracts Merkle excerpts from an encoded v2 `ResourceKeysV2` for `resources`."
   @spec resource_key_excerpts_v2(binary(), [id()]) :: [binary()]

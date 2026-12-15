@@ -32,8 +32,10 @@ pub const RETRY_DELAYS: [Duration; 6] = [
     Duration::from_secs(60),
 ];
 
-/// Protocol capabilities advertised by this v2-capable client on workspace join.
-pub const CLIENT_CAPABILITIES: [&str; 3] = ["dag_v2", "federation_v1", "presence_v2"];
+/// Protocol capabilities advertised by this client on workspace join.
+/// `dag_v2` is intentionally omitted until the client's local engine adopts
+/// `FederatedWorkspaceView` (`design_spec.md` §2.4).
+pub const CLIENT_CAPABILITIES: [&str; 2] = ["federation_v1", "presence_v2"];
 
 /// A failure of the connection.
 #[derive(Debug)]
@@ -273,6 +275,14 @@ pub fn parse_invitation_accepted(payload: &Payload) -> Option<ScopeEvent> {
         workspace,
         invitation,
     })
+}
+
+/// Parses a `federated_invite_received` channel event payload.
+pub fn parse_federated_invite_received(payload: &Payload) -> Option<Id> {
+    json_payload(payload)?
+        .get("workspace")?
+        .as_str()
+        .and_then(decode_id)
 }
 
 /// Parses `GET /api/server` JSON into `(Retention, attachment_bytes)`.

@@ -2,18 +2,18 @@ defmodule Refmd.Federation.HttpClient do
   @moduledoc """
   SSRF-hardened outbound HTTP client for Matrix-style S2S federation.
 
-  Built on `Attesto.OutboundTarget` + `Attesto.PinnedHTTP` so every outbound
-  connection:
-  - Screens all A and AAAA DNS answers against IANA non-public ranges (no
-    DNS-rebinding TOCTOU; connects directly to the pinned IP while keeping the
-    original hostname for TLS SNI, certificate verification, and `Host`).
+  Built on `Attesto.OutboundTarget` + `Attesto.PinnedHTTP`, backed by supervised
+  ETS tables owned by `Refmd.Federation.State`:
+  - Screens all A and AAAA DNS answers against IANA non-public ranges with direct
+    IP pinning and original-hostname TLS SNI / certificate verification.
   - Never follows HTTP redirects.
   - Enforces strict absolute deadlines and streaming response body limits.
-  - Resolves at most one `.well-known/refmd/server` delegation hop with a
-    bounded ETS cache, rejecting IP literals, non-standard privileged ports,
-    trailing dots, and userinfo.
-  - Enforces a global outbound concurrency semaphore and per-domain circuit
-    breaker.
+  - Resolves at most 1 `.well-known/refmd/server` delegation hop, rejecting
+    self-loops, denylisted delegation targets, IP literals, privileged ports,
+    trailing dots, and userinfo, with early re-resolution on consecutive failures
+    (5-minute minimum interval).
+  - Enforces a global outbound concurrency semaphore and bounded per-domain
+    circuit breaker.
   """
 
   alias Refmd.Federation.{Config, ServerKeyStore}
@@ -24,8 +24,10 @@ defmodule Refmd.Federation.HttpClient do
   @semaphore_table :refmd_federation_semaphore
 
   @max_well_known_entries 2_048
+  @max_circuit_entries 4_096
   @well_known_positive_ttl_ms 60 * 60 * 1000
   @well_known_negative_ttl_ms 5 * 60 * 1000
+  @well_known_min_reresolve_ms 5 * 60 * 1000
   @circuit_failure_threshold 5
   @max_concurrent_requests 32
 
@@ -86,23 +88,21 @@ defmodule Refmd.Federation.HttpClient do
   @doc "Resolves `server_name` through at most 1 `.well-known/refmd/server` hop."
   @spec resolve_server_target(String.t(), keyword()) :: {:ok, String.t()} | {:error, term()}
   def resolve_server_target(server_name, opts \\ []) when is_binary(server_name) do
-    ensure_tables()
     server = String.downcase(String.trim(server_name))
 
     if not Protocol.validate_server_name(server) do
       {:error, :invalid_server_name}
     else
-      # Explicit port skips `.well-known` per Matrix-style delegation rules.
       if String.contains?(server, ":") do
         {:ok, server}
       else
         now_ms = Refmd.Clock.now_ms()
 
         case :ets.lookup(@well_known_table, server) do
-          [{^server, {:ok, delegated}, expires_ms}] when expires_ms > now_ms ->
+          [{^server, {:ok, delegated}, _fetched_ms, expires_ms}] when expires_ms > now_ms ->
             {:ok, delegated}
 
-          [{^server, :none, expires_ms}] when expires_ms > now_ms ->
+          [{^server, :none, _fetched_ms, expires_ms}] when expires_ms > now_ms ->
             {:ok, server}
 
           _ ->
@@ -114,11 +114,7 @@ defmodule Refmd.Federation.HttpClient do
 
   @doc "Clears in-memory `.well-known` and circuit-breaker ETS caches (used in tests)."
   def clear_caches do
-    ensure_tables()
-    :ets.delete_all_objects(@well_known_table)
-    :ets.delete_all_objects(@circuit_table)
-    :ets.delete_all_objects(@semaphore_table)
-    :ok
+    Refmd.Federation.State.clear_all()
   end
 
   ## Internals
@@ -133,7 +129,6 @@ defmodule Refmd.Federation.HttpClient do
   end
 
   defp fetch_well_known(server, now_ms, opts) do
-    # Only 1 hop; never recurses.
     result =
       do_raw_http(
         :get,
@@ -145,7 +140,7 @@ defmodule Refmd.Federation.HttpClient do
         body_limit: 16 * 1024
       )
 
-    evict_well_known_if_full()
+    evict_if_full(@well_known_table, @max_well_known_entries)
 
     case result do
       {:ok, %{status: 200, body: body}} ->
@@ -153,18 +148,26 @@ defmodule Refmd.Federation.HttpClient do
           {:ok, delegated} ->
             :ets.insert(
               @well_known_table,
-              {server, {:ok, delegated}, now_ms + @well_known_positive_ttl_ms}
+              {server, {:ok, delegated}, now_ms, now_ms + @well_known_positive_ttl_ms}
             )
 
             {:ok, delegated}
 
           :error ->
-            :ets.insert(@well_known_table, {server, :none, now_ms + @well_known_negative_ttl_ms})
+            :ets.insert(
+              @well_known_table,
+              {server, :none, now_ms, now_ms + @well_known_negative_ttl_ms}
+            )
+
             {:ok, server}
         end
 
       _ ->
-        :ets.insert(@well_known_table, {server, :none, now_ms + @well_known_negative_ttl_ms})
+        :ets.insert(
+          @well_known_table,
+          {server, :none, now_ms, now_ms + @well_known_negative_ttl_ms}
+        )
+
         {:ok, server}
     end
   end
@@ -173,11 +176,22 @@ defmodule Refmd.Federation.HttpClient do
     with {:ok, %{"server" => target}} when is_binary(target) <- Jason.decode(body),
          normalized = String.downcase(String.trim(target)),
          true <- Protocol.validate_server_name(normalized),
-         true <- allowed_delegated_port?(normalized) do
+         true <- allowed_delegated_port?(normalized),
+         true <- delegated_target_permitted?(normalized) do
       {:ok, normalized}
     else
       _ -> :error
     end
+  end
+
+  defp delegated_target_permitted?(target) do
+    host = target |> String.split(":", parts: 2) |> hd()
+    self_server = Config.server_name()
+    self_host = self_server |> String.split(":", parts: 2) |> hd()
+    denylist = Config.denylist()
+
+    target != self_server and host != self_host and target not in denylist and
+      host not in denylist
   end
 
   defp allowed_delegated_port?(target) do
@@ -265,10 +279,9 @@ defmodule Refmd.Federation.HttpClient do
     ~s(Refmd-S2S origin="#{origin}",key_id="#{key_id}",ts="#{ts}",nonce="#{nonce_b64}",sig="#{sig_b64}")
   end
 
-  ## Circuit breaker & concurrency semaphore
+  ## Circuit breaker, early .well-known re-resolution & concurrency semaphore
 
   defp circuit_open?(server) do
-    ensure_tables()
     now_ms = Refmd.Clock.now_ms()
 
     case :ets.lookup(@circuit_table, server) do
@@ -278,20 +291,31 @@ defmodule Refmd.Federation.HttpClient do
   end
 
   defp record_success(server) do
-    ensure_tables()
     :ets.delete(@circuit_table, server)
     :ok
   end
 
   defp record_failure(server) do
-    ensure_tables()
     now_ms = Refmd.Clock.now_ms()
+    evict_if_full(@circuit_table, @max_circuit_entries)
 
     failures =
       case :ets.lookup(@circuit_table, server) do
         [{^server, count, _}] -> count + 1
         _ -> 1
       end
+
+    # Early `.well-known` re-resolution after consecutive failures (respecting 5m floor).
+    if failures >= 2 do
+      case :ets.lookup(@well_known_table, server) do
+        [{^server, _val, fetched_ms, _exp}]
+        when now_ms - fetched_ms >= @well_known_min_reresolve_ms ->
+          :ets.delete(@well_known_table, server)
+
+        _ ->
+          :ok
+      end
+    end
 
     open_until =
       if failures >= @circuit_failure_threshold do
@@ -308,7 +332,6 @@ defmodule Refmd.Federation.HttpClient do
   end
 
   defp with_semaphore(fun) do
-    ensure_tables()
     count = :ets.update_counter(@semaphore_table, :in_flight, {2, 1}, {:in_flight, 0})
 
     if count > @max_concurrent_requests do
@@ -323,30 +346,16 @@ defmodule Refmd.Federation.HttpClient do
     end
   end
 
-  defp evict_well_known_if_full do
-    if :ets.info(@well_known_table, :size) >= @max_well_known_entries do
-      :ets.delete_all_objects(@well_known_table)
+  defp evict_if_full(table, limit) do
+    if :ets.info(table, :size) >= limit do
+      # Drop 25% of entries deterministically instead of wiping the entire cache.
+      table
+      |> :ets.tab2list()
+      |> Enum.take(div(limit, 4))
+      |> Enum.each(fn tuple -> :ets.delete(table, elem(tuple, 0)) end)
     end
   end
 
   defp maybe_put(kw, _key, nil), do: kw
   defp maybe_put(kw, key, val), do: Keyword.put(kw, key, val)
-
-  defp ensure_tables do
-    for table <- [@well_known_table, @circuit_table, @semaphore_table] do
-      if :ets.whereis(table) == :undefined do
-        try do
-          :ets.new(table, [
-            :named_table,
-            :public,
-            :set,
-            read_concurrency: true,
-            write_concurrency: true
-          ])
-        rescue
-          ArgumentError -> :ok
-        end
-      end
-    end
-  end
 end

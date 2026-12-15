@@ -221,6 +221,9 @@ impl FederatedWorkspaceView {
         if self.current_state.deleted {
             return Err(AcceptError::Deleted);
         }
+        if self.is_resource_purged(&content.resource) {
+            return Err(AcceptError::Forbidden);
+        }
         let (account, cert) = self.find_active_member_cert(
             &content.signer.certificate,
             content.signer.account_sequence,
@@ -340,27 +343,40 @@ impl FederatedWorkspaceView {
         cert_hash: &Hash,
         account_sequence: u64,
     ) -> Result<(Id, DeviceCertificate), AcceptError> {
+        let mut any_account_behind = false;
         for (&account, member) in &self.current_state.members {
             let Some(log) = self.directory.accounts.get(&account) else {
+                any_account_behind = true;
                 continue;
             };
             if member.fingerprint != log.fingerprint() {
                 continue;
             }
             if account_sequence > log.sequence() {
-                if log.certificate_at(cert_hash, log.sequence()).is_some() {
-                    return Err(AcceptError::Pending);
-                }
+                any_account_behind = true;
                 continue;
             }
             if log.certificate_at(cert_hash, account_sequence).is_some() {
                 let Some(cert) = log.valid_certificate(cert_hash) else {
                     return Err(AcceptError::InvalidSigner);
                 };
+                // Enforce causal account_sequence monotonicity against the current frontier.
+                if let Ok(min_seq) = self.dag.max_account_sequence_in_past(
+                    &account,
+                    &self.current_state.frontier,
+                    &self.directory.accounts,
+                ) && account_sequence < min_seq
+                {
+                    return Err(AcceptError::StaleAccountState);
+                }
                 return Ok((account, cert.clone()));
             }
         }
-        Err(AcceptError::InvalidSigner)
+        if any_account_behind {
+            Err(AcceptError::Pending)
+        } else {
+            Err(AcceptError::InvalidSigner)
+        }
     }
 
     /// Eclipse-attack warning helper: detects whether an incoming frontier fails
@@ -667,16 +683,18 @@ impl FederatedWorkspaceView {
             objects: vec![object.clone()],
         };
         let mut results = legacy.apply(&single).map_err(|(_, rejection)| rejection)?;
-        let admitted = results.pop().ok_or(Rejection::Invalid)?;
+        let mut admitted = results.pop().ok_or(Rejection::Invalid)?;
 
         // Mirror legacy v1 AuthorizationEntry, GuestCertificate, ResourceKeys,
         // and LinkKeys into the unified DAG so a subsequent `ProtocolUpgrade`
         // can seamlessly chain v2 resource keys onto legacy v1 keys.
         match parsed {
             AnyObject::AuthorizationEntry(entry) => {
-                self.dag
+                let hash = self
+                    .dag
                     .insert_legacy_v1(entry, &self.directory.accounts)
                     .map_err(dag_rejection)?;
+                admitted.summary.entry_hash = Some(hash);
                 self.current_state = self
                     .dag
                     .resolve_current(&self.directory.accounts)

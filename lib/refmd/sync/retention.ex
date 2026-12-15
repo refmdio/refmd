@@ -108,6 +108,10 @@ defmodule Refmd.Sync.Retention do
     from(i in "federated_invites", where: i.expires_at < ^now and i.status == "pending")
     |> Repo.delete_all()
 
+    from(n in "federation_s2s_nonces", where: n.expires_at < ^now) |> Repo.delete_all()
+
+    outbox_cutoff = DateTime.add(now, -7 * @day_ms, :millisecond)
+    from(o in "federation_outbox", where: o.inserted_at < ^outbox_cutoff) |> Repo.delete_all()
     :ok
   end
 
@@ -116,7 +120,9 @@ defmodule Refmd.Sync.Retention do
       state = Protocol.federated_workspace_view_state(view)
 
       if state.deleted do
-        cleanup_deleted_workspace(workspace, now)
+        if ready_for_deleted_cleanup?(workspace, state.is_v2, now) do
+          cleanup_deleted_workspace(workspace, now)
+        end
       else
         history_days = period(:history_days, state.history_retention_days)
         trash_days = period(:trash_days, state.trash_retention_days)
@@ -134,6 +140,31 @@ defmodule Refmd.Sync.Retention do
         |> Repo.all()
         |> Enum.each(&delete_resource(workspace, &1))
       end
+    end
+  end
+
+  defp ready_for_deleted_cleanup?(_workspace, false, _now), do: true
+
+  defp ready_for_deleted_cleanup?(workspace, true, now) do
+    # Enforce the 24-hour deferred grace window for v2 federated workspaces so
+    # periodic retention never wipes content before a concurrent higher-tier
+    # RemoveMember can arrive and reverse DeleteWorkspace (`design_spec.md` §2.3).
+    grace_cutoff = DateTime.add(now, -@day_ms, :millisecond)
+    auth_types = ObjectType.authorization_types()
+
+    last_auth_at =
+      Repo.one(
+        from(o in "objects",
+          where:
+            o.scope_kind == "workspace" and o.scope_id == ^workspace and
+              o.object_type in ^auth_types,
+          select: max(o.stored_at)
+        )
+      )
+
+    case last_auth_at do
+      nil -> true
+      ts -> DateTime.compare(to_datetime(ts), grace_cutoff) != :gt
     end
   end
 

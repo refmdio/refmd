@@ -158,8 +158,18 @@ defmodule Refmd.Federation.Outbox do
   end
 
   @impl Oban.Worker
-  def perform(%Oban.Job{args: %{"outbox_id" => outbox_id}}) do
-    deliver_by_id(outbox_id)
+  def perform(%Oban.Job{args: %{"outbox_id" => outbox_id}, attempt: attempt, max_attempts: max}) do
+    case deliver_by_id(outbox_id) do
+      :ok ->
+        :ok
+
+      {:error, _} = err ->
+        if attempt >= max do
+          from(o in "federation_outbox", where: o.id == ^outbox_id) |> Repo.delete_all()
+        end
+
+        err
+    end
   end
 
   @doc "Synchronously attempts to deliver a single `federation_outbox` row (also used by tests)."

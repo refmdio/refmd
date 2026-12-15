@@ -93,25 +93,32 @@ defmodule Refmd.Sync.Attachments do
     end
   end
 
-  @doc "Caches a chunk fetched from a participating federated peer."
-  def cache_federated_chunk(workspace, attachment, index, data)
-      when byte_size(data) <= @max_chunk and is_integer(index) and index >= 0 do
+  @doc "Caches a manifest-verified chunk fetched from a participating federated peer."
+  def cache_federated_chunk(workspace, attachment, index, data, manifest_position)
+      when byte_size(data) <= @max_chunk and is_integer(index) and index >= 0 and
+             is_integer(manifest_position) and manifest_position > 0 do
     digest = :crypto.hash(:sha384, data)
     uploader = <<0::128>>
 
-    Repo.query!(
-      """
-      INSERT INTO attachment_chunks (id, workspace, attachment, index, size, digest, uploader, uploaded_at)
-      VALUES (gen_random_uuid(), $1, $2, $3, $4, $5, $6, now() AT TIME ZONE 'utc')
-      ON CONFLICT (workspace, attachment, index) DO NOTHING
-      """,
-      [workspace, attachment, index, byte_size(data), digest, uploader]
-    )
+    %{rows: rows} =
+      Repo.query!(
+        """
+        INSERT INTO attachment_chunks (id, workspace, attachment, index, size, digest, uploader, uploaded_at, manifest_position)
+        VALUES (gen_random_uuid(), $1, $2, $3, $4, $5, $6, now() AT TIME ZONE 'utc', $7)
+        ON CONFLICT (workspace, attachment, index) DO NOTHING
+        RETURNING id
+        """,
+        [workspace, attachment, index, byte_size(data), digest, uploader, manifest_position]
+      )
 
-    Storage.put(Storage.chunk_key(workspace, attachment, index), data)
+    if rows != [] do
+      Storage.put(Storage.chunk_key(workspace, attachment, index), data)
+    else
+      :ok
+    end
   end
 
-  def cache_federated_chunk(_, _, _, _), do: {:error, :too_large}
+  def cache_federated_chunk(_, _, _, _, _), do: {:error, :too_large}
 
   @doc """
   Whether a guest with `covered_resources` (and certificate hash `certificate`)

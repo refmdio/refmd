@@ -7,8 +7,11 @@ defmodule Refmd.Federation.Accounts do
     homeserver.
   - Resolving a remote handle performs a bounded, rate-limited S2S lookup,
     cryptographically verifies the returned `AccountLog` records via
-    `Refmd.Sync.Scopes.submit/4`, and caches the remote account routing row in
-    `remote_accounts`.
+    `Refmd.Sync.Scopes.submit_federated/5`, and caches the verified remote
+    account routing row in `remote_accounts` (never overwriting local users).
+  - Incremental `AccountRecord` ingestion filters by embedded sequence number
+    (`Protocol.account_record_kind/1`) so `DeviceRevocation` / `Authority`
+    slices are never silently dropped.
   """
 
   import Ecto.Query
@@ -22,6 +25,7 @@ defmodule Refmd.Federation.Accounts do
 
   @resolve_rate_limit {60_000, 10}
   @resolve_deadline_ms 4_000
+  @max_export_records 256
 
   @doc "Claims or updates the local handle (`localpart`) for `user`."
   @spec claim_handle(User.t(), String.t()) ::
@@ -76,14 +80,17 @@ defmodule Refmd.Federation.Accounts do
 
   def get_local_user_by_handle(_), do: {:error, :not_found}
 
+  @doc "Whether `account` belongs to a local user on this homeserver."
+  @spec local_account?(binary()) :: boolean()
+  def local_account?(<<_::128>> = account) do
+    match?({:ok, _}, Refmd.Accounts.get_user_by_account(account))
+  end
+
+  def local_account?(_), do: false
+
   @doc """
   Resolves a canonical `@localpart:server_name` handle, either locally or via
   signed S2S request to `server_name`.
-
-  When resolving remotely, enforces a per-caller × destination rate limit
-  (10 req/min) to mitigate Slowloris and cross-server enumeration amplification,
-  and cryptographically verifies + persists the returned `AccountRecord`s so
-  downstream workspace authorization views can verify the remote principal.
   """
   @spec resolve_handle(String.t(), binary() | nil) ::
           {:ok, %{account: binary(), handle: String.t(), home_server: String.t(), log: binary()}}
@@ -147,15 +154,27 @@ defmodule Refmd.Federation.Accounts do
     with {:ok, %{"account" => account_b64, "records" => records_b64}}
          when is_binary(account_b64) and is_list(records_b64) <- Jason.decode(body),
          {:ok, <<_::128>> = account} <- Base.url_decode64(account_b64, padding: false),
+         false <- local_account?(account),
          {:ok, decoded_records} <- decode_records_list(records_b64),
+         true <- decoded_records != [],
          :ok <- ingest_account_records(account, decoded_records, server_name) do
-      upsert_remote_account(account, server_name, expected_handle)
+      # Only record server_name when this remote server itself answered our
+      # authenticated handle lookup (and verified AccountLog does not disagree).
+      verified_hs =
+        case Scopes.view(:account, account) do
+          {:ok, view} when view != nil -> Protocol.account_view_home_server(view) || server_name
+          _ -> server_name
+        end
+
+      if verified_hs == server_name do
+        _ = upsert_remote_account(account, server_name, expected_handle)
+      end
 
       {:ok,
        %{
          account: account,
          handle: expected_handle,
-         home_server: server_name,
+         home_server: verified_hs,
          log: Objects.account_log_batch(account)
        }}
     else
@@ -198,8 +217,10 @@ defmodule Refmd.Federation.Accounts do
   end
 
   @doc """
-  Cryptographically verifies and persists `AccountRecord` binaries for `account`
-  (idempotently skipping already-stored records).
+  Cryptographically verifies and persists `AccountRecord` binaries for `account`,
+  filtering by embedded sequence number (`seq >= existing_count`) so both full
+  logs and incremental slices (e.g. a newly published `DeviceRevocation`) are
+  applied cleanly without dropping records.
   """
   @spec ingest_account_records(binary(), [binary()], String.t() | nil) :: :ok | {:error, term()}
   def ingest_account_records(<<_::128>>, [], _origin_server), do: :ok
@@ -207,72 +228,109 @@ defmodule Refmd.Federation.Accounts do
   def ingest_account_records(<<_::128>> = account, records, origin_server)
       when is_list(records) do
     existing_count = Objects.account_record_count(account)
-    # Only submit records not already stored (or submit one-by-one idempotently).
-    to_submit =
-      records
-      |> Enum.drop(existing_count)
-      |> case do
-        [] -> []
-        remaining -> remaining
-      end
 
-    if to_submit == [] do
-      :ok
-    else
-      objects = Enum.map(to_submit, &{ObjectType.account_record(), &1})
-      submission = Codec.encode_submission(objects)
+    classified =
+      Enum.reduce_while(records, {:ok, []}, fn rec, {:ok, acc} ->
+        case Protocol.account_record_kind(rec) do
+          {_kind, seq} when seq >= existing_count ->
+            {:cont, {:ok, [{seq, rec} | acc]}}
 
-      case Scopes.submit_federated(:account, account, submission, account, origin_server) do
-        {:ok, _positions} -> :ok
-        {:error, reason} -> {:error, reason}
-      end
+          {_kind, _seq} ->
+            {:cont, {:ok, acc}}
+
+          nil ->
+            {:halt, {:error, :invalid_record}}
+        end
+      end)
+
+    case classified do
+      {:error, _} = err ->
+        err
+
+      {:ok, []} ->
+        :ok
+
+      {:ok, fresh} ->
+        ordered =
+          fresh
+          |> Enum.sort_by(&elem(&1, 0))
+          |> Enum.uniq_by(&elem(&1, 0))
+          |> Enum.map(fn {_seq, rec} -> {ObjectType.account_record(), rec} end)
+
+        submission = Codec.encode_submission(ordered)
+
+        case Scopes.submit_federated(:account, account, submission, account, origin_server) do
+          {:ok, _positions} -> :ok
+          {:error, reason} -> {:error, reason}
+        end
     end
   end
 
-  @doc "Records or refreshes the remote account routing hint in `remote_accounts`."
-  @spec upsert_remote_account(binary(), String.t(), String.t() | nil) :: :ok
+  @doc """
+  Records or refreshes the remote account routing hint in `remote_accounts`.
+  Refuses to overwrite or spoof local user accounts.
+  """
+  @spec upsert_remote_account(binary(), String.t(), String.t() | nil) ::
+          :ok | {:error, :local_account}
   def upsert_remote_account(<<_::128>> = account, home_server, handle \\ nil) do
-    now = DateTime.utc_now()
+    hs = String.downcase(String.trim(home_server))
 
-    Repo.insert_all(
-      "remote_accounts",
-      [
-        %{
-          account_id: account,
-          home_server: String.downcase(home_server),
-          handle: handle,
-          last_fetched_at: now,
-          inserted_at: now,
-          updated_at: now
-        }
-      ],
-      on_conflict: {:replace, [:home_server, :handle, :last_fetched_at, :updated_at]},
-      conflict_target: [:account_id]
-    )
+    cond do
+      local_account?(account) ->
+        {:error, :local_account}
 
-    :ok
+      hs == Config.server_name() or not Protocol.validate_server_name(hs) ->
+        {:error, :local_account}
+
+      true ->
+        now = DateTime.utc_now()
+
+        Repo.insert_all(
+          "remote_accounts",
+          [
+            %{
+              account_id: account,
+              home_server: hs,
+              handle: handle,
+              last_fetched_at: now,
+              inserted_at: now,
+              updated_at: now
+            }
+          ],
+          on_conflict: {:replace, [:home_server, :handle, :last_fetched_at, :updated_at]},
+          conflict_target: [:account_id]
+        )
+
+        :ok
+    end
   end
 
-  @doc "Returns the cached remote home server for `account`, if any."
+  @doc "Returns the cached remote home server for `account`, if any (nil for local accounts)."
   @spec remote_home_server(binary()) :: String.t() | nil
   def remote_home_server(<<_::128>> = account) do
-    Repo.one(
-      from(r in "remote_accounts",
-        where: r.account_id == ^account,
-        select: r.home_server
+    if local_account?(account) do
+      nil
+    else
+      Repo.one(
+        from(r in "remote_accounts",
+          where: r.account_id == ^account,
+          select: r.home_server
+        )
       )
-    )
+    end
   end
 
-  @doc "Returns the base64-encoded list of `AccountRecord` binaries for `account` from offset `from`."
+  @doc "Returns up to 256 base64-encoded `AccountRecord` binaries for `account` from offset `from`."
   @spec export_account_records_b64(binary(), non_neg_integer()) :: [String.t()]
   def export_account_records_b64(<<_::128>> = account, from \\ 0) do
     account
     |> Objects.account_records(from)
+    |> Enum.take(@max_export_records)
     |> Enum.map(fn {_pos, _stored, _type, bytes} -> Base.encode64(bytes) end)
   end
 
-  defp decode_records_list(list) when length(list) > 256, do: {:error, :too_many_records}
+  defp decode_records_list(list) when length(list) > @max_export_records,
+    do: {:error, :too_many_records}
 
   defp decode_records_list(list) do
     Enum.reduce_while(list, {:ok, []}, fn item, {:ok, acc} ->

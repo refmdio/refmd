@@ -113,10 +113,21 @@ defmodule RefmdWeb.Endpoint do
     # verification while delegating OAuth/other routes to DuplicateParameterGuard.
     body_reader: {RefmdWeb.Plugs.RawBodyReader, :read_body, []}
 
-  plug RefmdWeb.Plugs.Locale
+  plug :browser_locale
   plug RefmdWeb.Plugs.RateLimit
-  plug Plug.MethodOverride
+  plug :safe_method_override
   plug Plug.Head
   plug Plug.Session, @session_options
   plug RefmdWeb.Router
+
+  # Never run Locale cookie/header processing on `/_refmd/*` S2S or `/.well-known/*` paths.
+  defp browser_locale(%Plug.Conn{path_info: [first | _]} = conn, _opts)
+       when first in ["_refmd", ".well-known"],
+       do: conn
+
+  defp browser_locale(conn, _opts), do: RefmdWeb.Plugs.Locale.call(conn, [])
+
+  # Never allow `_method` HTTP verb override on `/_refmd/*` signed S2S endpoints.
+  defp safe_method_override(%Plug.Conn{path_info: ["_refmd" | _]} = conn, _opts), do: conn
+  defp safe_method_override(conn, _opts), do: Plug.MethodOverride.call(conn, [])
 end

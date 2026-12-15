@@ -71,6 +71,11 @@ defmodule Refmd.Sync.ScopeServer do
   @doc "Stops the scope server for `{kind, id}` if running, dropping its in-memory view."
   def stop(kind, id) do
     case Registry.lookup(@registry, {kind, id}) do
+      [{pid, _}] when pid == self() ->
+        # Avoid deadlocking by asking the supervisor to terminate ourselves.
+        send(pid, :timeout)
+        :ok
+
       [{pid, _}] ->
         DynamicSupervisor.terminate_child(@supervisor, pid)
         :ok
@@ -316,21 +321,38 @@ defmodule Refmd.Sync.ScopeServer do
 
   defp mark_attachments(_state, _objects, _positions), do: :ok
 
-  # The account views needed to create a workspace that has no view yet.
-  # For federated join imports (`principal == nil`), loads all stored account
-  # logs so the remote creator's account view is available.
-  defp creator_view(%{kind: :workspace, view: nil}, nil, _objects) do
-    views =
-      from(s in "scopes", where: s.kind == "account", select: s.scope_id)
-      |> Repo.all()
-      |> Enum.flat_map(fn acct ->
-        case view(:account, acct) do
-          {:ok, v} when v != nil -> [v]
-          _ -> []
-        end
-      end)
+  # The account view needed to create a workspace that has no view yet.
+  # For federated join imports (`principal == nil`), extracts ONLY the creator's
+  # `author_account` from the creation entry instead of loading every account scope.
+  defp creator_view(%{kind: :workspace, view: nil}, nil, objects) do
+    creator =
+      case objects do
+        [{ObjectType.authorization_entry_v2(), bytes} | _] ->
+          case Protocol.authorization_entry_v2_info(bytes) do
+            {:ok, %{author_account: acct}} -> acct
+            _ -> nil
+          end
 
-    {:ok, views}
+        [{ObjectType.authorization_entry(), bytes} | _] ->
+          case Protocol.authorization_entry_v1_info(bytes) do
+            {:ok, %{author_account: acct}} -> acct
+            _ -> nil
+          end
+
+        _ ->
+          nil
+      end
+
+    case creator do
+      nil ->
+        {:ok, []}
+
+      acct ->
+        case view(:account, acct) do
+          {:ok, v} when v != nil -> {:ok, [v]}
+          _ -> {:ok, []}
+        end
+    end
   end
 
   defp creator_view(%{kind: :workspace, view: nil}, principal, _objects) do

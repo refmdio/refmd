@@ -70,22 +70,34 @@ mod atoms {
         parents,
         auth_parents,
         operation,
+        author_account,
+        invitee_home_server,
     }
 }
 
-/// An account view shared with Elixir, with its latest `home_server` published
-/// so normal-scheduler readers never block on `DirtyCpu` operations.
+/// An account view shared with Elixir, with its latest `home_server` and
+/// `fingerprint` published so normal-scheduler readers never block on `DirtyCpu`.
 pub struct AccountViewResource {
     view: Mutex<AccountView>,
-    home_server: Mutex<Option<String>>,
+    snapshot: Mutex<(Option<String>, Option<Hash>)>,
 }
 
 impl AccountViewResource {
     fn new(view: AccountView) -> Self {
-        let hs = view.log().and_then(|l| l.home_server().map(str::to_owned));
+        let snap = Self::extract(&view);
         Self {
             view: Mutex::new(view),
-            home_server: Mutex::new(hs),
+            snapshot: Mutex::new(snap),
+        }
+    }
+
+    fn extract(view: &AccountView) -> (Option<String>, Option<Hash>) {
+        match view.log() {
+            Some(log) => (
+                log.home_server().map(str::to_owned),
+                Some(log.fingerprint()),
+            ),
+            None => (None, None),
         }
     }
 
@@ -94,18 +106,23 @@ impl AccountViewResource {
     }
 
     fn publish(&self, view: &AccountView) {
-        let hs = view.log().and_then(|l| l.home_server().map(str::to_owned));
-        let mut slot = self.home_server.lock().unwrap_or_else(|e| e.into_inner());
-        if *slot != hs {
-            *slot = hs;
+        let next = Self::extract(view);
+        let mut slot = self.snapshot.lock().unwrap_or_else(|e| e.into_inner());
+        if *slot != next {
+            *slot = next;
         }
     }
 
     fn home_server(&self) -> Option<String> {
-        self.home_server
+        self.snapshot
             .lock()
             .unwrap_or_else(|e| e.into_inner())
+            .0
             .clone()
+    }
+
+    fn fingerprint(&self) -> Option<Hash> {
+        self.snapshot.lock().unwrap_or_else(|e| e.into_inner()).1
     }
 }
 
@@ -333,7 +350,7 @@ fn account_view_apply<'a>(
     let result = {
         let mut locked = view.lock();
         let result = locked.apply(&submission);
-        if result.is_ok() && submission.changes_view() {
+        if result.is_ok() {
             view.publish(&locked);
         }
         result
@@ -390,7 +407,7 @@ fn workspace_view_apply<'a>(
     let result = {
         let mut locked = view.lock();
         let result = locked.apply(&submission);
-        if result.is_ok() && submission.changes_view() {
+        if result.is_ok() {
             view.publish(&locked);
         }
         result
@@ -772,6 +789,15 @@ fn account_view_home_server<'a>(env: Env<'a>, view: ResourceArc<AccountViewResou
     }
 }
 
+/// The verified identity fingerprint of an account view's log, or `nil`.
+#[rustler::nif]
+fn account_view_fingerprint<'a>(env: Env<'a>, view: ResourceArc<AccountViewResource>) -> Term<'a> {
+    match view.fingerprint() {
+        Some(fp) => binary(env, &fp.0),
+        None => rustler::types::atom::nil().encode(env),
+    }
+}
+
 /// Creates a unified federated workspace view from either a v2
 /// `AuthorizationEntryV2` or a legacy v1 `AuthorizationEntry` encoded `Object`.
 #[rustler::nif(schedule = "DirtyCpu")]
@@ -830,7 +856,7 @@ fn federated_workspace_view_apply<'a>(
     let result = {
         let mut locked = view.lock();
         let result = locked.apply(&submission);
-        if result.is_ok() && submission.changes_view() {
+        if result.is_ok() {
             view.publish(&locked);
         }
         result
@@ -1034,7 +1060,8 @@ fn federated_workspace_view_base_snapshot<'a>(
                 .collect();
             return Ok((orig_idx, coverage).encode(env));
         }
-        return Ok(rustler::types::atom::nil().encode(env));
+        // Fall through to legacy v1 snapshots if this resource has not yet been
+        // edited in v2 after a workspace protocol upgrade.
     }
 
     let mut v1_indices = Vec::new();
@@ -1133,8 +1160,9 @@ fn federated_workspace_view_missing_entries<'a>(
         .collect())
 }
 
-/// Inspects an encoded `AuthorizationEntryV2`, returning its workspace, hash,
-/// parents, auth_parents, and operation tag name.
+/// Inspects an encoded `AuthorizationEntryV2`, returning its workspace, author,
+/// hash, parents, auth_parents, operation tag name, and (for `AcceptInvite`)
+/// invitee account/fingerprint/home_server/invite_hash.
 #[rustler::nif]
 fn authorization_entry_v2_info<'a>(env: Env<'a>, bytes: Binary) -> NifResult<Term<'a>> {
     let Ok(entry) =
@@ -1143,7 +1171,7 @@ fn authorization_entry_v2_info<'a>(env: Env<'a>, bytes: Binary) -> NifResult<Ter
         return Ok((atoms::error(), atoms::invalid()).encode(env));
     };
     let entry_hash = refmd_protocol::federation::authorization_entry_hash_v2(&entry);
-    let op_name = match entry.tbs.operation {
+    let op_name = match &entry.tbs.operation {
         refmd_protocol::federation::OperationV2::CreateWorkspace(_) => "create_workspace",
         refmd_protocol::federation::OperationV2::DefineRole(_) => "define_role",
         refmd_protocol::federation::OperationV2::ChangeRole(_) => "change_role",
@@ -1172,19 +1200,66 @@ fn authorization_entry_v2_info<'a>(env: Env<'a>, bytes: Binary) -> NifResult<Ter
         .iter()
         .map(|h| binary(env, &h.0))
         .collect();
+    let (invitee_account, invitee_home_server, invite_hash) = match &entry.tbs.operation {
+        refmd_protocol::federation::OperationV2::AcceptInvite(accept) => (
+            binary(env, &accept.invite.tbs.invitee_account.0),
+            match &accept.invite.tbs.invitee_home_server {
+                Some(hs) => binary(env, hs),
+                None => rustler::types::atom::nil().encode(env),
+            },
+            binary(env, &federated_invite_hash(&accept.invite).0),
+        ),
+        _ => (
+            rustler::types::atom::nil().encode(env),
+            rustler::types::atom::nil().encode(env),
+            rustler::types::atom::nil().encode(env),
+        ),
+    };
     let keys = [
         atoms::workspace().encode(env),
+        atoms::author_account().encode(env),
         atoms::entry_hash().encode(env),
         atoms::parents().encode(env),
         atoms::auth_parents().encode(env),
         atoms::operation().encode(env),
+        atoms::invitee_account().encode(env),
+        atoms::invitee_home_server().encode(env),
+        atoms::invite_hash().encode(env),
     ];
     let values = [
         binary(env, &entry.tbs.workspace.0),
+        binary(env, &entry.tbs.author_account.0),
         binary(env, &entry_hash.0),
         parents.encode(env),
         auth_parents.encode(env),
         op_name.encode(env),
+        invitee_account,
+        invitee_home_server,
+        invite_hash,
+    ];
+    let map = Term::map_from_term_arrays(env, &keys, &values)?;
+    Ok((atoms::ok(), map).encode(env))
+}
+
+/// Inspects a legacy v1 `AuthorizationEntry`, returning its workspace, author,
+/// and entry hash without mutating any view.
+#[rustler::nif]
+fn authorization_entry_v1_info<'a>(env: Env<'a>, bytes: Binary) -> NifResult<Term<'a>> {
+    let Ok(entry) =
+        wire::decode::<refmd_protocol::authorization::AuthorizationEntry>(bytes.as_slice())
+    else {
+        return Ok((atoms::error(), atoms::invalid()).encode(env));
+    };
+    let entry_hash = refmd_protocol::authorization::authorization_entry_hash(&entry);
+    let keys = [
+        atoms::workspace().encode(env),
+        atoms::author_account().encode(env),
+        atoms::entry_hash().encode(env),
+    ];
+    let values = [
+        binary(env, &entry.tbs.workspace.0),
+        binary(env, &entry.tbs.author_account.0),
+        binary(env, &entry_hash.0),
     ];
     let map = Term::map_from_term_arrays(env, &keys, &values)?;
     Ok((atoms::ok(), map).encode(env))
@@ -1571,7 +1646,10 @@ fn federated_invite_verify<'a>(
         return Ok((atoms::error(), atoms::invalid()).encode(env));
     };
     let content = &invite.tbs;
-    if content.expires <= now_ts {
+    const MAX_FEDERATED_INVITE_TTL_MS: u64 = 30 * 24 * 60 * 60 * 1000;
+    if content.expires <= now_ts
+        || content.expires.saturating_sub(now_ts) > MAX_FEDERATED_INVITE_TTL_MS
+    {
         return Ok((atoms::error(), atoms::invalid()).encode(env));
     }
     let locked = inviter_account.lock();
@@ -1652,7 +1730,10 @@ fn federated_workspace_view_verify_invite<'a>(
         return Ok((atoms::error(), atoms::invalid()).encode(env));
     };
     let content = &invite.tbs;
-    if content.expires <= now_ts {
+    const MAX_FEDERATED_INVITE_TTL_MS: u64 = 30 * 24 * 60 * 60 * 1000;
+    if content.expires <= now_ts
+        || content.expires.saturating_sub(now_ts) > MAX_FEDERATED_INVITE_TTL_MS
+    {
         return Ok((atoms::error(), atoms::invalid()).encode(env));
     }
     let snap = view.snapshot();

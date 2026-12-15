@@ -46,7 +46,12 @@ impl InviteTarget {
         if trimmed.starts_with('@') {
             return FederatedHandle::parse(trimmed).map(Self::FederatedHandle);
         }
-        if trimmed.contains('@') && !trimmed.contains(char::is_whitespace) {
+        if !trimmed.contains(char::is_whitespace)
+            && let Some((local, domain)) = trimmed.split_once('@')
+            && !local.is_empty()
+            && !domain.is_empty()
+            && !domain.contains('@')
+        {
             return Some(Self::Email(trimmed.to_ascii_lowercase()));
         }
         None
@@ -346,13 +351,17 @@ impl Engine {
 
     /// Quarantines a v2 workspace key whose `ChainedKey` verification failed
     /// so it will never be used for encryption or redistributed to peers.
+    /// Upserts a tombstone row even if the key was not previously stored,
+    /// preventing any subsequent `store_workspace_key_v2` call from un-poisoning it.
     pub fn mark_workspace_key_v2_poisoned(
         &mut self,
         workspace: Id,
         key_id: Hash,
     ) -> Result<(), Error> {
         self.store_mut().connection().execute(
-            "UPDATE workspace_keys_v2 SET poisoned = 1 WHERE workspace = ?1 AND key_id = ?2",
+            "INSERT INTO workspace_keys_v2 (workspace, key_id, key, poisoned)
+             VALUES (?1, ?2, X'', 1)
+             ON CONFLICT (workspace, key_id) DO UPDATE SET poisoned = 1",
             params![workspace.0.as_slice(), key_id.0.as_slice()],
         )?;
         Ok(())
@@ -411,6 +420,7 @@ impl Engine {
     }
 
     /// Quarantines a poisoned v2 resource key.
+    /// Upserts a tombstone row even if the key was not previously stored.
     pub fn mark_resource_key_v2_poisoned(
         &mut self,
         workspace: Id,
@@ -418,8 +428,9 @@ impl Engine {
         key_id: Hash,
     ) -> Result<(), Error> {
         self.store_mut().connection().execute(
-            "UPDATE resource_keys_v2 SET poisoned = 1
-             WHERE workspace = ?1 AND resource = ?2 AND key_id = ?3",
+            "INSERT INTO resource_keys_v2 (workspace, resource, key_id, key, poisoned)
+             VALUES (?1, ?2, ?3, X'', 1)
+             ON CONFLICT (workspace, resource, key_id) DO UPDATE SET poisoned = 1",
             params![
                 workspace.0.as_slice(),
                 resource.0.as_slice(),
@@ -515,6 +526,9 @@ mod tests {
         // Protocol ID `@<22-char-base64url>` without `:` is NOT a federated handle.
         assert!(InviteTarget::parse("@AAAAAAAAAAAAAAAAAAAAAA").is_none());
         assert!(InviteTarget::parse("not-an-email").is_none());
+        assert!(InviteTarget::parse("a@b@c").is_none());
+        assert!(InviteTarget::parse("alice@").is_none());
+        assert!(InviteTarget::parse("@").is_none());
     }
 
     #[test]
@@ -534,6 +548,18 @@ mod tests {
         );
         engine.mark_workspace_key_v2_poisoned(ws, wk_id).unwrap();
         assert!(engine.load_workspace_key_v2(ws, wk_id).unwrap().is_none());
+        // Poisoning before storing must block subsequent insertion.
+        let wk_id_pre = Hash([0x33; 48]);
+        engine
+            .mark_workspace_key_v2_poisoned(ws, wk_id_pre)
+            .unwrap();
+        engine.store_workspace_key_v2(ws, wk_id_pre, &key).unwrap();
+        assert!(
+            engine
+                .load_workspace_key_v2(ws, wk_id_pre)
+                .unwrap()
+                .is_none()
+        );
 
         engine.store_resource_key_v2(ws, res, rk_id, &key).unwrap();
         assert_eq!(

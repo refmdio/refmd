@@ -42,8 +42,8 @@ defmodule Refmd.Sync.ScopeEffects do
        when view != nil do
     auth_types = ObjectType.authorization_types()
 
-    Outbox.enqueue_workspace_objects(workspace, objects, origin_server)
-
+    # Reconcile peers BEFORE enqueueing outbox so a newly added remote peer
+    # receives the initial AddMember / AcceptInvite batch immediately.
     if Enum.any?(admitted, &(&1.object_type in auth_types)) do
       affected =
         admitted
@@ -53,6 +53,8 @@ defmodule Refmd.Sync.ScopeEffects do
 
       Sync.reconcile_peers_and_leave(workspace, view, affected)
     end
+
+    Outbox.enqueue_workspace_objects(workspace, objects, origin_server)
   end
 
   defp federate(%{kind: :account, id: account}, objects, _admitted, origin_server) do

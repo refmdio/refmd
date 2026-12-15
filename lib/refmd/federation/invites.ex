@@ -8,7 +8,7 @@ defmodule Refmd.Federation.Invites do
     `federated_invites` without mutating the workspace DAG or replicating any
     workspace data.
   - **Stage 2 (`decline` / `accept`)**:
-    - Declining deletes/marks the local invite with zero outbound S2S leak.
+    - Declining marks the local invite declined with zero outbound S2S leak.
     - Accepting submits the invitee's signed `AuthorizationEntryV2::AcceptInvite`
       to the inviter's homeserver (`POST /_refmd/federation/v1/workspaces/:ws/join`),
       which validates and applies it, returns initial workspace state +
@@ -24,6 +24,7 @@ defmodule Refmd.Federation.Invites do
   require ObjectType
 
   @max_pending_invites_per_user 200
+  @max_pending_invites_per_origin 10
 
   @doc "PubSub topic notifying an account's channels of new/updated federated invites."
   def topic(account), do: "federated_invites:" <> Base.url_encode64(account, padding: false)
@@ -52,7 +53,13 @@ defmodule Refmd.Federation.Invites do
            ),
          true <- verified.workspace == workspace and verified.inviter_account == inviter_account do
       if target_server == Config.server_name() do
-        store_received_invite(Config.server_name(), verified, raw_invite)
+        with {:ok, _local_invitee} <- Refmd.Accounts.get_user_by_account(verified.invitee_account),
+             :ok <-
+               verify_invitee_fingerprint(verified.invitee_account, verified.invitee_fingerprint) do
+          store_received_invite(Config.server_name(), verified, raw_invite)
+        else
+          _ -> {:error, :not_found}
+        end
       else
         if not Config.enabled?() or not Config.peer_allowed?(target_server) do
           {:error, :forbidden}
@@ -101,8 +108,11 @@ defmodule Refmd.Federation.Invites do
 
   @doc """
   Stage 1 (Receiver side): Handles inbound `POST /_refmd/federation/v1/invites/:workspace`.
-  Verifies inviter's account log and signed `FederatedInvite`, confirms the
-  invitee is a local user, and stores it as `pending` with zero DAG side effects.
+  Verifies inviter is non-local, verifies inviter's account log in memory BEFORE
+  persisting, checks `origin_server` against verified `HomeServerRecord` (if set),
+  confirms invitee is a local user with matching identity fingerprint, enforces
+  per-origin + per-user unexpired pending caps, and stores as `pending` with
+  zero DAG side effects.
   """
   @spec receive_invite(String.t(), binary(), map()) :: {:ok, map()} | {:error, atom()}
   def receive_invite(origin_server, workspace, %{
@@ -115,13 +125,20 @@ defmodule Refmd.Federation.Invites do
 
     with {:ok, raw_invite} <- Base.decode64(invite_b64),
          {:ok, <<_::128>> = inviter_account} <- Base.url_decode64(inviter_b64, padding: false),
+         false <- Accounts.local_account?(inviter_account),
          {:ok, records} <- decode_b64_list(records_b64),
-         :ok <- Accounts.ingest_account_records(inviter_account, records, origin_server),
-         {:ok, inviter_view} when inviter_view != nil <- Scopes.view(:account, inviter_account),
-         {:ok, verified} <- Protocol.federated_invite_verify(raw_invite, inviter_view, now_ms),
+         {:ok, temp_inviter_view} <- build_temp_account_view(inviter_account, records),
+         :ok <- check_origin_matches_home_server(temp_inviter_view, origin_server),
+         {:ok, verified} <-
+           Protocol.federated_invite_verify(raw_invite, temp_inviter_view, now_ms),
          true <- verified.workspace == workspace and verified.inviter_account == inviter_account,
-         {:ok, _local_user} <- Refmd.Accounts.get_user_by_account(verified.invitee_account) do
-      Accounts.upsert_remote_account(inviter_account, origin_server)
+         {:ok, _local_user} <- Refmd.Accounts.get_user_by_account(verified.invitee_account),
+         :ok <- verify_invitee_fingerprint(verified.invitee_account, verified.invitee_fingerprint),
+         :ok <- Accounts.ingest_account_records(inviter_account, records, origin_server) do
+      if verified_hs = Protocol.account_view_home_server(temp_inviter_view) do
+        _ = Accounts.upsert_remote_account(inviter_account, verified_hs)
+      end
+
       store_received_invite(origin_server, verified, raw_invite)
     else
       {:error, :not_found} -> {:error, :not_found}
@@ -132,19 +149,74 @@ defmodule Refmd.Federation.Invites do
 
   def receive_invite(_origin, _workspace, _params), do: {:error, :invalid}
 
+  defp build_temp_account_view(account, records) do
+    view = Protocol.account_view_new(account)
+
+    if records == [] do
+      case Scopes.view(:account, account) do
+        {:ok, existing} when existing != nil -> {:ok, existing}
+        _ -> {:error, :invalid}
+      end
+    else
+      objects = Enum.map(records, &{ObjectType.account_record(), &1})
+
+      case Protocol.account_view_apply(view, Codec.encode_submission(objects)) do
+        {:ok, _} -> {:ok, view}
+        _ -> {:error, :invalid}
+      end
+    end
+  end
+
+  defp check_origin_matches_home_server(inviter_view, origin_server) do
+    case Protocol.account_view_home_server(inviter_view) do
+      nil -> :ok
+      hs when hs == origin_server -> :ok
+      _other -> {:error, :origin_mismatch}
+    end
+  end
+
+  defp verify_invitee_fingerprint(invitee_account, expected_fp) do
+    case Scopes.view(:account, invitee_account) do
+      {:ok, view} when view != nil ->
+        case Protocol.account_view_fingerprint(view) do
+          ^expected_fp -> :ok
+          nil -> :ok
+          _ -> {:error, :fingerprint_mismatch}
+        end
+
+      _ ->
+        :ok
+    end
+  end
+
   defp store_received_invite(inviter_server, verified, raw_invite) do
-    pending_count =
+    now = DateTime.utc_now()
+
+    total_pending =
       Repo.one(
         from(i in "federated_invites",
-          where: i.invitee_account == ^verified.invitee_account and i.status == "pending",
+          where:
+            i.invitee_account == ^verified.invitee_account and i.status == "pending" and
+              i.expires_at > ^now,
           select: count()
         )
       )
 
-    if pending_count >= @max_pending_invites_per_user do
+    origin_pending =
+      Repo.one(
+        from(i in "federated_invites",
+          where:
+            i.invitee_account == ^verified.invitee_account and
+              i.inviter_server == ^inviter_server and i.status == "pending" and
+              i.expires_at > ^now,
+          select: count()
+        )
+      )
+
+    if total_pending >= @max_pending_invites_per_user or
+         origin_pending >= @max_pending_invites_per_origin do
       {:error, :rate_limited}
     else
-      now = DateTime.utc_now()
       expires_at = DateTime.from_unix!(verified.expires, :millisecond)
       id = Ecto.UUID.bingenerate()
 
@@ -249,7 +321,7 @@ defmodule Refmd.Federation.Invites do
                }
              )
            ),
-         {:ok, %{workspace: workspace, operation: "accept_invite"}} <-
+         {:ok, %{workspace: workspace, operation: "accept_invite", invitee_account: ^account}} <-
            Protocol.authorization_entry_v2_info(accept_entry_bytes),
          true <- workspace == invite.workspace do
       result =

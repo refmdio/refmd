@@ -72,33 +72,39 @@ defmodule RefmdWeb.ScopeStream do
   defp step(socket) do
     {kind, id} = socket.assigns.scope
     rows = page(kind, id, socket.assigns.position)
-    complete? = length(rows) < @page
-    visible = Enum.filter(rows, fn row -> call_filter(socket.assigns.visible?, socket, row) end)
 
-    chunks = chunk_by_size(visible)
-    count = length(chunks)
-
-    chunks
-    |> Enum.with_index(1)
-    |> Enum.each(fn {chunk, index} ->
-      objects =
-        chunk
-        |> Objects.load_bytes()
-        |> Enum.flat_map(fn row -> call_filter(socket.assigns.expand, socket, row) end)
-
-      push_batch(socket, objects, complete? and index == count)
-    end)
-
-    if complete? and count == 0, do: push_batch(socket, [], true)
-
-    position = if rows == [], do: socket.assigns.position, else: List.last(rows).position
-    socket = assign(socket, :position, position)
-
-    if complete? do
-      assign(socket, :catching_up, false)
+    if requires_v2_upgrade?(socket, kind, rows) do
+      push(socket, "upgrade_required", %{})
+      assign(socket, :upgrade_required, true)
     else
-      send(self(), :catch_up)
-      socket
+      complete? = length(rows) < @page
+      visible = Enum.filter(rows, fn row -> call_filter(socket.assigns.visible?, socket, row) end)
+
+      chunks = chunk_by_size(visible)
+      count = length(chunks)
+
+      chunks
+      |> Enum.with_index(1)
+      |> Enum.each(fn {chunk, index} ->
+        objects =
+          chunk
+          |> Objects.load_bytes()
+          |> Enum.flat_map(fn row -> call_filter(socket.assigns.expand, socket, row) end)
+
+        push_batch(socket, objects, complete? and index == count)
+      end)
+
+      if complete? and count == 0, do: push_batch(socket, [], true)
+
+      position = if rows == [], do: socket.assigns.position, else: List.last(rows).position
+      socket = assign(socket, :position, position)
+
+      if complete? do
+        assign(socket, :catching_up, false)
+      else
+        send(self(), :catch_up)
+        socket
+      end
     end
   end
 
@@ -148,15 +154,33 @@ defmodule RefmdWeb.ScopeStream do
         socket
 
       _ ->
-        objects =
-          fresh
-          |> Enum.filter(fn row -> call_filter(socket.assigns.visible?, socket, row) end)
-          |> Enum.flat_map(fn row -> call_filter(socket.assigns.expand, socket, row) end)
+        {kind, _id} = socket.assigns.scope
 
-        push_batch(socket, objects, true)
-        assign(socket, :position, List.last(fresh).position)
+        if requires_v2_upgrade?(socket, kind, fresh) do
+          push(socket, "upgrade_required", %{})
+          assign(socket, :upgrade_required, true)
+        else
+          objects =
+            fresh
+            |> Enum.filter(fn row -> call_filter(socket.assigns.visible?, socket, row) end)
+            |> Enum.flat_map(fn row -> call_filter(socket.assigns.expand, socket, row) end)
+
+          push_batch(socket, objects, true)
+          assign(socket, :position, List.last(fresh).position)
+        end
     end
   end
+
+  defp requires_v2_upgrade?(socket, :workspace, rows) do
+    if Map.get(socket.assigns, :dag_v2, true) do
+      false
+    else
+      v2_types = ObjectType.v2_workspace_types()
+      Enum.any?(rows, fn row -> row.object_type in v2_types end)
+    end
+  end
+
+  defp requires_v2_upgrade?(_socket, _kind, _rows), do: false
 
   defp push_batch(socket, objects, caught_up?) do
     tuples = Enum.map(objects, &{&1.position, &1.stored_at, &1.object_type, &1.bytes})

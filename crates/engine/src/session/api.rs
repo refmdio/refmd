@@ -596,8 +596,11 @@ impl Api {
             .map_err(|_| Error::Internal("engine lock"))?;
         for stored in &batch.objects {
             if let Ok(AnyObject::AccountRecord(record)) = stored.object.parse() {
-                let _ = engine.add_account_record(account, &record);
+                engine.add_account_record(account, &record)?;
             }
+        }
+        if engine.account_log(&account).is_none() {
+            return Err(SessionError::Engine(Error::Refused("account log")));
         }
         Ok(Some((account, home_server)))
     }

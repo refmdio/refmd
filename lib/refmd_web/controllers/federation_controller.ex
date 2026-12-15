@@ -34,10 +34,12 @@ defmodule RefmdWeb.FederationController do
 
   @doc "GET /_refmd/federation/v1/accounts/:account/records?from=0"
   def account_records(conn, %{"account" => encoded} = params) do
+    origin = conn.assigns.s2s_origin
     from_seq = parse_non_neg_int(Map.get(params, "from"), 0)
 
     with {:ok, <<_::128>> = account} <- Base.url_decode64(encoded, padding: false),
-         true <- Objects.exists?(:account, account) do
+         true <- Objects.exists?(:account, account),
+         true <- account_records_visible_to_peer?(account, origin) do
       json(conn, %{
         account: encoded,
         records: Accounts.export_account_records_b64(account, from_seq)
@@ -45,6 +47,24 @@ defmodule RefmdWeb.FederationController do
     else
       _ ->
         conn |> put_status(404) |> json(%{error: "not_found"})
+    end
+  end
+
+  defp account_records_visible_to_peer?(account, origin) do
+    if Accounts.local_account?(account) do
+      true
+    else
+      # Non-local cached account logs are only exposed to peers that share a workspace with them.
+      import Ecto.Query
+
+      workspaces =
+        from(p in "workspace_federation_peers",
+          where: p.server_name == ^origin,
+          select: p.workspace
+        )
+        |> Refmd.Repo.all()
+
+      Enum.any?(workspaces, &Objects.workspace_principal?(&1, account))
     end
   end
 

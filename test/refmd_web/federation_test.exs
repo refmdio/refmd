@@ -281,6 +281,94 @@ defmodule RefmdWeb.FederationTest do
         |> put(txn_path, txn_body)
 
       assert json_response(conn2, 403) == %{"error" => "forbidden"}
+
+      # Outsider transaction must NOT poison remote_accounts even if account_records were supplied.
+      assert Repo.all(from(r in "remote_accounts", select: r.account_id)) == []
+    end
+
+    test "rejects non-JSON content-type, duplicate S2S auth params, and _method override" do
+      peer = setup_remote_peer("beta.test")
+      ws_b64 = Base.url_encode64(:crypto.strong_rand_bytes(16), padding: false)
+      txn_path = "/_refmd/federation/v1/transactions/txn-ct-check"
+      body = ~s({"workspace":"#{ws_b64}","objects":[]})
+
+      # 1. Wrong Content-Type on write request is rejected with 415.
+      conn1 =
+        build_conn()
+        |> sign_s2s_conn(peer.server, peer.key_id, peer.seed, :put, txn_path, body)
+        |> put_req_header("content-type", "text/plain")
+        |> put(txn_path, body)
+
+      assert json_response(conn1, 415) == %{"error" => "unsupported_media_type"}
+
+      # 2. Duplicate Refmd-S2S parameter is rejected with 401.
+      path = "/_refmd/federation/v1/accounts/resolve?handle=%40alice%3Aalpha.test"
+      ts = Refmd.Clock.now_ms()
+      nonce = :crypto.strong_rand_bytes(16)
+
+      {:ok, sig} =
+        Protocol.s2s_sign_request(
+          peer.seed,
+          peer.key_id,
+          peer.server,
+          Config.server_name(),
+          "GET",
+          path,
+          ts,
+          nonce,
+          ""
+        )
+
+      dup_header =
+        ~s(Refmd-S2S origin="#{peer.server}",origin="evil.test",key_id="#{peer.key_id}",ts="#{ts}",nonce="#{Base.url_encode64(nonce, padding: false)}",sig="#{Base.url_encode64(sig, padding: false)}")
+
+      conn2 =
+        build_conn()
+        |> put_req_header("authorization", dup_header)
+        |> put_req_header("accept", "application/json")
+        |> get(path)
+
+      assert json_response(conn2, 401) == %{"error" => "unauthorized"}
+
+      # 3. _method query parameter override is bypassed on /_refmd/* and rejected by S2sAuth.
+      override_path = "#{path}&_method=DELETE"
+
+      conn3 =
+        build_conn()
+        |> sign_s2s_conn(peer.server, peer.key_id, peer.seed, :post, override_path, "{}")
+        |> put_req_header("content-type", "application/json")
+        |> post(override_path, "{}")
+
+      assert conn3.status in [401, 404]
+    end
+
+    test "GET /accounts/:account/records hides unrelated remote accounts from non-sharing peers" do
+      peer = setup_remote_peer("beta.test")
+      remote_acct = :crypto.strong_rand_bytes(16)
+
+      # Insert an unrelated remote account directly (not a local user, no shared workspace with beta.test).
+      now = DateTime.utc_now()
+
+      Repo.insert_all("remote_accounts", [
+        %{
+          account_id: remote_acct,
+          home_server: "gamma.test",
+          handle: "carol",
+          last_fetched_at: now,
+          inserted_at: now,
+          updated_at: now
+        }
+      ])
+
+      acct_b64 = Base.url_encode64(remote_acct, padding: false)
+      path = "/_refmd/federation/v1/accounts/#{acct_b64}/records"
+
+      conn =
+        build_conn()
+        |> sign_s2s_conn(peer.server, peer.key_id, peer.seed, :get, path, "")
+        |> get(path)
+
+      assert json_response(conn, 404) == %{"error" => "not_found"}
     end
   end
 
@@ -314,7 +402,7 @@ defmodule RefmdWeb.FederationTest do
                )
     end
 
-    test "validates 1-hop .well-known delegation and rejects privileged ports or IP literals" do
+    test "validates 1-hop .well-known delegation and rejects privileged ports, IP literals, self, and denylist" do
       Application.put_env(:refmd, :federation_transport, fn
         :get, "good.example", "/.well-known/refmd/server", _headers, _body ->
           {:ok, %{status: 200, headers: [], body: ~s({"server":"app.good.example:443"})}}
@@ -324,16 +412,33 @@ defmodule RefmdWeb.FederationTest do
 
         :get, "ipliteral.example", "/.well-known/refmd/server", _headers, _body ->
           {:ok, %{status: 200, headers: [], body: ~s({"server":"127.0.0.1:443"})}}
+
+        :get, "selfdelegate.example", "/.well-known/refmd/server", _headers, _body ->
+          {:ok, %{status: 200, headers: [], body: ~s({"server":"alpha.test:443"})}}
+
+        :get, "denieddelegate.example", "/.well-known/refmd/server", _headers, _body ->
+          {:ok, %{status: 200, headers: [], body: ~s({"server":"blocked.example:443"})}}
       end)
 
       cfg = Application.get_env(:refmd, Refmd.Federation)
-      Application.put_env(:refmd, Refmd.Federation, Keyword.put(cfg, :allow_loopback, false))
+
+      Application.put_env(
+        :refmd,
+        Refmd.Federation,
+        cfg |> Keyword.put(:allow_loopback, false) |> Keyword.put(:denylist, ["blocked.example"])
+      )
 
       assert {:ok, "app.good.example:443"} = HttpClient.resolve_server_target("good.example")
 
-      # Invalid delegations fall back cleanly to the logical server name (never connect to port 22 or IP literal).
+      # Invalid delegations fall back cleanly to the logical server name.
       assert {:ok, "badport.example"} = HttpClient.resolve_server_target("badport.example")
       assert {:ok, "ipliteral.example"} = HttpClient.resolve_server_target("ipliteral.example")
+
+      assert {:ok, "selfdelegate.example"} =
+               HttpClient.resolve_server_target("selfdelegate.example")
+
+      assert {:ok, "denieddelegate.example"} =
+               HttpClient.resolve_server_target("denieddelegate.example")
     end
   end
 
@@ -442,6 +547,74 @@ defmodule RefmdWeb.FederationTest do
                subscribe_and_join(socket, RefmdWeb.WorkspaceChannel, "workspace:#{ws_b64}", %{
                  "after" => 0
                })
+
+      # AccountView publishes verified fingerprint immediately after account_view_apply.
+      {:ok, acct_view} = Scopes.view(:account, owner)
+      fp = Protocol.account_view_fingerprint(acct_view)
+      assert is_binary(fp) and byte_size(fp) == 48
+    end
+
+    test "v1 client receives upgrade_required and channel stops when a v2 object arrives mid-connection" do
+      scenario = "test/fixtures/sync_scenario.json" |> File.read!() |> Jason.decode!()
+      owner = Base.decode64!(scenario["owner"])
+      workspace = Base.decode64!(scenario["workspace"])
+      [owner_creation, _member_creation, creation | _] = scenario["steps"]
+
+      assert {:ok, _} =
+               Scopes.submit(
+                 :account,
+                 owner,
+                 Base.decode64!(owner_creation["submission"]),
+                 owner
+               )
+
+      assert {:ok, _} =
+               Scopes.submit(
+                 :workspace,
+                 workspace,
+                 Base.decode64!(creation["submission"]),
+                 owner
+               )
+
+      user = create_bound_user("v1mid@alpha.test", owner)
+      ws_b64 = Base.url_encode64(workspace, padding: false)
+
+      socket =
+        socket(RefmdWeb.UserSocket, "user:#{user.id}", %{
+          user_id: user.id,
+          account: owner
+        })
+
+      {:ok, _, channel_socket} =
+        subscribe_and_join(socket, RefmdWeb.WorkspaceChannel, "workspace:#{ws_b64}", %{
+          "after" => 0
+        })
+
+      # Drain initial catch-up batch.
+      assert_push "objects", {:binary, _}
+
+      # Simulate a v2 object arriving live on the workspace PubSub topic.
+      fake_v2_entry = %{
+        position: 99,
+        stored_at: Refmd.Clock.now_ms(),
+        type: ObjectType.authorization_entry_v2(),
+        bytes: <<1, 2, 3>>,
+        summary: %{
+          recipient_account: nil,
+          recipient_guest: nil,
+          resources: [],
+          header_sequence: nil,
+          link: nil,
+          accounts: []
+        }
+      }
+
+      ref = Process.monitor(channel_socket.channel_pid)
+      send(channel_socket.channel_pid, {:stored, [fake_v2_entry]})
+
+      assert_push "upgrade_required", %{}
+      refute_push "objects", _
+      assert_receive {:DOWN, ^ref, :process, _, :normal}
     end
   end
 end

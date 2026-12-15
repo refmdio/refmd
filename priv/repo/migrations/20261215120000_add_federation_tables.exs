@@ -1,31 +1,14 @@
 defmodule Refmd.Repo.Migrations.AddFederationTables do
   @moduledoc """
-  Additive, non-destructive schema additions for decentralized E2EE federation
-  (Phase 3). Every column added to existing tables (`users`, `objects`) is
-  nullable so PostgreSQL executes it as an O(1) metadata-only change with zero
-  table rewrite.
+  Creates only new federation tables (zero locks on existing hot tables `users`
+  and `objects`). Alterations to `users` and `objects` live in separate minimal
+  migrations with `CONCURRENTLY` indexes.
   """
 
   use Ecto.Migration
 
   def up do
-    # 1. Opt-in federated handle on `users` (`@localpart:server_name`).
-    alter table(:users) do
-      add :handle, :citext
-    end
-
-    create unique_index(:users, [:handle],
-             name: :users_unique_handle_index,
-             where: "handle IS NOT NULL"
-           )
-
-    # 2. Content-addressed DAG entry hash and origin homeserver on `objects`.
-    alter table(:objects) do
-      add :entry_hash, :binary
-      add :origin_server, :text
-    end
-
-    # 3. Local ML-DSA-87 homeserver signing keys (seeds encrypted at rest).
+    # 1. Local ML-DSA-87 homeserver signing keys (seeds encrypted at rest).
     create table(:server_signing_keys, primary_key: false) do
       add :key_id, :text, null: false, primary_key: true
       add :server_name, :text, null: false
@@ -38,9 +21,13 @@ defmodule Refmd.Repo.Migrations.AddFederationTables do
       timestamps(type: :utc_datetime_usec)
     end
 
-    create index(:server_signing_keys, [:server_name, :active])
+    # Guarantees at most one active signing key per server_name across concurrent multi-replica boots.
+    create unique_index(:server_signing_keys, [:server_name],
+             name: :server_signing_keys_one_active_index,
+             where: "active = true"
+           )
 
-    # 4. TOFU-pinned remote server ML-DSA-87 verify keys.
+    # 2. TOFU-pinned remote server ML-DSA-87 verify keys.
     create table(:federation_server_keys, primary_key: false) do
       add :server_name, :text, null: false, primary_key: true
       add :key_id, :text, null: false, primary_key: true
@@ -55,7 +42,16 @@ defmodule Refmd.Repo.Migrations.AddFederationTables do
 
     create index(:federation_server_keys, [:server_name, :valid_until])
 
-    # 5. Stage-1 consent-first federated invitations held before DAG join.
+    # 3. Multi-replica S2S nonce replay table (prevents cross-replica replay and ETS wipe DoS).
+    create table(:federation_s2s_nonces, primary_key: false) do
+      add :origin, :text, null: false, primary_key: true
+      add :nonce, :binary, null: false, primary_key: true
+      add :expires_at, :utc_datetime_usec, null: false
+    end
+
+    create index(:federation_s2s_nonces, [:expires_at])
+
+    # 4. Stage-1 consent-first federated invitations held before DAG join.
     create table(:federated_invites, primary_key: false) do
       add :id, :binary_id, null: false, primary_key: true
       add :invite_hash, :binary, null: false
@@ -78,7 +74,7 @@ defmodule Refmd.Repo.Migrations.AddFederationTables do
     create index(:federated_invites, [:invitee_account, :status])
     create index(:federated_invites, [:workspace, :invitee_account])
 
-    # 6. Remote homeservers participating in each replicated workspace.
+    # 5. Remote homeservers participating in each replicated workspace.
     create table(:workspace_federation_peers, primary_key: false) do
       add :workspace, :binary, null: false, primary_key: true
       add :server_name, :text, null: false, primary_key: true
@@ -90,7 +86,7 @@ defmodule Refmd.Repo.Migrations.AddFederationTables do
 
     create index(:workspace_federation_peers, [:server_name])
 
-    # 7. Persistent S2S transaction delivery outbox with priority & backoff.
+    # 6. Persistent S2S transaction delivery outbox with priority & backoff.
     create table(:federation_outbox, primary_key: false) do
       add :id, :bigserial, null: false, primary_key: true
       add :destination, :text, null: false
@@ -112,7 +108,7 @@ defmodule Refmd.Repo.Migrations.AddFederationTables do
     create index(:federation_outbox, [:next_attempt_at, :priority])
     create index(:federation_outbox, [:destination, :next_attempt_at])
 
-    # 8. Cached remote account routing metadata (`@localpart:server` -> account).
+    # 7. Verified remote account routing metadata (`@localpart:server` -> account).
     create table(:remote_accounts, primary_key: false) do
       add :account_id, :binary, null: false, primary_key: true
       add :home_server, :text, null: false
@@ -125,7 +121,7 @@ defmodule Refmd.Repo.Migrations.AddFederationTables do
     create index(:remote_accounts, [:home_server])
     create index(:remote_accounts, [:handle])
 
-    # 9. 30-day removal proof retained after last local member leaves and the
+    # 8. 30-day removal proof retained after last local member leaves and the
     #    workspace's objects are hard-deleted.
     create table(:removed_workspace_proofs, primary_key: false) do
       add :id, :binary_id, null: false, primary_key: true
@@ -151,18 +147,8 @@ defmodule Refmd.Repo.Migrations.AddFederationTables do
     drop table(:federation_outbox)
     drop table(:workspace_federation_peers)
     drop table(:federated_invites)
+    drop table(:federation_s2s_nonces)
     drop table(:federation_server_keys)
     drop table(:server_signing_keys)
-
-    alter table(:objects) do
-      remove :origin_server
-      remove :entry_hash
-    end
-
-    drop_if_exists unique_index(:users, [:handle], name: :users_unique_handle_index)
-
-    alter table(:users) do
-      remove :handle
-    end
   end
 end

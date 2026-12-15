@@ -548,9 +548,18 @@ pub(crate) fn account_handle(context: &Context, set: Option<&str>) -> Result<Rep
             .map_err(|e| CliError::failure(e.to_string()))?;
         if let Some((_, server_name)) = full.split_once(':') {
             // Emit signed `HomeServerRecord` in the user's AccountLog when on a full device.
-            let _ = online.lock()?.set_home_server(server_name, now());
-            online.session().changed();
-            warnings.extend(online.sync()?);
+            let set_result = online.lock()?.set_home_server(server_name, now());
+            match set_result {
+                Ok(()) => {
+                    online.session().changed();
+                    warnings.extend(online.sync()?);
+                }
+                Err(error) => {
+                    warnings.push(format!(
+                        "handle claimed on server, but signed HomeServerRecord was not written ({error}); run from a full device to publish your home server in your AccountLog"
+                    ));
+                }
+            }
         }
         let mut report = Report::new(
             format!("Handle set to {full}"),

@@ -52,25 +52,8 @@ pub fn parse_addresses(text: &str) -> Vec<String> {
     addresses
 }
 
-/// Whether `address` looks like an email address or a Matrix-style federated
-/// handle (`@localpart:server_name`).
+/// Whether `address` looks like an email address.
 fn is_address(address: &str) -> bool {
-    if let Some(rest) = address.strip_prefix('@') {
-        let Some((local, server)) = rest.split_once(':') else {
-            return false;
-        };
-        let local_ok = (3..=32).contains(&local.len())
-            && !local.contains("..")
-            && local.bytes().all(|b| {
-                b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-')
-            });
-        let server_ok = !server.is_empty()
-            && server.len() <= 255
-            && !server.ends_with('.')
-            && !server.contains('@')
-            && server.contains('.');
-        return local_ok && server_ok;
-    }
     match address.split_once('@') {
         Some((local, domain)) => !local.is_empty() && !domain.is_empty() && !domain.contains('@'),
         None => false,
@@ -118,7 +101,7 @@ impl<B: Manage> MembersPanel<B> {
             TextareaState::new(window, cx)
                 .auto_grow(3, 3)
                 .submit_on_enter(true)
-                .placeholder("name@example.com, @alice:refmd.io")
+                .placeholder("name@example.com")
         });
         let subscription = cx.subscribe_in(&email, window, |this, _, event, window, cx| {
             if let InputEvent::PressEnter { shift: false, .. } = event {

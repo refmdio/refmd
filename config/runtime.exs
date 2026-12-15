@@ -100,6 +100,10 @@ federation_server_name =
 
 federation_allowed_cidrs = parse_server_list.("REFMD_FEDERATION_ALLOWED_CIDRS")
 
+if federation_allowed_cidrs != [] and Code.ensure_loaded?(Attesto.IPAddress) do
+  _ = Attesto.IPAddress.parse_cidrs!(federation_allowed_cidrs)
+end
+
 config :refmd, Refmd.Federation,
   enabled: federation_enabled,
   server_name: federation_server_name,
@@ -107,6 +111,7 @@ config :refmd, Refmd.Federation,
   allowlist: parse_server_list.("REFMD_FEDERATION_ALLOWLIST"),
   denylist: parse_server_list.("REFMD_FEDERATION_DENYLIST"),
   allowed_cidrs: federation_allowed_cidrs,
+  key_encryption_secret: System.get_env("REFMD_SERVER_KEY_ENCRYPTION_SECRET"),
   allow_loopback:
     config_env() != :prod and System.get_env("REFMD_FEDERATION_ALLOW_LOOPBACK") in ~w(true 1 on),
   v2_writes_enabled: System.get_env("REFMD_V2_WRITES_ENABLED") not in ~w(false 0 off)
