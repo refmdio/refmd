@@ -6,7 +6,7 @@ defmodule RefmdWeb.FederationController do
 
   use RefmdWeb, :controller
 
-  alias Refmd.Federation.{Accounts, Config, Invites, Sync}
+  alias Refmd.Federation.{Accounts, Config, Invites, Presence, Sync}
   alias Refmd.Protocol
   alias Refmd.Sync.{Attachments, Objects}
 
@@ -162,6 +162,28 @@ defmodule RefmdWeb.FederationController do
 
       {:error, :not_found} ->
         conn |> put_status(404) |> json(%{error: "not_found"})
+
+      _ ->
+        conn |> put_status(400) |> json(%{error: "invalid"})
+    end
+  end
+
+  @doc "PUT /_refmd/federation/v1/presence (ephemeral cross-server presence EDU)"
+  def receive_presence(conn, params) do
+    origin = conn.assigns.s2s_origin
+
+    case Presence.receive_presence(origin, params) do
+      :ok ->
+        json(conn, %{ok: true})
+
+      {:error, :forbidden} ->
+        conn |> put_status(403) |> json(%{error: "forbidden"})
+
+      {:error, :too_large} ->
+        conn |> put_status(413) |> json(%{error: "too_large"})
+
+      {:error, :rate_limited} ->
+        conn |> put_status(429) |> json(%{error: "rate_limited"})
 
       _ ->
         conn |> put_status(400) |> json(%{error: "invalid"})

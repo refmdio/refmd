@@ -128,6 +128,7 @@ defmodule RefmdWeb.Router do
     put "/transactions/:txn_id", FederationController, :receive_transaction
     post "/workspaces/:workspace/missing", FederationController, :missing_entries
     get "/workspaces/:workspace/state", FederationController, :workspace_state
+    put "/presence", FederationController, :receive_presence
 
     get "/workspaces/:workspace/attachments/:attachment/chunks/:index",
         FederationController,

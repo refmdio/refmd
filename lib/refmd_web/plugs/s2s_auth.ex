@@ -30,6 +30,7 @@ defmodule RefmdWeb.Plugs.S2sAuth do
 
   @clock_skew_ms 5 * 60 * 1000
   @origin_rate_limit {60_000, 600}
+  @presence_origin_rate_limit {60_000, 2_000}
   @body_methods ["POST", "PUT", "PATCH", "DELETE"]
 
   @impl true
@@ -47,15 +48,25 @@ defmodule RefmdWeb.Plugs.S2sAuth do
     end
   end
 
-  @doc "Clears recorded S2S nonces in DB (for tests)."
+  @doc "Clears recorded S2S nonces in DB and ephemeral presence ETS (for tests)."
   def clear_nonces do
     from(n in "federation_s2s_nonces") |> Repo.delete_all()
+    Refmd.Federation.State.clear_presence_nonces()
     :ok
   end
+
+  defp presence_request?(%Plug.Conn{
+         method: "PUT",
+         path_info: ["_refmd", "federation", "v1", "presence"]
+       }),
+       do: true
+
+  defp presence_request?(_conn), do: false
 
   defp authenticate(conn) do
     now_ms = Refmd.Clock.now_ms()
     destination = Config.server_name()
+    presence? = presence_request?(conn)
 
     raw_path_and_query =
       if conn.query_string == "",
@@ -68,9 +79,9 @@ defmodule RefmdWeb.Plugs.S2sAuth do
          {:ok, %{origin: origin, key_id: key_id, ts: ts, nonce: nonce, sig: sig}} <-
            parse_auth_header(auth_header),
          true <- Config.peer_allowed?(origin),
-         :ok <- check_origin_rate_limit(origin),
+         :ok <- check_origin_rate_limit(origin, presence?),
          true <- abs(now_ms - ts) <= @clock_skew_ms,
-         :ok <- check_not_replayed(origin, nonce, now_ms),
+         :ok <- check_not_replayed(origin, nonce, now_ms, presence?),
          {:ok, public_key} <- ServerKeyStore.fetch_remote_key(origin, key_id),
          :ok <-
            Protocol.s2s_verify_request(
@@ -85,7 +96,7 @@ defmodule RefmdWeb.Plugs.S2sAuth do
              raw_body,
              sig
            ),
-         :ok <- record_nonce(origin, nonce, now_ms) do
+         :ok <- record_nonce(origin, nonce, now_ms, presence?) do
       assign(conn, :s2s_origin, origin)
     else
       {:error, :unsupported_media_type} ->
@@ -214,7 +225,16 @@ defmodule RefmdWeb.Plugs.S2sAuth do
 
   defp parse_auth_header(_), do: {:error, :malformed_header}
 
-  defp check_origin_rate_limit(origin) do
+  defp check_origin_rate_limit(origin, true) do
+    {scale, limit} = @presence_origin_rate_limit
+
+    case Refmd.RateLimit.hit("s2s:presence:origin:" <> origin, scale, limit) do
+      {:allow, _} -> :ok
+      {:deny, _} -> {:error, :rate_limited}
+    end
+  end
+
+  defp check_origin_rate_limit(origin, false) do
     {scale, limit} = @origin_rate_limit
 
     case Refmd.RateLimit.hit("s2s:origin:" <> origin, scale, limit) do
@@ -223,7 +243,15 @@ defmodule RefmdWeb.Plugs.S2sAuth do
     end
   end
 
-  defp check_not_replayed(origin, nonce, now_ms) do
+  # Ephemeral presence EDUs use bounded supervised ETS for replay protection so
+  # high-frequency cursor relays perform zero PostgreSQL writes.
+  defp check_not_replayed(origin, nonce, now_ms, true) do
+    if Refmd.Federation.State.presence_nonce_replayed?(origin, nonce, now_ms),
+      do: {:error, :replayed},
+      else: :ok
+  end
+
+  defp check_not_replayed(origin, nonce, now_ms, false) do
     now_dt = DateTime.from_unix!(now_ms, :millisecond)
 
     exists? =
@@ -237,7 +265,16 @@ defmodule RefmdWeb.Plugs.S2sAuth do
     if exists?, do: {:error, :replayed}, else: :ok
   end
 
-  defp record_nonce(origin, nonce, now_ms) do
+  defp record_nonce(origin, nonce, now_ms, true) do
+    Refmd.Federation.State.record_presence_nonce(
+      origin,
+      nonce,
+      now_ms + 2 * @clock_skew_ms,
+      now_ms
+    )
+  end
+
+  defp record_nonce(origin, nonce, now_ms, false) do
     now_dt = DateTime.from_unix!(now_ms, :millisecond)
     expires_at = DateTime.from_unix!(now_ms + 2 * @clock_skew_ms, :millisecond)
 

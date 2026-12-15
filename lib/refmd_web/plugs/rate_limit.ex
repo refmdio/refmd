@@ -70,6 +70,7 @@ defmodule RefmdWeb.Plugs.RateLimit do
     lookup: {{@minute, 100}, nil},
     s2s_lookup: {{@minute, 60}, nil},
     s2s_invite: {{@minute, 30}, nil},
+    s2s_presence: {{@minute, 2_400}, nil},
     s2s_general: {{@minute, 300}, nil},
     git_relay: {{@minute, 30}, nil}
   }
@@ -96,6 +97,9 @@ defmodule RefmdWeb.Plugs.RateLimit do
 
   defp route_class("POST", _path, ["_refmd", "federation", "v1", "invites", _ws]),
     do: {:ok, :s2s_invite}
+
+  defp route_class("PUT", _path, ["_refmd", "federation", "v1", "presence"]),
+    do: {:ok, :s2s_presence}
 
   defp route_class(_method, _path, ["_refmd", "federation" | _rest]),
     do: {:ok, :s2s_general}

@@ -90,6 +90,8 @@ defmodule Refmd.Federation.Sync do
         on_conflict: {:replace, [:last_seen_at, :updated_at]},
         conflict_target: [:workspace, :server_name]
       )
+
+      Refmd.Federation.State.invalidate_cached_peers(workspace)
     end
 
     :ok
@@ -151,6 +153,8 @@ defmodule Refmd.Federation.Sync do
       )
       |> Repo.delete_all()
     end
+
+    Refmd.Federation.State.invalidate_cached_peers(workspace)
 
     local_member_exists? =
       member_ids != [] and
@@ -264,6 +268,8 @@ defmodule Refmd.Federation.Sync do
 
       from(p in "workspace_federation_peers", where: p.workspace == ^workspace)
       |> Repo.delete_all()
+
+      Refmd.Federation.State.invalidate_cached_peers(workspace)
 
       Refmd.Sync.Retention.purge_workspace(workspace)
     end

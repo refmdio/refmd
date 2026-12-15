@@ -10,16 +10,23 @@ defmodule RefmdWeb.Plugs.RawBodyReader do
   """
 
   @max_s2s_body_bytes 16 * 1024 * 1024
+  @max_presence_body_bytes 64 * 1024
 
-  def read_body(%Plug.Conn{path_info: ["_refmd" | _]} = conn, opts) do
-    opts = Keyword.put_new(opts, :length, @max_s2s_body_bytes)
+  def read_body(%Plug.Conn{path_info: ["_refmd" | _] = path_info} = conn, opts) do
+    max_bytes =
+      case path_info do
+        ["_refmd", "federation", "v1", "presence"] -> @max_presence_body_bytes
+        _ -> @max_s2s_body_bytes
+      end
+
+    opts = Keyword.put(opts, :length, max_bytes)
 
     case Plug.Conn.read_body(conn, opts) do
       {:ok, chunk, conn} ->
         prev = conn.private[:refmd_raw_body] || ""
         combined = prev <> chunk
 
-        if byte_size(combined) > @max_s2s_body_bytes do
+        if byte_size(combined) > max_bytes do
           {:more, chunk, conn}
         else
           {:ok, chunk, Plug.Conn.put_private(conn, :refmd_raw_body, combined)}
@@ -29,7 +36,7 @@ defmodule RefmdWeb.Plugs.RawBodyReader do
         prev = conn.private[:refmd_raw_body] || ""
         combined = prev <> chunk
 
-        if byte_size(combined) > @max_s2s_body_bytes do
+        if byte_size(combined) > max_bytes do
           {:more, chunk, conn}
         else
           {:more, chunk, Plug.Conn.put_private(conn, :refmd_raw_body, combined)}

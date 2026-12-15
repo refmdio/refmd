@@ -63,7 +63,12 @@ defmodule RefmdWeb.ResourceChannel do
         _ -> {now, 1}
       end
 
-    if count <= @per_second, do: broadcast_from!(socket, "presence", {:binary, message})
+    if count <= @per_second do
+      broadcast_from!(socket, "presence", {:binary, message})
+      {workspace, resource} = socket.assigns.presence
+      Refmd.Federation.Presence.relay_outbound(workspace, resource, message)
+    end
+
     {:noreply, assign(socket, :window, {second, count})}
   end
 
