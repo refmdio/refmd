@@ -192,7 +192,13 @@ impl Journal {
         let mut noop_update = false;
 
         match (target, kind) {
-            ("search", "input" | "change") => state.search = text_of(value),
+            ("search" | "mobile-search", "input" | "change") => state.search = text_of(value),
+            ("toggle-mobile-search", _) => {
+                state.search_open = !state.search_open;
+                if !state.search_open {
+                    state.search.clear();
+                }
+            }
             ("draft", "change") => {
                 state.draft = text_of(value);
                 noop_update = true;
@@ -307,12 +313,15 @@ impl Journal {
             ("toggle-drawer" | "toggle-compact-drawer", _) => {
                 state.drawer_open = !state.drawer_open;
             }
-            ("layout-stream", _) => state.layout = Layout::Stream,
-            ("layout-moments", _) => state.layout = Layout::Moments,
-            ("layout-gallery", _) => state.layout = Layout::Gallery,
-            ("layout-table", _) => state.layout = Layout::Table,
-            ("layout-calendar", _) => state.layout = Layout::Calendar,
-            ("layout-chat", _) => state.layout = Layout::Chat,
+            ("close-drawer" | "close-drawer-backdrop", _) => {
+                state.drawer_open = false;
+            }
+            ("layout-stream" | "m-layout-stream", _) => state.layout = Layout::Stream,
+            ("layout-moments" | "m-layout-moments", _) => state.layout = Layout::Moments,
+            ("layout-gallery" | "m-layout-gallery", _) => state.layout = Layout::Gallery,
+            ("layout-table" | "m-layout-table", _) => state.layout = Layout::Table,
+            ("layout-calendar" | "m-layout-calendar", _) => state.layout = Layout::Calendar,
+            ("layout-chat" | "m-layout-chat", _) => state.layout = Layout::Chat,
             ("toggle-sort", _) => state.sort_asc = !state.sort_asc,
             ("tab-all", _) => state.tab = Tab::All,
             ("tab-tasks", _) => state.tab = Tab::Tasks,
@@ -362,11 +371,15 @@ impl Journal {
             ("clear-tag", _) => state.tag = None,
             ("clear-day", _) => state.day = None,
             ("clear-ctype", _) => state.content_type = ContentType::Any,
-            ("clear-search", _) => state.search.clear(),
+            ("clear-search" | "clear-mobile-search", _) => {
+                state.search.clear();
+                state.search_open = false;
+            }
             ("clear", _) => {
                 state.tag = None;
                 state.day = None;
                 state.search.clear();
+                state.search_open = false;
                 state.content_type = ContentType::Any;
             }
             ("toggle-save-query", _) if state.editable => {

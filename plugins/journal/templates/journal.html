@@ -172,10 +172,10 @@
       {% endif %}
       <button id="insert-task" class="tool" type="button" aria-label="{{ t('insert-task') }}" title="{{ t('insert-task') }}"><refmd-icon name="list-todo"></refmd-icon></button>
       {% if not compact %}
-      <button id="fmt-bold" class="tool" type="button" aria-label="{{ t('fmt-bold') }}" title="{{ t('fmt-bold') }}"><refmd-icon name="bold"></refmd-icon></button>
-      <button id="fmt-code" class="tool" type="button" aria-label="{{ t('fmt-code') }}" title="{{ t('fmt-code') }}"><refmd-icon name="code"></refmd-icon></button>
-      <button id="fmt-quote" class="tool" type="button" aria-label="{{ t('fmt-quote') }}" title="{{ t('fmt-quote') }}"><refmd-icon name="quote"></refmd-icon></button>
-      <button id="fmt-list" class="tool" type="button" aria-label="{{ t('fmt-list') }}" title="{{ t('fmt-list') }}"><refmd-icon name="list"></refmd-icon></button>
+      <button id="fmt-bold" class="tool tool-desktop" type="button" aria-label="{{ t('fmt-bold') }}" title="{{ t('fmt-bold') }}"><refmd-icon name="bold"></refmd-icon></button>
+      <button id="fmt-code" class="tool tool-desktop" type="button" aria-label="{{ t('fmt-code') }}" title="{{ t('fmt-code') }}"><refmd-icon name="code"></refmd-icon></button>
+      <button id="fmt-quote" class="tool tool-desktop" type="button" aria-label="{{ t('fmt-quote') }}" title="{{ t('fmt-quote') }}"><refmd-icon name="quote"></refmd-icon></button>
+      <button id="fmt-list" class="tool tool-desktop" type="button" aria-label="{{ t('fmt-list') }}" title="{{ t('fmt-list') }}"><refmd-icon name="list"></refmd-icon></button>
       {% endif %}
       <button id="insert-link" class="tool" type="button" aria-label="{{ t('insert-link') }}" title="{{ t('insert-link') }}"><refmd-icon name="link"></refmd-icon></button>
       <button id="attach-file" class="tool" type="button" data-action="attach" aria-label="{{ t('attach-file') }}" title="{{ t('attach-file') }}"><refmd-icon name="paperclip"></refmd-icon></button>
@@ -258,6 +258,9 @@
           <refmd-icon name="search"></refmd-icon>
           <input id="search" type="search" value="{{ search }}" placeholder="{{ t('search') }}" aria-label="{{ t('search') }}" data-events="input">
         </div>
+        {% if not compact %}
+        <button id="toggle-mobile-search" class="lbtn mobile-search-btn{% if search_open %} active{% endif %}" title="{{ t('search') }}" aria-label="{{ t('search') }}"><refmd-icon name="search"></refmd-icon></button>
+        {% endif %}
         <button id="ctype-menu-btn" class="lbtn{% if content_type_active %} active{% endif %}" popovertarget="ctype-menu" title="{{ t('filter-type') }}" aria-label="{{ t('filter-type') }}"><refmd-icon name="funnel"></refmd-icon></button>
         <refmd-menu id="ctype-menu">
           <button id="ctype-any">{{ t("ctype-any") }}</button>
@@ -299,13 +302,41 @@
             <button id="layout-calendar" class="lbtn{% if layout == 'calendar' %} active{% endif %}" title="{{ t('layout-calendar') }}" aria-label="{{ t('layout-calendar') }}"><refmd-icon name="calendar"></refmd-icon></button>
             <button id="layout-chat" class="lbtn{% if layout == 'chat' %} active{% endif %}" title="{{ t('layout-chat') }}" aria-label="{{ t('layout-chat') }}"><refmd-icon name="message-circle"></refmd-icon></button>
           </div>
+          <button id="mobile-layout-menu-btn" class="lbtn layout-menu-mobile" popovertarget="mobile-layout-menu" title="{{ t('layout-' ~ layout) }}" aria-label="{{ t('layout-' ~ layout) }}">
+            {% if layout == 'moments' %}<refmd-icon name="gallery-vertical-end"></refmd-icon>
+            {% elif layout == 'gallery' %}<refmd-icon name="layout-grid"></refmd-icon>
+            {% elif layout == 'table' %}<refmd-icon name="table"></refmd-icon>
+            {% elif layout == 'calendar' %}<refmd-icon name="calendar"></refmd-icon>
+            {% elif layout == 'chat' %}<refmd-icon name="message-circle"></refmd-icon>
+            {% else %}<refmd-icon name="list"></refmd-icon>{% endif %}
+          </button>
+          <refmd-menu id="mobile-layout-menu">
+            <button id="m-layout-stream">{{ t("layout-stream") }}</button>
+            <button id="m-layout-moments">{{ t("layout-moments") }}</button>
+            <button id="m-layout-gallery">{{ t("layout-gallery") }}</button>
+            <button id="m-layout-table">{{ t("layout-table") }}</button>
+            <button id="m-layout-calendar">{{ t("layout-calendar") }}</button>
+            <button id="m-layout-chat">{{ t("layout-chat") }}</button>
+          </refmd-menu>
           {% endif %}
         {% endif %}
       </div>
       {% endif %}
     </header>
 
-    {% if drawer_open %}
+    {% if search_open and not compact and tab != 'trash' %}
+    <div class="mobile-search-bar">
+      <div class="search mobile-search-box">
+        <refmd-icon name="search"></refmd-icon>
+        <input id="mobile-search" type="search" value="{{ search }}" placeholder="{{ t('search') }}" aria-label="{{ t('search') }}" data-events="input">
+        {% if search %}
+        <button id="clear-mobile-search" class="lbtn" type="button" aria-label="{{ t('clear-all') }}"><refmd-icon name="x"></refmd-icon></button>
+        {% endif %}
+      </div>
+    </div>
+    {% endif %}
+
+    {% if drawer_open and compact %}
     <section class="mobile-drawer">
       {{ sidebar_body("d-") }}
     </section>
@@ -774,4 +805,17 @@
     <button id="more" class="more">{{ t("more") }} ({{ more }})</button>
     {% endif %}
   </main>
+
+  {% if drawer_open and not compact and not embedded %}
+  <div class="mobile-drawer-overlay">
+    <aside class="mobile-drawer-panel">
+      <div class="mobile-drawer-head">
+        <span class="mobile-drawer-title">{{ t("manifest.name") }}</span>
+        <button id="close-drawer" class="lbtn mobile-drawer-close" type="button" aria-label="{{ t('toggle-drawer') }}" title="{{ t('toggle-drawer') }}"><refmd-icon name="x"></refmd-icon></button>
+      </div>
+      {{ sidebar_body("d-") }}
+    </aside>
+    <button id="close-drawer-backdrop" class="mobile-drawer-backdrop" type="button" aria-label="{{ t('toggle-drawer') }}"></button>
+  </div>
+  {% endif %}
 </div>

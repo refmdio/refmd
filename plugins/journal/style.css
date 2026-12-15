@@ -1,5 +1,5 @@
 /* Layout Shell: True 2-Column (Left Sidebar + Main Stream) */
-.journal { display: flex; column-gap: 24px; align-items: flex-start; min-height: 100vh; padding: 20px 24px; background: transparent }
+.journal { position: relative; display: flex; column-gap: 24px; align-items: flex-start; min-height: 100vh; padding: 20px 24px; background: transparent }
 .journal.virtual-stream { align-items: stretch; height: 100%; min-height: 0; overflow: hidden }
 .journal.virtual-stream .side-left { overflow-y: auto; max-height: 100% }
 .journal.virtual-stream .main { min-height: 0; height: 100%; overflow: hidden }
@@ -101,12 +101,21 @@
 .search input { flex-grow: 1; min-width: 0; border-width: 0; padding: 5px 0; background: transparent; font-size: 13px }
 
 .layout-switch { display: flex; align-items: center; column-gap: 2px; padding: 2px; border: 1px solid var(--border); border-radius: 8px; background: var(--background) }
+.layout-menu-mobile { display: none }
+.mobile-search-btn { display: none }
+.mobile-search-bar { display: none }
 .lbtn { display: flex; align-items: center; justify-content: center; padding: 5px 6px; border: 0; border-radius: 6px; background: transparent; color: var(--muted-foreground); font-size: 12px; cursor: pointer }
 .lbtn:hover { background: var(--secondary-background); color: var(--foreground) }
 .lbtn.active { background: var(--accent-background); color: var(--accent-foreground) }
 
-/* Collapsible Drawer (Narrow & Compact G9) */
+/* Collapsible Drawer (Compact Pane) & Slide-Over Overlay Drawer (Mobile / Narrow) */
 .mobile-drawer { display: flex; flex-direction: column; row-gap: 12px; padding: 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--background) }
+.mobile-drawer-overlay { position: absolute; top: 0; right: 0; bottom: 0; left: 0; display: flex; align-items: stretch }
+.mobile-drawer-panel { display: flex; flex-direction: column; row-gap: 14px; width: 300px; max-width: 84%; height: 100%; overflow-y: auto; flex-shrink: 0; padding: 14px 14px 24px; border-right: 1px solid var(--border); background: var(--background); box-shadow: 0 8px 28px rgba(0, 0, 0, 0.24) }
+.mobile-drawer-head { display: flex; align-items: center; justify-content: space-between; padding: 2px 4px 8px; border-bottom: 1px solid var(--border) }
+.mobile-drawer-title { font-size: 17px; font-weight: 700; color: var(--foreground) }
+.mobile-drawer-close { width: 40px; height: 40px; border-radius: 10px }
+.mobile-drawer-backdrop { flex-grow: 1; height: 100%; border: 0; padding: 0; border-radius: 0; background: rgba(0, 0, 0, 0.34); cursor: pointer }
 
 /* Individual Removable Filter Chips (G2) */
 .filter-chips { display: flex; flex-wrap: wrap; align-items: center; column-gap: 6px; row-gap: 6px; padding: 2px 2px }
@@ -306,47 +315,62 @@
   .side-left { display: flex }
   .drawer-btn { display: none }
   .mobile-drawer { display: none }
+  .mobile-drawer-overlay { display: none }
 }
 
 /* Mobile Phone Breakpoint (<= 640px) */
 @media (max-width: 640px) {
   .journal { padding: 8px 12px 24px; column-gap: 0 }
-  .journal.virtual-stream .mobile-drawer { max-height: 62vh }
-  .main, .main.wide { max-width: 100%; width: 100%; row-gap: 8px }
+  .main, .main.wide { max-width: 100%; width: 100%; row-gap: 10px }
 
-  .context-header { padding-bottom: 4px; row-gap: 6px }
-  .context-title { font-size: 16px }
-  .header-right { width: 100%; flex-wrap: wrap; justify-content: flex-start; row-gap: 6px }
-  .search { max-width: none; flex-grow: 1 }
-  .lbtn { min-width: 36px; min-height: 36px; padding: 7px }
+  .context-header { flex-wrap: nowrap; min-height: 44px; padding-bottom: 2px; column-gap: 4px; row-gap: 0 }
+  .header-left { flex-grow: 1; flex-shrink: 1; min-width: 0; column-gap: 6px }
+  .context-title { font-size: 17px; line-height: 22px }
+  .header-right { flex-grow: 0; flex-shrink: 0; flex-wrap: nowrap; column-gap: 2px }
+  .header-right .search { display: none }
+  .layout-switch { display: none }
+  .layout-menu-mobile { display: flex }
+  .mobile-search-btn { display: flex }
+  .mobile-search-bar { display: flex; width: 100% }
+  .mobile-search-box { max-width: none; width: 100%; min-height: 40px; padding: 0 8px 0 12px; border-radius: 10px }
+  .mobile-search-box input { font-size: 15px; padding: 8px 0 }
+  .lbtn { width: 40px; height: 40px; min-width: 40px; min-height: 40px; padding: 0; border-radius: 10px; font-size: 18px }
 
-  .mobile-drawer { padding: 10px; row-gap: 10px }
-  .nav-item { padding: 10px 12px; font-size: 14px }
+  .mobile-drawer-panel { width: 310px; max-width: 86%; padding: 14px 14px 28px }
+  .nav-item { min-height: 44px; padding: 10px 12px; border-radius: 10px; font-size: 15px }
+  .tag-row { min-height: 40px; padding: 4px 8px }
+  .tag-btn { font-size: 14px; padding: 4px 2px }
+  .tag-chevron { width: 28px; height: 28px }
+  .tag-pin { width: 32px; height: 32px; justify-content: center }
+  .query-row { min-height: 40px; padding: 4px 8px }
+  .query-btn { font-size: 14px }
 
-  .composer { padding: 10px 12px }
-  .composer textarea { max-height: 140px; overflow-y: auto; font-size: 15px; line-height: 24px }
-  .tool { min-width: 36px; min-height: 36px; padding: 8px }
-  .save { padding: 7px 14px; font-size: 13px }
+  .composer { padding: 12px 14px; border-radius: 12px }
+  .composer textarea { max-height: 150px; overflow-y: auto; font-size: 15px; line-height: 24px }
+  .composer-bar { flex-wrap: nowrap; column-gap: 2px; padding-top: 6px }
+  .tool { width: 40px; height: 40px; min-width: 40px; min-height: 40px; padding: 0; border-radius: 10px; font-size: 18px }
+  .tool-desktop { display: none }
+  .save { min-height: 38px; padding: 8px 16px; border-radius: 10px; font-size: 14px }
   .kbd-hint { display: none }
 
-  .entry { padding: 10px 12px }
-  .moment-card { padding: 12px 14px }
-  .review-card { padding: 14px 16px; min-height: 140px; box-shadow: none }
+  .entry { padding: 12px 14px; border-radius: 12px }
+  .moment-card { padding: 14px 16px; border-radius: 12px }
+  .review-card { padding: 16px 18px; min-height: 150px; box-shadow: none }
   .content { font-size: 15px; line-height: 26px }
-  .action-btn { opacity: 0.85; padding: 6px 8px; min-height: 32px }
+  .action-btn { opacity: 0.9; min-width: 36px; min-height: 36px; padding: 6px 8px; border-radius: 8px }
 
   .gallery-masonry { flex-direction: column; column-gap: 0; row-gap: 10px }
   .masonry-col { width: 100%; row-gap: 10px }
 
-  .jtable-row { padding: 8px 10px; column-gap: 6px }
-  .jcol-when { width: 84px; font-size: 11px }
+  .jtable-row { padding: 10px 12px; column-gap: 6px }
+  .jcol-when { width: 84px; font-size: 12px }
   .jcol-tags, .jcol-sm { display: none }
 
   .cal-view { padding: 10px }
-  .cal-cell { min-height: 46px; padding: 4px }
+  .cal-cell { min-height: 48px; padding: 4px }
   .cal-previews { display: none }
 
-  .chat-bubble { max-width: 90%; min-width: 0; padding: 9px 12px }
+  .chat-bubble { max-width: 90%; min-width: 0; padding: 10px 14px }
 }
 
 /* Compact Sidebar Pane Overrides (G9) */

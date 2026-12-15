@@ -535,6 +535,7 @@ pub struct State {
     pub collapsed_tags: BTreeSet<String>,
     pub expanded_entries: BTreeSet<String>,
     pub drawer_open: bool,
+    pub search_open: bool,
     pub tag: Option<String>,
     pub day: Option<String>,
     pub month: i64,
@@ -572,6 +573,7 @@ impl Default for State {
             collapsed_tags: BTreeSet::new(),
             expanded_entries: BTreeSet::new(),
             drawer_open: false,
+            search_open: false,
             tag: None,
             day: None,
             month: 0,
@@ -1553,6 +1555,10 @@ pub fn data_with_meta(
     map.insert("show_composer".into(), json!(show_composer));
     map.insert("wide_layout".into(), json!(wide_layout));
     map.insert("drawer_open".into(), json!(state.drawer_open));
+    map.insert(
+        "search_open".into(),
+        json!(state.search_open || !trimmed_search.is_empty()),
+    );
     map.insert("content_type".into(), json!(state.content_type.as_str()));
     map.insert(
         "content_type_label".into(),
