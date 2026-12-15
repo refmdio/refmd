@@ -24,22 +24,34 @@ use refmd_protocol::authorization::{
 use refmd_protocol::content::{
     AuditContext, AuditEntry, AuditOperation, AuditRecord, open_audit_entry, seal_audit_entry,
 };
+use refmd_protocol::federation::{
+    AuditContextV2, AuditEntryV2, AuditKeyContextV2, AuditKeyDeliveryV2, AuditKeyIdContext,
+    AuthorizationEntryContentV2, AuthorizationEntryV2, AuthorizationRefV2, FederatedWorkspaceView,
+    KeyReplacementReasonV2, OperationV2, ResolvedWorkspaceState, SetAuditKeyV2, SignerV2,
+    audit_key_id, authorization_entry_hash_v2, deliver_audit_key_v2, open_audit_entry_v2,
+    open_audit_key_v2, seal_audit_entry_v2,
+};
 use refmd_protocol::keys::{AuditKeyContext, AuditKeyDelivery, deliver_audit_key, open_audit_key};
 use refmd_protocol::suite::hash::sha384;
 use refmd_protocol::suite::{KemSuite, kem};
 use refmd_protocol::sync::{AnyObject, Object, Submission};
 use refmd_protocol::wire::label::signature as label;
 use refmd_protocol::wire::ops::signed;
-use refmd_protocol::wire::{AuthorizationRef, Id, KemPublicKey, Signer, Timestamp, decode, encode};
+use refmd_protocol::wire::{
+    AuthorizationRef, Hash, Id, KemPublicKey, Signer, Timestamp, decode, encode,
+};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::engine::Status;
 use crate::secrets::{self, name};
 use crate::{Engine, Error, Scope, outbox};
 
-const AUTHORIZATION_ENTRY: u16 = 16;
-const AUDIT_KEY_DELIVERY: u16 = 18;
-const AUDIT_ENTRY: u16 = 29;
+const AUTHORIZATION_ENTRY: u16 = refmd_protocol::sync::ObjectType::AuthorizationEntry.value();
+const AUDIT_KEY_DELIVERY: u16 = refmd_protocol::sync::ObjectType::AuditKeyDelivery.value();
+const AUDIT_ENTRY: u16 = refmd_protocol::sync::ObjectType::AuditEntry.value();
+const AUTHORIZATION_ENTRY_V2: u16 = refmd_protocol::sync::ObjectType::AuthorizationEntryV2.value();
+const AUDIT_KEY_DELIVERY_V2: u16 = refmd_protocol::sync::ObjectType::AuditKeyDeliveryV2.value();
+const AUDIT_ENTRY_V2: u16 = refmd_protocol::sync::ObjectType::AuditEntryV2.value();
 const SUITE: KemSuite = KemSuite::MlKem1024HkdfSha384Aes256Gcm;
 /// Renames of a resource within this many milliseconds share one entry.
 const RENAME_WINDOW: u64 = 5 * 60 * 1000;
@@ -142,6 +154,12 @@ fn seed_name(workspace: Id, generation: u32) -> String {
     format!("audit.{hex}.{generation}")
 }
 
+fn seed_name_v2(workspace: Id, key_id: Hash) -> String {
+    let ws: String = workspace.0.iter().map(|b| format!("{b:02x}")).collect();
+    let kid: String = key_id.0[..16].iter().map(|b| format!("{b:02x}")).collect();
+    format!("audit_v2.{ws}.{kid}")
+}
+
 /// A short digest of an audit encapsulation key, to tell generations apart
 /// when two holders record one at the same time.
 fn key_digest(key: &KemPublicKey) -> Vec<u8> {
@@ -215,10 +233,13 @@ impl Engine {
         resource: Id,
         created: Timestamp,
     ) -> Result<bool, Error> {
-        let Some(legacy) = self
-            .workspace(&workspace)
-            .and_then(|view| view.legacy_v1_active())
-        else {
+        let Some(view) = self.workspace(&workspace) else {
+            return Ok(false);
+        };
+        if view.is_v2() {
+            return self.record_audit_v2(workspace, view, operation, resource, created);
+        }
+        let Some(legacy) = view.legacy_v1_active() else {
             return Ok(false);
         };
         let state = legacy.log().current();
@@ -230,24 +251,8 @@ impl Engine {
         };
         let connection = self.store().connection();
         ensure_tables(connection)?;
-        // Typing a title renames a document several times; one entry stands
-        // for the renames of a few minutes.
-        if operation == AuditOperation::Rename {
-            let recent: Option<i64> = connection
-                .query_row(
-                    "SELECT at FROM audit_renames WHERE workspace = ?1 AND resource = ?2",
-                    params![workspace.0.to_vec(), resource.0.to_vec()],
-                    |row| row.get(0),
-                )
-                .optional()?;
-            if recent.is_some_and(|at| created.saturating_sub(at as u64) < RENAME_WINDOW) {
-                return Ok(false);
-            }
-            connection.execute(
-                "INSERT INTO audit_renames (workspace, resource, at) VALUES (?1, ?2, ?3)
-                 ON CONFLICT (workspace, resource) DO UPDATE SET at = excluded.at",
-                params![workspace.0.to_vec(), resource.0.to_vec(), created as i64],
-            )?;
+        if !self.check_rename_window(connection, workspace, resource, operation, created)? {
+            return Ok(false);
         }
         self.remember_title(workspace, resource)?;
         let (keys, signer) = self.content_signer_pub(workspace)?;
@@ -276,6 +281,86 @@ impl Engine {
         Ok(true)
     }
 
+    fn record_audit_v2(
+        &self,
+        workspace: Id,
+        view: &FederatedWorkspaceView,
+        operation: AuditOperation,
+        resource: Id,
+        created: Timestamp,
+    ) -> Result<bool, Error> {
+        let state = view.current_state();
+        if state.audit_pending {
+            return Ok(false);
+        }
+        let Some(&audit_key_id) = state.active_audit_keys.iter().next() else {
+            return Ok(false);
+        };
+        let Some(recorded) = state.audit_keys.get(&audit_key_id) else {
+            return Ok(false);
+        };
+        let connection = self.store().connection();
+        ensure_tables(connection)?;
+        if !self.check_rename_window(connection, workspace, resource, operation, created)? {
+            return Ok(false);
+        }
+        self.remember_title(workspace, resource)?;
+        let (keys, signer) = self.content_signer_v2(workspace)?;
+        let entry = seal_audit_entry_v2(
+            AuditContextV2 {
+                workspace,
+                audit_key_id,
+                signer,
+            },
+            &AuditRecord {
+                operation,
+                resource,
+                time: created,
+            },
+            &recorded.key,
+            &keys.signing,
+        )?;
+        outbox::queue(
+            self.store().connection(),
+            Scope::Workspace(workspace),
+            &Submission {
+                objects: vec![AnyObject::AuditEntryV2(entry).to_object()],
+            },
+            created,
+        )?;
+        Ok(true)
+    }
+
+    fn check_rename_window(
+        &self,
+        connection: &Connection,
+        workspace: Id,
+        resource: Id,
+        operation: AuditOperation,
+        created: Timestamp,
+    ) -> Result<bool, Error> {
+        // Typing a title renames a document several times; one entry stands
+        // for the renames of a few minutes.
+        if operation == AuditOperation::Rename {
+            let recent: Option<i64> = connection
+                .query_row(
+                    "SELECT at FROM audit_renames WHERE workspace = ?1 AND resource = ?2",
+                    params![workspace.0.to_vec(), resource.0.to_vec()],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if recent.is_some_and(|at| created.saturating_sub(at as u64) < RENAME_WINDOW) {
+                return Ok(false);
+            }
+            connection.execute(
+                "INSERT INTO audit_renames (workspace, resource, at) VALUES (?1, ?2, ?3)
+                 ON CONFLICT (workspace, resource) DO UPDATE SET at = excluded.at",
+                params![workspace.0.to_vec(), resource.0.to_vec(), created as i64],
+            )?;
+        }
+        Ok(true)
+    }
+
     /// Keeps a workspace's audit key working, after its objects were
     /// ingested: takes audit key seeds delivered to this account, records a
     /// new audit key pair when the workspace has none or needs a new one, and
@@ -287,13 +372,24 @@ impl Engine {
         if !self.can_view_audit(workspace) {
             return Ok(false);
         }
+        let Some(view) = self.workspace(&workspace) else {
+            return Ok(false);
+        };
+        if view.is_v2() {
+            if self.queued_audit_key_v2(workspace)? {
+                return Ok(false);
+            }
+            let state = view.current_state();
+            if state.active_audit_keys.is_empty() || state.audit_pending {
+                self.record_audit_key_v2(workspace, created)?;
+                return Ok(true);
+            }
+            return self.deliver_audit_key_to_holders_v2(workspace, created);
+        }
         if self.queued_audit_key(workspace)? {
             return Ok(false);
         }
-        let Some(legacy) = self
-            .workspace(&workspace)
-            .and_then(|view| view.legacy_v1_active())
-        else {
+        let Some(legacy) = view.legacy_v1_active() else {
             return Ok(false);
         };
         let state = legacy.log().current();
@@ -382,6 +478,91 @@ impl Engine {
                 permitted: true,
             });
         }
+        let mut v2_audit_gen: u32 = 0;
+        for object in workspace_objects(connection, workspace, AUTHORIZATION_ENTRY_V2)? {
+            let Ok(AnyObject::AuthorizationEntryV2(entry)) = object.parse() else {
+                continue;
+            };
+            let content = &entry.tbs;
+            let (action, resource) = match &content.operation {
+                OperationV2::CreateWorkspace(_) => (AuditAction::CreatedWorkspace, None),
+                OperationV2::AddMember(add) => (
+                    AuditAction::AddedMember {
+                        account: add.account,
+                        role: add.role,
+                    },
+                    None,
+                ),
+                OperationV2::AcceptInvite(accept) => (
+                    AuditAction::AddedMember {
+                        account: accept.acceptance.tbs.invitee_account,
+                        role: accept.invite.tbs.role,
+                    },
+                    None,
+                ),
+                OperationV2::ChangeMemberRole(change) => (
+                    AuditAction::ChangedMemberRole {
+                        account: change.account,
+                        role: change.role,
+                    },
+                    None,
+                ),
+                OperationV2::RemoveMember(remove) => (
+                    AuditAction::RemovedMember {
+                        account: remove.account,
+                    },
+                    None,
+                ),
+                OperationV2::DefineRole(role) => {
+                    (AuditAction::DefinedRole { role: role.role }, None)
+                }
+                OperationV2::ChangeRole(role) => {
+                    (AuditAction::ChangedRole { role: role.role }, None)
+                }
+                OperationV2::DeleteRole(role) => {
+                    (AuditAction::DeletedRole { role: role.role }, None)
+                }
+                OperationV2::CreateShareLink(link) => (
+                    AuditAction::CreatedShareLink { link: link.link },
+                    Some(link.resource),
+                ),
+                OperationV2::ChangeShareLink(link) => {
+                    (AuditAction::ChangedShareLink { link: link.link }, None)
+                }
+                OperationV2::RevokeShareLink(link) => {
+                    (AuditAction::RevokedShareLink { link: link.link }, None)
+                }
+                OperationV2::ReplaceWorkspaceKey(replace) => {
+                    let reason = match replace.reason {
+                        KeyReplacementReasonV2::MemberRemoved => {
+                            KeyReplacementReason::MemberRemoved
+                        }
+                        KeyReplacementReasonV2::DeviceRevoked => {
+                            KeyReplacementReason::DeviceRevoked
+                        }
+                        KeyReplacementReasonV2::Manual => KeyReplacementReason::Manual,
+                        KeyReplacementReasonV2::ProtocolUpgrade => KeyReplacementReason::Manual,
+                    };
+                    (AuditAction::ReplacedKeys { reason }, None)
+                }
+                OperationV2::SetAuditKey(_) => {
+                    let generation = v2_audit_gen;
+                    v2_audit_gen = v2_audit_gen.saturating_add(1);
+                    (AuditAction::RecordedAuditKey { generation }, None)
+                }
+                OperationV2::ChangeSettings(_) => (AuditAction::ChangedSettings, None),
+                OperationV2::DeleteWorkspace => (AuditAction::DeletedWorkspace, None),
+            };
+            log.items.push(AuditItem {
+                at: content.created,
+                actor: AuditActor::Account(content.author_account),
+                action,
+                resource,
+                title: None,
+                verified: true,
+                permitted: true,
+            });
+        }
 
         // Devices and identity keys of the members, from their account logs.
         let members: BTreeSet<Id> = view.current_state().members.keys().copied().collect();
@@ -448,6 +629,27 @@ impl Engine {
                 log.items.push(item);
             }
         }
+        {
+            let mut pairs_v2: BTreeMap<Hash, Option<kem::DecapsulationKey>> = BTreeMap::new();
+            for object in workspace_objects(connection, workspace, AUDIT_ENTRY_V2)? {
+                let Ok(AnyObject::AuditEntryV2(entry)) = object.parse() else {
+                    continue;
+                };
+                let key_id = entry.tbs.context.audit_key_id;
+                let pair = pairs_v2
+                    .entry(key_id)
+                    .or_insert_with(|| self.audit_key_pair_v2(workspace, key_id).ok().flatten());
+                let Some(pair) = pair else {
+                    log.unreadable += 1;
+                    continue;
+                };
+                let Some(item) = open_entry_v2(view, &entry, pair) else {
+                    log.unreadable += 1;
+                    continue;
+                };
+                log.items.push(item);
+            }
+        }
 
         let titles = self.known_titles(workspace)?;
         for item in &mut log.items {
@@ -486,6 +688,25 @@ impl Engine {
         Ok((pair.encapsulation_key() == recorded.0).then_some(pair))
     }
 
+    fn audit_key_pair_v2(
+        &self,
+        workspace: Id,
+        key_id: Hash,
+    ) -> Result<Option<kem::DecapsulationKey>, Error> {
+        let Some(view) = self.workspace(&workspace) else {
+            return Ok(None);
+        };
+        let Some(recorded) = view.current_state().audit_keys.get(&key_id) else {
+            return Ok(None);
+        };
+        let Some(seed) = secrets::get(self.store().connection(), &seed_name_v2(workspace, key_id))?
+        else {
+            return Ok(None);
+        };
+        let pair = kem::DecapsulationKey::from_seed(SUITE, &seed)?;
+        Ok((pair.encapsulation_key() == recorded.key.0).then_some(pair))
+    }
+
     /// Opens the audit key deliveries addressed to this account and keeps
     /// their seeds, which the account encryption key may not open after it is
     /// replaced.
@@ -501,16 +722,54 @@ impl Engine {
             return Ok(false);
         };
         let account_key = kem::DecapsulationKey::from_seed(SUITE, &seed)?;
-        let Some(legacy) = self
-            .workspace(&workspace)
-            .and_then(|view| view.frozen_legacy_v1())
-        else {
+        let Some(view) = self.workspace(&workspace) else {
             return Ok(false);
         };
-        let state = legacy.log().current();
         let mut received = false;
-        for object in workspace_objects(connection, workspace, AUDIT_KEY_DELIVERY)? {
-            let Ok(AnyObject::AuditKeyDelivery(delivery)) = object.parse() else {
+        if let Some(legacy) = view.frozen_legacy_v1() {
+            let state = legacy.log().current();
+            for object in workspace_objects(connection, workspace, AUDIT_KEY_DELIVERY)? {
+                let Ok(AnyObject::AuditKeyDelivery(delivery)) = object.parse() else {
+                    continue;
+                };
+                let context = delivery.tbs.context;
+                if context.workspace != workspace
+                    || context.recipient_account != account
+                    || context.encryption_generation != encryption_generation
+                    || self
+                        .audit_key_pair(workspace, context.audit_generation)?
+                        .is_some()
+                {
+                    continue;
+                }
+                let Some(recorded) = state.audit_key_of(context.audit_generation) else {
+                    continue;
+                };
+                let signer = &delivery.tbs.signer;
+                let Some(sender) = legacy.directory().accounts.values().find_map(|log| {
+                    log.certificate_at(&signer.certificate, signer.account_sequence)
+                }) else {
+                    continue;
+                };
+                let Ok(pair) = open_audit_key(
+                    &delivery,
+                    &context,
+                    recorded,
+                    &sender.signing_key,
+                    &account_key,
+                ) else {
+                    continue;
+                };
+                secrets::put(
+                    connection,
+                    &seed_name(workspace, context.audit_generation),
+                    pair.seed(),
+                )?;
+                received = true;
+            }
+        }
+        for object in workspace_objects(connection, workspace, AUDIT_KEY_DELIVERY_V2)? {
+            let Ok(AnyObject::AuditKeyDeliveryV2(delivery)) = object.parse() else {
                 continue;
             };
             let context = delivery.tbs.context;
@@ -518,39 +777,248 @@ impl Engine {
                 || context.recipient_account != account
                 || context.encryption_generation != encryption_generation
                 || self
-                    .audit_key_pair(workspace, context.audit_generation)?
+                    .audit_key_pair_v2(workspace, context.audit_key_id)?
                     .is_some()
             {
                 continue;
             }
-            let Some(recorded) = state.audit_key_of(context.audit_generation) else {
+            let Some(recorded) = view.current_state().audit_keys.get(&context.audit_key_id) else {
                 continue;
             };
-            let signer = &delivery.tbs.signer;
-            let Some(sender) =
-                legacy.directory().accounts.values().find_map(|log| {
-                    log.certificate_at(&signer.certificate, signer.account_sequence)
-                })
-            else {
+            let Some(sender_key) = view.signer_public_key_v2(&delivery.tbs.signer) else {
                 continue;
             };
-            let Ok(pair) = open_audit_key(
+            let Ok(pair) = open_audit_key_v2(
                 &delivery,
                 &context,
-                recorded,
-                &sender.signing_key,
+                &recorded.key,
+                &sender_key,
                 &account_key,
             ) else {
                 continue;
             };
             secrets::put(
                 connection,
-                &seed_name(workspace, context.audit_generation),
+                &seed_name_v2(workspace, context.audit_key_id),
                 pair.seed(),
             )?;
             received = true;
         }
         Ok(received)
+    }
+
+    fn queued_audit_key_v2(&self, workspace: Id) -> Result<bool, Error> {
+        let connection = self.store().connection();
+        for item in outbox::pending(connection, Scope::Workspace(workspace))? {
+            if let Some(Ok(AnyObject::AuthorizationEntryV2(entry))) =
+                item.submission.objects.first().map(|object| object.parse())
+                && matches!(entry.tbs.operation, OperationV2::SetAuditKey(_))
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn record_audit_key_v2(&self, workspace: Id, created: Timestamp) -> Result<(), Error> {
+        let (device, certificate, account, log) = self.identity()?;
+        let account_sequence = log.sequence();
+        let view = self.workspace(&workspace).ok_or(Error::NoWorkspace)?;
+        let state = view.current_state();
+        let heads = view.dag().current_heads().heads;
+        let key_parents: Vec<Hash> = state.active_audit_keys.iter().copied().collect();
+        let pair = kem::DecapsulationKey::generate(SUITE)?;
+        let key = KemPublicKey(pair.encapsulation_key());
+        let key_id = audit_key_id(
+            &AuditKeyIdContext {
+                workspace,
+                auth_parents: heads.clone(),
+                key_parents: key_parents.clone(),
+                author_certificate: certificate,
+            },
+            &key,
+        );
+        let entry: AuthorizationEntryV2 = signed(
+            &device.signing,
+            label::AUTHORIZATION_ENTRY_V2,
+            AuthorizationEntryContentV2 {
+                workspace,
+                parents: heads.clone(),
+                auth_parents: heads,
+                created,
+                author_account: account,
+                author_certificate: certificate,
+                author_account_sequence: account_sequence,
+                operation: OperationV2::SetAuditKey(SetAuditKeyV2 {
+                    key_id,
+                    key_parents,
+                    key: key.clone(),
+                }),
+            },
+        )?;
+        let entry_hash = authorization_entry_hash_v2(&entry);
+        let signer = SignerV2 {
+            certificate,
+            account_sequence,
+            authorization: AuthorizationRefV2 {
+                heads: vec![entry_hash],
+            },
+        };
+        let mut objects = vec![AnyObject::AuthorizationEntryV2(entry).to_object()];
+        let mut delivered = Vec::new();
+        for recipient in holders_v2(state) {
+            let Some(delivery) = self.audit_delivery_v2(
+                workspace,
+                key_id,
+                recipient,
+                pair.seed(),
+                signer.clone(),
+                &device.signing,
+            )?
+            else {
+                continue;
+            };
+            delivered.push((recipient, delivery.tbs.context.encryption_generation));
+            objects.push(AnyObject::AuditKeyDeliveryV2(delivery).to_object());
+        }
+        let connection = self.store().connection();
+        secrets::put(connection, &seed_name_v2(workspace, key_id), pair.seed())?;
+        outbox::queue(
+            connection,
+            Scope::Workspace(workspace),
+            &Submission { objects },
+            created,
+        )?;
+        for (recipient, encryption_generation) in delivered {
+            note_delivery(
+                connection,
+                workspace,
+                &key,
+                recipient,
+                encryption_generation,
+            )?;
+        }
+        Ok(())
+    }
+
+    fn deliver_audit_key_to_holders_v2(
+        &self,
+        workspace: Id,
+        created: Timestamp,
+    ) -> Result<bool, Error> {
+        let Some(account) = self.account()? else {
+            return Ok(false);
+        };
+        let view = self.workspace(&workspace).ok_or(Error::NoWorkspace)?;
+        let state = view.current_state();
+        let Some(&key_id) = state.active_audit_keys.iter().next() else {
+            return Ok(false);
+        };
+        let Some(recorded) = state.audit_keys.get(&key_id) else {
+            return Ok(false);
+        };
+        let key = recorded.key.clone();
+        let Some(pair) = self.audit_key_pair_v2(workspace, key_id)? else {
+            return Ok(false);
+        };
+        let (keys, signer) = self.content_signer_v2(workspace)?;
+        let connection = self.store().connection();
+        let own = workspace_objects(connection, workspace, AUDIT_KEY_DELIVERY_V2)?
+            .into_iter()
+            .filter_map(|object| match object.parse() {
+                Ok(AnyObject::AuditKeyDeliveryV2(delivery)) => Some(delivery.tbs.context),
+                _ => None,
+            })
+            .filter(|context| {
+                context.recipient_account == account && context.audit_key_id == key_id
+            })
+            .map(|context| context.encryption_generation)
+            .collect::<BTreeSet<u32>>();
+        let mut objects = Vec::new();
+        let mut delivered = Vec::new();
+        for recipient in holders_v2(state) {
+            let Some(current) = view
+                .directory()
+                .accounts
+                .get(&recipient)
+                .or_else(|| self.account_log(&recipient))
+                .and_then(|log| log.usable_encryption_key())
+                .map(|k| k.generation)
+            else {
+                continue;
+            };
+            let known = if recipient == account {
+                own.contains(&current)
+            } else {
+                delivered_before(connection, workspace, &key, recipient, current)?
+            };
+            if known {
+                continue;
+            }
+            if let Some(delivery) = self.audit_delivery_v2(
+                workspace,
+                key_id,
+                recipient,
+                pair.seed(),
+                signer.clone(),
+                &keys.signing,
+            )? {
+                delivered.push((recipient, delivery.tbs.context.encryption_generation));
+                objects.push(AnyObject::AuditKeyDeliveryV2(delivery).to_object());
+            }
+        }
+        if objects.is_empty() {
+            return Ok(false);
+        }
+        outbox::queue(
+            connection,
+            Scope::Workspace(workspace),
+            &Submission { objects },
+            created,
+        )?;
+        for (recipient, encryption_generation) in delivered {
+            note_delivery(
+                connection,
+                workspace,
+                &key,
+                recipient,
+                encryption_generation,
+            )?;
+        }
+        Ok(true)
+    }
+
+    fn audit_delivery_v2(
+        &self,
+        workspace: Id,
+        audit_key_id: Hash,
+        recipient: Id,
+        seed: &[u8; kem::SEED_LEN],
+        signer: SignerV2,
+        signing: &refmd_protocol::suite::signature::SigningKey,
+    ) -> Result<Option<AuditKeyDeliveryV2>, Error> {
+        let view = self.workspace(&workspace).ok_or(Error::NoWorkspace)?;
+        let Some(key) = view
+            .directory()
+            .accounts
+            .get(&recipient)
+            .or_else(|| self.account_log(&recipient))
+            .and_then(|log| log.usable_encryption_key())
+        else {
+            return Ok(None);
+        };
+        Ok(Some(deliver_audit_key_v2(
+            AuditKeyContextV2 {
+                workspace,
+                audit_key_id,
+                recipient_account: recipient,
+                encryption_generation: key.generation,
+            },
+            seed,
+            &key.key,
+            signer,
+            signing,
+        )?))
     }
 
     /// Whether this device queued an audit key that may still take its
@@ -953,6 +1421,68 @@ fn open_entry(
     let actor = match signer.principal {
         Principal::Account(account) => AuditActor::Account(account),
         Principal::Guest { link, .. } => AuditActor::Guest { link },
+    };
+    Some(AuditItem {
+        at: record.time,
+        actor,
+        action: AuditAction::Resource(record.operation),
+        resource: Some(record.resource),
+        title: None,
+        verified: false,
+        permitted,
+    })
+}
+
+fn holders_v2(state: &ResolvedWorkspaceState) -> Vec<Id> {
+    state
+        .members
+        .iter()
+        .filter(|(_, member)| {
+            state
+                .role_permissions(member.role)
+                .contains(Permission::ViewAudit)
+        })
+        .map(|(&account, _)| account)
+        .collect()
+}
+
+fn open_entry_v2(
+    view: &FederatedWorkspaceView,
+    entry: &AuditEntryV2,
+    pair: &kem::DecapsulationKey,
+) -> Option<AuditItem> {
+    let signer = &entry.tbs.context.signer;
+    let (signing_key, account) = view.signer_principal_v2(signer)?;
+    let record = open_audit_entry_v2(entry, &signing_key, pair).ok()?;
+    let (actor, permitted) = match account {
+        Some(acct) => {
+            let kind = view
+                .directory()
+                .accounts
+                .get(&acct)?
+                .certificate_at(&signer.certificate, signer.account_sequence)?
+                .kind
+                .clone();
+            let historical = view
+                .dag()
+                .clone()
+                .resolve(&signer.authorization, &view.directory().accounts)
+                .ok()?;
+            let perms = historical.effective_permissions_for(&acct, &kind, Some(record.resource));
+            (
+                AuditActor::Account(acct),
+                perms.is_some_and(|p| p.contains(record.operation.permission())),
+            )
+        }
+        None => {
+            let guest = view.directory().guests.get(&signer.certificate)?;
+            (
+                AuditActor::Guest {
+                    link: guest.tbs.link,
+                },
+                false,
+            )
+        }
     };
     Some(AuditItem {
         at: record.time,

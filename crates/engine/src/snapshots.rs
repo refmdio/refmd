@@ -48,8 +48,8 @@ impl Engine {
         workspace: Id,
         objects: &[refmd_protocol::sync::StoredObject],
     ) -> Result<BTreeMap<(Id, Id), u64>, Error> {
-        const SNAPSHOT: u16 = 26;
-        const UPDATE_BATCH: u16 = 25;
+        const SNAPSHOT: u16 = ObjectType::Snapshot.value();
+        const UPDATE_BATCH: u16 = ObjectType::UpdateBatch.value();
         let mut last_snapshot: BTreeMap<Id, (u64, Snapshot)> = BTreeMap::new();
         for stored in objects {
             if stored.object.object_type.value() != SNAPSHOT {

@@ -7,10 +7,14 @@ use refmd_protocol::authorization::{AuthorizationEntry, EncryptedMetadata, Opera
 use refmd_protocol::content::{
     MEMBER_NAME, MemberNameContext, MemberProfile, MemberProfileContent,
 };
+use refmd_protocol::federation::{
+    EncryptedMetadataV2, MemberProfileContentV2, MemberProfileV2, OperationV2,
+    open_member_metadata_v2, seal_member_metadata_v2,
+};
 use refmd_protocol::keys::{WorkspaceEpoch, workspace_metadata_key};
 use refmd_protocol::sync::{AnyObject, Object, Submission};
-use refmd_protocol::wire::label::{AeadLabel, aead};
-use refmd_protocol::wire::ops::{decrypt, encrypt};
+use refmd_protocol::wire::label::{AeadLabel, aead, signature as sig_label};
+use refmd_protocol::wire::ops::{decrypt, encrypt, signed};
 use refmd_protocol::wire::{Id, Timestamp, decode};
 use rusqlite::params;
 
@@ -130,6 +134,51 @@ impl Engine {
             .filter(|text| !text.trim().is_empty())
     }
 
+    pub(crate) fn seal_member_metadata_v2(
+        &self,
+        workspace: Id,
+        account: Id,
+        label: AeadLabel,
+        text: &str,
+    ) -> Result<EncryptedMetadataV2, Error> {
+        let (_, certificate, _, _) = self.identity()?;
+        let (wk_id, wk) = self
+            .active_workspace_key_v2(workspace)?
+            .ok_or(Error::NoWorkspace)?;
+        let generation = crate::counters::reserve(
+            self.store().connection(),
+            &crate::v2::metadata_base_v2(workspace, wk_id),
+            label.as_str(),
+            1,
+        )?;
+        Ok(seal_member_metadata_v2(
+            workspace,
+            wk_id,
+            account,
+            label,
+            bounded(text).as_bytes(),
+            &wk,
+            &certificate,
+            generation,
+        )?)
+    }
+
+    fn open_member_metadata_v2(
+        &self,
+        workspace: Id,
+        account: Id,
+        label: AeadLabel,
+        metadata: &EncryptedMetadataV2,
+    ) -> Option<String> {
+        let wk = self
+            .load_workspace_key_v2(workspace, metadata.workspace_key_id)
+            .ok()??;
+        let plaintext = open_member_metadata_v2(workspace, account, label, metadata, &wk).ok()?;
+        String::from_utf8(plaintext.to_vec())
+            .ok()
+            .filter(|text| !text.trim().is_empty())
+    }
+
     /// Accepted objects of `object_type` of every workspace scope, with the
     /// workspace, in order.
     fn workspace_objects(&self, object_type: u16) -> Vec<(Id, AnyObject)> {
@@ -166,7 +215,9 @@ impl Engine {
             return;
         }
         let mut attested = std::collections::BTreeMap::new();
-        for (workspace, object) in self.workspace_objects(16) {
+        for (workspace, object) in
+            self.workspace_objects(refmd_protocol::sync::ObjectType::AuthorizationEntry.value())
+        {
             let AnyObject::AuthorizationEntry(entry) = object else {
                 continue;
             };
@@ -179,7 +230,6 @@ impl Engine {
             }) else {
                 continue;
             };
-            // The latest entry that adds the member wins.
             attested.insert(
                 added.account,
                 AttestedAddress {
@@ -188,9 +238,42 @@ impl Engine {
                 },
             );
         }
-        let mut latest: std::collections::BTreeMap<Id, (u64, Id, MemberProfile)> =
+        for (workspace, object) in
+            self.workspace_objects(refmd_protocol::sync::ObjectType::AuthorizationEntryV2.value())
+        {
+            let AnyObject::AuthorizationEntryV2(entry) = object else {
+                continue;
+            };
+            let OperationV2::AddMember(added) = &entry.tbs.operation else {
+                continue;
+            };
+            let Some(address) = added.address.as_ref().and_then(|address| {
+                self.open_member_metadata_v2(
+                    workspace,
+                    added.account,
+                    aead::MEMBER_ADDRESS_V2,
+                    address,
+                )
+            }) else {
+                continue;
+            };
+            attested.insert(
+                added.account,
+                AttestedAddress {
+                    address,
+                    added_by: entry.tbs.author_account,
+                },
+            );
+        }
+        enum AnyMemberProfile {
+            V1(MemberProfile),
+            V2(MemberProfileV2),
+        }
+        let mut latest: std::collections::BTreeMap<Id, (u64, Id, AnyMemberProfile)> =
             std::collections::BTreeMap::new();
-        for (workspace, object) in self.workspace_objects(31) {
+        for (workspace, object) in
+            self.workspace_objects(refmd_protocol::sync::ObjectType::MemberProfile.value())
+        {
             let AnyObject::MemberProfile(profile) = object else {
                 continue;
             };
@@ -201,18 +284,54 @@ impl Engine {
                 .get(&account)
                 .is_none_or(|(revision, _, _)| profile.tbs.revision > *revision)
             {
-                latest.insert(account, (profile.tbs.revision, workspace, profile));
+                latest.insert(
+                    account,
+                    (
+                        profile.tbs.revision,
+                        workspace,
+                        AnyMemberProfile::V1(profile),
+                    ),
+                );
+            }
+        }
+        for (workspace, object) in
+            self.workspace_objects(refmd_protocol::sync::ObjectType::MemberProfileV2.value())
+        {
+            let AnyObject::MemberProfileV2(profile) = object else {
+                continue;
+            };
+            let account = profile.tbs.account;
+            if latest
+                .get(&account)
+                .is_none_or(|(revision, _, _)| profile.tbs.revision > *revision)
+            {
+                latest.insert(
+                    account,
+                    (
+                        profile.tbs.revision,
+                        workspace,
+                        AnyMemberProfile::V2(profile),
+                    ),
+                );
             }
         }
         let names = latest
             .into_iter()
             .filter_map(|(account, (_, workspace, profile))| {
-                let name = self.open_member_metadata(
-                    workspace,
-                    account,
-                    aead::MEMBER_NAME,
-                    &profile.tbs.name,
-                )?;
+                let name = match profile {
+                    AnyMemberProfile::V1(profile) => self.open_member_metadata(
+                        workspace,
+                        account,
+                        aead::MEMBER_NAME,
+                        &profile.tbs.name,
+                    )?,
+                    AnyMemberProfile::V2(profile) => self.open_member_metadata_v2(
+                        workspace,
+                        account,
+                        aead::MEMBER_NAME_V2,
+                        &profile.tbs.name,
+                    )?,
+                };
                 Some((account, name))
             })
             .collect();
@@ -322,23 +441,42 @@ impl Engine {
         let Some(view) = self.workspace(&workspace) else {
             return Ok(false);
         };
-        if view.is_v2() || !view.current_state().members.contains_key(&account) {
+        if !view.current_state().members.contains_key(&account) {
             return Ok(false);
         }
-        let (keys, signer) = self.content_signer_pub(workspace)?;
-        let name = self.seal_member_metadata(workspace, account, aead::MEMBER_NAME, &name)?;
-        let profile = MemberProfileContent {
-            workspace,
-            signer,
-            revision,
-            name,
-        }
-        .sign(&keys.signing)?;
+        let object = if view.is_v2() {
+            let (keys, signer) = self.content_signer_v2(workspace)?;
+            let name =
+                self.seal_member_metadata_v2(workspace, account, aead::MEMBER_NAME_V2, &name)?;
+            let profile: MemberProfileV2 = signed(
+                &keys.signing,
+                sig_label::MEMBER_PROFILE_V2,
+                MemberProfileContentV2 {
+                    workspace,
+                    account,
+                    revision,
+                    signer,
+                    name,
+                },
+            )?;
+            AnyObject::MemberProfileV2(profile).to_object()
+        } else {
+            let (keys, signer) = self.content_signer_pub(workspace)?;
+            let name = self.seal_member_metadata(workspace, account, aead::MEMBER_NAME, &name)?;
+            let profile = MemberProfileContent {
+                workspace,
+                signer,
+                revision,
+                name,
+            }
+            .sign(&keys.signing)?;
+            AnyObject::MemberProfile(profile).to_object()
+        };
         outbox::queue(
             self.store().connection(),
             Scope::Workspace(workspace),
             &Submission {
-                objects: vec![AnyObject::MemberProfile(profile).to_object()],
+                objects: vec![object],
             },
             created,
         )?;

@@ -10,13 +10,43 @@ use refmd_protocol::content::{
     AttachmentChunks, AttachmentManifest, ContentHeader, SealedAttachment, open_attachment,
     seal_attachment,
 };
+use refmd_protocol::federation::{
+    AttachmentManifestV2, ContentHeaderV2, FederatedWorkspaceView, SealedAttachmentV2, SignerV2,
+    open_attachment_v2, seal_attachment_v2,
+};
 use refmd_protocol::sync::{AnyObject, Object, Submission};
 use refmd_protocol::wire::label::aead;
-use refmd_protocol::wire::{AeadCiphertext, Id, SignaturePublicKey, Timestamp, decode, encode};
+use refmd_protocol::wire::{
+    AeadCiphertext, Hash, Id, SignaturePublicKey, Timestamp, decode, encode,
+};
 use rusqlite::{OptionalExtension, params};
 use zeroize::Zeroizing;
 
+use crate::federation::load_resource_key_v2_in;
 use crate::{Engine, Error, Scope, counters, document, outbox};
+
+/// Either a legacy v1 or a v2 attachment manifest.
+#[derive(Clone, Debug)]
+pub(crate) enum AnyAttachmentManifest {
+    V1(AttachmentManifest),
+    V2(AttachmentManifestV2),
+}
+
+impl AnyAttachmentManifest {
+    pub(crate) fn chunk_count(&self) -> u32 {
+        match self {
+            Self::V1(m) => m.tbs.chunk_count,
+            Self::V2(m) => m.tbs.chunk_count,
+        }
+    }
+
+    pub(crate) fn signer_certificate(&self) -> Hash {
+        match self {
+            Self::V1(m) => m.tbs.header.signer.certificate,
+            Self::V2(m) => m.tbs.header.signer.certificate,
+        }
+    }
+}
 
 /// The largest attachment a client sends.
 pub const MAX_ATTACHMENT: usize = 100 * 1024 * 1024;
@@ -80,6 +110,36 @@ impl Engine {
     ) -> Result<Id, Error> {
         if data.len() > self.max_attachment_bytes() {
             return Err(Error::Refused("too_large"));
+        }
+        if let Some((rk_id, rk)) = self.reusable_resource_key_v2(workspace, resource)? {
+            let (keys, signer) = self.content_signer_v2(workspace)?;
+            return seal_and_store_attachment_v2(
+                self.store_mut(),
+                workspace,
+                resource,
+                rk_id,
+                &rk,
+                signer,
+                &keys.signing,
+                data,
+                created,
+            );
+        }
+        if let Some((wk_id, wk)) = self.ensure_workspace_v2(workspace, created)? {
+            let (rk_id, rk) =
+                self.ensure_resource_key_v2(workspace, resource, wk_id, &wk, created)?;
+            let (keys, signer) = self.content_signer_v2(workspace)?;
+            return seal_and_store_attachment_v2(
+                self.store_mut(),
+                workspace,
+                resource,
+                rk_id,
+                &rk,
+                signer,
+                &keys.signing,
+                data,
+                created,
+            );
         }
         let (keys, signer) = self.content_signer_pub(workspace)?;
         let version = match self
@@ -203,7 +263,7 @@ impl Engine {
             self.store().connection(),
             workspace,
             attachment,
-            manifest.tbs.chunk_count,
+            manifest.chunk_count(),
         )
     }
 
@@ -240,7 +300,7 @@ impl Engine {
             self.store().connection(),
             workspace,
             attachment,
-            manifest.tbs.chunk_count,
+            manifest.chunk_count(),
         )
         .map(Some)
     }
@@ -342,7 +402,7 @@ impl Engine {
         &self,
         workspace: Id,
         attachment: Id,
-    ) -> Result<Option<(AttachmentManifest, SignaturePublicKey)>, Error> {
+    ) -> Result<Option<(AnyAttachmentManifest, SignaturePublicKey)>, Error> {
         let (keys, own_certificate, _, _) = self.identity()?;
         find_manifest_in(
             self.store().connection(),
@@ -350,11 +410,74 @@ impl Engine {
             attachment,
             own_certificate,
             &keys.signing,
-            self.workspace(&workspace)
-                .and_then(|view| view.frozen_legacy_v1()),
+            self.workspace(&workspace),
             self.max_attachment_chunks(),
         )
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn seal_and_store_attachment_v2(
+    store: &mut crate::store::Store,
+    workspace: Id,
+    resource: Id,
+    resource_key_id: Hash,
+    key: &[u8; 32],
+    signer: SignerV2,
+    signing: &refmd_protocol::suite::signature::SigningKey,
+    data: &[u8],
+    created: Timestamp,
+) -> Result<Id, Error> {
+    let attachment = Id::random()?;
+    let count = data
+        .len()
+        .div_ceil(refmd_protocol::content::CHUNK_SIZE)
+        .max(1) as u32;
+    store.transaction(|transaction| -> Result<(), Error> {
+        let sequence = counters::next_header_sequence(transaction, &workspace.0, &resource.0)?;
+        let mut base = b"attachment-v2:".to_vec();
+        base.extend_from_slice(&workspace.0);
+        base.extend_from_slice(&resource.0);
+        base.extend_from_slice(&resource_key_id.0);
+        let generation = counters::reserve(
+            transaction,
+            &base,
+            aead::ATTACHMENT_CHUNK_V2.as_str(),
+            count,
+        )?;
+        let header = ContentHeaderV2 {
+            workspace,
+            resource,
+            resource_key_id,
+            signer,
+            sequence,
+        };
+        let sealed = seal_attachment_v2(header, attachment, data, key, generation, signing)?;
+        for (index, chunk) in sealed.chunks.chunks.iter().enumerate() {
+            store_chunk(
+                transaction,
+                workspace,
+                attachment,
+                index as u32,
+                chunk,
+                false,
+                created,
+            )?;
+        }
+        let manifest_object = AnyObject::AttachmentManifestV2(sealed.manifest).to_object();
+        transaction.execute(
+            "INSERT INTO attachment_uploads (workspace, attachment, manifest, created_at)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![
+                workspace.0.to_vec(),
+                attachment.0.to_vec(),
+                encode(&manifest_object),
+                created as i64
+            ],
+        )?;
+        Ok(())
+    })?;
+    Ok(attachment)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -476,16 +599,16 @@ pub(crate) fn mark_chunk_uploaded(
             |row| row.get(0),
         )
         .optional()?;
-    let Some(manifest) = manifest else {
+    let Some(manifest_bytes) = manifest else {
         return Ok(());
     };
-    let manifest: AttachmentManifest = decode(&manifest)?;
+    let manifest_object = decode_stored_upload_manifest(&manifest_bytes)?;
     store.transaction(|transaction| -> Result<(), Error> {
         outbox::queue(
             transaction,
             Scope::Workspace(workspace),
             &Submission {
-                objects: vec![AnyObject::AttachmentManifest(manifest).to_object()],
+                objects: vec![manifest_object],
             },
             created,
         )?;
@@ -495,6 +618,30 @@ pub(crate) fn mark_chunk_uploaded(
         )?;
         Ok(())
     })
+}
+
+fn decode_stored_upload_manifest(bytes: &[u8]) -> Result<Object, Error> {
+    if let Ok(object) = decode::<Object>(bytes)
+        && matches!(
+            object.parse(),
+            Ok(AnyObject::AttachmentManifest(_) | AnyObject::AttachmentManifestV2(_))
+        )
+    {
+        return Ok(object);
+    }
+    let manifest: AttachmentManifest = decode(bytes)?;
+    Ok(AnyObject::AttachmentManifest(manifest).to_object())
+}
+
+fn parse_stored_upload_manifest(bytes: &[u8]) -> Result<AnyAttachmentManifest, Error> {
+    if let Ok(object) = decode::<Object>(bytes) {
+        match object.parse() {
+            Ok(AnyObject::AttachmentManifestV2(m)) => return Ok(AnyAttachmentManifest::V2(m)),
+            Ok(AnyObject::AttachmentManifest(m)) => return Ok(AnyAttachmentManifest::V1(m)),
+            _ => {}
+        }
+    }
+    Ok(AnyAttachmentManifest::V1(decode(bytes)?))
 }
 
 pub(crate) fn missing_chunks_for(
@@ -551,24 +698,45 @@ pub(crate) fn open_attachment_data(
     connection: &rusqlite::Connection,
     workspace: Id,
     attachment: Id,
-    manifest: AttachmentManifest,
+    manifest: AnyAttachmentManifest,
     signing_key: &SignaturePublicKey,
 ) -> Result<Option<Zeroizing<Vec<u8>>>, Error> {
-    let mut chunks = Vec::with_capacity(manifest.tbs.chunk_count as usize);
-    for index in 0..manifest.tbs.chunk_count {
+    let count = manifest.chunk_count();
+    let mut chunks = Vec::with_capacity(count as usize);
+    for index in 0..count {
         match load_chunk(connection, workspace, attachment, index)? {
             Some(chunk) => chunks.push(chunk),
             None => return Ok(None),
         }
     }
-    let header = &manifest.tbs.header;
-    let key = document::resource_key(connection, workspace, header.resource, header.key_version)?
-        .ok_or(Error::NoWorkspace)?;
-    let sealed = SealedAttachment {
-        manifest,
-        chunks: AttachmentChunks { chunks },
-    };
-    Ok(Some(open_attachment(&sealed, signing_key, &key)?))
+    match manifest {
+        AnyAttachmentManifest::V1(manifest) => {
+            let header = &manifest.tbs.header;
+            let key =
+                document::resource_key(connection, workspace, header.resource, header.key_version)?
+                    .ok_or(Error::NoWorkspace)?;
+            let sealed = SealedAttachment {
+                manifest,
+                chunks: AttachmentChunks { chunks },
+            };
+            Ok(Some(open_attachment(&sealed, signing_key, &key)?))
+        }
+        AnyAttachmentManifest::V2(manifest) => {
+            let header = &manifest.tbs.header;
+            let key = load_resource_key_v2_in(
+                connection,
+                workspace,
+                header.resource,
+                header.resource_key_id,
+            )?
+            .ok_or(Error::NoWorkspace)?;
+            let sealed = SealedAttachmentV2 {
+                manifest,
+                chunks: AttachmentChunks { chunks },
+            };
+            Ok(Some(open_attachment_v2(&sealed, signing_key, &key)?))
+        }
+    }
 }
 
 pub(crate) fn touch_attachment_in(
@@ -591,15 +759,15 @@ pub(crate) fn find_manifest_in(
     attachment: Id,
     own_certificate: refmd_protocol::wire::Hash,
     own_signing: &refmd_protocol::suite::signature::SigningKey,
-    view: Option<&refmd_protocol::sync::WorkspaceView>,
+    view: Option<&FederatedWorkspaceView>,
     max_chunks: u32,
-) -> Result<Option<(AttachmentManifest, SignaturePublicKey)>, Error> {
-    let own = |manifest: AttachmentManifest| {
+) -> Result<Option<(AnyAttachmentManifest, SignaturePublicKey)>, Error> {
+    let own = |manifest: AnyAttachmentManifest| {
         Some((manifest, SignaturePublicKey(own_signing.verifying_key())))
     };
-    let check_limit = |found: Option<(AttachmentManifest, SignaturePublicKey)>| {
+    let check_limit = |found: Option<(AnyAttachmentManifest, SignaturePublicKey)>| {
         if let Some((manifest, _)) = &found
-            && manifest.tbs.chunk_count > max_chunks
+            && manifest.chunk_count() > max_chunks
         {
             return Err(Error::Refused("attachment larger than 100 MiB"));
         }
@@ -613,39 +781,56 @@ pub(crate) fn find_manifest_in(
         )
         .optional()?;
     if let Some(pending) = pending {
-        return check_limit(own(decode(&pending)?));
+        return check_limit(own(parse_stored_upload_manifest(&pending)?));
     }
-    let mut found = None;
+    let mut found: Option<AnyAttachmentManifest> = None;
     {
         let mut statement = connection.prepare(
             "SELECT object FROM objects WHERE scope_kind = 1 AND scope_id = ?1
-             AND object_type = ?2 AND status = ?3 ORDER BY position",
+             AND object_type IN (?2, ?3) AND status = ?4 ORDER BY position",
         )?;
         let rows = statement.query_map(
             params![
                 workspace.0.to_vec(),
                 refmd_protocol::sync::ObjectType::AttachmentManifest.value() as i64,
+                refmd_protocol::sync::ObjectType::AttachmentManifestV2.value() as i64,
                 crate::engine::Status::Accepted as i64,
             ],
             |row| row.get::<_, Vec<u8>>(0),
         )?;
         for row in rows {
-            if let Ok(AnyObject::AttachmentManifest(manifest)) =
-                decode::<Object>(&row?).and_then(|object| object.parse())
-                && manifest.tbs.attachment == attachment
-            {
-                found = Some(manifest);
-                break;
+            match decode::<Object>(&row?).and_then(|object| object.parse()) {
+                Ok(AnyObject::AttachmentManifest(manifest))
+                    if manifest.tbs.attachment == attachment =>
+                {
+                    found = Some(AnyAttachmentManifest::V1(manifest));
+                    break;
+                }
+                Ok(AnyObject::AttachmentManifestV2(manifest))
+                    if manifest.tbs.attachment == attachment =>
+                {
+                    found = Some(AnyAttachmentManifest::V2(manifest));
+                    break;
+                }
+                _ => {}
             }
         }
     }
     if found.is_none() {
         for queued in outbox::pending(connection, Scope::Workspace(workspace))? {
             for object in &queued.submission.objects {
-                if let Ok(AnyObject::AttachmentManifest(manifest)) = object.parse()
-                    && manifest.tbs.attachment == attachment
-                {
-                    found = Some(manifest);
+                match object.parse() {
+                    Ok(AnyObject::AttachmentManifest(manifest))
+                        if manifest.tbs.attachment == attachment =>
+                    {
+                        found = Some(AnyAttachmentManifest::V1(manifest));
+                    }
+                    Ok(AnyObject::AttachmentManifestV2(manifest))
+                        if manifest.tbs.attachment == attachment =>
+                    {
+                        found = Some(AnyAttachmentManifest::V2(manifest));
+                    }
+                    _ => {}
                 }
             }
         }
@@ -653,16 +838,21 @@ pub(crate) fn find_manifest_in(
     let Some(manifest) = found else {
         return Ok(None);
     };
-    if manifest.tbs.header.signer.certificate == own_certificate {
+    if manifest.signer_certificate() == own_certificate {
         return check_limit(own(manifest));
     }
     let Some(view) = view else {
         return Ok(None);
     };
-    let key = Context::new(view.log(), view.directory())
-        .signer(&manifest.tbs.header.signer)
-        .ok()
-        .map(|signer| signer.signing_key.clone());
+    let key = match &manifest {
+        AnyAttachmentManifest::V1(m) => view.frozen_legacy_v1().and_then(|legacy| {
+            Context::new(legacy.log(), legacy.directory())
+                .signer(&m.tbs.header.signer)
+                .ok()
+                .map(|signer| signer.signing_key.clone())
+        }),
+        AnyAttachmentManifest::V2(m) => view.signer_public_key_v2(&m.tbs.header.signer),
+    };
     check_limit(key.map(|key| (manifest, key)))
 }
 

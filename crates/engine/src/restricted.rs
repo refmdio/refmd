@@ -8,6 +8,10 @@ use std::collections::BTreeSet;
 
 use refmd_protocol::acceptance::accept_scoped_keys_delivery;
 use refmd_protocol::account::{AccountRecordBody, DeviceCertificate, DeviceKind, ScopeEntry};
+use refmd_protocol::federation::{
+    KeyItemV2, ResourceKeyIdContext, ScopedKeysContextV2, ScopedKeysV2, WorkspaceKeyIdContext,
+    deliver_scoped_keys_v2, open_scoped_keys_v2, resource_key_id, workspace_key_id,
+};
 use refmd_protocol::keys::{
     KeyItem, KeyItemType, ResourceVersion, ScopedKeys, ScopedKeysContext, WorkspaceEpoch,
     deliver_scoped_keys, open_scoped_keys, resource_key_check, workspace_key_check,
@@ -41,8 +45,18 @@ fn delivered_prefix(device: Id) -> String {
     format!("scoped-keys.{}.", hex(&device.0))
 }
 
+fn delivered_setting_v2(device: Id, certificate: Hash) -> String {
+    format!("scoped-keys-v2.{}.{}", hex(&device.0), hex(&certificate.0))
+}
+
+fn delivered_prefix_v2(device: Id) -> String {
+    format!("scoped-keys-v2.{}.", hex(&device.0))
+}
+
 /// A key item's identity, without the key.
 type ItemName = (u8, Id, u64);
+
+type ItemNameV2 = (u8, Id, Option<Id>, Hash);
 
 fn item_name(item: &KeyItem) -> ItemName {
     let kind = match item.kind {
@@ -50,6 +64,14 @@ fn item_name(item: &KeyItem) -> ItemName {
         KeyItemType::ResourceKey => 2,
     };
     (kind, item.id, item.version)
+}
+
+fn item_name_v2(item: &KeyItemV2) -> ItemNameV2 {
+    let kind = match item.kind {
+        KeyItemType::WorkspaceKey => 1,
+        KeyItemType::ResourceKey => 2,
+    };
+    (kind, item.workspace, item.resource, item.key_id)
 }
 
 impl Engine {
@@ -274,6 +296,70 @@ impl Engine {
         Ok(items)
     }
 
+    /// The v2 keys within a restricted device's scope that this device holds.
+    fn keys_in_scope_v2(&self, scope: &[ScopeEntry]) -> Result<Vec<KeyItemV2>, Error> {
+        let connection = self.store().connection();
+        let mut items = Vec::new();
+        for entry in scope {
+            match entry.resource {
+                None => {
+                    let mut statement = connection.prepare(
+                        "SELECT key_id, key FROM workspace_keys_v2
+                         WHERE workspace = ?1 AND poisoned = 0",
+                    )?;
+                    let rows = statement
+                        .query_map(params![entry.workspace.0.as_slice()], |row| {
+                            Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, Vec<u8>>(1)?))
+                        })?;
+                    for row in rows {
+                        let (key_id, key) = row?;
+                        if let (Ok(key_id), Ok(key)) = (
+                            <[u8; 48]>::try_from(key_id.as_slice()),
+                            <[u8; 32]>::try_from(key.as_slice()),
+                        ) {
+                            items.push(KeyItemV2 {
+                                kind: KeyItemType::WorkspaceKey,
+                                workspace: entry.workspace,
+                                resource: None,
+                                key_id: Hash(key_id),
+                                key: Zeroizing::new(key),
+                            });
+                        }
+                    }
+                }
+                Some(resource) => {
+                    let covered = self.subtree(entry.workspace, resource)?;
+                    let mut statement = connection.prepare(
+                        "SELECT key_id, key FROM resource_keys_v2
+                         WHERE workspace = ?1 AND resource = ?2 AND poisoned = 0",
+                    )?;
+                    for res in covered {
+                        let rows = statement.query_map(
+                            params![entry.workspace.0.as_slice(), res.0.as_slice()],
+                            |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, Vec<u8>>(1)?)),
+                        )?;
+                        for row in rows {
+                            let (key_id, key) = row?;
+                            if let (Ok(key_id), Ok(key)) = (
+                                <[u8; 48]>::try_from(key_id.as_slice()),
+                                <[u8; 32]>::try_from(key.as_slice()),
+                            ) {
+                                items.push(KeyItemV2 {
+                                    kind: KeyItemType::ResourceKey,
+                                    workspace: entry.workspace,
+                                    resource: Some(res),
+                                    key_id: Hash(key_id),
+                                    key: Zeroizing::new(key),
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(items)
+    }
+
     /// On a full device: delivers to each restricted device of the account
     /// the keys within its scope that it has not been sent yet, such as the
     /// keys of a new epoch after a replacement. Returns whether it queued a
@@ -331,51 +417,135 @@ impl Engine {
                 .into_iter()
                 .filter(|item| !delivered.contains(&item_name(item)))
                 .collect();
-            if items.is_empty() {
-                continue;
+            if !items.is_empty() {
+                let context = ScopedKeysContext {
+                    account,
+                    device: recipient.device,
+                    device_certificate: recipient_certificate,
+                };
+                for item in &items {
+                    delivered.insert(item_name(item));
+                }
+                let delivery = deliver_scoped_keys(
+                    context,
+                    &ScopedKeys { items },
+                    &recipient.encryption_key,
+                    certificate,
+                    log.sequence(),
+                    &keys.signing,
+                )?;
+                let mut bytes = Vec::with_capacity(delivered.len() * 25);
+                for (kind, id, version) in &delivered {
+                    bytes.push(*kind);
+                    bytes.extend_from_slice(&id.0);
+                    bytes.extend_from_slice(&version.to_be_bytes());
+                }
+                self.store_mut()
+                    .transaction(|transaction| -> Result<(), Error> {
+                        outbox::queue(
+                            transaction,
+                            Scope::Account(account),
+                            &Submission {
+                                objects: vec![AnyObject::ScopedKeysDelivery(delivery).to_object()],
+                            },
+                            created,
+                        )?;
+                        Ok(())
+                    })?;
+                self.set_device_setting(&setting, Some(&bytes))?;
+                // Records of the device's earlier certificates are no longer
+                // used.
+                self.store().connection().execute(
+                    "DELETE FROM settings WHERE name LIKE ?1 || '%' AND name != ?2",
+                    [delivered_prefix(recipient.device), setting.clone()],
+                )?;
+                queued = true;
             }
-            let context = ScopedKeysContext {
-                account,
-                device: recipient.device,
-                device_certificate: recipient_certificate,
-            };
-            for item in &items {
-                delivered.insert(item_name(item));
+
+            // Also deliver v2 workspace/resource keys within scope.
+            let setting_v2 = delivered_setting_v2(recipient.device, recipient_certificate);
+            let mut delivered_v2: BTreeSet<ItemNameV2> = self
+                .device_setting(&setting_v2)?
+                .map(|bytes| {
+                    let (chunks, _) = bytes.as_chunks::<82>();
+                    chunks
+                        .iter()
+                        .map(|chunk| {
+                            let mut ws = [0; 16];
+                            ws.copy_from_slice(&chunk[1..17]);
+                            let res = if chunk[17] == 1 {
+                                let mut r = [0; 16];
+                                r.copy_from_slice(&chunk[18..34]);
+                                Some(Id(r))
+                            } else {
+                                None
+                            };
+                            let mut kid = [0; 48];
+                            kid.copy_from_slice(&chunk[34..82]);
+                            (chunk[0], Id(ws), res, Hash(kid))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let items_v2: Vec<KeyItemV2> = self
+                .keys_in_scope_v2(&scope)?
+                .into_iter()
+                .filter(|item| !delivered_v2.contains(&item_name_v2(item)))
+                .collect();
+            if !items_v2.is_empty() {
+                let context_v2 = ScopedKeysContextV2 {
+                    account,
+                    device: recipient.device,
+                    device_certificate: recipient_certificate,
+                };
+                for item in &items_v2 {
+                    delivered_v2.insert(item_name_v2(item));
+                }
+                let delivery_v2 = deliver_scoped_keys_v2(
+                    context_v2,
+                    &ScopedKeysV2 { items: items_v2 },
+                    &recipient.encryption_key,
+                    certificate,
+                    log.sequence(),
+                    &keys.signing,
+                )?;
+                let mut bytes = Vec::with_capacity(delivered_v2.len() * 82);
+                for (kind, ws, res, kid) in &delivered_v2 {
+                    bytes.push(*kind);
+                    bytes.extend_from_slice(&ws.0);
+                    match res {
+                        Some(r) => {
+                            bytes.push(1);
+                            bytes.extend_from_slice(&r.0);
+                        }
+                        None => {
+                            bytes.push(0);
+                            bytes.extend_from_slice(&[0u8; 16]);
+                        }
+                    }
+                    bytes.extend_from_slice(&kid.0);
+                }
+                self.store_mut()
+                    .transaction(|transaction| -> Result<(), Error> {
+                        outbox::queue(
+                            transaction,
+                            Scope::Account(account),
+                            &Submission {
+                                objects: vec![
+                                    AnyObject::ScopedKeysDeliveryV2(delivery_v2).to_object(),
+                                ],
+                            },
+                            created,
+                        )?;
+                        Ok(())
+                    })?;
+                self.set_device_setting(&setting_v2, Some(&bytes))?;
+                self.store().connection().execute(
+                    "DELETE FROM settings WHERE name LIKE ?1 || '%' AND name != ?2",
+                    [delivered_prefix_v2(recipient.device), setting_v2.clone()],
+                )?;
+                queued = true;
             }
-            let delivery = deliver_scoped_keys(
-                context,
-                &ScopedKeys { items },
-                &recipient.encryption_key,
-                certificate,
-                log.sequence(),
-                &keys.signing,
-            )?;
-            let mut bytes = Vec::with_capacity(delivered.len() * 25);
-            for (kind, id, version) in &delivered {
-                bytes.push(*kind);
-                bytes.extend_from_slice(&id.0);
-                bytes.extend_from_slice(&version.to_be_bytes());
-            }
-            self.store_mut()
-                .transaction(|transaction| -> Result<(), Error> {
-                    outbox::queue(
-                        transaction,
-                        Scope::Account(account),
-                        &Submission {
-                            objects: vec![AnyObject::ScopedKeysDelivery(delivery).to_object()],
-                        },
-                        created,
-                    )?;
-                    Ok(())
-                })?;
-            self.set_device_setting(&setting, Some(&bytes))?;
-            // Records of the device's earlier certificates are no longer
-            // used.
-            self.store().connection().execute(
-                "DELETE FROM settings WHERE name LIKE ?1 || '%' AND name != ?2",
-                [delivered_prefix(recipient.device), setting.clone()],
-            )?;
-            queued = true;
         }
         Ok(queued)
     }
@@ -398,34 +568,78 @@ impl Engine {
             device: keys.device,
             device_certificate: certificate,
         };
+        let expected_v2 = ScopedKeysContextV2 {
+            account,
+            device: keys.device,
+            device_certificate: certificate,
+        };
         let mut received_in: BTreeSet<Id> = BTreeSet::new();
         for stored in self.account_objects(account)? {
-            let AnyObject::ScopedKeysDelivery(delivery) = &stored.object else {
-                continue;
-            };
-            if delivery.tbs.context != expected
-                || accept_scoped_keys_delivery(self.accounts_view(), delivery).is_err()
-            {
-                continue;
-            }
-            let Some(sender) = self.account_log(&account).and_then(|log| {
-                log.certificate_at(
-                    &delivery.tbs.sender_certificate,
-                    delivery.tbs.sender_account_sequence,
-                )
-                .cloned()
-            }) else {
-                continue;
-            };
-            let Ok(scoped) =
-                open_scoped_keys(delivery, &expected, &sender.signing_key, &keys.encryption)
-            else {
-                continue;
-            };
-            for item in scoped.items {
-                if let Some(workspace) = self.store_scoped_key(&item)? {
-                    received_in.insert(workspace);
+            match &stored.object {
+                AnyObject::ScopedKeysDelivery(delivery) => {
+                    if delivery.tbs.context != expected
+                        || accept_scoped_keys_delivery(self.accounts_view(), delivery).is_err()
+                    {
+                        continue;
+                    }
+                    let Some(sender) = self.account_log(&account).and_then(|log| {
+                        log.certificate_at(
+                            &delivery.tbs.sender_certificate,
+                            delivery.tbs.sender_account_sequence,
+                        )
+                        .cloned()
+                    }) else {
+                        continue;
+                    };
+                    let Ok(scoped) = open_scoped_keys(
+                        delivery,
+                        &expected,
+                        &sender.signing_key,
+                        &keys.encryption,
+                    ) else {
+                        continue;
+                    };
+                    for item in scoped.items {
+                        if let Some(workspace) = self.store_scoped_key(&item)? {
+                            received_in.insert(workspace);
+                        }
+                    }
                 }
+                AnyObject::ScopedKeysDeliveryV2(delivery) => {
+                    if delivery.tbs.context != expected_v2 {
+                        continue;
+                    }
+                    let Some(log) = self.account_log(&account) else {
+                        continue;
+                    };
+                    if delivery.tbs.account_sequence > log.sequence() {
+                        continue;
+                    }
+                    let Some(sender) = log
+                        .certificate_at(
+                            &delivery.tbs.sender_certificate,
+                            delivery.tbs.account_sequence,
+                        )
+                        .filter(|cert| matches!(cert.kind, DeviceKind::Full))
+                        .cloned()
+                    else {
+                        continue;
+                    };
+                    let Ok(scoped) = open_scoped_keys_v2(
+                        delivery,
+                        &expected_v2,
+                        &sender.signing_key,
+                        &keys.encryption,
+                    ) else {
+                        continue;
+                    };
+                    for item in scoped.items {
+                        if let Some(workspace) = self.store_scoped_key_v2(&item)? {
+                            received_in.insert(workspace);
+                        }
+                    }
+                }
+                _ => continue,
             }
         }
         for workspace in &received_in {
@@ -542,6 +756,94 @@ impl Engine {
                     return Ok(Some(workspace));
                 }
                 Ok(None)
+            }
+        }
+    }
+
+    fn store_scoped_key_v2(&self, item: &KeyItemV2) -> Result<Option<Id>, Error> {
+        let workspace = item.workspace;
+        let Some(view) = self.workspace(&workspace) else {
+            return Ok(None);
+        };
+        if !view.is_v2() {
+            return Ok(None);
+        }
+        let connection = self.store().connection();
+        match item.kind {
+            KeyItemType::WorkspaceKey => {
+                if item.resource.is_some() {
+                    return Ok(None);
+                }
+                let Some(wk) = view.current_state().workspace_keys.get(&item.key_id) else {
+                    return Ok(None);
+                };
+                if wk.is_legacy_v1 {
+                    return Ok(None);
+                }
+                let Some(node) = view.dag().node(&wk.entry_hash) else {
+                    return Ok(None);
+                };
+                let id_ctx = WorkspaceKeyIdContext {
+                    workspace,
+                    auth_parents: node.auth_parents.clone(),
+                    key_parents: wk.key_parents.clone(),
+                    author_certificate: node.author_certificate,
+                };
+                if workspace_key_id(&id_ctx, &item.key) != item.key_id {
+                    return Ok(None);
+                }
+                let inserted = connection.execute(
+                    "INSERT OR IGNORE INTO workspace_keys_v2 (workspace, key_id, key, poisoned)
+                     VALUES (?1, ?2, ?3, 0)",
+                    params![
+                        workspace.0.as_slice(),
+                        item.key_id.0.as_slice(),
+                        item.key.as_slice()
+                    ],
+                )?;
+                Ok((inserted > 0).then_some(workspace))
+            }
+            KeyItemType::ResourceKey => {
+                let Some(resource) = item.resource else {
+                    return Ok(None);
+                };
+                let Some(node) = view
+                    .resource_keys_v2(&resource)
+                    .and_then(|dag| dag.node(&item.key_id))
+                else {
+                    return Ok(None);
+                };
+                if node.is_legacy_v1 {
+                    return Ok(None);
+                }
+                let id_ctx = ResourceKeyIdContext {
+                    workspace,
+                    resource,
+                    workspace_key_id: node.workspace_key_id,
+                    key_parents: node.key_parents.clone(),
+                    author_certificate: node.author_certificate,
+                };
+                if resource_key_id(&id_ctx, &item.key) != item.key_id {
+                    return Ok(None);
+                }
+                if crate::federation::load_resource_key_v2_in(
+                    connection,
+                    workspace,
+                    resource,
+                    item.key_id,
+                )?
+                .is_some()
+                {
+                    return Ok(None);
+                }
+                crate::federation::store_resource_key_v2_in(
+                    connection,
+                    workspace,
+                    resource,
+                    item.key_id,
+                    &item.key,
+                )?;
+                Ok(Some(workspace))
             }
         }
     }

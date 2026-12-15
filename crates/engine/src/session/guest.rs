@@ -190,7 +190,13 @@ impl GuestLinkSession {
         let cursor = self.engine.cursor().map_err(|error| error.to_string())?;
         let topic = format!("link:{}:{}", encode_id(&workspace), encode_id(&link));
         let channel = socket
-            .channel(topic, json!({ "after": cursor }))
+            .channel(
+                topic,
+                json!({
+                    "after": cursor,
+                    "capabilities": crate::channel_wire::CLIENT_CAPABILITIES,
+                }),
+            )
             .await
             .map_err(|error| error.to_string())?;
         let mut objects = channel.subscribe("objects");

@@ -215,12 +215,21 @@ impl FederatedWorkspaceView {
     /// Resolves the signing public key of a member device or guest certificate
     /// referenced by a v2 `SignerV2`.
     pub fn signer_public_key_v2(&self, signer: &SignerV2) -> Option<SignaturePublicKey> {
+        self.signer_principal_v2(signer).map(|(key, _)| key)
+    }
+
+    /// Resolves the signing public key and optional member account ID (`None`
+    /// for a guest certificate) referenced by a v2 `SignerV2`.
+    pub fn signer_principal_v2(
+        &self,
+        signer: &SignerV2,
+    ) -> Option<(SignaturePublicKey, Option<Id>)> {
         if let Some(guest) = self.directory.guests.get(&signer.certificate) {
-            return Some(guest.tbs.signing_key.clone());
+            return Some((guest.tbs.signing_key.clone(), None));
         }
-        self.directory.accounts.values().find_map(|log| {
+        self.directory.accounts.iter().find_map(|(&account, log)| {
             log.certificate_at(&signer.certificate, signer.account_sequence)
-                .map(|cert| cert.signing_key.clone())
+                .map(|cert| (cert.signing_key.clone(), Some(account)))
         })
     }
 
@@ -864,6 +873,35 @@ impl FederatedWorkspaceView {
                         .insert((item.resource, item.version), item.key_check);
                 }
             }
+            AnyObject::ResourceKeyExcerpt(excerpt) => {
+                let auth_heads = self.dag.current_heads();
+                let wk_id = self
+                    .current_state
+                    .active_workspace_keys
+                    .iter()
+                    .next()
+                    .copied()
+                    .unwrap_or(Hash::ZERO);
+                let item = &excerpt.item;
+                let prev_parent = item
+                    .version
+                    .checked_sub(1)
+                    .and_then(|v| self.legacy_resource_key_checks.get(&(item.resource, v)))
+                    .copied()
+                    .into_iter()
+                    .collect();
+                let dag = self.resource_dags.entry(item.resource).or_default();
+                let _ = dag.insert(ResourceKeyNode {
+                    key_id: item.key_check,
+                    workspace_key_id: wk_id,
+                    authorization: auth_heads,
+                    key_parents: prev_parent,
+                    author_certificate: excerpt.batch.tbs.signer.certificate,
+                    is_legacy_v1: true,
+                });
+                self.legacy_resource_key_checks
+                    .insert((item.resource, item.version), item.key_check);
+            }
             AnyObject::LinkKeys(record) => {
                 for item in &record.tbs.items {
                     if let Some(&key_check) = self
@@ -1184,7 +1222,11 @@ impl FederatedWorkspaceView {
             .workspace_keys
             .get(&batch.workspace_key_id)
             .ok_or(Rejection::Pending)?;
-        if wk.is_legacy_v1 {
+        if wk.is_legacy_v1
+            || !state
+                .active_workspace_keys
+                .contains(&batch.workspace_key_id)
+        {
             return Err(Rejection::Invalid);
         }
         let (_, sender_cert, perms) =

@@ -42,24 +42,49 @@ impl GuestEngine {
 
     /// The comment threads of a shared document, in the order they started.
     pub fn comments(&self, resource: Id) -> Result<Vec<GuestThread>, Error> {
+        use crate::comments::AnyCommentEvent;
         use refmd_protocol::acceptance::Principal;
         use refmd_protocol::content::open_comment_event;
+        use refmd_protocol::federation::open_comment_event_v2;
         if !self.anchored {
             return Ok(Vec::new());
         }
         let view = self.view.as_ref().ok_or(Error::NoWorkspace)?;
-        let context = Context::new(view.log(), view.directory());
+        let legacy_context = view
+            .frozen_legacy_v1()
+            .map(|legacy| Context::new(legacy.log(), legacy.directory()));
         let connection = self.store.connection();
         let text = document::load(connection, self.workspace, resource, &self.certificate_hash)?;
-        let mut events = Vec::new();
-        for (_, object) in self.objects_with_status(
-            Status::Accepted,
-            Some(refmd_protocol::sync::ObjectType::CommentEvent.value()),
-        )? {
-            if let Ok(AnyObject::CommentEvent(event)) = object.parse()
-                && event.tbs.header.resource == resource
-            {
-                events.push((event, false));
+        let mut events: Vec<(AnyCommentEvent, bool)> = Vec::new();
+        let (kind, id) = Scope::Workspace(self.workspace).key();
+        let mut statement = connection.prepare(
+            "SELECT object FROM objects
+             WHERE scope_kind = ?1 AND scope_id = ?2 AND status = ?3
+               AND object_type IN (?4, ?5)
+             ORDER BY position, part",
+        )?;
+        let rows = statement.query_map(
+            params![
+                kind,
+                id.to_vec(),
+                Status::Accepted as i64,
+                ObjectType::CommentEvent.value() as i64,
+                ObjectType::CommentEventV2.value() as i64,
+            ],
+            |row| row.get::<_, Vec<u8>>(0),
+        )?;
+        for row in rows {
+            let Ok(object) = decode::<Object>(&row?) else {
+                continue;
+            };
+            match object.parse() {
+                Ok(AnyObject::CommentEvent(event)) if event.tbs.header.resource == resource => {
+                    events.push((AnyCommentEvent::V1(event), false));
+                }
+                Ok(AnyObject::CommentEventV2(event)) if event.tbs.header.resource == resource => {
+                    events.push((AnyCommentEvent::V2(event), false));
+                }
+                _ => {}
             }
         }
         crate::comments::append_pending_comment_events(
@@ -70,32 +95,68 @@ impl GuestEngine {
         )?;
         let names = self.guest_names()?;
         let own_key = SignaturePublicKey(self.signing.verifying_key());
-        let folded = crate::comments::fold_comment_events(&text, events, |event| {
-            let header = &event.tbs.header;
-            let Some(key) =
-                document::resource_key(connection, self.workspace, resource, header.key_version)?
-            else {
-                return Ok(None);
-            };
-            let mine = header.signer.certificate == self.certificate_hash;
-            let (signing_key, member, guest_name) = if mine {
-                (own_key.clone(), false, self.display_name()?)
-            } else {
-                match context.signer(&header.signer) {
-                    Ok(signer) => match signer.principal {
-                        Principal::Account(_) => (signer.signing_key.clone(), true, None),
-                        Principal::Guest { certificate, .. } => (
-                            signer.signing_key.clone(),
-                            false,
-                            names.get(&certificate).cloned(),
-                        ),
-                    },
-                    Err(_) => return Ok(None),
-                }
-            };
-            Ok(open_comment_event(event, &signing_key, &key)
-                .ok()
-                .map(|body| (body, (mine, member, guest_name))))
+        let folded = crate::comments::fold_comment_events(&text, events, |event| match event {
+            AnyCommentEvent::V1(event) => {
+                let header = &event.tbs.header;
+                let Some(key) = document::resource_key(
+                    connection,
+                    self.workspace,
+                    resource,
+                    header.key_version,
+                )?
+                else {
+                    return Ok(None);
+                };
+                let mine = header.signer.certificate == self.certificate_hash;
+                let (signing_key, member, guest_name) = if mine {
+                    (own_key.clone(), false, self.display_name()?)
+                } else {
+                    let Some(context) = legacy_context.as_ref() else {
+                        return Ok(None);
+                    };
+                    match context.signer(&header.signer) {
+                        Ok(signer) => match signer.principal {
+                            Principal::Account(_) => (signer.signing_key.clone(), true, None),
+                            Principal::Guest { certificate, .. } => (
+                                signer.signing_key.clone(),
+                                false,
+                                names.get(&certificate).cloned(),
+                            ),
+                        },
+                        Err(_) => return Ok(None),
+                    }
+                };
+                Ok(open_comment_event(event, &signing_key, &key)
+                    .ok()
+                    .map(|body| (body, (mine, member, guest_name))))
+            }
+            AnyCommentEvent::V2(event) => {
+                let header = &event.tbs.header;
+                let Some(key) = crate::federation::load_resource_key_v2_in(
+                    connection,
+                    self.workspace,
+                    resource,
+                    header.resource_key_id,
+                )?
+                else {
+                    return Ok(None);
+                };
+                let mine = header.signer.certificate == self.certificate_hash;
+                let (signing_key, member, guest_name) = if mine {
+                    (own_key.clone(), false, self.display_name()?)
+                } else {
+                    match view.signer_principal_v2(&header.signer) {
+                        Some((sk, Some(_))) => (sk, true, None),
+                        Some((sk, None)) => {
+                            (sk, false, names.get(&header.signer.certificate).cloned())
+                        }
+                        None => return Ok(None),
+                    }
+                };
+                Ok(open_comment_event_v2(event, &signing_key, &key)
+                    .ok()
+                    .map(|body| (body, (mine, member, guest_name))))
+            }
         })?;
         Ok(folded
             .into_iter()
@@ -256,11 +317,29 @@ impl GuestEngine {
         if !self.can_comment() {
             return Err(Error::Refused("the link does not allow comments"));
         }
+        if self.view.as_ref().is_some_and(|v| v.is_v2()) {
+            let signer = self.signer_v2()?;
+            let (rk_id, key) = self.current_key_v2(resource)?;
+            return crate::comments::queue_comment_event_v2(
+                &mut self.store,
+                self.view.as_ref(),
+                self.workspace,
+                resource,
+                rk_id,
+                &key,
+                signer,
+                &self.signing,
+                kind,
+                comment,
+                body,
+                created,
+            );
+        }
         let signer = self.signer()?;
         let (version, key) = self.current_key(resource, signer.authorization.sequence)?;
         crate::comments::queue_comment_event(
             &mut self.store,
-            self.view.as_ref(),
+            self.view.as_ref().and_then(|v| v.legacy_v1_active()),
             self.workspace,
             resource,
             version,

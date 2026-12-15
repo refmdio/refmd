@@ -258,8 +258,8 @@ impl Engine {
                     transaction.execute("DELETE FROM settings WHERE name LIKE ?1", [pattern])?;
                 }
                 transaction.execute(
-                    "DELETE FROM secrets WHERE name LIKE ?1",
-                    [format!("audit.{hex}.%")],
+                    "DELETE FROM secrets WHERE name LIKE ?1 OR name LIKE ?2",
+                    [format!("audit.{hex}.%"), format!("audit_v2.{hex}.%")],
                 )?;
                 for link in &links {
                     transaction.execute(

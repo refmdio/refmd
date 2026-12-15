@@ -14,13 +14,19 @@ use super::dag::{
     ChainedKey, MAX_CHAINED_KEYS, ResourceKeyIdContext, SignerV2, WorkspaceKeyIdContext,
     is_canonical_hash_list, resource_key_id, workspace_key_id,
 };
-use crate::content::{CommentEventType, Coverage, NotificationBody};
-use crate::keys::{DerivedKey, KeyItemType, SymmetricKey, TreeLabels, to_key};
-use crate::suite::{kem, signature};
-use crate::wire::label::{
-    DerivationLabel, aead, derivation, hash as hash_label, hpke as hpke_label, signature as label,
+use crate::content::{
+    AttachmentChunks, AuditRecord, CHUNK_SIZE, CommentBody, CommentEventType, Coverage,
+    NotificationBody,
 };
-use crate::wire::ops::{decrypt_v2, derive_key, encrypt_v2, open, seal, signed, verify_signed};
+use crate::keys::{DerivedKey, KeyItemType, SymmetricKey, TreeLabels, to_key};
+use crate::suite::{KemSuite, kem, signature};
+use crate::wire::label::{
+    AeadLabel, DerivationLabel, aead, derivation, hash as hash_label, hpke as hpke_label,
+    signature as label,
+};
+use crate::wire::ops::{
+    decrypt_v2, derive_key, encrypt_v2, hash, open, seal, signed, verify_signed,
+};
 use crate::wire::{
     AeadCiphertext, Decode, Encode, Error, Hash, HpkeCiphertext, Id, KemPublicKey, Reader,
     SignaturePublicKey, Signed, Writer, decode, encode,
@@ -896,6 +902,72 @@ pub struct GuestProfileContentV2 {
 
 pub type GuestProfileV2 = Signed<GuestProfileContentV2>;
 
+/// Seals a guest's display name for a v2 resource key and signs the profile.
+#[allow(clippy::too_many_arguments)]
+pub fn seal_guest_profile_v2(
+    workspace: Id,
+    resource: Id,
+    resource_key_id: Hash,
+    signer: SignerV2,
+    display_name: &str,
+    resource_key: &[u8; 32],
+    generation: u32,
+    guest_signing_key: &signature::SigningKey,
+) -> Result<GuestProfileV2, Error> {
+    let key_ctx = ResourceKeyContextV2 {
+        workspace,
+        resource,
+        resource_key_id,
+    };
+    let metadata_key = derived_key_v2(resource_key, DerivedKey::Metadata, &key_ctx)?;
+    let display_name = encrypt_v2(
+        metadata_key.as_slice(),
+        aead::GUEST_DISPLAY_NAME_V2,
+        &key_ctx,
+        display_name.as_bytes(),
+        &signer.certificate,
+        generation,
+    )?;
+    signed(
+        guest_signing_key,
+        label::GUEST_PROFILE_V2,
+        GuestProfileContentV2 {
+            workspace,
+            resource,
+            resource_key_id,
+            signer,
+            display_name,
+        },
+    )
+}
+
+/// Verifies a v2 guest profile under the guest's certificate signing key and
+/// decrypts its display name.
+pub fn open_guest_profile_v2(
+    profile: &GuestProfileV2,
+    guest_signing_key: &SignaturePublicKey,
+    resource_key: &[u8; 32],
+) -> Result<String, Error> {
+    let content = &profile.tbs;
+    if content.display_name.sender_certificate != content.signer.certificate {
+        return Err(Error::InvalidValue);
+    }
+    verify_signed(guest_signing_key, label::GUEST_PROFILE_V2, profile)?;
+    let key_ctx = ResourceKeyContextV2 {
+        workspace: content.workspace,
+        resource: content.resource,
+        resource_key_id: content.resource_key_id,
+    };
+    let metadata_key = derived_key_v2(resource_key, DerivedKey::Metadata, &key_ctx)?;
+    let plaintext = decrypt_v2(
+        metadata_key.as_slice(),
+        aead::GUEST_DISPLAY_NAME_V2,
+        &key_ctx,
+        &content.display_name,
+    )?;
+    String::from_utf8(plaintext.to_vec()).map_err(|_| Error::InvalidValue)
+}
+
 // ---- Restricted Device Scoped Keys (v2, explicit `workspace` + `key_id`) ----
 
 #[derive(Clone, PartialEq, Eq)]
@@ -1011,6 +1083,58 @@ pub struct AuditKeyDeliveryContentV2 {
 
 pub type AuditKeyDeliveryV2 = Signed<AuditKeyDeliveryContentV2>;
 
+/// Seals an audit key seed to a member's account encryption key (v2).
+pub fn deliver_audit_key_v2(
+    context: AuditKeyContextV2,
+    audit_seed: &[u8; kem::SEED_LEN],
+    account_encryption_key: &KemPublicKey,
+    signer: SignerV2,
+    sender_key: &signature::SigningKey,
+) -> Result<AuditKeyDeliveryV2, Error> {
+    let sealed = seal(
+        &account_encryption_key.0,
+        hpke_label::AUDIT_KEY_V2,
+        &context,
+        audit_seed,
+    )?;
+    signed(
+        sender_key,
+        label::AUDIT_KEY_V2,
+        AuditKeyDeliveryContentV2 {
+            context,
+            signer,
+            sealed,
+        },
+    )
+}
+
+/// Verifies and opens a v2 audit key delivery, confirming the derived public
+/// key matches `recorded`.
+pub fn open_audit_key_v2(
+    delivery: &AuditKeyDeliveryV2,
+    expected: &AuditKeyContextV2,
+    recorded: &KemPublicKey,
+    sender_signing_key: &SignaturePublicKey,
+    account_encryption_key: &kem::DecapsulationKey,
+) -> Result<kem::DecapsulationKey, Error> {
+    if delivery.tbs.context != *expected {
+        return Err(Error::InvalidValue);
+    }
+    verify_signed(sender_signing_key, label::AUDIT_KEY_V2, delivery)?;
+    let seed = open(
+        account_encryption_key,
+        hpke_label::AUDIT_KEY_V2,
+        expected,
+        &delivery.tbs.sealed,
+    )?;
+    let key = kem::DecapsulationKey::from_seed(KemSuite::MlKem1024HkdfSha384Aes256Gcm, &seed)?;
+    if key.encapsulation_key() == recorded.0 {
+        Ok(key)
+    } else {
+        Err(Error::InvalidValue)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AuditContextV2 {
     pub workspace: Id,
@@ -1025,6 +1149,41 @@ pub struct AuditEntryContentV2 {
 }
 
 pub type AuditEntryV2 = Signed<AuditEntryContentV2>;
+
+/// Seals an audit record under the v2 workspace audit public key.
+pub fn seal_audit_entry_v2(
+    context: AuditContextV2,
+    record: &AuditRecord,
+    audit_key: &KemPublicKey,
+    sender_key: &signature::SigningKey,
+) -> Result<AuditEntryV2, Error> {
+    let sealed = seal(
+        &audit_key.0,
+        hpke_label::AUDIT_ENTRY_V2,
+        &context,
+        &encode(record),
+    )?;
+    signed(
+        sender_key,
+        label::AUDIT_ENTRY_V2,
+        AuditEntryContentV2 { context, sealed },
+    )
+}
+
+/// Verifies a v2 audit entry under its signer's key and decrypts its record.
+pub fn open_audit_entry_v2(
+    entry: &AuditEntryV2,
+    signing_key: &SignaturePublicKey,
+    audit_key: &kem::DecapsulationKey,
+) -> Result<AuditRecord, Error> {
+    verify_signed(signing_key, label::AUDIT_ENTRY_V2, entry)?;
+    decode(&open(
+        audit_key,
+        hpke_label::AUDIT_ENTRY_V2,
+        &entry.tbs.context,
+        &entry.tbs.sealed,
+    )?)
+}
 
 // ---- Content Objects (v2, bound to `resource_key_id: Hash`) ----
 
@@ -1212,6 +1371,108 @@ impl AttachmentManifestContentV2 {
 
 pub type AttachmentManifestV2 = Signed<AttachmentManifestContentV2>;
 
+/// An encrypted v2 attachment manifest and its chunks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SealedAttachmentV2 {
+    pub manifest: AttachmentManifestV2,
+    pub chunks: AttachmentChunks,
+}
+
+/// Encrypts `data` into 1 MiB chunks under the v2 attachment key and signs the
+/// `AttachmentManifestV2`.
+pub fn seal_attachment_v2(
+    header: ContentHeaderV2,
+    attachment: Id,
+    data: &[u8],
+    resource_key: &[u8; 32],
+    generation: u32,
+    sender_key: &signature::SigningKey,
+) -> Result<SealedAttachmentV2, Error> {
+    let key_ctx = ResourceKeyContextV2 {
+        workspace: header.workspace,
+        resource: header.resource,
+        resource_key_id: header.resource_key_id,
+    };
+    let key = derived_key_v2(resource_key, DerivedKey::Attachment, &key_ctx)?;
+    let pieces: Vec<&[u8]> = if data.is_empty() {
+        vec![&[]]
+    } else {
+        data.chunks(CHUNK_SIZE).collect()
+    };
+    let count = u32::try_from(pieces.len()).map_err(|_| Error::InvalidLength)?;
+    let mut chunks = Vec::with_capacity(pieces.len());
+    for (index, piece) in pieces.iter().enumerate() {
+        let idx = index as u32;
+        let context = ChunkContextV2 {
+            workspace: header.workspace,
+            resource: header.resource,
+            attachment,
+            resource_key_id: header.resource_key_id,
+            index: idx,
+            last: idx + 1 == count,
+        };
+        chunks.push(encrypt_v2(
+            key.as_slice(),
+            aead::ATTACHMENT_CHUNK_V2,
+            &context,
+            piece,
+            &header.signer.certificate,
+            generation,
+        )?);
+    }
+    let chunks = AttachmentChunks { chunks };
+    let content = AttachmentManifestContentV2 {
+        header,
+        attachment,
+        chunk_count: count,
+        chunks: hash(hash_label::ATTACHMENT_CHUNKS_V2, &chunks),
+    };
+    Ok(SealedAttachmentV2 {
+        manifest: signed(sender_key, label::ATTACHMENT_V2, content)?,
+        chunks,
+    })
+}
+
+/// Verifies a v2 attachment manifest and decrypts its chunks.
+pub fn open_attachment_v2(
+    sealed: &SealedAttachmentV2,
+    signing_key: &SignaturePublicKey,
+    resource_key: &[u8; 32],
+) -> Result<Zeroizing<Vec<u8>>, Error> {
+    let content = &sealed.manifest.tbs;
+    verify_signed(signing_key, label::ATTACHMENT_V2, &sealed.manifest)?;
+    if !content.matches_chunks(&sealed.chunks) {
+        return Err(Error::InvalidValue);
+    }
+    let key_ctx = ResourceKeyContextV2 {
+        workspace: content.header.workspace,
+        resource: content.header.resource,
+        resource_key_id: content.header.resource_key_id,
+    };
+    let key = derived_key_v2(resource_key, DerivedKey::Attachment, &key_ctx)?;
+    let mut data = Zeroizing::new(Vec::new());
+    for (index, chunk) in sealed.chunks.chunks.iter().enumerate() {
+        if chunk.sender_certificate != content.header.signer.certificate {
+            return Err(Error::InvalidValue);
+        }
+        let idx = index as u32;
+        let context = ChunkContextV2 {
+            workspace: content.header.workspace,
+            resource: content.header.resource,
+            attachment: content.attachment,
+            resource_key_id: content.header.resource_key_id,
+            index: idx,
+            last: idx + 1 == content.chunk_count,
+        };
+        let plaintext = decrypt_v2(key.as_slice(), aead::ATTACHMENT_CHUNK_V2, &context, chunk)?;
+        if plaintext.len() > CHUNK_SIZE {
+            return Err(Error::InvalidLength);
+        }
+        data.extend_from_slice(&plaintext);
+    }
+    Ok(data)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CommentEventContentV2 {
     pub header: ContentHeaderV2,
@@ -1221,6 +1482,85 @@ pub struct CommentEventContentV2 {
 }
 
 pub type CommentEventV2 = Signed<CommentEventContentV2>;
+
+/// Encrypts a comment event body under the v2 comment key and signs it.
+pub fn seal_comment_event_v2(
+    header: ContentHeaderV2,
+    kind: CommentEventType,
+    comment: Id,
+    body: Option<&CommentBody>,
+    resource_key: &[u8; 32],
+    generation: u32,
+    sender_key: &signature::SigningKey,
+) -> Result<CommentEventV2, Error> {
+    let plaintext = match (kind, body) {
+        (CommentEventType::Post | CommentEventType::Edit, Some(body)) => {
+            Zeroizing::new(encode(body))
+        }
+        (CommentEventType::Delete | CommentEventType::Resolve | CommentEventType::Reopen, None) => {
+            Zeroizing::new(Vec::new())
+        }
+        _ => return Err(Error::InvalidValue),
+    };
+    let key_ctx = ResourceKeyContextV2 {
+        workspace: header.workspace,
+        resource: header.resource,
+        resource_key_id: header.resource_key_id,
+    };
+    let key = derived_key_v2(resource_key, DerivedKey::Comment, &key_ctx)?;
+    let ciphertext = encrypt_v2(
+        key.as_slice(),
+        aead::COMMENT_EVENT_V2,
+        &header,
+        &plaintext,
+        &header.signer.certificate,
+        generation,
+    )?;
+    signed(
+        sender_key,
+        label::COMMENT_EVENT_V2,
+        CommentEventContentV2 {
+            header,
+            comment,
+            kind,
+            ciphertext,
+        },
+    )
+}
+
+/// Verifies a v2 comment event under its signer's key and decrypts its body.
+pub fn open_comment_event_v2(
+    event: &CommentEventV2,
+    signing_key: &SignaturePublicKey,
+    resource_key: &[u8; 32],
+) -> Result<Option<CommentBody>, Error> {
+    let content = &event.tbs;
+    if content.ciphertext.sender_certificate != content.header.signer.certificate {
+        return Err(Error::InvalidValue);
+    }
+    verify_signed(signing_key, label::COMMENT_EVENT_V2, event)?;
+    let key_ctx = ResourceKeyContextV2 {
+        workspace: content.header.workspace,
+        resource: content.header.resource,
+        resource_key_id: content.header.resource_key_id,
+    };
+    let key = derived_key_v2(resource_key, DerivedKey::Comment, &key_ctx)?;
+    let plaintext = decrypt_v2(
+        key.as_slice(),
+        aead::COMMENT_EVENT_V2,
+        &content.header,
+        &content.ciphertext,
+    )?;
+    match content.kind {
+        CommentEventType::Post | CommentEventType::Edit => Ok(Some(decode(&plaintext)?)),
+        CommentEventType::Delete | CommentEventType::Resolve | CommentEventType::Reopen => {
+            if !plaintext.is_empty() {
+                return Err(Error::InvalidLength);
+            }
+            Ok(None)
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NotificationContextV2 {
@@ -1237,6 +1577,10 @@ pub struct NotificationContentV2 {
 }
 
 pub type NotificationV2 = Signed<NotificationContentV2>;
+
+pub fn notification_hash_v2(notification: &NotificationV2) -> Hash {
+    Hash(crate::suite::hash::sha384(&[&encode(&notification.tbs)]))
+}
 
 pub fn seal_notification_v2(
     context: NotificationContextV2,
@@ -1257,6 +1601,22 @@ pub fn seal_notification_v2(
     )
 }
 
+/// Verifies a v2 notification under its sender's key and opens it with the
+/// recipient's account encryption key.
+pub fn open_notification_v2(
+    notification: &NotificationV2,
+    signing_key: &SignaturePublicKey,
+    account_key: &kem::DecapsulationKey,
+) -> Result<NotificationBody, Error> {
+    verify_signed(signing_key, label::NOTIFICATION_V2, notification)?;
+    decode(&open(
+        account_key,
+        hpke_label::NOTIFICATION_V2,
+        &notification.tbs.context,
+        &notification.tbs.sealed,
+    )?)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MemberNameContextV2 {
     pub workspace: Id,
@@ -1274,6 +1634,69 @@ pub struct MemberProfileContentV2 {
 }
 
 pub type MemberProfileV2 = Signed<MemberProfileContentV2>;
+
+/// Encrypts member metadata (display name or attested address) under the v2
+/// workspace metadata key.
+#[allow(clippy::too_many_arguments)]
+pub fn seal_member_metadata_v2(
+    workspace: Id,
+    workspace_key_id: Hash,
+    account: Id,
+    aead_label: AeadLabel,
+    plaintext: &[u8],
+    workspace_key: &[u8; 32],
+    sender_certificate: &Hash,
+    generation: u32,
+) -> Result<super::dag::EncryptedMetadataV2, Error> {
+    let meta_key = workspace_metadata_key_v2(
+        workspace_key,
+        &WorkspaceKeyContextId {
+            workspace,
+            workspace_key_id,
+        },
+    )?;
+    let ctx = MemberNameContextV2 {
+        workspace,
+        workspace_key_id,
+        account,
+    };
+    let ciphertext = encrypt_v2(
+        meta_key.as_slice(),
+        aead_label,
+        &ctx,
+        plaintext,
+        sender_certificate,
+        generation,
+    )?;
+    Ok(super::dag::EncryptedMetadataV2 {
+        workspace_key_id,
+        ciphertext,
+    })
+}
+
+/// Decrypts v2 member metadata (display name or attested address) under the
+/// workspace key identified by `metadata.workspace_key_id`.
+pub fn open_member_metadata_v2(
+    workspace: Id,
+    account: Id,
+    aead_label: AeadLabel,
+    metadata: &super::dag::EncryptedMetadataV2,
+    workspace_key: &[u8; 32],
+) -> Result<Zeroizing<Vec<u8>>, Error> {
+    let meta_key = workspace_metadata_key_v2(
+        workspace_key,
+        &WorkspaceKeyContextId {
+            workspace,
+            workspace_key_id: metadata.workspace_key_id,
+        },
+    )?;
+    let ctx = MemberNameContextV2 {
+        workspace,
+        workspace_key_id: metadata.workspace_key_id,
+        account,
+    };
+    decrypt_v2(meta_key.as_slice(), aead_label, &ctx, &metadata.ciphertext)
+}
 
 /// Unsigned ephemeral presence message for v2 content-addressed resource keys
 /// (also used by cross-server Presence EDU relay).

@@ -1291,36 +1291,37 @@ impl Engine {
         parent: Option<Id>,
         created: Timestamp,
     ) -> Result<Id, Error> {
-        if let Some((wk_id, wk)) = self.ensure_workspace_v2(workspace, created)? {
-            return self.create_document_v2(workspace, wk_id, &wk, title, kind, parent, created);
-        }
-        let (keys, signer) = self.content_signer(workspace)?;
-        let epoch = self
-            .workspaces
-            .get(&workspace)
-            .and_then(|view| view.legacy_v1_active())
-            .map_or(0, |legacy| legacy.log().current().epoch());
-        let workspace_key = self
-            .workspace_key(workspace, epoch)?
-            .ok_or(Error::NoWorkspace)?;
-        let content_signer = crate::document::ContentSigner {
-            signer,
-            signing: &keys.signing,
+        let resource = if let Some((wk_id, wk)) = self.ensure_workspace_v2(workspace, created)? {
+            self.create_document_v2(workspace, wk_id, &wk, title, kind, parent, created)?
+        } else {
+            let (keys, signer) = self.content_signer(workspace)?;
+            let epoch = self
+                .workspaces
+                .get(&workspace)
+                .and_then(|view| view.legacy_v1_active())
+                .map_or(0, |legacy| legacy.log().current().epoch());
+            let workspace_key = self
+                .workspace_key(workspace, epoch)?
+                .ok_or(Error::NoWorkspace)?;
+            let content_signer = crate::document::ContentSigner {
+                signer,
+                signing: &keys.signing,
+            };
+            self.store.transaction(|transaction| -> Result<Id, Error> {
+                let (resource, _) = crate::document::create(
+                    transaction,
+                    workspace,
+                    epoch,
+                    &workspace_key,
+                    &content_signer,
+                    title,
+                    kind,
+                    parent,
+                    created,
+                )?;
+                Ok(resource)
+            })?
         };
-        let resource = self.store.transaction(|transaction| -> Result<Id, Error> {
-            let (resource, _) = crate::document::create(
-                transaction,
-                workspace,
-                epoch,
-                &workspace_key,
-                &content_signer,
-                title,
-                kind,
-                parent,
-                created,
-            )?;
-            Ok(resource)
-        })?;
         if parent.is_some() {
             self.wrap_for_covering_links(workspace, resource, created)?;
         }
@@ -1348,6 +1349,17 @@ impl Engine {
         let Some(update) = document.take_update()? else {
             return Ok(());
         };
+        if let Some((rk_id, rk)) = self.reusable_resource_key_v2(workspace, resource)? {
+            return self.commit_document_v2_with_key(
+                workspace,
+                resource,
+                rk_id,
+                &rk,
+                created,
+                &mut document,
+                &update,
+            );
+        }
         if let Some((wk_id, wk)) = self.ensure_workspace_v2(workspace, created)? {
             return self.commit_document_v2_updates(
                 workspace,

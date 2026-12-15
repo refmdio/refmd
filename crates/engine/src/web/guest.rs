@@ -233,7 +233,12 @@ async fn joined(context: &Context, signals: &mut Signals, socket: &Socket) -> Re
     let engine = context.engine.clone();
     let loader: phoenix_channel_client::JoinPayloadLoader = Rc::new(move |_| {
         let cursor = engine.borrow().cursor().unwrap_or(0);
-        Box::pin(async move { Ok(json!({ "after": cursor })) })
+        Box::pin(async move {
+            Ok(json!({
+                "after": cursor,
+                "capabilities": crate::channel_wire::CLIENT_CAPABILITIES,
+            }))
+        })
     });
     let topic = format!("link:{}:{}", encode_id(&workspace), encode_id(&link));
     let channel = socket

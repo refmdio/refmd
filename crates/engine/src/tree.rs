@@ -218,6 +218,10 @@ impl Engine {
                 "DELETE FROM resource_keys WHERE workspace = ?1 AND resource = ?2",
                 params![workspace.0.to_vec(), resource.0.to_vec()],
             )?;
+            connection.execute(
+                "DELETE FROM resource_keys_v2 WHERE workspace = ?1 AND resource = ?2",
+                params![workspace.0.as_slice(), resource.0.as_slice()],
+            )?;
         }
         Ok(())
     }

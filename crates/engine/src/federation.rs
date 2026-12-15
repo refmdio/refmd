@@ -480,30 +480,63 @@ impl Engine {
         resource: Id,
         key_id: Hash,
     ) -> Result<Option<Zeroizing<[u8; 32]>>, Error> {
-        let raw: Option<Vec<u8>> = self
-            .store()
-            .connection()
-            .query_row(
-                "SELECT key FROM resource_keys_v2
-                 WHERE workspace = ?1 AND resource = ?2 AND key_id = ?3 AND poisoned = 0",
-                params![
-                    workspace.0.as_slice(),
-                    resource.0.as_slice(),
-                    key_id.0.as_slice()
-                ],
-                |row| row.get(0),
-            )
-            .optional()?;
-        match raw {
-            Some(bytes) if bytes.len() == 32 => {
-                let mut arr = Zeroizing::new([0u8; 32]);
-                arr.copy_from_slice(&bytes);
-                Ok(Some(arr))
-            }
-            _ => Ok(None),
-        }
+        load_resource_key_v2_in(self.store().connection(), workspace, resource, key_id)
     }
+}
 
+/// Loads a non-poisoned v2 resource key from a SQLite connection (shared by
+/// member and guest engines).
+pub(crate) fn load_resource_key_v2_in(
+    connection: &rusqlite::Connection,
+    workspace: Id,
+    resource: Id,
+    key_id: Hash,
+) -> Result<Option<Zeroizing<[u8; 32]>>, Error> {
+    let raw: Option<Vec<u8>> = connection
+        .query_row(
+            "SELECT key FROM resource_keys_v2
+             WHERE workspace = ?1 AND resource = ?2 AND key_id = ?3 AND poisoned = 0",
+            params![
+                workspace.0.as_slice(),
+                resource.0.as_slice(),
+                key_id.0.as_slice()
+            ],
+            |row| row.get(0),
+        )
+        .optional()?;
+    match raw {
+        Some(bytes) if bytes.len() == 32 => {
+            let mut arr = Zeroizing::new([0u8; 32]);
+            arr.copy_from_slice(&bytes);
+            Ok(Some(arr))
+        }
+        _ => Ok(None),
+    }
+}
+
+/// Stores a v2 resource key in a SQLite connection (shared by member and guest
+/// engines).
+pub(crate) fn store_resource_key_v2_in(
+    connection: &rusqlite::Connection,
+    workspace: Id,
+    resource: Id,
+    key_id: Hash,
+    key: &[u8; 32],
+) -> Result<(), Error> {
+    connection.execute(
+        "INSERT OR IGNORE INTO resource_keys_v2 (workspace, resource, key_id, key, poisoned)
+         VALUES (?1, ?2, ?3, ?4, 0)",
+        params![
+            workspace.0.as_slice(),
+            resource.0.as_slice(),
+            key_id.0.as_slice(),
+            key.as_slice()
+        ],
+    )?;
+    Ok(())
+}
+
+impl Engine {
     /// Quarantines a poisoned v2 resource key.
     /// Upserts a tombstone row even if the key was not previously stored.
     pub fn mark_resource_key_v2_poisoned(

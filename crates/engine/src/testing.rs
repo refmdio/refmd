@@ -287,33 +287,47 @@ impl LocalServer {
             .get(&workspace)
             .map(|(_, stored)| stored.as_slice())
             .unwrap_or_default();
-        let link_keys = |object: &StoredObject| match object.object.parse() {
-            Ok(AnyObject::LinkKeys(record)) => Some(record),
-            _ => None,
+        let link_items = |object: &StoredObject| -> Option<(Id, Vec<Id>)> {
+            match object.object.parse() {
+                Ok(AnyObject::LinkKeys(record)) => Some((
+                    record.tbs.link,
+                    record.tbs.items.into_iter().map(|i| i.resource).collect(),
+                )),
+                Ok(AnyObject::LinkKeysV2(record)) => Some((
+                    record.tbs.link,
+                    record.tbs.items.into_iter().map(|i| i.resource).collect(),
+                )),
+                _ => None,
+            }
         };
         let covered: std::collections::BTreeSet<Id> = stored
             .iter()
-            .filter_map(link_keys)
-            .filter(|record| record.tbs.link == link)
-            .flat_map(|record| record.tbs.items.into_iter().map(|item| item.resource))
+            .filter_map(link_items)
+            .filter(|(l, _)| *l == link)
+            .flat_map(|(_, resources)| resources)
             .collect();
         let links: std::collections::BTreeSet<Id> = stored
             .iter()
-            .filter_map(link_keys)
-            .filter(|record| {
-                record
-                    .tbs
-                    .items
-                    .iter()
-                    .any(|item| covered.contains(&item.resource))
-            })
-            .map(|record| record.tbs.link)
+            .filter_map(link_items)
+            .filter(|(_, resources)| resources.iter().any(|r| covered.contains(r)))
+            .map(|(l, _)| l)
             .collect();
+        let mut guest_links: std::collections::BTreeMap<refmd_protocol::wire::Hash, Id> =
+            std::collections::BTreeMap::new();
+        for object in stored {
+            if let Ok(AnyObject::GuestCertificate(guest)) = object.object.parse() {
+                guest_links.insert(
+                    refmd_protocol::keys::guest_certificate_hash(&guest),
+                    guest.tbs.link,
+                );
+            }
+        }
         let mut objects = Vec::new();
         for object in stored.iter().filter(|object| object.position > after) {
             let deliver = match object.object.parse() {
-                Ok(AnyObject::AuthorizationEntry(_)) => true,
+                Ok(AnyObject::AuthorizationEntry(_) | AnyObject::AuthorizationEntryV2(_)) => true,
                 Ok(AnyObject::LinkKeys(record)) => links.contains(&record.tbs.link),
+                Ok(AnyObject::LinkKeysV2(record)) => links.contains(&record.tbs.link),
                 Ok(AnyObject::ResourceKeys(keys)) => {
                     let indices = keys
                         .items
@@ -330,19 +344,54 @@ impl LocalServer {
                     }
                     false
                 }
+                Ok(AnyObject::ResourceKeysV2(keys)) => {
+                    let indices: Vec<usize> = keys
+                        .items
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, item)| covered.contains(&item.resource))
+                        .map(|(index, _)| index)
+                        .collect();
+                    if let Ok(excerpts) = keys.excerpts(indices) {
+                        for excerpt in excerpts {
+                            objects.push(StoredObject {
+                                position: object.position,
+                                stored: object.stored,
+                                object: AnyObject::ResourceKeyExcerptV2(excerpt).to_object(),
+                            });
+                        }
+                    }
+                    false
+                }
                 Ok(AnyObject::GuestCertificate(guest)) => links.contains(&guest.tbs.link),
                 Ok(AnyObject::GuestProfile(profile)) => links.contains(&profile.tbs.link),
+                Ok(AnyObject::GuestProfileV2(profile)) => guest_links
+                    .get(&profile.tbs.signer.certificate)
+                    .is_some_and(|l| links.contains(l)),
                 Ok(AnyObject::GuestKeyDelivery(delivery)) => {
                     delivery.tbs.context.guest_certificate == certificate
                 }
+                Ok(AnyObject::GuestKeyDeliveryV2(delivery)) => {
+                    delivery.tbs.context.guest_certificate == certificate
+                }
                 Ok(AnyObject::UpdateBatch(batch)) => covered.contains(&batch.tbs.header.resource),
+                Ok(AnyObject::UpdateBatchV2(batch)) => covered.contains(&batch.tbs.header.resource),
                 Ok(AnyObject::Snapshot(snapshot)) => {
+                    covered.contains(&snapshot.tbs.header.resource)
+                }
+                Ok(AnyObject::SnapshotV2(snapshot)) => {
                     covered.contains(&snapshot.tbs.header.resource)
                 }
                 Ok(AnyObject::AttachmentManifest(manifest)) => {
                     covered.contains(&manifest.tbs.header.resource)
                 }
+                Ok(AnyObject::AttachmentManifestV2(manifest)) => {
+                    covered.contains(&manifest.tbs.header.resource)
+                }
                 Ok(AnyObject::CommentEvent(event)) => covered.contains(&event.tbs.header.resource),
+                Ok(AnyObject::CommentEventV2(event)) => {
+                    covered.contains(&event.tbs.header.resource)
+                }
                 _ => false,
             };
             if deliver {

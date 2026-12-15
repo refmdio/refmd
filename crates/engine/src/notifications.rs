@@ -12,11 +12,16 @@ use refmd_protocol::content::{
     NotificationType, notification_excerpt, notification_hash, open_comment_event,
     open_notification, seal_notification,
 };
+use refmd_protocol::federation::{
+    FederatedWorkspaceView, NotificationV2, notification_hash_v2, open_comment_event_v2,
+    open_notification_v2,
+};
 use refmd_protocol::suite::{KemSuite, kem};
 use refmd_protocol::sync::{AnyObject, Object, Submission};
 use refmd_protocol::wire::{Hash, Id, Timestamp, decode, encode};
 use rusqlite::{OptionalExtension, params};
 
+use crate::federation::load_resource_key_v2_in;
 use crate::secrets::{self, name};
 use crate::{Engine, Error, Scope, outbox};
 
@@ -520,10 +525,11 @@ impl Engine {
             )?;
             connection.execute(
                 "DELETE FROM objects WHERE scope_kind = 1 AND scope_id = ?1
-                 AND object_type = ?2 AND stored_at < ?3",
+                 AND object_type IN (?2, ?3) AND stored_at < ?4",
                 params![
                     workspace,
                     refmd_protocol::sync::ObjectType::Notification.value() as i64,
+                    refmd_protocol::sync::ObjectType::NotificationV2.value() as i64,
                     cutoff,
                 ],
             )?;
@@ -619,11 +625,12 @@ impl Engine {
         let connection = self.store().connection();
         let mut statement = connection.prepare(
             "SELECT o.scope_id, o.stored_at, o.object FROM objects o
-             WHERE o.scope_kind = 1 AND o.object_type = ?1 AND o.status = ?2",
+             WHERE o.scope_kind = 1 AND o.object_type IN (?1, ?2) AND o.status = ?3",
         )?;
         let rows = statement.query_map(
             params![
                 refmd_protocol::sync::ObjectType::Notification.value() as i64,
+                refmd_protocol::sync::ObjectType::NotificationV2.value() as i64,
                 crate::engine::Status::Accepted as i64,
             ],
             |row| {
@@ -645,86 +652,115 @@ impl Engine {
             let Ok(workspace) = <[u8; 16]>::try_from(scope.as_slice()).map(Id) else {
                 continue;
             };
-            let Ok(AnyObject::Notification(notification)) =
-                decode::<Object>(&bytes).and_then(|object| object.parse())
-            else {
+            let Ok(parsed) = decode::<Object>(&bytes).and_then(|object| object.parse()) else {
                 continue;
             };
-            let context = &notification.tbs.context;
-            if context.recipient_account != account
-                || context.encryption_generation != generation
-                || context.workspace != workspace
-            {
-                continue;
-            }
-            let hash = notification_hash(&notification);
-            if !seen.insert(hash) {
-                continue;
-            }
-            let known: bool = connection
-                .query_row(
-                    "SELECT 1 FROM opened_notifications WHERE hash = ?1",
-                    [hash.0.to_vec()],
-                    |_| Ok(true),
-                )
-                .optional()?
-                .unwrap_or(false);
-            if known {
-                continue;
-            }
-            let Some(legacy) = self
-                .workspace(&workspace)
-                .and_then(|view| view.frozen_legacy_v1())
-            else {
-                continue;
-            };
-            let checking = Context::new(legacy.log(), legacy.directory());
-            let Ok(signer) = checking.signer(&context.signer) else {
-                continue;
-            };
-            let sender = match signer.principal {
-                Principal::Account(account) => Some(account),
-                Principal::Guest { .. } => None,
-            };
-            let Ok(body) = open_notification(&notification, signer.signing_key, key) else {
-                continue;
-            };
-            let comment = match (body.kind, body.comment) {
-                (NotificationType::Mention | NotificationType::Reply, Some(comment)) => {
-                    let count = waiting
-                        .entry((workspace, context.signer.certificate))
-                        .or_default();
-                    if *count >= MAX_PER_SENDER {
+            match parsed {
+                AnyObject::Notification(notification) => {
+                    let context = &notification.tbs.context;
+                    if context.recipient_account != account
+                        || context.encryption_generation != generation
+                        || context.workspace != workspace
+                    {
                         continue;
                     }
-                    let post = self.comment_post(&checking, workspace, body.resource, comment)?;
-                    if post.is_none() {
-                        *count += 1;
+                    let hash = notification_hash(&notification);
+                    if !seen.insert(hash) || notification_known(connection, &hash)? {
+                        continue;
                     }
-                    post
+                    let Some(legacy) = self
+                        .workspace(&workspace)
+                        .and_then(|view| view.frozen_legacy_v1())
+                    else {
+                        continue;
+                    };
+                    let checking = Context::new(legacy.log(), legacy.directory());
+                    let Ok(signer) = checking.signer(&context.signer) else {
+                        continue;
+                    };
+                    let sender = match signer.principal {
+                        Principal::Account(account) => Some(account),
+                        Principal::Guest { .. } => None,
+                    };
+                    let Ok(body) = open_notification(&notification, signer.signing_key, key) else {
+                        continue;
+                    };
+                    let comment = match (body.kind, body.comment) {
+                        (NotificationType::Mention | NotificationType::Reply, Some(comment)) => {
+                            let count = waiting
+                                .entry((workspace, context.signer.certificate))
+                                .or_default();
+                            if *count >= MAX_PER_SENDER {
+                                continue;
+                            }
+                            let post =
+                                self.comment_post(&checking, workspace, body.resource, comment)?;
+                            if post.is_none() {
+                                *count += 1;
+                            }
+                            post
+                        }
+                        _ => None,
+                    };
+                    let opened_comment = comment
+                        .as_ref()
+                        .map(|(event, body)| OpenedComment { event, body });
+                    if checking
+                        .accept_notification_body(
+                            &notification,
+                            &body,
+                            legacy.resource_keys(&body.resource),
+                            opened_comment,
+                        )
+                        .is_err()
+                    {
+                        continue;
+                    }
+                    if body.created > (stored as u64).saturating_add(CLOCK_SKEW) {
+                        continue;
+                    }
+                    opened.push((hash, workspace, body, sender, stored));
                 }
-                _ => None,
-            };
-            let opened_comment = comment
-                .as_ref()
-                .map(|(event, body)| OpenedComment { event, body });
-            // A notification refused as pending stays unopened and is checked
-            // again in a later pass, when its comment may have arrived.
-            if checking
-                .accept_notification_body(
-                    &notification,
-                    &body,
-                    legacy.resource_keys(&body.resource),
-                    opened_comment,
-                )
-                .is_err()
-            {
-                continue;
+                AnyObject::NotificationV2(notification) => {
+                    let context = &notification.tbs.context;
+                    if context.recipient_account != account
+                        || context.encryption_generation != generation
+                        || context.workspace != workspace
+                    {
+                        continue;
+                    }
+                    let hash = notification_hash_v2(&notification);
+                    if !seen.insert(hash) || notification_known(connection, &hash)? {
+                        continue;
+                    }
+                    let Some(view) = self.workspace(&workspace) else {
+                        continue;
+                    };
+                    let Some((signing_key, sender)) = view.signer_principal_v2(&context.signer)
+                    else {
+                        continue;
+                    };
+                    let Ok(body) = open_notification_v2(&notification, &signing_key, key) else {
+                        continue;
+                    };
+                    if body.workspace != workspace
+                        || body.created > (stored as u64).saturating_add(CLOCK_SKEW)
+                    {
+                        continue;
+                    }
+                    if !self.verify_notification_body_v2(
+                        view,
+                        &notification,
+                        &body,
+                        sender,
+                        &mut waiting,
+                    )? {
+                        continue;
+                    }
+                    opened.push((hash, workspace, body, sender, stored));
+                }
+                _ => {}
             }
-            if body.created > (stored as u64).saturating_add(CLOCK_SKEW) {
-                continue;
-            }
-            opened.push((hash, workspace, body, sender, stored));
         }
         drop(statement);
         for (hash, workspace, body, sender, stored) in opened {
@@ -791,6 +827,115 @@ impl Engine {
         Ok(None)
     }
 
+    fn verify_notification_body_v2(
+        &self,
+        view: &FederatedWorkspaceView,
+        notification: &NotificationV2,
+        body: &NotificationBody,
+        sender: Option<Id>,
+        waiting: &mut BTreeMap<(Id, Hash), usize>,
+    ) -> Result<bool, Error> {
+        use refmd_protocol::authorization::Permission;
+        let context = &notification.tbs.context;
+        let workspace = context.workspace;
+        let sender_cert_kind = sender.and_then(|acct| {
+            view.directory()
+                .accounts
+                .get(&acct)?
+                .certificate_at(&context.signer.certificate, context.signer.account_sequence)
+                .map(|c| c.kind.clone())
+        });
+        match body.kind {
+            NotificationType::Share => {
+                if body.resource != workspace || body.comment.is_some() {
+                    return Ok(false);
+                }
+                let (Some(acct), Some(kind)) = (sender, sender_cert_kind) else {
+                    return Ok(false);
+                };
+                let perms = view.current_state().effective_permissions(&acct, &kind);
+                Ok(perms.is_some_and(|p| p.contains(Permission::ManageMembers)))
+            }
+            NotificationType::Mention | NotificationType::Reply => {
+                let Some(comment) = body.comment else {
+                    return Ok(false);
+                };
+                let (Some(acct), Some(kind)) = (sender, sender_cert_kind) else {
+                    return Ok(false);
+                };
+                let perms = view.current_state().effective_permissions_for(
+                    &acct,
+                    &kind,
+                    Some(body.resource),
+                );
+                if !perms.is_some_and(|p| p.contains(Permission::Comment)) {
+                    return Ok(false);
+                }
+                let count = waiting
+                    .entry((workspace, context.signer.certificate))
+                    .or_default();
+                if *count >= MAX_PER_SENDER {
+                    return Ok(false);
+                }
+                let post = self.comment_post_v2(view, workspace, body.resource, comment)?;
+                let Some((event_author, comment_body)) = post else {
+                    *count += 1;
+                    return Ok(false);
+                };
+                if event_author != sender {
+                    return Ok(false);
+                }
+                Ok(body.excerpt == notification_excerpt(&comment_body.text))
+            }
+        }
+    }
+
+    fn comment_post_v2(
+        &self,
+        view: &FederatedWorkspaceView,
+        workspace: Id,
+        resource: Id,
+        comment: Id,
+    ) -> Result<Option<(Option<Id>, CommentBody)>, Error> {
+        let connection = self.store().connection();
+        let mut statement = connection.prepare(
+            "SELECT object FROM objects WHERE scope_kind = 1 AND scope_id = ?1
+             AND resource = ?2 AND object_type = ?3 AND status = ?4 ORDER BY position",
+        )?;
+        let rows = statement.query_map(
+            params![
+                workspace.0.to_vec(),
+                resource.0.to_vec(),
+                refmd_protocol::sync::ObjectType::CommentEventV2.value() as i64,
+                crate::engine::Status::Accepted as i64,
+            ],
+            |row| row.get::<_, Vec<u8>>(0),
+        )?;
+        for row in rows {
+            let Ok(AnyObject::CommentEventV2(event)) =
+                decode::<Object>(&row?).and_then(|object| object.parse())
+            else {
+                continue;
+            };
+            if event.tbs.comment != comment || event.tbs.kind != CommentEventType::Post {
+                continue;
+            }
+            let header = &event.tbs.header;
+            let Some(key) =
+                load_resource_key_v2_in(connection, workspace, resource, header.resource_key_id)?
+            else {
+                continue;
+            };
+            let Some((signing_key, author)) = view.signer_principal_v2(&header.signer) else {
+                continue;
+            };
+            if let Ok(Some(body)) = open_comment_event_v2(&event, &signing_key, &key) {
+                return Ok(Some((author, body)));
+            }
+        }
+        Ok(None)
+    }
+
     fn read_notifications(&self) -> Result<BTreeSet<String>, Error> {
         Ok(self
             .device_setting(READ)?
@@ -810,6 +955,17 @@ impl Engine {
         let text = read.into_iter().collect::<Vec<_>>().join("\n");
         self.set_device_setting(READ, Some(text.as_bytes()))
     }
+}
+
+fn notification_known(connection: &rusqlite::Connection, hash: &Hash) -> Result<bool, Error> {
+    Ok(connection
+        .query_row(
+            "SELECT 1 FROM opened_notifications WHERE hash = ?1",
+            [hash.0.to_vec()],
+            |_| Ok(true),
+        )
+        .optional()?
+        .unwrap_or(false))
 }
 
 #[cfg(test)]

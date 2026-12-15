@@ -342,10 +342,17 @@ impl Engine {
     /// The accounts that a workspace's authorization entries name and whose
     /// logs this device does not hold, so that it can request them.
     pub fn missing_accounts(&self, workspace: Id) -> Result<Vec<Id>, Error> {
-        let objects = self
-            .stored_objects(workspace, Some(16))?
+        use refmd_protocol::sync::ObjectType;
+        let mut objects: Vec<Object> = self
+            .stored_objects(workspace, Some(ObjectType::AuthorizationEntry.value()))?
             .into_iter()
-            .map(|(_, object, _)| object);
+            .map(|(_, object, _)| object)
+            .collect();
+        objects.extend(
+            self.stored_objects(workspace, Some(ObjectType::AuthorizationEntryV2.value()))?
+                .into_iter()
+                .map(|(_, object, _)| object),
+        );
         Ok(missing_accounts_from(objects, |account| {
             self.account_log(account).is_some()
         }))
@@ -577,15 +584,38 @@ pub(crate) fn missing_accounts_from(
 ) -> Vec<Id> {
     let mut missing = BTreeSet::new();
     for object in objects {
-        if let Ok(AnyObject::AuthorizationEntry(entry)) = object.parse() {
-            let mut accounts = vec![entry.tbs.author_account];
-            match &entry.tbs.operation {
-                Operation::AddMember(operation) => accounts.push(operation.account),
-                Operation::ChangeMemberRole(operation) => accounts.push(operation.account),
-                Operation::RemoveMember(operation) => accounts.push(operation.account),
-                _ => {}
+        match object.parse() {
+            Ok(AnyObject::AuthorizationEntry(entry)) => {
+                let mut accounts = vec![entry.tbs.author_account];
+                match &entry.tbs.operation {
+                    Operation::AddMember(operation) => accounts.push(operation.account),
+                    Operation::ChangeMemberRole(operation) => accounts.push(operation.account),
+                    Operation::RemoveMember(operation) => accounts.push(operation.account),
+                    _ => {}
+                }
+                missing.extend(accounts.into_iter().filter(|account| !has_account(account)));
             }
-            missing.extend(accounts.into_iter().filter(|account| !has_account(account)));
+            Ok(AnyObject::AuthorizationEntryV2(entry)) => {
+                let mut accounts = vec![entry.tbs.author_account];
+                match &entry.tbs.operation {
+                    refmd_protocol::federation::OperationV2::AddMember(op) => {
+                        accounts.push(op.account)
+                    }
+                    refmd_protocol::federation::OperationV2::AcceptInvite(op) => {
+                        accounts.push(op.invite.tbs.inviter_account);
+                        accounts.push(op.acceptance.tbs.invitee_account);
+                    }
+                    refmd_protocol::federation::OperationV2::ChangeMemberRole(op) => {
+                        accounts.push(op.account)
+                    }
+                    refmd_protocol::federation::OperationV2::RemoveMember(op) => {
+                        accounts.push(op.account)
+                    }
+                    _ => {}
+                }
+                missing.extend(accounts.into_iter().filter(|account| !has_account(account)));
+            }
+            _ => {}
         }
     }
     missing.into_iter().collect()

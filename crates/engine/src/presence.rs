@@ -163,10 +163,15 @@ impl Engine {
             None => presence_name(self.own_display_name()?),
         };
         let connection = self.store().connection();
-        if view.is_v2()
-            && let Some(rk_id) = view.active_resource_key_ids(&resource).into_iter().next()
-            && let Some(rk) = self.load_resource_key_v2(workspace, resource, rk_id)?
-        {
+        if view.is_v2() {
+            let rk_id = view
+                .active_resource_key_ids(&resource)
+                .into_iter()
+                .next()
+                .ok_or(Error::Refused("no key for the document"))?;
+            let rk = self
+                .load_resource_key_v2(workspace, resource, rk_id)?
+                .ok_or(Error::Refused("no key for the document"))?;
             let text = document::load(connection, workspace, resource, &certificate)?;
             let state = PresenceState {
                 sent,
@@ -213,10 +218,12 @@ impl Engine {
     pub fn open_presence(&self, workspace: Id, resource: Id, bytes: &[u8]) -> Result<Peer, Error> {
         let view = self.workspace(&workspace).ok_or(Error::NoWorkspace)?;
         let (_, own, _, _) = self.identity()?;
-        let (device, state, anchor, head) = if view.is_v2()
-            && let Some((device, plaintext)) =
+        let (device, state, anchor, head) = if view.is_v2() {
+            let Some((device, plaintext)) =
                 self.try_open_presence_v2(workspace, resource, bytes)?
-        {
+            else {
+                return Err(Error::Refused("presence"));
+            };
             if device == own {
                 return Err(Error::Refused("own presence"));
             }
@@ -343,6 +350,7 @@ impl Engine {
     /// guest profile encrypted with the metadata key of its link's shared
     /// resource (key hierarchy, section 7).
     pub fn guest_name(&self, workspace: Id, certificate: &Hash) -> Option<String> {
+        use refmd_protocol::federation::open_guest_profile_v2;
         use refmd_protocol::keys::{DerivedKey, derived_key, open_guest_profile};
         use refmd_protocol::sync::{AnyObject, Object, ObjectType};
         let view = self.workspace(&workspace)?;
@@ -352,7 +360,7 @@ impl Engine {
         let mut statement = connection
             .prepare(
                 "SELECT object FROM objects
-                 WHERE scope_kind = 1 AND scope_id = ?1 AND object_type = ?2 AND status = 1
+                 WHERE scope_kind = 1 AND scope_id = ?1 AND object_type IN (?2, ?3) AND status = 1
                  ORDER BY position DESC",
             )
             .ok()?;
@@ -360,31 +368,52 @@ impl Engine {
             .query_map(
                 rusqlite::params![
                     workspace.0.to_vec(),
-                    ObjectType::GuestProfile.value() as i64
+                    ObjectType::GuestProfile.value() as i64,
+                    ObjectType::GuestProfileV2.value() as i64,
                 ],
                 |row| row.get::<_, Vec<u8>>(0),
             )
             .ok()?;
         for bytes in rows.flatten() {
-            let Ok(Ok(AnyObject::GuestProfile(profile))) =
-                decode::<Object>(&bytes).map(|object| object.parse())
-            else {
-                continue;
-            };
-            if profile.tbs.guest_certificate != *certificate {
-                continue;
-            }
-            let version = document::version(workspace, resource, profile.tbs.key_version);
-            let Ok(Some(key)) =
-                document::resource_key(connection, workspace, resource, profile.tbs.key_version)
-            else {
-                continue;
-            };
-            let Ok(metadata) = derived_key(&key, DerivedKey::Metadata, &version) else {
-                continue;
-            };
-            if let Ok(name) = open_guest_profile(&profile, guest, resource, &metadata) {
-                return Some(name);
+            match decode::<Object>(&bytes).and_then(|object| object.parse()) {
+                Ok(AnyObject::GuestProfile(profile)) => {
+                    if profile.tbs.guest_certificate != *certificate {
+                        continue;
+                    }
+                    let version = document::version(workspace, resource, profile.tbs.key_version);
+                    let Ok(Some(key)) = document::resource_key(
+                        connection,
+                        workspace,
+                        resource,
+                        profile.tbs.key_version,
+                    ) else {
+                        continue;
+                    };
+                    let Ok(metadata) = derived_key(&key, DerivedKey::Metadata, &version) else {
+                        continue;
+                    };
+                    if let Ok(name) = open_guest_profile(&profile, guest, resource, &metadata) {
+                        return Some(name);
+                    }
+                }
+                Ok(AnyObject::GuestProfileV2(profile)) => {
+                    if profile.tbs.signer.certificate != *certificate {
+                        continue;
+                    }
+                    let Ok(Some(key)) = crate::federation::load_resource_key_v2_in(
+                        connection,
+                        workspace,
+                        profile.tbs.resource,
+                        profile.tbs.resource_key_id,
+                    ) else {
+                        continue;
+                    };
+                    if let Ok(name) = open_guest_profile_v2(&profile, &guest.tbs.signing_key, &key)
+                    {
+                        return Some(name);
+                    }
+                }
+                _ => {}
             }
         }
         None

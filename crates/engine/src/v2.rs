@@ -70,6 +70,13 @@ fn resource_wrap_base_v2(workspace: Id, wk_id: Hash) -> Vec<u8> {
     base
 }
 
+fn link_wrap_base_v2(workspace: Id, link: Id) -> Vec<u8> {
+    let mut base = b"link-v2:".to_vec();
+    base.extend_from_slice(&workspace.0);
+    base.extend_from_slice(&link.0);
+    base
+}
+
 fn resource_chain_base_v2(workspace: Id, resource: Id, rk_id: Hash) -> Vec<u8> {
     let mut base = b"resource-key-chain-v2:".to_vec();
     base.extend_from_slice(&workspace.0);
@@ -695,12 +702,15 @@ impl Engine {
                 let chain_gen = if parents_vec.is_empty() {
                     0
                 } else {
+                    let mut sorted_parents: Vec<Hash> =
+                        parents_vec.iter().map(|(h, _)| *h).collect();
+                    sorted_parents.sort();
                     let temp_id = refmd_protocol::federation::resource_key_id(
                         &ResourceKeyIdContext {
                             workspace,
                             resource,
                             workspace_key_id: wk_id,
-                            key_parents: parents_vec.iter().map(|(h, _)| *h).collect(),
+                            key_parents: sorted_parents,
                             author_certificate: signer.certificate,
                         },
                         &new_rk,
@@ -849,23 +859,56 @@ impl Engine {
         Ok(resource)
     }
 
-    /// Edits an existing document in a v2 workspace (lazily upgrading a legacy v1
-    /// resource to `ResourceKeysV2` on first edit, then emitting `UpdateBatchV2`).
-    /// Commits a pre-extracted CRDT update to a v2 workspace (lazily upgrading
-    /// or rotating the resource key via `ensure_resource_key_v2` only after a
-    /// non-empty update is confirmed, then emitting `UpdateBatchV2`).
+    /// Returns an existing active non-poisoned native v2 resource key for
+    /// `resource` when it can be reused directly without needing a workspace
+    /// key (e.g., for resource-scoped restricted devices or when no rotation is
+    /// required).
+    pub(crate) fn reusable_resource_key_v2(
+        &self,
+        workspace: Id,
+        resource: Id,
+    ) -> Result<Option<KeyPairV2>, Error> {
+        let Some(view) = self.workspace(&workspace) else {
+            return Ok(None);
+        };
+        if !view.is_v2() {
+            return Ok(None);
+        }
+        let needs_rotation = view
+            .resource_keys_v2(&resource)
+            .is_some_and(|dag| dag.needs_new_version(view.dag(), view.current_state(), resource));
+        if needs_rotation {
+            return Ok(None);
+        }
+        for rk_id in view.active_resource_key_ids(&resource) {
+            if view
+                .resource_keys_v2(&resource)
+                .and_then(|dag| dag.node(&rk_id))
+                .is_some_and(|node| node.is_legacy_v1)
+            {
+                continue;
+            }
+            if let Some(key) = self.load_resource_key_v2(workspace, resource, rk_id)? {
+                return Ok(Some((rk_id, key)));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Commits a pre-extracted CRDT update to a v2 workspace using an explicit
+    /// `(rk_id, rk)` pair (allowing resource-scoped restricted devices to edit
+    /// without holding a workspace key).
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn commit_document_v2_updates(
+    pub(crate) fn commit_document_v2_with_key(
         &mut self,
         workspace: Id,
         resource: Id,
-        wk_id: Hash,
-        wk: &[u8; 32],
+        rk_id: Hash,
+        rk: &[u8; 32],
         created: Timestamp,
         doc: &mut document::Document,
         updates: &[u8],
     ) -> Result<(), Error> {
-        let (rk_id, rk) = self.ensure_resource_key_v2(workspace, resource, wk_id, wk, created)?;
         let (device, signer) = self.content_signer_v2(workspace)?;
         self.store_mut()
             .transaction(|transaction| -> Result<(), Error> {
@@ -884,8 +927,7 @@ impl Engine {
                     signer: signer.clone(),
                     sequence,
                 };
-                let batch =
-                    seal_update_batch_v2(header, updates, &rk, &device.signing, generation)?;
+                let batch = seal_update_batch_v2(header, updates, rk, &device.signing, generation)?;
                 document::save(transaction, workspace, resource, doc)?;
                 outbox::queue(
                     transaction,
@@ -897,6 +939,24 @@ impl Engine {
                 )?;
                 Ok(())
             })
+    }
+
+    /// Commits a pre-extracted CRDT update to a v2 workspace (lazily upgrading
+    /// or rotating the resource key via `ensure_resource_key_v2` only after a
+    /// non-empty update is confirmed, then emitting `UpdateBatchV2`).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn commit_document_v2_updates(
+        &mut self,
+        workspace: Id,
+        resource: Id,
+        wk_id: Hash,
+        wk: &[u8; 32],
+        created: Timestamp,
+        doc: &mut document::Document,
+        updates: &[u8],
+    ) -> Result<(), Error> {
+        let (rk_id, rk) = self.ensure_resource_key_v2(workspace, resource, wk_id, wk, created)?;
+        self.commit_document_v2_with_key(workspace, resource, rk_id, &rk, created, doc, updates)
     }
 
     /// Opens an incoming `WorkspaceKeyDeliveryV2`, verifies ALL `ChainedKey`
@@ -1872,10 +1932,74 @@ impl Engine {
             }
             _ => None,
         };
+        let can_rotate_resources = self.permissions(workspace).is_some_and(|p| {
+            p.contains(Permission::Edit) || p.contains(Permission::ManageWorkspace)
+        });
         let added_log = match intent {
             crate::members::Intent::AddMember {
                 account: target, ..
             } => Some((target, member_log(&target)?, self.remembered_email(target))),
+            _ => None,
+        };
+        let create_link_data = match intent {
+            crate::members::Intent::CreateShareLink { link } => {
+                let stored = self
+                    .stored_link(link)?
+                    .ok_or(Error::Refused("unknown link"))?;
+                let subtree: Vec<Id> = self
+                    .subtree(workspace, stored.resource)?
+                    .into_iter()
+                    .filter(|res| !view.is_resource_purged(res))
+                    .collect();
+                let mut existing_keys: Vec<(Id, Hash, Zeroizing<[u8; 32]>)> = Vec::new();
+                let mut upgrade_parents: Vec<(Id, Vec<KeyPairV2>)> = Vec::new();
+                for &res in &subtree {
+                    let dag = view.resource_keys_v2(&res);
+                    let active_ids = view.active_resource_key_ids(&res);
+                    let needs_rot = dag.is_none_or(|d| d.needs_new_version(view.dag(), state, res));
+                    let mut reusable = None;
+                    if !needs_rot {
+                        for &rk_id in &active_ids {
+                            if let Some(rk) = self.load_resource_key_v2(workspace, res, rk_id)? {
+                                reusable = Some((rk_id, rk));
+                                break;
+                            }
+                        }
+                    }
+                    if let Some((rk_id, rk)) = reusable {
+                        existing_keys.push((res, rk_id, rk));
+                    } else if can_rotate_resources {
+                        let mut parents_vec: Vec<KeyPairV2> = Vec::new();
+                        for &rk_id in &active_ids {
+                            if dag
+                                .and_then(|d| d.node(&rk_id))
+                                .is_some_and(|n| n.is_legacy_v1)
+                            {
+                                continue;
+                            }
+                            if let Some(rk) = self.load_resource_key_v2(workspace, res, rk_id)? {
+                                parents_vec.push((rk_id, rk));
+                            }
+                        }
+                        if let Some((ver, check)) = view.latest_legacy_resource_key_check(&res)
+                            && active_ids.contains(&check)
+                            && !parents_vec.iter().any(|(h, _)| *h == check)
+                            && let Some(old_k) = document::resource_key(
+                                self.store().connection(),
+                                workspace,
+                                res,
+                                ver,
+                            )?
+                        {
+                            parents_vec.push((check, Zeroizing::new(old_k)));
+                        }
+                        if !parents_vec.is_empty() || dag.is_none() {
+                            upgrade_parents.push((res, parents_vec));
+                        }
+                    }
+                }
+                Some((link, stored, subtree, existing_keys, upgrade_parents))
+            }
             _ => None,
         };
 
@@ -1887,9 +2011,6 @@ impl Engine {
                 active_keys_material.push((kid, k));
             }
         }
-        let can_rotate_resources = self.permissions(workspace).is_some_and(|p| {
-            p.contains(Permission::Edit) || p.contains(Permission::ManageWorkspace)
-        });
         // Snapshot active v2 resource keys to re-wrap on workspace key rotation
         // or share-link revocation, skipping permanently purged resources.
         let mut v2_resource_heads: ResourceKeyHeadsV2 = Vec::new();
@@ -1940,13 +2061,23 @@ impl Engine {
                         let address = email
                             .as_ref()
                             .map(|addr| {
-                                Self::seal_workspace_metadata_v2(
+                                let generation = counters::reserve(
                                     transaction,
-                                    workspace,
-                                    wk_id,
-                                    &wk,
-                                    &certificate,
-                                    addr.as_bytes(),
+                                    &metadata_base_v2(workspace, wk_id),
+                                    aead::MEMBER_ADDRESS_V2.as_str(),
+                                    1,
+                                )?;
+                                Ok::<_, Error>(
+                                    refmd_protocol::federation::seal_member_metadata_v2(
+                                        workspace,
+                                        wk_id,
+                                        target,
+                                        aead::MEMBER_ADDRESS_V2,
+                                        addr.as_bytes(),
+                                        &wk,
+                                        &certificate,
+                                        generation,
+                                    )?,
                                 )
                             })
                             .transpose()?;
@@ -2065,8 +2196,42 @@ impl Engine {
                             role: demote_to,
                         }));
                     }
-                    crate::members::Intent::CreateShareLink { .. } => {
-                        return Err(Error::Refused("share links v2 not yet supported"));
+                    crate::members::Intent::CreateShareLink { link } => {
+                        let (_, stored, _, _, _) = create_link_data
+                            .as_ref()
+                            .ok_or(Error::Refused("unknown link"))?;
+                        let secrets = refmd_protocol::keys::LinkSecrets::derive(
+                            &stored.secret,
+                            &refmd_protocol::keys::LinkId { workspace, link },
+                        )?;
+                        let invitee_name = stored
+                            .invitee_name
+                            .as_ref()
+                            .map(|name| {
+                                Self::seal_workspace_metadata_v2(
+                                    transaction,
+                                    workspace,
+                                    wk_id,
+                                    &wk,
+                                    &certificate,
+                                    name.as_bytes(),
+                                )
+                            })
+                            .transpose()?;
+                        operations.push(OperationV2::CreateShareLink(
+                            refmd_protocol::federation::CreateShareLinkV2 {
+                                link,
+                                resource: stored.resource,
+                                level: stored.level,
+                                expires: stored.expires,
+                                guest_limit: stored.guest_limit,
+                                grant_key: refmd_protocol::wire::SignaturePublicKey(
+                                    secrets.grant_key.verifying_key(),
+                                ),
+                                access_token: secrets.access_token_hash(),
+                                invitee_name,
+                            },
+                        ));
                     }
                 }
 
@@ -2115,7 +2280,7 @@ impl Engine {
                             aead::KEY_CHAIN_V2.as_str(),
                             key_parents.len() as u32,
                         )?;
-                        for (idx, parent_id) in key_parents.iter().enumerate() {
+                        for parent_id in &key_parents {
                             let (_, parent_key) = active_keys_material
                                 .iter()
                                 .find(|(id, _)| id == parent_id)
@@ -2129,7 +2294,7 @@ impl Engine {
                                 },
                                 parent_key,
                                 &certificate,
-                                base_gen + idx as u32,
+                                base_gen,
                             )?;
                             previous_keys.push(chained);
                         }
@@ -2236,7 +2401,7 @@ impl Engine {
                         target_resources.len() as u32,
                     )?;
                     let mut items = Vec::with_capacity(target_resources.len());
-                    for (idx, (res, res_parents)) in target_resources.iter().enumerate() {
+                    for (res, res_parents) in &target_resources {
                         let new_rk = random_key()?;
                         let parents_refs: Vec<(Hash, &[u8; 32])> =
                             res_parents.iter().map(|(h, k)| (*h, &**k)).collect();
@@ -2248,7 +2413,7 @@ impl Engine {
                             &new_rk,
                             &parents_refs,
                             &certificate,
-                            wrap_base_gen + idx as u32,
+                            wrap_base_gen,
                             0,
                         )?;
                         new_rk_rows.push((*res, item.key_id, new_rk));
@@ -2257,11 +2422,97 @@ impl Engine {
                     let batch = ResourceKeysV2::sign(
                         workspace,
                         wrap_wk_id,
-                        signer,
+                        signer.clone(),
                         items,
                         &device.signing,
                     )?;
                     objects.push(AnyObject::ResourceKeysV2(batch).to_object());
+                }
+
+                if let Some((link, stored, subtree, existing_keys, upgrade_parents)) =
+                    &create_link_data
+                {
+                    let mut keys_to_wrap: Vec<(Id, Hash, Zeroizing<[u8; 32]>)> = Vec::new();
+                    let mut need_mint: Vec<&(Id, Vec<KeyPairV2>)> = Vec::new();
+                    for &res in subtree {
+                        if let Some((_, rk_id, rk)) = new_rk_rows.iter().find(|(r, _, _)| *r == res)
+                        {
+                            keys_to_wrap.push((res, *rk_id, rk.clone()));
+                        } else if let Some((_, rk_id, rk)) =
+                            existing_keys.iter().find(|(r, _, _)| *r == res)
+                        {
+                            keys_to_wrap.push((res, *rk_id, rk.clone()));
+                        } else if let Some(entry) = upgrade_parents.iter().find(|(r, _)| *r == res)
+                        {
+                            need_mint.push(entry);
+                        }
+                    }
+                    if !need_mint.is_empty() {
+                        let wrap_base_gen = counters::reserve(
+                            transaction,
+                            &resource_wrap_base_v2(workspace, delivery_wk_id),
+                            aead::RESOURCE_KEY_V2.as_str(),
+                            need_mint.len() as u32,
+                        )?;
+                        let mut mint_items = Vec::with_capacity(need_mint.len());
+                        for (res, res_parents) in &need_mint {
+                            let new_rk = random_key()?;
+                            let parents_refs: Vec<(Hash, &[u8; 32])> =
+                                res_parents.iter().map(|(h, k)| (*h, &**k)).collect();
+                            let item = build_resource_key_item_v2(
+                                workspace,
+                                *res,
+                                delivery_wk_id,
+                                &delivery_wk,
+                                &new_rk,
+                                &parents_refs,
+                                &certificate,
+                                wrap_base_gen,
+                                0,
+                            )?;
+                            let rk_id = item.key_id;
+                            new_rk_rows.push((*res, rk_id, new_rk.clone()));
+                            keys_to_wrap.push((*res, rk_id, new_rk));
+                            mint_items.push(item);
+                        }
+                        let batch = ResourceKeysV2::sign(
+                            workspace,
+                            delivery_wk_id,
+                            signer.clone(),
+                            mint_items,
+                            &device.signing,
+                        )?;
+                        objects.push(AnyObject::ResourceKeysV2(batch).to_object());
+                    }
+                    if !keys_to_wrap.is_empty() {
+                        let secrets = refmd_protocol::keys::LinkSecrets::derive(
+                            &stored.secret,
+                            &refmd_protocol::keys::LinkId {
+                                workspace,
+                                link: *link,
+                            },
+                        )?;
+                        let generation = counters::reserve(
+                            transaction,
+                            &link_wrap_base_v2(workspace, *link),
+                            aead::LINK_KEY_V2.as_str(),
+                            keys_to_wrap.len().max(1) as u32,
+                        )?;
+                        let key_refs: Vec<(Id, Hash, &[u8; 32])> = keys_to_wrap
+                            .iter()
+                            .map(|(res, rk_id, rk)| (*res, *rk_id, &**rk))
+                            .collect();
+                        let wrapped = refmd_protocol::federation::wrap_link_keys_v2(
+                            workspace,
+                            *link,
+                            &secrets.wrapping_key,
+                            &key_refs,
+                            signer,
+                            &device.signing,
+                            generation,
+                        )?;
+                        objects.push(AnyObject::LinkKeysV2(wrapped).to_object());
+                    }
                 }
 
                 let submission = Submission { objects };
@@ -3055,5 +3306,582 @@ mod tests {
             .unwrap();
         assert_eq!(upgraded_grant.inviter, alice_account);
         assert_eq!(upgraded_grant.role, upgraded_editor);
+    }
+
+    fn join_guest(
+        server: &mut LocalServer,
+        member: &Engine,
+        workspace: Id,
+        link: Id,
+    ) -> crate::guest::GuestEngine {
+        use refmd_protocol::keys::{GuestCertificate, ShareLinkUrl};
+        let url = member
+            .share_link_url(workspace, link, "refmd.example")
+            .unwrap()
+            .unwrap();
+        let parsed = ShareLinkUrl::parse(&url).unwrap();
+        let secret = crate::guest::LinkSecret::new(parsed.workspace, parsed.link, *parsed.secret);
+        let state = member.workspace(&workspace).unwrap().current_state();
+        let shared = &state.links[&link];
+        let guest = crate::guest::GuestEngine::create(
+            Store::open_in_memory(&DatabaseKey::generate().unwrap()).unwrap(),
+            &secret,
+            shared.level,
+            shared.expires,
+        )
+        .unwrap();
+        let certificate: GuestCertificate = decode(&guest.certificate_bytes()).unwrap();
+        assert!(server.submit(
+            Scope::Workspace(workspace),
+            &Submission {
+                objects: vec![AnyObject::GuestCertificate(certificate).to_object()],
+            },
+        ));
+        guest
+    }
+
+    fn catch_up_guest(server: &LocalServer, guest: &mut crate::guest::GuestEngine) {
+        let batch = server.guest_batch(
+            guest.workspace(),
+            guest.link(),
+            guest.certificate_hash(),
+            guest.cursor().unwrap(),
+        );
+        guest.ingest(&batch).unwrap();
+        for _ in 0..4 {
+            let mut accounts = guest.missing_accounts().unwrap();
+            accounts.extend(
+                guest
+                    .principal_record_counts()
+                    .into_iter()
+                    .map(|(id, _)| id),
+            );
+            for account in accounts {
+                for record in server.account_records(account) {
+                    guest.add_account_record(&record).unwrap();
+                }
+            }
+            guest.retry_pending().unwrap();
+        }
+    }
+
+    fn flush_guest(server: &mut LocalServer, guest: &crate::guest::GuestEngine) {
+        let scope = Scope::Workspace(guest.workspace());
+        for item in outbox::pending(guest.store().connection(), scope).unwrap() {
+            assert!(server.submit(scope, &item.submission), "the server refused");
+            outbox::remove(guest.store().connection(), item.id).unwrap();
+        }
+    }
+
+    #[test]
+    fn native_v2_attachments_comments_notifications_names_audit_links_and_guests() {
+        use crate::document::KIND_FOLDER;
+        use crate::links::LinkOptions;
+        use refmd_protocol::authorization::ShareLevel;
+
+        let mut server = LocalServer::default();
+        let mut alice = fresh_engine();
+        let mut bob = fresh_engine();
+        let alice_id = alice.create_account(1).unwrap().account;
+        let bob_id = bob.create_account(1).unwrap().account;
+        alice.set_server_dag_v2(true).unwrap();
+        bob.set_server_dag_v2(true).unwrap();
+        server.sync(&mut alice).unwrap();
+        server.sync(&mut bob).unwrap();
+
+        let workspace = alice.create_workspace("V2 Full", 2).unwrap();
+        server.sync(&mut alice).unwrap();
+        assert!(alice.workspace(&workspace).unwrap().is_v2());
+
+        // Member addition with attested email + MemberProfileV2 display names.
+        for rec in server.account_records(bob_id) {
+            alice.add_account_record(bob_id, &rec).unwrap();
+        }
+        alice
+            .remember_member_email(bob_id, "bob@example.com")
+            .unwrap();
+        let editor = alice
+            .roles(workspace)
+            .unwrap()
+            .into_iter()
+            .find(|(_, name, _)| name == "Editor")
+            .unwrap()
+            .0;
+        alice
+            .change_members(
+                workspace,
+                crate::members::Intent::AddMember {
+                    account: bob_id,
+                    role: editor,
+                },
+                3,
+            )
+            .unwrap();
+        server.sync(&mut alice).unwrap();
+        server.sync(&mut bob).unwrap();
+        // Verify missing_accounts picks up AuthorizationEntryV2 author.
+        assert_eq!(
+            alice.attested_address(bob_id).map(|a| a.address),
+            Some("bob@example.com".to_owned())
+        );
+
+        bob.set_display_name("Bob Builder", 4).unwrap();
+        server.sync(&mut bob).unwrap();
+        server.sync(&mut alice).unwrap();
+        assert_eq!(alice.person_name(bob_id).as_deref(), Some("Bob Builder"));
+
+        // Audit key setup on native v2.
+        assert!(alice.maintain_audit(workspace, 5).unwrap());
+        server.sync(&mut alice).unwrap();
+
+        // Create folder & document inside v2 workspace.
+        let folder = alice
+            .create_document(workspace, "Shared", KIND_FOLDER, None, 6)
+            .unwrap();
+        let doc = alice
+            .create_document(workspace, "Spec", KIND_MARKDOWN, Some(folder), 7)
+            .unwrap();
+        alice
+            .set_document_text(workspace, doc, "Hello v2", 8)
+            .unwrap();
+        server.sync(&mut alice).unwrap();
+        server.sync(&mut bob).unwrap();
+        assert_eq!(bob.document_text(workspace, doc).unwrap(), "Hello v2");
+
+        // Attachments (v2): Alice uploads, Bob downloads & decrypts.
+        let payload = b"encrypted attachment bytes for v2";
+        let attachment = alice.add_attachment(workspace, doc, payload, 9).unwrap();
+        let pending = alice.pending_chunks().unwrap();
+        assert_eq!(pending.len(), 1);
+        let chunk_bytes = pending[0].bytes.clone();
+        alice.chunk_uploaded(workspace, attachment, 0, 10).unwrap();
+        server.sync(&mut alice).unwrap();
+        server.sync(&mut bob).unwrap();
+        assert_eq!(bob.missing_chunks(workspace, attachment).unwrap(), vec![0]);
+        bob.store_downloaded_chunk(workspace, attachment, 0, &chunk_bytes, 11)
+            .unwrap();
+        assert_eq!(
+            bob.attachment_data(workspace, attachment)
+                .unwrap()
+                .as_deref()
+                .map(Vec::as_slice),
+            Some(payload.as_slice())
+        );
+
+        // Comments & Notifications (v2): Alice mentions Bob, Bob replies, Alice resolves.
+        let c1 = alice
+            .post_comment(
+                workspace,
+                doc,
+                None,
+                Some(0..5),
+                "Hey @bob@example.com look",
+                12,
+            )
+            .unwrap();
+        server.sync(&mut alice).unwrap();
+        server.sync(&mut bob).unwrap();
+        let bob_threads = bob.comments(workspace, doc).unwrap();
+        assert_eq!(bob_threads.len(), 1);
+        assert_eq!(bob_threads[0].comments[0].text, "Hey @bob@example.com look");
+        let bob_notifs = bob.notifications().unwrap();
+        assert!(
+            bob_notifs
+                .iter()
+                .any(|n| n.account == Some(alice_id) && n.comment == Some(c1))
+        );
+
+        let c2 = bob
+            .post_comment(workspace, doc, Some(c1), None, "Looks great!", 13)
+            .unwrap();
+        bob.edit_comment(workspace, doc, c2, "Looks awesome!", 14)
+            .unwrap();
+        server.sync(&mut bob).unwrap();
+        server.sync(&mut alice).unwrap();
+        alice.resolve_thread(workspace, doc, c1, true, 15).unwrap();
+        server.sync(&mut alice).unwrap();
+        server.sync(&mut bob).unwrap();
+        let threads = alice.comments(workspace, doc).unwrap();
+        assert!(threads[0].resolved);
+        assert_eq!(threads[0].comments.len(), 2);
+        assert_eq!(threads[0].comments[1].text, "Looks awesome!");
+
+        // Audit log (v2): contains AuthorizationEntryV2 + encrypted AuditEntryV2 items.
+        let audit = alice.audit_log(workspace).unwrap();
+        assert!(
+            audit
+                .items
+                .iter()
+                .any(|item| matches!(item.action, crate::audit::AuditAction::Resource(ref op) if *op == refmd_protocol::content::AuditOperation::Create))
+        );
+        assert!(
+            audit
+                .items
+                .iter()
+                .any(|item| matches!(item.action, crate::audit::AuditAction::AddedMember { account, .. } if account == bob_id))
+        );
+
+        // Share link & Guest Engine (v2): create link with invitee name, join guest,
+        // read, edit, comment, attach, set display name, exchange presence, wrap new doc, revoke!
+        let link = alice
+            .create_share_link_with(
+                workspace,
+                folder,
+                ShareLevel::Edit,
+                LinkOptions {
+                    invitee_name: Some("Guest Ada".to_owned()),
+                    ..LinkOptions::default()
+                },
+                16,
+            )
+            .unwrap();
+        server.sync(&mut alice).unwrap();
+        let links = alice.share_links(workspace).unwrap();
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].invitee_name.as_deref(), Some("Guest Ada"));
+
+        let mut guest = join_guest(&mut server, &alice, workspace, link);
+        catch_up_guest(&server, &mut guest);
+        assert!(guest.anchored());
+        assert_eq!(guest.shared_resource(), Some(folder));
+        assert_eq!(guest.document_text(doc).unwrap(), "Hello v2");
+
+        // Guest edits doc, sets display name, posts comment, adds attachment.
+        assert!(
+            guest
+                .set_document_text(doc, "Hello v2 from Ada", 17)
+                .unwrap()
+        );
+        guest.set_display_name("Ada", 18).unwrap();
+        let guest_comment = guest
+            .post_comment(doc, Some(c1), None, "Guest reply", 19)
+            .unwrap();
+        let guest_att = guest.add_attachment(doc, b"guest bytes", 20).unwrap();
+        let guest_chunks = guest.pending_chunks().unwrap();
+        assert_eq!(guest_chunks.len(), 1);
+        let guest_chunk_bytes = guest_chunks[0].bytes.clone();
+        guest.chunk_uploaded(guest_att, 0, 21).unwrap();
+        flush_guest(&mut server, &guest);
+        server.sync(&mut alice).unwrap();
+        catch_up_guest(&server, &mut guest);
+
+        assert_eq!(
+            alice.document_text(workspace, doc).unwrap(),
+            "Hello v2 from Ada"
+        );
+        assert_eq!(
+            alice
+                .guest_name(workspace, &guest.certificate_hash())
+                .as_deref(),
+            Some("Ada")
+        );
+        assert_eq!(
+            guest
+                .guest_names()
+                .unwrap()
+                .get(&guest.certificate_hash())
+                .map(String::as_str),
+            Some("Ada")
+        );
+        let threads_after_guest = alice.comments(workspace, doc).unwrap();
+        assert!(
+            threads_after_guest[0]
+                .comments
+                .iter()
+                .any(|c| c.comment == guest_comment && c.text == "Guest reply")
+        );
+        alice
+            .store_downloaded_chunk(workspace, guest_att, 0, &guest_chunk_bytes, 22)
+            .unwrap();
+        assert_eq!(
+            alice
+                .attachment_data(workspace, guest_att)
+                .unwrap()
+                .as_deref()
+                .map(Vec::as_slice),
+            Some(b"guest bytes".as_slice())
+        );
+
+        // Presence v2 between member and guest.
+        let mut alice_gen = crate::presence::Generations::default();
+        let sealed_a = alice
+            .seal_presence(workspace, doc, 0, 5, 23, &mut alice_gen)
+            .unwrap();
+        let peer_from_a = guest.open_presence(doc, &sealed_a).unwrap();
+        assert_eq!((peer_from_a.anchor, peer_from_a.head), (0, 5));
+        let mut guest_gen = crate::presence::Generations::default();
+        let sealed_g = guest.seal_presence(doc, 6, 6, 24, &mut guest_gen).unwrap();
+        let peer_from_g = alice.open_presence(workspace, doc, &sealed_g).unwrap();
+        assert_eq!(
+            peer_from_g.sender,
+            crate::presence::Sender::Guest {
+                name: Some("Ada".to_owned())
+            }
+        );
+
+        // New document created in shared folder wraps automatically for covering link.
+        let notes = alice
+            .create_document(workspace, "Notes", KIND_MARKDOWN, Some(folder), 25)
+            .unwrap();
+        alice
+            .set_document_text(workspace, notes, "More v2", 26)
+            .unwrap();
+        server.sync(&mut alice).unwrap();
+        catch_up_guest(&server, &mut guest);
+        assert_eq!(guest.document_text(notes).unwrap(), "More v2");
+
+        // Document created by Bob in shared folder gets wrapped by Alice via wrap_uncovered.
+        let bob_doc = bob
+            .create_document(workspace, "BobDoc", KIND_MARKDOWN, Some(folder), 27)
+            .unwrap();
+        bob.set_document_text(workspace, bob_doc, "From Bob", 28)
+            .unwrap();
+        server.sync(&mut bob).unwrap();
+        server.sync(&mut alice).unwrap();
+        assert!(alice.wrap_uncovered(workspace, 29).unwrap());
+        server.sync(&mut alice).unwrap();
+        catch_up_guest(&server, &mut guest);
+        assert_eq!(guest.document_text(bob_doc).unwrap(), "From Bob");
+
+        // Revoking share link rotates v2 resource keys and blocks guest edits.
+        alice.revoke_share_link(workspace, link, 30).unwrap();
+        server.sync(&mut alice).unwrap();
+        catch_up_guest(&server, &mut guest);
+        assert!(guest.revoked());
+        assert!(guest.set_document_text(doc, "Late edit", 31).is_err());
+    }
+
+    #[test]
+    fn upgraded_v1_to_v2_preserves_attachments_comments_names_audit_and_links() {
+        use refmd_protocol::authorization::ShareLevel;
+
+        let mut server = LocalServer::default();
+        let mut alice = fresh_engine();
+        alice.create_account(1).unwrap();
+        alice.set_server_dag_v2(false).unwrap();
+        server.sync(&mut alice).unwrap();
+
+        let workspace = alice.create_workspace("Upgraded Full", 2).unwrap();
+        server.sync(&mut alice).unwrap();
+        assert!(!alice.workspace(&workspace).unwrap().is_v2());
+
+        let doc = alice
+            .create_document(workspace, "LegacyDoc", KIND_MARKDOWN, None, 3)
+            .unwrap();
+        alice
+            .set_document_text(workspace, doc, "v1 text", 4)
+            .unwrap();
+        let att_v1 = alice.add_attachment(workspace, doc, b"v1 file", 5).unwrap();
+        let v1_chunk = alice.pending_chunks().unwrap()[0].bytes.clone();
+        alice.chunk_uploaded(workspace, att_v1, 0, 6).unwrap();
+        let c_v1 = alice
+            .post_comment(workspace, doc, None, Some(0..2), "v1 comment", 7)
+            .unwrap();
+        server.sync(&mut alice).unwrap();
+
+        // Upgrade workspace from v1 -> v2 on write!
+        alice.set_server_dag_v2(true).unwrap();
+        alice
+            .set_document_text(workspace, doc, "v1 text + v2 edit", 8)
+            .unwrap();
+        server.sync(&mut alice).unwrap();
+        assert!(alice.workspace(&workspace).unwrap().is_v2());
+
+        // Add v2 attachment + v2 comment reply + share link on upgraded doc.
+        let att_v2 = alice.add_attachment(workspace, doc, b"v2 file", 9).unwrap();
+        alice.chunk_uploaded(workspace, att_v2, 0, 10).unwrap();
+        alice
+            .post_comment(workspace, doc, Some(c_v1), None, "v2 reply", 11)
+            .unwrap();
+        let link = alice
+            .create_share_link(workspace, doc, ShareLevel::Edit, None, 12)
+            .unwrap();
+        server.sync(&mut alice).unwrap();
+
+        // Both v1 and v2 attachments & comments remain readable!
+        assert_eq!(
+            alice
+                .attachment_data(workspace, att_v1)
+                .unwrap()
+                .as_deref()
+                .map(Vec::as_slice),
+            Some(b"v1 file".as_slice())
+        );
+        assert_eq!(
+            alice
+                .attachment_data(workspace, att_v2)
+                .unwrap()
+                .as_deref()
+                .map(Vec::as_slice),
+            Some(b"v2 file".as_slice())
+        );
+        let threads = alice.comments(workspace, doc).unwrap();
+        assert_eq!(threads.len(), 1);
+        assert_eq!(threads[0].comments.len(), 2);
+        assert_eq!(threads[0].comments[0].text, "v1 comment");
+        assert_eq!(threads[0].comments[1].text, "v2 reply");
+
+        // Guest joining upgraded v1->v2 doc unchains v1 parent via ResourceKeyExcerptV2
+        // and reads BOTH legacy v1 content/attachments/comments and new v2 content!
+        let mut guest = join_guest(&mut server, &alice, workspace, link);
+        catch_up_guest(&server, &mut guest);
+        assert!(guest.anchored());
+        assert_eq!(guest.document_text(doc).unwrap(), "v1 text + v2 edit");
+        guest
+            .store_downloaded_chunk(att_v1, 0, &v1_chunk, 13)
+            .unwrap();
+        assert_eq!(
+            guest
+                .attachment_data(att_v1)
+                .unwrap()
+                .as_deref()
+                .map(Vec::as_slice),
+            Some(b"v1 file".as_slice())
+        );
+        let guest_threads = guest.comments(doc).unwrap();
+        assert_eq!(guest_threads.len(), 1);
+        assert_eq!(guest_threads[0].comments.len(), 2);
+    }
+
+    #[test]
+    fn restricted_device_receives_scoped_v2_keys_and_edits() {
+        use crate::enrollment::{DeviceAccess, Enrolling};
+        use refmd_protocol::account::ScopeEntry;
+        use refmd_protocol::authorization::{Permission, Permissions};
+
+        let mut server = LocalServer::default();
+        let mut alice = fresh_engine();
+        let account = alice.create_account(1).unwrap().account;
+        alice.set_server_dag_v2(true).unwrap();
+        server.sync(&mut alice).unwrap();
+
+        let ws = alice.create_workspace("Bot V2", 2).unwrap();
+        server.sync(&mut alice).unwrap();
+        assert!(alice.workspace(&ws).unwrap().is_v2());
+        let doc = alice
+            .create_document(ws, "BotDoc", KIND_MARKDOWN, None, 3)
+            .unwrap();
+        alice.set_document_text(ws, doc, "Initial v2", 4).unwrap();
+        server.sync(&mut alice).unwrap();
+
+        let mut bot = fresh_engine();
+        bot.prepare_device(account).unwrap();
+        bot.set_server_dag_v2(true).unwrap();
+        server.sync(&mut bot).unwrap();
+        bot.request_enrollment("Automation", 100).unwrap();
+        server.sync(&mut bot).unwrap();
+        server.sync(&mut alice).unwrap();
+        alice.answer_enrollment_requests(100).unwrap();
+        server.sync(&mut alice).unwrap();
+        server.sync(&mut bot).unwrap();
+        let emoji = match bot.enrollment_progress(100).unwrap() {
+            Enrolling::Compare { emoji } => emoji,
+            other => panic!("expected Compare, got {other:?}"),
+        };
+        server.sync(&mut bot).unwrap();
+        server.sync(&mut alice).unwrap();
+        let request = alice
+            .enrollment_prompts(100)
+            .unwrap()
+            .pop()
+            .expect("prompt")
+            .request;
+        let scope = vec![ScopeEntry {
+            workspace: ws,
+            resource: None,
+            permissions: Permissions::of(&[Permission::Edit, Permission::Comment]),
+        }];
+        alice
+            .approve_enrollment(request, &emoji, DeviceAccess::Limited(scope), 101)
+            .unwrap();
+        server.sync(&mut alice).unwrap();
+        server.sync(&mut bot).unwrap();
+        assert_eq!(bot.enrollment_progress(102).unwrap(), Enrolling::Enrolled);
+        assert!(bot.is_restricted_device().unwrap());
+        alice.deliver_scoped_keys(103).unwrap();
+        server.sync(&mut alice).unwrap();
+
+        server.sync(&mut bot).unwrap();
+        let mut changes = crate::Changes::default();
+        assert!(bot.receive_scoped_keys(&mut changes).unwrap());
+        assert_eq!(bot.document_text(ws, doc).unwrap(), "Initial v2");
+
+        bot.set_document_text(ws, doc, "Edited by bot v2", 10)
+            .unwrap();
+        server.sync(&mut bot).unwrap();
+        server.sync(&mut alice).unwrap();
+        assert_eq!(alice.document_text(ws, doc).unwrap(), "Edited by bot v2");
+
+        // Resource-scoped restricted device holds ONLY `resource_keys_v2` (no
+        // workspace key) and can still read, edit, and attach files on `doc`.
+        let mut doc_bot = fresh_engine();
+        doc_bot.prepare_device(account).unwrap();
+        doc_bot.set_server_dag_v2(true).unwrap();
+        server.sync(&mut doc_bot).unwrap();
+        doc_bot.request_enrollment("DocBot", 200).unwrap();
+        server.sync(&mut doc_bot).unwrap();
+        server.sync(&mut alice).unwrap();
+        alice.answer_enrollment_requests(200).unwrap();
+        server.sync(&mut alice).unwrap();
+        server.sync(&mut doc_bot).unwrap();
+        let emoji2 = match doc_bot.enrollment_progress(200).unwrap() {
+            Enrolling::Compare { emoji } => emoji,
+            other => panic!("expected Compare, got {other:?}"),
+        };
+        server.sync(&mut doc_bot).unwrap();
+        server.sync(&mut alice).unwrap();
+        let req2 = alice
+            .enrollment_prompts(200)
+            .unwrap()
+            .pop()
+            .expect("prompt")
+            .request;
+        let doc_scope = vec![ScopeEntry {
+            workspace: ws,
+            resource: Some(doc),
+            permissions: Permissions::of(&[Permission::Edit, Permission::Comment]),
+        }];
+        alice
+            .approve_enrollment(req2, &emoji2, DeviceAccess::Limited(doc_scope), 201)
+            .unwrap();
+        server.sync(&mut alice).unwrap();
+        server.sync(&mut doc_bot).unwrap();
+        assert_eq!(
+            doc_bot.enrollment_progress(202).unwrap(),
+            Enrolling::Enrolled
+        );
+        alice.deliver_scoped_keys(203).unwrap();
+        server.sync(&mut alice).unwrap();
+        server.sync(&mut doc_bot).unwrap();
+        let mut changes2 = crate::Changes::default();
+        assert!(doc_bot.receive_scoped_keys(&mut changes2).unwrap());
+        assert!(doc_bot.active_workspace_key_v2(ws).unwrap().is_none());
+        assert_eq!(doc_bot.document_text(ws, doc).unwrap(), "Edited by bot v2");
+
+        doc_bot
+            .set_document_text(ws, doc, "Edited by resource-scoped bot v2", 204)
+            .unwrap();
+        let att = doc_bot
+            .add_attachment(ws, doc, b"scoped-bot-bytes", 205)
+            .unwrap();
+        let chunk = doc_bot.pending_chunks().unwrap()[0].bytes.clone();
+        doc_bot.chunk_uploaded(ws, att, 0, 206).unwrap();
+        server.sync(&mut doc_bot).unwrap();
+        server.sync(&mut alice).unwrap();
+        assert_eq!(
+            alice.document_text(ws, doc).unwrap(),
+            "Edited by resource-scoped bot v2"
+        );
+        alice
+            .store_downloaded_chunk(ws, att, 0, &chunk, 207)
+            .unwrap();
+        assert_eq!(
+            alice
+                .attachment_data(ws, att)
+                .unwrap()
+                .as_deref()
+                .map(Vec::as_slice),
+            Some(b"scoped-bot-bytes".as_slice())
+        );
     }
 }

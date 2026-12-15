@@ -48,14 +48,17 @@ pub struct LinkOptions {
 /// The longest name of an invited guest, in bytes.
 pub const MAX_INVITEE_NAME: usize = 256;
 
+type KeyMaterialV2 = Zeroizing<[u8; 32]>;
+type ResourceKeyV2 = (refmd_protocol::wire::Hash, KeyMaterialV2);
+
 /// The settings of a link this device created, kept with its secret.
-struct StoredLink {
-    secret: Zeroizing<[u8; 32]>,
-    resource: Id,
-    level: ShareLevel,
-    expires: Option<Timestamp>,
-    guest_limit: Option<u32>,
-    invitee_name: Option<String>,
+pub(crate) struct StoredLink {
+    pub(crate) secret: Zeroizing<[u8; 32]>,
+    pub(crate) resource: Id,
+    pub(crate) level: ShareLevel,
+    pub(crate) expires: Option<Timestamp>,
+    pub(crate) guest_limit: Option<u32>,
+    pub(crate) invitee_name: Option<String>,
 }
 
 fn secret_name(link: Id) -> String {
@@ -233,7 +236,7 @@ impl Engine {
             .is_some_and(|permissions| permissions.contains(Permission::Share))
     }
 
-    fn stored_link(&self, link: Id) -> Result<Option<StoredLink>, Error> {
+    pub(crate) fn stored_link(&self, link: Id) -> Result<Option<StoredLink>, Error> {
         let Some(bytes) = secrets::get(self.store().connection(), &secret_name(link))? else {
             return Ok(None);
         };
@@ -344,6 +347,73 @@ impl Engine {
         Ok(AnyObject::LinkKeys(wrapped).to_object())
     }
 
+    pub(crate) fn wrap_for_link_v2(
+        &self,
+        workspace: Id,
+        link: Id,
+        secret: &[u8; 32],
+        keys: &[(Id, refmd_protocol::wire::Hash, Zeroizing<[u8; 32]>)],
+        signer: refmd_protocol::federation::SignerV2,
+        device: &crate::account::DeviceKeys,
+    ) -> Result<Object, Error> {
+        let secrets = LinkSecrets::derive(secret, &LinkId { workspace, link })?;
+        let mut base = b"link-v2:".to_vec();
+        base.extend_from_slice(&workspace.0);
+        base.extend_from_slice(&link.0);
+        let generation = counters::reserve(
+            self.store().connection(),
+            &base,
+            aead::LINK_KEY_V2.as_str(),
+            keys.len().max(1) as u32,
+        )?;
+        let inputs: Vec<(Id, refmd_protocol::wire::Hash, &[u8; 32])> = keys
+            .iter()
+            .map(|(resource, key_id, key)| (*resource, *key_id, &**key))
+            .collect();
+        let wrapped = refmd_protocol::federation::wrap_link_keys_v2(
+            workspace,
+            link,
+            &secrets.wrapping_key,
+            &inputs,
+            signer,
+            &device.signing,
+            generation,
+        )?;
+        Ok(AnyObject::LinkKeysV2(wrapped).to_object())
+    }
+
+    /// The newest v2 resource key held locally for `resource`: prefers any
+    /// freshly queued `ResourceKeysV2` in the outbox (just created or rotated),
+    /// otherwise falls back to an active key in the workspace view.
+    fn latest_local_v2_resource_key(
+        &self,
+        workspace: Id,
+        resource: Id,
+    ) -> Result<Option<ResourceKeyV2>, Error> {
+        for queued in outbox::pending(self.store().connection(), Scope::Workspace(workspace))?
+            .into_iter()
+            .rev()
+        {
+            for object in queued.submission.objects.iter().rev() {
+                if let Ok(AnyObject::ResourceKeysV2(batch)) = object.parse()
+                    && let Some(item) = batch.items.iter().rfind(|item| item.resource == resource)
+                    && let Some(key) =
+                        self.load_resource_key_v2(workspace, resource, item.key_id)?
+                {
+                    return Ok(Some((item.key_id, key)));
+                }
+            }
+        }
+        if let Some(view) = self.workspace(&workspace) {
+            for rk_id in view.active_resource_key_ids(&resource) {
+                if let Some(key) = self.load_resource_key_v2(workspace, resource, rk_id)? {
+                    return Ok(Some((rk_id, key)));
+                }
+            }
+        }
+        Ok(None)
+    }
+
     /// Wraps a resource's current key for every active link of this device
     /// that covers it, after the resource was created in or moved into a
     /// shared folder.
@@ -363,6 +433,39 @@ impl Engine {
             return Ok(());
         }
         let ancestors = self.ancestors(workspace, resource)?;
+        if self.workspace(&workspace).is_some_and(|view| view.is_v2()) {
+            let Some((rk_id, key)) = self.latest_local_v2_resource_key(workspace, resource)? else {
+                return Ok(());
+            };
+            let heads = vec![(resource, rk_id, key)];
+            let (keys, signer) = self.content_signer_v2(workspace)?;
+            let mut objects = Vec::new();
+            for link in links {
+                if !link.has_secret || !ancestors.contains(&link.resource) {
+                    continue;
+                }
+                let Some(stored) = self.stored_link(link.link)? else {
+                    continue;
+                };
+                objects.push(self.wrap_for_link_v2(
+                    workspace,
+                    link.link,
+                    &stored.secret,
+                    &heads,
+                    signer.clone(),
+                    &keys,
+                )?);
+            }
+            if !objects.is_empty() {
+                outbox::queue(
+                    self.store().connection(),
+                    Scope::Workspace(workspace),
+                    &Submission { objects },
+                    created,
+                )?;
+            }
+            return Ok(());
+        }
         // The newest key held here, which may be one this device has just
         // created and the server has not returned yet.
         let Some(version) = self.latest_local_key_version(workspace, resource)? else {
@@ -414,6 +517,65 @@ impl Engine {
             || self.refuse_if_forked(Some(workspace), None).is_err()
         {
             return Ok(false);
+        }
+        if self.workspace(&workspace).is_some_and(|view| view.is_v2()) {
+            let Some(view) = self.workspace(&workspace).cloned() else {
+                return Ok(false);
+            };
+            let state = view.current_state();
+            let mut objects = Vec::new();
+            let mut signing = None;
+            for link in self.share_links(workspace)? {
+                let Some(stored) = self.stored_link(link.link)? else {
+                    continue;
+                };
+                let subtree = self.subtree(workspace, link.resource)?;
+                let mut missing = Vec::new();
+                for resource in subtree {
+                    if view.is_resource_purged(&resource) {
+                        continue;
+                    }
+                    let Some(dag) = view.resource_keys_v2(&resource) else {
+                        continue;
+                    };
+                    if dag.needs_new_version(view.dag(), state, resource) {
+                        continue;
+                    }
+                    for rk_id in view.active_resource_key_ids(&resource) {
+                        if !dag.is_wrapped_for_link(&rk_id, &link.link)
+                            && let Some(key) =
+                                self.load_resource_key_v2(workspace, resource, rk_id)?
+                        {
+                            missing.push((resource, rk_id, key));
+                        }
+                    }
+                }
+                if missing.is_empty() {
+                    continue;
+                }
+                if signing.is_none() {
+                    signing = Some(self.content_signer_v2(workspace)?);
+                }
+                let (device, signer) = signing.as_ref().expect("signer");
+                objects.push(self.wrap_for_link_v2(
+                    workspace,
+                    link.link,
+                    &stored.secret,
+                    &missing,
+                    signer.clone(),
+                    device,
+                )?);
+            }
+            if objects.is_empty() {
+                return Ok(false);
+            }
+            outbox::queue(
+                self.store().connection(),
+                Scope::Workspace(workspace),
+                &Submission { objects },
+                created,
+            )?;
+            return Ok(true);
         }
         let Some(legacy) = self
             .workspace(&workspace)
@@ -496,6 +658,117 @@ impl Engine {
         resources: &[Id],
         created: Timestamp,
     ) -> Result<(), Error> {
+        if self.workspace(&workspace).is_some_and(|view| view.is_v2()) {
+            let (wk_id, wk) = self
+                .active_workspace_key_v2(workspace)?
+                .ok_or(Error::NoWorkspace)?;
+            let (device, signer) = self.content_signer_v2(workspace)?;
+            let view = self
+                .workspace(&workspace)
+                .ok_or(Error::NoWorkspace)?
+                .clone();
+            let mut targets: Vec<(Id, Vec<ResourceKeyV2>)> = Vec::new();
+            for &resource in resources {
+                if view.is_resource_purged(&resource) {
+                    continue;
+                }
+                let mut parents = Vec::new();
+                let active_ids = view.active_resource_key_ids(&resource);
+                for &rk_id in &active_ids {
+                    if view
+                        .resource_keys_v2(&resource)
+                        .and_then(|dag| dag.node(&rk_id))
+                        .is_some_and(|node| node.is_legacy_v1)
+                    {
+                        continue;
+                    }
+                    let Some(rk) = self.load_resource_key_v2(workspace, resource, rk_id)? else {
+                        return Err(Error::NoWorkspace);
+                    };
+                    parents.push((rk_id, rk));
+                }
+                if let Some((ver, check)) = view.latest_legacy_resource_key_check(&resource)
+                    && active_ids.contains(&check)
+                    && !parents.iter().any(|(h, _)| *h == check)
+                {
+                    let Some(old_k) = crate::document::resource_key(
+                        self.store().connection(),
+                        workspace,
+                        resource,
+                        ver,
+                    )?
+                    else {
+                        return Err(Error::NoWorkspace);
+                    };
+                    parents.push((check, Zeroizing::new(old_k)));
+                }
+                if !parents.is_empty() {
+                    targets.push((resource, parents));
+                }
+            }
+            if targets.is_empty() {
+                return Ok(());
+            }
+            let mut wrap_base = b"resource-key-wrap-v2:".to_vec();
+            wrap_base.extend_from_slice(&workspace.0);
+            wrap_base.extend_from_slice(&wk_id.0);
+            return self
+                .store_mut()
+                .transaction(|transaction| -> Result<(), Error> {
+                    let wrap_base_gen = counters::reserve(
+                        transaction,
+                        &wrap_base,
+                        aead::RESOURCE_KEY_V2.as_str(),
+                        targets.len() as u32,
+                    )?;
+                    let mut items = Vec::with_capacity(targets.len());
+                    let mut fresh = Vec::with_capacity(targets.len());
+                    for (resource, parents) in &targets {
+                        let mut new_rk = Zeroizing::new([0u8; 32]);
+                        getrandom::fill(new_rk.as_mut()).map_err(|_| Error::Internal("random"))?;
+                        let parents_refs: Vec<(refmd_protocol::wire::Hash, &[u8; 32])> =
+                            parents.iter().map(|(h, k)| (*h, &**k)).collect();
+                        let item = refmd_protocol::federation::build_resource_key_item_v2(
+                            workspace,
+                            *resource,
+                            wk_id,
+                            &wk,
+                            &new_rk,
+                            &parents_refs,
+                            &signer.certificate,
+                            wrap_base_gen,
+                            0,
+                        )?;
+                        fresh.push((*resource, item.key_id, new_rk));
+                        items.push(item);
+                    }
+                    let batch = refmd_protocol::federation::ResourceKeysV2::sign(
+                        workspace,
+                        wk_id,
+                        signer,
+                        items,
+                        &device.signing,
+                    )?;
+                    outbox::queue(
+                        transaction,
+                        Scope::Workspace(workspace),
+                        &Submission {
+                            objects: vec![AnyObject::ResourceKeysV2(batch).to_object()],
+                        },
+                        created,
+                    )?;
+                    for (resource, rk_id, key) in &fresh {
+                        crate::federation::store_resource_key_v2_in(
+                            transaction,
+                            workspace,
+                            *resource,
+                            *rk_id,
+                            key,
+                        )?;
+                    }
+                    Ok(())
+                });
+        }
         let heads: Vec<KeyedVersion> = self
             .resource_key_heads(workspace)?
             .into_iter()

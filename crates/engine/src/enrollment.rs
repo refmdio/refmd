@@ -867,12 +867,17 @@ impl Engine {
     pub(crate) fn account_objects(&self, account: Id) -> Result<Vec<StoredAccountObject>, Error> {
         let mut statement = self.store().connection().prepare(
             "SELECT stored_at, object FROM objects
-             WHERE scope_kind = 0 AND scope_id = ?1 AND object_type BETWEEN 2 AND 8
+             WHERE scope_kind = 0 AND scope_id = ?1
+               AND (object_type BETWEEN 2 AND 8 OR object_type = ?2)
              ORDER BY position",
         )?;
-        let rows = statement.query_map(params![account.0.to_vec()], |row| {
-            Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?))
-        })?;
+        let rows = statement.query_map(
+            params![
+                account.0.to_vec(),
+                refmd_protocol::sync::ObjectType::ScopedKeysDeliveryV2.value() as i64,
+            ],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?)),
+        )?;
         let mut objects = Vec::new();
         for row in rows {
             let (stored, bytes) = row?;
