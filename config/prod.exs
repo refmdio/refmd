@@ -7,17 +7,11 @@ import Config
 # before starting your production server.
 config :refmd, RefmdWeb.Endpoint, cache_static_manifest: "priv/static/cache_manifest.json"
 
-# Force using SSL in production. This also sets the "strict-security-transport" header,
-# known as HSTS. If you have a health check endpoint, you may want to exclude it below.
-# Note `:force_ssl` is required to be set at compile-time.
-config :refmd, RefmdWeb.Endpoint,
-  force_ssl: [
-    rewrite_on: [:x_forwarded_proto],
-    exclude: [
-      # paths: ["/health"],
-      hosts: ["localhost", "127.0.0.1"]
-    ]
-  ]
+# Force using SSL in production via the explicit `Plug.SSL` placement in
+# `RefmdWeb.Endpoint` (after `TrustedProxy`, `Health`, and `HostGuard`) so
+# health probes bypass SSL redirect and separate publication hosts keep their
+# own host on HTTP->HTTPS redirects.
+config :refmd, :force_ssl, true
 
 # Session cookies are sent over HTTPS only.
 config :refmd, :secure_cookies, true

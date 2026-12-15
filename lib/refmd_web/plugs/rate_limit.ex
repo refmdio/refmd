@@ -6,9 +6,9 @@ defmodule RefmdWeb.Plugs.RateLimit do
   address. Account lookups by email address are limited per client address,
   so that they cannot enumerate the users of a server quickly. A request over a limit receives 429 with `retry-after`.
 
-  Behind a reverse proxy, set `config :refmd, :behind_proxy, true` so that
-  the client address is the last entry of `x-forwarded-for`, which the proxy
-  appends.
+  Client addresses come from `conn.remote_ip`, which `RefmdWeb.Plugs.TrustedProxy`
+  rewrites from `x-forwarded-for` only when the real socket peer is in
+  `REFMD_TRUSTED_PROXIES`.
   """
 
   @behaviour Plug
@@ -24,6 +24,7 @@ defmodule RefmdWeb.Plugs.RateLimit do
     {"POST", "/login/password/reset"} => :sign_in,
     {"POST", "/register"} => :sign_in,
     {"POST", "/login/code"} => :sign_in,
+    {"POST", "/login/passkey/options"} => :sign_in,
     {"POST", "/login/passkey"} => :sign_in,
     {"POST", "/login/code/request"} => :mail,
     {"POST", "/api/invitations"} => :invitation,
@@ -34,7 +35,14 @@ defmodule RefmdWeb.Plugs.RateLimit do
     {"POST", "/api/account/email/confirm"} => :account_security,
     {"POST", "/api/account/delete/code"} => :account_mail,
     {"POST", "/api/account/delete"} => :account_security,
+    {"POST", "/api/dbsc/register"} => :dbsc,
+    {"POST", "/api/dbsc/refresh"} => :dbsc,
+    {"POST", "/api/socket-token"} => :token,
+    {"POST", "/api/publications"} => :publication_write,
+    {"POST", "/api/publications/withdraw"} => :publication_write,
+    {"POST", "/oauth/par"} => :oauth_par,
     {"POST", "/oauth/token"} => :token,
+    {"POST", "/oauth/revoke"} => :token,
     {"POST", "/api/guests"} => :guest,
     {"POST", "/api/guests/link"} => :guest,
     {"GET", "/api/accounts"} => :lookup,
@@ -47,8 +55,12 @@ defmodule RefmdWeb.Plugs.RateLimit do
     mail: {{@minute, 10}, {60 * @minute, 5}},
     account_security: {{@minute, 20}, nil},
     account_mail: {{@minute, 10}, nil},
+    dbsc: {{@minute, 60}, nil},
+    oauth_par: {{@minute, 30}, nil},
     token: {{@minute, 60}, nil},
     guest: {{@minute, 20}, nil},
+    publication_write: {{@minute, 30}, nil},
+    og_image: {{@minute, 60}, nil},
     # Members who may add members invite and look up many addresses at once;
     # each invited address receives at most five emails an hour.
     invitation: {{@minute, 100}, nil},
@@ -65,11 +77,14 @@ defmodule RefmdWeb.Plugs.RateLimit do
     # reach the same action as `/login/code`; limits use the segments too.
     path = "/" <> Enum.join(conn.path_info, "/")
 
-    case Map.fetch(@routes, {conn.method, path}) do
+    case route_class(conn.method, path, conn.path_info) do
       {:ok, class} -> limit(conn, class, path)
       :error -> conn
     end
   end
+
+  defp route_class("GET", _path, ["p", _slug, "og.png"]), do: {:ok, :og_image}
+  defp route_class(method, path, _segments), do: Map.fetch(@routes, {method, path})
 
   defp limit(conn, class, path) do
     {per_address, per_email} = Map.fetch!(@limits, class)
@@ -132,17 +147,9 @@ defmodule RefmdWeb.Plugs.RateLimit do
   end
 
   defp client_address(conn) do
-    forwarded =
-      if Application.get_env(:refmd, :behind_proxy, false) do
-        conn
-        |> get_req_header("x-forwarded-for")
-        |> Enum.flat_map(&String.split(&1, ","))
-        |> List.last()
-      end
-
-    case forwarded do
-      nil -> conn.remote_ip |> :inet.ntoa() |> to_string()
-      value -> String.trim(value)
-    end
+    conn.remote_ip
+    |> Attesto.IPAddress.unmap_ipv4()
+    |> :inet.ntoa()
+    |> to_string()
   end
 end

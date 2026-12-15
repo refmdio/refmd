@@ -41,11 +41,14 @@ The server reads its configuration from environment variables when it starts.
 | `REFMD_MAIL_FROM` | The sender address of login codes and invitations |
 | `REFMD_STORAGE_DIR` | The attachment directory, `/var/lib/refmd/storage` by default |
 | `REFMD_S3_ENDPOINT`, `REFMD_S3_BUCKET`, `REFMD_S3_REGION`, `REFMD_S3_PREFIX`, `REFMD_S3_ACCESS_KEY_ID`, `REFMD_S3_SECRET_ACCESS_KEY` | An S3-compatible bucket for attachments, used instead of the directory when `REFMD_S3_BUCKET` is set; the region is `us-east-1` by default |
-| `REFMD_PUBLICATION_URL` | A separate origin, such as `https://pages.example.com`, from which published pages are served; it must reach the same server |
+| `REFMD_PUBLICATION_URL` | A separate origin (ideally a separate site / eTLD+1), such as `https://pages.example.net`, from which published pages are served; it must reach the same server. When set to a host distinct from `PHX_HOST`, `HostGuard` restricts that host to `/p/*`, `/robots.txt`, and `/favicon.ico` and refuses `/p/*` on `PHX_HOST` |
+| `REFMD_ALLOWED_HOSTS` | Optional comma-separated list of additional HTTP `Host` values accepted by `HostGuard` (besides `PHX_HOST` and `REFMD_PUBLICATION_URL`) |
 | `REFMD_TRASH_RETENTION_DAYS`, `REFMD_HISTORY_RETENTION_DAYS` | Bounds and default of the retention periods that workspaces choose, as `MIN:MAX:DEFAULT`; `1:365:30` and `1:3650:365` by default |
 | `REFMD_WORKSPACE_QUOTA_MB`, `REFMD_ACCOUNT_QUOTA_MB` | Storage quotas per workspace and per account, in mebibytes; unlimited when unset (synchronization, section 13). Everything stored in a workspace, by any member or guest, counts toward the quota of the account that created it |
 | `REFMD_MAX_ATTACHMENT_MB` | Maximum size of a single attachment in mebibytes; `100` (100 MiB) by default. Advertised to clients via `GET /api/server` (`limits.attachment_bytes`) |
-| `REFMD_BEHIND_PROXY` | `true` when a reverse proxy appends the client address to `x-forwarded-for`, which rate limits then use |
+| `REFMD_TRUSTED_PROXIES` | Comma-separated CIDR blocks or IPs of reverse proxies trusted to supply `X-Forwarded-Proto` and `X-Forwarded-For` (fail-closed when unset; supports `loopback` and `private` presets). Governs SSL detection, rate limiting, and OAuth/DPoP transport checks uniformly |
+| `REFMD_BEHIND_PROXY` | Legacy compatibility flag (`true`/`1`): when `REFMD_TRUSTED_PROXIES` is unset, falls back to the `private` CIDR preset (loopback + RFC 1918 / RFC 6598 / RFC 4193) rather than trusting public IPs. Prefer setting `REFMD_TRUSTED_PROXIES` explicitly |
+| `REFMD_PUBLIC_READYZ` | Set to `true` (or `1`) to expose `GET /readyz` to non-private peers (by default `/readyz` answers only loopback and private network probes) |
 | `DNS_CLUSTER_QUERY`, `REFMD_CLUSTER_STRATEGY`, `RELEASE_COOKIE`, `REFMD_NODE_ADDRESS` | Clustering of application nodes (section 4); set `REFMD_CLUSTER_STRATEGY=postgres` (or `DNS_CLUSTER_QUERY=postgres`) when headless DNS is unavailable |
 | `POOL_SIZE` | Database connections, 10 by default |
 
@@ -153,3 +156,29 @@ storage. Opening an account from the browser's storage without a connection
 does not work yet (requirements, section 3). A reverse proxy
 must serve `/sw.js` from the same origin as the client, without rewriting its
 path.
+
+## 9. Public HTTP Surface and Reverse Proxy Hardening
+
+Ready-to-adapt reverse proxy templates live under `deploy/proxy/` (`Caddyfile`,
+`nginx.conf`, and `traefik.yaml`). When publishing RefMD on a public domain:
+
+- **Health checks**: `GET /healthz` (liveness, no database query) and
+  `GET /readyz` (readiness, `SELECT 1` against PostgreSQL) bypass `HostGuard`
+  and HTTPS redirects so container orchestrator probes hitting the Pod IP over
+  plain HTTP succeed. `/readyz` responds only to loopback and private network
+  peers by default (`404` from public IPs).
+- **Trusted proxies**: Set `REFMD_TRUSTED_PROXIES` to the exact CIDR or IP of
+  your reverse proxy (or `loopback` / `private`). Untrusted peers cannot spoof
+  `X-Forwarded-Proto` or `X-Forwarded-For`.
+- **Host validation and separate publication origin**: `HostGuard` rejects
+  malformed or unrecognized `Host` headers (`421`). When `REFMD_PUBLICATION_URL`
+  is set to a different host than `PHX_HOST`, the publication host serves only
+  `/p/*`, `/robots.txt`, and `/favicon.ico`, while `/p/*` is refused on
+  `PHX_HOST`. Use a separate eTLD+1 domain for `REFMD_PUBLICATION_URL` when you
+  want a separate browser SameSite cookie boundary.
+- **Large ML-DSA-87 headers**: Native and CLI clients send post-quantum DPoP
+  proofs (~10 KiB) in HTTP headers. Nginx deployments must set
+  `large_client_header_buffers 4 32k;` and `client_max_body_size 16m;`.
+- **OAuth callback URLs**: Configure external IdP callbacks as
+  `https://<PHX_HOST>/auth/user/oidc/callback` and
+  `https://<PHX_HOST>/auth/user/github/callback`.

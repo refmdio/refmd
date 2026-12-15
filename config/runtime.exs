@@ -153,33 +153,115 @@ if config_env() == :prod and
       redirect_uri: System.fetch_env!("REFMD_GITHUB_REDIRECT_URI")
   end
 
-  # Behind a reverse proxy, rate limits use the address it appends to
-  # x-forwarded-for.
-  behind_proxy? = System.get_env("REFMD_BEHIND_PROXY") in ~w(true 1)
-  config :refmd, :behind_proxy, behind_proxy?
+  # Trusted reverse-proxy CIDRs governing `x-forwarded-proto` and
+  # `x-forwarded-for` across `TrustedProxy`, `RateLimit`, and `AttestoPhoenix`.
+  #
+  # - When `REFMD_TRUSTED_PROXIES` is set, only those CIDRs / IPs (or the
+  #   `loopback` / `private` presets) are trusted.
+  # - When `REFMD_TRUSTED_PROXIES` is unset and legacy `REFMD_BEHIND_PROXY=true`
+  #   is set, loopback and RFC 1918 / RFC 6598 / RFC 4193 private networks are
+  #   trusted (never arbitrary public IPs).
+  # - When neither is set, no proxy headers are trusted (fail-closed).
+  loopback_cidrs = ["127.0.0.0/8", "::1/128"]
 
-  # RefMD's Bandit listener serves plain HTTP behind TLS termination (matching
-  # `force_ssl: [rewrite_on: [:x_forwarded_proto]]` in config/prod.exs), so
-  # AttestoPhoenix must trust X-Forwarded-Proto unless restricted via
-  # REFMD_TRUSTED_PROXIES.
+  private_cidrs = [
+    "127.0.0.0/8",
+    "::1/128",
+    "10.0.0.0/8",
+    "172.16.0.0/12",
+    "192.168.0.0/16",
+    "100.64.0.0/10",
+    "fc00::/7"
+  ]
+
+  expand_proxy_entry = fn entry ->
+    case String.downcase(entry) do
+      "loopback" ->
+        loopback_cidrs
+
+      "private" ->
+        private_cidrs
+
+      _ ->
+        if String.contains?(entry, "/") do
+          [entry]
+        else
+          cleaned = entry |> String.trim_leading("[") |> String.trim_trailing("]")
+
+          case :inet.parse_strict_address(String.to_charlist(cleaned)) do
+            {:ok, {_a, _b, _c, _d} = ipv4} ->
+              ["#{:inet.ntoa(ipv4)}/32"]
+
+            {:ok, ipv6} ->
+              ["#{:inet.ntoa(ipv6)}/128"]
+
+            {:error, _} ->
+              raise ArgumentError, "invalid REFMD_TRUSTED_PROXIES entry #{inspect(entry)}"
+          end
+        end
+    end
+  end
+
+  behind_proxy? = System.get_env("REFMD_BEHIND_PROXY") in ~w(true 1)
+
   trusted_proxies =
     case System.get_env("REFMD_TRUSTED_PROXIES") do
-      nil ->
-        [:any]
-
-      "" ->
-        [:any]
-
-      raw ->
+      raw when is_binary(raw) and raw != "" ->
         raw
         |> String.split(",", trim: true)
         |> Enum.map(&String.trim/1)
         |> Enum.reject(&(&1 == ""))
+        |> Enum.flat_map(expand_proxy_entry)
+        |> Enum.uniq()
+
+      _ ->
+        if behind_proxy?, do: private_cidrs, else: []
     end
+
+  config :refmd, :trusted_proxies, trusted_proxies
+  config :refmd, :behind_proxy, trusted_proxies != []
 
   # The OAuth authorization server signs access tokens with an ML-DSA-87 key,
   # given as an RFC 9964 private AKP JWK (see `mix refmd.gen.oauth_key`).
   host = System.get_env("PHX_HOST") || "example.com"
+
+  publication_url = System.get_env("REFMD_PUBLICATION_URL")
+
+  publication_host =
+    with url when is_binary(url) and url != "" <- publication_url,
+         %URI{host: pub_host} when is_binary(pub_host) and pub_host != "" <- URI.parse(url) do
+      [pub_host]
+    else
+      _ -> []
+    end
+
+  extra_hosts =
+    case System.get_env("REFMD_ALLOWED_HOSTS") do
+      raw when is_binary(raw) and raw != "" ->
+        raw
+        |> String.split(",", trim: true)
+        |> Enum.map(&String.trim/1)
+        |> Enum.reject(&(&1 == ""))
+
+      _ ->
+        []
+    end
+
+  local_aliases =
+    if String.downcase(host) in ["localhost", "127.0.0.1"],
+      do: ["localhost", "127.0.0.1", "::1"],
+      else: []
+
+  allowed_hosts =
+    ([host] ++ local_aliases ++ publication_host ++ extra_hosts)
+    |> Enum.map(&String.downcase/1)
+    |> Enum.uniq()
+
+  config :refmd, :allowed_hosts, allowed_hosts
+
+  if System.get_env("REFMD_PUBLIC_READYZ") in ~w(true 1) do
+    config :refmd, :public_readyz, true
+  end
 
   config :refmd, AttestoPhoenix.Config,
     issuer: "https://#{host}",

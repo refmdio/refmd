@@ -23,17 +23,18 @@ defmodule Refmd.Accounts.EmailChange do
       String.downcase(target) == String.downcase(current) ->
         {:error, :same_email}
 
-      email_in_use?(target) ->
-        {:error, :email_taken}
-
       true ->
         key = "email_change:" <> String.downcase(current)
 
         case Refmd.RateLimit.hit(key, 600_000, 5) do
           {:allow, _} ->
-            with {:ok, code} <- LoginCodes.issue(target, :email_change) do
-              Email.email_change_code(target, code) |> Refmd.Mailer.deliver()
-              :ok
+            if email_in_use?(target) do
+              {:error, :email_taken}
+            else
+              with {:ok, code} <- LoginCodes.issue(target, :email_change) do
+                Email.email_change_code(target, code) |> Refmd.Mailer.deliver()
+                :ok
+              end
             end
 
           {:deny, _} ->

@@ -25,6 +25,21 @@ defmodule RefmdWeb.Router do
     plug :fetch_session
     plug :load_current_user
     plug RefmdWeb.Plugs.ApiUser
+    plug RefmdWeb.Plugs.ApiCsrf, format: :json
+  end
+
+  # Binary attachment chunk uploads/downloads (`application/octet-stream`).
+  pipeline :api_binary do
+    plug :fetch_session
+    plug :load_current_user
+    plug RefmdWeb.Plugs.ApiUser
+    plug RefmdWeb.Plugs.ApiCsrf, format: :binary
+  end
+
+  # Guard for trailing deep links (`/:workspace`, `/:workspace/:document`) so
+  # non-ID unknown paths return 404 before `:browser` runs `accepts(["html"])`.
+  pipeline :deep_link do
+    plug RefmdWeb.Plugs.DeepLinkGuard
   end
 
   # The pages that load the web client.
@@ -153,6 +168,15 @@ defmodule RefmdWeb.Router do
     post "/publications/status", PublicationController, :status
     get "/workspaces/:workspace/publications", PublicationController, :list
 
+    get "/accounts", ApiController, :lookup_account
+    get "/invitations", InvitationController, :index
+    post "/invitations", InvitationController, :create
+    post "/invitations/resend", InvitationController, :resend
+  end
+
+  scope "/api", RefmdWeb do
+    pipe_through :api_binary
+
     put "/workspaces/:workspace/attachments/:attachment/chunks/:index",
         AttachmentController,
         :put_chunk
@@ -160,11 +184,6 @@ defmodule RefmdWeb.Router do
     get "/workspaces/:workspace/attachments/:attachment/chunks/:index",
         AttachmentController,
         :get_chunk
-
-    get "/accounts", ApiController, :lookup_account
-    get "/invitations", InvitationController, :index
-    post "/invitations", InvitationController, :create
-    post "/invitations/resend", InvitationController, :resend
   end
 
   # Enable LiveDashboard and Swoosh mailbox preview in development
@@ -192,14 +211,20 @@ defmodule RefmdWeb.Router do
   use AttestoPhoenix.Router
 
   scope "/" do
-    attesto_routes(pipeline: :attesto_phoenix_config)
+    attesto_routes(
+      pipeline: :attesto_phoenix_config,
+      openid_configuration: false,
+      userinfo: false,
+      introspection: false
+    )
   end
 
   # Deep links to workspaces and documents (`/:workspace`, `/:workspace/:document`).
-  # Matched last so all server routes take precedence, and validated in
-  # `PageController` to reject unknown paths (like `/.env`) with 404.
+  # Matched last so all server routes take precedence, and guarded before
+  # `:browser` so unknown paths (like `/.env` or unknown JSON endpoints) return
+  # 404 rather than 406.
   scope "/", RefmdWeb do
-    pipe_through [:browser, :client]
+    pipe_through [:deep_link, :browser, :client]
 
     get "/:workspace", PageController, :workspace
     get "/:workspace/:document", PageController, :document

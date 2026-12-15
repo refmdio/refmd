@@ -22,7 +22,18 @@ defmodule RefmdWeb.Plugs.Isolation do
 
   @impl true
   def call(%Plug.Conn{path_info: [first | _]} = conn, _opts)
-      when first in ["p", "login", "register", "logout", "auth", "oauth"],
+      when first in [
+             "p",
+             "login",
+             "register",
+             "logout",
+             "auth",
+             "oauth",
+             ".well-known",
+             "_refmd",
+             "healthz",
+             "readyz"
+           ],
       do: conn
 
   def call(conn, _opts) do

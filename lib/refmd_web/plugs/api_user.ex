@@ -14,7 +14,9 @@ defmodule RefmdWeb.Plugs.ApiUser do
   def init(opts), do: opts
 
   @impl true
-  def call(%{assigns: %{current_user: %Refmd.Accounts.User{}}} = conn, _opts), do: conn
+  def call(%{assigns: %{current_user: %Refmd.Accounts.User{}}} = conn, _opts) do
+    assign(conn, :api_auth_method, :cookie)
+  end
 
   def call(conn, _opts) do
     case get_req_header(conn, "authorization") do
@@ -27,7 +29,9 @@ defmodule RefmdWeb.Plugs.ApiUser do
       _present ->
         case RefmdWeb.OAuth.authenticate_api_conn(conn) do
           {:ok, conn, user} ->
-            assign(conn, :current_user, user)
+            conn
+            |> assign(:current_user, user)
+            |> assign(:api_auth_method, :oauth_dpop)
 
           {:halt, conn} ->
             conn

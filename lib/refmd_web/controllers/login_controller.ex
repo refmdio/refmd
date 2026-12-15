@@ -167,6 +167,17 @@ defmodule RefmdWeb.LoginController do
       {:error, :forbidden} ->
         failed(conn, gettext("Registration with a password is not available."), ~p"/register")
 
+      {:error, %Ecto.Changeset{} = changeset} ->
+        if email_already_taken_only?(changeset) do
+          # Avoid revealing whether a confirmed account already exists for
+          # this address: redirect identically to a fresh registration.
+          conn
+          |> put_flash(:info, gettext("Enter the code we sent to confirm your email address."))
+          |> redirect(to: ~p"/login/code?#{%{email: email}}")
+        else
+          failed(conn, registration_error(changeset), ~p"/register?#{%{email: email}}")
+        end
+
       {:error, error} ->
         failed(conn, registration_error(error), ~p"/register?#{%{email: email}}")
     end
@@ -224,6 +235,12 @@ defmodule RefmdWeb.LoginController do
   defp failed(conn, message, path \\ ~p"/login") do
     conn |> put_flash(:error, message) |> redirect(to: path)
   end
+
+  defp email_already_taken_only?(%Ecto.Changeset{errors: [{:email, {_msg, opts}}]}) do
+    Keyword.get(opts, :constraint) == :unique
+  end
+
+  defp email_already_taken_only?(_), do: false
 
   # Messages for people, never echoing what they typed.
   defp registration_error(%Ecto.Changeset{errors: errors}) do

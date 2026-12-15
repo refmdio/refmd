@@ -19,6 +19,8 @@ defmodule RefmdWeb.Plugs.Locale do
   import Plug.Conn
 
   @cookie "refmd_locale"
+  @secure_cookie Application.compile_env(:refmd, :secure_cookies, false)
+  @skipped_prefixes ~w(api _refmd .well-known healthz readyz)
 
   # Each language's name in that language.
   @names %{"en" => "English", "ja" => "日本語"}
@@ -33,6 +35,9 @@ defmodule RefmdWeb.Plugs.Locale do
   def init(opts), do: opts
 
   @impl true
+  def call(%Plug.Conn{path_info: [first | _]} = conn, _opts) when first in @skipped_prefixes,
+    do: conn
+
   def call(conn, _opts) do
     conn = fetch_cookies(conn)
     cookie_locale = supported(conn.cookies[@cookie])
@@ -40,7 +45,8 @@ defmodule RefmdWeb.Plugs.Locale do
     {locale, chosen, conn} =
       case conn.query_params do
         %{"locale" => "system"} ->
-          {accepted(conn) || "en", "system", delete_resp_cookie(conn, @cookie)}
+          {accepted(conn) || "en", "system",
+           delete_resp_cookie(conn, @cookie, same_site: "Lax", secure: @secure_cookie)}
 
         %{"locale" => requested} when is_binary(requested) ->
           case supported(requested) do
@@ -51,7 +57,8 @@ defmodule RefmdWeb.Plugs.Locale do
               {locale, locale,
                put_resp_cookie(conn, @cookie, locale,
                  max_age: 365 * 24 * 60 * 60,
-                 same_site: "Lax"
+                 same_site: "Lax",
+                 secure: @secure_cookie
                )}
           end
 
