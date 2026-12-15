@@ -382,8 +382,30 @@ impl Engine {
         };
         if view.is_v2() {
             // In v2 DAG mode, concurrent entries merge via state resolution
-            // without linear sequence conflicts.
-            return Ok(Vec::new());
+            // without linear sequence conflicts. Drop any superseded
+            // ProtocolUpgrade queued before another device upgraded first.
+            let mut results = Vec::new();
+            for item in outbox::pending(self.store().connection(), Scope::Workspace(workspace))? {
+                let is_protocol_upgrade = item.intent.is_none()
+                    && item.submission.objects.first().is_some_and(|object| {
+                        matches!(
+                            object.parse(),
+                            Ok(AnyObject::AuthorizationEntryV2(entry))
+                                if matches!(
+                                    entry.tbs.operation,
+                                    refmd_protocol::federation::OperationV2::ReplaceWorkspaceKey(
+                                        ref replace
+                                    ) if replace.reason
+                                        == refmd_protocol::federation::KeyReplacementReasonV2::ProtocolUpgrade
+                                )
+                        )
+                    });
+                if is_protocol_upgrade {
+                    outbox::remove(self.store().connection(), item.id)?;
+                    results.push(Rebuilt::AlreadyStored);
+                }
+            }
+            return Ok(results);
         }
         let Some(legacy) = view.frozen_legacy_v1() else {
             return Ok(Vec::new());

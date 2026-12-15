@@ -403,7 +403,38 @@ impl Engine {
         Ok(workspace)
     }
 
-    /// Ensures a workspace is in v2 mode when the server advertises `"dag_v2"`.
+    /// Automatically upgrades an eligible legacy v1 workspace to v2 once a
+    /// full device has caught up with the server and refreshed member account
+    /// logs, without waiting for a manual user edit.
+    ///
+    /// Returns `Ok(true)` if a `ProtocolUpgrade` submission was queued to the
+    /// outbox, or `Ok(false)` if the workspace is already v2, not eligible, or
+    /// waiting on pending local changes / missing account logs.
+    pub fn upgrade_workspace_if_ready(
+        &mut self,
+        workspace: Id,
+        created: Timestamp,
+    ) -> Result<bool, Error> {
+        if !self.server_dag_v2()
+            || !self.is_full_device()?
+            || self.has_outbox(Scope::Workspace(workspace))?
+            || self.refuse_if_forked(Some(workspace), None).is_err()
+        {
+            return Ok(false);
+        }
+        let Some(view) = self.workspace(&workspace) else {
+            return Ok(false);
+        };
+        if view.is_v2()
+            || view.current_state().deleted
+            || view.current_state().needs_key_replacement
+        {
+            return Ok(false);
+        }
+        let upgraded = self.ensure_workspace_v2(workspace, created)?.is_some();
+        Ok(upgraded)
+    }
+
     /// Ensures a workspace is in v2 DAG mode when the server advertises `"dag_v2"`.
     ///
     /// - If already v2 (or has a queued v2 create/upgrade), returns its active v2
@@ -3883,5 +3914,64 @@ mod tests {
                 .map(Vec::as_slice),
             Some(b"scoped-bot-bytes".as_slice())
         );
+    }
+
+    #[test]
+    fn upgrade_workspace_if_ready_upgrades_on_sync_and_clears_concurrent_race() {
+        let mut server = LocalServer::default();
+        let mut alice = fresh_engine();
+        let mut bob = fresh_engine();
+        alice.create_account(1).unwrap();
+        let bob_id = bob.create_account(1).unwrap().account;
+        alice.set_server_dag_v2(false).unwrap();
+        bob.set_server_dag_v2(false).unwrap();
+        server.sync(&mut alice).unwrap();
+        server.sync(&mut bob).unwrap();
+
+        let ws = alice.create_workspace("Auto Upgrade", 2).unwrap();
+        server.sync(&mut alice).unwrap();
+        for rec in server.account_records(bob_id) {
+            alice.add_account_record(bob_id, &rec).unwrap();
+        }
+        let editor = alice
+            .roles(ws)
+            .unwrap()
+            .into_iter()
+            .find(|(_, name, _)| name == "Editor")
+            .unwrap()
+            .0;
+        alice
+            .change_members(
+                ws,
+                Intent::AddMember {
+                    account: bob_id,
+                    role: editor,
+                },
+                3,
+            )
+            .unwrap();
+        server.sync(&mut alice).unwrap();
+        server.sync(&mut bob).unwrap();
+        assert!(!alice.workspace(&ws).unwrap().is_v2());
+        assert!(!bob.workspace(&ws).unwrap().is_v2());
+
+        // Server advertises dag_v2; both devices queue ProtocolUpgrade on sync.
+        alice.set_server_dag_v2(true).unwrap();
+        bob.set_server_dag_v2(true).unwrap();
+        assert!(alice.upgrade_workspace_if_ready(ws, 4).unwrap());
+        assert!(bob.upgrade_workspace_if_ready(ws, 4).unwrap());
+
+        // Alice wins the race; Bob catches up and rebuild_stale silently drops
+        // Bob's now-redundant ProtocolUpgrade submission.
+        server.sync(&mut alice).unwrap();
+        assert!(alice.workspace(&ws).unwrap().is_v2());
+        assert!(!alice.upgrade_workspace_if_ready(ws, 5).unwrap());
+
+        server.catch_up(&mut bob, Scope::Workspace(ws)).unwrap();
+        assert!(bob.workspace(&ws).unwrap().is_v2());
+        let rebuilt = bob.rebuild_stale(ws, 6).unwrap();
+        assert_eq!(rebuilt, vec![crate::Rebuilt::AlreadyStored]);
+        assert!(!bob.has_outbox(Scope::Workspace(ws)).unwrap());
+        assert!(bob.active_workspace_key_v2(ws).unwrap().is_some());
     }
 }

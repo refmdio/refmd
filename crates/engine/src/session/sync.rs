@@ -654,6 +654,12 @@ async fn handle(
             if let Scope::Workspace(workspace) = scope {
                 let changes = refresh_principals(context, client, joined, workspace).await?;
                 context.changed(changes);
+                if context
+                    .engine()?
+                    .upgrade_workspace_if_ready(workspace, now())?
+                {
+                    flush_scope(context, client, joined, scope).await?;
+                }
             } else {
                 enrollment_prompts(context, client, joined).await?;
                 let backfilled = context.engine()?.backfill_synced_preferences()?;
