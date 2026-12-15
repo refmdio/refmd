@@ -2,9 +2,14 @@ defmodule RefmdWeb.Plugs.AppSecurity do
   @moduledoc """
   The content security policy of the pages that load the web client, `/` and
   `/s/*`. The client renders everything itself, so the pages run only the
-  server's own scripts and WebAssembly, contact only the server, and cannot
-  be framed. A link in a document therefore cannot run script in this origin,
-  where the client's keys live.
+  server's own scripts and WebAssembly, load images only from same-origin or
+  local data/blob URLs, and cannot be framed. A link in a document therefore
+  cannot run script in this origin, where the client's keys live.
+
+  `connect-src` allows `https:` so the web client can install and update
+  plugins/themes from HTTPS URLs and run plugin `network.fetch` calls to
+  CORS-enabled external origins under the capability model (`docs/plugins.md`,
+  threat model C10).
 
   With code reloading in development, Rekindle's development runtime, which
   uses inline styles, is allowed as well.
@@ -51,7 +56,7 @@ defmodule RefmdWeb.Plugs.AppSecurity do
           "default-src 'none'",
           "script-src 'self' 'wasm-unsafe-eval'",
           "worker-src 'self'",
-          "connect-src 'self' #{sockets}#{relay_connect}",
+          "connect-src 'self' https: #{sockets}#{relay_connect}",
           if(development?, do: "style-src 'self' 'unsafe-inline'", else: "style-src 'self'"),
           "img-src 'self' data: blob:",
           "font-src 'self' data:",

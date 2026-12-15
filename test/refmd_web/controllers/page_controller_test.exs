@@ -17,6 +17,7 @@ defmodule RefmdWeb.PageControllerTest do
     conn = get(conn, ~p"/")
     [policy] = get_resp_header(conn, "content-security-policy")
     assert policy =~ "script-src 'self' 'wasm-unsafe-eval';"
+    assert policy =~ "connect-src 'self' https: "
     assert policy =~ "frame-ancestors 'none'"
     refute policy =~ "unsafe-inline';" and policy =~ "script-src 'self' 'unsafe-inline'"
 
