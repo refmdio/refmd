@@ -19,7 +19,6 @@ defmodule RefmdWeb.Plugs.RateLimit do
 
   # {method, path, class}
   @routes %{
-    {"POST", "/login/continue"} => :mail,
     {"POST", "/login/password"} => :sign_in,
     {"POST", "/login/password/reset/request"} => :mail,
     {"POST", "/login/password/reset"} => :sign_in,
@@ -85,6 +84,11 @@ defmodule RefmdWeb.Plugs.RateLimit do
   end
 
   defp route_class("GET", _path, ["p", _slug, "og.png"]), do: {:ok, :og_image}
+
+  defp route_class("POST", "/login/continue", _segments) do
+    if Refmd.Accounts.Config.enabled?(:password), do: {:ok, :sign_in}, else: {:ok, :mail}
+  end
+
   defp route_class(method, path, _segments), do: Map.fetch(@routes, {method, path})
 
   defp limit(conn, class, path) do
