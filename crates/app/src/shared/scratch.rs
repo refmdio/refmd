@@ -319,4 +319,32 @@ mod tests {
         assert!(live.contains(fresh_id));
         assert!(live.contains(sticky_id));
     }
+
+    #[test]
+    fn scratch_remaining_label_interpolates_placeholders() {
+        let now = 1_700_000_000_000u64;
+        let id = next_scratch_id(now);
+        for (ttl, expected_num) in [
+            (ScratchTtl::OneHour, "1"),
+            (ScratchTtl::OneDay, "1"),
+            (ScratchTtl::SevenDays, "7"),
+        ] {
+            let note = ScratchNote {
+                id,
+                title: String::new(),
+                body: String::new(),
+                ttl,
+                updated_at_ms: now,
+            };
+            let label = note.remaining_label(now);
+            assert!(
+                !label.contains('{') && !label.contains('}'),
+                "uninterpolated placeholder in {label:?}"
+            );
+            assert!(
+                label.contains(expected_num),
+                "expected {expected_num} in {label:?}"
+            );
+        }
+    }
 }
