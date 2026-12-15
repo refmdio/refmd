@@ -394,7 +394,7 @@ defmodule Refmd.Sync.ScopeServer do
 
       # V2 control-plane objects and S2S-replicated AccountRecords are exempt
       # from storage quota refusal so quota pressure can never cause
-      # authorization/key split-brain (`design_spec.md` §3.4).
+      # authorization/key split-brain.
       control_types = ObjectType.control_plane_types()
 
       quota_bytes =

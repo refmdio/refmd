@@ -1,8 +1,8 @@
-//! Engine support for Matrix-style decentralized E2EE federation (Phase 3):
+//! Engine support for decentralized E2EE federation:
 //! - Signed `HomeServerRecord` emission on opt-in handle setup
 //! - Stage-1 `FederatedInvite` creation and Stage-2 `AcceptInvite` entry signing
 //! - Content-addressed v2 key storage (`workspace_keys_v2`, `resource_keys_v2`)
-//!   with poisoned-key quarantine (`design_spec.md` §2.1)
+//!   with poisoned-key quarantine
 //! - Persistent `ResourceTrashEvent` and `ResourcePurgeTombstone` creation
 //! - Stale-branch / eclipse warning persistence (`federation_warnings`)
 
@@ -28,7 +28,7 @@ use crate::{Engine, Error, Scope};
 /// Parsed invite destination from user input (UI / CLI).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InviteTarget {
-    /// A federated Matrix-style handle (`@localpart:server_name`).
+    /// A federated handle (`@localpart:server_name`).
     FederatedHandle(FederatedHandle),
     /// A same-server email address.
     Email(String),

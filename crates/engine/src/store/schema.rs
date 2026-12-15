@@ -329,7 +329,7 @@ pub(super) fn prepare(connection: &mut Connection) -> Result<(), StoreError> {
             transaction.execute_batch(V2_FEDERATION_TABLES_SQL)?;
             // If a previous v1 client silently skipped unknown v2 objects via
             // `ObjectBatch::decode_lossy`, reset cursors back to 0 so the v2
-            // client re-syncs all skipped objects cleanly (`design_spec.md` §2.4).
+            // client re-syncs all skipped objects cleanly.
             let had_skipped: bool = transaction
                 .query_row(
                     "SELECT count(*) > 0 FROM settings WHERE name LIKE 'skipped-objects%'",

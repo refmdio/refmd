@@ -1,4 +1,4 @@
-//! Unified federated workspace view (Plan Y single runtime engine).
+//! Unified federated workspace view (single runtime engine).
 //!
 //! Supports:
 //! - Native v2 Content-Addressed Key DAG workspaces (`create_v2`).

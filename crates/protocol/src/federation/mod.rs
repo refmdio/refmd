@@ -1,5 +1,5 @@
 //! Decentralized full-mesh federation and Content-Addressed Key DAG
-//! structures, state resolution, and S2S authentication (Phase 2).
+//! structures, state resolution, and S2S authentication.
 //!
 //! Legacy v1 structures remain frozen and read-only for transparent migration
 //! of existing workspaces; all new writes use the v2 DAG and `refmd.v2.*`
@@ -141,7 +141,7 @@ pub fn is_valid_handle_localpart(localpart: &str) -> bool {
     !RESERVED_LOCALPARTS.contains(&localpart)
 }
 
-/// A parsed Matrix-style federated user handle: `@localpart:server_name`.
+/// A parsed federated user handle: `@localpart:server_name`.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct FederatedHandle {
     pub localpart: String,

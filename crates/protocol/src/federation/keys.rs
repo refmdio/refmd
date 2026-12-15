@@ -1276,7 +1276,7 @@ pub struct MemberProfileContentV2 {
 pub type MemberProfileV2 = Signed<MemberProfileContentV2>;
 
 /// Unsigned ephemeral presence message for v2 content-addressed resource keys
-/// (also used by Phase 4 cross-server Presence EDU relay).
+/// (also used by cross-server Presence EDU relay).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PresenceContextV2 {
     pub workspace: Id,

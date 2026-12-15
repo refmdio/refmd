@@ -34,7 +34,7 @@ pub const RETRY_DELAYS: [Duration; 6] = [
 
 /// Protocol capabilities advertised by this client on workspace join.
 /// `dag_v2` is intentionally omitted until the client's local engine adopts
-/// `FederatedWorkspaceView` (`design_spec.md` §2.4).
+/// `FederatedWorkspaceView`.
 pub const CLIENT_CAPABILITIES: [&str; 2] = ["federation_v1", "presence_v2"];
 
 /// A failure of the connection.

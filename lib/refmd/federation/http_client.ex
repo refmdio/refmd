@@ -1,6 +1,6 @@
 defmodule Refmd.Federation.HttpClient do
   @moduledoc """
-  SSRF-hardened outbound HTTP client for Matrix-style S2S federation.
+  SSRF-hardened outbound HTTP client for S2S federation.
 
   Built on `Attesto.OutboundTarget` + `Attesto.PinnedHTTP`, backed by supervised
   ETS tables owned by `Refmd.Federation.State`:

@@ -50,7 +50,7 @@ defmodule RefmdWeb.WorkspaceChannel do
   end
 
   # Prevents v1 clients from joining a v2 DAG workspace and corrupting their
-  # local cursor via `ObjectBatch::decode_lossy` (`design_spec.md` §2.4).
+  # local cursor via `ObjectBatch::decode_lossy`.
   defp check_client_capabilities(_workspace, :creating, _params), do: :ok
 
   defp check_client_capabilities(workspace, :joined, params) do
@@ -80,7 +80,7 @@ defmodule RefmdWeb.WorkspaceChannel do
   # removed its account, from its cursor, if its account was a member there
   # (`docs/sync.md`, section 4.1); anyone else is refused without more.
   # Also serves 30-day removal proofs when the last local member left and the
-  # workspace's local objects were hard-deleted (`design_spec.md` §3.4).
+  # workspace's local objects were hard-deleted.
   defp refusal(workspace, account, cursor) do
     case Refmd.Sync.Removal.after_cursor(workspace, account, cursor) do
       {entries, accounts} ->

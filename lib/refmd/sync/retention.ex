@@ -148,7 +148,7 @@ defmodule Refmd.Sync.Retention do
   defp ready_for_deleted_cleanup?(workspace, true, now) do
     # Enforce the 24-hour deferred grace window for v2 federated workspaces so
     # periodic retention never wipes content before a concurrent higher-tier
-    # RemoveMember can arrive and reverse DeleteWorkspace (`design_spec.md` §2.3).
+    # RemoveMember can arrive and reverse DeleteWorkspace.
     grace_cutoff = DateTime.add(now, -@day_ms, :millisecond)
     auth_types = ObjectType.authorization_types()
 

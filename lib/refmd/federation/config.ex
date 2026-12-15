@@ -1,6 +1,6 @@
 defmodule Refmd.Federation.Config do
   @moduledoc """
-  Runtime configuration and policy checks for Matrix-style decentralized E2EE
+  Runtime configuration and policy checks for decentralized E2EE
   federation (`Refmd.Federation`).
   """
 

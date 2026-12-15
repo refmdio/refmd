@@ -712,7 +712,7 @@ defmodule Refmd.Federation.Sync do
 
   @doc """
   Manifest-verified on-demand S2S attachment chunk fetch from participating peer
-  servers (`design_spec.md` §3.4).
+  servers.
 
   1. Looks up the stored `AttachmentManifest` / `AttachmentManifestV2` for
      `(workspace, attachment)` — rejects unknown attachments or out-of-range

@@ -1,6 +1,6 @@
 defmodule RefmdWeb.WellKnownController do
   @moduledoc """
-  Public Matrix-style `.well-known` discovery endpoints for RefMD federation
+  Public `.well-known` discovery endpoints for RefMD federation
   (`/.well-known/refmd/server` and `/.well-known/refmd/client`).
 
   Served with `Access-Control-Allow-Origin: *` and excluded from COEP/CORP

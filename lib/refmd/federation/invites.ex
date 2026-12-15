@@ -1,6 +1,6 @@
 defmodule Refmd.Federation.Invites do
   @moduledoc """
-  Two-stage consent-first federated invitations (`design_spec.md` §3.3).
+  Two-stage consent-first federated invitations.
 
   - **Stage 1 (`send_invite` / `receive_invite`)**: Off-DAG signed
     `FederatedInvite` verified against the inviter's account log and workspace

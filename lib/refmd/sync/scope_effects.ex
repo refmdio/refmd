@@ -87,7 +87,7 @@ defmodule Refmd.Sync.ScopeEffects do
       if view_state.deleted do
         # Federated v2 workspaces defer physical content wipe by 24h so a
         # concurrent higher-tier RemoveMember reversing DeleteWorkspace cannot
-        # destroy data (`design_spec.md` §2.3).
+        # destroy data.
         schedule_in = if view_state.is_v2, do: 24 * 60 * 60, else: 0
 
         %{

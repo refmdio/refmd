@@ -1,5 +1,5 @@
-//! Unified DAG Authorization State Resolution (Matrix Hydra / State Res v2.1
-//! principles adapted to RefMD's RBAC + E2EE key hierarchy) and Resource Key
+//! Unified DAG Authorization State Resolution (two-pass power-tier DAG state
+//! resolution adapted to RefMD's RBAC + E2EE key hierarchy) and Resource Key
 //! DAG evaluation.
 //!
 //! Legacy v1 `AuthorizationEntry` records are decoded read-only into 1-parent
@@ -159,7 +159,7 @@ pub enum NormalizedOp {
 }
 
 impl NormalizedOp {
-    /// Phase 1 (Power Events) vs Phase 2 (Operational Events).
+    /// Pass 1 (Power Events) vs Pass 2 (Operational Events).
     pub fn is_power_event(&self) -> bool {
         matches!(
             self,
@@ -196,7 +196,7 @@ impl NormalizedOp {
     }
 }
 
-/// Power tier used by the 2-phase dynamic State Resolution algorithm.
+/// Power tier used by the two-pass dynamic State Resolution algorithm.
 /// Never relies on `depth` (immune to shallow-depth anchoring attacks).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct PowerTier {
@@ -529,7 +529,7 @@ impl AuthorizationDag {
             }
         }
 
-        // If any parent is a legacy v1 entry, enforce Plan Y one-way upgrade
+        // If any parent is a legacy v1 entry, enforce the one-way upgrade
         // boundary: ONLY `ReplaceWorkspaceKeyV2(ProtocolUpgrade)` attaching to
         // the latest known legacy v1 sequence may bridge v1 -> v2.
         let has_legacy_parent = entry.tbs.parents.iter().any(|p| {
@@ -859,7 +859,7 @@ impl AuthorizationDag {
         Ok(false)
     }
 
-    // ---- 2-Phase Dynamic Power-Tier State Resolution ----
+    // ---- Two-Pass Dynamic Power-Tier State Resolution ----
 
     fn resolve_uncached(
         &self,
@@ -953,7 +953,7 @@ impl AuthorizationDag {
         let mut seen_audit_pks: Vec<KemPublicKey> = Vec::new();
         let mut audit_removal_nodes: BTreeSet<Hash> = BTreeSet::new();
 
-        // Phase 1: Power Events (dynamic power-tier Kahn sort, NEVER by depth).
+        // Pass 1: Power Events (dynamic power-tier Kahn sort, NEVER by depth).
         let power_nodes: BTreeSet<Hash> = past
             .iter()
             .copied()
@@ -967,7 +967,7 @@ impl AuthorizationDag {
             })
             .collect();
 
-        self.run_phase(
+        self.run_pass(
             &power_nodes,
             &ancestors,
             accounts,
@@ -981,7 +981,7 @@ impl AuthorizationDag {
             &mut audit_removal_nodes,
         );
 
-        // Phase 2: Operational Events (ShareLinks, WorkspaceKeys, AuditKeys, Settings).
+        // Pass 2: Operational Events (ShareLinks, WorkspaceKeys, AuditKeys, Settings).
         let op_nodes: BTreeSet<Hash> = past
             .iter()
             .copied()
@@ -995,7 +995,7 @@ impl AuthorizationDag {
             })
             .collect();
 
-        self.run_phase(
+        self.run_pass(
             &op_nodes,
             &ancestors,
             accounts,
@@ -1089,9 +1089,9 @@ impl AuthorizationDag {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn run_phase(
+    fn run_pass(
         &self,
-        phase_nodes: &BTreeSet<Hash>,
+        pass_nodes: &BTreeSet<Hash>,
         ancestors: &BTreeMap<Hash, BTreeSet<Hash>>,
         accounts: &impl Accounts,
         state: &mut ResolvedWorkspaceState,
@@ -1103,16 +1103,16 @@ impl AuthorizationDag {
         seen_audit_pks: &mut Vec<KemPublicKey>,
         audit_removal_nodes: &mut BTreeSet<Hash>,
     ) {
-        // Build induced dependencies restricted to `phase_nodes` so unrelated
+        // Build induced dependencies restricted to `pass_nodes` so unrelated
         // operational events can never block higher-tier power events.
         let mut in_degree: BTreeMap<Hash, usize> = BTreeMap::new();
         let mut dependents: BTreeMap<Hash, Vec<Hash>> = BTreeMap::new();
 
-        for &h in phase_nodes {
+        for &h in pass_nodes {
             let mut deg = 0usize;
             if let Some(anc_set) = ancestors.get(&h) {
                 for &a in anc_set {
-                    if phase_nodes.contains(&a) {
+                    if pass_nodes.contains(&a) {
                         deg += 1;
                         dependents.entry(a).or_default().push(h);
                     }
@@ -1257,8 +1257,8 @@ impl AuthorizationDag {
 
         // Causal-ancestor monotonic `author_account_sequence` check across ALL
         // non-revoked same-account ancestors in `ancestors[hash]` (covering both
-        // Phase 1 and Phase 2 ancestors so a Phase 1 child cannot regress past a
-        // Phase 2 ancestor's sequence).
+        // Pass 1 and Pass 2 ancestors so a Pass 1 child cannot regress past a
+        // Pass 2 ancestor's sequence).
         if let Some(anc_set) = ancestors.get(&hash) {
             for &anc in anc_set {
                 if let Some(anc_node) = self.nodes.get(&anc)

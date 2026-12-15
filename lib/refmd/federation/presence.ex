@@ -1,6 +1,6 @@
 defmodule Refmd.Federation.Presence do
   @moduledoc """
-  Ephemeral Cross-Server Presence EDU (Ephemeral Data Unit) relay (Phase 4).
+  Ephemeral Cross-Server Presence EDU (Ephemeral Data Unit) relay.
 
   Relays opaque end-to-end encrypted/signed `PresenceMessage` / `PresenceMessageV2`
   frames across participating federated homeservers with:
@@ -13,8 +13,8 @@ defmodule Refmd.Federation.Presence do
   - **Aligned rate limits & isolated concurrency**:
     - Inbound: 20 msg/s per `origin × workspace` (checked before ACL/DB).
     - Outbound: 20 msg/s per `workspace`, 30 msg/s per `peer`, dedicated
-      `HttpClient` semaphore `{:presence_http, 16}` (isolated from Phase 1–3
-      durable sync traffic), and max 3 concurrent in-flight tasks per peer.
+      `HttpClient` semaphore `{:presence_http, 16}` (isolated from durable sync
+      and control-plane traffic), and max 3 concurrent in-flight tasks per peer.
   - **Structural echo-loop prevention**: inbound S2S EDUs broadcast via
     `RefmdWeb.Endpoint.broadcast!/3` directly to joined `ResourceChannel` sockets
     (`handle_out`), which never invokes `ResourceChannel.handle_in/3` and thus

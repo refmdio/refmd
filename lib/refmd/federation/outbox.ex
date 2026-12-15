@@ -24,7 +24,7 @@ defmodule Refmd.Federation.Outbox do
   @doc """
   Enqueues workspace objects to every federated peer except `origin_server`.
   `extra_peers` may carry peers that were just removed by an authorization entry
-  in this batch so they still receive the `RemoveMember` entry (`design_spec.md` §3.4).
+  in this batch so they still receive the `RemoveMember` entry.
   """
   @spec enqueue_workspace_objects(
           binary(),

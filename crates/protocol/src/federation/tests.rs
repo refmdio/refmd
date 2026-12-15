@@ -1,5 +1,5 @@
-//! Adversarial and conformance tests for Phase 2: Content-Addressed Key DAG,
-//! 2-Phase Power-Tier State Resolution, frozen legacy v1 migration ratchet,
+//! Adversarial and conformance tests for Content-Addressed Key DAG,
+//! two-pass Power-Tier State Resolution, frozen legacy v1 migration ratchet,
 //! federated consent invites, S2S authentication, and resource key DAGs.
 
 use std::collections::BTreeMap;
