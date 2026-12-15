@@ -646,7 +646,10 @@ mod federation_endpoints {
         let body = serde_json::json!({
             "accept_entry": Base64::encode_string(accept_entry_bytes),
         });
-        let path = format!("/api/federated-invites/{invite_id}/accept");
+        let path = format!(
+            "/api/federated-invites/{}/accept",
+            percent_encode_query_value(invite_id)
+        );
         let response = send_json(transport, "POST", &path, Some(&body)).await?;
         if response.status == 200 {
             return response
@@ -668,7 +671,10 @@ mod federation_endpoints {
         transport: &T,
         invite_id: &str,
     ) -> Result<(), ApiError<T::Error>> {
-        let path = format!("/api/federated-invites/{invite_id}/decline");
+        let path = format!(
+            "/api/federated-invites/{}/decline",
+            percent_encode_query_value(invite_id)
+        );
         json_action(transport, "POST", &path, None).await
     }
 }

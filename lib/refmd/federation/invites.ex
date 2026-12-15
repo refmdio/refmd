@@ -134,6 +134,7 @@ defmodule Refmd.Federation.Invites do
          true <- verified.workspace == workspace and verified.inviter_account == inviter_account,
          {:ok, _local_user} <- Refmd.Accounts.get_user_by_account(verified.invitee_account),
          :ok <- verify_invitee_fingerprint(verified.invitee_account, verified.invitee_fingerprint),
+         :ok <- check_pending_caps(verified.invitee_account, origin_server),
          :ok <- Accounts.ingest_account_records(inviter_account, records, origin_server) do
       if verified_hs = Protocol.account_view_home_server(temp_inviter_view) do
         _ = Accounts.upsert_remote_account(inviter_account, verified_hs)
@@ -189,14 +190,14 @@ defmodule Refmd.Federation.Invites do
     end
   end
 
-  defp store_received_invite(inviter_server, verified, raw_invite) do
+  defp check_pending_caps(invitee_account, inviter_server) do
     now = DateTime.utc_now()
 
     total_pending =
       Repo.one(
         from(i in "federated_invites",
           where:
-            i.invitee_account == ^verified.invitee_account and i.status == "pending" and
+            i.invitee_account == ^invitee_account and i.status == "pending" and
               i.expires_at > ^now,
           select: count()
         )
@@ -206,7 +207,7 @@ defmodule Refmd.Federation.Invites do
       Repo.one(
         from(i in "federated_invites",
           where:
-            i.invitee_account == ^verified.invitee_account and
+            i.invitee_account == ^invitee_account and
               i.inviter_server == ^inviter_server and i.status == "pending" and
               i.expires_at > ^now,
           select: count()
@@ -217,6 +218,14 @@ defmodule Refmd.Federation.Invites do
          origin_pending >= @max_pending_invites_per_origin do
       {:error, :rate_limited}
     else
+      :ok
+    end
+  end
+
+  defp store_received_invite(inviter_server, verified, raw_invite) do
+    now = DateTime.utc_now()
+
+    with :ok <- check_pending_caps(verified.invitee_account, inviter_server) do
       expires_at = DateTime.from_unix!(verified.expires, :millisecond)
       id = Ecto.UUID.bingenerate()
 

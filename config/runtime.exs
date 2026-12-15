@@ -83,12 +83,6 @@ parse_server_list = fn env_name ->
   end
 end
 
-federation_enabled =
-  case System.get_env("REFMD_FEDERATION_ENABLED") do
-    nil -> config_env() != :prod
-    val -> val in ~w(true 1 on)
-  end
-
 federation_server_name =
   case System.get_env("REFMD_SERVER_NAME") do
     raw when is_binary(raw) and raw != "" ->
@@ -98,23 +92,37 @@ federation_server_name =
       (System.get_env("PHX_HOST") || "localhost") |> String.trim() |> String.downcase()
   end
 
-federation_allowed_cidrs = parse_server_list.("REFMD_FEDERATION_ALLOWED_CIDRS")
+if config_env() != :test do
+  federation_enabled =
+    case System.get_env("REFMD_FEDERATION_ENABLED") do
+      nil -> config_env() != :prod
+      val -> val in ~w(true 1 on)
+    end
 
-if federation_allowed_cidrs != [] and Code.ensure_loaded?(Attesto.IPAddress) do
-  _ = Attesto.IPAddress.parse_cidrs!(federation_allowed_cidrs)
+  v2_writes_enabled =
+    case System.get_env("REFMD_V2_WRITES_ENABLED") do
+      nil -> config_env() != :prod
+      val -> val in ~w(true 1 on)
+    end
+
+  federation_allowed_cidrs = parse_server_list.("REFMD_FEDERATION_ALLOWED_CIDRS")
+
+  if federation_allowed_cidrs != [] and Code.ensure_loaded?(Attesto.IPAddress) do
+    _ = Attesto.IPAddress.parse_cidrs!(federation_allowed_cidrs)
+  end
+
+  config :refmd, Refmd.Federation,
+    enabled: federation_enabled,
+    server_name: federation_server_name,
+    delegate_server: System.get_env("REFMD_FEDERATION_DELEGATE_SERVER"),
+    allowlist: parse_server_list.("REFMD_FEDERATION_ALLOWLIST"),
+    denylist: parse_server_list.("REFMD_FEDERATION_DENYLIST"),
+    allowed_cidrs: federation_allowed_cidrs,
+    key_encryption_secret: System.get_env("REFMD_SERVER_KEY_ENCRYPTION_SECRET"),
+    allow_loopback:
+      config_env() != :prod and System.get_env("REFMD_FEDERATION_ALLOW_LOOPBACK") in ~w(true 1 on),
+    v2_writes_enabled: v2_writes_enabled
 end
-
-config :refmd, Refmd.Federation,
-  enabled: federation_enabled,
-  server_name: federation_server_name,
-  delegate_server: System.get_env("REFMD_FEDERATION_DELEGATE_SERVER"),
-  allowlist: parse_server_list.("REFMD_FEDERATION_ALLOWLIST"),
-  denylist: parse_server_list.("REFMD_FEDERATION_DENYLIST"),
-  allowed_cidrs: federation_allowed_cidrs,
-  key_encryption_secret: System.get_env("REFMD_SERVER_KEY_ENCRYPTION_SECRET"),
-  allow_loopback:
-    config_env() != :prod and System.get_env("REFMD_FEDERATION_ALLOW_LOOPBACK") in ~w(true 1 on),
-  v2_writes_enabled: System.get_env("REFMD_V2_WRITES_ENABLED") not in ~w(false 0 off)
 
 config :refmd, RefmdWeb.Endpoint, http: [port: String.to_integer(System.get_env("PORT", "4000"))]
 

@@ -14,10 +14,10 @@ defmodule Refmd.Sync.ScopeEffects do
   require ObjectType
 
   @doc "Runs post-commit quota sync, PubSub broadcasts, federation fan-out, and workspace deletion cleanup."
-  def after_store(state, positions, objects, admitted, origin_server \\ nil) do
+  def after_store(state, positions, objects, admitted, origin_server \\ nil, opts \\ []) do
     sync_creator(state, admitted)
     broadcast(state, positions, objects, admitted)
-    federate(state, objects, admitted, origin_server)
+    federate(state, objects, admitted, origin_server, opts)
     cleanup_if_deleted(state, admitted)
   end
 
@@ -38,7 +38,13 @@ defmodule Refmd.Sync.ScopeEffects do
 
   defp sync_creator(_state, _admitted), do: :ok
 
-  defp federate(%{kind: :workspace, view: view, id: workspace}, objects, admitted, origin_server)
+  defp federate(
+         %{kind: :workspace, view: view, id: workspace},
+         objects,
+         admitted,
+         origin_server,
+         opts
+       )
        when view != nil do
     auth_types = ObjectType.authorization_types()
 
@@ -56,7 +62,7 @@ defmodule Refmd.Sync.ScopeEffects do
           |> Enum.flat_map(& &1.accounts)
           |> Enum.uniq()
 
-        Sync.reconcile_peers_and_leave(workspace, view, affected)
+        Sync.reconcile_peers_and_leave(workspace, view, affected, opts)
         Refmd.Federation.State.invalidate_cached_peers(workspace)
         peers_before
       else
@@ -66,7 +72,7 @@ defmodule Refmd.Sync.ScopeEffects do
     Outbox.enqueue_workspace_objects(workspace, objects, origin_server, pre_peers)
   end
 
-  defp federate(%{kind: :account, id: account}, objects, _admitted, origin_server) do
+  defp federate(%{kind: :account, id: account}, objects, _admitted, origin_server, _opts) do
     records =
       for {ObjectType.account_record(), bytes} <- objects, do: bytes
 
@@ -75,7 +81,7 @@ defmodule Refmd.Sync.ScopeEffects do
     end
   end
 
-  defp federate(_state, _objects, _admitted, _origin_server), do: :ok
+  defp federate(_state, _objects, _admitted, _origin_server, _opts), do: :ok
 
   defp cleanup_if_deleted(%{kind: :workspace, view: view, id: workspace}, admitted)
        when view != nil do

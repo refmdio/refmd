@@ -126,8 +126,13 @@ defmodule Refmd.Federation.Sync do
   members before hard-deleting workspace objects) under `TaskSupervisor` so
   `ScopeServer` never terminates itself synchronously.
   """
-  @spec reconcile_peers_and_leave(binary(), term(), [binary()]) :: :ok
-  def reconcile_peers_and_leave(<<_::128>> = workspace, view, _recently_affected \\ [])
+  @spec reconcile_peers_and_leave(binary(), term(), [binary()], keyword()) :: :ok
+  def reconcile_peers_and_leave(
+        <<_::128>> = workspace,
+        view,
+        _recently_affected \\ [],
+        opts \\ []
+      )
       when view != nil do
     state = Protocol.federated_workspace_view_state(view)
     member_ids = Enum.map(state.members, &elem(&1, 0))
@@ -177,7 +182,8 @@ defmodule Refmd.Federation.Sync do
         )
         |> Repo.exists?()
 
-    if not local_member_exists? and not state.deleted and active_remote_peers != [] do
+    if not Keyword.get(opts, :importing, false) and not local_member_exists? and not state.deleted and
+         active_remote_peers != [] do
       Task.Supervisor.start_child(Refmd.Federation.TaskSupervisor, fn ->
         handle_last_local_member_left(workspace)
       end)
@@ -408,8 +414,8 @@ defmodule Refmd.Federation.Sync do
       )
       when is_list(accounts_list) and is_list(objects_list) and is_list(peers_list) do
     with :ok <- import_accounts_payload(accounts_list, origin_server, :join),
-         {:ok, decoded_objects} <- decode_typed_objects(objects_list, @max_join_objects),
-         :ok <- apply_imported_objects(workspace, decoded_objects, origin_server) do
+         {:ok, decoded_objects} <- decode_typed_objects(objects_list, @max_join_objects * 2),
+         :ok <- apply_imported_objects(workspace, decoded_objects, origin_server, importing: true) do
       register_peer(workspace, origin_server)
 
       Enum.each(peers_list, fn peer ->
@@ -550,22 +556,40 @@ defmodule Refmd.Federation.Sync do
             }
           end)
 
-        rows =
+        # Always include the complete workspace authorization DAG so the joining
+        # member's `AcceptInvite` and current DAG heads are never truncated on
+        # workspaces with >= `@max_join_objects` content objects.
+        auth_types = ObjectType.authorization_types()
+
+        auth_rows =
           from(o in "objects",
             where:
-              o.scope_kind == "workspace" and o.scope_id == ^workspace and is_nil(o.deleted_at),
+              o.scope_kind == "workspace" and o.scope_id == ^workspace and
+                o.object_type in ^auth_types and is_nil(o.deleted_at),
             order_by: o.position,
             limit: ^(@max_join_objects + 1),
-            select: {o.object_type, o.bytes}
+            select: {o.position, o.object_type, o.bytes}
           )
           |> Repo.all()
 
-        truncated? = length(rows) > @max_join_objects
+        content_rows =
+          from(o in "objects",
+            where:
+              o.scope_kind == "workspace" and o.scope_id == ^workspace and
+                o.object_type not in ^auth_types and is_nil(o.deleted_at),
+            order_by: o.position,
+            limit: ^(@max_join_objects + 1),
+            select: {o.position, o.object_type, o.bytes}
+          )
+          |> Repo.all()
+
+        truncated? =
+          length(auth_rows) > @max_join_objects or length(content_rows) > @max_join_objects
 
         objects =
-          rows
-          |> Enum.take(@max_join_objects)
-          |> Enum.map(fn {type, bytes} ->
+          (Enum.take(auth_rows, @max_join_objects) ++ Enum.take(content_rows, @max_join_objects))
+          |> Enum.sort_by(&elem(&1, 0))
+          |> Enum.map(fn {_pos, type, bytes} ->
             %{"type" => type, "bytes" => Base.encode64(bytes)}
           end)
 
@@ -704,7 +728,7 @@ defmodule Refmd.Federation.Sync do
          {:ok, %{"objects" => objs, "accounts" => accts}} <- Jason.decode(body),
          :ok <- import_accounts_payload(accts, peer_server, {:workspace, workspace}),
          {:ok, decoded} <- decode_typed_objects(objs, @max_backfill_limit) do
-      apply_imported_objects(workspace, decoded, peer_server)
+      apply_imported_objects(workspace, decoded, peer_server, importing: true)
     else
       _ -> {:error, :backfill_failed}
     end
@@ -904,13 +928,13 @@ defmodule Refmd.Federation.Sync do
 
   defp decode_typed_objects(_, _), do: {:error, :too_many_objects}
 
-  defp apply_imported_objects(_workspace, [], _origin), do: :ok
+  defp apply_imported_objects(_workspace, [], _origin, _opts), do: :ok
 
-  defp apply_imported_objects(workspace, objects, origin_server) do
+  defp apply_imported_objects(workspace, objects, origin_server, opts) do
     Enum.reduce_while(objects, :ok, fn {type, bytes}, :ok ->
       submission = Codec.encode_submission([{type, bytes}])
 
-      case Scopes.submit_federated(:workspace, workspace, submission, nil, origin_server) do
+      case Scopes.submit_federated(:workspace, workspace, submission, nil, origin_server, opts) do
         {:ok, _} -> {:cont, :ok}
         {:error, %{reason: :duplicate}} -> {:cont, :ok}
         {:error, reason} -> {:halt, {:error, reason}}

@@ -15,7 +15,7 @@ defmodule Refmd.Federation.Config do
   @doc "Whether local v2 DAG writes are enabled (supports two-stage v1->v2 rollout)."
   @spec v2_writes_enabled?() :: boolean()
   def v2_writes_enabled? do
-    Keyword.get(cfg(), :v2_writes_enabled, true) == true
+    Keyword.get(cfg(), :v2_writes_enabled, false) == true
   end
 
   @doc "The canonical logical server name of this homeserver (e.g. `refmd.io`)."

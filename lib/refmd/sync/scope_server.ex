@@ -44,25 +44,26 @@ defmodule Refmd.Sync.ScopeServer do
   @spec submit(:account | :workspace, binary(), binary(), binary() | nil) ::
           {:ok, [non_neg_integer()]} | {:error, map()}
   def submit(kind, id, submission, principal) do
-    call(kind, id, {:submit, submission, principal, nil})
+    call(kind, id, {:submit, submission, principal, nil, []})
   end
 
   @doc """
   Submits an encoded `Submission` received over S2S federation from
   `origin_server`. Skips immediate local attachment chunk presence checks
-  (chunks are fetched on demand from participating peers) and tags stored
-  objects with `origin_server` to avoid echo fan-out.
+  (chunks are fetched on demand from peers) and tags stored objects with
+  `origin_server` to avoid echo fan-out.
   """
   @spec submit_federated(
           :account | :workspace,
           binary(),
           binary(),
           binary() | nil,
-          String.t() | nil
+          String.t() | nil,
+          keyword()
         ) ::
           {:ok, [non_neg_integer()]} | {:error, map()}
-  def submit_federated(kind, id, submission, principal, origin_server) do
-    call(kind, id, {:submit, submission, principal, origin_server})
+  def submit_federated(kind, id, submission, principal, origin_server, opts \\ []) do
+    call(kind, id, {:submit, submission, principal, origin_server, opts})
   end
 
   @doc "The verified view of a scope."
@@ -102,8 +103,8 @@ defmodule Refmd.Sync.ScopeServer do
   def init({kind, id}), do: {:ok, %__MODULE__{kind: kind, id: id}, @idle_timeout}
 
   @impl true
-  def handle_call({:submit, submission, principal, origin_server}, _from, state) do
-    {reply, state} = do_submit(state, submission, principal, origin_server)
+  def handle_call({:submit, submission, principal, origin_server, opts}, _from, state) do
+    {reply, state} = do_submit(state, submission, principal, origin_server, opts)
     {:reply, reply, state, @idle_timeout}
   end
 
@@ -129,11 +130,11 @@ defmodule Refmd.Sync.ScopeServer do
 
   ## Submissions
 
-  defp do_submit(state, submission, principal, origin_server) do
+  defp do_submit(state, submission, principal, origin_server, opts) do
     with {:ok, objects} <- decode(submission),
          :ok <- check_v2_write_gate(state, objects, origin_server),
          :not_found <- existing_positions(state, objects) do
-      store(state, submission, objects, principal, origin_server)
+      store(state, submission, objects, principal, origin_server, opts)
     else
       {:existing, positions} -> {{:ok, positions}, state}
       {:error, _} = error -> {error, state}
@@ -147,6 +148,19 @@ defmodule Refmd.Sync.ScopeServer do
       v2_types = ObjectType.v2_workspace_types()
 
       case Enum.find_index(objects, fn {type, _} -> type in v2_types end) do
+        nil -> :ok
+        index -> {:error, rejection(:forbidden, index, nil)}
+      end
+    end
+  end
+
+  defp check_v2_write_gate(%{kind: :account}, objects, nil) do
+    if Refmd.Federation.Config.v2_writes_enabled?() do
+      :ok
+    else
+      case Enum.find_index(objects, fn {type, _} ->
+             type == ObjectType.scoped_keys_delivery_v2()
+           end) do
         nil -> :ok
         index -> {:error, rejection(:forbidden, index, nil)}
       end
@@ -183,7 +197,7 @@ defmodule Refmd.Sync.ScopeServer do
     end
   end
 
-  defp store(state, submission, objects, principal, origin_server, attempts \\ 3) do
+  defp store(state, submission, objects, principal, origin_server, opts, attempts \\ 3) do
     # Everything that needs other processes happens before the transaction,
     # which then only checks that no other node stored objects meanwhile.
     with {:ok, state} <- ensure_view(state),
@@ -192,7 +206,16 @@ defmodule Refmd.Sync.ScopeServer do
       case transaction(state, submission, objects, creator, principal, origin_server) do
         {:ok, {positions, state, admitted}} ->
           state = track_accounts(state, admitted)
-          Refmd.Sync.ScopeEffects.after_store(state, positions, objects, admitted, origin_server)
+
+          Refmd.Sync.ScopeEffects.after_store(
+            state,
+            positions,
+            objects,
+            admitted,
+            origin_server,
+            opts
+          )
+
           {{:ok, positions}, state}
 
         {:error, {:quota, state}} ->
@@ -202,7 +225,7 @@ defmodule Refmd.Sync.ScopeServer do
         when attempts > 1 and state.view != nil ->
           # A principal's account log may have grown since the view was built.
           refresh_accounts(state)
-          store(state, submission, objects, principal, origin_server, attempts - 1)
+          store(state, submission, objects, principal, origin_server, opts, attempts - 1)
 
         {:error, {:rejected, rejection, state}} ->
           {{:error, rejection}, state}
@@ -214,7 +237,7 @@ defmodule Refmd.Sync.ScopeServer do
               {{:ok, positions}, state}
 
             :not_found ->
-              store(state, submission, objects, principal, origin_server, attempts - 1)
+              store(state, submission, objects, principal, origin_server, opts, attempts - 1)
           end
 
         {:error, _} ->

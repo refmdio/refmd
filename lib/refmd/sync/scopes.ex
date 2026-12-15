@@ -27,6 +27,10 @@ defmodule Refmd.Sync.Scopes do
   defdelegate topic(kind, id), to: Events, as: :scope_topic
   defdelegate submit(kind, id, submission, principal), to: ScopeServer
   defdelegate submit_federated(kind, id, submission, principal, origin_server), to: ScopeServer
+
+  defdelegate submit_federated(kind, id, submission, principal, origin_server, opts),
+    to: ScopeServer
+
   defdelegate view(kind, id), to: ScopeServer
   defdelegate stop(kind, id), to: ScopeServer
 end

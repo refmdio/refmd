@@ -82,7 +82,6 @@ defmodule RefmdWeb.Plugs.S2sAuth do
          {:ok, %{origin: origin, key_id: key_id, ts: ts, nonce: nonce, sig: sig}} <-
            parse_auth_header(auth_header),
          true <- Config.peer_allowed?(origin),
-         :ok <- check_origin_rate_limit(origin, presence?),
          true <- abs(now_ms - ts) <= skew_ms,
          :ok <- check_not_replayed(origin, nonce, now_ms, presence?),
          {:ok, public_key} <- ServerKeyStore.fetch_remote_key(origin, key_id),
@@ -99,6 +98,10 @@ defmodule RefmdWeb.Plugs.S2sAuth do
              raw_body,
              sig
            ),
+         # Per-origin rate limiting runs strictly AFTER ML-DSA-87 signature
+         # verification so unauthenticated callers spoofing `origin` cannot
+         # exhaust a legitimate peer's quota.
+         :ok <- check_origin_rate_limit(origin, presence?),
          :ok <- record_nonce(origin, nonce, now_ms, presence?) do
       assign(conn, :s2s_origin, origin)
     else
