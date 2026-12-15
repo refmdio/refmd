@@ -95,7 +95,7 @@ pub fn sanitize_attachment_name(name: &str) -> String {
 pub use refmd_model::splice;
 
 impl Document {
-    fn new(peer: u64) -> Result<Self, Error> {
+    pub(crate) fn new(peer: u64) -> Result<Self, Error> {
         let doc = LoroDoc::new();
         doc.set_peer_id(peer)
             .map_err(|_| Error::Internal("peer id"))?;
@@ -368,7 +368,7 @@ impl Document {
         }
     }
 
-    fn set_meta(&self, key: &str, value: impl Into<LoroValue>) -> Result<(), Error> {
+    pub(crate) fn set_meta(&self, key: &str, value: impl Into<LoroValue>) -> Result<(), Error> {
         self.doc
             .get_map(META)
             .insert(key, value)
@@ -424,7 +424,7 @@ impl Document {
     }
 
     /// The changes made on this device since the last batch, if any.
-    fn take_update(&mut self) -> Result<Option<Vec<u8>>, Error> {
+    pub(crate) fn take_update(&mut self) -> Result<Option<Vec<u8>>, Error> {
         self.doc.commit();
         let current = self.doc.oplog_vv();
         if current == self.sent {
@@ -446,7 +446,7 @@ impl Document {
 
     /// Imports an update after checking that it contains only operations of
     /// `peer` (key hierarchy, section 6.3).
-    fn import_from(&mut self, update: &[u8], peer: u64) -> Result<bool, Error> {
+    pub(crate) fn import_from(&mut self, update: &[u8], peer: u64) -> Result<bool, Error> {
         let Ok(meta) = LoroDoc::decode_import_blob_meta(update, true) else {
             return Ok(false);
         };
@@ -482,7 +482,7 @@ impl Document {
     /// Imports the state of a snapshot (key hierarchy, section 6.2). Its
     /// operations may be of any peer: the snapshot's signer, who holds
     /// `edit`, vouches for them.
-    fn import_state(&mut self, state: &[u8]) -> Result<bool, Error> {
+    pub(crate) fn import_state(&mut self, state: &[u8]) -> Result<bool, Error> {
         let Ok(meta) = LoroDoc::decode_import_blob_meta(state, true) else {
             return Ok(false);
         };
@@ -640,11 +640,24 @@ pub(crate) fn commit(
     signer: &ContentSigner<'_>,
     created: Timestamp,
 ) -> Result<bool, Error> {
-    let (workspace, resource) = (target.workspace, target.resource);
     let Some(update) = document.take_update()? else {
         return Ok(false);
     };
-    let batch = seal(connection, target, signer, &update)?;
+    commit_update(connection, target, document, &update, signer, created)?;
+    Ok(true)
+}
+
+/// Queues a pre-extracted CRDT update batch and saves `document`.
+pub(crate) fn commit_update(
+    connection: &Connection,
+    target: &KeyedResource,
+    document: &mut Document,
+    update: &[u8],
+    signer: &ContentSigner<'_>,
+    created: Timestamp,
+) -> Result<(), Error> {
+    let (workspace, resource) = (target.workspace, target.resource);
+    let batch = seal(connection, target, signer, update)?;
     outbox::queue(
         connection,
         Scope::Workspace(workspace),
@@ -654,7 +667,7 @@ pub(crate) fn commit(
         created,
     )?;
     save(connection, workspace, resource, document)?;
-    Ok(true)
+    Ok(())
 }
 
 /// Imports an accepted update batch of another sender.

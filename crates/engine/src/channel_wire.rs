@@ -33,9 +33,7 @@ pub const RETRY_DELAYS: [Duration; 6] = [
 ];
 
 /// Protocol capabilities advertised by this client on workspace join.
-/// `dag_v2` is intentionally omitted until the client's local engine adopts
-/// `FederatedWorkspaceView`.
-pub const CLIENT_CAPABILITIES: [&str; 2] = ["federation_v1", "presence_v2"];
+pub const CLIENT_CAPABILITIES: [&str; 3] = ["dag_v2", "federation_v1", "presence_v2"];
 
 /// A failure of the connection.
 #[derive(Debug)]
@@ -285,8 +283,18 @@ pub fn parse_federated_invite_received(payload: &Payload) -> Option<Id> {
         .and_then(decode_id)
 }
 
-/// Parses `GET /api/server` JSON into `(Retention, attachment_bytes)`.
-pub fn parse_server_info(json: &serde_json::Value) -> (crate::Retention, Option<u64>) {
+/// Parsed server capabilities and limits from `GET /api/server`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServerInfo {
+    pub retention: crate::Retention,
+    pub attachment_bytes: Option<u64>,
+    pub dag_v2: bool,
+    pub federation_enabled: bool,
+    pub server_name: Option<String>,
+}
+
+/// Parses `GET /api/server` JSON into [`ServerInfo`].
+pub fn parse_server_info(json: &serde_json::Value) -> ServerInfo {
     let bounds = |value: &serde_json::Value, fallback: crate::DayBounds| {
         let field = |name: &str, default: u32| {
             value[name]
@@ -306,7 +314,18 @@ pub fn parse_server_info(json: &serde_json::Value) -> (crate::Retention, Option<
         history_days: bounds(&json["retention"]["history_days"], fallback.history_days),
     };
     let attachment_bytes = json["limits"]["attachment_bytes"].as_u64();
-    (retention, attachment_bytes)
+    let dag_v2 = json["capabilities"]
+        .as_array()
+        .is_some_and(|caps| caps.iter().any(|c| c.as_str() == Some("dag_v2")));
+    let federation_enabled = json["federation_enabled"].as_bool().unwrap_or(false);
+    let server_name = json["server_name"].as_str().map(str::to_owned);
+    ServerInfo {
+        retention,
+        attachment_bytes,
+        dag_v2,
+        federation_enabled,
+        server_name,
+    }
 }
 
 /// Parses `GET /api/account/auth` JSON into [`refmd_model::AuthMethods`].

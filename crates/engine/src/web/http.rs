@@ -222,9 +222,9 @@ pub async fn socket_token() -> Result<SocketToken, TokenError> {
     })
 }
 
-/// The retention periods and attachment size limit the server accepts
-/// (sync, section 2.2).
-pub async fn server_info() -> Result<(crate::Retention, Option<u64>), TokenError> {
+/// The retention periods, attachment size limit, and capabilities the server
+/// accepts (sync, section 2.2).
+pub async fn server_info() -> Result<crate::channel_wire::ServerInfo, TokenError> {
     let reply = request("GET", "/api/server", None).await?;
     let json = reply
         .json()

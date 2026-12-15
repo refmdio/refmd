@@ -70,6 +70,8 @@ impl Engine {
         let epoch = self
             .workspace(&workspace)
             .ok_or(Error::NoWorkspace)?
+            .legacy_v1_active()
+            .ok_or(Error::Refused("legacy v1 only"))?
             .log()
             .current()
             .epoch();
@@ -237,8 +239,8 @@ impl Engine {
 
     /// The account a profile's signer belongs to.
     fn profile_account(&self, workspace: Id, profile: &MemberProfile) -> Option<Id> {
-        let view = self.workspace(&workspace)?;
-        let context = refmd_protocol::acceptance::Context::new(view.log(), view.directory());
+        let legacy = self.workspace(&workspace)?.frozen_legacy_v1()?;
+        let context = refmd_protocol::acceptance::Context::new(legacy.log(), legacy.directory());
         match context.signer(&profile.tbs.signer).ok()?.principal {
             refmd_protocol::acceptance::Principal::Account(account) => Some(account),
             refmd_protocol::acceptance::Principal::Guest { .. } => None,
@@ -320,7 +322,7 @@ impl Engine {
         let Some(view) = self.workspace(&workspace) else {
             return Ok(false);
         };
-        if !view.log().current().members().contains_key(&account) {
+        if view.is_v2() || !view.current_state().members.contains_key(&account) {
             return Ok(false);
         }
         let (keys, signer) = self.content_signer_pub(workspace)?;

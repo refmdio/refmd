@@ -196,6 +196,8 @@ fn removing_a_restricted_device_replaces_the_keys_it_held() {
         engine
             .workspace(&workspace)
             .unwrap()
+            .frozen_legacy_v1()
+            .unwrap()
             .log()
             .current()
             .epoch()
@@ -460,7 +462,17 @@ fn a_restricted_device_added_after_key_replacements_reads_earlier_documents() {
         .unwrap();
     server.sync(&mut alice).unwrap();
     server.sync(&mut alice).unwrap();
-    assert!(alice.workspace(&notes).unwrap().log().current().epoch() >= 2);
+    assert!(
+        alice
+            .workspace(&notes)
+            .unwrap()
+            .frozen_legacy_v1()
+            .unwrap()
+            .log()
+            .current()
+            .epoch()
+            >= 2
+    );
 
     // A device given the whole workspace, and one given only the document.
     for resource in [None, Some(plan)] {

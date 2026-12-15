@@ -198,7 +198,10 @@ impl Engine {
             && self
                 .workspace(&workspace)
                 .zip(self.account().ok().flatten())
-                .and_then(|(view, account)| view.log().current().member_permissions(&account))
+                .and_then(|(view, account)| {
+                    view.current_state()
+                        .effective_permissions(&account, &refmd_protocol::account::DeviceKind::Full)
+                })
                 .is_some_and(|permissions| permissions.contains(Permission::ViewAudit))
     }
 
@@ -212,10 +215,13 @@ impl Engine {
         resource: Id,
         created: Timestamp,
     ) -> Result<bool, Error> {
-        let Some(view) = self.workspace(&workspace) else {
+        let Some(legacy) = self
+            .workspace(&workspace)
+            .and_then(|view| view.legacy_v1_active())
+        else {
             return Ok(false);
         };
-        let state = view.log().current();
+        let state = legacy.log().current();
         if state.audit_key_pending() {
             return Ok(false);
         }
@@ -284,10 +290,13 @@ impl Engine {
         if self.queued_audit_key(workspace)? {
             return Ok(false);
         }
-        let Some(view) = self.workspace(&workspace) else {
+        let Some(legacy) = self
+            .workspace(&workspace)
+            .and_then(|view| view.legacy_v1_active())
+        else {
             return Ok(false);
         };
-        let state = view.log().current();
+        let state = legacy.log().current();
         if state.audit_key().is_none() || state.audit_key_pending() {
             self.record_audit_key(workspace, created)?;
             return Ok(true);
@@ -375,7 +384,7 @@ impl Engine {
         }
 
         // Devices and identity keys of the members, from their account logs.
-        let members: BTreeSet<Id> = view.log().current().members().keys().copied().collect();
+        let members: BTreeSet<Id> = view.current_state().members.keys().copied().collect();
         for account in members {
             let mut statement = connection.prepare(
                 "SELECT record FROM account_records WHERE account = ?1 ORDER BY sequence",
@@ -417,25 +426,27 @@ impl Engine {
         }
 
         // Operations on resources, reported by clients.
-        let context = Context::new(view.log(), view.directory());
-        let mut pairs: BTreeMap<u32, Option<kem::DecapsulationKey>> = BTreeMap::new();
-        for object in workspace_objects(connection, workspace, AUDIT_ENTRY)? {
-            let Ok(AnyObject::AuditEntry(entry)) = object.parse() else {
-                continue;
-            };
-            let generation = entry.tbs.context.audit_generation;
-            let pair = pairs
-                .entry(generation)
-                .or_insert_with(|| self.audit_key_pair(workspace, generation).ok().flatten());
-            let Some(pair) = pair else {
-                log.unreadable += 1;
-                continue;
-            };
-            let Some(item) = open_entry(&context, &entry, pair) else {
-                log.unreadable += 1;
-                continue;
-            };
-            log.items.push(item);
+        if let Some(legacy) = view.frozen_legacy_v1() {
+            let context = Context::new(legacy.log(), legacy.directory());
+            let mut pairs: BTreeMap<u32, Option<kem::DecapsulationKey>> = BTreeMap::new();
+            for object in workspace_objects(connection, workspace, AUDIT_ENTRY)? {
+                let Ok(AnyObject::AuditEntry(entry)) = object.parse() else {
+                    continue;
+                };
+                let generation = entry.tbs.context.audit_generation;
+                let pair = pairs
+                    .entry(generation)
+                    .or_insert_with(|| self.audit_key_pair(workspace, generation).ok().flatten());
+                let Some(pair) = pair else {
+                    log.unreadable += 1;
+                    continue;
+                };
+                let Some(item) = open_entry(&context, &entry, pair) else {
+                    log.unreadable += 1;
+                    continue;
+                };
+                log.items.push(item);
+            }
         }
 
         let titles = self.known_titles(workspace)?;
@@ -458,7 +469,10 @@ impl Engine {
         let Some(view) = self.workspace(&workspace) else {
             return Ok(None);
         };
-        let Some(recorded) = view.log().current().audit_key_of(generation) else {
+        let Some(recorded) = view
+            .frozen_legacy_v1()
+            .and_then(|legacy| legacy.log().current().audit_key_of(generation))
+        else {
             return Ok(None);
         };
         let Some(seed) =
@@ -487,10 +501,13 @@ impl Engine {
             return Ok(false);
         };
         let account_key = kem::DecapsulationKey::from_seed(SUITE, &seed)?;
-        let Some(view) = self.workspace(&workspace) else {
+        let Some(legacy) = self
+            .workspace(&workspace)
+            .and_then(|view| view.frozen_legacy_v1())
+        else {
             return Ok(false);
         };
-        let state = view.log().current();
+        let state = legacy.log().current();
         let mut received = false;
         for object in workspace_objects(connection, workspace, AUDIT_KEY_DELIVERY)? {
             let Ok(AnyObject::AuditKeyDelivery(delivery)) = object.parse() else {
@@ -511,7 +528,7 @@ impl Engine {
             };
             let signer = &delivery.tbs.signer;
             let Some(sender) =
-                view.directory().accounts.values().find_map(|log| {
+                legacy.directory().accounts.values().find_map(|log| {
                     log.certificate_at(&signer.certificate, signer.account_sequence)
                 })
             else {
@@ -540,10 +557,13 @@ impl Engine {
     /// place in the log. A queued key whose place another entry took is
     /// dropped, to be recorded again if still needed.
     fn queued_audit_key(&self, workspace: Id) -> Result<bool, Error> {
-        let Some(view) = self.workspace(&workspace) else {
+        let Some(legacy) = self
+            .workspace(&workspace)
+            .and_then(|view| view.legacy_v1_active())
+        else {
             return Ok(false);
         };
-        let head = view.log().current().sequence();
+        let head = legacy.log().current().sequence();
         let connection = self.store().connection();
         let mut queued = false;
         for item in outbox::pending(connection, Scope::Workspace(workspace))? {
@@ -570,7 +590,10 @@ impl Engine {
         let (device, certificate, account, log) = self.identity()?;
         let account_sequence = log.sequence();
         let view = self.workspace(&workspace).ok_or(Error::NoWorkspace)?;
-        let state = view.log().current();
+        let legacy = view
+            .legacy_v1_active()
+            .ok_or(Error::Refused("legacy v1 only"))?;
+        let state = legacy.log().current();
         let generation = match state.audit_key() {
             None => 0,
             Some((generation, _)) => generation
@@ -654,7 +677,10 @@ impl Engine {
             return Ok(false);
         };
         let view = self.workspace(&workspace).ok_or(Error::NoWorkspace)?;
-        let state = view.log().current();
+        let Some(legacy) = view.legacy_v1_active() else {
+            return Ok(false);
+        };
+        let state = legacy.log().current();
         let Some((generation, key)) = state.audit_key() else {
             return Ok(false);
         };

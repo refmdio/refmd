@@ -154,10 +154,74 @@ impl FederatedWorkspaceView {
         self
     }
 
+    /// The workspace identifier.
+    pub fn workspace(&self) -> Id {
+        self.dag.workspace()
+    }
+
     /// Whether this workspace has entered v2 DAG mode (either native v2 or
     /// upgraded via `ProtocolUpgrade`).
     pub fn is_v2(&self) -> bool {
         self.dag.has_v2_entries()
+    }
+
+    /// Read-only access to the frozen legacy v1 view (if this workspace began
+    /// in v1). Remains available after `ProtocolUpgrade` strictly for verifying
+    /// and reading historical pre-upgrade v1 objects; new v1 writes are always
+    /// rejected once `is_v2()` is `true`.
+    pub fn frozen_legacy_v1(&self) -> Option<&LegacyV1View> {
+        self.legacy_v1.as_ref()
+    }
+
+    /// The active legacy v1 view, present only while `!self.is_v2()`.
+    pub fn legacy_v1_active(&self) -> Option<&LegacyV1View> {
+        (!self.is_v2()).then_some(self.legacy_v1.as_ref()).flatten()
+    }
+
+    /// The highest legacy v1 `(version, key_check)` admitted for `resource`.
+    pub fn latest_legacy_resource_key_check(&self, resource: &Id) -> Option<(u64, Hash)> {
+        self.legacy_resource_key_checks
+            .range((*resource, 0)..=(*resource, u64::MAX))
+            .next_back()
+            .map(|(&(_, version), &check)| (version, check))
+    }
+
+    /// Deterministic active workspace `key_id` in the current resolved state.
+    pub fn active_workspace_key_id(&self) -> Option<Hash> {
+        self.current_state
+            .active_workspace_keys
+            .iter()
+            .next()
+            .copied()
+    }
+
+    /// Maximal (non-superseded, non-poisoned) v2 resource `key_id`s valid for
+    /// `resource` at the current frontier.
+    pub fn active_resource_key_ids(&self, resource: &Id) -> BTreeSet<Hash> {
+        self.resource_dags
+            .get(resource)
+            .map(|dag| dag.current_at(&self.dag, &self.current_state.frontier))
+            .unwrap_or_default()
+    }
+
+    /// Quarantines a poisoned resource key in the in-memory resource key DAG so
+    /// it is excluded from active keys.
+    pub fn mark_resource_key_poisoned(&mut self, resource: &Id, key_id: Hash) {
+        if let Some(dag) = self.resource_dags.get_mut(resource) {
+            dag.mark_poisoned(key_id);
+        }
+    }
+
+    /// Resolves the signing public key of a member device or guest certificate
+    /// referenced by a v2 `SignerV2`.
+    pub fn signer_public_key_v2(&self, signer: &SignerV2) -> Option<SignaturePublicKey> {
+        if let Some(guest) = self.directory.guests.get(&signer.certificate) {
+            return Some(guest.tbs.signing_key.clone());
+        }
+        self.directory.accounts.values().find_map(|log| {
+            log.certificate_at(&signer.certificate, signer.account_sequence)
+                .map(|cert| cert.signing_key.clone())
+        })
     }
 
     /// The underlying authorization DAG.
@@ -204,7 +268,9 @@ impl FederatedWorkspaceView {
         request: &ServerRequest,
         now: Timestamp,
     ) -> Result<Id, AcceptError> {
-        if let Some(legacy) = &self.legacy_v1 {
+        if !self.is_v2()
+            && let Some(legacy) = &self.legacy_v1
+        {
             return LegacyContext::new(legacy.log(), legacy.directory())
                 .accept_server_request(request, now);
         }
@@ -250,7 +316,9 @@ impl FederatedWorkspaceView {
         email: &str,
         now: Timestamp,
     ) -> Result<AcceptedInvitationGrant, AcceptError> {
-        if let Some(legacy) = &self.legacy_v1 {
+        if !self.is_v2()
+            && let Some(legacy) = &self.legacy_v1
+        {
             return LegacyContext::new(legacy.log(), legacy.directory())
                 .accept_invitation(invitation, email, now);
         }
@@ -500,9 +568,8 @@ impl FederatedWorkspaceView {
                         return Err(Rejection::Forbidden);
                     }
                     self.current_state = resolved;
-                    // One-way ratchet: drop the legacy v1 shim once an upgrade
-                    // entry has actually been accepted.
-                    self.legacy_v1 = None;
+                    // `legacy_v1` stays frozen read-only for pre-upgrade history
+                    // verification; new v1 writes are blocked by `self.is_v2()`.
                 }
                 summary.entry_hash = Some(hash);
                 summary.signer_certificate = Some(entry.tbs.author_certificate);

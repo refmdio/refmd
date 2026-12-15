@@ -135,8 +135,8 @@ impl Engine {
         let Some(view) = self.workspace(&workspace) else {
             return Ok(false);
         };
-        Ok(view.log().current().is_deleted()
-            || !view.log().current().members().contains_key(&account)
+        Ok(view.current_state().deleted
+            || !view.current_state().members.contains_key(&account)
             || !self.works_in(workspace))
     }
 
@@ -174,11 +174,43 @@ impl Engine {
         let name = self.workspace_name(workspace);
         let deleted = self
             .workspace(&workspace)
-            .is_some_and(|view| view.log().current().is_deleted());
-        let links: Vec<Id> = self
+            .is_some_and(|view| view.current_state().deleted);
+        let mut links: std::collections::BTreeSet<Id> = self
             .workspace(&workspace)
-            .map(|view| view.log().current().links().keys().copied().collect())
+            .map(|view| view.dag().known_links())
             .unwrap_or_default();
+        if let Some(view) = self.workspace(&workspace) {
+            links.extend(view.current_state().links.keys().copied());
+            if let Some(legacy) = view.frozen_legacy_v1() {
+                links.extend(legacy.log().current().links().keys().copied());
+            }
+        }
+        // Also collect any share links queued in the outbox before acceptance.
+        if let Ok(pending) =
+            crate::outbox::pending(self.store().connection(), Scope::Workspace(workspace))
+        {
+            for item in pending {
+                for object in &item.submission.objects {
+                    match object.parse() {
+                        Ok(refmd_protocol::sync::AnyObject::AuthorizationEntry(entry)) => {
+                            if let refmd_protocol::authorization::Operation::CreateShareLink(l) =
+                                entry.tbs.operation
+                            {
+                                links.insert(l.link);
+                            }
+                        }
+                        Ok(refmd_protocol::sync::AnyObject::AuthorizationEntryV2(entry)) => {
+                            if let refmd_protocol::federation::OperationV2::CreateShareLink(l) =
+                                entry.tbs.operation
+                            {
+                                links.insert(l.link);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
         let mut removed = self.removed_workspaces()?;
         removed.retain(|entry| entry.workspace != workspace);
         removed.push(RemovedWorkspace {
@@ -219,6 +251,7 @@ impl Engine {
                 }
                 for pattern in [
                     format!("settings.{hex}"),
+                    format!("role.{hex}.%"),
                     format!("invitation.{hex}.%"),
                     format!("fork.workspace.{hex}"),
                 ] {
@@ -274,7 +307,8 @@ impl Engine {
             .filter(|stored| {
                 matches!(
                     stored.object.parse(),
-                    Ok(refmd_protocol::sync::AnyObject::AuthorizationEntry(_))
+                    Ok(refmd_protocol::sync::AnyObject::AuthorizationEntry(_)
+                        | refmd_protocol::sync::AnyObject::AuthorizationEntryV2(_))
                 )
             })
             .cloned()

@@ -146,10 +146,13 @@ impl Engine {
         else {
             return Ok(Read::NeedsKey);
         };
-        let Some(view) = self.workspace(&workspace) else {
+        let Some(legacy) = self
+            .workspace(&workspace)
+            .and_then(|view| view.frozen_legacy_v1())
+        else {
             return Ok(Read::NeedsKey);
         };
-        let context = refmd_protocol::acceptance::Context::new(view.log(), view.directory());
+        let context = refmd_protocol::acceptance::Context::new(legacy.log(), legacy.directory());
         let signing_key = context
             .signer(&header.signer)
             .map_err(|_| Error::Internal("signer"))?
@@ -252,17 +255,19 @@ impl Engine {
             workspace.0.to_vec(),
             resource.0.to_vec(),
             ObjectType::UpdateBatch.value() as i64,
+            ObjectType::UpdateBatchV2.value() as i64,
             ObjectType::Snapshot.value() as i64,
+            ObjectType::SnapshotV2.value() as i64,
         ];
         let (batches, bytes): (u64, u64) = connection.query_row(
             "SELECT count(*), coalesce(sum(length(object)), 0)
              FROM objects INDEXED BY objects_by_resource
              WHERE scope_id = ?1 AND resource = ?2 AND scope_kind = 1
-               AND object_type = ?3 AND status = 1
+               AND object_type IN (?3, ?4) AND status = 1
                AND position > coalesce((SELECT max(position)
                  FROM objects INDEXED BY objects_by_resource
                  WHERE scope_id = ?1 AND resource = ?2 AND scope_kind = 1
-                   AND object_type = ?4 AND status = 1), 0)",
+                   AND object_type IN (?5, ?6) AND status = 1), 0)",
             key,
             |row| Ok((row.get::<_, i64>(0)? as u64, row.get::<_, i64>(1)? as u64)),
         )?;
@@ -273,10 +278,14 @@ impl Engine {
         let Some(covers) = self.coverage(workspace, resource, &own_certificate)? else {
             return Ok(false);
         };
+        if self.workspace(&workspace).is_some_and(|v| v.is_v2()) {
+            return self.queue_snapshot_v2(workspace, resource, covers, created);
+        }
         let (keys, signer) = self.content_signer_pub(workspace)?;
         let version = match self
             .workspace(&workspace)
-            .and_then(|view| view.resource_keys(&resource))
+            .and_then(|view| view.legacy_v1_active())
+            .and_then(|legacy| legacy.resource_keys(&resource))
         {
             Some(versions) => match versions.current_at(signer.authorization.sequence) {
                 Some(current) => current.version,
@@ -332,7 +341,7 @@ impl Engine {
             "SELECT object_type, status, unread, object
              FROM objects INDEXED BY objects_by_resource
              WHERE scope_id = ?1 AND resource = ?2 AND scope_kind = 1
-               AND object_type IN (?3, ?4, ?5, ?6)",
+               AND object_type IN (?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
         )?;
         let rows = statement.query_map(
             params![
@@ -342,6 +351,10 @@ impl Engine {
                 ObjectType::Snapshot.value() as i64,
                 ObjectType::AttachmentManifest.value() as i64,
                 ObjectType::CommentEvent.value() as i64,
+                ObjectType::UpdateBatchV2.value() as i64,
+                ObjectType::SnapshotV2.value() as i64,
+                ObjectType::AttachmentManifestV2.value() as i64,
+                ObjectType::CommentEventV2.value() as i64,
             ],
             |row| {
                 Ok((
@@ -360,8 +373,15 @@ impl Engine {
             let Ok(object) = decode::<Object>(&bytes) else {
                 continue;
             };
-            let header = match object.parse() {
-                Ok(AnyObject::UpdateBatch(batch)) => batch.tbs.header,
+            let (sender_cert, sequence) = match object.parse() {
+                Ok(AnyObject::UpdateBatch(batch)) => (
+                    batch.tbs.header.signer.certificate,
+                    batch.tbs.header.sequence,
+                ),
+                Ok(AnyObject::UpdateBatchV2(batch)) => (
+                    batch.tbs.header.signer.certificate,
+                    batch.tbs.header.sequence,
+                ),
                 Ok(AnyObject::Snapshot(snapshot)) => {
                     if status == 1 && unread == 0 {
                         for coverage in &snapshot.tbs.covers {
@@ -369,20 +389,51 @@ impl Engine {
                             *last = (*last).max(coverage.last_sequence);
                         }
                     }
-                    snapshot.tbs.header
+                    (
+                        snapshot.tbs.header.signer.certificate,
+                        snapshot.tbs.header.sequence,
+                    )
                 }
-                Ok(AnyObject::AttachmentManifest(manifest)) => manifest.tbs.header,
-                Ok(AnyObject::CommentEvent(event)) => event.tbs.header,
+                Ok(AnyObject::SnapshotV2(snapshot)) => {
+                    if status == 1 && unread == 0 {
+                        for coverage in &snapshot.tbs.covers {
+                            let last = base.entry(coverage.sender_certificate).or_insert(0);
+                            *last = (*last).max(coverage.last_sequence);
+                        }
+                    }
+                    (
+                        snapshot.tbs.header.signer.certificate,
+                        snapshot.tbs.header.sequence,
+                    )
+                }
+                Ok(AnyObject::AttachmentManifest(manifest)) => (
+                    manifest.tbs.header.signer.certificate,
+                    manifest.tbs.header.sequence,
+                ),
+                Ok(AnyObject::AttachmentManifestV2(manifest)) => (
+                    manifest.tbs.header.signer.certificate,
+                    manifest.tbs.header.sequence,
+                ),
+                Ok(AnyObject::CommentEvent(event)) => (
+                    event.tbs.header.signer.certificate,
+                    event.tbs.header.sequence,
+                ),
+                Ok(AnyObject::CommentEventV2(event)) => (
+                    event.tbs.header.signer.certificate,
+                    event.tbs.header.sequence,
+                ),
                 _ => continue,
             };
-            if header.signer.certificate == *own_certificate {
-                own_last = own_last.max(Some(header.sequence));
+            if sender_cert == *own_certificate {
+                own_last = own_last.max(Some(sequence));
             }
-            if object_type == ObjectType::UpdateBatch.value() as i64 {
+            if object_type == ObjectType::UpdateBatch.value() as i64
+                || object_type == ObjectType::UpdateBatchV2.value() as i64
+            {
                 batches
-                    .entry(header.signer.certificate)
+                    .entry(sender_cert)
                     .or_default()
-                    .push((header.sequence, status == 1 && unread == 0));
+                    .push((sequence, status == 1 && unread == 0));
             }
         }
         // Every header sequence number this device allocated for the

@@ -12,6 +12,8 @@ fn version(engine: &Engine, workspace: Id, resource: Id) -> u64 {
     engine
         .workspace(&workspace)
         .unwrap()
+        .frozen_legacy_v1()
+        .unwrap()
         .resource_keys(&resource)
         .unwrap()
         .versions
@@ -24,6 +26,8 @@ fn version(engine: &Engine, workspace: Id, resource: Id) -> u64 {
 fn wrapped(engine: &Engine, workspace: Id, resource: Id, link: Id) -> bool {
     let versions = engine
         .workspace(&workspace)
+        .unwrap()
+        .frozen_legacy_v1()
         .unwrap()
         .resource_keys(&resource)
         .unwrap();
@@ -119,9 +123,18 @@ fn links_wrap_what_they_cover_and_revocation_replaces_keys() {
     server.sync(&mut alice).unwrap();
     assert!(alice.share_links(workspace).unwrap().is_empty());
     assert_eq!(version(&alice, workspace, notes), covered + 1);
-    let state = alice.workspace(&workspace).unwrap().log().current().clone();
+    let state = alice
+        .workspace(&workspace)
+        .unwrap()
+        .frozen_legacy_v1()
+        .unwrap()
+        .log()
+        .current()
+        .clone();
     let versions = alice
         .workspace(&workspace)
+        .unwrap()
+        .frozen_legacy_v1()
         .unwrap()
         .resource_keys(&notes)
         .unwrap()
@@ -281,7 +294,14 @@ fn links_limit_their_guests_and_invitations_name_their_guest() {
         assert_eq!(invitation.level, ShareLevel::Comment);
     }
     // The name is encrypted in what the server stores.
-    let state = alice.workspace(&workspace).unwrap().log().current().clone();
+    let state = alice
+        .workspace(&workspace)
+        .unwrap()
+        .frozen_legacy_v1()
+        .unwrap()
+        .log()
+        .current()
+        .clone();
     let stored = state.links().get(&invitation).unwrap();
     let name = stored.invitee_name.as_ref().unwrap();
     assert!(

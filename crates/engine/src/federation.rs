@@ -13,10 +13,10 @@ use refmd_protocol::federation::{
     ResourcePurgeTombstone, ResourcePurgeTombstoneContent, ResourceTrashEvent,
     ResourceTrashEventContent, SignerV2, TrashAction, federated_invite_hash, is_valid_server_name,
 };
-use refmd_protocol::suite::{SignatureSuite, signature};
+use refmd_protocol::suite::{KemSuite, SignatureSuite, kem, signature};
 use refmd_protocol::sync::{AnyObject, Submission};
 use refmd_protocol::wire::label::{hpke as hpke_label, signature as sig_label};
-use refmd_protocol::wire::ops::{seal, signed};
+use refmd_protocol::wire::ops::{open, seal, signed};
 use refmd_protocol::wire::{Hash, Id, Timestamp};
 use rusqlite::{OptionalExtension, params};
 use zeroize::Zeroizing;
@@ -108,12 +108,10 @@ impl Engine {
     }
 
     /// Returns the current workspace authorization frontier (`AuthorizationRefV2`)
-    /// anchored to the workspace's latest verified authorization entry hash.
+    /// anchored to the workspace's current DAG heads.
     pub fn workspace_auth_ref_v2(&self, workspace: Id) -> Result<AuthorizationRefV2, Error> {
         let view = self.workspace(&workspace).ok_or(Error::NoWorkspace)?;
-        Ok(AuthorizationRefV2 {
-            heads: vec![view.log().current().last_hash()],
-        })
+        Ok(view.dag().current_heads())
     }
 
     /// Creates a Stage-1 off-DAG signed `FederatedInvite` addressed to
@@ -133,11 +131,48 @@ impl Engine {
         created: Timestamp,
     ) -> Result<FederatedInvite, Error> {
         let inviter_account = self.account()?.ok_or(Error::NoAccount)?;
+        if invitee_log.account() != invitee_account {
+            return Err(Error::Refused("account log mismatch"));
+        }
         let inviter_log = self.account_log(&inviter_account).ok_or(Error::NoAccount)?;
         let keys = device_keys(self.store())?.ok_or(Error::NoAccount)?;
         let cert_hash =
             secrets::get_fixed::<48>(self.store().connection(), name::DEVICE_CERTIFICATE)?
                 .ok_or(Error::NoAccount)?;
+        let device_kind = inviter_log
+            .certificate_at(&Hash(*cert_hash), inviter_log.sequence())
+            .map(|c| c.kind.clone())
+            .ok_or(Error::Refused("unknown device certificate"))?;
+        if let Some(view) = self.workspace(&workspace) {
+            let perms = view
+                .current_state()
+                .effective_permissions(&inviter_account, &device_kind)
+                .ok_or(Error::Refused("not a workspace member"))?;
+            if !perms.contains(refmd_protocol::authorization::Permission::ManageMembers) {
+                return Err(Error::Refused("missing ManageMembers permission"));
+            }
+            if role == Id::OWNER_ROLE {
+                let is_owner = view
+                    .current_state()
+                    .members
+                    .get(&inviter_account)
+                    .is_some_and(|m| m.role == Id::OWNER_ROLE)
+                    && matches!(device_kind, refmd_protocol::account::DeviceKind::Full);
+                if !is_owner {
+                    return Err(Error::Refused("only an owner may assign Owner"));
+                }
+            } else {
+                let role_perms = view
+                    .current_state()
+                    .roles
+                    .get(&role)
+                    .copied()
+                    .ok_or(Error::Refused("unknown role"))?;
+                if !perms.includes(role_perms) {
+                    return Err(Error::Refused("role exceeds inviter permissions"));
+                }
+            }
+        }
         let invite_id = Id::random()?;
         let preview_bytes = workspace_name_preview.as_bytes();
         let sealed_preview = if preview_bytes.is_empty() {
@@ -158,8 +193,8 @@ impl Engine {
                 }
             }
             let enc = invitee_log
-                .encryption_key()
-                .ok_or(Error::Refused("invitee has no encryption key"))?;
+                .usable_encryption_key()
+                .ok_or(Error::Refused("invitee has no usable encryption key"))?;
             let ct = seal(
                 &enc.key.0,
                 hpke_label::INVITE_PREVIEW,
@@ -210,7 +245,13 @@ impl Engine {
         if created > invite.tbs.expires {
             return Err(Error::Refused("invite has expired"));
         }
+        if parents.is_empty() || parents.len() > refmd_protocol::federation::MAX_DAG_PARENTS {
+            return Err(Error::Refused("invalid parent frontier"));
+        }
         let log = self.account_log(&account).ok_or(Error::NoAccount)?;
+        if invite.tbs.invitee_fingerprint != log.fingerprint() {
+            return Err(Error::Refused("invite fingerprint mismatch"));
+        }
         let keys = device_keys(self.store())?.ok_or(Error::NoAccount)?;
         let cert_hash =
             secrets::get_fixed::<48>(self.store().connection(), name::DEVICE_CERTIFICATE)?
@@ -245,6 +286,50 @@ impl Engine {
             sig_label::AUTHORIZATION_ENTRY_V2,
             entry_content,
         )?)
+    }
+
+    /// Decrypts the optional HPKE workspace-name preview on a Stage-1
+    /// `FederatedInvite` addressed to this account.
+    pub fn open_federated_invite_preview(&self, invite: &FederatedInvite) -> Option<String> {
+        let preview = invite.tbs.preview.as_ref()?;
+        let account = self.account().ok()??;
+        if invite.tbs.invitee_account != account {
+            return None;
+        }
+        let connection = self.store().connection();
+        let generation = secrets::get_u32(connection, name::ENCRYPTION_GENERATION).ok()??;
+        let seed = secrets::get(connection, name::ENCRYPTION_SEED).ok()??;
+        let decaps =
+            kem::DecapsulationKey::from_seed(KemSuite::MlKem1024HkdfSha384Aes256Gcm, &seed).ok()?;
+        struct InvitePreviewContext {
+            workspace: Id,
+            invite_id: Id,
+            invitee_account: Id,
+            encryption_generation: u32,
+        }
+        impl refmd_protocol::wire::Encode for InvitePreviewContext {
+            fn encode(&self, w: &mut refmd_protocol::wire::Writer) {
+                self.workspace.encode(w);
+                self.invite_id.encode(w);
+                self.invitee_account.encode(w);
+                w.u32(self.encryption_generation);
+            }
+        }
+        let plaintext = open(
+            &decaps,
+            hpke_label::INVITE_PREVIEW,
+            &InvitePreviewContext {
+                workspace: invite.tbs.workspace,
+                invite_id: invite.tbs.invite_id,
+                invitee_account: account,
+                encryption_generation: generation,
+            },
+            preview,
+        )
+        .ok()?;
+        String::from_utf8(plaintext.to_vec())
+            .ok()
+            .filter(|s| !s.trim().is_empty())
     }
 
     /// Creates a signed persistent `ResourceTrashEvent` (replaces wall-clock
@@ -361,7 +446,7 @@ impl Engine {
         self.store_mut().connection().execute(
             "INSERT INTO workspace_keys_v2 (workspace, key_id, key, poisoned)
              VALUES (?1, ?2, X'', 1)
-             ON CONFLICT (workspace, key_id) DO UPDATE SET poisoned = 1",
+             ON CONFLICT (workspace, key_id) DO UPDATE SET poisoned = 1, key = X''",
             params![workspace.0.as_slice(), key_id.0.as_slice()],
         )?;
         Ok(())
@@ -430,7 +515,7 @@ impl Engine {
         self.store_mut().connection().execute(
             "INSERT INTO resource_keys_v2 (workspace, resource, key_id, key, poisoned)
              VALUES (?1, ?2, ?3, X'', 1)
-             ON CONFLICT (workspace, resource, key_id) DO UPDATE SET poisoned = 1",
+             ON CONFLICT (workspace, resource, key_id) DO UPDATE SET poisoned = 1, key = X''",
             params![
                 workspace.0.as_slice(),
                 resource.0.as_slice(),

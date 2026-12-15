@@ -106,12 +106,7 @@ mod engine {
             .ingest(Scope::Workspace(workspace), &stored(submission, 1))
             .unwrap();
         let view = engine.workspace(&workspace).unwrap();
-        assert!(
-            view.log()
-                .current()
-                .members()
-                .contains_key(&created.account)
-        );
+        assert!(view.current_state().members.contains_key(&created.account));
         assert!(engine.workspace_key(workspace, 0).unwrap().is_some());
         drop(engine);
 
@@ -120,6 +115,8 @@ mod engine {
         assert_eq!(
             engine
                 .workspace(&workspace)
+                .unwrap()
+                .frozen_legacy_v1()
                 .unwrap()
                 .log()
                 .current()

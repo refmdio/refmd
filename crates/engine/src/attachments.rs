@@ -84,7 +84,8 @@ impl Engine {
         let (keys, signer) = self.content_signer_pub(workspace)?;
         let version = match self
             .workspace(&workspace)
-            .and_then(|view| view.resource_keys(&resource))
+            .and_then(|view| view.legacy_v1_active())
+            .and_then(|legacy| legacy.resource_keys(&resource))
             .and_then(|versions| versions.current_at(signer.authorization.sequence))
         {
             Some(current) => current.version,
@@ -349,7 +350,8 @@ impl Engine {
             attachment,
             own_certificate,
             &keys.signing,
-            self.workspace(&workspace),
+            self.workspace(&workspace)
+                .and_then(|view| view.frozen_legacy_v1()),
             self.max_attachment_chunks(),
         )
     }

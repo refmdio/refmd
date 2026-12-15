@@ -98,6 +98,17 @@ impl Engine {
         if objects.is_empty() {
             return Ok(());
         }
+        // Process ResourceKeys / ResourceKeysV2 BEFORE Snapshots and
+        // UpdateBatches so chained parent keys recovered from higher-position
+        // key batches immediately unlock lower-position updates in one pass.
+        objects.sort_by_key(|(pos, obj)| {
+            let is_keys = matches!(
+                obj.object_type,
+                refmd_protocol::sync::ObjectType::ResourceKeys
+                    | refmd_protocol::sync::ObjectType::ResourceKeysV2
+            );
+            (u8::from(!is_keys), *pos)
+        });
         self.in_batch(|engine| {
             for (position, object) in objects {
                 let unread = match object.parse() {
@@ -109,6 +120,18 @@ impl Engine {
                             continue;
                         }
                         for resource in engine.receive_resource_keys(workspace, &keys)? {
+                            changes.documents.insert((workspace, resource));
+                        }
+                        crate::engine::Unread::No
+                    }
+                    Ok(AnyObject::ResourceKeysV2(keys)) => {
+                        if engine
+                            .load_workspace_key_v2(workspace, keys.batch.tbs.workspace_key_id)?
+                            .is_none()
+                        {
+                            continue;
+                        }
+                        for resource in engine.receive_resource_keys_v2(workspace, &keys)? {
                             changes.documents.insert((workspace, resource));
                         }
                         crate::engine::Unread::No
@@ -127,8 +150,36 @@ impl Engine {
                             Err(_) => crate::engine::Unread::Unreadable,
                         }
                     }
+                    Ok(AnyObject::SnapshotV2(snapshot)) => {
+                        match engine.receive_snapshot_v2(workspace, &snapshot) {
+                            Ok(crate::engine::Read::NeedsKey) => continue,
+                            Ok(crate::engine::Read::Imported) => {
+                                changes
+                                    .documents
+                                    .insert((workspace, snapshot.tbs.header.resource));
+                                crate::engine::Unread::No
+                            }
+                            Ok(crate::engine::Read::Unchanged) => crate::engine::Unread::No,
+                            Err(Error::Store(error)) => return Err(Error::Store(error)),
+                            Err(_) => crate::engine::Unread::Unreadable,
+                        }
+                    }
                     Ok(AnyObject::UpdateBatch(batch)) => {
                         match engine.receive_update_batch(workspace, &batch) {
+                            Ok(crate::engine::Read::NeedsKey) => continue,
+                            Ok(crate::engine::Read::Imported) => {
+                                changes
+                                    .documents
+                                    .insert((workspace, batch.tbs.header.resource));
+                                crate::engine::Unread::No
+                            }
+                            Ok(crate::engine::Read::Unchanged) => crate::engine::Unread::No,
+                            Err(Error::Store(error)) => return Err(Error::Store(error)),
+                            Err(_) => crate::engine::Unread::Unreadable,
+                        }
+                    }
+                    Ok(AnyObject::UpdateBatchV2(batch)) => {
+                        match engine.receive_update_batch_v2(workspace, &batch) {
                             Ok(crate::engine::Read::NeedsKey) => continue,
                             Ok(crate::engine::Read::Imported) => {
                                 changes
@@ -161,16 +212,18 @@ impl Engine {
         workspace: Id,
         changes: &mut crate::Changes,
     ) -> Result<(), Error> {
-        let mut deliveries = Vec::new();
+        let mut deliveries_v1 = Vec::new();
+        let mut deliveries_v2 = Vec::new();
         {
             let mut statement = self.store().connection().prepare(
                 "SELECT object FROM objects WHERE scope_kind = 1 AND scope_id = ?1
-                 AND object_type = ?2 AND status = ?3 ORDER BY position",
+                 AND object_type IN (?2, ?3) AND status = ?4 ORDER BY position",
             )?;
             let rows = statement.query_map(
                 params![
                     workspace.0.to_vec(),
                     refmd_protocol::sync::ObjectType::WorkspaceKeyDelivery.value() as i64,
+                    refmd_protocol::sync::ObjectType::WorkspaceKeyDeliveryV2.value() as i64,
                     crate::engine::Status::Accepted as i64,
                 ],
                 |row| row.get::<_, Vec<u8>>(0),
@@ -178,15 +231,25 @@ impl Engine {
             for row in rows {
                 if let Ok(object) =
                     refmd_protocol::wire::decode::<refmd_protocol::sync::Object>(&row?)
-                    && let Ok(AnyObject::WorkspaceKeyDelivery(delivery)) = object.parse()
                 {
-                    deliveries.push(delivery);
+                    match object.parse() {
+                        Ok(AnyObject::WorkspaceKeyDelivery(delivery)) => {
+                            deliveries_v1.push(delivery);
+                        }
+                        Ok(AnyObject::WorkspaceKeyDeliveryV2(delivery)) => {
+                            deliveries_v2.push(delivery);
+                        }
+                        _ => {}
+                    }
                 }
             }
         }
         let mut received = false;
-        for delivery in deliveries {
+        for delivery in deliveries_v1 {
             received |= self.receive_workspace_key(workspace, &delivery)?;
+        }
+        for delivery in deliveries_v2 {
+            received |= self.receive_workspace_key_v2(workspace, &delivery)?;
         }
         if received {
             changes.workspaces.insert(workspace);
@@ -243,7 +306,9 @@ impl Engine {
                 break;
             };
             let earlier: [u8; 32] = *earlier;
-            let check = view.log().current().epoch_key_check(epoch - 1);
+            let check = view
+                .frozen_legacy_v1()
+                .and_then(|legacy| legacy.log().current().epoch_key_check(epoch - 1));
             let expected = workspace_key_check(
                 &WorkspaceEpoch {
                     workspace,
@@ -281,7 +346,10 @@ impl Engine {
             let Ok(resource) = resource.try_into().map(Id) else {
                 continue;
             };
-            let version = match view.resource_keys(&resource) {
+            let version = match view
+                .frozen_legacy_v1()
+                .and_then(|legacy| legacy.resource_keys(&resource))
+            {
                 Some(versions) => match versions.versions.iter().map(|v| v.version).max() {
                     Some(version) => version,
                     None => continue,

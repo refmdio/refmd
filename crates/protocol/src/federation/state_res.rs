@@ -76,14 +76,23 @@ pub struct DagNode {
     pub operation: NormalizedOp,
 }
 
+/// Encrypted metadata carried by a resolved workspace state slot (either legacy
+/// v1 epoch-keyed metadata or v2 content-addressed key metadata).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ResolvedMetadata {
+    V1(crate::authorization::EncryptedMetadata),
+    V2(super::dag::EncryptedMetadataV2),
+}
+
 /// Unified internal operation representation for the single DAG evaluator.
 #[derive(Clone, Debug)]
 pub enum NormalizedOp {
     CreateWorkspace {
         owner_fingerprint: Hash,
-        roles: Vec<(Id, Permissions)>,
+        roles: Vec<(Id, Permissions, ResolvedMetadata)>,
         trash_retention_days: u32,
         history_retention_days: u32,
+        private_settings: ResolvedMetadata,
         key_id: Hash,
         is_legacy_key: bool,
     },
@@ -114,10 +123,12 @@ pub enum NormalizedOp {
     DefineRole {
         role: Id,
         permissions: Permissions,
+        name: ResolvedMetadata,
     },
     ChangeRole {
         role: Id,
         permissions: Permissions,
+        name: ResolvedMetadata,
     },
     DeleteRole {
         role: Id,
@@ -130,6 +141,7 @@ pub enum NormalizedOp {
         guest_limit: Option<u32>,
         grant_key: SignaturePublicKey,
         access_token: Hash,
+        invitee_name: Option<ResolvedMetadata>,
     },
     ChangeShareLink {
         link: Id,
@@ -154,6 +166,7 @@ pub enum NormalizedOp {
     ChangeSettings {
         trash_retention_days: u32,
         history_retention_days: u32,
+        private_settings: ResolvedMetadata,
     },
     DeleteWorkspace,
 }
@@ -235,6 +248,7 @@ pub struct ResolvedShareLink {
     pub guest_limit: Option<u32>,
     pub grant_key: SignaturePublicKey,
     pub access_token: Hash,
+    pub invitee_name: Option<ResolvedMetadata>,
     pub revoked_by: Option<Hash>,
 }
 
@@ -265,9 +279,11 @@ pub struct ResolvedWorkspaceState {
     pub deleted: bool,
     pub members: BTreeMap<Id, ResolvedMember>,
     pub roles: BTreeMap<Id, Permissions>,
+    pub role_names: BTreeMap<Id, ResolvedMetadata>,
     pub links: BTreeMap<Id, ResolvedShareLink>,
     pub trash_retention_days: u32,
     pub history_retention_days: u32,
+    pub private_settings: ResolvedMetadata,
     /// All accepted workspace keys keyed by `key_id`.
     pub workspace_keys: BTreeMap<Hash, AcceptedWorkspaceKey>,
     /// Maximal (antichain) accepted workspace `key_id`s.
@@ -734,6 +750,18 @@ impl AuthorizationDag {
         self.nodes.len()
     }
 
+    /// All share link IDs ever declared in this workspace DAG (used for
+    /// thorough local secret cleanup when forgetting a workspace).
+    pub fn known_links(&self) -> BTreeSet<Id> {
+        self.nodes
+            .values()
+            .filter_map(|node| match &node.operation {
+                NormalizedOp::CreateShareLink { link, .. } => Some(*link),
+                _ => None,
+            })
+            .collect()
+    }
+
     pub fn is_empty(&self) -> bool {
         self.nodes.is_empty()
     }
@@ -876,6 +904,7 @@ impl AuthorizationDag {
             roles: init_roles,
             trash_retention_days,
             history_retention_days,
+            private_settings: init_private_settings,
             key_id: root_key_id,
             is_legacy_key: root_is_legacy,
         } = &root_node.operation
@@ -905,9 +934,11 @@ impl AuthorizationDag {
             },
         );
         let mut roles = BTreeMap::new();
-        for (role_id, perms) in init_roles {
+        let mut role_names = BTreeMap::new();
+        for (role_id, perms, name) in init_roles {
             if *role_id != Id::OWNER_ROLE {
                 roles.insert(*role_id, *perms);
+                role_names.insert(*role_id, name.clone());
             }
         }
         let mut workspace_keys = BTreeMap::new();
@@ -928,9 +959,11 @@ impl AuthorizationDag {
             deleted: false,
             members,
             roles,
+            role_names,
             links: BTreeMap::new(),
             trash_retention_days: *trash_retention_days,
             history_retention_days: *history_retention_days,
+            private_settings: init_private_settings.clone(),
             workspace_keys,
             active_workspace_keys: BTreeSet::new(),
             accepted_removals: BTreeSet::new(),
@@ -1519,7 +1552,11 @@ impl AuthorizationDag {
                 }
             }
 
-            NormalizedOp::DefineRole { role, permissions } => {
+            NormalizedOp::DefineRole {
+                role,
+                permissions,
+                name,
+            } => {
                 if !perms.contains(Permission::ManageRoles)
                     || *role == Id::OWNER_ROLE
                     || state.roles.contains_key(role)
@@ -1528,12 +1565,17 @@ impl AuthorizationDag {
                     false
                 } else {
                     state.roles.insert(*role, *permissions);
+                    state.role_names.insert(*role, name.clone());
                     role_writers.insert(*role, SlotWriter { entry: hash, tier });
                     true
                 }
             }
 
-            NormalizedOp::ChangeRole { role, permissions } => {
+            NormalizedOp::ChangeRole {
+                role,
+                permissions,
+                name,
+            } => {
                 if !perms.contains(Permission::ManageRoles) || !lww_allowed(role_writers.get(role))
                 {
                     false
@@ -1548,6 +1590,7 @@ impl AuthorizationDag {
                             audit_removal_nodes.insert(hash);
                         }
                         state.roles.insert(*role, *permissions);
+                        state.role_names.insert(*role, name.clone());
                         role_writers.insert(*role, SlotWriter { entry: hash, tier });
                         true
                     }
@@ -1566,6 +1609,7 @@ impl AuthorizationDag {
                         false
                     } else {
                         state.roles.remove(role);
+                        state.role_names.remove(role);
                         role_writers.remove(role);
                         true
                     }
@@ -1582,6 +1626,7 @@ impl AuthorizationDag {
                 guest_limit,
                 grant_key,
                 access_token,
+                invitee_name,
             } => {
                 let needed = share_level_permissions(*level);
                 if !perms.includes(needed) || state.links.contains_key(link) {
@@ -1598,6 +1643,7 @@ impl AuthorizationDag {
                             guest_limit: *guest_limit,
                             grant_key: grant_key.clone(),
                             access_token: *access_token,
+                            invitee_name: invitee_name.clone(),
                             revoked_by: None,
                         },
                     );
@@ -1882,6 +1928,7 @@ impl AuthorizationDag {
             NormalizedOp::ChangeSettings {
                 trash_retention_days,
                 history_retention_days,
+                private_settings,
             } => {
                 if !perms.contains(Permission::ManageWorkspace)
                     || !lww_allowed(settings_writer.as_ref())
@@ -1890,6 +1937,7 @@ impl AuthorizationDag {
                 } else {
                     state.trash_retention_days = *trash_retention_days;
                     state.history_retention_days = *history_retention_days;
+                    state.private_settings = private_settings.clone();
                     *settings_writer = Some(SlotWriter { entry: hash, tier });
                     true
                 }
@@ -2088,9 +2136,14 @@ impl AuthorizationDag {
                 }
                 NormalizedOp::CreateWorkspace {
                     owner_fingerprint: c.owner_fingerprint,
-                    roles: c.roles.iter().map(|r| (r.role, r.permissions)).collect(),
+                    roles: c
+                        .roles
+                        .iter()
+                        .map(|r| (r.role, r.permissions, ResolvedMetadata::V1(r.name.clone())))
+                        .collect(),
                     trash_retention_days: c.settings.trash_retention_days,
                     history_retention_days: c.settings.history_retention_days,
+                    private_settings: ResolvedMetadata::V1(c.settings.private_settings.clone()),
                     key_id: c.key_check,
                     is_legacy_key: true,
                 }
@@ -2109,10 +2162,12 @@ impl AuthorizationDag {
             Operation::DefineRole(r) => NormalizedOp::DefineRole {
                 role: r.role,
                 permissions: r.permissions,
+                name: ResolvedMetadata::V1(r.name.clone()),
             },
             Operation::ChangeRole(r) => NormalizedOp::ChangeRole {
                 role: r.role,
                 permissions: r.permissions,
+                name: ResolvedMetadata::V1(r.name.clone()),
             },
             Operation::DeleteRole(d) => NormalizedOp::DeleteRole { role: d.role },
             Operation::CreateShareLink(l) => NormalizedOp::CreateShareLink {
@@ -2123,6 +2178,7 @@ impl AuthorizationDag {
                 guest_limit: l.guest_limit,
                 grant_key: l.grant_key.clone(),
                 access_token: l.access_token,
+                invitee_name: l.invitee_name.clone().map(ResolvedMetadata::V1),
             },
             Operation::ChangeShareLink(c) => NormalizedOp::ChangeShareLink {
                 link: c.link,
@@ -2170,6 +2226,7 @@ impl AuthorizationDag {
             Operation::ChangeSettings(s) => NormalizedOp::ChangeSettings {
                 trash_retention_days: s.trash_retention_days,
                 history_retention_days: s.history_retention_days,
+                private_settings: ResolvedMetadata::V1(s.private_settings.clone()),
             },
             Operation::DeleteWorkspace => NormalizedOp::DeleteWorkspace,
         };
@@ -2241,9 +2298,13 @@ impl AuthorizationDag {
                 }
                 NormalizedOp::CreateWorkspace {
                     owner_fingerprint: *owner_fingerprint,
-                    roles: roles.iter().map(|r| (r.role, r.permissions)).collect(),
+                    roles: roles
+                        .iter()
+                        .map(|r| (r.role, r.permissions, ResolvedMetadata::V2(r.name.clone())))
+                        .collect(),
                     trash_retention_days: settings.trash_retention_days,
                     history_retention_days: settings.history_retention_days,
+                    private_settings: ResolvedMetadata::V2(settings.private_settings.clone()),
                     key_id: *key_id,
                     is_legacy_key: false,
                 }
@@ -2275,7 +2336,7 @@ impl AuthorizationDag {
                 role,
                 salt,
                 permissions,
-                ..
+                name,
             }) => {
                 let expected = derive_role_id(
                     content.workspace,
@@ -2289,13 +2350,18 @@ impl AuthorizationDag {
                 NormalizedOp::DefineRole {
                     role: *role,
                     permissions: *permissions,
+                    name: ResolvedMetadata::V2(name.clone()),
                 }
             }
             OperationV2::ChangeRole(RoleDefinitionV2 {
-                role, permissions, ..
+                role,
+                permissions,
+                name,
+                ..
             }) => NormalizedOp::ChangeRole {
                 role: *role,
                 permissions: *permissions,
+                name: ResolvedMetadata::V2(name.clone()),
             },
             OperationV2::DeleteRole(d) => NormalizedOp::DeleteRole { role: d.role },
             OperationV2::CreateShareLink(CreateShareLinkV2 {
@@ -2306,7 +2372,7 @@ impl AuthorizationDag {
                 guest_limit,
                 grant_key,
                 access_token,
-                ..
+                invitee_name,
             }) => NormalizedOp::CreateShareLink {
                 link: *link,
                 resource: *resource,
@@ -2315,6 +2381,7 @@ impl AuthorizationDag {
                 guest_limit: *guest_limit,
                 grant_key: grant_key.clone(),
                 access_token: *access_token,
+                invitee_name: invitee_name.clone().map(ResolvedMetadata::V2),
             },
             OperationV2::ChangeShareLink(c) => NormalizedOp::ChangeShareLink {
                 link: c.link,
@@ -2371,10 +2438,11 @@ impl AuthorizationDag {
             OperationV2::ChangeSettings(WorkspaceSettingsV2 {
                 trash_retention_days,
                 history_retention_days,
-                ..
+                private_settings,
             }) => NormalizedOp::ChangeSettings {
                 trash_retention_days: *trash_retention_days,
                 history_retention_days: *history_retention_days,
+                private_settings: ResolvedMetadata::V2(private_settings.clone()),
             },
             OperationV2::DeleteWorkspace => NormalizedOp::DeleteWorkspace,
         };
@@ -2649,6 +2717,11 @@ impl ResourceKeyDag {
     /// Returns whether `resource_key_id` is present and not poisoned.
     pub fn contains_valid(&self, key_id: &Hash) -> bool {
         self.nodes.contains_key(key_id) && !self.poisoned.contains(key_id)
+    }
+
+    /// Returns the stored metadata node for `key_id`, if present.
+    pub fn node(&self, key_id: &Hash) -> Option<&ResourceKeyNode> {
+        self.nodes.get(key_id)
     }
 
     /// Returns whether `resource_key_id` has been wrapped for share link `link`.

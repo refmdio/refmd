@@ -4,9 +4,8 @@
 
 use std::collections::BTreeMap;
 
-use refmd_protocol::sync::{
-    AccountView, AnyObject, ObjectBatch, StoredObject, Submission, WorkspaceView,
-};
+use refmd_protocol::federation::FederatedWorkspaceView;
+use refmd_protocol::sync::{AccountView, AnyObject, ObjectBatch, StoredObject, Submission};
 use refmd_protocol::wire::Id;
 
 use crate::{Changes, Engine, Error, Scope};
@@ -15,7 +14,7 @@ use crate::{Changes, Engine, Error, Scope};
 #[derive(Default)]
 pub struct LocalServer {
     accounts: BTreeMap<Id, (AccountView, Vec<StoredObject>)>,
-    workspaces: BTreeMap<Id, (WorkspaceView, Vec<StoredObject>)>,
+    workspaces: BTreeMap<Id, (FederatedWorkspaceView, Vec<StoredObject>)>,
     /// The time stored objects are stamped with; zero unless a test sets it.
     clock: u64,
 }
@@ -49,13 +48,21 @@ impl LocalServer {
                 let std::collections::btree_map::Entry::Occupied(mut existing) =
                     self.workspaces.entry(workspace)
                 else {
-                    let Some(Ok(AnyObject::AuthorizationEntry(entry))) =
-                        submission.objects.first().map(|object| object.parse())
-                    else {
-                        return false;
-                    };
-                    let Ok(mut view) = WorkspaceView::create(&entry, logs) else {
-                        return false;
+                    let mut view = match submission.objects.first().map(|object| object.parse()) {
+                        Some(Ok(AnyObject::AuthorizationEntry(entry))) => {
+                            let Ok(v) = FederatedWorkspaceView::create_legacy_v1(&entry, logs)
+                            else {
+                                return false;
+                            };
+                            v
+                        }
+                        Some(Ok(AnyObject::AuthorizationEntryV2(entry))) => {
+                            let Ok(v) = FederatedWorkspaceView::create_v2(&entry, logs) else {
+                                return false;
+                            };
+                            v
+                        }
+                        _ => return false,
                     };
                     let rest = Submission {
                         objects: submission.objects[1..].to_vec(),
@@ -149,9 +156,8 @@ impl LocalServer {
                 || engine.account()?.is_some_and(|account| {
                     self.workspaces[&workspace]
                         .0
-                        .log()
-                        .current()
-                        .members()
+                        .current_state()
+                        .members
                         .contains_key(&account)
                 });
             // Sessions of a restricted device join only the workspaces of
@@ -165,9 +171,8 @@ impl LocalServer {
             let member = account.is_some_and(|account| {
                 self.workspaces[&workspace]
                     .0
-                    .log()
-                    .current()
-                    .members()
+                    .current_state()
+                    .members
                     .contains_key(&account)
             });
             if !member {
@@ -222,10 +227,19 @@ impl LocalServer {
                 Ok(AnyObject::ResourceKeys(keys)) => {
                     keys.items.iter().any(|item| item.resource == resource)
                 }
+                Ok(AnyObject::ResourceKeysV2(keys)) => {
+                    keys.items.iter().any(|item| item.resource == resource)
+                }
                 Ok(AnyObject::UpdateBatch(batch)) => batch.tbs.header.resource == resource,
+                Ok(AnyObject::UpdateBatchV2(batch)) => batch.tbs.header.resource == resource,
                 Ok(AnyObject::Snapshot(snapshot)) => snapshot.tbs.header.resource == resource,
+                Ok(AnyObject::SnapshotV2(snapshot)) => snapshot.tbs.header.resource == resource,
                 Ok(AnyObject::CommentEvent(event)) => event.tbs.header.resource == resource,
+                Ok(AnyObject::CommentEventV2(event)) => event.tbs.header.resource == resource,
                 Ok(AnyObject::AttachmentManifest(manifest)) => {
+                    manifest.tbs.header.resource == resource
+                }
+                Ok(AnyObject::AttachmentManifestV2(manifest)) => {
                     manifest.tbs.header.resource == resource
                 }
                 _ => false,
@@ -359,19 +373,23 @@ impl LocalServer {
             .filter_map(|(id, (view, _))| Some((*id, view.log()?.clone())))
             .collect();
         let (_, stored) = self.workspaces.get(&workspace)?;
-        let mut view: Option<WorkspaceView> = None;
+        let mut view: Option<FederatedWorkspaceView> = None;
         let mut member_at_cursor = false;
         let mut tail = Vec::new();
         for object in stored {
-            let entry = match object.object.parse() {
-                Ok(AnyObject::AuthorizationEntry(entry)) => Some(entry),
-                _ => None,
-            };
-            match (&mut view, &entry) {
-                (None, Some(entry)) => {
-                    view = Some(WorkspaceView::create(entry, logs.clone()).ok()?)
+            let is_auth = matches!(
+                object.object.parse(),
+                Ok(AnyObject::AuthorizationEntry(_) | AnyObject::AuthorizationEntryV2(_))
+            );
+            match (&mut view, object.object.parse()) {
+                (None, Ok(AnyObject::AuthorizationEntry(entry))) => {
+                    view =
+                        Some(FederatedWorkspaceView::create_legacy_v1(&entry, logs.clone()).ok()?)
                 }
-                (None, None) => return None,
+                (None, Ok(AnyObject::AuthorizationEntryV2(entry))) => {
+                    view = Some(FederatedWorkspaceView::create_v2(&entry, logs.clone()).ok()?)
+                }
+                (None, _) => return None,
                 (Some(view), _) => {
                     view.apply(&Submission {
                         objects: vec![object.object.clone()],
@@ -379,14 +397,13 @@ impl LocalServer {
                     .ok()?;
                 }
             }
-            if entry.is_none() {
+            if !is_auth {
                 continue;
             }
             let member = view
                 .as_ref()?
-                .log()
-                .current()
-                .members()
+                .current_state()
+                .members
                 .contains_key(&account);
             if object.position <= cursor {
                 member_at_cursor = member;
@@ -399,9 +416,20 @@ impl LocalServer {
             if !member {
                 let mut named: Vec<Id> = Vec::new();
                 for stored in &tail {
-                    if let Ok(AnyObject::AuthorizationEntry(entry)) = stored.object.parse() {
-                        named.push(entry.tbs.author_account);
-                        named.extend(entry_accounts(&entry));
+                    match stored.object.parse() {
+                        Ok(AnyObject::AuthorizationEntry(entry)) => {
+                            named.push(entry.tbs.author_account);
+                            named.extend(entry_accounts(&entry));
+                        }
+                        Ok(AnyObject::AuthorizationEntryV2(entry)) => {
+                            named.push(entry.tbs.author_account);
+                            if let refmd_protocol::federation::OperationV2::RemoveMember(r) =
+                                &entry.tbs.operation
+                            {
+                                named.push(r.account);
+                            }
+                        }
+                        _ => {}
                     }
                 }
                 named.sort();

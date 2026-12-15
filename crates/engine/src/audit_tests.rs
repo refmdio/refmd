@@ -94,7 +94,13 @@ fn holders_of_view_audit_read_what_members_did() {
         "recorded once while queued"
     );
     server.sync(&mut alice).unwrap();
-    let state = alice.workspace(&workspace).unwrap().log().current();
+    let state = alice
+        .workspace(&workspace)
+        .unwrap()
+        .frozen_legacy_v1()
+        .unwrap()
+        .log()
+        .current();
     assert_eq!(state.audit_key().map(|(generation, _)| generation), Some(0));
 
     // Creating a document writes an entry about it.
@@ -229,6 +235,8 @@ fn losing_view_audit_replaces_the_key_for_the_remaining_holders_only() {
         alice
             .workspace(&workspace)
             .unwrap()
+            .frozen_legacy_v1()
+            .unwrap()
             .log()
             .current()
             .audit_key_pending()
@@ -240,7 +248,13 @@ fn losing_view_audit_replaces_the_key_for_the_remaining_holders_only() {
             .unwrap()
     );
     settle(&mut server, &mut [&mut alice, &mut bob], workspace, 7);
-    let state = alice.workspace(&workspace).unwrap().log().current();
+    let state = alice
+        .workspace(&workspace)
+        .unwrap()
+        .frozen_legacy_v1()
+        .unwrap()
+        .log()
+        .current();
     assert_eq!(state.audit_key().map(|(generation, _)| generation), Some(1));
     assert!(!state.audit_key_pending());
     let delivered = deliveries(&server, &mut alice, workspace);

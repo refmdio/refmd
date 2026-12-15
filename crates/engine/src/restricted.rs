@@ -471,7 +471,8 @@ impl Engine {
             workspace,
             batches.iter().flat_map(|keys| keys.items.iter()),
             |resource, version| {
-                view.resource_keys(&resource)?
+                view.frozen_legacy_v1()?
+                    .resource_keys(&resource)?
                     .version(version)
                     .map(|version| version.key_check)
             },
@@ -491,7 +492,10 @@ impl Engine {
                     workspace,
                     epoch: item.version,
                 };
-                if view.log().current().epoch_key_check(item.version)
+                let Some(legacy) = view.frozen_legacy_v1() else {
+                    return Ok(None);
+                };
+                if legacy.log().current().epoch_key_check(item.version)
                     != Some(&workspace_key_check(&epoch, &item.key))
                 {
                     return Ok(None);
@@ -507,7 +511,8 @@ impl Engine {
                 for workspace in self.workspace_ids() {
                     let Some(check) = self
                         .workspace(&workspace)
-                        .and_then(|view| view.resource_keys(&resource))
+                        .and_then(|view| view.frozen_legacy_v1())
+                        .and_then(|legacy| legacy.resource_keys(&resource))
                         .and_then(|versions| versions.version(item.version))
                         .map(|version| version.key_check)
                     else {

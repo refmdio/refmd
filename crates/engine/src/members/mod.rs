@@ -60,9 +60,8 @@ impl Engine {
             .map(|(id, name, _)| (id, name))
             .collect();
         let mut members: Vec<MemberSummary> = view
-            .log()
-            .current()
-            .members()
+            .current_state()
+            .members
             .iter()
             .map(|(account, member)| {
                 let owner = member.role == Id::OWNER_ROLE;
@@ -94,9 +93,8 @@ impl Engine {
             return false;
         };
         self.workspace(&workspace).is_some_and(|view| {
-            view.log()
-                .current()
-                .members()
+            view.current_state()
+                .members
                 .get(&account)
                 .is_some_and(|member| member.role == Id::OWNER_ROLE)
         })
@@ -111,9 +109,8 @@ impl Engine {
     /// How many accounts currently hold the Owner role in `workspace`.
     pub fn owner_count(&self, workspace: Id) -> usize {
         self.workspace(&workspace).map_or(0, |view| {
-            view.log()
-                .current()
-                .members()
+            view.current_state()
+                .members
                 .values()
                 .filter(|member| member.role == Id::OWNER_ROLE)
                 .count()
@@ -168,9 +165,8 @@ impl Engine {
         let account = self.account().ok()??;
         let permissions = self
             .workspace(&workspace)?
-            .log()
-            .current()
-            .member_permissions(&account)?;
+            .current_state()
+            .effective_permissions(&account, &refmd_protocol::account::DeviceKind::Full)?;
         // A restricted device holds only what its certificate grants in the
         // whole workspace.
         match self.device_scope() {
@@ -192,25 +188,53 @@ impl Engine {
         workspace: Id,
         created: Timestamp,
     ) -> Result<bool, Error> {
-        let pending = self
-            .workspace(&workspace)
-            .is_some_and(|view| view.log().current().needs_key_replacement());
-        if !pending || !self.is_full_device()? || self.permissions(workspace).is_none() {
+        let reason = match self.workspace(&workspace) {
+            Some(view) if view.current_state().needs_key_replacement => {
+                if view.is_v2() {
+                    match self.pending_key_replacement_reason_v2(view) {
+                        refmd_protocol::federation::KeyReplacementReasonV2::MemberRemoved => {
+                            KeyReplacementReason::MemberRemoved
+                        }
+                        refmd_protocol::federation::KeyReplacementReasonV2::DeviceRevoked => {
+                            KeyReplacementReason::DeviceRevoked
+                        }
+                        _ => {
+                            if !self.permissions(workspace).is_some_and(|p| {
+                                p.contains(refmd_protocol::authorization::Permission::ManageMembers)
+                            }) {
+                                return Ok(false);
+                            }
+                            KeyReplacementReason::Manual
+                        }
+                    }
+                } else {
+                    KeyReplacementReason::MemberRemoved
+                }
+            }
+            _ => return Ok(false),
+        };
+        if !self.is_full_device()? || self.permissions(workspace).is_none() {
             return Ok(false);
         }
         let queued = outbox::pending(self.store().connection(), Scope::Workspace(workspace))?
             .iter()
-            .any(|item| item.intent.is_some());
+            .any(|item| {
+                item.intent.is_some()
+                    || item.submission.objects.iter().any(|o| {
+                        matches!(
+                            o.parse(),
+                            Ok(AnyObject::AuthorizationEntryV2(e))
+                                if matches!(
+                                    e.tbs.operation,
+                                    refmd_protocol::federation::OperationV2::ReplaceWorkspaceKey(_)
+                                )
+                        )
+                    })
+            });
         if queued {
             return Ok(false);
         }
-        self.change_members(
-            workspace,
-            Intent::ReplaceKeys {
-                reason: KeyReplacementReason::MemberRemoved,
-            },
-            created,
-        )?;
+        self.change_members(workspace, Intent::ReplaceKeys { reason }, created)?;
         Ok(true)
     }
 
@@ -320,6 +344,9 @@ impl Engine {
         intent: Intent,
         created: Timestamp,
     ) -> Result<(), Error> {
+        if self.workspace(&workspace).is_some_and(|v| v.is_v2()) {
+            return self.change_members_v2(workspace, intent, created);
+        }
         let built = self.build_intent(workspace, intent, created)?;
         let encoded = intent.to_bytes();
         // The added member is told once the addition is stored, since a
@@ -353,7 +380,15 @@ impl Engine {
         let Some(view) = self.workspace(&workspace) else {
             return Ok(Vec::new());
         };
-        let head = view.log().current().sequence();
+        if view.is_v2() {
+            // In v2 DAG mode, concurrent entries merge via state resolution
+            // without linear sequence conflicts.
+            return Ok(Vec::new());
+        }
+        let Some(legacy) = view.frozen_legacy_v1() else {
+            return Ok(Vec::new());
+        };
+        let head = legacy.log().current().sequence();
         let queued = outbox::pending(self.store().connection(), Scope::Workspace(workspace))?;
         let mut results = Vec::new();
         for item in queued {
@@ -374,7 +409,8 @@ impl Engine {
             };
             let stored = self
                 .workspace(&workspace)
-                .is_some_and(|view| view.log().state(&reference).is_ok());
+                .and_then(|view| view.frozen_legacy_v1())
+                .is_some_and(|legacy| legacy.log().state(&reference).is_ok());
             if stored {
                 outbox::remove(self.store().connection(), item.id)?;
                 results.push(Rebuilt::AlreadyStored);
@@ -387,7 +423,7 @@ impl Engine {
                 }
             ) && self
                 .workspace(&workspace)
-                .is_some_and(|view| !view.log().current().needs_key_replacement());
+                .is_some_and(|view| !view.current_state().needs_key_replacement);
             if replaced {
                 outbox::remove(self.store().connection(), item.id)?;
                 results.push(Rebuilt::NoLongerNeeded);
@@ -442,7 +478,10 @@ impl Engine {
         let (device, certificate, account, log) = self.identity()?;
         let account_sequence = log.sequence();
         let view = self.workspace(&workspace).ok_or(Error::NoWorkspace)?;
-        let state = view.log().current();
+        let legacy = view
+            .legacy_v1_active()
+            .ok_or(Error::Refused("legacy v1 only"))?;
+        let state = legacy.log().current();
         let member_log = |member: &Id| -> Result<AccountLog, Error> {
             view.directory()
                 .accounts
@@ -652,7 +691,8 @@ impl Engine {
                     .resource_key_heads(workspace)?
                     .into_iter()
                     .filter(|(resource, _, _)| {
-                        view.resource_keys(resource)
+                        legacy
+                            .resource_keys(resource)
                             .is_some_and(|versions| versions.links.contains_key(&link))
                     })
                     .collect();

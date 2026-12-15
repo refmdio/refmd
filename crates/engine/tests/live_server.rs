@@ -545,9 +545,8 @@ fn a_user_who_lost_every_device_starts_over_with_a_new_account() {
             .unwrap()
             .workspace(&team)
             .unwrap()
-            .log()
-            .current()
-            .members()
+            .current_state()
+            .members
             .contains_key(&account)
     );
     assert!(!owner.engine().lock().unwrap().identity_verified(account));

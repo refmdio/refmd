@@ -67,6 +67,8 @@ fn removing_a_full_device_replaces_the_account_and_workspace_keys() {
     let state = desktop
         .workspace(&workspace)
         .unwrap()
+        .frozen_legacy_v1()
+        .unwrap()
         .log()
         .current()
         .clone();

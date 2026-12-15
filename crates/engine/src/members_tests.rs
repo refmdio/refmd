@@ -169,9 +169,10 @@ fn removing_a_member_replaces_the_keys_it_held() {
     server.sync(&mut alice).unwrap();
     assert!(!members(&alice, workspace).contains(&b));
     let view = alice.workspace(&workspace).unwrap();
-    assert_eq!(view.log().current().epoch(), 1);
-    assert!(!view.log().current().needs_key_replacement());
-    let versions = view.resource_keys(&document).unwrap();
+    let legacy = view.frozen_legacy_v1().unwrap();
+    assert_eq!(legacy.log().current().epoch(), 1);
+    assert!(!view.current_state().needs_key_replacement);
+    let versions = legacy.resource_keys(&document).unwrap();
     assert_eq!(versions.versions.iter().map(|v| v.version).max(), Some(1));
 
     // Edits continue under the new key, which the removed member lacks;
@@ -473,7 +474,14 @@ fn a_remaining_member_replaces_the_keys_after_a_member_leaves() {
         .unwrap();
     server.sync(&mut bob).unwrap();
     server.sync(&mut alice).unwrap();
-    let state = alice.workspace(&workspace).unwrap().log().current().clone();
+    let state = alice
+        .workspace(&workspace)
+        .unwrap()
+        .frozen_legacy_v1()
+        .unwrap()
+        .log()
+        .current()
+        .clone();
     assert!(state.needs_key_replacement());
     assert!(alice.replace_pending_keys(workspace, 5).unwrap());
     assert!(
@@ -481,7 +489,13 @@ fn a_remaining_member_replaces_the_keys_after_a_member_leaves() {
         "queued once"
     );
     server.sync(&mut alice).unwrap();
-    let state = alice.workspace(&workspace).unwrap().log().current();
+    let state = alice
+        .workspace(&workspace)
+        .unwrap()
+        .frozen_legacy_v1()
+        .unwrap()
+        .log()
+        .current();
     assert!(!state.needs_key_replacement());
     assert_eq!(state.epoch(), 1);
     assert_eq!(bob.workspace_key(workspace, 1).unwrap(), None);

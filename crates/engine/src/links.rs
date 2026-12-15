@@ -177,12 +177,12 @@ impl Engine {
     pub fn share_links(&self, workspace: Id) -> Result<Vec<LinkSummary>, Error> {
         let view = self.workspace(&workspace).ok_or(Error::NoWorkspace)?;
         let mut links = Vec::new();
-        for (link, state) in view.log().current().links() {
-            if state.revoked_at.is_some() {
+        for (link, state) in &view.current_state().links {
+            if state.revoked_by.is_some() {
                 continue;
             }
             let invitee_name = state.invitee_name.as_ref().and_then(|name| {
-                self.decrypt_workspace_metadata(workspace, name)
+                self.decrypt_resolved_metadata(workspace, name)
                     .ok()
                     .and_then(|bytes| String::from_utf8(bytes).ok())
             });
@@ -415,10 +415,13 @@ impl Engine {
         {
             return Ok(false);
         }
-        let Some(view) = self.workspace(&workspace) else {
+        let Some(legacy) = self
+            .workspace(&workspace)
+            .and_then(|view| view.legacy_v1_active())
+        else {
             return Ok(false);
         };
-        let state = view.log().current().clone();
+        let state = legacy.log().current().clone();
         let mut objects = Vec::new();
         let mut signing = None;
         for link in self.share_links(workspace)? {
@@ -430,7 +433,8 @@ impl Engine {
             for (resource, version, key) in self.resource_key_heads(workspace)? {
                 let versions = self
                     .workspace(&workspace)
-                    .and_then(|view| view.resource_keys(&resource).cloned());
+                    .and_then(|view| view.legacy_v1_active())
+                    .and_then(|legacy| legacy.resource_keys(&resource).cloned());
                 let Some(versions) = versions else { continue };
                 if subtree.contains(&resource)
                     && !versions.is_wrapped_for(link.link, version)
@@ -501,6 +505,8 @@ impl Engine {
         let epoch = self
             .workspace(&workspace)
             .ok_or(Error::NoWorkspace)?
+            .legacy_v1_active()
+            .ok_or(Error::Refused("legacy v1 only"))?
             .log()
             .current()
             .epoch();

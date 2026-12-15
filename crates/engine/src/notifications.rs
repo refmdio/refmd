@@ -157,6 +157,7 @@ impl Engine {
     ) -> Result<(), Error> {
         let workspace = body.workspace;
         let view = self.workspace(&workspace).ok_or(Error::NoWorkspace)?;
+        let is_v2 = view.is_v2();
         let key = view
             .directory()
             .accounts
@@ -164,23 +165,40 @@ impl Engine {
             .and_then(|log| log.usable_encryption_key())
             .cloned()
             .ok_or(Error::Refused("unknown recipient"))?;
-        let (keys, signer) = self.content_signer_pub(workspace)?;
-        let notification = seal_notification(
-            NotificationContext {
-                workspace,
-                recipient_account: recipient,
-                encryption_generation: key.generation,
-                signer,
-            },
-            body,
-            &key.key,
-            &keys.signing,
-        )?;
+        let object = if is_v2 {
+            let (keys, signer) = self.content_signer_v2(workspace)?;
+            let notification = refmd_protocol::federation::seal_notification_v2(
+                refmd_protocol::federation::NotificationContextV2 {
+                    workspace,
+                    recipient_account: recipient,
+                    encryption_generation: key.generation,
+                    signer,
+                },
+                body,
+                &key.key,
+                &keys.signing,
+            )?;
+            AnyObject::NotificationV2(notification).to_object()
+        } else {
+            let (keys, signer) = self.content_signer_pub(workspace)?;
+            let notification = seal_notification(
+                NotificationContext {
+                    workspace,
+                    recipient_account: recipient,
+                    encryption_generation: key.generation,
+                    signer,
+                },
+                body,
+                &key.key,
+                &keys.signing,
+            )?;
+            AnyObject::Notification(notification).to_object()
+        };
         outbox::queue(
             self.store().connection(),
             Scope::Workspace(workspace),
             &Submission {
-                objects: vec![AnyObject::Notification(notification).to_object()],
+                objects: vec![object],
             },
             created,
         )?;
@@ -203,7 +221,7 @@ impl Engine {
         };
         let members: Vec<Id> = self
             .workspace(&workspace)
-            .map(|view| view.log().current().members().keys().copied().collect())
+            .map(|view| view.current_state().members.keys().copied().collect())
             .unwrap_or_default();
         let addresses = mentioned_addresses(text);
         let mut notified = BTreeSet::from([own]);
@@ -357,7 +375,7 @@ impl Engine {
         let mut accounts: BTreeSet<Id> = BTreeSet::from([account]);
         for workspace in self.workspace_ids() {
             if let Some(view) = self.workspace(&workspace) {
-                accounts.extend(view.log().current().members().keys().copied());
+                accounts.extend(view.current_state().members.keys().copied());
             }
         }
         for subject in accounts {
@@ -561,7 +579,7 @@ impl Engine {
             .map(|(_, account)| *account)
             .filter(|account| {
                 self.workspace(&workspace)
-                    .is_some_and(|view| view.log().current().members().contains_key(account))
+                    .is_some_and(|view| view.current_state().members.contains_key(account))
             })
             .collect();
         if due.is_empty() {
@@ -654,10 +672,13 @@ impl Engine {
             if known {
                 continue;
             }
-            let Some(view) = self.workspace(&workspace) else {
+            let Some(legacy) = self
+                .workspace(&workspace)
+                .and_then(|view| view.frozen_legacy_v1())
+            else {
                 continue;
             };
-            let checking = Context::new(view.log(), view.directory());
+            let checking = Context::new(legacy.log(), legacy.directory());
             let Ok(signer) = checking.signer(&context.signer) else {
                 continue;
             };
@@ -693,7 +714,7 @@ impl Engine {
                 .accept_notification_body(
                     &notification,
                     &body,
-                    view.resource_keys(&body.resource),
+                    legacy.resource_keys(&body.resource),
                     opened_comment,
                 )
                 .is_err()

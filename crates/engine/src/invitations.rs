@@ -156,10 +156,8 @@ impl Engine {
         .sign(&keys.signing)?;
         // The rules others apply to it, applied first here.
         let view = self.workspace(&workspace).ok_or(Error::NoWorkspace)?;
-        let context = refmd_protocol::acceptance::Context::new(view.log(), view.directory());
         let email = String::from_utf8_lossy(&invitation.tbs.email).into_owned();
-        context
-            .accept_invitation(&invitation, &email, created)
+        view.accept_invitation(&invitation, &email, created)
             .map_err(|_| Error::Refused("this account may not invite with that role"))?;
         Ok(invitation)
     }
@@ -177,11 +175,10 @@ impl Engine {
         let Some(view) = self.workspace(&workspace) else {
             return InvitationAction::Leave;
         };
-        if view.log().current().members().contains_key(&account) {
+        if view.current_state().members.contains_key(&account) {
             return InvitationAction::Done;
         }
-        let context = refmd_protocol::acceptance::Context::new(view.log(), view.directory());
-        let role = match context.accept_invitation(invitation, email, now) {
+        let role = match view.accept_invitation(invitation, email, now) {
             Ok(grant) => grant.role,
             Err(AcceptError::Pending) => return InvitationAction::Leave,
             Err(_) => return InvitationAction::Drop,
@@ -230,7 +227,6 @@ impl Engine {
         let Some(view) = self.workspace(&workspace) else {
             return Vec::new();
         };
-        let context = refmd_protocol::acceptance::Context::new(view.log(), view.directory());
         let names: std::collections::BTreeMap<Id, String> = self
             .roles(workspace)
             .unwrap_or_default()
@@ -246,7 +242,7 @@ impl Engine {
                     && !cancelled.contains(&(workspace, email.trim().to_lowercase()))
             })
             .map(|(email, invitation, accepted)| {
-                let (inviter, lapsed) = match context.accept_invitation(invitation, email, now) {
+                let (inviter, lapsed) = match view.accept_invitation(invitation, email, now) {
                     Ok(grant) => (Some(grant.inviter), false),
                     Err(AcceptError::Pending) => (None, false),
                     Err(_) => (None, true),

@@ -24,7 +24,13 @@ fn join(server: &mut LocalServer, member: &Engine, workspace: Id, link: Id) -> G
         .unwrap();
     let parsed = ShareLinkUrl::parse(&url).unwrap();
     let secret = LinkSecret::new(parsed.workspace, parsed.link, *parsed.secret);
-    let state = member.workspace(&workspace).unwrap().log().current();
+    let state = member
+        .workspace(&workspace)
+        .unwrap()
+        .frozen_legacy_v1()
+        .unwrap()
+        .log()
+        .current();
     let shared = &state.links()[&link];
     let guest = GuestEngine::create(store(), &secret, shared.level, shared.expires).unwrap();
     let certificate: GuestCertificate = decode(&guest.certificate_bytes()).unwrap();

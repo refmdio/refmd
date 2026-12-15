@@ -20,6 +20,9 @@ impl Engine {
         if name.is_empty() {
             return Err(Error::Refused("empty role name"));
         }
+        if self.workspace(&workspace).is_some_and(|v| v.is_v2()) {
+            return self.define_role_v2(workspace, name, permissions, created);
+        }
         let role = Id::random()?;
         self.store_pending_role(workspace, role, name, permissions)?;
         self.change_members(workspace, Intent::DefineRole { role }, created)?;
@@ -71,11 +74,11 @@ impl Engine {
         Ok(())
     }
 
-    pub(super) fn role_definition_operation(
+    pub(crate) fn pending_role_raw(
         &self,
         workspace: Id,
         role: Id,
-    ) -> Result<RoleDefinition, Error> {
+    ) -> Result<(Permissions, Vec<u8>), Error> {
         let stored: Vec<u8> = self
             .store()
             .connection()
@@ -91,7 +94,16 @@ impl Engine {
         let bits = u16::from_be_bytes([stored[0], stored[1]]);
         let permissions =
             Permissions::from_bits(bits).map_err(|_| Error::Refused("invalid permissions"))?;
-        let name = self.encrypt_workspace_metadata(workspace, &stored[2..])?;
+        Ok((permissions, stored[2..].to_vec()))
+    }
+
+    pub(super) fn role_definition_operation(
+        &self,
+        workspace: Id,
+        role: Id,
+    ) -> Result<RoleDefinition, Error> {
+        let (permissions, name_bytes) = self.pending_role_raw(workspace, role)?;
+        let name = self.encrypt_workspace_metadata(workspace, &name_bytes)?;
         Ok(RoleDefinition {
             role,
             permissions,

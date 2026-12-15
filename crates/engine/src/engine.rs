@@ -9,11 +9,12 @@ use refmd_protocol::authorization::{
     Permission, Permissions, PrivateSettings, RoleDefinition, WorkspaceSettings,
     authorization_entry_hash,
 };
+use refmd_protocol::federation::{FederatedWorkspaceView, OperationV2};
 use refmd_protocol::keys::{
     WorkspaceEpoch, WorkspaceKeyContext, deliver_workspace_key, open_workspace_key, random_key,
     workspace_key_check, workspace_metadata_key,
 };
-use refmd_protocol::sync::{AnyObject, ObjectBatch, Rejection, Submission, WorkspaceView};
+use refmd_protocol::sync::{AnyObject, ObjectBatch, Rejection, Submission};
 use refmd_protocol::wire::label::{aead, signature as label};
 use refmd_protocol::wire::ops::{encrypt, signed};
 use refmd_protocol::wire::{AuthorizationRef, Hash, Id, Signer, Timestamp, decode, encode};
@@ -147,7 +148,7 @@ impl Changes {
 pub struct Engine {
     store: Store,
     accounts: BTreeMap<Id, AccountLog>,
-    workspaces: BTreeMap<Id, WorkspaceView>,
+    workspaces: BTreeMap<Id, FederatedWorkspaceView>,
     /// Resources this device restored, with how many trash-state pushes that
     /// still list them may yet be stale: a push the server queued before
     /// handling the restore arrives after it.
@@ -229,8 +230,12 @@ impl Engine {
     }
 
     /// The view of a workspace.
-    pub fn workspace(&self, workspace: &Id) -> Option<&WorkspaceView> {
+    pub fn workspace(&self, workspace: &Id) -> Option<&FederatedWorkspaceView> {
         self.workspaces.get(workspace)
+    }
+
+    pub(crate) fn workspace_mut(&mut self, workspace: &Id) -> Option<&mut FederatedWorkspaceView> {
+        self.workspaces.get_mut(workspace)
     }
 
     /// The workspaces this device holds a verified view of.
@@ -353,14 +358,47 @@ impl Engine {
                 Some(view) => {
                     let _ = view.apply(&submission);
                 }
-                None => {
-                    if let Ok(AnyObject::AuthorizationEntry(entry)) = submission.objects[0].parse()
-                        && entry.tbs.workspace == workspace
-                        && let Ok(view) = WorkspaceView::create(&entry, self.accounts.clone())
+                None => match submission.objects[0].parse() {
+                    Ok(AnyObject::AuthorizationEntry(entry))
+                        if entry.tbs.workspace == workspace =>
                     {
-                        self.workspaces.insert(workspace, view);
+                        if let Ok(view) =
+                            FederatedWorkspaceView::create_legacy_v1(&entry, self.accounts.clone())
+                        {
+                            self.workspaces.insert(workspace, view);
+                        }
                     }
-                }
+                    Ok(AnyObject::AuthorizationEntryV2(entry))
+                        if entry.tbs.workspace == workspace =>
+                    {
+                        if let Ok(view) =
+                            FederatedWorkspaceView::create_v2(&entry, self.accounts.clone())
+                        {
+                            self.workspaces.insert(workspace, view);
+                        }
+                    }
+                    _ => {}
+                },
+            }
+        }
+        // Re-apply persisted poisoned resource key quarantine rows into memory
+        // so quarantined keys never become active again after restart.
+        let mut poisoned_stmt = self.store.connection().prepare(
+            "SELECT workspace, resource, key_id FROM resource_keys_v2 WHERE poisoned = 1",
+        )?;
+        let poisoned_rows: Vec<(Vec<u8>, Vec<u8>, Vec<u8>)> = poisoned_stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+            .filter_map(Result::ok)
+            .collect();
+        drop(poisoned_stmt);
+        for (ws_bytes, res_bytes, kid_bytes) in poisoned_rows {
+            if let (Ok(ws), Ok(res), Ok(kid)) = (
+                <[u8; 16]>::try_from(ws_bytes.as_slice()).map(Id),
+                <[u8; 16]>::try_from(res_bytes.as_slice()).map(Id),
+                <[u8; 48]>::try_from(kid_bytes.as_slice()).map(Hash),
+            ) && let Some(view) = self.workspaces.get_mut(&ws)
+            {
+                view.mark_resource_key_poisoned(&res, kid);
             }
         }
         Ok(())
@@ -385,6 +423,9 @@ impl Engine {
         workspace_name: &str,
         created: Timestamp,
     ) -> Result<Id, Error> {
+        if self.server_dag_v2() {
+            return self.create_workspace_v2(workspace_name, created);
+        }
         let retention = self.retention();
         let (device, certificate, account, log) = self.identity()?;
         let encryption = log.usable_encryption_key().ok_or(Error::NoAccount)?.clone();
@@ -577,6 +618,7 @@ impl Engine {
     /// wrapping newly added documents for shared folders, and audit-key upkeep.
     pub fn maintain_workspace(&mut self, workspace: Id, created: Timestamp) -> Result<(), Error> {
         self.replace_pending_keys(workspace, created)?;
+        self.deliver_missing_workspace_keys_v2(workspace, created)?;
         self.send_share_notifications(workspace, created)?;
         self.publish_display_name(workspace, created)?;
         self.wrap_uncovered(workspace, created)?;
@@ -885,7 +927,22 @@ impl Engine {
                 Ok(AnyObject::AuthorizationEntry(entry))
                     if matches!(entry.tbs.operation, Operation::CreateWorkspace(_)) =>
                 {
-                    WorkspaceView::create(&entry, self.accounts.clone()).map(|view| {
+                    FederatedWorkspaceView::create_legacy_v1(&entry, self.accounts.clone()).map(
+                        |view| {
+                            self.workspaces.insert(workspace, view);
+                        },
+                    )
+                }
+                Ok(AnyObject::AuthorizationEntryV2(entry))
+                    if matches!(entry.tbs.operation, OperationV2::CreateWorkspace(_))
+                        && entry.tbs.workspace != workspace =>
+                {
+                    Err(Rejection::Invalid)
+                }
+                Ok(AnyObject::AuthorizationEntryV2(entry))
+                    if matches!(entry.tbs.operation, OperationV2::CreateWorkspace(_)) =>
+                {
+                    FederatedWorkspaceView::create_v2(&entry, self.accounts.clone()).map(|view| {
                         self.workspaces.insert(workspace, view);
                     })
                 }
@@ -938,7 +995,15 @@ impl Engine {
             Ok(AnyObject::AuthorizationEntry(_)) => {
                 changes.workspaces.insert(workspace);
             }
+            Ok(AnyObject::AuthorizationEntryV2(_)) => {
+                changes.workspaces.insert(workspace);
+            }
             Ok(AnyObject::CommentEvent(event)) => {
+                changes
+                    .documents
+                    .insert((workspace, event.tbs.header.resource));
+            }
+            Ok(AnyObject::CommentEventV2(event)) => {
                 changes
                     .documents
                     .insert((workspace, event.tbs.header.resource));
@@ -952,6 +1017,13 @@ impl Engine {
                     self.reread_with_new_key(workspace, changes)?;
                 }
             }
+            Ok(AnyObject::WorkspaceKeyDeliveryV2(delivery)) => {
+                let received = self.receive_workspace_key_v2(workspace, &delivery)?;
+                if received {
+                    changes.workspaces.insert(workspace);
+                    self.reread_with_new_key(workspace, changes)?;
+                }
+            }
             Ok(AnyObject::ResourceKeys(keys)) => {
                 if self
                     .workspace_key(workspace, keys.batch.tbs.epoch)?
@@ -961,6 +1033,21 @@ impl Engine {
                 }
                 for resource in self.receive_resource_keys(workspace, &keys)? {
                     changes.documents.insert((workspace, resource));
+                }
+            }
+            Ok(AnyObject::ResourceKeysV2(keys)) => {
+                if self
+                    .load_workspace_key_v2(workspace, keys.batch.tbs.workspace_key_id)?
+                    .is_none()
+                {
+                    return Ok(Unread::NeedsKey);
+                }
+                let recovered = self.receive_resource_keys_v2(workspace, &keys)?;
+                for resource in &recovered {
+                    changes.documents.insert((workspace, *resource));
+                }
+                if !recovered.is_empty() {
+                    self.reread_with_new_key(workspace, changes)?;
                 }
             }
             Ok(AnyObject::UpdateBatch(batch)) => {
@@ -979,6 +1066,17 @@ impl Engine {
                     Read::NeedsKey => return Ok(Unread::NeedsKey),
                 }
             }
+            Ok(AnyObject::UpdateBatchV2(batch)) => {
+                let resource = batch.tbs.header.resource;
+                self.snapshot_candidates.insert((workspace, resource));
+                match self.receive_update_batch_v2(workspace, &batch)? {
+                    Read::Imported => {
+                        changes.documents.insert((workspace, resource));
+                    }
+                    Read::Unchanged => {}
+                    Read::NeedsKey => return Ok(Unread::NeedsKey),
+                }
+            }
             Ok(AnyObject::Snapshot(snapshot)) => {
                 let resource = snapshot.tbs.header.resource;
                 match self.receive_snapshot(workspace, &snapshot)? {
@@ -988,6 +1086,19 @@ impl Engine {
                     Read::Unchanged => {}
                     Read::NeedsKey => return Ok(Unread::NeedsKey),
                 }
+            }
+            Ok(AnyObject::SnapshotV2(snapshot)) => {
+                let resource = snapshot.tbs.header.resource;
+                match self.receive_snapshot_v2(workspace, &snapshot)? {
+                    Read::Imported => {
+                        changes.documents.insert((workspace, resource));
+                    }
+                    Read::Unchanged => {}
+                    Read::NeedsKey => return Ok(Unread::NeedsKey),
+                }
+            }
+            Ok(AnyObject::ResourceTrashEvent(_) | AnyObject::ResourcePurgeTombstone(_)) => {
+                changes.workspaces.insert(workspace);
             }
             _ => {}
         }
@@ -1011,7 +1122,11 @@ impl Engine {
         let Some(view) = self.workspaces.get(&workspace) else {
             return Ok(false);
         };
-        let Some(check) = view.log().current().epoch_key_check(context.epoch).copied() else {
+        let Some(check) = view
+            .frozen_legacy_v1()
+            .and_then(|legacy| legacy.log().current().epoch_key_check(context.epoch))
+            .copied()
+        else {
             return Ok(false);
         };
         let Some(sender) = view.directory().accounts.values().find_map(|log| {
@@ -1090,8 +1205,12 @@ impl Engine {
     /// synced to the server.
     fn content_signer(&self, workspace: Id) -> Result<(crate::account::DeviceKeys, Signer), Error> {
         let (keys, certificate, _account, log) = self.identity()?;
-        let authorization = match self.workspaces.get(&workspace) {
-            Some(view) => view.log().current_ref(),
+        let authorization = match self
+            .workspaces
+            .get(&workspace)
+            .and_then(|view| view.legacy_v1_active())
+        {
+            Some(legacy) => legacy.log().current_ref(),
             None => self
                 .pending_workspace_auth_ref(workspace)?
                 .ok_or(Error::NoWorkspace)?,
@@ -1132,11 +1251,15 @@ impl Engine {
         parent: Option<Id>,
         created: Timestamp,
     ) -> Result<Id, Error> {
+        if let Some((wk_id, wk)) = self.ensure_workspace_v2(workspace, created)? {
+            return self.create_document_v2(workspace, wk_id, &wk, title, kind, parent, created);
+        }
         let (keys, signer) = self.content_signer(workspace)?;
         let epoch = self
             .workspaces
             .get(&workspace)
-            .map_or(0, |view| view.log().current().epoch());
+            .and_then(|view| view.legacy_v1_active())
+            .map_or(0, |legacy| legacy.log().current().epoch());
         let workspace_key = self
             .workspace_key(workspace, epoch)?
             .ok_or(Error::NoWorkspace)?;
@@ -1178,13 +1301,32 @@ impl Engine {
         created: Timestamp,
         edit: impl FnOnce(&crate::document::Document) -> Result<(), Error>,
     ) -> Result<(), Error> {
+        let (_, own_cert, _, _) = self.identity()?;
+        let mut document =
+            crate::document::load(self.store.connection(), workspace, resource, &own_cert)?;
+        edit(&document)?;
+        let Some(update) = document.take_update()? else {
+            return Ok(());
+        };
+        if let Some((wk_id, wk)) = self.ensure_workspace_v2(workspace, created)? {
+            return self.commit_document_v2_updates(
+                workspace,
+                resource,
+                wk_id,
+                &wk,
+                created,
+                &mut document,
+                &update,
+            );
+        }
         let (keys, signer) = self.content_signer(workspace)?;
         // A resource this device created is usable before the server has
         // returned its key batch.
         let current = match self
             .workspaces
             .get(&workspace)
-            .and_then(|view| view.resource_keys(&resource))
+            .and_then(|view| view.legacy_v1_active())
+            .and_then(|legacy| legacy.resource_keys(&resource))
         {
             Some(versions) => {
                 versions
@@ -1204,23 +1346,17 @@ impl Engine {
             signing: &keys.signing,
         };
         self.store.transaction(|transaction| -> Result<(), Error> {
-            let mut document = crate::document::load(
-                transaction,
-                workspace,
-                resource,
-                &content_signer.signer.certificate,
-            )?;
-            edit(&document)?;
             let target = crate::document::KeyedResource {
                 workspace,
                 resource,
                 version: current,
                 key,
             };
-            crate::document::commit(
+            crate::document::commit_update(
                 transaction,
                 &target,
                 &mut document,
+                &update,
                 &content_signer,
                 created,
             )?;
@@ -1326,10 +1462,14 @@ impl Engine {
         else {
             return Ok(Read::NeedsKey);
         };
-        let Some(view) = self.workspaces.get(&workspace) else {
+        let Some(legacy) = self
+            .workspaces
+            .get(&workspace)
+            .and_then(|view| view.frozen_legacy_v1())
+        else {
             return Ok(Read::NeedsKey);
         };
-        let context = refmd_protocol::acceptance::Context::new(view.log(), view.directory());
+        let context = refmd_protocol::acceptance::Context::new(legacy.log(), legacy.directory());
         let signing_key = context
             .signer(&header.signer)
             .map_err(|_| Error::Internal("signer"))?
@@ -1418,16 +1558,15 @@ impl Engine {
     /// The roles of a workspace with their decrypted names.
     pub fn roles(&self, workspace: Id) -> Result<Vec<(Id, String, Permissions)>, Error> {
         let view = self.workspaces.get(&workspace).ok_or(Error::NoWorkspace)?;
+        let state = view.current_state();
         let mut roles = Vec::new();
-        for (id, role) in view.log().current().roles() {
-            let name = self
-                .decrypt_metadata(workspace, &role.name)
+        for (&id, &permissions) in &state.roles {
+            let name = state
+                .role_names
+                .get(&id)
+                .and_then(|meta| self.decrypt_resolved_metadata(workspace, meta).ok())
                 .unwrap_or_default();
-            roles.push((
-                *id,
-                String::from_utf8_lossy(&name).into_owned(),
-                role.permissions,
-            ));
+            roles.push((id, String::from_utf8_lossy(&name).into_owned(), permissions));
         }
         Ok(roles)
     }
@@ -1472,6 +1611,12 @@ fn object_resource(object: &refmd_protocol::sync::Object) -> Option<Id> {
         AnyObject::Snapshot(snapshot) => Some(snapshot.tbs.header.resource),
         AnyObject::AttachmentManifest(manifest) => Some(manifest.tbs.header.resource),
         AnyObject::CommentEvent(event) => Some(event.tbs.header.resource),
+        AnyObject::UpdateBatchV2(batch) => Some(batch.tbs.header.resource),
+        AnyObject::SnapshotV2(snapshot) => Some(snapshot.tbs.header.resource),
+        AnyObject::AttachmentManifestV2(manifest) => Some(manifest.tbs.header.resource),
+        AnyObject::CommentEventV2(event) => Some(event.tbs.header.resource),
+        AnyObject::ResourceTrashEvent(event) => Some(event.tbs.resource),
+        AnyObject::ResourcePurgeTombstone(tombstone) => Some(tombstone.tbs.resource),
         _ => None,
     }
 }

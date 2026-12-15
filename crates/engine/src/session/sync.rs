@@ -136,10 +136,11 @@ pub(super) async fn run(context: Context) {
 async fn connection(context: &Context) -> Result<Exit, SessionError> {
     // The server's retention bounds, for new workspaces and settings; the
     // last known ones serve while the server cannot be reached.
-    if let Ok((retention, attachment_bytes)) = super::api::server_info(&context.server).await {
+    if let Ok(info) = super::api::server_info(&context.server).await {
         let engine = context.engine()?;
-        engine.set_retention(&retention)?;
-        if let Some(bytes) = attachment_bytes {
+        engine.set_retention(&info.retention)?;
+        engine.set_server_dag_v2(info.dag_v2)?;
+        if let Some(bytes) = info.attachment_bytes {
             engine.set_max_attachment_bytes(bytes)?;
         }
     }
@@ -730,7 +731,12 @@ async fn handle(
                 flush_all(context, client, joined, sender).await?;
             }
         }
-        ScopeEvent::FederatedInviteReceived(_workspace) => {}
+        ScopeEvent::FederatedInviteReceived(workspace) => {
+            context.changed(Changes {
+                workspaces: BTreeSet::from([workspace]),
+                ..Changes::default()
+            });
+        }
         ScopeEvent::Closed => {
             if let Scope::Workspace(workspace) = scope {
                 if let Some(channel) = joined.remove(&scope) {

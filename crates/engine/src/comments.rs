@@ -55,7 +55,8 @@ impl Engine {
         let (_, own_certificate, _, _) = self.identity()?;
         let own_key = SignaturePublicKey(self.identity()?.0.signing.verifying_key());
         let view = self.workspace(&workspace).ok_or(Error::NoWorkspace)?;
-        let context = Context::new(view.log(), view.directory());
+        let legacy = view.frozen_legacy_v1();
+        let context = legacy.map(|l| Context::new(l.log(), l.directory()));
         let document = document::load(
             self.store().connection(),
             workspace,
@@ -103,15 +104,18 @@ impl Engine {
             let (signing_key, author) = if header.signer.certificate == own_certificate {
                 (own_key.clone(), own)
             } else {
-                match context.signer(&header.signer) {
-                    Ok(signer) => (
+                match context
+                    .as_ref()
+                    .and_then(|ctx| ctx.signer(&header.signer).ok())
+                {
+                    Some(signer) => (
                         signer.signing_key.clone(),
                         match signer.principal {
                             Principal::Account(account) => Some(account),
                             Principal::Guest { .. } => None,
                         },
                     ),
-                    Err(_) => return Ok(None),
+                    None => return Ok(None),
                 }
             };
             Ok(open_comment_event(event, &signing_key, &key)
@@ -296,7 +300,8 @@ impl Engine {
         let (keys, signer) = self.content_signer_pub(workspace)?;
         let version = match self
             .workspace(&workspace)
-            .and_then(|view| view.resource_keys(&resource))
+            .and_then(|view| view.legacy_v1_active())
+            .and_then(|legacy| legacy.resource_keys(&resource))
             .and_then(|versions| versions.current_at(signer.authorization.sequence))
         {
             Some(current) => current.version,
@@ -306,10 +311,13 @@ impl Engine {
         };
         let key = document::resource_key(self.store().connection(), workspace, resource, version)?
             .ok_or(Error::NoWorkspace)?;
-        let view = self.workspace(&workspace).cloned();
+        let legacy = self
+            .workspace(&workspace)
+            .and_then(|view| view.legacy_v1_active())
+            .cloned();
         queue_comment_event(
             self.store_mut(),
-            view.as_ref(),
+            legacy.as_ref(),
             workspace,
             resource,
             version,

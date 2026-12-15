@@ -157,20 +157,43 @@ impl Engine {
     ) -> Result<Vec<u8>, Error> {
         let (anchor, head) = selection;
         let view = self.workspace(&workspace).ok_or(Error::NoWorkspace)?;
-        let latest = view.log().current();
-        let version = view
-            .resource_keys(&resource)
-            .and_then(|keys| keys.current_at(latest.sequence()))
-            .ok_or(Error::Refused("no key for the document"))?
-            .version;
-        let connection = self.store().connection();
-        let key = document::resource_key(connection, workspace, resource, version)?
-            .ok_or(Error::Refused("no key for the document"))?;
         let (_, certificate, _, _) = self.identity()?;
         let name = match display_name.map(str::trim).filter(|n| !n.is_empty()) {
             Some(override_name) => presence_name(Some(override_name.to_owned())),
             None => presence_name(self.own_display_name()?),
         };
+        let connection = self.store().connection();
+        if view.is_v2()
+            && let Some(rk_id) = view.active_resource_key_ids(&resource).into_iter().next()
+            && let Some(rk) = self.load_resource_key_v2(workspace, resource, rk_id)?
+        {
+            let text = document::load(connection, workspace, resource, &certificate)?;
+            let state = PresenceState {
+                sent,
+                anchor: text.cursor_at(anchor).unwrap_or_default(),
+                head: text.cursor_at(head).unwrap_or_default(),
+                name,
+            };
+            return self.seal_presence_v2_bytes(
+                workspace,
+                resource,
+                rk_id,
+                &rk,
+                &certificate,
+                &encode(&state),
+            );
+        }
+        let legacy = view
+            .frozen_legacy_v1()
+            .ok_or(Error::Refused("no key for the document"))?;
+        let latest = legacy.log().current();
+        let version = legacy
+            .resource_keys(&resource)
+            .and_then(|keys| keys.current_at(latest.sequence()))
+            .ok_or(Error::Refused("no key for the document"))?
+            .version;
+        let key = document::resource_key(connection, workspace, resource, version)?
+            .ok_or(Error::Refused("no key for the document"))?;
         seal_presence_message(
             connection,
             workspace,
@@ -185,19 +208,38 @@ impl Engine {
         )
     }
 
-    /// Opens an encoded `PresenceMessage` from another device about a
-    /// document.
+    /// Opens an encoded `PresenceMessage` (or `PresenceMessageV2`) from another
+    /// device about a document.
     pub fn open_presence(&self, workspace: Id, resource: Id, bytes: &[u8]) -> Result<Peer, Error> {
         let view = self.workspace(&workspace).ok_or(Error::NoWorkspace)?;
         let (_, own, _, _) = self.identity()?;
-        let (device, state, anchor, head) = open_presence_message(
-            self.store().connection(),
-            view,
-            workspace,
-            resource,
-            own,
-            bytes,
-        )?;
+        let (device, state, anchor, head) = if view.is_v2()
+            && let Some((device, plaintext)) =
+                self.try_open_presence_v2(workspace, resource, bytes)?
+        {
+            if device == own {
+                return Err(Error::Refused("own presence"));
+            }
+            let state: PresenceState = decode(&plaintext)?;
+            let text = document::load(self.store().connection(), workspace, resource, &own)?;
+            let length = text.body().len_unicode();
+            let anchor = text.cursor_offset(&state.anchor).unwrap_or(0).min(length);
+            let head = text
+                .cursor_offset(&state.head)
+                .unwrap_or(anchor)
+                .min(length);
+            (device, state, anchor, head)
+        } else {
+            let legacy = view.frozen_legacy_v1().ok_or(Error::Refused("presence"))?;
+            open_presence_message(
+                self.store().connection(),
+                legacy,
+                workspace,
+                resource,
+                own,
+                bytes,
+            )?
+        };
         let account = self.members(workspace)?.into_iter().find_map(|member| {
             self.account_log(&member.account)?
                 .devices()
@@ -305,7 +347,7 @@ impl Engine {
         use refmd_protocol::sync::{AnyObject, Object, ObjectType};
         let view = self.workspace(&workspace)?;
         let guest = view.directory().guests.get(certificate)?;
-        let resource = view.log().current().links().get(&guest.tbs.link)?.resource;
+        let resource = view.current_state().links.get(&guest.tbs.link)?.resource;
         let connection = self.store().connection();
         let mut statement = connection
             .prepare(

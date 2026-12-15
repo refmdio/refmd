@@ -240,7 +240,7 @@ impl Engine {
         workspace: Id,
         object: &Object,
     ) -> Option<Evidence> {
-        let log = self.workspace(&workspace)?.log();
+        let log = self.workspace(&workspace)?.frozen_legacy_v1()?.log();
         let current = log.current().sequence();
         match object.parse() {
             Ok(AnyObject::AuthorizationEntry(entry)) => entry_fork(log, current, &entry),

@@ -507,7 +507,16 @@ fn workspace_of_ten_thousand_resources() {
         ms(receive),
         encoded as f64 / 1e6
     );
-    assert!(bob.workspace(&workspace).unwrap().log().current().epoch() >= 1);
+    assert!(
+        bob.workspace(&workspace)
+            .unwrap()
+            .frozen_legacy_v1()
+            .unwrap()
+            .log()
+            .current()
+            .epoch()
+            >= 1
+    );
 }
 
 /// (c) Opening a document of 100 KiB that this device has not cached: a new
@@ -904,7 +913,7 @@ mod live {
                 .lock()
                 .unwrap()
                 .workspace(&workspace)
-                .map(|view| view.log().current().sequence())
+                .map(|view| view.dag().current_heads())
         };
         let before = head(participant);
         let started = Instant::now();

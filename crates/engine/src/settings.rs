@@ -170,11 +170,11 @@ impl Engine {
     /// A workspace's current settings.
     pub fn workspace_settings(&self, workspace: Id) -> Option<WorkspaceSettingsSummary> {
         let view = self.workspace(&workspace)?;
-        let settings = view.log().current().settings();
+        let state = view.current_state();
         Some(WorkspaceSettingsSummary {
             name: self.workspace_name(workspace).unwrap_or_default(),
-            trash_days: settings.trash_retention_days,
-            history_days: settings.history_retention_days,
+            trash_days: state.trash_retention_days,
+            history_days: state.history_retention_days,
         })
     }
 
@@ -228,9 +228,11 @@ impl Engine {
         Ok(())
     }
 
-    /// The settings operation of the change this device stored, encrypted
-    /// for the latest epoch.
-    pub(crate) fn settings_operation(&self, workspace: Id) -> Result<WorkspaceSettings, Error> {
+    /// The raw pending settings change stored by this device.
+    pub(crate) fn pending_settings_raw(
+        &self,
+        workspace: Id,
+    ) -> Result<(u32, u32, PrivateSettings), Error> {
         let stored: Vec<u8> = self
             .store()
             .connection()
@@ -246,6 +248,13 @@ impl Engine {
         let trash = u32::from_be_bytes(stored[0..4].try_into().expect("four bytes"));
         let history = u32::from_be_bytes(stored[4..8].try_into().expect("four bytes"));
         let private = decode::<PrivateSettings>(&stored[8..])?;
+        Ok((trash, history, private))
+    }
+
+    /// The settings operation of the change this device stored, encrypted
+    /// for the latest epoch.
+    pub(crate) fn settings_operation(&self, workspace: Id) -> Result<WorkspaceSettings, Error> {
+        let (trash, history, private) = self.pending_settings_raw(workspace)?;
         Ok(WorkspaceSettings {
             trash_retention_days: trash,
             history_retention_days: history,
@@ -264,6 +273,8 @@ impl Engine {
         let epoch = self
             .workspace(&workspace)
             .ok_or(Error::NoWorkspace)?
+            .legacy_v1_active()
+            .ok_or(Error::Refused("legacy v1 only"))?
             .log()
             .current()
             .epoch();

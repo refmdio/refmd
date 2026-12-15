@@ -73,15 +73,15 @@ impl Engine {
             .into_iter()
             .filter(|workspace| {
                 self.workspace(workspace).is_some_and(|view| {
-                    let current = view.log().current();
-                    !current.is_deleted() && current.members().contains_key(&account)
+                    let current = view.current_state();
+                    !current.deleted && current.members.contains_key(&account)
                 })
             })
             .map(|workspace| {
                 let (personal, owned_by_other, owner_name) = self
                     .workspace(&workspace)
                     .map(|view| {
-                        let members = view.log().current().members();
+                        let members = &view.current_state().members;
                         let personal = members.len() <= 1;
                         let mut other_owners: Vec<Id> = members
                             .iter()
@@ -151,18 +151,43 @@ impl Engine {
             }
             for queued in outbox::pending(self.store().connection(), scope)? {
                 for object in &queued.submission.objects {
-                    if let Ok(AnyObject::AuthorizationEntry(entry)) = object.parse()
-                        && let Operation::CreateWorkspace(creation) = &entry.tbs.operation
-                    {
-                        let name = self
-                            .decrypt_workspace_metadata(
-                                workspace,
-                                &creation.settings.private_settings,
-                            )
-                            .ok()
-                            .and_then(|plaintext| decode::<PrivateSettings>(&plaintext).ok())
-                            .and_then(|settings| String::from_utf8(settings.name).ok());
-                        pending.push((workspace, name));
+                    match object.parse() {
+                        Ok(AnyObject::AuthorizationEntry(entry))
+                            if matches!(entry.tbs.operation, Operation::CreateWorkspace(_)) =>
+                        {
+                            if let Operation::CreateWorkspace(creation) = &entry.tbs.operation {
+                                let name = self
+                                    .decrypt_workspace_metadata(
+                                        workspace,
+                                        &creation.settings.private_settings,
+                                    )
+                                    .ok()
+                                    .and_then(|plaintext| {
+                                        decode::<PrivateSettings>(&plaintext).ok()
+                                    })
+                                    .and_then(|settings| String::from_utf8(settings.name).ok());
+                                pending.push((workspace, name));
+                            }
+                        }
+                        Ok(AnyObject::AuthorizationEntryV2(entry)) => {
+                            if let refmd_protocol::federation::OperationV2::CreateWorkspace(
+                                creation,
+                            ) = &entry.tbs.operation
+                            {
+                                let name = self
+                                    .decrypt_workspace_metadata_v2(
+                                        workspace,
+                                        &creation.settings.private_settings,
+                                    )
+                                    .ok()
+                                    .and_then(|plaintext| {
+                                        decode::<PrivateSettings>(&plaintext).ok()
+                                    })
+                                    .and_then(|settings| String::from_utf8(settings.name).ok());
+                                pending.push((workspace, name));
+                            }
+                        }
+                        _ => {}
                     }
                 }
             }
@@ -177,8 +202,8 @@ impl Engine {
 
     fn private_settings(&self, workspace: Id) -> Option<PrivateSettings> {
         let view = self.workspace(&workspace)?;
-        let metadata = view.log().current().settings().private_settings.clone();
-        let plaintext = self.decrypt_workspace_metadata(workspace, &metadata).ok()?;
+        let metadata = &view.current_state().private_settings;
+        let plaintext = self.decrypt_resolved_metadata(workspace, metadata).ok()?;
         decode(&plaintext).ok()
     }
 

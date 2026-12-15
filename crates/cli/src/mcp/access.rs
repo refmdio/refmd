@@ -198,9 +198,8 @@ impl Access {
             .and_then(|account| {
                 engine
                     .workspace(&workspace)?
-                    .log()
-                    .current()
-                    .member_permissions(&account)
+                    .current_state()
+                    .effective_permissions(&account, &refmd_protocol::account::DeviceKind::Full)
             })
             .unwrap_or(Permissions::NONE);
         if !member.contains(Permission::Automation) {
@@ -251,9 +250,11 @@ impl Access {
                         .and_then(|acct| {
                             engine
                                 .workspace(&summary.workspace)?
-                                .log()
-                                .current()
-                                .member_permissions(&acct)
+                                .current_state()
+                                .effective_permissions(
+                                    &acct,
+                                    &refmd_protocol::account::DeviceKind::Full,
+                                )
                         })
                         .is_some_and(|perms| perms.contains(Permission::Automation))
             })
