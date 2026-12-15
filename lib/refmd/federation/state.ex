@@ -2,11 +2,13 @@ defmodule Refmd.Federation.State do
   @moduledoc """
   Supervised owner of all federation ETS tables (`:refmd_federation_keys`,
   `:refmd_federation_well_known`, `:refmd_federation_circuits`,
-  `:refmd_federation_semaphore`, `:refmd_federation_cooldowns`).
+  `:refmd_federation_semaphore`, `:refmd_federation_cooldowns`,
+  `:refmd_federation_presence_nonces`, `:refmd_federation_peer_cache`).
 
-  Owning these tables inside a permanent GenServer started before `Oban` and
-  `RefmdWeb.Endpoint` guarantees that transient HTTP handler or task exits can
-  never destroy caches, semaphores, or circuit breakers.
+  Owning these tables inside a permanent GenServer started after `Refmd.PubSub`
+  and before `Oban` and `RefmdWeb.Endpoint` guarantees that transient HTTP
+  handler or task exits can never destroy caches, semaphores, or circuit
+  breakers, and allows cluster-wide peer-cache invalidation via PubSub.
   """
 
   use GenServer
@@ -20,6 +22,14 @@ defmodule Refmd.Federation.State do
     :refmd_federation_presence_nonces,
     :refmd_federation_peer_cache
   ]
+
+  @cooldown_table :refmd_federation_cooldowns
+  @max_cooldown_entries 4_096
+  @presence_nonce_table :refmd_federation_presence_nonces
+  @max_presence_nonces 131_072
+  @peer_cache_table :refmd_federation_peer_cache
+  @max_peer_cache_entries 4_096
+  @peer_cache_topic "federation:peer_cache"
 
   def start_link(opts \\ []) do
     GenServer.start_link(__MODULE__, opts, name: __MODULE__)
@@ -39,15 +49,53 @@ defmodule Refmd.Federation.State do
       end
     end
 
+    if Process.whereis(Refmd.PubSub) != nil do
+      Phoenix.PubSub.subscribe(Refmd.PubSub, @peer_cache_topic)
+    end
+
     {:ok, %{}}
   end
 
-  @cooldown_table :refmd_federation_cooldowns
-  @max_cooldown_entries 4_096
-  @presence_nonce_table :refmd_federation_presence_nonces
-  @max_presence_nonces 16_384
-  @peer_cache_table :refmd_federation_peer_cache
-  @max_peer_cache_entries 4_096
+  @impl true
+  def handle_call({:put_peers, workspace, peers, ttl_ms, now_ms, expected_gen}, _from, state) do
+    if peer_cache_gen(workspace) == expected_gen do
+      if :ets.info(@peer_cache_table, :size) >= @max_peer_cache_entries do
+        :ets.select_delete(@peer_cache_table, [
+          {{{:peers, :_}, :_, :"$1"}, [{:"=<", :"$1", now_ms}], [true]}
+        ])
+
+        if :ets.info(@peer_cache_table, :size) >= @max_peer_cache_entries do
+          :ets.select_delete(@peer_cache_table, [{{{:peers, :_}, :_, :_}, [], [true]}])
+        end
+      end
+
+      :ets.insert(@peer_cache_table, {{:peers, workspace}, peers, now_ms + ttl_ms})
+    end
+
+    {:reply, :ok, state}
+  end
+
+  def handle_call({:invalidate_peers, workspace}, _from, state) do
+    do_invalidate_local(workspace)
+    {:reply, :ok, state}
+  end
+
+  @impl true
+  def handle_info({:invalidate_peers, workspace}, state) do
+    do_invalidate_local(workspace)
+    {:noreply, state}
+  end
+
+  def handle_info(_msg, state), do: {:noreply, state}
+
+  defp do_invalidate_local(workspace) do
+    if :ets.whereis(@peer_cache_table) != :undefined do
+      :ets.update_counter(@peer_cache_table, :global_gen, {2, 1}, {:global_gen, 0})
+      :ets.delete(@peer_cache_table, {:peers, workspace})
+    end
+
+    :ok
+  end
 
   @doc """
   Inserts a cooldown entry into `:refmd_federation_cooldowns`, pruning expired
@@ -75,30 +123,37 @@ defmodule Refmd.Federation.State do
     end
   end
 
-  @doc "Atomically records an ephemeral presence S2S nonce in bounded ETS (zero DB writes)."
+  @doc """
+  Atomically records an ephemeral presence S2S nonce in bounded ETS (zero DB writes).
+
+  Never wipes active nonces on overflow: prunes expired entries first and fails
+  closed with `{:error, :rate_limited}` if the safety ceiling is still reached.
+  """
+  @spec record_presence_nonce(String.t(), binary(), integer(), integer()) ::
+          :ok | {:error, :replayed | :rate_limited}
   def record_presence_nonce(origin, nonce, expires_at_ms, now_ms) do
     if :ets.info(@presence_nonce_table, :size) >= @max_presence_nonces do
       :ets.select_delete(@presence_nonce_table, [
         {{:_, :"$1"}, [{:"=<", :"$1", now_ms}], [true]}
       ])
-
-      if :ets.info(@presence_nonce_table, :size) >= @max_presence_nonces do
-        :ets.delete_all_objects(@presence_nonce_table)
-      end
     end
 
-    key = {origin, nonce}
-
-    if :ets.insert_new(@presence_nonce_table, {key, expires_at_ms}) do
-      :ok
+    if :ets.info(@presence_nonce_table, :size) >= @max_presence_nonces do
+      {:error, :rate_limited}
     else
-      # Allow reuse only if the previous entry has already expired.
-      replaced =
-        :ets.select_replace(@presence_nonce_table, [
-          {{key, :"$1"}, [{:"=<", :"$1", now_ms}], [{{{:const, key}, expires_at_ms}}]}
-        ])
+      key = {origin, nonce}
 
-      if replaced == 1, do: :ok, else: {:error, :replayed}
+      if :ets.insert_new(@presence_nonce_table, {key, expires_at_ms}) do
+        :ok
+      else
+        # Allow reuse only if the previous entry has already expired.
+        replaced =
+          :ets.select_replace(@presence_nonce_table, [
+            {{key, :"$1"}, [{:"=<", :"$1", now_ms}], [{{{:const, key}, expires_at_ms}}]}
+          ])
+
+        if replaced == 1, do: :ok, else: {:error, :replayed}
+      end
     end
   end
 
@@ -111,34 +166,45 @@ defmodule Refmd.Federation.State do
     :ok
   end
 
-  @doc "Reads a cached workspace peer list if unexpired."
+  @doc "Returns the current monotonic peer-cache invalidation generation."
+  def peer_cache_gen(_workspace \\ nil) do
+    case :ets.lookup(@peer_cache_table, :global_gen) do
+      [{_, gen}] -> gen
+      _ -> 0
+    end
+  end
+
+  @doc "Reads a cached active workspace peer list if unexpired (lock-free ETS read)."
   def get_cached_peers(workspace, now_ms) do
-    case :ets.lookup(@peer_cache_table, workspace) do
+    case :ets.lookup(@peer_cache_table, {:peers, workspace}) do
       [{_, peers, expires_at_ms}] when expires_at_ms > now_ms -> {:ok, peers}
       _ -> :miss
     end
   end
 
-  @doc "Caches a workspace's participating peer list in bounded ETS."
-  def put_cached_peers(workspace, peers, ttl_ms, now_ms) do
-    if :ets.info(@peer_cache_table, :size) >= @max_peer_cache_entries do
-      :ets.select_delete(@peer_cache_table, [
-        {{:_, :_, :"$1"}, [{:"=<", :"$1", now_ms}], [true]}
-      ])
-
-      if :ets.info(@peer_cache_table, :size) >= @max_peer_cache_entries do
-        :ets.delete_all_objects(@peer_cache_table)
-      end
-    end
-
-    :ets.insert(@peer_cache_table, {workspace, peers, now_ms + ttl_ms})
-    :ok
+  @doc """
+  Caches `workspace`'s active peer list only if `peer_cache_gen(workspace)` still
+  matches `expected_gen`, preventing TOCTOU resurrection of removed peers.
+  """
+  def put_cached_peers(workspace, peers, ttl_ms, now_ms, expected_gen) do
+    GenServer.call(__MODULE__, {:put_peers, workspace, peers, ttl_ms, now_ms, expected_gen})
   end
 
-  @doc "Invalidates the cached peer list for `workspace`."
+  @doc "Invalidates `workspace`'s peer cache immediately on this node and across the cluster."
   def invalidate_cached_peers(workspace) do
-    if :ets.whereis(@peer_cache_table) != :undefined do
-      :ets.delete(@peer_cache_table, workspace)
+    if Process.whereis(__MODULE__) != nil do
+      GenServer.call(__MODULE__, {:invalidate_peers, workspace})
+    else
+      do_invalidate_local(workspace)
+    end
+
+    if Process.whereis(Refmd.PubSub) != nil do
+      Phoenix.PubSub.broadcast_from(
+        Refmd.PubSub,
+        Process.whereis(__MODULE__) || self(),
+        @peer_cache_topic,
+        {:invalidate_peers, workspace}
+      )
     end
 
     :ok

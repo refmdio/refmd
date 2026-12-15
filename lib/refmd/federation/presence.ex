@@ -4,12 +4,17 @@ defmodule Refmd.Federation.Presence do
 
   Relays opaque end-to-end encrypted/signed `PresenceMessage` / `PresenceMessageV2`
   frames across participating federated homeservers with:
-  - **Zero database persistence** (never written to `objects` or `federation_outbox`).
+  - **Zero database persistence** (never written to `objects`, `federation_outbox`,
+    or `federation_s2s_nonces`).
   - **16 KiB raw payload cap** (matching `RefmdWeb.ResourceChannel`).
-  - **Strict workspace peer ACL** (`Refmd.Federation.Sync.authorized_peer?/2`).
-  - **Per-origin × workspace inbound rate limit** (20 msg/s) and
-    **per-workspace outbound rate limit** (40 msg/s) + bounded outbound task
-    concurrency semaphore (64 in-flight tasks) to prevent amplification or task DoS.
+  - **Strict workspace peer ACL** backed by a cluster-invalidated, TOCTOU-free
+    ETS peer cache that fast-rejects unknown workspaces without spawning
+    `ScopeServer` processes or contending on workspace write locks.
+  - **Aligned rate limits & isolated concurrency**:
+    - Inbound: 20 msg/s per `origin × workspace` (checked before ACL/DB).
+    - Outbound: 20 msg/s per `workspace`, 30 msg/s per `peer`, dedicated
+      `HttpClient` semaphore `{:presence_http, 16}` (isolated from Phase 1–3
+      durable sync traffic), and max 3 concurrent in-flight tasks per peer.
   - **Structural echo-loop prevention**: inbound S2S EDUs broadcast via
     `RefmdWeb.Endpoint.broadcast!/3` directly to joined `ResourceChannel` sockets
     (`handle_out`), which never invokes `ResourceChannel.handle_in/3` and thus
@@ -23,8 +28,10 @@ defmodule Refmd.Federation.Presence do
   # Base64 encoding of 16 KiB is ceil(16384 / 3) * 4 = 21,848 bytes.
   @max_b64_message 21_848
   @inbound_per_second 20
-  @outbound_per_second 40
-  @max_outbound_inflight 64
+  @outbound_per_second 20
+  @outbound_peer_per_second 30
+  @max_outbound_inflight 16
+  @max_peer_inflight 3
   @peer_cache_ttl_ms 5_000
   @outbound_deadline_ms 2_000
   @semaphore_table :refmd_federation_semaphore
@@ -47,11 +54,13 @@ defmodule Refmd.Federation.Presence do
       })
       when is_binary(origin_server) and is_binary(ws_b64) and is_binary(res_b64) and
              is_binary(msg_b64) do
+    origin = String.downcase(String.trim(origin_server))
+
     with {:ok, workspace} <- ScopeStream.decode_id(ws_b64),
          {:ok, resource} <- ScopeStream.decode_id(res_b64),
          {:ok, bytes} <- decode_message(msg_b64),
-         true <- Sync.authorized_peer?(workspace, origin_server),
-         :ok <- check_inbound_rate_limit(origin_server, workspace) do
+         :ok <- check_inbound_rate_limit(origin, workspace),
+         true <- authorized_presence_peer?(workspace, origin) do
       topic =
         "resource:" <>
           Base.url_encode64(workspace, padding: false) <>
@@ -73,16 +82,17 @@ defmodule Refmd.Federation.Presence do
   to participating remote homeservers via `PUT /_refmd/federation/v1/presence`.
 
   Fire-and-forget under `Refmd.Federation.TaskSupervisor`: never persisted to DB
-  or `federation_outbox`, bounded by per-workspace rate limit and global outbound
-  concurrency semaphore.
+  or `federation_outbox`, uses an isolated HTTP semaphore so slow peers can never
+  starve durable sync, and rescues transient DB errors so local presence channels
+  are never disrupted.
   """
   @spec relay_outbound(binary(), binary(), binary()) :: :ok
   def relay_outbound(<<_::128>> = workspace, <<_::128>> = resource, message)
       when is_binary(message) and byte_size(message) > 0 and byte_size(message) <= @max_message do
     if Config.enabled?() do
-      peers = participating_peers(workspace)
+      peers = safe_active_peers(workspace)
 
-      if peers != [] and allow_outbound?(workspace) do
+      if peers != [] and allow_outbound_workspace?(workspace) do
         payload =
           Jason.encode!(%{
             "workspace" => Base.url_encode64(workspace, padding: false),
@@ -91,7 +101,9 @@ defmodule Refmd.Federation.Presence do
           })
 
         Enum.each(peers, fn peer ->
-          dispatch_presence(peer, payload)
+          if allow_outbound_peer?(peer) do
+            dispatch_presence(peer, payload)
+          end
         end)
       end
     end
@@ -128,12 +140,35 @@ defmodule Refmd.Federation.Presence do
     end
   end
 
-  defp allow_outbound?(workspace) do
+  defp allow_outbound_workspace?(workspace) do
     key = "s2s_presence_out:" <> Base.encode16(workspace)
     match?({:allow, _}, Refmd.RateLimit.hit(key, 1_000, @outbound_per_second))
   end
 
-  defp participating_peers(workspace) do
+  defp allow_outbound_peer?(peer) do
+    key = "s2s_presence_out_peer:" <> peer
+    match?({:allow, _}, Refmd.RateLimit.hit(key, 1_000, @outbound_peer_per_second))
+  end
+
+  defp authorized_presence_peer?(workspace, origin) do
+    origin in active_peers(workspace)
+  end
+
+  # Never let a transient DB timeout on cache miss tear down a local ResourceChannel.
+  defp safe_active_peers(workspace) do
+    active_peers(workspace)
+  rescue
+    _ -> []
+  catch
+    :exit, _ -> []
+  end
+
+  # Returns the verified active remote peers of `workspace` (excluding deleted
+  # workspaces and peers with zero active members), cached in bounded ETS with
+  # cluster-wide PubSub invalidation and monotonic generation TOCTOU protection.
+  # Unknown workspaces with no rows in `workspace_federation_peers` return `[]`
+  # immediately without spawning `ScopeServer` or polluting the cache.
+  defp active_peers(workspace) do
     now_ms = Refmd.Clock.now_ms()
     self_server = Config.server_name()
 
@@ -143,9 +178,16 @@ defmodule Refmd.Federation.Presence do
           cached
 
         :miss ->
-          fresh = Sync.list_peers(workspace)
-          State.put_cached_peers(workspace, fresh, @peer_cache_ttl_ms, now_ms)
-          fresh
+          gen = State.peer_cache_gen(workspace)
+          raw_peers = Sync.list_peers(workspace)
+
+          if raw_peers == [] do
+            []
+          else
+            verified = Enum.filter(raw_peers, &Sync.authorized_peer?(workspace, &1))
+            State.put_cached_peers(workspace, verified, @peer_cache_ttl_ms, now_ms, gen)
+            verified
+          end
       end
 
     peers
@@ -154,7 +196,7 @@ defmodule Refmd.Federation.Presence do
   end
 
   defp dispatch_presence(peer, payload) do
-    if acquire_outbound_slot() do
+    if acquire_slots(peer) do
       case Task.Supervisor.start_child(Refmd.Federation.TaskSupervisor, fn ->
              try do
                _ =
@@ -164,17 +206,18 @@ defmodule Refmd.Federation.Presence do
                    "/_refmd/federation/v1/presence",
                    payload,
                    deadline_ms: @outbound_deadline_ms,
-                   body_limit: 4_096
+                   body_limit: 4_096,
+                   semaphore: {:presence_http, @max_outbound_inflight}
                  )
              after
-               release_outbound_slot()
+               release_slots(peer)
              end
            end) do
         {:ok, _pid} ->
           :ok
 
         _ ->
-          release_outbound_slot()
+          release_slots(peer)
           :ok
       end
     end
@@ -182,19 +225,44 @@ defmodule Refmd.Federation.Presence do
     :ok
   end
 
-  defp acquire_outbound_slot do
-    count =
+  defp acquire_slots(peer) do
+    global =
       :ets.update_counter(@semaphore_table, :presence_outbound, {2, 1}, {:presence_outbound, 0})
 
-    if count <= @max_outbound_inflight do
-      true
+    if global <= @max_outbound_inflight do
+      peer_key = {:presence_peer, peer}
+      per_peer = :ets.update_counter(@semaphore_table, peer_key, {2, 1}, {peer_key, 0})
+
+      if per_peer <= @max_peer_inflight do
+        true
+      else
+        :ets.update_counter(@semaphore_table, peer_key, {2, -1, 0, 0}, {peer_key, 0})
+
+        :ets.update_counter(
+          @semaphore_table,
+          :presence_outbound,
+          {2, -1, 0, 0},
+          {:presence_outbound, 0}
+        )
+
+        false
+      end
     else
-      release_outbound_slot()
+      :ets.update_counter(
+        @semaphore_table,
+        :presence_outbound,
+        {2, -1, 0, 0},
+        {:presence_outbound, 0}
+      )
+
       false
     end
   end
 
-  defp release_outbound_slot do
+  defp release_slots(peer) do
+    peer_key = {:presence_peer, peer}
+    :ets.update_counter(@semaphore_table, peer_key, {2, -1, 0, 0}, {peer_key, 0})
+
     :ets.update_counter(
       @semaphore_table,
       :presence_outbound,

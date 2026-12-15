@@ -350,6 +350,11 @@ defmodule Refmd.Sync.Retention do
   def purge_workspace(workspace) do
     cleanup_workspace_dependents(workspace)
 
+    from(p in "workspace_federation_peers", where: p.workspace == ^workspace)
+    |> Repo.delete_all()
+
+    Refmd.Federation.State.invalidate_cached_peers(workspace)
+
     from(o in "objects", where: o.scope_kind == "workspace" and o.scope_id == ^workspace)
     |> Repo.delete_all()
 

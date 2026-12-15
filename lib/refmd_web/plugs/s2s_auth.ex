@@ -29,6 +29,7 @@ defmodule RefmdWeb.Plugs.S2sAuth do
   alias Refmd.{Protocol, Repo}
 
   @clock_skew_ms 5 * 60 * 1000
+  @presence_clock_skew_ms 60 * 1000
   @origin_rate_limit {60_000, 600}
   @presence_origin_rate_limit {60_000, 2_000}
   @body_methods ["POST", "PUT", "PATCH", "DELETE"]
@@ -73,6 +74,8 @@ defmodule RefmdWeb.Plugs.S2sAuth do
         do: conn.request_path,
         else: conn.request_path <> "?" <> conn.query_string
 
+    skew_ms = if presence?, do: @presence_clock_skew_ms, else: @clock_skew_ms
+
     with :ok <- check_body_integrity(conn),
          {:ok, raw_body} <- extract_raw_body(conn),
          [auth_header] <- get_req_header(conn, "authorization"),
@@ -80,7 +83,7 @@ defmodule RefmdWeb.Plugs.S2sAuth do
            parse_auth_header(auth_header),
          true <- Config.peer_allowed?(origin),
          :ok <- check_origin_rate_limit(origin, presence?),
-         true <- abs(now_ms - ts) <= @clock_skew_ms,
+         true <- abs(now_ms - ts) <= skew_ms,
          :ok <- check_not_replayed(origin, nonce, now_ms, presence?),
          {:ok, public_key} <- ServerKeyStore.fetch_remote_key(origin, key_id),
          :ok <-
@@ -269,7 +272,7 @@ defmodule RefmdWeb.Plugs.S2sAuth do
     Refmd.Federation.State.record_presence_nonce(
       origin,
       nonce,
-      now_ms + 2 * @clock_skew_ms,
+      now_ms + 2 * @presence_clock_skew_ms,
       now_ms
     )
   end

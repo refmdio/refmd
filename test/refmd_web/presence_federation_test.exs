@@ -339,5 +339,51 @@ defmodule RefmdWeb.PresenceFederationTest do
       conn_limited = sign_s2s_put(peer, "/_refmd/federation/v1/presence", body)
       assert json_response(conn_limited, 429) == %{"error" => "rate_limited"}
     end
+
+    test "random unknown workspace IDs return 403 without spawning ScopeServer processes, and rejects >60s skew" do
+      outsider = setup_remote_peer("scanner.test")
+      before_count = length(DynamicSupervisor.which_children(Refmd.Sync.ScopeSupervisor))
+
+      for _ <- 1..5 do
+        fake_ws = Base.url_encode64(:crypto.strong_rand_bytes(16), padding: false)
+        fake_res = Base.url_encode64(:crypto.strong_rand_bytes(16), padding: false)
+
+        body =
+          Jason.encode!(%{
+            workspace: fake_ws,
+            resource: fake_res,
+            message: Base.encode64(<<1, 2>>)
+          })
+
+        conn = sign_s2s_put(outsider, "/_refmd/federation/v1/presence", body)
+        assert json_response(conn, 403) == %{"error" => "forbidden"}
+      end
+
+      after_count = length(DynamicSupervisor.which_children(Refmd.Sync.ScopeSupervisor))
+      assert after_count == before_count
+
+      # Presence enforces tight ±60s clock skew (90s old request is rejected with 401).
+      stale_body =
+        Jason.encode!(%{
+          workspace: Base.url_encode64(:crypto.strong_rand_bytes(16), padding: false),
+          resource: Base.url_encode64(:crypto.strong_rand_bytes(16), padding: false),
+          message: Base.encode64(<<1, 2>>)
+        })
+
+      conn_stale =
+        sign_s2s_put(outsider, "/_refmd/federation/v1/presence", stale_body,
+          ts: Refmd.Clock.now_ms() - 90_000
+        )
+
+      assert json_response(conn_stale, 401) == %{"error" => "unauthorized"}
+
+      # Peer cache rejects stale TOCTOU writes after invalidation.
+      ws = :crypto.strong_rand_bytes(16)
+      now_ms = Refmd.Clock.now_ms()
+      gen = State.peer_cache_gen(ws)
+      State.invalidate_cached_peers(ws)
+      State.put_cached_peers(ws, ["removed.test"], 5_000, now_ms, gen)
+      assert :miss == State.get_cached_peers(ws, now_ms)
+    end
   end
 end

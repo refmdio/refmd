@@ -214,6 +214,10 @@ defmodule Refmd.Federation.HttpClient do
         record_success(logical_dest)
         {:ok, response}
 
+      {:error, :concurrency_limited} ->
+        # Local backpressure is never a remote peer fault and must not trip circuit breakers.
+        {:error, :concurrency_limited}
+
       {:error, reason} ->
         record_failure(logical_dest)
         {:error, reason}
@@ -229,7 +233,9 @@ defmodule Refmd.Federation.HttpClient do
         apply(mod, fun, [method, target_authority, path_and_query, headers, body])
 
       _ ->
-        with_semaphore(fn ->
+        {sem_key, sem_max} = Keyword.get(opts, :semaphore, {:in_flight, @max_concurrent_requests})
+
+        with_semaphore(sem_key, sem_max, fn ->
           scheme = choose_scheme(target_authority, opts)
           url = "#{scheme}://#{target_authority}#{path_and_query}"
           deadline_ms = Keyword.get(opts, :deadline_ms, 5_000)
@@ -331,17 +337,17 @@ defmodule Refmd.Federation.HttpClient do
     :ok
   end
 
-  defp with_semaphore(fun) do
-    count = :ets.update_counter(@semaphore_table, :in_flight, {2, 1}, {:in_flight, 0})
+  defp with_semaphore(sem_key, max_concurrent, fun) do
+    count = :ets.update_counter(@semaphore_table, sem_key, {2, 1}, {sem_key, 0})
 
-    if count > @max_concurrent_requests do
-      :ets.update_counter(@semaphore_table, :in_flight, {2, -1}, {:in_flight, 0})
+    if count > max_concurrent do
+      :ets.update_counter(@semaphore_table, sem_key, {2, -1, 0, 0}, {sem_key, 0})
       {:error, :concurrency_limited}
     else
       try do
         fun.()
       after
-        :ets.update_counter(@semaphore_table, :in_flight, {2, -1}, {:in_flight, 0})
+        :ets.update_counter(@semaphore_table, sem_key, {2, -1, 0, 0}, {sem_key, 0})
       end
     end
   end

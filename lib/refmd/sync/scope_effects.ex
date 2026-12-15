@@ -57,6 +57,7 @@ defmodule Refmd.Sync.ScopeEffects do
           |> Enum.uniq()
 
         Sync.reconcile_peers_and_leave(workspace, view, affected)
+        Refmd.Federation.State.invalidate_cached_peers(workspace)
         peers_before
       else
         []

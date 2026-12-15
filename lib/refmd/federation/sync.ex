@@ -35,33 +35,45 @@ defmodule Refmd.Federation.Sync do
   def authorized_peer?(<<_::128>> = workspace, origin_server) when is_binary(origin_server) do
     origin = String.downcase(String.trim(origin_server))
 
-    case Scopes.view(:workspace, workspace) do
-      {:ok, view} when view != nil ->
-        state = Protocol.federated_workspace_view_state(view)
-        servers = Protocol.federated_workspace_view_participating_servers(view)
+    # Fast-reject nonexistent workspaces via PK lookup before calling `Scopes.view`
+    # so uninvited peers cannot spawn zombie idle `ScopeServer` processes.
+    if not Repo.exists?(
+         from(s in "scopes",
+           where: s.kind == "workspace" and s.scope_id == ^workspace and s.last_position > 0,
+           select: 1,
+           limit: 1
+         )
+       ) do
+      false
+    else
+      case Scopes.view(:workspace, workspace) do
+        {:ok, view} when view != nil ->
+          state = Protocol.federated_workspace_view_state(view)
+          servers = Protocol.federated_workspace_view_participating_servers(view)
 
-        cond do
-          state.deleted ->
-            false
+          cond do
+            state.deleted ->
+              false
 
-          origin in servers ->
-            true
+            origin in servers ->
+              true
 
-          true ->
-            member_ids = Enum.map(state.members, &elem(&1, 0))
-            remote_member_ids = Enum.reject(member_ids, &Accounts.local_account?/1)
+            true ->
+              member_ids = Enum.map(state.members, &elem(&1, 0))
+              remote_member_ids = Enum.reject(member_ids, &Accounts.local_account?/1)
 
-            remote_member_ids != [] and
-              from(r in "remote_accounts",
-                where: r.account_id in ^remote_member_ids and r.home_server == ^origin,
-                select: 1,
-                limit: 1
-              )
-              |> Repo.exists?()
-        end
+              remote_member_ids != [] and
+                from(r in "remote_accounts",
+                  where: r.account_id in ^remote_member_ids and r.home_server == ^origin,
+                  select: 1,
+                  limit: 1
+                )
+                |> Repo.exists?()
+          end
 
-      _ ->
-        false
+        _ ->
+          false
+      end
     end
   end
 
