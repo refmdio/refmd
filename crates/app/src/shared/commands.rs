@@ -42,6 +42,8 @@ pub enum Command {
     InsertCurrentDate,
     InsertCurrentTime,
     OpenDailyNote,
+    NewTemporaryNote,
+    SaveTemporaryNote,
     GitSyncNow,
     GitConfigure,
     ExtractToNewNote,
@@ -71,7 +73,7 @@ pub enum Command {
 }
 
 impl Command {
-    pub const ALL: [Command; 49] = [
+    pub const ALL: [Command; 51] = [
         Command::ShowCommands,
         Command::KeyboardShortcuts,
         Command::GoToDocument,
@@ -98,6 +100,8 @@ impl Command {
         Command::InsertCurrentDate,
         Command::InsertCurrentTime,
         Command::OpenDailyNote,
+        Command::NewTemporaryNote,
+        Command::SaveTemporaryNote,
         Command::GitSyncNow,
         Command::GitConfigure,
         Command::ExtractToNewNote,
@@ -152,6 +156,8 @@ impl Command {
             Command::InsertCurrentDate => "insert_current_date",
             Command::InsertCurrentTime => "insert_current_time",
             Command::OpenDailyNote => "open_daily_note",
+            Command::NewTemporaryNote => "new_temporary_note",
+            Command::SaveTemporaryNote => "save_temporary_note",
             Command::GitSyncNow => "git_sync_now",
             Command::GitConfigure => "git_configure",
             Command::ExtractToNewNote => "extract_to_new_note",
@@ -197,6 +203,7 @@ impl Command {
                 | Command::EditRendered
                 | Command::ShowPreview
                 | Command::TogglePreview
+                | Command::SaveTemporaryNote
                 | Command::ToggleBookmark
                 | Command::InsertTemplate
                 | Command::InsertCurrentDate
@@ -232,6 +239,8 @@ impl Command {
                 Command::SwitchWorkspace => Some("cmd-shift-o"),
                 Command::NewDocument => Some("cmd-n"),
                 Command::NewFolder => Some("cmd-shift-n"),
+                Command::NewTemporaryNote => Some("cmd-alt-n"),
+                Command::SaveTemporaryNote => Some("cmd-s"),
                 // Cmd-K links, as in most editors; search has Cmd-Shift-F.
                 Command::SearchDocuments => Some("cmd-shift-f"),
                 Command::GoBack => Some("cmd-alt-left"),
@@ -258,6 +267,8 @@ impl Command {
             Command::SwitchWorkspace => Some("ctrl-shift-o"),
             Command::NewDocument => Some("ctrl-n"),
             Command::NewFolder => Some("ctrl-shift-n"),
+            Command::NewTemporaryNote => Some("ctrl-alt-n"),
+            Command::SaveTemporaryNote => Some("ctrl-s"),
             Command::SearchDocuments => Some("ctrl-shift-f"),
             Command::GoBack => Some("ctrl-alt-left"),
             Command::GoForward => Some("ctrl-alt-right"),

@@ -24,6 +24,7 @@ use super::workbench::{Hooks, Place, Workbench};
 use crate::i18n::tr;
 
 mod commands;
+mod scratch;
 mod sync;
 
 /// How long the layout waits for more changes before it is saved.
@@ -59,6 +60,12 @@ pub struct Editing<B: Hooks> {
     /// cleanly closes the previous workspace's open state and restores the
     /// target workspace's tabs when returning.
     pub(crate) workspace_layouts: BTreeMap<ItemId, Layout>,
+    /// Device-local temporary notes with auto-expiration timers.
+    pub(crate) scratch: super::scratch::ScratchStore,
+    scratch_loaded: bool,
+    save_scratch: Option<Task<()>>,
+    /// Whether expired temporary notes should be pruned on the next render.
+    pub(crate) pending_scratch_prune: bool,
     /// Whether `layout` was swapped without a window handle and needs its
     /// editors/title synced on the next frame (or immediately when a window is
     /// available).
@@ -110,6 +117,10 @@ impl<B: Hooks> Default for Editing<B> {
         Self {
             layout: Layout::default(),
             workspace_layouts: BTreeMap::new(),
+            scratch: Default::default(),
+            scratch_loaded: false,
+            save_scratch: None,
+            pending_scratch_prune: false,
             pending_layout_sync: false,
             splits: Default::default(),
             open: BTreeMap::new(),
@@ -159,59 +170,83 @@ impl<B: Hooks> Workbench<B> {
                 cx.refresh_windows();
             }
         });
-        let ws_layouts_reply = self.backend.setting(layout::WORKSPACE_LAYOUTS_SETTING);
+        let scratch_reply = self.backend.setting(super::scratch::SETTING);
         settle_in(
             self,
             window,
             cx,
-            ws_layouts_reply,
+            scratch_reply,
             |this, result, window, cx| {
+                let now_ms = super::text::now_millis();
                 if let Ok(Some(text)) = result {
-                    for (ws, mut stored) in layout::workspace_layouts_from_json(&text) {
-                        stored.retain_workspace(ws);
-                        if !stored.is_empty() {
-                            this.editing.workspace_layouts.entry(ws).or_insert(stored);
-                        }
-                    }
+                    let loaded = super::scratch::ScratchStore::from_json(&text, now_ms);
+                    this.editing.scratch.merge_loaded(loaded);
                 }
-                let reply = this.backend.setting(layout::SETTING);
-                settle_in(this, window, cx, reply, |this, result, window, cx| {
-                    if let Ok(Some(text)) = result
-                        && let Some(mut stored) = Layout::from_json(&text)
-                        // Nothing was opened before it arrived.
-                        && this.editing.layout.is_empty()
-                    {
-                        let target_ws = stored
-                            .active_tab()
-                            .and_then(Tab::document)
-                            .map(|(ws, _)| ws)
-                            .or(this.workspace);
-                        let allowed = !this.workspace_chosen || target_ws == this.workspace;
-                        if allowed {
-                            if let Some(ws) = target_ws {
+                this.editing.scratch_loaded = true;
+                let ws_layouts_reply = this.backend.setting(layout::WORKSPACE_LAYOUTS_SETTING);
+                settle_in(
+                    this,
+                    window,
+                    cx,
+                    ws_layouts_reply,
+                    |this, result, window, cx| {
+                        if let Ok(Some(text)) = result {
+                            for (ws, mut stored) in layout::workspace_layouts_from_json(&text) {
                                 stored.retain_workspace(ws);
+                                if !stored.is_empty() {
+                                    this.editing.workspace_layouts.entry(ws).or_insert(stored);
+                                }
                             }
-                            this.editing.layout = stored;
-                            let tabs: Vec<(PaneId, Tab)> = this
-                                .editing
-                                .layout
-                                .tabs()
-                                .into_iter()
-                                .map(|(pane, _, tab)| (pane, tab.clone()))
-                                .collect();
-                            for (pane, tab) in tabs {
-                                this.ensure_tab(pane, &tab, window, cx);
-                            }
-                            this.sync_editor(window, cx);
-                            // Tabs opened before their workspace's documents were listed
-                            // learn their titles and types, such as a journal's, which
-                            // shows in its plugin's view.
-                            this.check_open_documents(window, cx);
                         }
-                    }
-                    this.editing.layout_loaded = true;
-                    cx.notify();
-                });
+                        let reply = this.backend.setting(layout::SETTING);
+                        settle_in(this, window, cx, reply, |this, result, window, cx| {
+                            if let Ok(Some(text)) = result
+                            && let Some(mut stored) = Layout::from_json(&text)
+                            // Nothing was opened before it arrived.
+                            && this.editing.layout.is_empty()
+                            {
+                                let target_ws = stored
+                                    .active_tab()
+                                    .and_then(Tab::document)
+                                    .filter(|(ws, _)| !super::scratch::is_scratch_workspace(*ws))
+                                    .map(|(ws, _)| ws)
+                                    .or(this.workspace);
+                                let allowed = !this.workspace_chosen || target_ws == this.workspace;
+                                if allowed {
+                                    let carried = stored.scratch_tabs();
+                                    if let Some(ws) = target_ws {
+                                        stored.retain_workspace(ws);
+                                    }
+                                    for tab in carried {
+                                        if let Some((_, id)) = tab.document()
+                                            && this.editing.scratch.contains(id)
+                                        {
+                                            stored.open(tab);
+                                        }
+                                    }
+                                    this.editing.layout = stored;
+                                    let tabs: Vec<(PaneId, Tab)> = this
+                                        .editing
+                                        .layout
+                                        .tabs()
+                                        .into_iter()
+                                        .map(|(pane, _, tab)| (pane, tab.clone()))
+                                        .collect();
+                                    for (pane, tab) in tabs {
+                                        this.ensure_tab(pane, &tab, window, cx);
+                                    }
+                                    this.sync_editor(window, cx);
+                                    // Tabs opened before their workspace's documents were listed
+                                    // learn their titles and types, such as a journal's, which
+                                    // shows in its plugin's view.
+                                    this.check_open_documents(window, cx);
+                                }
+                            }
+                            this.editing.layout_loaded = true;
+                            cx.notify();
+                        });
+                    },
+                );
             },
         );
 
@@ -269,12 +304,22 @@ impl<B: Hooks> Workbench<B> {
         let mut closed_docs = std::collections::BTreeSet::new();
         for (key, open) in open_tabs {
             open.editor.update(cx, |editor, cx| editor.save_now(cx));
-            closed_docs.insert((key.1, key.2));
+            if !super::scratch::is_scratch_workspace(key.1) {
+                closed_docs.insert((key.1, key.2));
+            }
         }
         for (ws, res) in closed_docs {
             self.backend.close_presence(ws, res);
             self.editing.peers.forget((ws, res));
         }
+
+        let carried_scratch = self.editing.layout.scratch_tabs();
+        let active_scratch = self
+            .editing
+            .layout
+            .active_tab()
+            .filter(|tab| tab.is_scratch())
+            .and_then(Tab::document);
 
         let mut prev_layout = std::mem::take(&mut self.editing.layout);
         if let Some(prev) = from {
@@ -306,6 +351,26 @@ impl<B: Hooks> Workbench<B> {
             self.editing.layout = saved;
         } else {
             self.editing.layout = Layout::default();
+        }
+        if !carried_scratch.is_empty() {
+            let saved_active = self.editing.layout.focused_pane().active;
+            let had_real_tab = self
+                .editing
+                .layout
+                .active_tab()
+                .is_some_and(|tab| !tab.is_blank());
+            for tab in carried_scratch {
+                self.editing.layout.open(tab);
+            }
+            if let Some(doc) = active_scratch {
+                let focused = self.editing.layout.focused;
+                if let Some(pos) = self.editing.layout.focused_pane().position(doc) {
+                    self.editing.layout.activate(focused, pos);
+                }
+            } else if had_real_tab {
+                let focused = self.editing.layout.focused;
+                self.editing.layout.activate(focused, saved_active);
+            }
         }
         self.editing.pending_layout_sync = true;
     }
@@ -427,7 +492,7 @@ impl<B: Hooks> Workbench<B> {
     pub(crate) fn sync_editability(&mut self, cx: &mut Context<Self>) {
         let keys: Vec<TabKey> = self.editing.open.keys().copied().collect();
         for key in keys {
-            let editable = self.can_edit_in(key.1);
+            let editable = super::scratch::is_scratch_workspace(key.1) || self.can_edit_in(key.1);
             let Some(open) = self.editing.open.get(&key) else {
                 continue;
             };
@@ -457,18 +522,22 @@ impl<B: Hooks> Workbench<B> {
             return;
         };
         let (workspace, resource) = (page.workspace, page.resource);
+        let scratch = super::scratch::is_scratch_workspace(workspace);
         let document = (workspace, resource);
         let key = (pane, workspace, resource);
         if !self.editing.open.contains_key(&key) {
-            if !self.is_open_elsewhere(document, None) {
+            if !scratch && !self.is_open_elsewhere(document, None) {
                 self.backend.open_presence(workspace, resource);
             }
             let backend = self.backend.clone();
             let title = page.title.clone();
-            let editable = self.can_edit_in(workspace);
+            let editable = scratch || self.can_edit_in(workspace);
             // Plugins' commands for its menu, as they are when it opens.
             let workbench = cx.entity().downgrade();
             let commands: super::editor::MenuCommands = Rc::new(move |cx: &App| {
+                if scratch {
+                    return Vec::new();
+                }
                 workbench
                     .upgrade()
                     .map(|workbench| {
@@ -491,6 +560,9 @@ impl<B: Hooks> Workbench<B> {
             });
             let paste_workbench = cx.entity().downgrade();
             let paste_handler: super::editor::PasteHandler = Rc::new(move |item, window, cx| {
+                if scratch {
+                    return false;
+                }
                 paste_workbench
                     .update(cx, |workbench, cx| {
                         workbench.dispatch_plugin_clipboard_paste(item, window, cx)
@@ -499,9 +571,29 @@ impl<B: Hooks> Workbench<B> {
             });
             let nvim_runtime = self.nvim.runtime.clone();
             let nvim_rel = self.nvim.relative_line_numbers;
+            let scratch_snapshot = scratch.then(|| {
+                if let Some(note) = self.editing.scratch.get(resource) {
+                    (note.title.clone(), note.body.clone())
+                } else {
+                    let mut note =
+                        super::scratch::ScratchNote::new(resource, super::text::now_millis());
+                    note.title = title.clone();
+                    self.editing.scratch.insert(note);
+                    (title.clone(), String::new())
+                }
+            });
             let editor = cx.new(|cx| {
-                let mut editor =
-                    DocumentEditor::new(backend, workspace, resource, &title, window, cx);
+                let mut editor = match scratch_snapshot {
+                    Some((scratch_title, scratch_body)) => DocumentEditor::new_scratch(
+                        backend,
+                        resource,
+                        &scratch_title,
+                        &scratch_body,
+                        window,
+                        cx,
+                    ),
+                    None => DocumentEditor::new(backend, workspace, resource, &title, window, cx),
+                };
                 editor.set_editable(editable, cx);
                 editor.set_menu_commands(commands);
                 editor.set_paste_handler(paste_handler);
@@ -512,9 +604,12 @@ impl<B: Hooks> Workbench<B> {
                 editor
             });
             let body = editor.read(cx).body().clone();
-            let kind = self
-                .kind_of_tab(document)
-                .filter(|kind| super::plugins::parse_kind(kind).is_some());
+            let kind = (!scratch)
+                .then(|| {
+                    self.kind_of_tab(document)
+                        .filter(|kind| super::plugins::parse_kind(kind).is_some())
+                })
+                .flatten();
             let view = kind
                 .clone()
                 .and_then(|kind| self.type_view(document, &kind, cx));
@@ -523,6 +618,37 @@ impl<B: Hooks> Workbench<B> {
                     match event {
                         EditorEvent::Saved { title_changed } => {
                             let text = editor.read(cx).body().read(cx).value();
+                            if scratch {
+                                let title = editor.read(cx).title_input().read(cx).value();
+                                let title_str = title.trim().to_owned();
+                                let now = super::text::now_millis();
+                                if let Some(note) = this.editing.scratch.get_mut(resource) {
+                                    note.title = title_str.clone();
+                                    note.body = text.to_string();
+                                    note.updated_at_ms = now;
+                                } else {
+                                    let mut note = super::scratch::ScratchNote::new(resource, now);
+                                    note.title = title_str.clone();
+                                    note.body = text.to_string();
+                                    this.editing.scratch.insert(note);
+                                }
+                                if *title_changed {
+                                    this.editing.layout.set_title(document, &title_str);
+                                    this.layout_changed(cx);
+                                }
+                                this.persist_scratch(cx);
+                                this.refresh_others(editor, &text, *title_changed, window, cx);
+                                if this.editor.as_ref() == Some(editor) && *title_changed {
+                                    let label = if title_str.is_empty() {
+                                        tr("scratch.title").to_string()
+                                    } else {
+                                        title_str
+                                    };
+                                    window.set_window_title(&format!("{label} — RefMD"));
+                                }
+                                cx.notify();
+                                return;
+                            }
                             if *title_changed {
                                 this.refresh_lists(cx);
                             }
@@ -710,6 +836,9 @@ impl<B: Hooks> Workbench<B> {
         let keys: Vec<TabKey> = self.editing.open.keys().copied().collect();
         let mut created = Vec::new();
         for key in keys {
+            if super::scratch::is_scratch_workspace(key.1) {
+                continue;
+            }
             let Some(open) = self.editing.open.get(&key) else {
                 continue;
             };
@@ -1048,7 +1177,9 @@ impl<B: Hooks> Workbench<B> {
             active.as_ref().map(Entity::entity_id) != self.editor.as_ref().map(Entity::entity_id);
         self.editor = active;
         if let Some(tab) = self.editing.layout.active_tab().cloned() {
-            if let Some((workspace, _)) = tab.document() {
+            if let Some((workspace, _)) = tab.document()
+                && !super::scratch::is_scratch_workspace(workspace)
+            {
                 self.workspace_chosen = true;
                 if self.workspace != Some(workspace) {
                     self.workspace = Some(workspace);
@@ -1124,12 +1255,19 @@ impl<B: Hooks> Workbench<B> {
             return;
         };
         if let Some((workspace, resource)) = tab.document() {
+            let scratch = super::scratch::is_scratch_workspace(workspace);
             if let Some(open) = self.editing.open.remove(&(pane, workspace, resource)) {
                 open.editor.update(cx, |editor, cx| editor.save_now(cx));
             }
             if !self.is_open_elsewhere((workspace, resource), None) {
-                self.backend.close_presence(workspace, resource);
-                self.editing.peers.forget((workspace, resource));
+                if scratch {
+                    if self.editing.scratch.remove(resource).is_some() {
+                        self.persist_scratch_now(cx);
+                    }
+                } else {
+                    self.backend.close_presence(workspace, resource);
+                    self.editing.peers.forget((workspace, resource));
+                }
             }
         }
         self.forget_closed_panes();
@@ -1169,7 +1307,9 @@ impl<B: Hooks> Workbench<B> {
                 open.editor.update(cx, |editor, cx| editor.save_now(cx));
             }
             let document = (key.1, key.2);
-            if !self.is_open_elsewhere(document, None) {
+            if !super::scratch::is_scratch_workspace(document.0)
+                && !self.is_open_elsewhere(document, None)
+            {
                 self.backend.close_presence(document.0, document.1);
                 self.editing.peers.forget(document);
             }
@@ -1403,7 +1543,7 @@ impl<B: Hooks> Workbench<B> {
         let pane = self.editing.layout.focused_pane();
         if pane.active_tab().is_some() {
             let (id, index) = (pane.id, pane.active);
-            self.close_tab(id, index, window, cx);
+            self.request_close_tab(id, index, window, cx);
         }
     }
 
@@ -1461,6 +1601,20 @@ impl<B: Hooks> Workbench<B> {
         let Some(page) = &tab.page else {
             return tr("tabs.new_tab").to_string();
         };
+        if super::scratch::is_scratch_workspace(page.workspace) {
+            let live = self
+                .editing
+                .scratch
+                .get(page.resource)
+                .map(|note| note.title.as_str())
+                .unwrap_or(&page.title)
+                .trim();
+            return if live.is_empty() {
+                tr("scratch.title").to_string()
+            } else {
+                live.to_owned()
+            };
+        }
         if Some(page.workspace) == self.workspace
             && let Some(document) = self.documents.iter().find(|d| d.resource == page.resource)
         {

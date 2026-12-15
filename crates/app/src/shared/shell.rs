@@ -728,6 +728,14 @@ impl<B: Hooks> Workbench<B> {
                 cx,
             ));
         }
+        if self.features.temporary_notes && !self.is_guest() {
+            actions.push(action(
+                "ribbon-temporary-note",
+                Lucide::StickyNote,
+                Command::NewTemporaryNote,
+                cx,
+            ));
+        }
         if self.features.templates {
             actions.push(action(
                 "ribbon-insert-template",

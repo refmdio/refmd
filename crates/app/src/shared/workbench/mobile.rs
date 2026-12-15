@@ -425,6 +425,13 @@ impl<B: Hooks> Workbench<B> {
                 .unwrap_or_else(|| tr("tabs.new_tab").to_string())
         };
 
+        let scratch_id = tab
+            .as_ref()
+            .filter(|tab| tab.is_scratch())
+            .and_then(Tab::document)
+            .map(|(_, res)| res);
+        let scratch_ttl = scratch_id.and_then(|id| self.scratch_note(id).map(|note| note.ttl));
+        let can_save_scratch = self.workspace.is_some_and(|ws| self.can_edit_in(ws));
         let mode = tab.as_ref().map(|tab| tab.mode);
         let open_doc = tab
             .as_ref()
@@ -546,6 +553,36 @@ impl<B: Hooks> Workbench<B> {
                                     }),
                             )
                             .separator();
+                    }
+                    if let Some(scratch_res) = scratch_id {
+                        if can_save_scratch {
+                            let wb = this.clone();
+                            menu = menu.item(
+                                PopupMenuItem::new(tr("scratch.save_to_workspace")).on_click(
+                                    move |_, window, cx| {
+                                        wb.update(cx, |this, cx| {
+                                            this.save_scratch_to_workspace(scratch_res, window, cx);
+                                        })
+                                        .ok();
+                                    },
+                                ),
+                            );
+                        }
+                        menu = menu.separator();
+                        for ttl in crate::shared::scratch::ScratchTtl::ALL {
+                            let wb = this.clone();
+                            menu = menu.item(
+                                PopupMenuItem::new(ttl.label())
+                                    .checked(scratch_ttl == Some(ttl))
+                                    .on_click(move |_, _, cx| {
+                                        wb.update(cx, |this, cx| {
+                                            this.set_scratch_ttl(scratch_res, ttl, cx);
+                                        })
+                                        .ok();
+                                    }),
+                            );
+                        }
+                        return menu;
                     }
                     if can_share && let Some(document) = doc_id {
                         let wb = this.clone();
@@ -953,7 +990,7 @@ impl<B: Hooks> Workbench<B> {
                                 .accessibility_label(tr("tabs.close"))
                                 .on_click(cx.listener(
                                     move |this, _, window, cx| {
-                                        this.close_tab(pane_id, index, window, cx);
+                                        this.request_close_tab(pane_id, index, window, cx);
                                         cx.notify();
                                     },
                                 )),
@@ -1076,7 +1113,11 @@ impl<B: Hooks> Workbench<B> {
                             )
                             .dropdown_menu_with_anchor(
                                 Anchor::BottomLeft,
-                                move |mut menu, _, _| {
+                                move |mut menu, _, cx| {
+                                    let show_temporary = this.upgrade().is_some_and(|wb| {
+                                        let wb = wb.read(cx);
+                                        wb.features.temporary_notes && !wb.is_guest()
+                                    });
                                     let wb = this.clone();
                                     menu =
                                         menu.item(PopupMenuItem::new(tr("tabs.new_tab")).on_click(
@@ -1089,6 +1130,20 @@ impl<B: Hooks> Workbench<B> {
                                                 .ok();
                                             },
                                         ));
+                                    if show_temporary {
+                                        let wb = this.clone();
+                                        menu = menu.item(
+                                            PopupMenuItem::new(tr("command.new_temporary_note"))
+                                                .on_click(move |_, window, cx| {
+                                                    wb.update(cx, |this, cx| {
+                                                        this.shell.mobile_sheet = MobileSheet::None;
+                                                        this.editing.layout.focus(pane_id);
+                                                        this.open_temporary_note(window, cx);
+                                                    })
+                                                    .ok();
+                                                }),
+                                        );
+                                    }
                                     if tab_count > 1 {
                                         let wb = this.clone();
                                         menu = menu.separator().item(
@@ -1189,6 +1244,17 @@ impl<B: Hooks> Workbench<B> {
                 Box::new(cx.listener(|this, _, window, cx| {
                     this.shell.mobile_sheet = MobileSheet::None;
                     this.run_command(Command::OpenDailyNote, window, cx);
+                })),
+            ));
+        }
+        if self.features.temporary_notes && !self.is_guest() {
+            items.push(row(
+                "mobile-ribbon-temporary-note".into(),
+                Icon::new(Lucide::StickyNote),
+                Command::NewTemporaryNote.title().into(),
+                Box::new(cx.listener(|this, _, window, cx| {
+                    this.shell.mobile_sheet = MobileSheet::None;
+                    this.run_command(Command::NewTemporaryNote, window, cx);
                 })),
             ));
         }

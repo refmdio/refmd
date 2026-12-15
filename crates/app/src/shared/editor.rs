@@ -123,6 +123,9 @@ pub struct DocumentEditor<B: Backend> {
     focus_title_on_load: bool,
     /// Whether this device may change the document.
     editable: bool,
+    /// Whether this editor holds a device-local temporary note (never persisted
+    /// to CRDT/backend documents).
+    scratch: bool,
     /// Whether line numbers are shown (only in split view, hidden in single
     /// source view).
     show_line_numbers: bool,
@@ -184,10 +187,66 @@ impl<B: Backend> DocumentEditor<B> {
                 (String::new(), true)
             }
         };
-        let title_value = title.to_owned();
+        let mut editor = Self::build(
+            backend,
+            workspace,
+            resource,
+            title.to_owned(),
+            text,
+            pending,
+            false,
+            window,
+            cx,
+        );
+        // The title the editor opened with may be older than the document's,
+        // as for a tab restored when the window opens.
+        editor.sync_title(window, cx);
+        editor
+    }
+
+    /// Creates an editor for a device-local temporary note that never reads or
+    /// writes workspace documents in the backend.
+    pub fn new_scratch(
+        backend: Rc<B>,
+        id: ItemId,
+        title: &str,
+        body: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::build(
+            backend,
+            super::scratch::SCRATCH_WORKSPACE,
+            id,
+            title.to_owned(),
+            body.to_owned(),
+            false,
+            true,
+            window,
+            cx,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build(
+        backend: Rc<B>,
+        workspace: ItemId,
+        resource: ItemId,
+        title_value: String,
+        text: String,
+        pending: bool,
+        scratch: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let placeholder = if scratch {
+            tr("scratch.title")
+        } else {
+            tr("common.untitled")
+        };
         let title = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder(tr("common.untitled"))
+                .placeholder(placeholder)
                 .default_value(title_value.clone())
         });
         let body_value = text.clone();
@@ -239,7 +298,7 @@ impl<B: Backend> DocumentEditor<B> {
                 _ => {}
             }),
         ];
-        let mut editor = Self {
+        Self {
             backend,
             workspace,
             resource,
@@ -262,6 +321,7 @@ impl<B: Backend> DocumentEditor<B> {
             pending,
             focus_title_on_load: false,
             editable: true,
+            scratch,
             show_line_numbers: false,
             applied_line_numbers: false,
             menu_commands: None,
@@ -270,11 +330,30 @@ impl<B: Backend> DocumentEditor<B> {
             language: None,
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
-        };
-        // The title the editor opened with may be older than the document's,
-        // as for a tab restored when the window opens.
-        editor.sync_title(window, cx);
-        editor
+        }
+    }
+
+    /// Whether this editor holds a device-local temporary note.
+    pub fn is_scratch(&self) -> bool {
+        self.scratch
+    }
+
+    /// Mirrors a title edited in another pane of the same temporary note.
+    pub fn sync_scratch_title(
+        &mut self,
+        title: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.scratch
+            && title != self.synced_title
+            && !self.title.focus_handle(cx).is_focused(window)
+        {
+            self.title
+                .update(cx, |input, cx| input.set_value(title.clone(), window, cx));
+            self.synced_title = title;
+            cx.notify();
+        }
     }
 
     pub fn workspace(&self) -> ItemId {
@@ -620,7 +699,7 @@ impl<B: Backend> DocumentEditor<B> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.editable || self.backend.features().guest {
+        if !self.editable || self.scratch || self.backend.features().guest {
             return false;
         }
         if let Some(item) = cx.read_from_clipboard() {
@@ -791,6 +870,20 @@ impl<B: Backend> DocumentEditor<B> {
         }
         let text = self.body.read(cx).value().to_string();
         let title = self.title.read(cx).value().trim().to_owned();
+        if self.scratch {
+            let text_changed = text != self.synced_text;
+            let title_changed = title != self.synced_title;
+            if text_changed {
+                self.synced_text = text;
+            }
+            if title_changed {
+                self.synced_title = title;
+            }
+            if text_changed || title_changed {
+                cx.emit(EditorEvent::Saved { title_changed });
+            }
+            return;
+        }
         if text != self.synced_text {
             if self.save_in_flight {
                 self.save_dirty = true;
@@ -845,6 +938,9 @@ impl<B: Backend> DocumentEditor<B> {
     /// workspace document list for title changes), used on high-frequency live
     /// remote edits so the receiving worker isn't flooded with list queries.
     pub fn refresh_body(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.scratch {
+            return;
+        }
         if self.body.read(cx).is_composing() {
             // Replacing the text would end the composition; wait for it.
             self.remote_waiting = true;
@@ -884,6 +980,9 @@ impl<B: Backend> DocumentEditor<B> {
 
     /// Shows the document's current title, unless the user is editing it.
     fn sync_title(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.scratch {
+            return;
+        }
         let title_version = self.title_gen;
         let reply = self.backend.documents(self.workspace);
         settle_in(self, window, cx, reply, move |this, result, window, cx| {
@@ -921,7 +1020,8 @@ impl<B: Backend> DocumentEditor<B> {
     }
 
     fn merge_text(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.pending = self.backend.document_pending(self.workspace, self.resource);
+        self.pending =
+            !self.scratch && self.backend.document_pending(self.workspace, self.resource);
         if self.body.read(cx).is_composing() {
             self.remote_waiting = true;
             return;
@@ -1076,7 +1176,12 @@ impl<B: Backend> DocumentEditor<B> {
         if self.language != Some(language) {
             self.language = Some(language);
             self.title.update(cx, |title, cx| {
-                title.set_placeholder(tr("common.untitled"), window, cx)
+                let placeholder = if self.scratch {
+                    tr("scratch.title")
+                } else {
+                    tr("common.untitled")
+                };
+                title.set_placeholder(placeholder, window, cx)
             });
         }
     }

@@ -115,7 +115,10 @@ impl<B: Hooks> Workbench<B> {
             .layout
             .tabs()
             .iter()
-            .filter_map(|(_, _, tab)| tab.document().map(|(workspace, _)| workspace))
+            .filter_map(|(_, _, tab)| {
+                let (workspace, _) = tab.document()?;
+                (!crate::shared::scratch::is_scratch_workspace(workspace)).then_some(workspace)
+            })
             .collect();
         for workspace in workspaces {
             let reply = self.backend.documents(workspace);
@@ -293,8 +296,19 @@ impl<B: Hooks> Workbench<B> {
             .filter(|(key, open)| (key.1, key.2) == document && open.editor != *saved)
             .map(|(_, open)| open.editor.clone())
             .collect();
+        let title = saved.read(cx).title_input().read(cx).value().to_string();
+        let scratch = crate::shared::scratch::is_scratch_workspace(document.0);
         for editor in others {
-            if title_changed {
+            if scratch {
+                let text = text.to_owned();
+                let title = title.clone();
+                editor.update(cx, |editor, cx| {
+                    editor.sync_saved_text(text, window, cx);
+                    if title_changed {
+                        editor.sync_scratch_title(title, window, cx);
+                    }
+                });
+            } else if title_changed {
                 editor.update(cx, |editor, cx| editor.refresh(window, cx));
             } else {
                 let text = text.to_owned();
@@ -333,6 +347,17 @@ impl<B: Hooks> Workbench<B> {
             for document in documents {
                 self.show_carets(document, cx);
             }
+            cx.notify();
+        }
+        // Check for expired temporary notes and refresh remaining-time labels.
+        let has_scratch = self
+            .editing
+            .layout
+            .tabs()
+            .iter()
+            .any(|(_, _, t)| t.is_scratch());
+        if has_scratch {
+            self.editing.pending_scratch_prune = true;
             cx.notify();
         }
         // Others drop carets that are not repeated.
@@ -401,6 +426,9 @@ impl<B: Hooks> Workbench<B> {
         let Some((workspace, resource)) = tab.document() else {
             return;
         };
+        if crate::shared::scratch::is_scratch_workspace(workspace) {
+            return;
+        }
         // The thread whose text holds the caret is the one the reader is on.
         self.comments_caret(selection.1, cx);
         let current = ((workspace, resource), selection);

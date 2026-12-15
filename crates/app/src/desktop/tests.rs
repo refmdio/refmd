@@ -4433,3 +4433,212 @@ fn opening_from_sidebar_uses_new_tab_and_focuses_existing_tab(cx: &mut TestAppCo
         );
     });
 }
+
+/// Temporary notes live strictly in device-local storage without creating
+/// workspace documents, carry across workspace switches, prompt before closing
+/// when non-empty, promote cleanly into workspace documents, and expire by TTL.
+#[gpui_kit::test]
+fn temporary_notes_stay_local_carry_across_workspaces_expire_and_promote_to_workspace(
+    cx: &mut TestAppContext,
+) {
+    use crate::shared::scratch::{SCRATCH_WORKSPACE, ScratchTtl};
+    use gpui_kit::component::WindowExt as _;
+    use refmd_engine::document::KIND_MARKDOWN;
+
+    init(cx);
+    let (backend, engine) = local_backend();
+    let (ws_a, doc_a, ws_b) = {
+        let mut eng = engine.lock().unwrap();
+        let ws_a = eng.create_workspace("Alpha", 2).unwrap();
+        let doc_a = eng
+            .create_document(ws_a, "Alpha Note", KIND_MARKDOWN, None, 3)
+            .unwrap();
+        let ws_b = eng.create_workspace("Beta", 4).unwrap();
+        (ws_a, doc_a, ws_b)
+    };
+    backend.changed();
+
+    let (handle, workbench) = {
+        crate::shared::open_test_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| Workbench::new(backend.clone(), window, cx))
+        })
+        .expect("open test window")
+    };
+    cx.run_until_parked();
+
+    // Open Alpha's document, then open a temporary note beside it.
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |wb, cx| {
+            wb.select_workspace_in(ws_a.into(), window, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |wb, cx| {
+            wb.open_document(doc_a.into(), window, cx);
+            wb.open_temporary_note(window, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    let scratch_id = cx.read(|cx| {
+        let wb = workbench.read(cx);
+        let (ws, id) = wb
+            .layout()
+            .active_tab()
+            .and_then(|t| t.document())
+            .expect("temporary note tab active");
+        assert_eq!(ws, SCRATCH_WORKSPACE);
+        assert!(wb.editor().unwrap().read(cx).is_scratch());
+        id
+    });
+
+    // No new workspace document was created in Alpha.
+    assert_eq!(engine.lock().unwrap().documents(ws_a).unwrap().len(), 1);
+
+    // Edit title & body of the temporary note.
+    cx.update_window(handle, |_, window, cx| {
+        let editor = workbench.read(cx).editor().unwrap().clone();
+        editor.update(cx, |ed, cx| {
+            ed.title_input()
+                .update(cx, |input, cx| input.set_value("Scratch Idea", window, cx));
+            ed.body().update(cx, |body, cx| {
+                body.set_value("# Idea\n\nTemporary body", window, cx)
+            });
+            ed.save_now(cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    cx.read(|cx| {
+        let note = workbench
+            .read(cx)
+            .scratch_note(scratch_id)
+            .expect("scratch note stored locally");
+        assert_eq!(note.title, "Scratch Idea");
+        assert_eq!(note.body, "# Idea\n\nTemporary body");
+    });
+
+    // Switch to Beta: Alpha's document closes, while the temporary note carries over!
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |wb, cx| {
+            wb.select_workspace_in(ws_b.into(), window, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    cx.read(|cx| {
+        let wb = workbench.read(cx);
+        assert_eq!(wb.selected_workspace(), Some(ws_b.into()));
+        let docs: Vec<_> = wb
+            .layout()
+            .tabs()
+            .into_iter()
+            .filter_map(|(_, _, t)| t.document())
+            .collect();
+        assert_eq!(docs, vec![(SCRATCH_WORKSPACE, scratch_id)]);
+        assert_eq!(
+            wb.editor().unwrap().read(cx).body().read(cx).value(),
+            "# Idea\n\nTemporary body"
+        );
+    });
+
+    // Requesting close on a non-empty temporary note prompts before discarding.
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |wb, cx| {
+            let pane = wb.layout().focused;
+            let active = wb.layout().focused_pane().active;
+            wb.request_close_tab(pane, active, window, cx);
+        });
+        assert!(window.has_active_dialog(cx));
+        window.close_all_dialogs(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    // Promote the temporary note to Beta via Ctrl/Cmd+S (`save_active_or_scratch`).
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |wb, cx| {
+            wb.save_active_or_scratch(window, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    let promoted_id = cx.read(|cx| {
+        let wb = workbench.read(cx);
+        assert!(wb.scratch_note(scratch_id).is_none());
+        let (ws, res) = wb
+            .layout()
+            .active_tab()
+            .and_then(|t| t.document())
+            .expect("promoted tab active");
+        assert_eq!(ws, ws_b.into());
+        assert!(!wb.editor().unwrap().read(cx).is_scratch());
+        res
+    });
+    {
+        let eng = engine.lock().unwrap();
+        let beta_docs = eng.documents(ws_b).unwrap();
+        assert_eq!(beta_docs.len(), 1);
+        assert_eq!(beta_docs[0].title, "Scratch Idea");
+        assert_eq!(
+            eng.document_text(ws_b, promoted_id.into()).unwrap(),
+            "# Idea\n\nTemporary body"
+        );
+    }
+
+    // Empty temporary note closes without prompting; timed temporary note expires cleanly.
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |wb, cx| {
+            wb.open_temporary_note(window, cx);
+            let pane = wb.layout().focused;
+            let active = wb.layout().focused_pane().active;
+            wb.request_close_tab(pane, active, window, cx);
+        });
+        assert!(!window.has_active_dialog(cx));
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |wb, cx| {
+            wb.open_temporary_note(window, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let expiring_id = cx.read(|cx| {
+        workbench
+            .read(cx)
+            .layout()
+            .active_tab()
+            .and_then(|t| t.document())
+            .unwrap()
+            .1
+    });
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |wb, cx| {
+            wb.set_scratch_ttl(expiring_id, ScratchTtl::OneHour, cx);
+            let future = wb.scratch_note(expiring_id).unwrap().updated_at_ms + 2 * 60 * 60 * 1_000;
+            wb.prune_expired_scratch_at(future, window, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    cx.read(|cx| {
+        let wb = workbench.read(cx);
+        assert!(wb.scratch_note(expiring_id).is_none());
+        assert!(
+            wb.layout()
+                .tabs()
+                .iter()
+                .all(|(_, _, t)| t.document() != Some((SCRATCH_WORKSPACE, expiring_id)))
+        );
+    });
+}

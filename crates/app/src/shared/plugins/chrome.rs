@@ -78,13 +78,16 @@ impl<B: Hooks> Workbench<B> {
                 .iter()
                 .any(|item| item.plugin == existing.plugin && item.id == existing.id)
         });
-        let active = self.editor.as_ref().map(|editor| {
+        let active = self.editor.as_ref().and_then(|editor| {
             let editor = editor.read(cx);
+            if editor.is_scratch() {
+                return None;
+            }
             let doc = document_id(editor.workspace(), editor.resource());
             let body = editor.body().read(cx);
             let text = body.value().to_string();
             let range = body.selected_range();
-            (doc, text, (range.start, range.end))
+            Some((doc, text, (range.start, range.end)))
         });
         for item in wanted {
             let exists = self
@@ -188,7 +191,9 @@ impl<B: Hooks> Workbench<B> {
             .editing
             .open
             .iter()
-            .filter(|(_, open)| open.view.is_none())
+            .filter(|(key, open)| {
+                open.view.is_none() && !crate::shared::scratch::is_scratch_workspace(key.1)
+            })
             .map(|(&(_, workspace, resource), open)| {
                 let text = open.editor.read(cx).body().read(cx).value().to_string();
                 let tags = Vec::new();

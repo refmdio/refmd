@@ -522,6 +522,7 @@ impl<B: Hooks> Workbench<B> {
             .layout
             .active_tab()
             .and_then(super::layout::Tab::document)
+            .filter(|(ws, _)| !super::scratch::is_scratch_workspace(*ws))
         {
             return AppRoute::Document {
                 workspace,

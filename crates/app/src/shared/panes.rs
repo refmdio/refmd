@@ -205,7 +205,7 @@ impl<B: Hooks> Workbench<B> {
         let mut menu = menu.item(tab_menu_item(
             workbench,
             tr("command.close_tab"),
-            move |this, window, cx| this.close_tab(pane, index, window, cx),
+            move |this, window, cx| this.request_close_tab(pane, index, window, cx),
         ));
         if count > 1 {
             menu = menu.item(tab_menu_item(
@@ -350,10 +350,12 @@ impl<B: Hooks> Workbench<B> {
             };
             // A short line between two tabs neither of which is shown.
             let separated = !selected && index + 1 < count && index + 1 != active;
+            let is_scratch = pane.tabs.get(index).is_some_and(Tab::is_scratch);
             let decoration = pane
                 .tabs
                 .get(index)
                 .and_then(|tab| tab.document())
+                .filter(|(ws, _)| !super::scratch::is_scratch_workspace(*ws))
                 .and_then(|(ws, res)| self.tree_decoration(ws, res))
                 .cloned();
             let tab_color = decoration
@@ -382,7 +384,7 @@ impl<B: Hooks> Workbench<B> {
             })
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
-                this.close_tab(id, index, window, cx)
+                this.request_close_tab(id, index, window, cx)
             }));
             let tab = div()
                 .id(ElementId::NamedInteger(
@@ -434,11 +436,20 @@ impl<B: Hooks> Workbench<B> {
                             .child(icon.icon().xsmall()),
                     )
                 })
+                .when(is_scratch, |this| {
+                    this.child(
+                        div()
+                            .flex_none()
+                            .text_color(theme.muted_foreground)
+                            .child(Icon::new(Lucide::StickyNote).xsmall()),
+                    )
+                })
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
                         .truncate()
+                        .when(is_scratch, |this| this.italic())
                         .when_some(tab_color, |this, color| this.text_color(color))
                         .child(label.clone()),
                 )
@@ -701,7 +712,71 @@ impl<B: Hooks> Workbench<B> {
         // Its plugin's view or its text, and the type's name.
         let text_toggle =
             open.and_then(|open| Some((open.as_text, self.type_name(open.kind.as_deref()?))));
-        let commands = if focused && tab.is_some() {
+        let scratch_id = tab
+            .filter(|tab| tab.is_scratch())
+            .and_then(Tab::document)
+            .map(|(_, resource)| resource);
+        let scratch_controls: Vec<AnyElement> = if let Some(scratch_res) = scratch_id {
+            let mut items = Vec::new();
+            let now = super::text::now_millis();
+            let (remaining, current_ttl) = self
+                .scratch_note(scratch_res)
+                .map(|note| (note.remaining_label(now), note.ttl))
+                .unwrap_or_else(|| {
+                    (
+                        tr("scratch.until_close_short"),
+                        super::scratch::ScratchTtl::default(),
+                    )
+                });
+            let this_ttl = cx.entity().downgrade();
+            let ttl_btn = Button::new(ElementId::NamedInteger(
+                "scratch-ttl".into(),
+                u64::from(id.0),
+            ))
+            .ghost()
+            .small()
+            .icon(Icon::new(Lucide::Clock))
+            .label(remaining)
+            .tooltip(tr("scratch.ttl_menu"))
+            .accessibility_label(tr("scratch.ttl_menu"))
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
+                for ttl in super::scratch::ScratchTtl::ALL {
+                    let wb = this_ttl.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(ttl.label())
+                            .checked(ttl == current_ttl)
+                            .on_click(move |_, _, cx| {
+                                wb.update(cx, |this, cx| {
+                                    this.set_scratch_ttl(scratch_res, ttl, cx)
+                                })
+                                .ok();
+                            }),
+                    );
+                }
+                menu
+            });
+            items.push(ttl_btn.into_any_element());
+            let can_save = self.workspace.is_some_and(|ws| self.can_edit_in(ws));
+            let save_btn = Button::new(ElementId::NamedInteger(
+                "scratch-save".into(),
+                u64::from(id.0),
+            ))
+            .ghost()
+            .small()
+            .disabled(!can_save)
+            .icon(Icon::new(Lucide::FolderInput))
+            .label(tr("scratch.save_to_workspace"))
+            .tooltip(tr("scratch.save_to_workspace"))
+            .accessibility_label(tr("scratch.save_to_workspace"))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.save_scratch_to_workspace(scratch_res, window, cx);
+            }));
+            items.push(save_btn.into_any_element());
+            items
+        } else {
+            Vec::new()
+        };
+        let commands = if focused && tab.is_some() && scratch_id.is_none() {
             B::document_commands(self, cx)
         } else {
             Vec::new()
@@ -746,7 +821,12 @@ impl<B: Hooks> Workbench<B> {
         });
         let more = tab.is_some().then(|| {
             let this = cx.entity().downgrade();
-            let plugin_actions = self.plugin_document_actions(cx);
+            let plugin_actions = if scratch_id.is_some() {
+                Vec::new()
+            } else {
+                self.plugin_document_actions(cx)
+            };
+            let is_scratch = scratch_id.is_some();
             Button::new("document-menu")
                 .ghost()
                 .small()
@@ -763,6 +843,9 @@ impl<B: Hooks> Workbench<B> {
                         menu,
                         cx,
                     );
+                    if is_scratch {
+                        return menu;
+                    }
                     let menu = B::document_menu(&this, menu, window, cx);
                     Workbench::<B>::with_plugin_actions(&this, menu, &plugin_actions)
                 })
@@ -835,8 +918,13 @@ impl<B: Hooks> Workbench<B> {
                     }),
                 )
             })
+            .children(scratch_controls)
             .children(commands)
-            .children(self.render_plugin_pane_buttons(id, cx))
+            .children(if scratch_id.is_none() {
+                self.render_plugin_pane_buttons(id, cx)
+            } else {
+                Vec::new()
+            })
             .children(unlink)
             .children(view_switch)
             .children(more)
@@ -1074,6 +1162,16 @@ impl<B: Hooks> Workbench<B> {
                             tr("workbench.new_document"),
                             Command::NewDocument,
                             true,
+                            cx,
+                        ))
+                    })
+                    .when(self.features.temporary_notes && !self.is_guest(), |this| {
+                        this.child(action(
+                            "empty-new-temporary",
+                            Icon::new(Lucide::StickyNote),
+                            tr("command.new_temporary_note"),
+                            Command::NewTemporaryNote,
+                            false,
                             cx,
                         ))
                     })

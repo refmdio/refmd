@@ -84,12 +84,13 @@ impl<B: Hooks> Workbench<B> {
         }
     }
 
-    /// The document of the focused pane.
+    /// The document of the focused pane (excluding device-local temporary notes).
     pub(crate) fn focused_document(&self) -> Option<(ItemId, ItemId)> {
         self.editing
             .layout
             .active_tab()
             .and_then(super::layout::Tab::document)
+            .filter(|(ws, _)| !super::scratch::is_scratch_workspace(*ws))
     }
 
     /// The characters selected in the focused pane's document, in plain

@@ -57,6 +57,8 @@ impl<B: Hooks> Workbench<B> {
             Command::InsertCurrentDate => self.insert_current_date(window, cx),
             Command::InsertCurrentTime => self.insert_current_time(window, cx),
             Command::OpenDailyNote => self.open_daily_note(window, cx),
+            Command::NewTemporaryNote => self.open_temporary_note(window, cx),
+            Command::SaveTemporaryNote => self.save_active_or_scratch(window, cx),
             Command::GitSyncNow => crate::shared::git_sync::run_quick_sync(self, window, cx),
             Command::GitConfigure => {
                 if self.features.git_sync && !self.is_guest() {
@@ -265,6 +267,15 @@ impl<B: Hooks> Workbench<B> {
                 | Command::InsertCurrentDate
                 | Command::InsertCurrentTime => self.features.templates,
                 Command::OpenDailyNote => self.features.daily_notes,
+                Command::NewTemporaryNote => self.features.temporary_notes && !guest,
+                Command::SaveTemporaryNote => {
+                    !guest
+                        && self
+                            .editing
+                            .layout
+                            .active_tab()
+                            .is_some_and(crate::shared::layout::Tab::is_scratch)
+                }
                 Command::GitSyncNow | Command::GitConfigure => self.features.git_sync && !guest,
                 Command::ExtractToNewNote | Command::MergeWithDocument => {
                     self.features.note_composer

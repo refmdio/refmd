@@ -162,9 +162,12 @@ impl<B: Hooks> Workbench<B> {
         self.backend.plugin_host()
     }
 
-    /// The open document, as plugins name it.
+    /// The open document, as plugins name it (excluding device-local temporary notes).
     fn active_document(&self, cx: &App) -> Option<((ItemId, ItemId), String)> {
         let editor = self.editor.as_ref()?.read(cx);
+        if editor.is_scratch() {
+            return None;
+        }
         let document = (editor.workspace(), editor.resource());
         Some((document, document_id(document.0, document.1)))
     }

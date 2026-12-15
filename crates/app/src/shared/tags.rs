@@ -372,6 +372,10 @@ pub fn side_details<B: Hooks + References>(
     };
     let document = {
         let editor = editor.read(cx);
+        if editor.is_scratch() {
+            workbench.shell.details = None;
+            return;
+        }
         (editor.workspace(), editor.resource())
     };
     if workbench

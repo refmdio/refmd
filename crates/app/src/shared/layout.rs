@@ -143,6 +143,12 @@ impl Tab {
             .as_ref()
             .map(|page| (page.workspace, page.resource))
     }
+
+    /// Whether this tab holds a device-local temporary note.
+    pub fn is_scratch(&self) -> bool {
+        self.document()
+            .is_some_and(|(workspace, _)| super::scratch::is_scratch_workspace(workspace))
+    }
 }
 
 /// Identifies a pane while the application runs.
@@ -751,6 +757,34 @@ impl Layout {
             }
         }
         visit(&mut self.root, document, title);
+    }
+
+    /// Collects unique temporary note tabs open anywhere in this layout, in
+    /// reading order.
+    pub fn scratch_tabs(&self) -> Vec<Tab> {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut result = Vec::new();
+        for (_, _, tab) in self.tabs() {
+            if tab.is_scratch()
+                && let Some((_, resource)) = tab.document()
+                && seen.insert(resource)
+            {
+                result.push(tab.clone());
+            }
+        }
+        result
+    }
+
+    /// Replaces the tab at `(pane, index)` in place.
+    pub fn replace_tab(&mut self, pane: PaneId, index: usize, tab: Tab) -> bool {
+        let Some(target) = self.pane_mut(pane) else {
+            return false;
+        };
+        if index >= target.tabs.len() {
+            return false;
+        }
+        target.tabs[index] = tab;
+        true
     }
 
     /// Whether this layout has only a single pane with blank tabs.

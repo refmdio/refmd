@@ -51,6 +51,7 @@ pub enum FeatureId {
     Properties,
     Bookmarks,
     DailyNotes,
+    TemporaryNotes,
     NoteComposer,
     SlashCommands,
     Templates,
@@ -61,7 +62,7 @@ pub enum FeatureId {
 
 impl FeatureId {
     /// Display order in Settings → Features.
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::Backlinks,
         Self::OutgoingLinks,
         Self::Outline,
@@ -69,6 +70,7 @@ impl FeatureId {
         Self::Properties,
         Self::Bookmarks,
         Self::DailyNotes,
+        Self::TemporaryNotes,
         Self::NoteComposer,
         Self::SlashCommands,
         Self::Templates,
@@ -87,6 +89,7 @@ impl FeatureId {
             Self::Properties => "properties",
             Self::Bookmarks => "bookmarks",
             Self::DailyNotes => "daily_notes",
+            Self::TemporaryNotes => "temporary_notes",
             Self::NoteComposer => "note_composer",
             Self::SlashCommands => "slash_commands",
             Self::Templates => "templates",
@@ -106,6 +109,7 @@ impl FeatureId {
             Self::Properties => "features.properties",
             Self::Bookmarks => "features.bookmarks",
             Self::DailyNotes => "features.daily_notes",
+            Self::TemporaryNotes => "features.temporary_notes",
             Self::NoteComposer => "features.note_composer",
             Self::SlashCommands => "features.slash_commands",
             Self::Templates => "features.templates",
@@ -125,6 +129,7 @@ impl FeatureId {
             Self::Properties => "features.properties_hint",
             Self::Bookmarks => "features.bookmarks_hint",
             Self::DailyNotes => "features.daily_notes_hint",
+            Self::TemporaryNotes => "features.temporary_notes_hint",
             Self::NoteComposer => "features.note_composer_hint",
             Self::SlashCommands => "features.slash_commands_hint",
             Self::Templates => "features.templates_hint",
@@ -157,6 +162,8 @@ pub struct Features {
     #[serde(default = "default_true")]
     pub daily_notes: bool,
     #[serde(default = "default_true")]
+    pub temporary_notes: bool,
+    #[serde(default = "default_true")]
     pub note_composer: bool,
     #[serde(default)]
     pub slash_commands: bool,
@@ -182,6 +189,7 @@ impl Default for Features {
             properties: true,
             bookmarks: true,
             daily_notes: true,
+            temporary_notes: true,
             note_composer: true,
             slash_commands: false,
             templates: false,
@@ -203,6 +211,7 @@ impl Features {
             FeatureId::Properties => self.properties,
             FeatureId::Bookmarks => self.bookmarks,
             FeatureId::DailyNotes => self.daily_notes,
+            FeatureId::TemporaryNotes => self.temporary_notes,
             FeatureId::NoteComposer => self.note_composer,
             FeatureId::SlashCommands => self.slash_commands,
             FeatureId::Templates => self.templates,
@@ -221,6 +230,7 @@ impl Features {
             FeatureId::Properties => self.properties = enabled,
             FeatureId::Bookmarks => self.bookmarks = enabled,
             FeatureId::DailyNotes => self.daily_notes = enabled,
+            FeatureId::TemporaryNotes => self.temporary_notes = enabled,
             FeatureId::NoteComposer => self.note_composer = enabled,
             FeatureId::SlashCommands => self.slash_commands = enabled,
             FeatureId::Templates => self.templates = enabled,

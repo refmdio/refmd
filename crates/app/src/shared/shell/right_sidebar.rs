@@ -39,12 +39,7 @@ impl<B: Hooks> Workbench<B> {
     ) -> AnyElement {
         let right = self.shell.right;
         // The comments of the focused document, once their view is made.
-        let comments = self
-            .editing
-            .layout
-            .active_tab()
-            .and_then(|tab| tab.document())
-            .and(self.comments_view().cloned());
+        let comments = self.focused_document().and(self.comments_view().cloned());
         let mut views = Vec::new();
         if self.features.outline {
             views.push((
@@ -86,13 +81,7 @@ impl<B: Hooks> Workbench<B> {
                 right == RightView::Links,
             ));
         }
-        if self
-            .editing
-            .layout
-            .active_tab()
-            .and_then(|tab| tab.document())
-            .is_some()
-        {
+        if self.focused_document().is_some() {
             views.push((
                 Self::view_button(
                     "view-comments",
@@ -138,12 +127,7 @@ impl<B: Hooks> Workbench<B> {
             )
         });
         let has_details = details.is_some();
-        let has_doc = self
-            .editing
-            .layout
-            .active_tab()
-            .and_then(|tab| tab.document())
-            .is_some();
+        let has_doc = self.focused_document().is_some();
         let mobile_pill =
             full.then(|| self.render_mobile_right_view_pill(has_details, has_doc, cx));
         let mobile_footer = full.then(|| self.render_mobile_right_footer(cx)).flatten();
