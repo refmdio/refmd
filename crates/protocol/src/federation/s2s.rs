@@ -43,12 +43,33 @@ pub struct S2sRequestToSign {
     pub body_sha384: Hash,
 }
 
+impl S2sRequestToSign {
+    /// Validates wire bounds and canonical server names so encoding never panics
+    /// on untrusted network input.
+    pub fn validate(&self) -> Result<(), Error> {
+        if self.key_id.is_empty()
+            || self.key_id.len() > 255
+            || !is_valid_server_name(&self.origin)
+            || !is_valid_server_name(&self.destination)
+            || self.method.is_empty()
+            || self.method.len() > 32
+            || self.path_and_query.is_empty()
+            || self.path_and_query.len() > 65535
+        {
+            return Err(Error::InvalidValue);
+        }
+        Ok(())
+    }
+}
+
 /// Signs an S2S HTTP request using FIPS 204 ML-DSA-87 with context
 /// `refmd.v1.s2s-request`.
 pub fn sign_s2s_request(
     request: &S2sRequestToSign,
     signing_key: &signature::SigningKey,
 ) -> Result<Signature, Error> {
+    #[cfg(not(hax))]
+    request.validate()?;
     if request.suite != signing_key.suite() {
         return Err(Error::InvalidValue);
     }
@@ -61,6 +82,8 @@ pub fn verify_s2s_request(
     signature: &Signature,
     verify_key: &SignaturePublicKey,
 ) -> Result<(), Error> {
+    #[cfg(not(hax))]
+    request.validate()?;
     if request.suite != verify_key.0.suite() {
         return Err(crate::suite::Error::InvalidSignature.into());
     }
@@ -110,6 +133,41 @@ pub struct ServerKeyDocument {
     pub rotation_attestations: Vec<KeyRotationAttestation>,
 }
 
+fn check_unique_server_keys(
+    verify_keys: &[ServerVerifyKey],
+    old_verify_keys: &[OldServerVerifyKey],
+) -> Result<(), Error> {
+    if verify_keys.is_empty() {
+        return Err(Error::InvalidValue);
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for vk in verify_keys {
+        if vk.key_id.is_empty() || vk.key_id.len() > 255 || !seen.insert(vk.key_id.as_slice()) {
+            return Err(Error::InvalidValue);
+        }
+    }
+    for old in old_verify_keys {
+        if old.key_id.is_empty() || old.key_id.len() > 255 || !seen.insert(old.key_id.as_slice()) {
+            return Err(Error::InvalidValue);
+        }
+    }
+    Ok(())
+}
+
+/// Cryptographically verifies a TOFU server key rotation: `content` MUST be
+/// signed by `new_pk` (`doc_sig`) AND attested by `pinned_pk` (`rotation_sig`)
+/// under `refmd.v1.server-keys`.
+pub fn verify_server_key_rotation(
+    content: &ServerKeyDocumentContent,
+    new_pk: &SignaturePublicKey,
+    doc_sig: &Signature,
+    pinned_pk: &SignaturePublicKey,
+    rotation_sig: &Signature,
+) -> Result<(), Error> {
+    verify(new_pk, sig_label::SERVER_KEYS, content, doc_sig)?;
+    verify(pinned_pk, sig_label::SERVER_KEYS, content, rotation_sig)
+}
+
 impl ServerKeyDocument {
     /// Creates and self-signs a server key document, optionally attaching
     /// rotation attestations signed by previous server keys.
@@ -119,6 +177,28 @@ impl ServerKeyDocument {
         signing_key: &signature::SigningKey,
         previous_keys: &[(&[u8], &signature::SigningKey)],
     ) -> Result<Self, Error> {
+        if !is_valid_server_name(&content.server_name)
+            || signing_key_id.is_empty()
+            || signing_key_id.len() > 255
+        {
+            return Err(Error::InvalidValue);
+        }
+        check_unique_server_keys(&content.verify_keys, &content.old_verify_keys)?;
+        let expected_pk = SignaturePublicKey(signing_key.verifying_key());
+        let active = content
+            .verify_keys
+            .iter()
+            .find(|entry| entry.key_id == signing_key_id)
+            .ok_or(Error::InvalidValue)?;
+        if active.key != expected_pk {
+            return Err(Error::InvalidValue);
+        }
+        let mut seen_prev = std::collections::BTreeSet::new();
+        for (prev_id, _) in previous_keys {
+            if prev_id.is_empty() || prev_id.len() > 255 || !seen_prev.insert(*prev_id) {
+                return Err(Error::InvalidValue);
+            }
+        }
         let signed = signed(signing_key, sig_label::SERVER_KEYS, content)?;
         let mut rotation_attestations = Vec::with_capacity(previous_keys.len());
         for (prev_id, prev_sk) in previous_keys {
@@ -135,10 +215,12 @@ impl ServerKeyDocument {
         })
     }
 
-    /// Verifies that the document matches `expected_server_name`, has a valid
-    /// self-signature from `signing_key_id` present in `verify_keys`, and (if
-    /// `pinned_key` is provided) either still contains `pinned_key` or carries
-    /// a valid rotation attestation signed by `pinned_key`.
+    /// Verifies that the document matches `expected_server_name`, has unique
+    /// key IDs, a valid self-signature from `signing_key_id` present in
+    /// `verify_keys`, and (if `pinned_key` is provided) cryptographic
+    /// authorization from `pinned_key` — either `signing_key_id` IS
+    /// `pinned_key` or `rotation_attestations` carries a valid signature from
+    /// `pinned_key`.
     pub fn verify(
         &self,
         expected_server_name: &[u8],
@@ -150,6 +232,13 @@ impl ServerKeyDocument {
             || content.server_name.as_slice() != expected_server_name
         {
             return Err(Error::InvalidValue);
+        }
+        check_unique_server_keys(&content.verify_keys, &content.old_verify_keys)?;
+        let mut seen_att = std::collections::BTreeSet::new();
+        for att in &self.rotation_attestations {
+            if !seen_att.insert(att.previous_key_id.as_slice()) {
+                return Err(Error::InvalidValue);
+            }
         }
         if content.valid_until_ts <= now_ms
             || content.valid_until_ts.saturating_sub(now_ms) > SERVER_KEY_MAX_VALIDITY_MS
@@ -164,13 +253,11 @@ impl ServerKeyDocument {
         verify_signed(&active.key, sig_label::SERVER_KEYS, &self.signed)?;
 
         if let Some((pinned_id, pinned_pk)) = pinned_key {
-            let still_active = content
-                .verify_keys
-                .iter()
-                .any(|entry| entry.key_id == pinned_id && &entry.key == pinned_pk);
-            if !still_active {
+            let signed_by_pinned =
+                self.signing_key_id.as_slice() == pinned_id && &active.key == pinned_pk;
+            if !signed_by_pinned {
                 let attested = self.rotation_attestations.iter().any(|att| {
-                    att.previous_key_id == pinned_id
+                    att.previous_key_id.as_slice() == pinned_id
                         && verify(pinned_pk, sig_label::SERVER_KEYS, content, &att.signature)
                             .is_ok()
                 });
@@ -291,8 +378,9 @@ impl Decode for ServerKeyDocumentContent {
             return Err(Error::InvalidValue);
         }
         let valid_until_ts = reader.u64()?;
-        let verify_keys = reader.vector(1, 65535)?;
-        let old_verify_keys = reader.vector(0, 65535)?;
+        let verify_keys: Vec<ServerVerifyKey> = reader.vector(1, 65535)?;
+        let old_verify_keys: Vec<OldServerVerifyKey> = reader.vector(0, 65535)?;
+        check_unique_server_keys(&verify_keys, &old_verify_keys)?;
         Ok(Self {
             server_name,
             valid_until_ts,
@@ -312,10 +400,19 @@ impl Encode for ServerKeyDocument {
 
 impl Decode for ServerKeyDocument {
     fn decode(reader: &mut Reader<'_>) -> Result<Self, Error> {
+        let signed = Signed::decode(reader)?;
+        let signing_key_id = reader.opaque(1, 255)?.to_vec();
+        let rotation_attestations: Vec<KeyRotationAttestation> = reader.vector(0, 65535)?;
+        let mut seen = std::collections::BTreeSet::new();
+        for att in &rotation_attestations {
+            if !seen.insert(att.previous_key_id.as_slice()) {
+                return Err(Error::InvalidValue);
+            }
+        }
         Ok(Self {
-            signed: Signed::decode(reader)?,
-            signing_key_id: reader.opaque(1, 255)?.to_vec(),
-            rotation_attestations: reader.vector(0, 65535)?,
+            signed,
+            signing_key_id,
+            rotation_attestations,
         })
     }
 }

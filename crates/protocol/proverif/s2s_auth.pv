@@ -1,70 +1,131 @@
 (*****************************************************************)
-(* Server-to-Server (S2S) HTTP request authentication model.     *)
+(* Server-to-Server (S2S) HTTP request authentication AND TOFU   *)
+(* ServerKeyDocument rotation model with compromised 3rd server  *)
+(* C and reflection adversary.                                   *)
 (*                                                               *)
-(* Origin server O signs HTTP requests for DEST_A with ML-DSA-87 *)
-(* (`refmd.v1.s2s-request`), binding suite, key_id, origin,      *)
-(* destination, method, path_and_query, timestamp, nonce, and    *)
-(* body_sha384.                                                  *)
+(* Honest servers: ORIGIN (key SK_ORIGIN) and DEST_A.            *)
+(* Compromised 3rd server: SERVER_C (SK_C public, receives real  *)
+(* requests from ORIGIN to test forwarding/reflection!).         *)
 (*                                                               *)
 (* Proves:                                                       *)
-(* 1. Reachability: DEST_A accepts O's request.                  *)
-(* 2. Destination binding: DEST_B NEVER accepts a request signed *)
-(*    for DEST_A (anti-forwarding).                              *)
-(* 3. Anti-replay: with per-(origin, nonce) replay cache,        *)
-(*    injective agreement holds.                                 *)
+(* 1. Reachability: DEST_A accepts ORIGIN's request, AND TOFU    *)
+(*    rotation from SK_ORIGIN -> SK_ORIGIN_2 succeeds.           *)
+(* 2. Destination binding & anti-forwarding: a request sent by   *)
+(*    ORIGIN to compromised SERVER_C is NEVER accepted by DEST_A *)
+(*    or reflected back to ORIGIN!                               *)
+(* 3. Anti-replay injective agreement with variable request      *)
+(*    fields (method, path, ts, nonce, bodyHash).                *)
+(* 4. TOFU key rotation soundness: an attacker MITMing TLS can   *)
+(*    NEVER inject a rogue server key without SK_ORIGIN's        *)
+(*    rotation attestation!                                      *)
 (*****************************************************************)
 
 (* SCENARIO: protocol *)
-(* EXPECT: false true true true *)
+(* EXPECT: false false true true true true *)
 
-free ORIGIN, DEST_A, DEST_B, KEY_ID, METHOD, PATH_A, BODY_HASH, TS: bitstring.
+free ORIGIN, DEST_A, SERVER_C, KEY_ID, KEY_ID_2, METHOD_PUT, PATH_A, BODY_HASH, VALID_UNTIL: bitstring.
 free SK_ORIGIN: bitstring [private].
+free SK_ORIGIN_2: bitstring [private].
+free SK_C: bitstring. (* Compromised 3rd server *)
 
-event Sent(bitstring, bitstring, bitstring, bitstring).
+event Sent(bitstring, bitstring, bitstring, bitstring, bitstring, bitstring).
 event NonceSeen(bitstring, bitstring).
-event Accepted(bitstring, bitstring, bitstring, bitstring).
+event Accepted(bitstring, bitstring, bitstring, bitstring, bitstring, bitstring).
+event Rotated(bitstring).
+event RotationAccepted(bitstring).
 
-(* Replay cache uniqueness per (origin, destination, nonce) *)
-restriction o: bitstring, d: bitstring, n: bitstring, r1: bitstring, r2: bitstring;
-  event(NonceSeen((o, d, n), r1)) && event(NonceSeen((o, d, n), r2)) ==> r1 = r2.
+restriction key: bitstring, r1: bitstring, r2: bitstring;
+  event(NonceSeen(key, r1)) && event(NonceSeen(key, r2)) ==> r1 = r2.
 
-letfun makeReq(dest: bitstring, path: bitstring, nonce: bitstring, bodyHash: bitstring) =
+letfun makeReq(keyId: bitstring, origin: bitstring, dest: bitstring, method: bitstring, path: bitstring, ts: bitstring, nonce: bitstring, bodyHash: bitstring) =
   refmd_protocol__federation__s2s__S2sRequestToSign__S2sRequestToSign(
-    refmd__signature_suite, KEY_ID, ORIGIN, dest, METHOD, path, TS, nonce, bodyHash).
+    refmd__signature_suite, keyId, origin, dest, method, path, ts, nonce, bodyHash).
 
-(* Reachability *)
-query p: bitstring, n: bitstring, b: bitstring; event(Accepted(DEST_A, p, n, b)).
+(* 1-2. Reachability *)
+query m: bitstring, p: bitstring, t: bitstring, n: bitstring, b: bitstring;
+  event(Accepted(DEST_A, m, p, t, n, b)).
+query pk: bitstring; event(RotationAccepted(pk)).
 
-(* Destination binding + integrity *)
-query d: bitstring, p: bitstring, n: bitstring, b: bitstring;
-  event(Accepted(d, p, n, b)) ==> event(Sent(d, p, n, b)).
+(* 3. Destination binding & anti-forwarding (including requests sent to compromised SERVER_C) *)
+query d: bitstring, m: bitstring, p: bitstring, t: bitstring, n: bitstring, b: bitstring;
+  event(Accepted(d, m, p, t, n, b)) ==> event(Sent(d, m, p, t, n, b)).
 
-(* DEST_B never accepts a request when ORIGIN only sends to DEST_A *)
-query p: bitstring, n: bitstring, b: bitstring;
-  event(Accepted(DEST_B, p, n, b)) ==> false.
+(* 4. Anti-reflection: ORIGIN never accepts a reflected request it did not send to ORIGIN *)
+query m: bitstring, p: bitstring, t: bitstring, n: bitstring, b: bitstring;
+  event(Accepted(ORIGIN, m, p, t, n, b)) ==> false.
 
-(* Anti-replay injective agreement *)
-query d: bitstring, p: bitstring, n: bitstring, b: bitstring;
-  inj-event(Accepted(d, p, n, b)) ==> inj-event(Sent(d, p, n, b)).
+(* 5. Anti-replay injective agreement *)
+query d: bitstring, m: bitstring, p: bitstring, t: bitstring, n: bitstring, b: bitstring;
+  inj-event(Accepted(d, m, p, t, n, b)) ==> inj-event(Sent(d, m, p, t, n, b)).
+
+(* 6. TOFU rotation soundness: only a new key honestly attested by SK_ORIGIN is accepted *)
+query pk: bitstring; event(RotationAccepted(pk)) ==> event(Rotated(pk)).
 
 let OriginServer() =
-  new nonce: bitstring;
-  let req = makeReq(DEST_A, PATH_A, nonce, BODY_HASH) in
-  event Sent(DEST_A, PATH_A, nonce, BODY_HASH);
-  let sig = refmd_protocol__federation__s2s__sign_s2s_request(req, SK_ORIGIN) in
-  out(c, (PATH_A, nonce, BODY_HASH, sig)).
+  (
+    (* Send to honest DEST_A *)
+    new nonce: bitstring;
+    new ts: bitstring;
+    let req = makeReq(KEY_ID, ORIGIN, DEST_A, METHOD_PUT, PATH_A, ts, nonce, BODY_HASH) in
+    event Sent(DEST_A, METHOD_PUT, PATH_A, ts, nonce, BODY_HASH);
+    let sig = refmd_protocol__federation__s2s__sign_s2s_request(req, SK_ORIGIN) in
+    out(c, (METHOD_PUT, PATH_A, ts, nonce, BODY_HASH, sig))
+  |
+    (* Send to compromised SERVER_C (tests forwarding to DEST_A & reflection to ORIGIN!) *)
+    new nonceC: bitstring;
+    new tsC: bitstring;
+    let reqC = makeReq(KEY_ID, ORIGIN, SERVER_C, METHOD_PUT, PATH_A, tsC, nonceC, BODY_HASH) in
+    event Sent(SERVER_C, METHOD_PUT, PATH_A, tsC, nonceC, BODY_HASH);
+    let sigC = refmd_protocol__federation__s2s__sign_s2s_request(reqC, SK_ORIGIN) in
+    out(c, (METHOD_PUT, PATH_A, tsC, nonceC, BODY_HASH, sigC))
+  ).
 
 let DestServer(myName: bitstring, originVk: bitstring) =
-  in(c, (path: bitstring, nonce: bitstring, bodyHash: bitstring, sig: bitstring));
-  let req = makeReq(myName, path, nonce, bodyHash) in
+  in(c, (keyId: bitstring, method: bitstring, path: bitstring, ts: bitstring, nonce: bitstring, bodyHash: bitstring, sig: bitstring));
+  let req = makeReq(keyId, ORIGIN, myName, method, path, ts, nonce, bodyHash) in
   let u = refmd_protocol__federation__s2s__verify_s2s_request(
     req, sig,
     refmd_protocol__wire__types__SignaturePublicKey__SignaturePublicKey(originVk)) in
   new run: bitstring;
   event NonceSeen((ORIGIN, myName, nonce), run);
-  event Accepted(myName, path, nonce, bodyHash).
+  event Accepted(myName, method, path, ts, nonce, bodyHash).
+
+let KeyRotationIssuer() =
+  let newPk = crypto__vk_of(SK_ORIGIN_2) in
+  let content = refmd_protocol__federation__s2s__ServerKeyDocumentContent__ServerKeyDocumentContent(
+    ORIGIN, VALID_UNTIL,
+    rust_primitives__hax__array_cons(
+      refmd_protocol__federation__s2s__ServerVerifyKey__ServerVerifyKey(
+        KEY_ID_2, refmd_protocol__wire__types__SignaturePublicKey__SignaturePublicKey(newPk)),
+      rust_primitives__hax__array_nil()),
+    rust_primitives__hax__array_nil()) in
+  event Rotated(newPk);
+  let docSig = refmd_protocol__wire__ops__sign(
+    SK_ORIGIN_2, refmd_protocol__wire__label__signature__SERVER_KEYS(), content) in
+  let rotSig = refmd_protocol__wire__ops__sign(
+    SK_ORIGIN, refmd_protocol__wire__label__signature__SERVER_KEYS(), content) in
+  out(c, (content, newPk, docSig, rotSig)).
+
+let KeyRotationVerifier(pinnedVk: bitstring) =
+  in(c, (content: bitstring, docSig: bitstring, rotSig: bitstring));
+  let refmd_protocol__federation__s2s__ServerKeyDocumentContent__ServerKeyDocumentContent(
+    =ORIGIN, validUntil, vks, oldVks) = content in
+  let rust_primitives__hax__array_cons(
+    refmd_protocol__federation__s2s__ServerVerifyKey__ServerVerifyKey(kid, newPkWrap), restVks) = vks in
+  let refmd_protocol__wire__types__SignaturePublicKey__SignaturePublicKey(newPk) = newPkWrap in
+  let u = refmd_protocol__federation__s2s__verify_server_key_rotation(
+    content,
+    newPkWrap,
+    docSig,
+    refmd_protocol__wire__types__SignaturePublicKey__SignaturePublicKey(pinnedVk),
+    rotSig) in
+  event RotationAccepted(newPk).
 
 process
   let vk = crypto__vk_of(SK_ORIGIN) in
-  out(c, vk);
-  ( !OriginServer() | !DestServer(DEST_A, vk) | !DestServer(DEST_B, vk) )
+  out(c, (vk, crypto__vk_of(SK_ORIGIN_2), SK_C));
+  ( !OriginServer()
+  | !DestServer(DEST_A, vk)
+  | !DestServer(ORIGIN, vk)
+  | KeyRotationIssuer()
+  | !KeyRotationVerifier(vk) )

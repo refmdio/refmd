@@ -71,7 +71,7 @@ pub fn is_valid_server_name(bytes: &[u8]) -> bool {
             let Ok(port_num) = p.parse::<u16>() else {
                 return false;
             };
-            if port_num == 0 {
+            if port_num != 443 && port_num < 1024 {
                 return false;
             }
             (h, Some(port_num))
@@ -79,10 +79,11 @@ pub fn is_valid_server_name(bytes: &[u8]) -> bool {
         None => (text, None),
     };
     let _ = port;
-    if host.is_empty() || host.starts_with('.') || host.ends_with('.') {
+    if host.is_empty() || host.len() > 253 || host.starts_with('.') || host.ends_with('.') {
         return false;
     }
-    // Reject bare IPv4 literals (all labels numeric) and bracketed IPv6.
+    // Reject bare IPv4 literals, non-decimal IPv4 (e.g. 0x7f.0.0.1), all-numeric
+    // TLDs, and bracketed IPv6.
     if host.contains('[') || host.contains(']') {
         return false;
     }
@@ -91,8 +92,8 @@ pub fn is_valid_server_name(bytes: &[u8]) -> bool {
         return false;
     }
     if labels
-        .iter()
-        .all(|label| !label.is_empty() && label.bytes().all(|b| b.is_ascii_digit()))
+        .last()
+        .is_some_and(|tld| tld.bytes().all(|b| b.is_ascii_digit()))
     {
         return false;
     }

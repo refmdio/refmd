@@ -141,8 +141,14 @@ impl AccountView {
                     return Err(Rejection::Pending);
                 }
                 let sender = log
-                    .certificate_at(&content.sender_certificate, content.account_sequence)
+                    .valid_certificate(&content.sender_certificate)
                     .ok_or(Rejection::Forbidden)?;
+                if log
+                    .certificate_at(&content.sender_certificate, content.account_sequence)
+                    .is_none()
+                {
+                    return Err(Rejection::Forbidden);
+                }
                 if !matches!(sender.kind, crate::account::DeviceKind::Full) {
                     return Err(Rejection::Forbidden);
                 }

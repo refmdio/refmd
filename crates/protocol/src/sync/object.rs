@@ -111,7 +111,10 @@ impl ObjectType {
                 | Self::GuestCertificate
                 | Self::AuthorizationEntryV2
                 | Self::ResourceKeysV2
+                | Self::ResourceKeyExcerptV2
                 | Self::LinkKeysV2
+                | Self::ResourcePurgeTombstone
+                | Self::ResourceTrashEvent
         )
     }
 

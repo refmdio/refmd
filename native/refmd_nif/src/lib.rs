@@ -7,7 +7,7 @@
 //! so they never wait for a long evaluation. A panic is returned to Elixir as
 //! an exception and never terminates the virtual machine.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
 
 use refmd_protocol::authorization::WorkspaceState;
 use refmd_protocol::federation::{
@@ -63,25 +63,46 @@ mod atoms {
         workspace,
         inviter_account,
         invitee_account,
+        invitee_fingerprint,
+        invite_id,
         role,
         invite_hash,
     }
 }
 
-/// An account view shared with Elixir.
+/// An account view shared with Elixir, with its latest `home_server` published
+/// so normal-scheduler readers never block on `DirtyCpu` operations.
 pub struct AccountViewResource {
     view: Mutex<AccountView>,
+    home_server: Mutex<Option<String>>,
 }
 
 impl AccountViewResource {
     fn new(view: AccountView) -> Self {
+        let hs = view.log().and_then(|l| l.home_server().map(str::to_owned));
         Self {
             view: Mutex::new(view),
+            home_server: Mutex::new(hs),
         }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, AccountView> {
-        self.view.lock().expect("account view")
+        self.view.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn publish(&self, view: &AccountView) {
+        let hs = view.log().and_then(|l| l.home_server().map(str::to_owned));
+        let mut slot = self.home_server.lock().unwrap_or_else(|e| e.into_inner());
+        if *slot != hs {
+            *slot = hs;
+        }
+    }
+
+    fn home_server(&self) -> Option<String> {
+        self.home_server
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 }
 
@@ -102,53 +123,67 @@ impl WorkspaceViewResource {
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, WorkspaceView> {
-        self.view.lock().expect("workspace view")
+        self.view.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Publishes the view's latest state if an entry changed it.
     fn publish(&self, view: &WorkspaceView) {
         let current = view.log().current();
-        let mut state = self.state.lock().expect("workspace state");
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if state.sequence() != current.sequence() || state.last_hash() != current.last_hash() {
             *state = Arc::new(current.clone());
         }
     }
 
     fn state(&self) -> Arc<WorkspaceState> {
-        Arc::clone(&self.state.lock().expect("workspace state"))
+        Arc::clone(&self.state.lock().unwrap_or_else(|e| e.into_inner()))
     }
+}
+
+struct FederatedSnapshot {
+    is_v2: bool,
+    state: ResolvedWorkspaceState,
+    participating_servers: Vec<String>,
 }
 
 /// A unified federated workspace view (supports both v2 Content-Addressed Key
 /// DAG workspaces and legacy v1 workspaces upgrading via `ProtocolUpgrade`).
+/// Publishes an atomic immutable snapshot so normal-scheduler readers never
+/// block on `DirtyCpu` operations.
 pub struct FederatedWorkspaceViewResource {
     view: Mutex<FederatedWorkspaceView>,
-    state: Mutex<Arc<ResolvedWorkspaceState>>,
+    snapshot: Mutex<Arc<FederatedSnapshot>>,
 }
 
 impl FederatedWorkspaceViewResource {
+    fn make_snapshot(view: &FederatedWorkspaceView) -> Arc<FederatedSnapshot> {
+        Arc::new(FederatedSnapshot {
+            is_v2: view.is_v2(),
+            state: view.current_state().clone(),
+            participating_servers: view.participating_servers().into_iter().collect(),
+        })
+    }
+
     fn new(view: FederatedWorkspaceView) -> Self {
-        let state = Mutex::new(Arc::new(view.current_state().clone()));
+        let snapshot = Mutex::new(Self::make_snapshot(&view));
         Self {
             view: Mutex::new(view),
-            state,
+            snapshot,
         }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, FederatedWorkspaceView> {
-        self.view.lock().expect("federated workspace view")
+        self.view.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn publish(&self, view: &FederatedWorkspaceView) {
-        let current = view.current_state();
-        let mut state = self.state.lock().expect("federated workspace state");
-        if state.frontier != current.frontier || state.deleted != current.deleted {
-            *state = Arc::new(current.clone());
-        }
+        let next = Self::make_snapshot(view);
+        let mut slot = self.snapshot.lock().unwrap_or_else(|e| e.into_inner());
+        *slot = next;
     }
 
-    fn state(&self) -> Arc<ResolvedWorkspaceState> {
-        Arc::clone(&self.state.lock().expect("federated workspace state"))
+    fn snapshot(&self) -> Arc<FederatedSnapshot> {
+        Arc::clone(&self.snapshot.lock().unwrap_or_else(|e| e.into_inner()))
     }
 }
 
@@ -292,7 +327,12 @@ fn account_view_apply<'a>(
     let Ok(submission) = submission(&bytes) else {
         return Ok(invalid(env));
     };
-    let result = view.lock().apply(&submission);
+    let result = {
+        let mut locked = view.lock();
+        let result = locked.apply(&submission);
+        view.publish(&locked);
+        result
+    };
     submission_result(env, result)
 }
 
@@ -719,7 +759,7 @@ fn resource_key_excerpts<'a>(
 /// The verified home server domain recorded in an account view's log, or `nil`.
 #[rustler::nif]
 fn account_view_home_server<'a>(env: Env<'a>, view: ResourceArc<AccountViewResource>) -> Term<'a> {
-    match view.lock().log().and_then(|log| log.home_server()) {
+    match view.home_server() {
         Some(server) => binary(env, server.as_bytes()),
         None => rustler::types::atom::nil().encode(env),
     }
@@ -810,19 +850,14 @@ fn federated_workspace_view_state<'a>(
     env: Env<'a>,
     view: ResourceArc<FederatedWorkspaceViewResource>,
 ) -> NifResult<Term<'a>> {
-    let is_v2 = view.lock().is_v2();
-    let state = view.state();
-    let state = &*state;
+    let snap = view.snapshot();
+    let is_v2 = snap.is_v2;
+    let state = &snap.state;
     let members: Vec<Term<'a>> = state
         .members
         .iter()
         .map(|(account, member)| {
-            let permissions = state
-                .roles
-                .get(&member.role)
-                .copied()
-                .unwrap_or(refmd_protocol::authorization::Permissions::NONE)
-                .bits();
+            let permissions = state.role_permissions(member.role).bits();
             (
                 binary(env, &account.0),
                 binary(env, &member.role.0),
@@ -896,14 +931,15 @@ fn federated_workspace_view_participating_servers<'a>(
     env: Env<'a>,
     view: ResourceArc<FederatedWorkspaceViewResource>,
 ) -> Vec<Term<'a>> {
-    view.lock()
-        .participating_servers()
-        .into_iter()
+    view.snapshot()
+        .participating_servers
+        .iter()
         .map(|server| binary(env, server.as_bytes()))
         .collect()
 }
 
-/// Extracts Merkle excerpts from an encoded v2 `ResourceKeysV2` for `resources`.
+/// Extracts Merkle excerpts from an encoded v2 `ResourceKeysV2` for `resources`
+/// (building the Merkle tree once in O(N)).
 #[rustler::nif(schedule = "DirtyCpu")]
 fn resource_key_excerpts_v2<'a>(
     env: Env<'a>,
@@ -917,33 +953,76 @@ fn resource_key_excerpts_v2<'a>(
     let Ok(keys) = wire::decode::<refmd_protocol::federation::ResourceKeysV2>(keys.as_slice()) else {
         return Ok(Vec::<Term<'a>>::new().encode(env));
     };
-    let mut excerpts = Vec::new();
-    for (index, item) in keys.items.iter().enumerate() {
-        if wanted.contains(&item.resource)
-            && let Ok(excerpt) = keys.excerpt(index)
-        {
-            let obj = refmd_protocol::sync::AnyObject::ResourceKeyExcerptV2(excerpt).to_object();
-            excerpts.push(binary(env, &obj.bytes));
-        }
+    let indices: Vec<usize> = keys
+        .items
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| wanted.contains(&item.resource))
+        .map(|(index, _)| index)
+        .collect();
+    if indices.is_empty() {
+        return Ok(Vec::<Term<'a>>::new().encode(env));
     }
+    let excerpts: Vec<Term<'a>> = keys
+        .excerpts(indices)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|excerpt| {
+            let obj = refmd_protocol::sync::AnyObject::ResourceKeyExcerptV2(excerpt).to_object();
+            binary(env, &obj.bytes)
+        })
+        .collect();
     Ok(excerpts.encode(env))
 }
 
-/// Runs ML-DSA-87 key expansion / signing / verification on a thread with a
-/// 4 MiB stack so BEAM's default dirty-CPU scheduler stack (~320 KiB) can never
-/// overflow regardless of `vm.args` or `ERL_FLAGS`.
+type StackJob = Box<dyn FnOnce() + Send + 'static>;
+
+/// Pre-spawned fixed pool of 4 MiB-stack worker threads so ML-DSA-87 key
+/// expansion / signing / verification never overflows BEAM's ~320 KiB dirty-CPU
+/// stack AND never spawns OS threads per incoming S2S request (DoS-safe).
+fn large_stack_pool() -> &'static mpsc::SyncSender<StackJob> {
+    static POOL: OnceLock<mpsc::SyncSender<StackJob>> = OnceLock::new();
+    POOL.get_or_init(|| {
+        let (tx, rx) = mpsc::sync_channel::<StackJob>(256);
+        let shared_rx = Arc::new(Mutex::new(rx));
+        let workers = std::thread::available_parallelism()
+            .map(|n| n.get().clamp(2, 8))
+            .unwrap_or(4);
+        for idx in 0..workers {
+            let rx_clone = Arc::clone(&shared_rx);
+            std::thread::Builder::new()
+                .name(format!("refmd-mldsa-{idx}"))
+                .stack_size(4 * 1024 * 1024)
+                .spawn(move || loop {
+                    let job = {
+                        let guard = rx_clone.lock().unwrap_or_else(|e| e.into_inner());
+                        guard.recv()
+                    };
+                    match job {
+                        Ok(task) => {
+                            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(task));
+                        }
+                        Err(_) => break,
+                    }
+                })
+                .expect("spawn refmd-mldsa worker");
+        }
+        tx
+    })
+}
+
 fn run_on_large_stack<T, F>(f: F) -> Result<T, ()>
 where
     T: Send + 'static,
     F: FnOnce() -> T + Send + 'static,
 {
-    std::thread::Builder::new()
-        .name("refmd-mldsa".to_owned())
-        .stack_size(4 * 1024 * 1024)
-        .spawn(f)
-        .map_err(|_| ())?
-        .join()
-        .map_err(|_| ())
+    let (reply_tx, reply_rx) = mpsc::sync_channel(1);
+    large_stack_pool()
+        .send(Box::new(move || {
+            let _ = reply_tx.send(f());
+        }))
+        .map_err(|_| ())?;
+    reply_rx.recv().map_err(|_| ())
 }
 
 /// Generates an ML-DSA-87 homeserver signing key pair: `{:ok, seed, public_key}`.
@@ -1029,28 +1108,28 @@ fn s2s_verify_request<'a>(
     let Ok(nonce_arr): Result<[u8; 16], _> = nonce.as_slice().try_into() else {
         return (atoms::error(), atoms::invalid()).encode(env);
     };
+    // Validate field lengths & server names BEFORE touching the worker pool.
+    let req_probe = S2sRequestToSign {
+        suite: SignatureSuite::MlDsa87,
+        key_id: key_id.as_slice().to_vec(),
+        origin: origin.as_slice().to_vec(),
+        destination: destination.as_slice().to_vec(),
+        method: method.as_slice().to_vec(),
+        path_and_query: path_and_query.as_slice().to_vec(),
+        timestamp,
+        nonce: nonce_arr,
+        body_sha384: proto_s2s_body_hash(body.as_slice()),
+    };
+    if req_probe.validate().is_err() {
+        return (atoms::error(), atoms::invalid()).encode(env);
+    }
     let pk_vec = public_key.as_slice().to_vec();
     let sig_vec = sig_bytes.as_slice().to_vec();
-    let req_key_id = key_id.as_slice().to_vec();
-    let req_origin = origin.as_slice().to_vec();
-    let req_dest = destination.as_slice().to_vec();
-    let req_method = method.as_slice().to_vec();
-    let req_pq = path_and_query.as_slice().to_vec();
-    let body_hash = proto_s2s_body_hash(body.as_slice());
     let verified = run_on_large_stack(move || {
         let pk = wire::decode::<SignaturePublicKey>(&pk_vec).map_err(|_| ())?;
         let sig = wire::decode::<Signature>(&sig_vec).map_err(|_| ())?;
-        let req = S2sRequestToSign {
-            suite: pk.0.suite(),
-            key_id: req_key_id,
-            origin: req_origin,
-            destination: req_dest,
-            method: req_method,
-            path_and_query: req_pq,
-            timestamp,
-            nonce: nonce_arr,
-            body_sha384: body_hash,
-        };
+        let mut req = req_probe;
+        req.suite = pk.0.suite();
         verify_s2s_request(&req, &sig, &pk).map_err(|_| ())
     });
     match verified {
@@ -1219,7 +1298,9 @@ fn validate_server_name(raw: Binary) -> bool {
     is_valid_server_name(raw.as_slice())
 }
 
-/// Verifies a signed `FederatedInvite` against the inviter's account view.
+/// Verifies a signed `FederatedInvite` against the inviter's account view
+/// (requiring an active non-revoked certificate and checking restricted device
+/// scopes for `Permission::ManageMembers` on `content.workspace`).
 #[rustler::nif(schedule = "DirtyCpu")]
 fn federated_invite_verify<'a>(
     env: Env<'a>,
@@ -1243,11 +1324,27 @@ fn federated_invite_verify<'a>(
     {
         return Ok((atoms::error(), atoms::invalid()).encode(env));
     }
-    let Some(cert) =
-        log.certificate_at(&content.signer.certificate, content.signer.account_sequence)
-    else {
+    // Must be certified at `account_sequence` AND still active (not revoked).
+    if log
+        .certificate_at(&content.signer.certificate, content.signer.account_sequence)
+        .is_none()
+    {
+        return Ok((atoms::error(), atoms::invalid()).encode(env));
+    }
+    let Some(cert) = log.valid_certificate(&content.signer.certificate) else {
         return Ok((atoms::error(), atoms::invalid()).encode(env));
     };
+    if let refmd_protocol::account::DeviceKind::Restricted(scopes) = &cert.kind {
+        let can_manage = scopes.iter().any(|s| {
+            s.workspace == content.workspace
+                && s.resource.is_none()
+                && s.permissions
+                    .contains(refmd_protocol::authorization::Permission::ManageMembers)
+        });
+        if !can_manage {
+            return Ok((atoms::error(), atoms::invalid()).encode(env));
+        }
+    }
     if refmd_protocol::wire::ops::verify_signed(
         &cert.signing_key,
         refmd_protocol::wire::label::signature::FEDERATED_INVITE,
@@ -1260,16 +1357,115 @@ fn federated_invite_verify<'a>(
     let hash = federated_invite_hash(&invite);
     let keys = [
         atoms::workspace().encode(env),
+        atoms::invite_id().encode(env),
         atoms::inviter_account().encode(env),
         atoms::invitee_account().encode(env),
+        atoms::invitee_fingerprint().encode(env),
         atoms::role().encode(env),
         atoms::expires().encode(env),
         atoms::invite_hash().encode(env),
     ];
     let values = [
         binary(env, &content.workspace.0),
+        binary(env, &content.invite_id.0),
         binary(env, &content.inviter_account.0),
         binary(env, &content.invitee_account.0),
+        binary(env, &content.invitee_fingerprint.0),
+        binary(env, &content.role.0),
+        content.expires.encode(env),
+        binary(env, &hash.0),
+    ];
+    let map = Term::map_from_term_arrays(env, &keys, &values)?;
+    Ok((atoms::ok(), map).encode(env))
+}
+
+/// Verifies a signed `FederatedInvite` on the inviter's homeserver against BOTH
+/// the inviter's account log AND the workspace's resolved authorization state
+/// (confirming membership, `ManageMembers`, and permission to assign `role`).
+#[rustler::nif(schedule = "DirtyCpu")]
+fn federated_workspace_view_verify_invite<'a>(
+    env: Env<'a>,
+    view: ResourceArc<FederatedWorkspaceViewResource>,
+    invite_bytes: Binary,
+    inviter_account: ResourceArc<AccountViewResource>,
+    now_ts: u64,
+) -> NifResult<Term<'a>> {
+    let Ok(invite) = wire::decode::<FederatedInvite>(invite_bytes.as_slice()) else {
+        return Ok((atoms::error(), atoms::invalid()).encode(env));
+    };
+    let content = &invite.tbs;
+    if content.expires <= now_ts {
+        return Ok((atoms::error(), atoms::invalid()).encode(env));
+    }
+    let snap = view.snapshot();
+    let state = &snap.state;
+    if state.deleted || state.workspace != content.workspace {
+        return Ok((atoms::error(), atoms::invalid()).encode(env));
+    }
+    let locked = inviter_account.lock();
+    let Some(log) = locked.log() else {
+        return Ok((atoms::error(), atoms::invalid()).encode(env));
+    };
+    if log.account() != content.inviter_account
+        || content.signer.account_sequence > log.sequence()
+        || log
+            .certificate_at(&content.signer.certificate, content.signer.account_sequence)
+            .is_none()
+    {
+        return Ok((atoms::error(), atoms::invalid()).encode(env));
+    }
+    let Some(cert) = log.valid_certificate(&content.signer.certificate) else {
+        return Ok((atoms::error(), atoms::invalid()).encode(env));
+    };
+    let Some(member) = state.members.get(&content.inviter_account) else {
+        return Ok((atoms::error(), atoms::invalid()).encode(env));
+    };
+    if member.fingerprint != log.fingerprint() {
+        return Ok((atoms::error(), atoms::invalid()).encode(env));
+    }
+    let Some(perms) = state.effective_permissions(&content.inviter_account, &cert.kind) else {
+        return Ok((atoms::error(), atoms::invalid()).encode(env));
+    };
+    let is_owner = state.is_owner(&content.inviter_account, &cert.kind);
+    if !perms.contains(refmd_protocol::authorization::Permission::ManageMembers) {
+        return Ok((atoms::error(), atoms::invalid()).encode(env));
+    }
+    let can_assign = if content.role == Id::OWNER_ROLE {
+        is_owner
+    } else if let Some(&target_perms) = state.roles.get(&content.role) {
+        perms.includes(target_perms)
+    } else {
+        false
+    };
+    if !can_assign {
+        return Ok((atoms::error(), atoms::invalid()).encode(env));
+    }
+    if refmd_protocol::wire::ops::verify_signed(
+        &cert.signing_key,
+        refmd_protocol::wire::label::signature::FEDERATED_INVITE,
+        &invite,
+    )
+    .is_err()
+    {
+        return Ok((atoms::error(), atoms::invalid()).encode(env));
+    }
+    let hash = federated_invite_hash(&invite);
+    let keys = [
+        atoms::workspace().encode(env),
+        atoms::invite_id().encode(env),
+        atoms::inviter_account().encode(env),
+        atoms::invitee_account().encode(env),
+        atoms::invitee_fingerprint().encode(env),
+        atoms::role().encode(env),
+        atoms::expires().encode(env),
+        atoms::invite_hash().encode(env),
+    ];
+    let values = [
+        binary(env, &content.workspace.0),
+        binary(env, &content.invite_id.0),
+        binary(env, &content.inviter_account.0),
+        binary(env, &content.invitee_account.0),
+        binary(env, &content.invitee_fingerprint.0),
         binary(env, &content.role.0),
         content.expires.encode(env),
         binary(env, &hash.0),

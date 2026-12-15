@@ -116,5 +116,20 @@ defmodule Refmd.ProtocolFederationTest do
                "payload",
                sig
              )
+
+    # Oversized untrusted inputs MUST return {:error, :invalid} without panicking
+    assert {:error, :invalid} =
+             Protocol.s2s_verify_request(
+               pk2,
+               String.duplicate("k", 256),
+               "refmd.io",
+               "peer.example",
+               String.duplicate("P", 40),
+               "/_refmd/federation/v1/transactions/tx1",
+               now,
+               nonce,
+               "payload",
+               sig
+             )
   end
 end

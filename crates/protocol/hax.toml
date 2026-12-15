@@ -65,8 +65,12 @@ select-clauses = [
   "+refmd_protocol::federation::keys::chain_resource_key_v2",
   "+refmd_protocol::federation::keys::unchain_resource_key_v2",
   "+refmd_protocol::federation::keys::*::unwrap_key",
+  "+refmd_protocol::federation::keys::unwrap_link_key_v2",
+  "+refmd_protocol::federation::keys::deliver_scoped_keys_v2",
+  "+refmd_protocol::federation::keys::open_scoped_keys_v2",
   "+refmd_protocol::federation::keys::seal_update_batch_v2",
   "+refmd_protocol::federation::keys::open_update_batch_v2",
   "+refmd_protocol::federation::s2s::sign_s2s_request",
   "+refmd_protocol::federation::s2s::verify_s2s_request",
+  "+refmd_protocol::federation::s2s::verify_server_key_rotation",
 ]

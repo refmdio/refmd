@@ -1257,3 +1257,218 @@ fn federated_workspace_view_admits_v2_objects_and_enforces_purge_tombstone() {
         Err((0, Rejection::Forbidden))
     );
 }
+
+#[test]
+fn audit_regressions_tofu_replay_folder_link_condorcet_and_covered_bounds() {
+    // 1. B10 / Crypto-B1: MITM TOFU key-injection bypass attempt MUST fail
+    let sk_pinned = signature::SigningKey::generate(SignatureSuite::MlDsa87).unwrap();
+    let pk_pinned = SignaturePublicKey(sk_pinned.verifying_key());
+    let sk_evil = signature::SigningKey::generate(SignatureSuite::MlDsa87).unwrap();
+    let pk_evil = SignaturePublicKey(sk_evil.verifying_key());
+    let forged_doc = ServerKeyDocument::sign(
+        ServerKeyDocumentContent {
+            server_name: b"refmd.io".to_vec(),
+            valid_until_ts: 100_000,
+            verify_keys: vec![
+                ServerVerifyKey {
+                    key_id: b"mldsa87:1".to_vec(),
+                    key: pk_pinned.clone(),
+                },
+                ServerVerifyKey {
+                    key_id: b"mldsa87:evil".to_vec(),
+                    key: pk_evil.clone(),
+                },
+            ],
+            old_verify_keys: vec![],
+        },
+        b"mldsa87:evil".to_vec(),
+        &sk_evil,
+        &[],
+    )
+    .unwrap();
+    // Even though `pk_pinned` appears passively in `verify_keys`, `forged_doc`
+    // was NOT signed or attested by `sk_pinned` -> MUST FAIL!
+    assert!(
+        forged_doc
+            .verify(b"refmd.io", 50_000, Some((b"mldsa87:1", &pk_pinned)))
+            .is_err()
+    );
+
+    // 2. M2: server-name validation rejects privileged ports & numeric TLDs
+    assert!(!is_valid_server_name(b"refmd.io:80"));
+    assert!(is_valid_server_name(b"refmd.io:443"));
+    assert!(is_valid_server_name(b"refmd.io:8448"));
+    assert!(!is_valid_server_name(b"0x7f.0.0.1"));
+    assert!(!is_valid_server_name(b"foo.123"));
+
+    // 3. B4: covered_accounts with u64::MAX is rejected with AccountAhead
+    let alice = TestAccount::new(1);
+    let mut accounts = BTreeMap::new();
+    accounts.insert(alice.account, alice.log.clone());
+    let ws = Id([0x51; 16]);
+    let wk0 = [0x11; 32];
+    let (e0, wk0_id) = create_ws_v2(ws, &alice, &wk0);
+    let h0 = authorization_entry_hash_v2(&e0);
+    let mut dag = AuthorizationDag::create_v2(&e0, &accounts).unwrap();
+    let wk1 = [0x22; 32];
+    let wk1_id = workspace_key_id(
+        &WorkspaceKeyIdContext {
+            workspace: ws,
+            auth_parents: vec![h0],
+            key_parents: vec![wk0_id],
+            author_certificate: alice.device_certificate,
+        },
+        &wk1,
+    );
+    let bogus_cov = sign_v2(
+        ws,
+        vec![h0],
+        vec![h0],
+        2_000,
+        &alice,
+        OperationV2::ReplaceWorkspaceKey(ReplaceWorkspaceKeyV2 {
+            reason: KeyReplacementReasonV2::Manual,
+            key_id: wk1_id,
+            key_parents: vec![wk0_id],
+            previous_keys: vec![
+                chain_workspace_key_v2(
+                    &wk1,
+                    &WorkspaceKeyChainContextV2 {
+                        workspace: ws,
+                        new_key_id: wk1_id,
+                        parent_key_id: wk0_id,
+                    },
+                    &wk0,
+                    &alice.device_certificate,
+                    0,
+                )
+                .unwrap(),
+            ],
+            covered_accounts: vec![CoveredAccountSequence {
+                account: alice.account,
+                sequence: u64::MAX,
+            }],
+        }),
+    );
+    assert_eq!(dag.insert_v2(&bogus_cov, &accounts), Err(DagError::AccountAhead));
+
+    // 4. B5: Folder share link revocation triggers needs_new_version on child doc
+    let folder_id = Id([0x61; 16]);
+    let child_doc_id = Id([0x62; 16]);
+    let link_id = Id([0x63; 16]);
+    let grant_sk = signature::SigningKey::generate(SignatureSuite::MlDsa87).unwrap();
+    let h_link = dag
+        .insert_v2(
+            &sign_v2(
+                ws,
+                vec![h0],
+                vec![h0],
+                3_000,
+                &alice,
+                OperationV2::CreateShareLink(CreateShareLinkV2 {
+                    link: link_id,
+                    resource: folder_id,
+                    level: crate::authorization::ShareLevel::Edit,
+                    expires: None,
+                    guest_limit: None,
+                    grant_key: SignaturePublicKey(grant_sk.verifying_key()),
+                    access_token: Hash([0x99; 48]),
+                    invitee_name: None,
+                }),
+            ),
+            &accounts,
+        )
+        .unwrap();
+    let mut rdag = ResourceKeyDag::default();
+    let rk0_id = Hash([0xaa; 48]);
+    rdag.insert(ResourceKeyNode {
+        key_id: rk0_id,
+        workspace_key_id: wk0_id,
+        authorization: AuthorizationRefV2 { heads: vec![h_link] },
+        key_parents: vec![],
+        author_certificate: alice.device_certificate,
+        is_legacy_v1: false,
+    })
+    .unwrap();
+    rdag.record_link_wrap(rk0_id, link_id);
+    let state_before_revoke = dag.resolve_current(&accounts).unwrap();
+    assert!(!rdag.needs_new_version(&dag, &state_before_revoke, child_doc_id));
+    // Now revoke the folder share link -> child_doc_id MUST require new version!
+    let _h_rev = dag
+        .insert_v2(
+            &sign_v2(
+                ws,
+                vec![h_link],
+                vec![h_link],
+                4_000,
+                &alice,
+                OperationV2::RevokeShareLink(crate::authorization::RevokeShareLink {
+                    link: link_id,
+                }),
+            ),
+            &accounts,
+        )
+        .unwrap();
+    let state_after_revoke = dag.resolve_current(&accounts).unwrap();
+    assert!(rdag.needs_new_version(&dag, &state_after_revoke, child_doc_id));
+
+    // Transitive poison quarantine: poisoning rk0 also quarantines child rk1
+    let rk1_id = Hash([0xbb; 48]);
+    rdag.insert(ResourceKeyNode {
+        key_id: rk1_id,
+        workspace_key_id: wk0_id,
+        authorization: AuthorizationRefV2 { heads: vec![h_link] },
+        key_parents: vec![rk0_id],
+        author_certificate: alice.device_certificate,
+        is_legacy_v1: false,
+    })
+    .unwrap();
+    rdag.mark_poisoned(rk0_id);
+    assert!(!rdag.contains_valid(&rk0_id));
+    assert!(!rdag.contains_valid(&rk1_id));
+
+    // 5. M1: Condorcet cycle candidates return identical winner across all permutations
+    let auth = AuthorizationRefV2 { heads: vec![h0] };
+    let cand_a = SnapshotCandidate {
+        index: 0,
+        authorization: auth.clone(),
+        sender_certificate: Hash([0x01; 48]),
+        header_sequence: 1,
+        covers: vec![Coverage {
+            sender_certificate: Hash([0xaa; 48]),
+            last_sequence: 1,
+        }],
+    };
+    let cand_b = SnapshotCandidate {
+        index: 1,
+        authorization: auth.clone(),
+        sender_certificate: Hash([0x03; 48]),
+        header_sequence: 1,
+        covers: vec![Coverage {
+            sender_certificate: Hash([0xaa; 48]),
+            last_sequence: 2,
+        }],
+    };
+    let cand_c = SnapshotCandidate {
+        index: 2,
+        authorization: auth,
+        sender_certificate: Hash([0x02; 48]),
+        header_sequence: 1,
+        covers: vec![Coverage {
+            sender_certificate: Hash([0xbb; 48]),
+            last_sequence: 1,
+        }],
+    };
+    let perms = [
+        [cand_a.clone(), cand_b.clone(), cand_c.clone()],
+        [cand_a.clone(), cand_c.clone(), cand_b.clone()],
+        [cand_b.clone(), cand_a.clone(), cand_c.clone()],
+        [cand_b.clone(), cand_c.clone(), cand_a.clone()],
+        [cand_c.clone(), cand_a.clone(), cand_b.clone()],
+        [cand_c, cand_b, cand_a],
+    ];
+    let first_winner = select_base_snapshot_v2(&dag, &perms[0]);
+    for p in &perms[1..] {
+        assert_eq!(select_base_snapshot_v2(&dag, p), first_winner);
+    }
+}

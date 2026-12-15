@@ -457,6 +457,34 @@ impl ResourceKeysV2 {
             path,
         })
     }
+
+    /// Produces Merkle excerpts for all `indices`, hashing leaves and building
+    /// the Merkle tree only once ($O(N)$ instead of $O(M \cdot N)$).
+    pub fn excerpts(
+        &self,
+        indices: impl IntoIterator<Item = usize>,
+    ) -> Result<Vec<ResourceKeyExcerptV2>, Error> {
+        if self.items.is_empty() {
+            return Err(Error::InvalidLength);
+        }
+        let leaves: Vec<Hash> = self
+            .items
+            .iter()
+            .map(|entry| RESOURCE_KEY_TREE_V2.leaf(entry))
+            .collect();
+        let tree = RESOURCE_KEY_TREE_V2.tree(&leaves);
+        let mut out = Vec::new();
+        for index in indices {
+            let item = self.items.get(index).ok_or(Error::InvalidValue)?.clone();
+            out.push(ResourceKeyExcerptV2 {
+                batch: self.batch.clone(),
+                index: u32::try_from(index).map_err(|_| Error::InvalidLength)?,
+                item,
+                path: tree.path(index),
+            });
+        }
+        Ok(out)
+    }
 }
 
 impl ResourceKeyExcerptV2 {
@@ -468,6 +496,7 @@ impl ResourceKeyExcerptV2 {
             return Err(Error::InvalidValue);
         }
         if self.item.key_parents.len() != self.item.previous_keys.len()
+            || self.item.key_parents.len() > MAX_CHAINED_KEYS
             || !is_canonical_hash_list(&self.item.key_parents)
         {
             return Err(Error::InvalidValue);
@@ -507,6 +536,9 @@ impl ResourceKeyItemV2 {
         workspace_key: &[u8; 32],
         author_certificate: &Hash,
     ) -> Result<SymmetricKey, Error> {
+        if self.wrapped.sender_certificate != *author_certificate {
+            return Err(Error::InvalidValue);
+        }
         let wrap_ctx = ResourceKeyWrapContextV2 {
             workspace,
             resource: self.resource,
@@ -595,6 +627,25 @@ pub fn chain_resource_key_v2(
     })
 }
 
+/// Recovers a parent workspace key from a v2 `ChainedKey` and verifies both
+/// the sender certificate and the recovered key's committed `workspace_key_id`.
+pub fn unchain_workspace_key_v2_verified(
+    new_key: &[u8; 32],
+    context: &WorkspaceKeyChainContextV2,
+    chained: &ChainedKey,
+    expected_sender_certificate: &Hash,
+    parent_id_context: &WorkspaceKeyIdContext,
+) -> Result<SymmetricKey, Error> {
+    if chained.ciphertext.sender_certificate != *expected_sender_certificate {
+        return Err(Error::InvalidValue);
+    }
+    let parent_key = unchain_workspace_key_v2(new_key, context, chained)?;
+    if workspace_key_id(parent_id_context, &parent_key) != context.parent_key_id {
+        return Err(Error::InvalidValue);
+    }
+    Ok(parent_key)
+}
+
 /// Recovers a parent resource key from a `ChainedKey` under
 /// `refmd.v2.resource-key-chain`.
 pub fn unchain_resource_key_v2(
@@ -611,6 +662,25 @@ pub fn unchain_resource_key_v2(
         context,
         &chained.ciphertext,
     )?)
+}
+
+/// Recovers a parent resource key from a `ChainedKey` and verifies both the
+/// sender certificate and the recovered key's committed `resource_key_id`.
+pub fn unchain_resource_key_v2_verified(
+    new_key: &[u8; 32],
+    context: &ResourceKeyChainContextV2,
+    chained: &ChainedKey,
+    expected_sender_certificate: &Hash,
+    parent_id_context: &ResourceKeyIdContext,
+) -> Result<SymmetricKey, Error> {
+    if chained.ciphertext.sender_certificate != *expected_sender_certificate {
+        return Err(Error::InvalidValue);
+    }
+    let parent_key = unchain_resource_key_v2(new_key, context, chained)?;
+    if resource_key_id(parent_id_context, &parent_key) != context.parent_key_id {
+        return Err(Error::InvalidValue);
+    }
+    Ok(parent_key)
 }
 
 // ---- Share Links & Guests (v2, AAD binds `link: Id`) ----
@@ -689,7 +759,8 @@ pub fn wrap_link_keys_v2(
     )
 }
 
-/// Unwraps a v2 link key item under the share link's `wrapping_key`.
+/// Unwraps a v2 link key item under the share link's `wrapping_key` and
+/// optionally verifies the key against its committed `ResourceKeyIdContext`.
 pub fn unwrap_link_key_v2(
     workspace: Id,
     link: Id,
@@ -710,11 +781,37 @@ pub fn unwrap_link_key_v2(
     )?)
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Unwraps a v2 link key item and verifies it matches the committed
+/// `resource_key_id` (blocking compromised share-holder equivocation).
+pub fn unwrap_link_key_v2_verified(
+    workspace: Id,
+    link: Id,
+    item: &LinkKeyItemV2,
+    wrapping_key: &[u8; 32],
+    key_id_context: &ResourceKeyIdContext,
+) -> Result<SymmetricKey, Error> {
+    let key = unwrap_link_key_v2(workspace, link, item, wrapping_key)?;
+    if resource_key_id(key_id_context, &key) != item.resource_key_id {
+        return Err(Error::InvalidValue);
+    }
+    Ok(key)
+}
+
+#[derive(Clone, PartialEq, Eq)]
 pub struct GuestKeyItemV2 {
     pub resource: Id,
     pub resource_key_id: Hash,
     pub key: Zeroizing<[u8; 32]>,
+}
+
+impl core::fmt::Debug for GuestKeyItemV2 {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        formatter
+            .debug_struct("GuestKeyItemV2")
+            .field("resource", &self.resource)
+            .field("resource_key_id", &self.resource_key_id)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -745,11 +842,16 @@ pub fn deliver_guest_keys_v2(
     signer: SignerV2,
     sender_key: &signature::SigningKey,
 ) -> Result<GuestKeyDeliveryV2, Error> {
+    #[cfg(not(hax))]
+    if keys.items.is_empty() {
+        return Err(Error::InvalidLength);
+    }
+    let plaintext = Zeroizing::new(encode(keys));
     let sealed = seal(
         &guest_encryption_key.0,
         hpke_label::GUEST_KEY_V2,
         &context,
-        &encode(keys),
+        &plaintext,
     )?;
     signed(
         sender_key,
@@ -794,13 +896,25 @@ pub type GuestProfileV2 = Signed<GuestProfileContentV2>;
 
 // ---- Restricted Device Scoped Keys (v2, explicit `workspace` + `key_id`) ----
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct KeyItemV2 {
     pub kind: KeyItemType,
     pub workspace: Id,
     pub resource: Option<Id>,
     pub key_id: Hash,
     pub key: Zeroizing<[u8; 32]>,
+}
+
+impl core::fmt::Debug for KeyItemV2 {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        formatter
+            .debug_struct("KeyItemV2")
+            .field("kind", &self.kind)
+            .field("workspace", &self.workspace)
+            .field("resource", &self.resource)
+            .field("key_id", &self.key_id)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -833,11 +947,16 @@ pub fn deliver_scoped_keys_v2(
     account_sequence: u64,
     sender_key: &signature::SigningKey,
 ) -> Result<ScopedKeysDeliveryV2, Error> {
+    #[cfg(not(hax))]
+    if keys.items.is_empty() {
+        return Err(Error::InvalidLength);
+    }
+    let plaintext = Zeroizing::new(encode(keys));
     let sealed = seal(
         &device_encryption_key.0,
         hpke_label::SCOPED_KEYS_V2,
         &context,
-        &encode(keys),
+        &plaintext,
     )?;
     signed(
         sender_key,
@@ -857,17 +976,18 @@ pub fn open_scoped_keys_v2(
     sender_signing_key: &SignaturePublicKey,
     device_decapsulation_key: &kem::DecapsulationKey,
 ) -> Result<ScopedKeysV2, Error> {
-    if delivery.tbs.context != *expected {
-        return Err(Error::InvalidValue);
+    if delivery.tbs.context == *expected {
+        verify_signed(sender_signing_key, label::SCOPED_KEYS_V2, delivery)?;
+        let plaintext = open(
+            device_decapsulation_key,
+            hpke_label::SCOPED_KEYS_V2,
+            expected,
+            &delivery.tbs.sealed,
+        )?;
+        decode(&plaintext)
+    } else {
+        Err(Error::InvalidValue)
     }
-    verify_signed(sender_signing_key, label::SCOPED_KEYS_V2, delivery)?;
-    let plaintext = open(
-        device_decapsulation_key,
-        hpke_label::SCOPED_KEYS_V2,
-        expected,
-        &delivery.tbs.sealed,
-    )?;
-    decode(&plaintext)
 }
 
 // ---- Audit Key Delivery & Audit Entry (v2, content-addressed `audit_key_id`) ----
@@ -941,6 +1061,7 @@ pub fn seal_update_batch_v2(
     sender_key: &signature::SigningKey,
     generation: u32,
 ) -> Result<UpdateBatchV2, Error> {
+    #[cfg(not(hax))]
     if updates.is_empty() {
         return Err(Error::InvalidLength);
     }
@@ -972,22 +1093,23 @@ pub fn open_update_batch_v2(
     resource_key: &[u8; 32],
 ) -> Result<Zeroizing<Vec<u8>>, Error> {
     let header = &batch.tbs.header;
-    if batch.tbs.ciphertext.sender_certificate != header.signer.certificate {
-        return Err(Error::InvalidValue);
+    if batch.tbs.ciphertext.sender_certificate == header.signer.certificate {
+        verify_signed(sender_signing_key, label::UPDATE_BATCH_V2, batch)?;
+        let ctx = ResourceKeyContextV2 {
+            workspace: header.workspace,
+            resource: header.resource,
+            resource_key_id: header.resource_key_id,
+        };
+        let content_key = derived_key_v2(resource_key, DerivedKey::Content, &ctx)?;
+        decrypt_v2(
+            content_key.as_slice(),
+            aead::UPDATE_BATCH_V2,
+            header,
+            &batch.tbs.ciphertext,
+        )
+    } else {
+        Err(Error::InvalidValue)
     }
-    verify_signed(sender_signing_key, label::UPDATE_BATCH_V2, batch)?;
-    let ctx = ResourceKeyContextV2 {
-        workspace: header.workspace,
-        resource: header.resource,
-        resource_key_id: header.resource_key_id,
-    };
-    let content_key = derived_key_v2(resource_key, DerivedKey::Content, &ctx)?;
-    decrypt_v2(
-        content_key.as_slice(),
-        aead::UPDATE_BATCH_V2,
-        header,
-        &batch.tbs.ciphertext,
-    )
 }
 
 /// Seals and signs a v2 snapshot.
@@ -999,6 +1121,7 @@ pub fn seal_snapshot_v2(
     sender_key: &signature::SigningKey,
     generation: u32,
 ) -> Result<SnapshotV2, Error> {
+    #[cfg(not(hax))]
     if state.is_empty() {
         return Err(Error::InvalidLength);
     }
@@ -1416,11 +1539,21 @@ impl Encode for LinkKeysContentV2 {
 
 impl Decode for LinkKeysContentV2 {
     fn decode(reader: &mut Reader<'_>) -> Result<Self, Error> {
+        let workspace = Id::decode(reader)?;
+        let link = Id::decode(reader)?;
+        let signer = SignerV2::decode(reader)?;
+        let items: Vec<LinkKeyItemV2> = reader.vector(1, 0xffff_ffff)?;
+        let mut seen = std::collections::BTreeSet::new();
+        for item in &items {
+            if !seen.insert((item.resource, item.resource_key_id)) {
+                return Err(Error::InvalidValue);
+            }
+        }
         Ok(Self {
-            workspace: Id::decode(reader)?,
-            link: Id::decode(reader)?,
-            signer: SignerV2::decode(reader)?,
-            items: reader.vector(1, 0xffff_ffff)?,
+            workspace,
+            link,
+            signer,
+            items,
         })
     }
 }

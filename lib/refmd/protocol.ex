@@ -31,6 +31,7 @@ defmodule Refmd.Protocol do
           recipient_guest: hash() | nil,
           link: id() | nil,
           existing: boolean(),
+          accounts: [id()],
           entry_hash: hash() | nil
         }
 
@@ -305,5 +306,15 @@ defmodule Refmd.Protocol do
   @spec federated_invite_verify(binary(), account_view(), non_neg_integer()) ::
           {:ok, map()} | {:error, :invalid}
   def federated_invite_verify(_invite, _inviter_account, _now_ts),
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc "Verifies a signed `FederatedInvite` against both the inviter's account view and workspace authorization state."
+  @spec federated_workspace_view_verify_invite(
+          federated_workspace_view(),
+          binary(),
+          account_view(),
+          non_neg_integer()
+        ) :: {:ok, map()} | {:error, :invalid}
+  def federated_workspace_view_verify_invite(_view, _invite, _inviter_account, _now_ts),
     do: :erlang.nif_error(:nif_not_loaded)
 end

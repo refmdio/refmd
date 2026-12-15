@@ -1,28 +1,39 @@
 (*****************************************************************)
-(* Content-Addressed Resource Key DAG (v2) model.                *)
+(* Content-Addressed Resource Key DAG (v2), Link Keys (v2), and  *)
+(* Restricted-Device Scoped Keys (v2) model.                     *)
 (*                                                               *)
 (* Proves:                                                       *)
-(* 1. Secrecy: removed member M holding WK_1 & RK_A0/RK_B0       *)
-(*    cannot obtain post-removal RK_A1, RK_B1, or WK_2.          *)
-(* 2. Key-ID commitment: unwrapped RK matches committed key_id.  *)
-(* 3. Cross-resource chaining isolation: a ChainedKey for        *)
-(*    RESOURCE_A cannot be unchained as a parent of RESOURCE_B.  *)
+(* 1. Post-removal secrecy: RK_A1, RK_B1, WK_2, SCOPED_KEY, and  *)
+(*    SECRET_CROSS remain secret from removed member M.          *)
+(* 2. NON-VACUOUS cross-resource AAD isolation: even under the   *)
+(*    SAME wrapping key RK_SHARED and WITHOUT any key_id guard,  *)
+(*    a ChainedKey built for RESOURCE_A NEVER decrypts under     *)
+(*    RESOURCE_B's ResourceKeyChainContextV2!                    *)
+(* 3. ScopedKeysDeliveryV2 secrecy & authentication to restricted*)
+(*    device R_DEV (signed by full device SK_S).                 *)
 (*****************************************************************)
 
 (* SCENARIO: protocol *)
-(* EXPECT: false false true true true true true *)
+(* EXPECT: false false false true true true true true true true *)
 
 free WORKSPACE, RESOURCE_A, RESOURCE_B, WK_ID_1, WK_ID_2: bitstring.
-free CERT_S, GENERATION: bitstring.
+free ACCOUNT_R, DEVICE_R, CERT_S, CERT_R, SEQ_S, GENERATION: bitstring.
 
 free WK_1: bitstring.
 free WK_2: bitstring [private].
 free RK_A0, RK_B0: bitstring.
 free RK_A1, RK_B1: bitstring [private].
+free RK_SHARED: bitstring [private].
+free SECRET_CROSS: bitstring [private].
+free SK_S: bitstring [private].
+free DK_R: bitstring [private]. (* Restricted device decapsulation key *)
+free SCOPED_KEY: bitstring [private].
 
 event CommittedRK(bitstring, bitstring, bitstring).
 event AcceptedRK(bitstring, bitstring, bitstring).
 event UnchainedRK(bitstring, bitstring, bitstring).
+event CrossResourceDecrypted(bitstring).
+event ScopedAccepted(bitstring).
 
 letfun rkIdCtx(res: bitstring, wkId: bitstring, parents: bitstring) =
   refmd_protocol__federation__dag__ResourceKeyIdContext__ResourceKeyIdContext(
@@ -36,36 +47,38 @@ letfun rkChainCtx(res: bitstring, newId: bitstring, parentId: bitstring) =
   refmd_protocol__federation__keys__ResourceKeyChainContextV2__ResourceKeyChainContextV2(
     WORKSPACE, res, newId, parentId).
 
-(* Reachability *)
+letfun scopedCtx() =
+  refmd_protocol__federation__keys__ScopedKeysContextV2__ScopedKeysContextV2(
+    ACCOUNT_R, DEVICE_R, CERT_R).
+
+(* 1-3. Reachability *)
 query id: bitstring, k: bitstring; event(AcceptedRK(RESOURCE_A, id, k)).
 query id: bitstring, k: bitstring; event(UnchainedRK(RESOURCE_A, id, k)).
+query k: bitstring; event(ScopedAccepted(k)).
 
-(* Key commitment *)
+(* 4. Key-ID commitment *)
 query res: bitstring, id: bitstring, k: bitstring;
   event(AcceptedRK(res, id, k)) ==> event(CommittedRK(res, id, k)).
 
-(* Cross-resource isolation: unchaining for RESOURCE_B with RESOURCE_A's chain fails *)
-query id: bitstring, k: bitstring;
-  event(UnchainedRK(RESOURCE_B, id, k)) ==> event(CommittedRK(RESOURCE_B, id, k)).
+(* 5. Non-vacuous cross-resource AAD isolation (NO key_id guard!) *)
+query s: bitstring; event(CrossResourceDecrypted(s)).
 
-(* Secrecy of post-removal keys *)
+(* 6-10. Secrecy: post-removal RK_A1, RK_B1, WK_2, SCOPED_KEY, SECRET_CROSS *)
 query attacker(RK_A1).
 query attacker(RK_B1).
 query attacker(WK_2).
+query attacker(SCOPED_KEY).
+query attacker(SECRET_CROSS).
 
-let Run() =
+let ResourceDagFlow() =
   let idA0 = refmd_protocol__federation__dag__resource_key_id(
     rkIdCtx(RESOURCE_A, WK_ID_1, rust_primitives__hax__array_nil()), RK_A0) in
-  let idB0 = refmd_protocol__federation__dag__resource_key_id(
-    rkIdCtx(RESOURCE_B, WK_ID_1, rust_primitives__hax__array_nil()), RK_B0) in
   let pA = rust_primitives__hax__array_cons(idA0, rust_primitives__hax__array_nil()) in
-  let pB = rust_primitives__hax__array_cons(idB0, rust_primitives__hax__array_nil()) in
   let idA1 = refmd_protocol__federation__dag__resource_key_id(
     rkIdCtx(RESOURCE_A, WK_ID_2, pA), RK_A1) in
   let idB1 = refmd_protocol__federation__dag__resource_key_id(
-    rkIdCtx(RESOURCE_B, WK_ID_2, pB), RK_B1) in
+    rkIdCtx(RESOURCE_B, WK_ID_2, rust_primitives__hax__array_nil()), RK_B1) in
   event CommittedRK(RESOURCE_A, idA0, RK_A0);
-  event CommittedRK(RESOURCE_B, idB0, RK_B0);
   event CommittedRK(RESOURCE_A, idA1, RK_A1);
   event CommittedRK(RESOURCE_B, idB1, RK_B1);
   let wrappedA1 = refmd_protocol__federation__keys__wrap_resource_key_v2(
@@ -74,11 +87,16 @@ let Run() =
     WK_2, wrapCtx(RESOURCE_B, WK_ID_2, idB1), RK_B1, CERT_S, GENERATION) in
   let chainA = refmd_protocol__federation__keys__chain_resource_key_v2(
     RK_A1, rkChainCtx(RESOURCE_A, idA1, idA0), RK_A0, CERT_S, GENERATION) in
-  let chainB = refmd_protocol__federation__keys__chain_resource_key_v2(
-    RK_B1, rkChainCtx(RESOURCE_B, idB1, idB0), RK_B0, CERT_S, GENERATION) in
-  out(c, (idA0, idB0, idA1, idB1, wrappedA1, wrappedB1, chainA, chainB));
+  let chainCrossA = refmd_protocol__federation__keys__chain_resource_key_v2(
+    RK_SHARED, rkChainCtx(RESOURCE_A, idA1, idA0), SECRET_CROSS, CERT_S, GENERATION) in
+  out(c, idA0);
+  out(c, idA1);
+  out(c, idB1);
+  out(c, wrappedA1);
+  out(c, wrappedB1);
+  out(c, chainA);
+  out(c, chainCrossA);
   (
-    (* Honest unwrap of RESOURCE_A item *)
     in(c, ctA: bitstring);
     let itemA = refmd_protocol__federation__keys__ResourceKeyItemV2__ResourceKeyItemV2(
       RESOURCE_A, idA1, pA, ctA,
@@ -92,14 +110,33 @@ let Run() =
       rkIdCtx(RESOURCE_A, WK_ID_1, rust_primitives__hax__array_nil()), prevA) = idA0 then
     event UnchainedRK(RESOURCE_A, idA0, prevA)
   |
-    (* Cross-resource check on RESOURCE_B *)
-    in(c, chB: bitstring);
-    let prevB = refmd_protocol__federation__keys__unchain_resource_key_v2(
-      RK_B1, rkChainCtx(RESOURCE_B, idB1, idB0), chB) in
-    if refmd_protocol__federation__dag__resource_key_id(
-      rkIdCtx(RESOURCE_B, WK_ID_1, rust_primitives__hax__array_nil()), prevB) = idB0 then
-    event UnchainedRK(RESOURCE_B, idB0, prevB)
+    (* Non-vacuous cross-resource oracle: NO key_id guard! *)
+    in(c, forgedCh: bitstring);
+    let leaked = refmd_protocol__federation__keys__unchain_resource_key_v2(
+      RK_SHARED, rkChainCtx(RESOURCE_B, idA1, idA0), forgedCh) in
+    event CrossResourceDecrypted(leaked)
   ).
 
+let ScopedSender() =
+  let scopedItem = refmd_protocol__federation__keys__KeyItemV2__KeyItemV2(
+    refmd_protocol__keys__scoped__KeyItemType__WorkspaceKey(),
+    WORKSPACE, None(), WK_ID_2, SCOPED_KEY) in
+  let scopedKeys = refmd_protocol__federation__keys__ScopedKeysV2__ScopedKeysV2(
+    rust_primitives__hax__array_cons(scopedItem, rust_primitives__hax__array_nil())) in
+  out(c, refmd_protocol__federation__keys__deliver_scoped_keys_v2(
+    scopedCtx(), scopedKeys,
+    refmd_protocol__wire__types__KemPublicKey__KemPublicKey(crypto__kem_pk(DK_R)),
+    CERT_S, SEQ_S, SK_S)).
+
+let ScopedReader() =
+  in(c, del: bitstring);
+  let opened = refmd_protocol__federation__keys__open_scoped_keys_v2(
+    del, scopedCtx(),
+    refmd_protocol__wire__types__SignaturePublicKey__SignaturePublicKey(crypto__vk_of(SK_S)),
+    DK_R) in
+  event ScopedAccepted(opened).
+
 process
-  Run()
+  out(c, crypto__vk_of(SK_S));
+  out(c, crypto__kem_pk(DK_R));
+  ( ResourceDagFlow() | ScopedSender() | ScopedReader() )

@@ -1,25 +1,31 @@
 (*****************************************************************)
-(* Legacy v1 -> v2 ProtocolUpgrade boundary & domain separation. *)
+(* Legacy v1 -> v2 ProtocolUpgrade boundary, domain separation,  *)
+(* and v2 UpdateBatch non-confusion & secrecy model.             *)
 (*                                                               *)
 (* Proves:                                                       *)
 (* 1. Fresh WK_V2 generated on ProtocolUpgrade remains secret    *)
 (*    even when attacker knows legacy WK_V1.                     *)
 (* 2. Honest member holding WK_V2 recovers legacy WK_V1 via      *)
 (*    unchain_workspace_key_v2 and verifies workspace_key_check. *)
-(* 3. Cross-version domain separation: a v1 chain ciphertext     *)
-(*    encrypted under `refmd.v1.sender-key` / `refmd.v1.key-chain`*)
-(*    can NEVER decrypt under v2 `unchain_workspace_key_v2`.     *)
+(* 3. Cross-version key-chain domain separation: a v1 chain      *)
+(*    ciphertext under `refmd.v1.*` NEVER decrypts under v2.     *)
+(* 4. v2 UpdateBatch secrecy & authentication (`seal_update_batch_v2`*)
+(*    / `open_update_batch_v2`).                                 *)
 (*****************************************************************)
 
 (* SCENARIO: protocol *)
-(* EXPECT: false true true true *)
+(* EXPECT: false false true true true true true *)
 
-free WORKSPACE, EPOCH_1, AUTH_V1, GENERATION, CERT_S: bitstring.
+free WORKSPACE, RESOURCE, EPOCH_1, AUTH_V1, GENERATION, CERT_S, SEQ_S, SEQ_1: bitstring.
 free WK_V1: bitstring. (* Known to attacker / legacy removed member *)
 free WK_V2: bitstring [private].
+free RK_V2: bitstring [private].
+free SK_S: bitstring [private].
 free WK_LEGACY_SECRET: bitstring [private].
+free V2_DOC_UPDATE: bitstring [private].
 
 event BoundaryRecovered(bitstring).
+event UpdateAccepted(bitstring).
 event CrossVersionAccepted(bitstring).
 
 letfun epoch1() =
@@ -36,42 +42,75 @@ letfun chainCtx(newId: bitstring, parentId: bitstring) =
   refmd_protocol__federation__keys__WorkspaceKeyChainContextV2__WorkspaceKeyChainContextV2(
     WORKSPACE, newId, parentId).
 
-(* Reachability: honest member unchains WK_V1 from WK_V2 and verifies v1 key_check *)
+letfun headerV2(rkId: bitstring) =
+  refmd_protocol__federation__keys__ContentHeaderV2__ContentHeaderV2(
+    WORKSPACE, RESOURCE, rkId,
+    refmd_protocol__federation__dag__SignerV2__SignerV2(
+      CERT_S, SEQ_S,
+      refmd_protocol__federation__dag__AuthorizationRefV2__AuthorizationRefV2(
+        rust_primitives__hax__array_cons(AUTH_V1, rust_primitives__hax__array_nil()))),
+    SEQ_1).
+
+(* 1-2. Reachability: boundary recovery AND v2 UpdateBatch acceptance *)
 query k: bitstring; event(BoundaryRecovered(k)).
+query u: bitstring; event(UpdateAccepted(u)).
 
-(* Secrecy: fresh WK_V2 is secret even though WK_V1 is public *)
+(* 3-4. Secrecy: WK_V2 and V2_DOC_UPDATE remain secret even when WK_V1 is public *)
 query attacker(WK_V2).
+query attacker(V2_DOC_UPDATE).
 
-(* Secrecy of a secret encrypted under WK_V2 with v1 label vs v2 label:
-   a v1 chain ciphertext produced with WK_V2 cannot decrypt under v2 unchain! *)
+(* 5. Cross-version domain separation: v1 chain ciphertext NEVER decrypts under v2 *)
 query k: bitstring; event(CrossVersionAccepted(k)).
 
-(* Boundary commitment: recovered legacy key matches WK_V1 *)
+(* 6. Boundary commitment: recovered legacy key matches WK_V1 *)
 query k: bitstring; event(BoundaryRecovered(k)) ==> k = WK_V1.
 
-process
+(* 7. Update authenticity: accepted v2 update is the one signed by honest SK_S *)
+query u: bitstring; event(UpdateAccepted(u)) ==> u = V2_DOC_UPDATE.
+
+let BoundaryUpgrade() =
   let v1Check = refmd_protocol__keys__derived__workspace_key_check(epoch1(), WK_V1) in
   let v2Id = refmd_protocol__federation__dag__workspace_key_id(idCtxUpgrade(v1Check), WK_V2) in
-  let boundaryChain = refmd_protocol__federation__keys__chain_workspace_key_v2(
-    WK_V2, chainCtx(v2Id, v1Check), WK_V1, CERT_S, GENERATION) in
-  (* Also emit a v1-namespace chain ciphertext using the SAME WK_V2 to test
-     v1/v2 sender-key & AEAD label separation! *)
-  let v1ChainCt = refmd_protocol__keys__workspace__chain_workspace_key(
-    WK_V2, epoch1(), WK_LEGACY_SECRET, CERT_S, GENERATION) in
-  out(c, (v1Check, v2Id, boundaryChain, v1ChainCt));
+  out(c, v1Check);
+  out(c, v2Id);
+  out(c, refmd_protocol__federation__keys__chain_workspace_key_v2(
+    WK_V2, chainCtx(v2Id, v1Check), WK_V1, CERT_S, GENERATION));
+  out(c, refmd_protocol__keys__workspace__chain_workspace_key(
+    WK_V2, epoch1(), WK_LEGACY_SECRET, CERT_S, GENERATION));
   (
-    (* Honest boundary recovery *)
     in(c, ch: bitstring);
     let rec = refmd_protocol__federation__keys__unchain_workspace_key_v2(
       WK_V2, chainCtx(v2Id, v1Check), ch) in
     if refmd_protocol__keys__derived__workspace_key_check(epoch1(), rec) = v1Check then
     event BoundaryRecovered(rec)
   |
-    (* Try to feed the v1 ciphertext wrapped into a ChainedKey into v2 unchain *)
     in(c, ct: bitstring);
     let forged = refmd_protocol__federation__dag__ChainedKey__ChainedKey(v1Check, ct) in
     let leaked = refmd_protocol__federation__keys__unchain_workspace_key_v2(
       WK_V2, chainCtx(v2Id, v1Check), forged) in
     if leaked = WK_LEGACY_SECRET then
     event CrossVersionAccepted(leaked)
-  )
+  ).
+
+let UpdateSender() =
+  let v1Check = refmd_protocol__keys__derived__workspace_key_check(epoch1(), WK_V1) in
+  let v2Id = refmd_protocol__federation__dag__workspace_key_id(idCtxUpgrade(v1Check), WK_V2) in
+  let rkId = refmd_protocol__federation__dag__resource_key_id(
+    refmd_protocol__federation__dag__ResourceKeyIdContext__ResourceKeyIdContext(
+      WORKSPACE, RESOURCE, v2Id, rust_primitives__hax__array_nil(), CERT_S),
+    RK_V2) in
+  out(c, rkId);
+  out(c, refmd_protocol__federation__keys__seal_update_batch_v2(
+    headerV2(rkId), V2_DOC_UPDATE, RK_V2, SK_S, GENERATION)).
+
+let UpdateReader() =
+  in(c, b: bitstring);
+  let plain = refmd_protocol__federation__keys__open_update_batch_v2(
+    b,
+    refmd_protocol__wire__types__SignaturePublicKey__SignaturePublicKey(crypto__vk_of(SK_S)),
+    RK_V2) in
+  event UpdateAccepted(plain).
+
+process
+  out(c, crypto__vk_of(SK_S));
+  ( BoundaryUpgrade() | UpdateSender() | UpdateReader() )
