@@ -1,0 +1,70 @@
+(*****************************************************************)
+(* Server-to-Server (S2S) HTTP request authentication model.     *)
+(*                                                               *)
+(* Origin server O signs HTTP requests for DEST_A with ML-DSA-87 *)
+(* (`refmd.v1.s2s-request`), binding suite, key_id, origin,      *)
+(* destination, method, path_and_query, timestamp, nonce, and    *)
+(* body_sha384.                                                  *)
+(*                                                               *)
+(* Proves:                                                       *)
+(* 1. Reachability: DEST_A accepts O's request.                  *)
+(* 2. Destination binding: DEST_B NEVER accepts a request signed *)
+(*    for DEST_A (anti-forwarding).                              *)
+(* 3. Anti-replay: with per-(origin, nonce) replay cache,        *)
+(*    injective agreement holds.                                 *)
+(*****************************************************************)
+
+(* SCENARIO: protocol *)
+(* EXPECT: false true true true *)
+
+free ORIGIN, DEST_A, DEST_B, KEY_ID, METHOD, PATH_A, BODY_HASH, TS: bitstring.
+free SK_ORIGIN: bitstring [private].
+
+event Sent(bitstring, bitstring, bitstring, bitstring).
+event NonceSeen(bitstring, bitstring).
+event Accepted(bitstring, bitstring, bitstring, bitstring).
+
+(* Replay cache uniqueness per (origin, destination, nonce) *)
+restriction o: bitstring, d: bitstring, n: bitstring, r1: bitstring, r2: bitstring;
+  event(NonceSeen((o, d, n), r1)) && event(NonceSeen((o, d, n), r2)) ==> r1 = r2.
+
+letfun makeReq(dest: bitstring, path: bitstring, nonce: bitstring, bodyHash: bitstring) =
+  refmd_protocol__federation__s2s__S2sRequestToSign__S2sRequestToSign(
+    refmd__signature_suite, KEY_ID, ORIGIN, dest, METHOD, path, TS, nonce, bodyHash).
+
+(* Reachability *)
+query p: bitstring, n: bitstring, b: bitstring; event(Accepted(DEST_A, p, n, b)).
+
+(* Destination binding + integrity *)
+query d: bitstring, p: bitstring, n: bitstring, b: bitstring;
+  event(Accepted(d, p, n, b)) ==> event(Sent(d, p, n, b)).
+
+(* DEST_B never accepts a request when ORIGIN only sends to DEST_A *)
+query p: bitstring, n: bitstring, b: bitstring;
+  event(Accepted(DEST_B, p, n, b)) ==> false.
+
+(* Anti-replay injective agreement *)
+query d: bitstring, p: bitstring, n: bitstring, b: bitstring;
+  inj-event(Accepted(d, p, n, b)) ==> inj-event(Sent(d, p, n, b)).
+
+let OriginServer() =
+  new nonce: bitstring;
+  let req = makeReq(DEST_A, PATH_A, nonce, BODY_HASH) in
+  event Sent(DEST_A, PATH_A, nonce, BODY_HASH);
+  let sig = refmd_protocol__federation__s2s__sign_s2s_request(req, SK_ORIGIN) in
+  out(c, (PATH_A, nonce, BODY_HASH, sig)).
+
+let DestServer(myName: bitstring, originVk: bitstring) =
+  in(c, (path: bitstring, nonce: bitstring, bodyHash: bitstring, sig: bitstring));
+  let req = makeReq(myName, path, nonce, bodyHash) in
+  let u = refmd_protocol__federation__s2s__verify_s2s_request(
+    req, sig,
+    refmd_protocol__wire__types__SignaturePublicKey__SignaturePublicKey(originVk)) in
+  new run: bitstring;
+  event NonceSeen((ORIGIN, myName, nonce), run);
+  event Accepted(myName, path, nonce, bodyHash).
+
+process
+  let vk = crypto__vk_of(SK_ORIGIN) in
+  out(c, vk);
+  ( !OriginServer() | !DestServer(DEST_A, vk) | !DestServer(DEST_B, vk) )

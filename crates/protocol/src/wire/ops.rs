@@ -269,6 +269,85 @@ pub fn decrypt(
     )?)
 }
 
+/// *SenderKeyV2(K, L, c, g)*: uses the v2 derivation label (`refmd.v2.sender-key`)
+/// so v2 AEAD ciphertexts are domain-separated from legacy v1 sender keys.
+#[cfg_attr(
+    hax,
+    hax_lib::proverif::replace_body(
+        "crypto__kdf(key, refmd__labeled(refmd__sender_key_label_v2, rust_primitives__hax__Tuple3__Tuple3(label, certificate, generation)))"
+    )
+)]
+pub fn sender_key_v2(
+    key: &[u8],
+    label: AeadLabel,
+    certificate: &Hash,
+    generation: u32,
+) -> Result<Zeroizing<[u8; 32]>, Error> {
+    let context = SenderKeyContext {
+        purpose: label,
+        certificate: *certificate,
+        generation,
+    };
+    derive_key(key, derivation::SENDER_KEY_V2, &context)
+}
+
+/// *EncryptV2(K, L, X, p)* under `refmd.v2.sender-key`.
+#[cfg_attr(
+    hax,
+    hax_lib::proverif::replace_body(
+        "new nonce: bitstring; refmd_protocol__wire__types__AeadCiphertext__AeadCiphertext(refmd__content_suite, certificate, generation, nonce, crypto__aead_enc_n(crypto__kdf(key, refmd__labeled(refmd__sender_key_label_v2, rust_primitives__hax__Tuple3__Tuple3(label, certificate, generation))), nonce, plaintext, refmd__labeled(label, context)))"
+    )
+)]
+pub fn encrypt_v2(
+    key: &[u8],
+    label: AeadLabel,
+    context: &impl Encode,
+    plaintext: &[u8],
+    certificate: &Hash,
+    generation: u32,
+) -> Result<AeadCiphertext, Error> {
+    let suite = ContentSuite::Aes256Gcm;
+    let sender_key = sender_key_v2(key, label, certificate, generation)?;
+    let aad = labeled_input(label.as_bytes(), context);
+    let encrypted = content::encrypt(suite, sender_key.as_slice(), &aad, plaintext)?;
+    Ok(AeadCiphertext {
+        suite,
+        sender_certificate: *certificate,
+        generation,
+        nonce: encrypted.nonce.to_vec(),
+        ciphertext: encrypted.ciphertext,
+    })
+}
+
+/// Decrypts *EncryptV2(K, L, X, p)* under `refmd.v2.sender-key`.
+#[cfg_attr(
+    hax,
+    hax_lib::proverif::replace_body(
+        "let refmd_protocol__wire__types__AeadCiphertext__AeadCiphertext(suite, certificate, generation, nonce, sealed) = ciphertext in crypto__aead_dec_n(crypto__kdf(key, refmd__labeled(refmd__sender_key_label_v2, rust_primitives__hax__Tuple3__Tuple3(label, certificate, generation))), nonce, sealed, refmd__labeled(label, context))"
+    )
+)]
+pub fn decrypt_v2(
+    key: &[u8],
+    label: AeadLabel,
+    context: &impl Encode,
+    ciphertext: &AeadCiphertext,
+) -> Result<Zeroizing<Vec<u8>>, Error> {
+    let sender_key = sender_key_v2(
+        key,
+        label,
+        &ciphertext.sender_certificate,
+        ciphertext.generation,
+    )?;
+    let aad = labeled_input(label.as_bytes(), context);
+    Ok(content::decrypt(
+        ciphertext.suite,
+        sender_key.as_slice(),
+        &ciphertext.nonce,
+        &aad,
+        &ciphertext.ciphertext,
+    )?)
+}
+
 /// The encryption count of one sender for one base key and label.
 ///
 /// The sender moves to the next generation before the count under the current

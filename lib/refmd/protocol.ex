@@ -30,7 +30,8 @@ defmodule Refmd.Protocol do
           recipient_account: id() | nil,
           recipient_guest: hash() | nil,
           link: id() | nil,
-          existing: boolean()
+          existing: boolean(),
+          entry_hash: hash() | nil
         }
 
   @type rejection ::
@@ -41,6 +42,7 @@ defmodule Refmd.Protocol do
 
   @opaque account_view :: reference()
   @opaque workspace_view :: reference()
+  @opaque federated_workspace_view :: reference()
 
   @doc "Creates the view of an account without records."
   @spec account_view_new(id()) :: account_view()
@@ -151,7 +153,8 @@ defmodule Refmd.Protocol do
            | :device_certificate
            | :device_revocation
            | :account_encryption_key
-           | :recovery_key, non_neg_integer()}
+           | :recovery_key
+           | :home_server, non_neg_integer()}
           | nil
   def account_record_kind(_record), do: :erlang.nif_error(:nif_not_loaded)
 
@@ -165,4 +168,142 @@ defmodule Refmd.Protocol do
   """
   @spec resource_key_excerpts(binary(), [id()]) :: [binary()]
   def resource_key_excerpts(_keys, _resources), do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc "The verified home server domain recorded in an account view's log, or `nil`."
+  @spec account_view_home_server(account_view()) :: binary() | nil
+  def account_view_home_server(_view), do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc "Creates a unified federated workspace view from a v1 or v2 creation entry."
+  @spec federated_workspace_view_create(binary(), [account_view()]) ::
+          {:ok, federated_workspace_view()} | {:error, rejection()}
+  def federated_workspace_view_create(_entry, _accounts),
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc "Admits an encoded submission to a federated workspace view and applies it."
+  @spec federated_workspace_view_apply(federated_workspace_view(), binary()) :: result()
+  def federated_workspace_view_apply(_view, _submission),
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc "Updates a principal's verified account log in a federated workspace view."
+  @spec federated_workspace_view_update_account(federated_workspace_view(), account_view()) ::
+          boolean()
+  def federated_workspace_view_update_account(_view, _account),
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc "Returns the resolved state snapshot of a federated workspace view."
+  @spec federated_workspace_view_state(federated_workspace_view()) :: map()
+  def federated_workspace_view_state(_view), do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc "Returns the distinct homeserver domains participating in a federated workspace."
+  @spec federated_workspace_view_participating_servers(federated_workspace_view()) :: [binary()]
+  def federated_workspace_view_participating_servers(_view),
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc "Extracts Merkle excerpts from an encoded v2 `ResourceKeysV2` for `resources`."
+  @spec resource_key_excerpts_v2(binary(), [id()]) :: [binary()]
+  def resource_key_excerpts_v2(_keys, _resources), do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc "Generates an ML-DSA-87 homeserver signing key pair: `{:ok, seed, public_key}`."
+  @spec s2s_generate_signing_key() :: {:ok, binary(), binary()} | {:error, :invalid}
+  def s2s_generate_signing_key(), do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc "Computes `Hash(\"refmd.v1.s2s-body-hash\", body)`."
+  @spec s2s_body_hash(binary()) :: hash()
+  def s2s_body_hash(_body), do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc "Signs an S2S HTTP request with ML-DSA-87."
+  @spec s2s_sign_request(
+          binary(),
+          binary(),
+          binary(),
+          binary(),
+          binary(),
+          binary(),
+          non_neg_integer(),
+          binary(),
+          binary()
+        ) :: {:ok, binary()} | {:error, :invalid}
+  def s2s_sign_request(
+        _seed,
+        _key_id,
+        _origin,
+        _destination,
+        _method,
+        _path_and_query,
+        _timestamp,
+        _nonce,
+        _body
+      ),
+      do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc "Verifies an S2S HTTP request signature with ML-DSA-87."
+  @spec s2s_verify_request(
+          binary(),
+          binary(),
+          binary(),
+          binary(),
+          binary(),
+          binary(),
+          non_neg_integer(),
+          binary(),
+          binary(),
+          binary()
+        ) :: :ok | {:error, :invalid}
+  def s2s_verify_request(
+        _public_key,
+        _key_id,
+        _origin,
+        _destination,
+        _method,
+        _path_and_query,
+        _timestamp,
+        _nonce,
+        _body,
+        _signature
+      ),
+      do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc "Signs a self-signed `ServerKeyDocument` (optionally with TOFU rotation attestations)."
+  @spec server_key_document_sign(
+          binary(),
+          binary(),
+          binary(),
+          non_neg_integer(),
+          [{binary(), binary(), non_neg_integer()}],
+          [{binary(), binary()}]
+        ) :: {:ok, binary()} | {:error, :invalid}
+  def server_key_document_sign(
+        _seed,
+        _server_name,
+        _key_id,
+        _valid_until_ts,
+        _old_keys,
+        _previous_seeds
+      ),
+      do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc "Verifies a `ServerKeyDocument` against server name, timestamp, and optional pinned key."
+  @spec server_key_document_verify(
+          binary(),
+          binary(),
+          non_neg_integer(),
+          {binary(), binary()} | nil
+        ) :: {:ok, map()} | {:error, :invalid}
+  def server_key_document_verify(_doc, _expected_server_name, _now_ts, _pinned),
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc "Validates and canonicalizes a federated handle (`@localpart:server_name`)."
+  @spec validate_federated_handle(binary()) ::
+          {:ok, binary(), binary()} | {:error, :invalid}
+  def validate_federated_handle(_raw), do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc "Validates a canonical server name (`host` or `host:port`)."
+  @spec validate_server_name(binary()) :: boolean()
+  def validate_server_name(_raw), do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc "Verifies a signed `FederatedInvite` against the inviter's account view."
+  @spec federated_invite_verify(binary(), account_view(), non_neg_integer()) ::
+          {:ok, map()} | {:error, :invalid}
+  def federated_invite_verify(_invite, _inviter_account, _now_ts),
+    do: :erlang.nif_error(:nif_not_loaded)
 end

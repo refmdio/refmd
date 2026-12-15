@@ -10,6 +10,7 @@ pub mod acceptance;
 pub mod account;
 pub mod authorization;
 pub mod content;
+pub mod federation;
 pub mod keys;
 pub mod suite;
 pub mod sync;

@@ -1,0 +1,105 @@
+(*****************************************************************)
+(* Content-Addressed Resource Key DAG (v2) model.                *)
+(*                                                               *)
+(* Proves:                                                       *)
+(* 1. Secrecy: removed member M holding WK_1 & RK_A0/RK_B0       *)
+(*    cannot obtain post-removal RK_A1, RK_B1, or WK_2.          *)
+(* 2. Key-ID commitment: unwrapped RK matches committed key_id.  *)
+(* 3. Cross-resource chaining isolation: a ChainedKey for        *)
+(*    RESOURCE_A cannot be unchained as a parent of RESOURCE_B.  *)
+(*****************************************************************)
+
+(* SCENARIO: protocol *)
+(* EXPECT: false false true true true true true *)
+
+free WORKSPACE, RESOURCE_A, RESOURCE_B, WK_ID_1, WK_ID_2: bitstring.
+free CERT_S, GENERATION: bitstring.
+
+free WK_1: bitstring.
+free WK_2: bitstring [private].
+free RK_A0, RK_B0: bitstring.
+free RK_A1, RK_B1: bitstring [private].
+
+event CommittedRK(bitstring, bitstring, bitstring).
+event AcceptedRK(bitstring, bitstring, bitstring).
+event UnchainedRK(bitstring, bitstring, bitstring).
+
+letfun rkIdCtx(res: bitstring, wkId: bitstring, parents: bitstring) =
+  refmd_protocol__federation__dag__ResourceKeyIdContext__ResourceKeyIdContext(
+    WORKSPACE, res, wkId, parents, CERT_S).
+
+letfun wrapCtx(res: bitstring, wkId: bitstring, rkId: bitstring) =
+  refmd_protocol__federation__keys__ResourceKeyWrapContextV2__ResourceKeyWrapContextV2(
+    WORKSPACE, res, wkId, rkId).
+
+letfun rkChainCtx(res: bitstring, newId: bitstring, parentId: bitstring) =
+  refmd_protocol__federation__keys__ResourceKeyChainContextV2__ResourceKeyChainContextV2(
+    WORKSPACE, res, newId, parentId).
+
+(* Reachability *)
+query id: bitstring, k: bitstring; event(AcceptedRK(RESOURCE_A, id, k)).
+query id: bitstring, k: bitstring; event(UnchainedRK(RESOURCE_A, id, k)).
+
+(* Key commitment *)
+query res: bitstring, id: bitstring, k: bitstring;
+  event(AcceptedRK(res, id, k)) ==> event(CommittedRK(res, id, k)).
+
+(* Cross-resource isolation: unchaining for RESOURCE_B with RESOURCE_A's chain fails *)
+query id: bitstring, k: bitstring;
+  event(UnchainedRK(RESOURCE_B, id, k)) ==> event(CommittedRK(RESOURCE_B, id, k)).
+
+(* Secrecy of post-removal keys *)
+query attacker(RK_A1).
+query attacker(RK_B1).
+query attacker(WK_2).
+
+let Run() =
+  let idA0 = refmd_protocol__federation__dag__resource_key_id(
+    rkIdCtx(RESOURCE_A, WK_ID_1, rust_primitives__hax__array_nil()), RK_A0) in
+  let idB0 = refmd_protocol__federation__dag__resource_key_id(
+    rkIdCtx(RESOURCE_B, WK_ID_1, rust_primitives__hax__array_nil()), RK_B0) in
+  let pA = rust_primitives__hax__array_cons(idA0, rust_primitives__hax__array_nil()) in
+  let pB = rust_primitives__hax__array_cons(idB0, rust_primitives__hax__array_nil()) in
+  let idA1 = refmd_protocol__federation__dag__resource_key_id(
+    rkIdCtx(RESOURCE_A, WK_ID_2, pA), RK_A1) in
+  let idB1 = refmd_protocol__federation__dag__resource_key_id(
+    rkIdCtx(RESOURCE_B, WK_ID_2, pB), RK_B1) in
+  event CommittedRK(RESOURCE_A, idA0, RK_A0);
+  event CommittedRK(RESOURCE_B, idB0, RK_B0);
+  event CommittedRK(RESOURCE_A, idA1, RK_A1);
+  event CommittedRK(RESOURCE_B, idB1, RK_B1);
+  let wrappedA1 = refmd_protocol__federation__keys__wrap_resource_key_v2(
+    WK_2, wrapCtx(RESOURCE_A, WK_ID_2, idA1), RK_A1, CERT_S, GENERATION) in
+  let wrappedB1 = refmd_protocol__federation__keys__wrap_resource_key_v2(
+    WK_2, wrapCtx(RESOURCE_B, WK_ID_2, idB1), RK_B1, CERT_S, GENERATION) in
+  let chainA = refmd_protocol__federation__keys__chain_resource_key_v2(
+    RK_A1, rkChainCtx(RESOURCE_A, idA1, idA0), RK_A0, CERT_S, GENERATION) in
+  let chainB = refmd_protocol__federation__keys__chain_resource_key_v2(
+    RK_B1, rkChainCtx(RESOURCE_B, idB1, idB0), RK_B0, CERT_S, GENERATION) in
+  out(c, (idA0, idB0, idA1, idB1, wrappedA1, wrappedB1, chainA, chainB));
+  (
+    (* Honest unwrap of RESOURCE_A item *)
+    in(c, ctA: bitstring);
+    let itemA = refmd_protocol__federation__keys__ResourceKeyItemV2__ResourceKeyItemV2(
+      RESOURCE_A, idA1, pA, ctA,
+      rust_primitives__hax__array_cons(chainA, rust_primitives__hax__array_nil())) in
+    let kA = refmd_protocol__federation__keys__Impl_2__unwrap_key(itemA, WORKSPACE, WK_ID_2, WK_2, CERT_S) in
+    event AcceptedRK(RESOURCE_A, idA1, kA);
+    in(c, chA: bitstring);
+    let prevA = refmd_protocol__federation__keys__unchain_resource_key_v2(
+      kA, rkChainCtx(RESOURCE_A, idA1, idA0), chA) in
+    if refmd_protocol__federation__dag__resource_key_id(
+      rkIdCtx(RESOURCE_A, WK_ID_1, rust_primitives__hax__array_nil()), prevA) = idA0 then
+    event UnchainedRK(RESOURCE_A, idA0, prevA)
+  |
+    (* Cross-resource check on RESOURCE_B *)
+    in(c, chB: bitstring);
+    let prevB = refmd_protocol__federation__keys__unchain_resource_key_v2(
+      RK_B1, rkChainCtx(RESOURCE_B, idB1, idB0), chB) in
+    if refmd_protocol__federation__dag__resource_key_id(
+      rkIdCtx(RESOURCE_B, WK_ID_1, rust_primitives__hax__array_nil()), prevB) = idB0 then
+    event UnchainedRK(RESOURCE_B, idB0, prevB)
+  ).
+
+process
+  Run()

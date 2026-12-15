@@ -10,8 +10,15 @@
 use std::sync::{Arc, Mutex};
 
 use refmd_protocol::authorization::WorkspaceState;
+use refmd_protocol::federation::{
+    FederatedHandle, FederatedInvite, FederatedWorkspaceView, OldServerVerifyKey,
+    ResolvedWorkspaceState, S2sRequestToSign, ServerKeyDocument, ServerKeyDocumentContent,
+    ServerVerifyKey, federated_invite_hash, is_valid_server_name, s2s_body_hash as proto_s2s_body_hash,
+    sign_s2s_request, verify_s2s_request,
+};
+use refmd_protocol::suite::{SignatureSuite, signature};
 use refmd_protocol::sync::{AccountView, Admitted, Object, Rejection, Submission, WorkspaceView};
-use refmd_protocol::wire::{self, Hash, Id};
+use refmd_protocol::wire::{self, Hash, Id, Signature, SignaturePublicKey};
 
 use rustler::{Binary, Encoder, Env, NifResult, OwnedBinary, Resource, ResourceArc, Term};
 
@@ -46,6 +53,18 @@ mod atoms {
         needs_key_replacement,
         trash_retention_days,
         history_retention_days,
+        entry_hash,
+        is_v2,
+        heads,
+        server_name,
+        valid_until_ts,
+        verify_keys,
+        old_verify_keys,
+        workspace,
+        inviter_account,
+        invitee_account,
+        role,
+        invite_hash,
     }
 }
 
@@ -100,11 +119,47 @@ impl WorkspaceViewResource {
     }
 }
 
+/// A unified federated workspace view (supports both v2 Content-Addressed Key
+/// DAG workspaces and legacy v1 workspaces upgrading via `ProtocolUpgrade`).
+pub struct FederatedWorkspaceViewResource {
+    view: Mutex<FederatedWorkspaceView>,
+    state: Mutex<Arc<ResolvedWorkspaceState>>,
+}
+
+impl FederatedWorkspaceViewResource {
+    fn new(view: FederatedWorkspaceView) -> Self {
+        let state = Mutex::new(Arc::new(view.current_state().clone()));
+        Self {
+            view: Mutex::new(view),
+            state,
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, FederatedWorkspaceView> {
+        self.view.lock().expect("federated workspace view")
+    }
+
+    fn publish(&self, view: &FederatedWorkspaceView) {
+        let current = view.current_state();
+        let mut state = self.state.lock().expect("federated workspace state");
+        if state.frontier != current.frontier || state.deleted != current.deleted {
+            *state = Arc::new(current.clone());
+        }
+    }
+
+    fn state(&self) -> Arc<ResolvedWorkspaceState> {
+        Arc::clone(&self.state.lock().expect("federated workspace state"))
+    }
+}
+
 #[rustler::resource_impl]
 impl Resource for AccountViewResource {}
 
 #[rustler::resource_impl]
 impl Resource for WorkspaceViewResource {}
+
+#[rustler::resource_impl]
+impl Resource for FederatedWorkspaceViewResource {}
 
 fn id(binary: &Binary) -> NifResult<Id> {
     let bytes: [u8; 16] = binary
@@ -171,6 +226,10 @@ fn admitted<'a>(env: Env<'a>, admitted: &Admitted) -> NifResult<Term<'a>> {
         (atoms::link().encode(env), optional_id(env, summary.link)),
         (atoms::existing().encode(env), admitted.existing.encode(env)),
         (atoms::accounts().encode(env), accounts.encode(env)),
+        (
+            atoms::entry_hash().encode(env),
+            optional_hash(env, summary.entry_hash),
+        ),
     ];
     Term::map_from_term_arrays(
         env,
@@ -599,6 +658,7 @@ fn account_record_kind<'a>(env: Env<'a>, record: Binary) -> Term<'a> {
                 AccountRecordBody::DeviceRevocation(_) => "device_revocation",
                 AccountRecordBody::AccountEncryptionKey(_) => "account_encryption_key",
                 AccountRecordBody::RecoveryKey(_) => "recovery_key",
+                AccountRecordBody::HomeServer(_) => "home_server",
             };
             (
                 rustler::Atom::from_str(env, kind).expect("atom"),
@@ -654,6 +714,568 @@ fn resource_key_excerpts<'a>(
         })
         .collect();
     Ok(excerpts.encode(env))
+}
+
+/// The verified home server domain recorded in an account view's log, or `nil`.
+#[rustler::nif]
+fn account_view_home_server<'a>(env: Env<'a>, view: ResourceArc<AccountViewResource>) -> Term<'a> {
+    match view.lock().log().and_then(|log| log.home_server()) {
+        Some(server) => binary(env, server.as_bytes()),
+        None => rustler::types::atom::nil().encode(env),
+    }
+}
+
+/// Creates a unified federated workspace view from either a v2
+/// `AuthorizationEntryV2` or a legacy v1 `AuthorizationEntry` encoded `Object`.
+#[rustler::nif(schedule = "DirtyCpu")]
+fn federated_workspace_view_create<'a>(
+    env: Env<'a>,
+    entry: Binary,
+    accounts: Vec<ResourceArc<AccountViewResource>>,
+) -> NifResult<Term<'a>> {
+    let Ok(object) = wire::decode::<Object>(entry.as_slice()) else {
+        return Ok(invalid(env));
+    };
+    let Ok(parsed) = object.parse() else {
+        return Ok(invalid(env));
+    };
+    let logs = accounts
+        .iter()
+        .filter_map(|view| view.lock().log().cloned())
+        .map(|log| (log.account(), log))
+        .collect();
+    let result = match parsed {
+        refmd_protocol::sync::AnyObject::AuthorizationEntryV2(entry) => {
+            FederatedWorkspaceView::create_v2(&entry, logs)
+        }
+        refmd_protocol::sync::AnyObject::AuthorizationEntry(entry) => {
+            FederatedWorkspaceView::create_legacy_v1(&entry, logs)
+        }
+        _ => return Ok(invalid(env)),
+    };
+    match result.map(FederatedWorkspaceView::without_sequence_tracking) {
+        Ok(view) => Ok((
+            atoms::ok(),
+            ResourceArc::new(FederatedWorkspaceViewResource::new(view)),
+        )
+            .encode(env)),
+        Err(rejection) => {
+            let reason = rustler::Atom::from_str(env, rejection.reason())?;
+            Ok((
+                atoms::error(),
+                (reason, 0usize, rustler::types::atom::nil()),
+            )
+                .encode(env))
+        }
+    }
+}
+
+/// Admits an encoded `Submission` to a federated workspace view and applies it.
+#[rustler::nif(schedule = "DirtyCpu")]
+fn federated_workspace_view_apply<'a>(
+    env: Env<'a>,
+    view: ResourceArc<FederatedWorkspaceViewResource>,
+    bytes: Binary,
+) -> NifResult<Term<'a>> {
+    let Ok(submission) = submission(&bytes) else {
+        return Ok(invalid(env));
+    };
+    let result = {
+        let mut locked = view.lock();
+        let result = locked.apply(&submission);
+        view.publish(&locked);
+        result
+    };
+    submission_result(env, result)
+}
+
+/// Copies the verified log of an account view into a federated workspace view.
+#[rustler::nif(schedule = "DirtyCpu")]
+fn federated_workspace_view_update_account(
+    view: ResourceArc<FederatedWorkspaceViewResource>,
+    account: ResourceArc<AccountViewResource>,
+) -> bool {
+    let Some(log) = account.lock().log().cloned() else {
+        return false;
+    };
+    let mut locked = view.lock();
+    locked.update_account(log);
+    view.publish(&locked);
+    true
+}
+
+/// Returns the resolved state snapshot of a federated workspace view.
+#[rustler::nif]
+fn federated_workspace_view_state<'a>(
+    env: Env<'a>,
+    view: ResourceArc<FederatedWorkspaceViewResource>,
+) -> NifResult<Term<'a>> {
+    let is_v2 = view.lock().is_v2();
+    let state = view.state();
+    let state = &*state;
+    let members: Vec<Term<'a>> = state
+        .members
+        .iter()
+        .map(|(account, member)| {
+            let permissions = state
+                .roles
+                .get(&member.role)
+                .copied()
+                .unwrap_or(refmd_protocol::authorization::Permissions::NONE)
+                .bits();
+            (
+                binary(env, &account.0),
+                binary(env, &member.role.0),
+                permissions,
+            )
+                .encode(env)
+        })
+        .collect();
+    let links: Vec<Term<'a>> = state
+        .links
+        .iter()
+        .map(|(link, value)| {
+            let level = match value.level {
+                refmd_protocol::authorization::ShareLevel::View => atoms::view(),
+                refmd_protocol::authorization::ShareLevel::Comment => atoms::comment(),
+                refmd_protocol::authorization::ShareLevel::Edit => atoms::edit(),
+            };
+            let keys = [
+                atoms::link().encode(env),
+                atoms::resource().encode(env),
+                atoms::level().encode(env),
+                atoms::revoked().encode(env),
+                atoms::expires().encode(env),
+                atoms::guest_limit().encode(env),
+                atoms::access_token().encode(env),
+            ];
+            let values = [
+                binary(env, &link.0),
+                binary(env, &value.resource.0),
+                level.encode(env),
+                value.revoked_by.is_some().encode(env),
+                value.expires.encode(env),
+                value.guest_limit.encode(env),
+                binary(env, &value.access_token.0),
+            ];
+            Term::map_from_term_arrays(env, &keys, &values)
+        })
+        .collect::<NifResult<Vec<_>>>()?;
+    let heads: Vec<Term<'a>> = state
+        .frontier
+        .heads
+        .iter()
+        .map(|h| binary(env, &h.0))
+        .collect();
+    let keys = [
+        atoms::is_v2().encode(env),
+        atoms::heads().encode(env),
+        atoms::deleted().encode(env),
+        atoms::needs_key_replacement().encode(env),
+        atoms::trash_retention_days().encode(env),
+        atoms::history_retention_days().encode(env),
+        atoms::members().encode(env),
+        atoms::links().encode(env),
+    ];
+    let values = [
+        is_v2.encode(env),
+        heads.encode(env),
+        state.deleted.encode(env),
+        state.needs_key_replacement.encode(env),
+        state.trash_retention_days.encode(env),
+        state.history_retention_days.encode(env),
+        members.encode(env),
+        links.encode(env),
+    ];
+    Term::map_from_term_arrays(env, &keys, &values)
+}
+
+/// Returns the distinct participating homeserver domains of a federated workspace.
+#[rustler::nif]
+fn federated_workspace_view_participating_servers<'a>(
+    env: Env<'a>,
+    view: ResourceArc<FederatedWorkspaceViewResource>,
+) -> Vec<Term<'a>> {
+    view.lock()
+        .participating_servers()
+        .into_iter()
+        .map(|server| binary(env, server.as_bytes()))
+        .collect()
+}
+
+/// Extracts Merkle excerpts from an encoded v2 `ResourceKeysV2` for `resources`.
+#[rustler::nif(schedule = "DirtyCpu")]
+fn resource_key_excerpts_v2<'a>(
+    env: Env<'a>,
+    keys: Binary,
+    resources: Vec<Binary>,
+) -> NifResult<Term<'a>> {
+    let wanted = resources
+        .iter()
+        .map(|resource| id(resource))
+        .collect::<NifResult<std::collections::HashSet<Id>>>()?;
+    let Ok(keys) = wire::decode::<refmd_protocol::federation::ResourceKeysV2>(keys.as_slice()) else {
+        return Ok(Vec::<Term<'a>>::new().encode(env));
+    };
+    let mut excerpts = Vec::new();
+    for (index, item) in keys.items.iter().enumerate() {
+        if wanted.contains(&item.resource)
+            && let Ok(excerpt) = keys.excerpt(index)
+        {
+            let obj = refmd_protocol::sync::AnyObject::ResourceKeyExcerptV2(excerpt).to_object();
+            excerpts.push(binary(env, &obj.bytes));
+        }
+    }
+    Ok(excerpts.encode(env))
+}
+
+/// Runs ML-DSA-87 key expansion / signing / verification on a thread with a
+/// 4 MiB stack so BEAM's default dirty-CPU scheduler stack (~320 KiB) can never
+/// overflow regardless of `vm.args` or `ERL_FLAGS`.
+fn run_on_large_stack<T, F>(f: F) -> Result<T, ()>
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
+    std::thread::Builder::new()
+        .name("refmd-mldsa".to_owned())
+        .stack_size(4 * 1024 * 1024)
+        .spawn(f)
+        .map_err(|_| ())?
+        .join()
+        .map_err(|_| ())
+}
+
+/// Generates an ML-DSA-87 homeserver signing key pair: `{:ok, seed, public_key}`.
+#[rustler::nif(schedule = "DirtyCpu")]
+fn s2s_generate_signing_key<'a>(env: Env<'a>) -> Term<'a> {
+    let generated = run_on_large_stack(|| {
+        signature::SigningKey::generate(SignatureSuite::MlDsa87).map(|sk| {
+            let pk = wire::encode(&SignaturePublicKey(sk.verifying_key()));
+            let seed = sk.seed().to_vec();
+            (seed, pk)
+        })
+    });
+    match generated {
+        Ok(Ok((seed, pk))) => (atoms::ok(), binary(env, &seed), binary(env, &pk)).encode(env),
+        _ => (atoms::error(), atoms::invalid()).encode(env),
+    }
+}
+
+/// Computes `Hash("refmd.v1.s2s-body-hash", body)` (48 bytes).
+#[rustler::nif]
+fn s2s_body_hash<'a>(env: Env<'a>, body: Binary) -> Term<'a> {
+    binary(env, &proto_s2s_body_hash(body.as_slice()).0)
+}
+
+/// Signs an S2S HTTP request with ML-DSA-87 (`ctx = "refmd.v1.s2s-request"`).
+#[rustler::nif(schedule = "DirtyCpu")]
+#[allow(clippy::too_many_arguments)]
+fn s2s_sign_request<'a>(
+    env: Env<'a>,
+    seed: Binary,
+    key_id: Binary,
+    origin: Binary,
+    destination: Binary,
+    method: Binary,
+    path_and_query: Binary,
+    timestamp: u64,
+    nonce: Binary,
+    body: Binary,
+) -> Term<'a> {
+    let Ok(nonce_arr): Result<[u8; 16], _> = nonce.as_slice().try_into() else {
+        return (atoms::error(), atoms::invalid()).encode(env);
+    };
+    let seed_vec = seed.as_slice().to_vec();
+    let req = S2sRequestToSign {
+        suite: SignatureSuite::MlDsa87,
+        key_id: key_id.as_slice().to_vec(),
+        origin: origin.as_slice().to_vec(),
+        destination: destination.as_slice().to_vec(),
+        method: method.as_slice().to_vec(),
+        path_and_query: path_and_query.as_slice().to_vec(),
+        timestamp,
+        nonce: nonce_arr,
+        body_sha384: proto_s2s_body_hash(body.as_slice()),
+    };
+    let signed = run_on_large_stack(move || {
+        let sk = signature::SigningKey::from_seed(SignatureSuite::MlDsa87, &seed_vec)
+            .map_err(|_| ())?;
+        let sig = sign_s2s_request(&req, &sk).map_err(|_| ())?;
+        Ok::<Vec<u8>, ()>(wire::encode(&sig))
+    });
+    match signed {
+        Ok(Ok(sig_bytes)) => (atoms::ok(), binary(env, &sig_bytes)).encode(env),
+        _ => (atoms::error(), atoms::invalid()).encode(env),
+    }
+}
+
+/// Verifies an S2S HTTP request signature with ML-DSA-87.
+#[rustler::nif(schedule = "DirtyCpu")]
+#[allow(clippy::too_many_arguments)]
+fn s2s_verify_request<'a>(
+    env: Env<'a>,
+    public_key: Binary,
+    key_id: Binary,
+    origin: Binary,
+    destination: Binary,
+    method: Binary,
+    path_and_query: Binary,
+    timestamp: u64,
+    nonce: Binary,
+    body: Binary,
+    sig_bytes: Binary,
+) -> Term<'a> {
+    let Ok(nonce_arr): Result<[u8; 16], _> = nonce.as_slice().try_into() else {
+        return (atoms::error(), atoms::invalid()).encode(env);
+    };
+    let pk_vec = public_key.as_slice().to_vec();
+    let sig_vec = sig_bytes.as_slice().to_vec();
+    let req_key_id = key_id.as_slice().to_vec();
+    let req_origin = origin.as_slice().to_vec();
+    let req_dest = destination.as_slice().to_vec();
+    let req_method = method.as_slice().to_vec();
+    let req_pq = path_and_query.as_slice().to_vec();
+    let body_hash = proto_s2s_body_hash(body.as_slice());
+    let verified = run_on_large_stack(move || {
+        let pk = wire::decode::<SignaturePublicKey>(&pk_vec).map_err(|_| ())?;
+        let sig = wire::decode::<Signature>(&sig_vec).map_err(|_| ())?;
+        let req = S2sRequestToSign {
+            suite: pk.0.suite(),
+            key_id: req_key_id,
+            origin: req_origin,
+            destination: req_dest,
+            method: req_method,
+            path_and_query: req_pq,
+            timestamp,
+            nonce: nonce_arr,
+            body_sha384: body_hash,
+        };
+        verify_s2s_request(&req, &sig, &pk).map_err(|_| ())
+    });
+    match verified {
+        Ok(Ok(())) => atoms::ok().encode(env),
+        _ => (atoms::error(), atoms::invalid()).encode(env),
+    }
+}
+
+/// Signs a `ServerKeyDocument` (for `GET /_refmd/key/v1/server`).
+#[rustler::nif(schedule = "DirtyCpu")]
+fn server_key_document_sign<'a>(
+    env: Env<'a>,
+    seed: Binary,
+    server_name: Binary,
+    key_id: Binary,
+    valid_until_ts: u64,
+    old_keys: Vec<(Binary, Binary, u64)>,
+    previous_seeds: Vec<(Binary, Binary)>,
+) -> Term<'a> {
+    let seed_vec = seed.as_slice().to_vec();
+    let server_name_vec = server_name.as_slice().to_vec();
+    let key_id_vec = key_id.as_slice().to_vec();
+    let old_keys_vec: Vec<(Vec<u8>, Vec<u8>, u64)> = old_keys
+        .into_iter()
+        .map(|(a, b, ts)| (a.as_slice().to_vec(), b.as_slice().to_vec(), ts))
+        .collect();
+    let prev_seeds_vec: Vec<(Vec<u8>, Vec<u8>)> = previous_seeds
+        .into_iter()
+        .map(|(a, b)| (a.as_slice().to_vec(), b.as_slice().to_vec()))
+        .collect();
+
+    let signed = run_on_large_stack(move || {
+        let sk = signature::SigningKey::from_seed(SignatureSuite::MlDsa87, &seed_vec)
+            .map_err(|_| ())?;
+        let pk = SignaturePublicKey(sk.verifying_key());
+        let mut old_verify_keys = Vec::with_capacity(old_keys_vec.len());
+        for (old_id, old_pk_bytes, expired_ts) in old_keys_vec {
+            let old_pk = wire::decode::<SignaturePublicKey>(&old_pk_bytes).map_err(|_| ())?;
+            old_verify_keys.push(OldServerVerifyKey {
+                key_id: old_id,
+                key: old_pk,
+                expired_ts,
+            });
+        }
+        let mut prev_sks = Vec::with_capacity(prev_seeds_vec.len());
+        for (prev_id, prev_seed) in prev_seeds_vec {
+            let prev_sk = signature::SigningKey::from_seed(SignatureSuite::MlDsa87, &prev_seed)
+                .map_err(|_| ())?;
+            prev_sks.push((prev_id, prev_sk));
+        }
+        let prev_refs: Vec<(&[u8], &signature::SigningKey)> = prev_sks
+            .iter()
+            .map(|(id, sk)| (id.as_slice(), sk))
+            .collect();
+        let content = ServerKeyDocumentContent {
+            server_name: server_name_vec,
+            valid_until_ts,
+            verify_keys: vec![ServerVerifyKey {
+                key_id: key_id_vec.clone(),
+                key: pk,
+            }],
+            old_verify_keys,
+        };
+        let doc = ServerKeyDocument::sign(content, key_id_vec, &sk, &prev_refs).map_err(|_| ())?;
+        Ok::<Vec<u8>, ()>(wire::encode(&doc))
+    });
+    match signed {
+        Ok(Ok(doc_bytes)) => (atoms::ok(), binary(env, &doc_bytes)).encode(env),
+        _ => (atoms::error(), atoms::invalid()).encode(env),
+    }
+}
+
+/// Verifies a `ServerKeyDocument` against `expected_server_name`, `now_ts`,
+/// and an optional TOFU-pinned `{key_id, public_key}` tuple.
+#[rustler::nif(schedule = "DirtyCpu")]
+fn server_key_document_verify<'a>(
+    env: Env<'a>,
+    doc_bytes: Binary,
+    expected_server_name: Binary,
+    now_ts: u64,
+    pinned: Option<(Binary, Binary)>,
+) -> NifResult<Term<'a>> {
+    let doc_vec = doc_bytes.as_slice().to_vec();
+    let expected_vec = expected_server_name.as_slice().to_vec();
+    let pinned_vec = pinned.map(|(a, b)| (a.as_slice().to_vec(), b.as_slice().to_vec()));
+
+    let verified = run_on_large_stack(move || {
+        let doc = wire::decode::<ServerKeyDocument>(&doc_vec).map_err(|_| ())?;
+        let pinned_decoded = match &pinned_vec {
+            Some((pid, ppk_bytes)) => {
+                let ppk = wire::decode::<SignaturePublicKey>(ppk_bytes).map_err(|_| ())?;
+                Some((pid.as_slice(), ppk))
+            }
+            None => None,
+        };
+        let pinned_ref = pinned_decoded.as_ref().map(|(pid, ppk)| (*pid, ppk));
+        doc.verify(&expected_vec, now_ts, pinned_ref)
+            .map_err(|_| ())?;
+        let content = doc.signed.tbs;
+        let vks: Vec<(Vec<u8>, Vec<u8>)> = content
+            .verify_keys
+            .into_iter()
+            .map(|vk| (vk.key_id, wire::encode(&vk.key)))
+            .collect();
+        let old_vks: Vec<(Vec<u8>, Vec<u8>, u64)> = content
+            .old_verify_keys
+            .into_iter()
+            .map(|vk| (vk.key_id, wire::encode(&vk.key), vk.expired_ts))
+            .collect();
+        Ok::<(Vec<u8>, u64, Vec<(Vec<u8>, Vec<u8>)>, Vec<(Vec<u8>, Vec<u8>, u64)>), ()>((
+            content.server_name,
+            content.valid_until_ts,
+            vks,
+            old_vks,
+        ))
+    });
+
+    let Ok(Ok((srv_name, valid_until, vks, old_vks))) = verified else {
+        return Ok((atoms::error(), atoms::invalid()).encode(env));
+    };
+
+    let verify_keys: Vec<Term<'a>> = vks
+        .iter()
+        .map(|(id, key)| (binary(env, id), binary(env, key)).encode(env))
+        .collect();
+    let old_verify_keys: Vec<Term<'a>> = old_vks
+        .iter()
+        .map(|(id, key, ts)| (binary(env, id), binary(env, key), *ts).encode(env))
+        .collect();
+    let keys = [
+        atoms::server_name().encode(env),
+        atoms::valid_until_ts().encode(env),
+        atoms::verify_keys().encode(env),
+        atoms::old_verify_keys().encode(env),
+    ];
+    let values = [
+        binary(env, &srv_name),
+        valid_until.encode(env),
+        verify_keys.encode(env),
+        old_verify_keys.encode(env),
+    ];
+    let map = Term::map_from_term_arrays(env, &keys, &values)?;
+    Ok((atoms::ok(), map).encode(env))
+}
+
+/// Validates and canonicalizes a federated handle (`@localpart:server_name`).
+#[rustler::nif]
+fn validate_federated_handle<'a>(env: Env<'a>, raw: Binary) -> Term<'a> {
+    let Ok(text) = std::str::from_utf8(raw.as_slice()) else {
+        return (atoms::error(), atoms::invalid()).encode(env);
+    };
+    match FederatedHandle::parse(text) {
+        Some(handle) => (
+            atoms::ok(),
+            binary(env, handle.localpart.as_bytes()),
+            binary(env, handle.server_name.as_bytes()),
+        )
+            .encode(env),
+        None => (atoms::error(), atoms::invalid()).encode(env),
+    }
+}
+
+/// Validates a canonical server name (`host` or `host:port`, rejecting IPs/uppercase).
+#[rustler::nif]
+fn validate_server_name(raw: Binary) -> bool {
+    is_valid_server_name(raw.as_slice())
+}
+
+/// Verifies a signed `FederatedInvite` against the inviter's account view.
+#[rustler::nif(schedule = "DirtyCpu")]
+fn federated_invite_verify<'a>(
+    env: Env<'a>,
+    invite_bytes: Binary,
+    inviter_account: ResourceArc<AccountViewResource>,
+    now_ts: u64,
+) -> NifResult<Term<'a>> {
+    let Ok(invite) = wire::decode::<FederatedInvite>(invite_bytes.as_slice()) else {
+        return Ok((atoms::error(), atoms::invalid()).encode(env));
+    };
+    let content = &invite.tbs;
+    if content.expires <= now_ts {
+        return Ok((atoms::error(), atoms::invalid()).encode(env));
+    }
+    let locked = inviter_account.lock();
+    let Some(log) = locked.log() else {
+        return Ok((atoms::error(), atoms::invalid()).encode(env));
+    };
+    if log.account() != content.inviter_account
+        || content.signer.account_sequence > log.sequence()
+    {
+        return Ok((atoms::error(), atoms::invalid()).encode(env));
+    }
+    let Some(cert) =
+        log.certificate_at(&content.signer.certificate, content.signer.account_sequence)
+    else {
+        return Ok((atoms::error(), atoms::invalid()).encode(env));
+    };
+    if refmd_protocol::wire::ops::verify_signed(
+        &cert.signing_key,
+        refmd_protocol::wire::label::signature::FEDERATED_INVITE,
+        &invite,
+    )
+    .is_err()
+    {
+        return Ok((atoms::error(), atoms::invalid()).encode(env));
+    }
+    let hash = federated_invite_hash(&invite);
+    let keys = [
+        atoms::workspace().encode(env),
+        atoms::inviter_account().encode(env),
+        atoms::invitee_account().encode(env),
+        atoms::role().encode(env),
+        atoms::expires().encode(env),
+        atoms::invite_hash().encode(env),
+    ];
+    let values = [
+        binary(env, &content.workspace.0),
+        binary(env, &content.inviter_account.0),
+        binary(env, &content.invitee_account.0),
+        binary(env, &content.role.0),
+        content.expires.encode(env),
+        binary(env, &hash.0),
+    ];
+    let map = Term::map_from_term_arrays(env, &keys, &values)?;
+    Ok((atoms::ok(), map).encode(env))
 }
 
 rustler::init!("Elixir.Refmd.Protocol");

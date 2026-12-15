@@ -128,6 +128,8 @@ pub struct AccountLog {
     authority_at: u64,
     /// Sequence numbers of records that revoked full devices.
     full_revocations: Vec<u64>,
+    /// Optional canonical home server name declared for federation routing.
+    home_server: Option<String>,
 }
 
 impl AccountLog {
@@ -164,6 +166,7 @@ impl AccountLog {
             recovery_key: None,
             authority_at: 0,
             full_revocations: Vec::new(),
+            home_server: None,
         })
     }
 
@@ -283,6 +286,15 @@ impl AccountLog {
                     generation: key.generation,
                     key: key.key.clone(),
                 });
+            }
+            AccountRecordBody::HomeServer(home) => {
+                self.verify_certified(label::HOME_SERVER, record)?;
+                if !crate::federation::is_valid_server_name(&home.server_name) {
+                    return Err(LogError::Wire(wire::Error::InvalidValue));
+                }
+                let server = String::from_utf8(home.server_name.clone())
+                    .map_err(|_| LogError::Wire(wire::Error::InvalidValue))?;
+                self.home_server = Some(server);
             }
         }
         self.sequence = content.sequence;
@@ -424,6 +436,24 @@ impl AccountLog {
                 .revoked_at
                 .is_some_and(|revoked| after < revoked && revoked <= up_to)
         })
+    }
+
+    /// The canonical home server name declared in the account log, if any.
+    pub fn home_server(&self) -> Option<&str> {
+        self.home_server.as_deref()
+    }
+
+    /// The highest sequence number at which any device (full or restricted) of
+    /// this account was revoked, or `None` if no device has ever been revoked.
+    pub fn latest_revocation_sequence(&self) -> Option<u64> {
+        self.devices.values().filter_map(|d| d.revoked_at).max()
+    }
+
+    /// If the device certified by `certificate_hash` has been revoked in this
+    /// log, returns the sequence number of the revocation record.
+    pub fn device_revoked_at(&self, certificate_hash: &Hash) -> Option<u64> {
+        let certified = self.certificates.get(certificate_hash)?;
+        self.devices.get(&certified.certificate.device)?.revoked_at
     }
 }
 

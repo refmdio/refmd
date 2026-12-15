@@ -68,7 +68,7 @@ letfun accountLog() =
     Some(refmd_protocol__account__log__GenerationKey__GenerationKey(
       ENCRYPTION_GENERATION,
       refmd_protocol__wire__types__KemPublicKey__KemPublicKey(crypto__kem_pk(ENCRYPTION_SEED)))),
-    ENCRYPTION_KEY_AT, RECOVERY_KEY, AUTHORITY_AT, REVOCATIONS).
+    ENCRYPTION_KEY_AT, RECOVERY_KEY, AUTHORITY_AT, REVOCATIONS, None()).
 
 letfun transcriptCode(request: bitstring, existing: bitstring, nonce: bitstring) =
   refmd_protocol__account__enrollment__Impl_5__emoji(

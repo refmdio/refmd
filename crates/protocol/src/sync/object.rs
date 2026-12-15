@@ -9,6 +9,12 @@ use crate::content::{
     AttachmentManifest, AuditEntry, CommentEvent, MemberProfile, Notification, Snapshot,
     UpdateBatch,
 };
+use crate::federation::{
+    AttachmentManifestV2, AuditEntryV2, AuditKeyDeliveryV2, AuthorizationEntryV2, CommentEventV2,
+    GuestKeyDeliveryV2, GuestProfileV2, LinkKeysV2, MemberProfileV2, NotificationV2,
+    ResourceKeyExcerptV2, ResourceKeysV2, ResourcePurgeTombstone, ResourceTrashEvent,
+    ScopedKeysDeliveryV2, SnapshotV2, UpdateBatchV2, WorkspaceKeyDeliveryV2,
+};
 use crate::keys::{
     AuditKeyDelivery, GuestCertificate, GuestKeyDelivery, GuestProfile, LinkKeys,
     ResourceKeyExcerpt, ResourceKeys, ScopedKeysDelivery, WorkspaceKeyDelivery,
@@ -99,7 +105,39 @@ impl ObjectType {
     pub const fn changes_view(self) -> bool {
         matches!(
             self,
-            Self::AuthorizationEntry | Self::ResourceKeys | Self::LinkKeys | Self::GuestCertificate
+            Self::AuthorizationEntry
+                | Self::ResourceKeys
+                | Self::LinkKeys
+                | Self::GuestCertificate
+                | Self::AuthorizationEntryV2
+                | Self::ResourceKeysV2
+                | Self::LinkKeysV2
+        )
+    }
+
+    /// Whether this object type belongs to the v2 Content-Addressed Key DAG
+    /// protocol (never delivered to legacy v1 clients).
+    pub const fn is_v2(self) -> bool {
+        matches!(
+            self,
+            Self::ScopedKeysDeliveryV2
+                | Self::AuthorizationEntryV2
+                | Self::WorkspaceKeyDeliveryV2
+                | Self::AuditKeyDeliveryV2
+                | Self::ResourceKeysV2
+                | Self::ResourceKeyExcerptV2
+                | Self::LinkKeysV2
+                | Self::GuestProfileV2
+                | Self::GuestKeyDeliveryV2
+                | Self::UpdateBatchV2
+                | Self::SnapshotV2
+                | Self::AttachmentManifestV2
+                | Self::CommentEventV2
+                | Self::AuditEntryV2
+                | Self::NotificationV2
+                | Self::MemberProfileV2
+                | Self::ResourceTrashEvent
+                | Self::ResourcePurgeTombstone
         )
     }
 }
@@ -132,6 +170,7 @@ object_types! {
     ScopedKeysDelivery(ScopedKeysDelivery) = 7, Account;
     EnrollmentDecline(EnrollmentDecline) = 8, Account;
     AccountPreferences(AccountPreferences) = 9, Account;
+    ScopedKeysDeliveryV2(ScopedKeysDeliveryV2) = 10, Account;
     AuthorizationEntry(AuthorizationEntry) = 16, Workspace;
     WorkspaceKeyDelivery(WorkspaceKeyDelivery) = 17, Workspace;
     AuditKeyDelivery(AuditKeyDelivery) = 18, Workspace;
@@ -148,6 +187,23 @@ object_types! {
     AuditEntry(AuditEntry) = 29, Workspace;
     Notification(Notification) = 30, Workspace;
     MemberProfile(MemberProfile) = 31, Workspace;
+    AuthorizationEntryV2(AuthorizationEntryV2) = 32, Workspace;
+    WorkspaceKeyDeliveryV2(WorkspaceKeyDeliveryV2) = 33, Workspace;
+    AuditKeyDeliveryV2(AuditKeyDeliveryV2) = 34, Workspace;
+    ResourceKeysV2(ResourceKeysV2) = 35, Workspace;
+    ResourceKeyExcerptV2(ResourceKeyExcerptV2) = 36, Workspace;
+    LinkKeysV2(LinkKeysV2) = 37, Workspace;
+    GuestProfileV2(GuestProfileV2) = 38, Workspace;
+    GuestKeyDeliveryV2(GuestKeyDeliveryV2) = 39, Workspace;
+    UpdateBatchV2(UpdateBatchV2) = 40, Workspace;
+    SnapshotV2(SnapshotV2) = 41, Workspace;
+    AttachmentManifestV2(AttachmentManifestV2) = 42, Workspace;
+    CommentEventV2(CommentEventV2) = 43, Workspace;
+    AuditEntryV2(AuditEntryV2) = 44, Workspace;
+    NotificationV2(NotificationV2) = 45, Workspace;
+    MemberProfileV2(MemberProfileV2) = 46, Workspace;
+    ResourceTrashEvent(ResourceTrashEvent) = 47, Workspace;
+    ResourcePurgeTombstone(ResourcePurgeTombstone) = 48, Workspace;
 }
 
 /// `Object`: an encoded structure with its type.

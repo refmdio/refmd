@@ -41,7 +41,7 @@ fn first_error(
 }
 
 /// Converts decrypted bytes to a symmetric key.
-fn to_key(bytes: &[u8]) -> Result<SymmetricKey, crate::wire::Error> {
+pub(crate) fn to_key(bytes: &[u8]) -> Result<SymmetricKey, crate::wire::Error> {
     let key: [u8; 32] = bytes
         .try_into()
         .map_err(|_| crate::wire::Error::InvalidLength)?;

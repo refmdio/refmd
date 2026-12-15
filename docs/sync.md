@@ -197,13 +197,22 @@ enum {
     account_record(1), recovery_backup(2), enrollment_request(3),
     enrollment_response(4), enrollment_reveal(5), account_secrets(6),
     scoped_keys_delivery(7), enrollment_decline(8), account_preferences(9),
+    scoped_keys_delivery_v2(10),
     /* workspace scope */
     authorization_entry(16), workspace_key_delivery(17),
     audit_key_delivery(18), resource_keys(19), resource_key_excerpt(20),
     link_keys(21), guest_certificate(22), guest_profile(23),
     guest_key_delivery(24), update_batch(25), snapshot(26),
     attachment_manifest(27), comment_event(28), audit_entry(29),
-    notification(30), member_profile(31)
+    notification(30), member_profile(31),
+    /* workspace scope (v2 content-addressed key DAG) */
+    authorization_entry_v2(32), workspace_key_delivery_v2(33),
+    audit_key_delivery_v2(34), resource_keys_v2(35),
+    resource_key_excerpt_v2(36), link_keys_v2(37), guest_profile_v2(38),
+    guest_key_delivery_v2(39), update_batch_v2(40), snapshot_v2(41),
+    attachment_manifest_v2(42), comment_event_v2(43), audit_entry_v2(44),
+    notification_v2(45), member_profile_v2(46), resource_trash_event(47),
+    resource_purge_tombstone(48)
 } ObjectType;
 
 struct {

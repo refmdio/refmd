@@ -1,0 +1,30 @@
+(*****************************************************************)
+(* Negative control for resource_keys_v2.pv:                     *)
+(* Under WK_1 (which removed member M holds), M can recover a    *)
+(* resource key wrapped under WK_1 — demonstrating the secrecy   *)
+(* query in resource_keys_v2.pv is non-vacuous.                  *)
+(*****************************************************************)
+
+(* SCENARIO: protocol *)
+(* EXPECT: false *)
+
+free WORKSPACE, RESOURCE_A, WK_ID_1, CERT_S, GENERATION: bitstring.
+free WK_1: bitstring.
+free RK_EXPOSED: bitstring [private].
+
+letfun rkIdCtx(res: bitstring, wkId: bitstring) =
+  refmd_protocol__federation__dag__ResourceKeyIdContext__ResourceKeyIdContext(
+    WORKSPACE, res, wkId, rust_primitives__hax__array_nil(), CERT_S).
+
+letfun wrapCtx(res: bitstring, wkId: bitstring, rkId: bitstring) =
+  refmd_protocol__federation__keys__ResourceKeyWrapContextV2__ResourceKeyWrapContextV2(
+    WORKSPACE, res, wkId, rkId).
+
+(* Attacker holds WK_1, so RK_EXPOSED wrapped under WK_1 is NOT secret *)
+query attacker(RK_EXPOSED).
+
+process
+  let id = refmd_protocol__federation__dag__resource_key_id(
+    rkIdCtx(RESOURCE_A, WK_ID_1), RK_EXPOSED) in
+  out(c, (id, refmd_protocol__federation__keys__wrap_resource_key_v2(
+    WK_1, wrapCtx(RESOURCE_A, WK_ID_1, id), RK_EXPOSED, CERT_S, GENERATION)))

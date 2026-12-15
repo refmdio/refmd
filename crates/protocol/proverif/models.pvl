@@ -34,8 +34,9 @@ const refmd__signature_suite: bitstring.
 const refmd__kem_suite: bitstring.
 const refmd__content_suite: bitstring.
 
-(* The derivation label of sender keys, `refmd.v1.sender-key`. *)
+(* The derivation label of sender keys, `refmd.v1.sender-key` and `refmd.v2.sender-key`. *)
 const refmd__sender_key_label: bitstring.
+const refmd__sender_key_label_v2: bitstring.
 
 (* The derivation label of recovery key pairs, `refmd.v1.recovery-seed`. *)
 const refmd__recovery_seed_label: bitstring.
@@ -51,6 +52,7 @@ letfun core__array__Impl_23__as_slice(x: bitstring) = x.
    listed items. The model covers batches of up to three items, the bound to
    which the extraction unrolls loops. *)
 const refmd__resource_key_tree: bitstring.
+const refmd__resource_key_tree_v2: bitstring.
 reduc forall a: bitstring, r: bitstring;
     refmd__tree_includes(a, crypto__hash(refmd__labeled(refmd__resource_key_tree,
       rust_primitives__hax__array_cons(a, r)))) = True();
@@ -59,6 +61,16 @@ reduc forall a: bitstring, r: bitstring;
       rust_primitives__hax__array_cons(b, rust_primitives__hax__array_cons(a, r))))) = True();
   forall a: bitstring, b: bitstring, d: bitstring, r: bitstring;
     refmd__tree_includes(a, crypto__hash(refmd__labeled(refmd__resource_key_tree,
+      rust_primitives__hax__array_cons(b, rust_primitives__hax__array_cons(d,
+        rust_primitives__hax__array_cons(a, r)))))) = True().
+reduc forall a: bitstring, r: bitstring;
+    refmd__tree_includes_v2(a, crypto__hash(refmd__labeled(refmd__resource_key_tree_v2,
+      rust_primitives__hax__array_cons(a, r)))) = True();
+  forall a: bitstring, b: bitstring, r: bitstring;
+    refmd__tree_includes_v2(a, crypto__hash(refmd__labeled(refmd__resource_key_tree_v2,
+      rust_primitives__hax__array_cons(b, rust_primitives__hax__array_cons(a, r))))) = True();
+  forall a: bitstring, b: bitstring, d: bitstring, r: bitstring;
+    refmd__tree_includes_v2(a, crypto__hash(refmd__labeled(refmd__resource_key_tree_v2,
       rust_primitives__hax__array_cons(b, rust_primitives__hax__array_cons(d,
         rust_primitives__hax__array_cons(a, r)))))) = True().
 

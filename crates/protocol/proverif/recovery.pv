@@ -43,7 +43,7 @@ letfun accountLog() =
     Some(refmd_protocol__account__log__GenerationKey__GenerationKey(
       RECOVERY_GENERATION,
       refmd_protocol__wire__types__KemPublicKey__KemPublicKey(crypto__kem_pk(recoveryPair())))),
-    AUTHORITY_AT, REVOCATIONS).
+    AUTHORITY_AT, REVOCATIONS, None()).
 
 (* Reachability: the new device recovers the account. *)
 query a: bitstring, b: bitstring, d: bitstring; event(Recovered(a, b, d)).

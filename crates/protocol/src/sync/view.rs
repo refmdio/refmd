@@ -74,6 +74,8 @@ pub struct Summary {
     /// The accounts an authorization log entry names: its author and the
     /// account it adds, changes, or removes.
     pub accounts: Vec<Id>,
+    /// The content-addressed entry hash for v2 DAG authorization entries.
+    pub entry_hash: Option<Hash>,
 }
 
 /// An admitted object.
@@ -448,7 +450,25 @@ impl WorkspaceView {
             | AnyObject::EnrollmentDecline(_)
             | AnyObject::AccountSecrets(_)
             | AnyObject::ScopedKeysDelivery(_)
-            | AnyObject::AccountPreferences(_) => return Err(Rejection::Invalid),
+            | AnyObject::ScopedKeysDeliveryV2(_)
+            | AnyObject::AccountPreferences(_)
+            | AnyObject::AuthorizationEntryV2(_)
+            | AnyObject::WorkspaceKeyDeliveryV2(_)
+            | AnyObject::AuditKeyDeliveryV2(_)
+            | AnyObject::ResourceKeysV2(_)
+            | AnyObject::ResourceKeyExcerptV2(_)
+            | AnyObject::LinkKeysV2(_)
+            | AnyObject::GuestProfileV2(_)
+            | AnyObject::GuestKeyDeliveryV2(_)
+            | AnyObject::UpdateBatchV2(_)
+            | AnyObject::SnapshotV2(_)
+            | AnyObject::AttachmentManifestV2(_)
+            | AnyObject::CommentEventV2(_)
+            | AnyObject::AuditEntryV2(_)
+            | AnyObject::NotificationV2(_)
+            | AnyObject::MemberProfileV2(_)
+            | AnyObject::ResourceTrashEvent(_)
+            | AnyObject::ResourcePurgeTombstone(_) => return Err(Rejection::Invalid),
         }
         Ok(Admitted {
             object_type: object.object_type,

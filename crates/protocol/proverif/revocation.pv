@@ -58,7 +58,7 @@ letfun accountLog() =
     Some(refmd_protocol__account__log__GenerationKey__GenerationKey(
       GENERATION_NEW,
       refmd_protocol__wire__types__KemPublicKey__KemPublicKey(crypto__kem_pk(ENC_NEW)))),
-    ENCRYPTION_KEY_AT, RECOVERY_KEY, AUTHORITY_AT, REVOCATIONS).
+    ENCRYPTION_KEY_AT, RECOVERY_KEY, AUTHORITY_AT, REVOCATIONS, None()).
 
 letfun context(epoch: bitstring, account: bitstring, generation: bitstring) =
   refmd_protocol__keys__workspace__WorkspaceKeyContext__WorkspaceKeyContext(

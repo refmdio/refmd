@@ -1213,6 +1213,54 @@ only where this table says so.
 | `refmd.v1.resource-key-check` | Hash |
 | `refmd.v1.resource-key-leaf` | Hash |
 | `refmd.v1.resource-key-node` | Hash |
+| `refmd.v1.home-server` | Signature |
+| `refmd.v1.s2s-request` | Signature |
+| `refmd.v1.server-keys` | Signature |
+| `refmd.v1.s2s-body-hash` | Hash |
+| `refmd.v2.authorization-entry` | Signature |
+| `refmd.v2.federated-invite` | Signature |
+| `refmd.v2.invite-acceptance` | Signature |
+| `refmd.v2.workspace-key` | Signature and HPKE |
+| `refmd.v2.resource-key` | Signature and AEAD |
+| `refmd.v2.link-key` | Signature and AEAD |
+| `refmd.v2.guest-key` | Signature and HPKE |
+| `refmd.v2.guest-profile` | Signature |
+| `refmd.v2.scoped-keys` | Signature and HPKE |
+| `refmd.v2.audit-key` | Signature and HPKE |
+| `refmd.v2.audit-entry` | Signature and HPKE |
+| `refmd.v2.update-batch` | Signature and AEAD |
+| `refmd.v2.snapshot` | Signature and AEAD |
+| `refmd.v2.comment-event` | Signature and AEAD |
+| `refmd.v2.attachment` | Signature |
+| `refmd.v2.notification` | Signature and HPKE |
+| `refmd.v2.member-profile` | Signature |
+| `refmd.v2.resource-trash` | Signature |
+| `refmd.v2.resource-purge` | Signature |
+| `refmd.v2.key-chain` | AEAD |
+| `refmd.v2.resource-key-chain` | AEAD |
+| `refmd.v2.workspace-metadata` | AEAD |
+| `refmd.v2.member-address` | AEAD |
+| `refmd.v2.member-name` | AEAD |
+| `refmd.v2.attachment-chunk` | AEAD |
+| `refmd.v2.presence` | AEAD |
+| `refmd.v2.guest-display-name` | AEAD |
+| `refmd.v2.invite-preview` | HPKE |
+| `refmd.v2.sender-key` | Derivation |
+| `refmd.v2.workspace-metadata-key` | Derivation |
+| `refmd.v2.content-key` | Derivation |
+| `refmd.v2.metadata-key` | Derivation |
+| `refmd.v2.attachment-key` | Derivation |
+| `refmd.v2.comment-key` | Derivation |
+| `refmd.v2.presence-key` | Derivation |
+| `refmd.v2.authorization-entry-hash` | Hash |
+| `refmd.v2.workspace-key-id` | Hash |
+| `refmd.v2.resource-key-id` | Hash |
+| `refmd.v2.audit-key-id` | Hash |
+| `refmd.v2.role-id` | Hash |
+| `refmd.v2.federated-invite-hash` | Hash |
+| `refmd.v2.resource-key-leaf` | Hash |
+| `refmd.v2.resource-key-node` | Hash |
+| `refmd.v2.frontier-hash` | Hash |
 
 ## 11. Rationale
 

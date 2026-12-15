@@ -119,6 +119,28 @@ labels!(signature: SignatureLabel {
     MEMBER_PROFILE = "refmd.v1.member-profile",
     INVITATION = "refmd.v1.invitation",
     ACCOUNT_PREFERENCES = "refmd.v1.account-preferences",
+    HOME_SERVER = "refmd.v1.home-server",
+    S2S_REQUEST = "refmd.v1.s2s-request",
+    SERVER_KEYS = "refmd.v1.server-keys",
+    AUTHORIZATION_ENTRY_V2 = "refmd.v2.authorization-entry",
+    FEDERATED_INVITE = "refmd.v2.federated-invite",
+    INVITE_ACCEPTANCE = "refmd.v2.invite-acceptance",
+    WORKSPACE_KEY_V2 = "refmd.v2.workspace-key",
+    RESOURCE_KEY_V2 = "refmd.v2.resource-key",
+    LINK_KEY_V2 = "refmd.v2.link-key",
+    GUEST_KEY_V2 = "refmd.v2.guest-key",
+    GUEST_PROFILE_V2 = "refmd.v2.guest-profile",
+    SCOPED_KEYS_V2 = "refmd.v2.scoped-keys",
+    AUDIT_KEY_V2 = "refmd.v2.audit-key",
+    AUDIT_ENTRY_V2 = "refmd.v2.audit-entry",
+    UPDATE_BATCH_V2 = "refmd.v2.update-batch",
+    SNAPSHOT_V2 = "refmd.v2.snapshot",
+    COMMENT_EVENT_V2 = "refmd.v2.comment-event",
+    ATTACHMENT_V2 = "refmd.v2.attachment",
+    NOTIFICATION_V2 = "refmd.v2.notification",
+    MEMBER_PROFILE_V2 = "refmd.v2.member-profile",
+    RESOURCE_TRASH = "refmd.v2.resource-trash",
+    RESOURCE_PURGE = "refmd.v2.resource-purge",
 });
 
 labels!(aead: AeadLabel {
@@ -135,6 +157,19 @@ labels!(aead: AeadLabel {
     PRESENCE = "refmd.v1.presence",
     GUEST_DISPLAY_NAME = "refmd.v1.guest-display-name",
     ACCOUNT_PREFERENCES = "refmd.v1.account-preferences",
+    UPDATE_BATCH_V2 = "refmd.v2.update-batch",
+    SNAPSHOT_V2 = "refmd.v2.snapshot",
+    COMMENT_EVENT_V2 = "refmd.v2.comment-event",
+    RESOURCE_KEY_V2 = "refmd.v2.resource-key",
+    LINK_KEY_V2 = "refmd.v2.link-key",
+    KEY_CHAIN_V2 = "refmd.v2.key-chain",
+    RESOURCE_KEY_CHAIN_V2 = "refmd.v2.resource-key-chain",
+    WORKSPACE_METADATA_V2 = "refmd.v2.workspace-metadata",
+    MEMBER_ADDRESS_V2 = "refmd.v2.member-address",
+    MEMBER_NAME_V2 = "refmd.v2.member-name",
+    ATTACHMENT_CHUNK_V2 = "refmd.v2.attachment-chunk",
+    PRESENCE_V2 = "refmd.v2.presence",
+    GUEST_DISPLAY_NAME_V2 = "refmd.v2.guest-display-name",
 });
 
 labels!(hpke: HpkeLabel {
@@ -146,6 +181,13 @@ labels!(hpke: HpkeLabel {
     NOTIFICATION = "refmd.v1.notification",
     ACCOUNT_SECRETS = "refmd.v1.account-secrets",
     RECOVERY_BACKUP = "refmd.v1.recovery-backup",
+    WORKSPACE_KEY_V2 = "refmd.v2.workspace-key",
+    GUEST_KEY_V2 = "refmd.v2.guest-key",
+    SCOPED_KEYS_V2 = "refmd.v2.scoped-keys",
+    AUDIT_KEY_V2 = "refmd.v2.audit-key",
+    AUDIT_ENTRY_V2 = "refmd.v2.audit-entry",
+    NOTIFICATION_V2 = "refmd.v2.notification",
+    INVITE_PREVIEW = "refmd.v2.invite-preview",
 });
 
 labels!(derivation: DerivationLabel {
@@ -162,6 +204,13 @@ labels!(derivation: DerivationLabel {
     LINK_ACCESS_TOKEN = "refmd.v1.link-access-token",
     ENROLLMENT_NONCE = "refmd.v1.enrollment-nonce",
     ACCOUNT_PREFERENCES_KEY = "refmd.v1.account-preferences-key",
+    SENDER_KEY_V2 = "refmd.v2.sender-key",
+    WORKSPACE_METADATA_KEY_V2 = "refmd.v2.workspace-metadata-key",
+    CONTENT_KEY_V2 = "refmd.v2.content-key",
+    METADATA_KEY_V2 = "refmd.v2.metadata-key",
+    ATTACHMENT_KEY_V2 = "refmd.v2.attachment-key",
+    COMMENT_KEY_V2 = "refmd.v2.comment-key",
+    PRESENCE_KEY_V2 = "refmd.v2.presence-key",
 });
 
 labels!(hash: HashLabel {
@@ -181,4 +230,14 @@ labels!(hash: HashLabel {
     RESOURCE_KEY_CHECK = "refmd.v1.resource-key-check",
     RESOURCE_KEY_LEAF = "refmd.v1.resource-key-leaf",
     RESOURCE_KEY_NODE = "refmd.v1.resource-key-node",
+    S2S_BODY_HASH = "refmd.v1.s2s-body-hash",
+    AUTHORIZATION_ENTRY_HASH_V2 = "refmd.v2.authorization-entry-hash",
+    WORKSPACE_KEY_ID = "refmd.v2.workspace-key-id",
+    RESOURCE_KEY_ID = "refmd.v2.resource-key-id",
+    AUDIT_KEY_ID = "refmd.v2.audit-key-id",
+    ROLE_ID_V2 = "refmd.v2.role-id",
+    FEDERATED_INVITE_HASH = "refmd.v2.federated-invite-hash",
+    RESOURCE_KEY_LEAF_V2 = "refmd.v2.resource-key-leaf",
+    RESOURCE_KEY_NODE_V2 = "refmd.v2.resource-key-node",
+    FRONTIER_HASH = "refmd.v2.frontier-hash",
 });

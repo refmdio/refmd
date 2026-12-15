@@ -1,0 +1,24 @@
+(*****************************************************************)
+(* Negative control for migration_v1_v2.pv:                      *)
+(* If a migration reused WK_V1 directly as the v2 key instead of *)
+(* generating a fresh WK_V2, an attacker holding WK_V1 decrypts  *)
+(* v2 content encrypted under that reused key.                   *)
+(*****************************************************************)
+
+(* SCENARIO: protocol *)
+(* EXPECT: false *)
+
+free WORKSPACE, RESOURCE, KEY_ID, CERT_S, GENERATION: bitstring.
+free WK_V1: bitstring. (* Known to removed v1 member *)
+free SECRET_V2_PAYLOAD: bitstring [private].
+
+letfun wrapCtx() =
+  refmd_protocol__federation__keys__ResourceKeyWrapContextV2__ResourceKeyWrapContextV2(
+    WORKSPACE, RESOURCE, KEY_ID, KEY_ID).
+
+(* Reusing WK_V1 directly leaks SECRET_V2_PAYLOAD *)
+query attacker(SECRET_V2_PAYLOAD).
+
+process
+  out(c, refmd_protocol__federation__keys__wrap_resource_key_v2(
+    WK_V1, wrapCtx(), SECRET_V2_PAYLOAD, CERT_S, GENERATION))

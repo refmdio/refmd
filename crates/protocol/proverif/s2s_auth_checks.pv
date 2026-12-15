@@ -1,0 +1,43 @@
+(*****************************************************************)
+(* Negative control for s2s_auth.pv:                             *)
+(* Without the per-nonce replay cache restriction, an active     *)
+(* attacker can replay a valid signed S2S request and break      *)
+(* injective agreement.                                          *)
+(*****************************************************************)
+
+(* SCENARIO: protocol *)
+(* EXPECT: false *)
+
+free ORIGIN, DEST_A, KEY_ID, METHOD, PATH_A, BODY_HASH, TS: bitstring.
+free SK_ORIGIN: bitstring [private].
+
+event Sent(bitstring, bitstring, bitstring, bitstring).
+event Accepted(bitstring, bitstring, bitstring, bitstring).
+
+letfun makeReq(dest: bitstring, path: bitstring, nonce: bitstring, bodyHash: bitstring) =
+  refmd_protocol__federation__s2s__S2sRequestToSign__S2sRequestToSign(
+    refmd__signature_suite, KEY_ID, ORIGIN, dest, METHOD, path, TS, nonce, bodyHash).
+
+(* Without replay cache, injective agreement MUST fail (false) *)
+query d: bitstring, p: bitstring, n: bitstring, b: bitstring;
+  inj-event(Accepted(d, p, n, b)) ==> inj-event(Sent(d, p, n, b)).
+
+let OriginServer() =
+  new nonce: bitstring;
+  let req = makeReq(DEST_A, PATH_A, nonce, BODY_HASH) in
+  event Sent(DEST_A, PATH_A, nonce, BODY_HASH);
+  let sig = refmd_protocol__federation__s2s__sign_s2s_request(req, SK_ORIGIN) in
+  out(c, (PATH_A, nonce, BODY_HASH, sig)).
+
+let DestServerNoCache(myName: bitstring, originVk: bitstring) =
+  in(c, (path: bitstring, nonce: bitstring, bodyHash: bitstring, sig: bitstring));
+  let req = makeReq(myName, path, nonce, bodyHash) in
+  let u = refmd_protocol__federation__s2s__verify_s2s_request(
+    req, sig,
+    refmd_protocol__wire__types__SignaturePublicKey__SignaturePublicKey(originVk)) in
+  event Accepted(myName, path, nonce, bodyHash).
+
+process
+  let vk = crypto__vk_of(SK_ORIGIN) in
+  out(c, vk);
+  ( !OriginServer() | !DestServerNoCache(DEST_A, vk) )

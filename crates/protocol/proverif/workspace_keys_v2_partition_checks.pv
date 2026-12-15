@@ -1,0 +1,56 @@
+(*****************************************************************)
+(* Negative control for workspace_keys_v2_partition.pv:          *)
+(* If a client skips checking `workspace_key_id` on an unchained *)
+(* parent key from a compromised branch (WK_B known to M), M can *)
+(* inject a poisoned parent key and trigger VerifiedParent with  *)
+(* an uncommitted key.                                           *)
+(*****************************************************************)
+
+(* SCENARIO: protocol *)
+(* EXPECT: false *)
+
+free WORKSPACE, ACCOUNT_R, ACCOUNT_M, GENERATION: bitstring.
+free CERT_S, CERT_M, SEQ_S, AUTH_0, AUTH_B: bitstring.
+
+free SK_S: bitstring [private].
+free AK_R: bitstring [private].
+free WK_0: bitstring [private].
+free WK_B: bitstring. (* Known to attacker M *)
+
+table committedKey(bitstring, bitstring).
+
+event Committed(bitstring, bitstring).
+event UncheckedParent(bitstring, bitstring).
+
+letfun idCtx0() =
+  refmd_protocol__federation__dag__WorkspaceKeyIdContext__WorkspaceKeyIdContext(
+    WORKSPACE, rust_primitives__hax__array_nil(), rust_primitives__hax__array_nil(), CERT_S).
+
+letfun idCtx1(authP: bitstring, keyP: bitstring) =
+  refmd_protocol__federation__dag__WorkspaceKeyIdContext__WorkspaceKeyIdContext(
+    WORKSPACE,
+    rust_primitives__hax__array_cons(authP, rust_primitives__hax__array_nil()),
+    rust_primitives__hax__array_cons(keyP, rust_primitives__hax__array_nil()),
+    CERT_S).
+
+letfun chainCtx(newId: bitstring, parentId: bitstring) =
+  refmd_protocol__federation__keys__WorkspaceKeyChainContextV2__WorkspaceKeyChainContextV2(
+    WORKSPACE, newId, parentId).
+
+(* Without checking workspace_key_id on unchained parent, attacker can forge p0! *)
+query pId: bitstring, pk: bitstring;
+  event(UncheckedParent(pId, pk)) ==> event(Committed(pId, pk)).
+
+let Run() =
+  let id0 = refmd_protocol__federation__dag__workspace_key_id(idCtx0(), WK_0) in
+  let idB = refmd_protocol__federation__dag__workspace_key_id(idCtx1(AUTH_0, id0), WK_B) in
+  event Committed(id0, WK_0);
+  out(c, (id0, idB));
+  in(c, poisonedChain: bitstring);
+  (* OMITS workspace_key_id check on p0 *)
+  let p0 = refmd_protocol__federation__keys__unchain_workspace_key_v2(
+    WK_B, chainCtx(idB, id0), poisonedChain) in
+  event UncheckedParent(id0, p0).
+
+process
+  Run()

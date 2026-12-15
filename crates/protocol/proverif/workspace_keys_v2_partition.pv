@@ -1,0 +1,172 @@
+(*****************************************************************)
+(* Content-Addressed Key DAG (v2) partition merge & PCS model.   *)
+(*                                                               *)
+(* Bounded 2-parent diamond:                                     *)
+(*   WK_0 (shared by R and M)                                    *)
+(*     ├── WK_A (Alice removes M, rotates; only R gets WK_A)     *)
+(*     └── WK_B (stale partition rotates before seeing removal;  *)
+(*               both R and M get WK_B)                          *)
+(*   WK_M (merge of WK_A & WK_B; delivered ONLY to R; chains     *)
+(*         both WK_A and WK_B under WK_M)                        *)
+(*                                                               *)
+(* Proves:                                                       *)
+(* 1. Reachability: R accepts WK_M and verifies unchained WK_A   *)
+(*    and WK_B against their committed workspace_key_id.         *)
+(* 2. Key-ID commitment: any accepted or unchained key matches   *)
+(*    the key committed to its workspace_key_id.                 *)
+(* 3. Post-compromise secrecy: M learns WK_0 and stale WK_B,     *)
+(*    but NEVER learns WK_A or merged WK_M.                      *)
+(*****************************************************************)
+
+(* SCENARIO: protocol *)
+(* EXPECT: false false false true true true true false false *)
+
+free WORKSPACE, ACCOUNT_R, ACCOUNT_M, GENERATION: bitstring.
+free CERT_S, CERT_M, SEQ_S, AUTH_0, AUTH_A, AUTH_B, AUTH_M: bitstring.
+
+free SK_S: bitstring [private].
+free AK_R: bitstring [private].
+free SK_M: bitstring.
+free AK_M: bitstring.
+
+free WK_0: bitstring [private].
+free WK_A: bitstring [private].
+free WK_B: bitstring [private].
+free WK_M: bitstring [private].
+
+table committedKey(bitstring, bitstring).
+table memberDevice(bitstring).
+
+event Committed(bitstring, bitstring).
+event Accepted(bitstring, bitstring, bitstring).
+event VerifiedParent(bitstring, bitstring, bitstring).
+
+letfun authRef(h: bitstring) =
+  refmd_protocol__federation__dag__AuthorizationRefV2__AuthorizationRefV2(
+    rust_primitives__hax__array_cons(h, rust_primitives__hax__array_nil())).
+
+letfun signer(auth: bitstring) =
+  refmd_protocol__federation__dag__SignerV2__SignerV2(CERT_S, SEQ_S, authRef(auth)).
+
+letfun idCtx0() =
+  refmd_protocol__federation__dag__WorkspaceKeyIdContext__WorkspaceKeyIdContext(
+    WORKSPACE, rust_primitives__hax__array_nil(), rust_primitives__hax__array_nil(), CERT_S).
+
+letfun idCtx1(authP: bitstring, keyP: bitstring) =
+  refmd_protocol__federation__dag__WorkspaceKeyIdContext__WorkspaceKeyIdContext(
+    WORKSPACE,
+    rust_primitives__hax__array_cons(authP, rust_primitives__hax__array_nil()),
+    rust_primitives__hax__array_cons(keyP, rust_primitives__hax__array_nil()),
+    CERT_S).
+
+letfun idCtx2(authA: bitstring, authB: bitstring, keyA: bitstring, keyB: bitstring) =
+  refmd_protocol__federation__dag__WorkspaceKeyIdContext__WorkspaceKeyIdContext(
+    WORKSPACE,
+    rust_primitives__hax__array_cons(authA, rust_primitives__hax__array_cons(authB, rust_primitives__hax__array_nil())),
+    rust_primitives__hax__array_cons(keyA, rust_primitives__hax__array_cons(keyB, rust_primitives__hax__array_nil())),
+    CERT_S).
+
+letfun wkCtx(keyId: bitstring, account: bitstring) =
+  refmd_protocol__federation__keys__WorkspaceKeyContextV2__WorkspaceKeyContextV2(
+    WORKSPACE, keyId, account, GENERATION).
+
+letfun chainCtx(newId: bitstring, parentId: bitstring) =
+  refmd_protocol__federation__keys__WorkspaceKeyChainContextV2__WorkspaceKeyChainContextV2(
+    WORKSPACE, newId, parentId).
+
+(* Reachability *)
+query id: bitstring, k: bitstring; event(Accepted(AUTH_M, id, k)).
+query pId: bitstring, pk: bitstring; event(VerifiedParent(AUTH_M, pId, pk)).
+query id: bitstring, k: bitstring; event(Accepted(AUTH_A, id, k)).
+
+(* Key-ID Commitment for deliveries and multi-parent unchaining *)
+query auth: bitstring, id: bitstring, k: bitstring;
+  event(Accepted(auth, id, k)) ==> event(Committed(id, k)).
+query auth: bitstring, pId: bitstring, pk: bitstring;
+  event(VerifiedParent(auth, pId, pk)) ==> event(Committed(pId, pk)).
+
+(* Post-Compromise Secrecy: M never obtains WK_A or merged WK_M *)
+query attacker(WK_A).
+query attacker(WK_M).
+
+(* Sanity: M did obtain pre-removal WK_0 and stale-branch WK_B *)
+query attacker(WK_0).
+query attacker(WK_B).
+
+let Deliver(auth: bitstring, keyId: bitstring, key: bitstring, account: bitstring, pk: bitstring) =
+  out(c, refmd_protocol__federation__keys__deliver_workspace_key_v2(
+    wkCtx(keyId, account), key,
+    refmd_protocol__wire__types__KemPublicKey__KemPublicKey(pk),
+    signer(auth), SK_S)).
+
+let SetupAndMerge() =
+  let id0 = refmd_protocol__federation__dag__workspace_key_id(idCtx0(), WK_0) in
+  let idA = refmd_protocol__federation__dag__workspace_key_id(idCtx1(AUTH_0, id0), WK_A) in
+  let idB = refmd_protocol__federation__dag__workspace_key_id(idCtx1(AUTH_0, id0), WK_B) in
+  let idM = refmd_protocol__federation__dag__workspace_key_id(idCtx2(AUTH_A, AUTH_B, idA, idB), WK_M) in
+  event Committed(id0, WK_0);
+  event Committed(idA, WK_A);
+  event Committed(idB, WK_B);
+  event Committed(idM, WK_M);
+  insert committedKey(AUTH_0, id0);
+  insert committedKey(AUTH_A, idA);
+  insert committedKey(AUTH_B, idB);
+  insert committedKey(AUTH_M, idM);
+  (
+    (* WK_0 delivered to R and M *)
+    Deliver(AUTH_0, id0, WK_0, ACCOUNT_R, crypto__kem_pk(AK_R))
+  | Deliver(AUTH_0, id0, WK_0, ACCOUNT_M, crypto__kem_pk(AK_M))
+  | (* Partition A: M removed; WK_A delivered only to R *)
+    Deliver(AUTH_A, idA, WK_A, ACCOUNT_R, crypto__kem_pk(AK_R))
+  | out(c, refmd_protocol__federation__keys__chain_workspace_key_v2(
+      WK_A, chainCtx(idA, id0), WK_0, CERT_S, GENERATION))
+  | (* Partition B (stale): WK_B delivered to R and M *)
+    Deliver(AUTH_B, idB, WK_B, ACCOUNT_R, crypto__kem_pk(AK_R))
+  | Deliver(AUTH_B, idB, WK_B, ACCOUNT_M, crypto__kem_pk(AK_M))
+  | out(c, refmd_protocol__federation__keys__chain_workspace_key_v2(
+      WK_B, chainCtx(idB, id0), WK_0, CERT_S, GENERATION))
+  | (* Merge: WK_M delivered ONLY to R; chains BOTH WK_A and WK_B *)
+    Deliver(AUTH_M, idM, WK_M, ACCOUNT_R, crypto__kem_pk(AK_R))
+  | out(c, refmd_protocol__federation__keys__chain_workspace_key_v2(
+      WK_M, chainCtx(idM, idA), WK_A, CERT_S, GENERATION))
+  | out(c, refmd_protocol__federation__keys__chain_workspace_key_v2(
+      WK_M, chainCtx(idM, idB), WK_B, CERT_S, GENERATION))
+  ).
+
+let Recipient() =
+  get committedKey(=AUTH_0, id0) in
+  get committedKey(=AUTH_A, idA) in
+  get committedKey(=AUTH_B, idB) in
+  get committedKey(=AUTH_M, idM) in
+  get memberDevice(vk) in
+  (
+    (* Accept WK_A *)
+    in(c, delA: bitstring);
+    let kA = refmd_protocol__federation__keys__open_workspace_key_v2(
+      delA, wkCtx(idA, ACCOUNT_R), idCtx1(AUTH_0, id0),
+      refmd_protocol__wire__types__SignaturePublicKey__SignaturePublicKey(vk), AK_R) in
+    event Accepted(AUTH_A, idA, kA)
+  |
+    (* Accept WK_M and verify BOTH unchained parents against committed key_ids *)
+    in(c, delM: bitstring);
+    let kM = refmd_protocol__federation__keys__open_workspace_key_v2(
+      delM, wkCtx(idM, ACCOUNT_R), idCtx2(AUTH_A, AUTH_B, idA, idB),
+      refmd_protocol__wire__types__SignaturePublicKey__SignaturePublicKey(vk), AK_R) in
+    event Accepted(AUTH_M, idM, kM);
+    in(c, chainA: bitstring);
+    let pA = refmd_protocol__federation__keys__unchain_workspace_key_v2(
+      kM, chainCtx(idM, idA), chainA) in
+    if refmd_protocol__federation__dag__workspace_key_id(idCtx1(AUTH_0, id0), pA) = idA then
+    event VerifiedParent(AUTH_M, idA, pA);
+    in(c, chainB: bitstring);
+    let pB = refmd_protocol__federation__keys__unchain_workspace_key_v2(
+      kM, chainCtx(idM, idB), chainB) in
+    if refmd_protocol__federation__dag__workspace_key_id(idCtx1(AUTH_0, id0), pB) = idB then
+    event VerifiedParent(AUTH_M, idB, pB)
+  ).
+
+process
+  insert memberDevice(crypto__vk_of(SK_S));
+  insert memberDevice(crypto__vk_of(SK_M));
+  out(c, crypto__kem_pk(AK_R));
+  ( SetupAndMerge() | !Recipient() )

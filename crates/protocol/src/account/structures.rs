@@ -29,6 +29,7 @@ pub enum AccountRecordBody {
     DeviceRevocation(DeviceRevocation),
     AccountEncryptionKey(KeyRecord),
     RecoveryKey(KeyRecord),
+    HomeServer(HomeServerRecord),
 }
 
 /// `AccountRecord`.
@@ -87,6 +88,14 @@ pub struct KeyRecord {
     pub key: KemPublicKey,
 }
 
+/// `HomeServerRecord`: declares the canonical server name hosting this account
+/// for federated discovery and routing (signed by the account's
+/// `certification_key` under `refmd.v1.home-server`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HomeServerRecord {
+    pub server_name: Vec<u8>,
+}
+
 /// The account record hash, *Hash(`refmd.v1.account-record-hash`,
 /// `AccountRecord`)*. It is also the device certificate hash of a device
 /// certificate record.
@@ -130,6 +139,10 @@ impl Encode for AccountRecordContent {
                 writer.u16(5);
                 body.encode(writer);
             }
+            AccountRecordBody::HomeServer(body) => {
+                writer.u16(6);
+                body.encode(writer);
+            }
         }
     }
 }
@@ -150,6 +163,7 @@ impl Decode for AccountRecordContent {
             3 => AccountRecordBody::DeviceRevocation(DeviceRevocation::decode(reader)?),
             4 => AccountRecordBody::AccountEncryptionKey(KeyRecord::decode(reader)?),
             5 => AccountRecordBody::RecoveryKey(KeyRecord::decode(reader)?),
+            6 => AccountRecordBody::HomeServer(HomeServerRecord::decode(reader)?),
             other => return Err(Error::InvalidEnumeration(other)),
         };
         Ok(Self {
@@ -264,5 +278,21 @@ impl Decode for KeyRecord {
             generation: reader.u32()?,
             key: KemPublicKey::decode(reader)?,
         })
+    }
+}
+
+impl Encode for HomeServerRecord {
+    fn encode(&self, writer: &mut Writer) {
+        writer.opaque(255, &self.server_name);
+    }
+}
+
+impl Decode for HomeServerRecord {
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, Error> {
+        let server_name = reader.opaque(1, 255)?.to_vec();
+        if !crate::federation::is_valid_server_name(&server_name) {
+            return Err(Error::InvalidValue);
+        }
+        Ok(Self { server_name })
     }
 }
