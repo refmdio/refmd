@@ -10,6 +10,7 @@ impl<B: Hooks> Focusable for Workbench<B> {
 
 impl<B: Hooks> Render for Workbench<B> {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.materialize_workspace_layout(window, cx);
         if self.shell.right_open {
             B::prepare_side_views(self, window, cx);
         }

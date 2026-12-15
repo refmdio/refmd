@@ -120,16 +120,26 @@ impl<B: Hooks> Workbench<B> {
             .into_iter()
             .filter_map(|(pane, _, tab)| Some((pane, tab.plugin_view.clone()?)))
             .collect();
-        self.plugins.tab_views.retain(|(pane, plugin, view), _| {
-            shown
-                .iter()
-                .any(|(open, tab)| open == pane && &tab.plugin == plugin && &tab.view == view)
-        });
         let Some(host) = self.plugin_host() else {
+            self.plugins.tab_views.clear();
+            self.plugins.side_view = None;
+            self.plugins.left_view = None;
             return;
         };
         let offered = own_views(&enabled(host.as_ref()));
         let viewers = super::attachment_viewers(&enabled(host.as_ref()));
+        self.plugins.tab_views.retain(|(pane, plugin, view), _| {
+            shown.iter().any(|(open, tab)| {
+                open == pane
+                    && &tab.plugin == plugin
+                    && &tab.view == view
+                    && if tab.attachment.is_some() {
+                        viewers.iter().any(|v| &v.plugin == plugin && &v.id == view)
+                    } else {
+                        offered.iter().any(|o| &o.plugin == plugin && &o.id == view)
+                    }
+            })
+        });
         for (pane, tab) in shown {
             let key = (pane, tab.plugin.clone(), tab.view.clone());
             if self.plugins.tab_views.contains_key(&key) {

@@ -12,8 +12,17 @@ use crate::shared::rendered::RenderedEditor;
 use crate::shared::workbench::{Hooks, Workbench};
 
 impl<B: Hooks> Workbench<B> {
-    /// Saves the layout after a short pause.
+    /// Saves the layout and per-workspace layouts after a short pause.
     pub(crate) fn layout_changed(&mut self, cx: &mut Context<Self>) {
+        if let Some(ws) = self.workspace {
+            let mut current = self.editing.layout.clone();
+            current.retain_workspace(ws);
+            if current.is_empty() {
+                self.editing.workspace_layouts.remove(&ws);
+            } else {
+                self.editing.workspace_layouts.insert(ws, current);
+            }
+        }
         if !self.editing.layout_loaded {
             return;
         }
@@ -24,6 +33,11 @@ impl<B: Hooks> Workbench<B> {
                     .backend
                     .set_setting(layout::SETTING, this.editing.layout.to_json());
                 crate::shared::backend::settle(this, cx, reply, |_, _, _| {});
+                let ws_reply = this.backend.set_setting(
+                    layout::WORKSPACE_LAYOUTS_SETTING,
+                    layout::workspace_layouts_to_json(&this.editing.workspace_layouts),
+                );
+                crate::shared::backend::settle(this, cx, ws_reply, |_, _, _| {});
             })
             .ok();
         }));
@@ -129,10 +143,11 @@ impl<B: Hooks> Workbench<B> {
             .iter()
             .copied()
             .filter(|workspace| {
-                self.editing.layout.tabs().iter().any(|(_, _, tab)| {
-                    tab.document()
-                        .is_some_and(|(tab_workspace, _)| tab_workspace == *workspace)
-                })
+                self.editing.workspace_layouts.contains_key(workspace)
+                    || self.editing.layout.tabs().iter().any(|(_, _, tab)| {
+                        tab.document()
+                            .is_some_and(|(tab_workspace, _)| tab_workspace == *workspace)
+                    })
             })
             .collect();
         if changed.is_empty() {
@@ -143,6 +158,14 @@ impl<B: Hooks> Workbench<B> {
             let Ok(workspaces) = result else {
                 return;
             };
+            let mut removed_saved = false;
+            for workspace in &changed {
+                if !workspaces.iter().any(|ws| ws.workspace == *workspace)
+                    && this.editing.workspace_layouts.remove(workspace).is_some()
+                {
+                    removed_saved = true;
+                }
+            }
             let lost: Vec<(PaneId, usize)> = this
                 .editing
                 .layout
@@ -160,6 +183,9 @@ impl<B: Hooks> Workbench<B> {
                 .collect();
             for (pane, index) in lost.into_iter().rev() {
                 this.close_tab(pane, index, window, cx);
+            }
+            if removed_saved {
+                this.layout_changed(cx);
             }
         });
     }

@@ -599,10 +599,11 @@ impl<B: Hooks> Workbench<B> {
                                 .truncate()
                                 .child(title)
                                 .on_click(cx.listener(move |this, _, window, cx| {
-                                    if this.workspace != Some(ws) {
-                                        this.select_workspace(ws, cx);
+                                    if this.workspace == Some(ws) {
+                                        this.open_document(res, window, cx);
+                                    } else {
+                                        this.open_item(ws, res, window, cx);
                                     }
-                                    this.open_document(res, window, cx);
                                 })),
                         )
                         .child(

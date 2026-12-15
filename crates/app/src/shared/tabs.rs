@@ -55,6 +55,14 @@ pub struct OpenTab<B: Hooks> {
 /// The state of tabs, panes, commands, and presence in a workbench.
 pub struct Editing<B: Hooks> {
     pub layout: Layout,
+    /// Saved tab layouts remembered per workspace so switching workspaces
+    /// cleanly closes the previous workspace's open state and restores the
+    /// target workspace's tabs when returning.
+    pub(crate) workspace_layouts: BTreeMap<ItemId, Layout>,
+    /// Whether `layout` was swapped without a window handle and needs its
+    /// editors/title synced on the next frame (or immediately when a window is
+    /// available).
+    pub(crate) pending_layout_sync: bool,
     /// The sizes of the panes of each split, by the split's key, so that
     /// commands can resize them as dragging their dividers does.
     splits: std::cell::RefCell<BTreeMap<u64, Entity<ResizableState>>>,
@@ -101,6 +109,8 @@ impl<B: Hooks> Default for Editing<B> {
     fn default() -> Self {
         Self {
             layout: Layout::default(),
+            workspace_layouts: BTreeMap::new(),
+            pending_layout_sync: false,
             splits: Default::default(),
             open: BTreeMap::new(),
             keymap: Keymap::default(),
@@ -149,38 +159,61 @@ impl<B: Hooks> Workbench<B> {
                 cx.refresh_windows();
             }
         });
-        let reply = self.backend.setting(layout::SETTING);
-        settle_in(self, window, cx, reply, |this, result, window, cx| {
-            if let Ok(Some(text)) = result
-                && let Some(stored) = Layout::from_json(&text)
-                // Nothing was opened before it arrived.
-                && this
-                    .editing
-                    .layout
-                    .tabs()
-                    .iter()
-                    .all(|(_, _, tab)| tab.is_blank())
-            {
-                this.editing.layout = stored;
-                let tabs: Vec<(PaneId, Tab)> = this
-                    .editing
-                    .layout
-                    .tabs()
-                    .into_iter()
-                    .map(|(pane, _, tab)| (pane, tab.clone()))
-                    .collect();
-                for (pane, tab) in tabs {
-                    this.ensure_tab(pane, &tab, window, cx);
+        let ws_layouts_reply = self.backend.setting(layout::WORKSPACE_LAYOUTS_SETTING);
+        settle_in(
+            self,
+            window,
+            cx,
+            ws_layouts_reply,
+            |this, result, window, cx| {
+                if let Ok(Some(text)) = result {
+                    for (ws, mut stored) in layout::workspace_layouts_from_json(&text) {
+                        stored.retain_workspace(ws);
+                        if !stored.is_empty() {
+                            this.editing.workspace_layouts.entry(ws).or_insert(stored);
+                        }
+                    }
                 }
-                this.sync_editor(window, cx);
-                // Tabs opened before their workspace's documents were listed
-                // learn their titles and types, such as a journal's, which
-                // shows in its plugin's view.
-                this.check_open_documents(window, cx);
-            }
-            this.editing.layout_loaded = true;
-            cx.notify();
-        });
+                let reply = this.backend.setting(layout::SETTING);
+                settle_in(this, window, cx, reply, |this, result, window, cx| {
+                    if let Ok(Some(text)) = result
+                        && let Some(mut stored) = Layout::from_json(&text)
+                        // Nothing was opened before it arrived.
+                        && this.editing.layout.is_empty()
+                    {
+                        let target_ws = stored
+                            .active_tab()
+                            .and_then(Tab::document)
+                            .map(|(ws, _)| ws)
+                            .or(this.workspace);
+                        let allowed = !this.workspace_chosen || target_ws == this.workspace;
+                        if allowed {
+                            if let Some(ws) = target_ws {
+                                stored.retain_workspace(ws);
+                            }
+                            this.editing.layout = stored;
+                            let tabs: Vec<(PaneId, Tab)> = this
+                                .editing
+                                .layout
+                                .tabs()
+                                .into_iter()
+                                .map(|(pane, _, tab)| (pane, tab.clone()))
+                                .collect();
+                            for (pane, tab) in tabs {
+                                this.ensure_tab(pane, &tab, window, cx);
+                            }
+                            this.sync_editor(window, cx);
+                            // Tabs opened before their workspace's documents were listed
+                            // learn their titles and types, such as a journal's, which
+                            // shows in its plugin's view.
+                            this.check_open_documents(window, cx);
+                        }
+                    }
+                    this.editing.layout_loaded = true;
+                    cx.notify();
+                });
+            },
+        );
 
         if let Some(mut updates) = self.backend.take_presence() {
             let task = cx.spawn_in(window, async move |this, cx| {
@@ -213,6 +246,96 @@ impl<B: Hooks> Workbench<B> {
     #[cfg(test)]
     pub fn layout(&self) -> &Layout {
         &self.editing.layout
+    }
+
+    /// Saved layouts remembered for inactive workspaces.
+    #[cfg(test)]
+    pub fn saved_workspace_layout(&self, workspace: ItemId) -> Option<&Layout> {
+        self.editing.workspace_layouts.get(&workspace)
+    }
+
+    /// Saves and closes all live editors/presence from `from`, stores `from`'s
+    /// tab layout when `save_from` is true, and loads `to`'s remembered layout
+    /// (or a clean empty layout if none was saved).
+    pub(crate) fn switch_workspace_layout(
+        &mut self,
+        from: Option<ItemId>,
+        to: Option<ItemId>,
+        save_from: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let open_tabs: Vec<(TabKey, OpenTab<B>)> =
+            std::mem::take(&mut self.editing.open).into_iter().collect();
+        let mut closed_docs = std::collections::BTreeSet::new();
+        for (key, open) in open_tabs {
+            open.editor.update(cx, |editor, cx| editor.save_now(cx));
+            closed_docs.insert((key.1, key.2));
+        }
+        for (ws, res) in closed_docs {
+            self.backend.close_presence(ws, res);
+            self.editing.peers.forget((ws, res));
+        }
+
+        let mut prev_layout = std::mem::take(&mut self.editing.layout);
+        if let Some(prev) = from {
+            if save_from {
+                prev_layout.retain_workspace(prev);
+                if !prev_layout.is_empty() {
+                    self.editing.workspace_layouts.insert(prev, prev_layout);
+                } else {
+                    self.editing.workspace_layouts.remove(&prev);
+                }
+            } else {
+                self.editing.workspace_layouts.remove(&prev);
+            }
+        }
+
+        self.editor = None;
+        self.editing.splits.borrow_mut().clear();
+        self.editing.sent = None;
+        self.editing.send = None;
+        self.editing.marks.clear();
+        self.editing.scrolled.clear();
+        self.editing.new_tab = false;
+        self.editing.no_auto_split = false;
+
+        if let Some(next) = to
+            && let Some(mut saved) = self.editing.workspace_layouts.get(&next).cloned()
+        {
+            saved.retain_workspace(next);
+            self.editing.layout = saved;
+        } else {
+            self.editing.layout = Layout::default();
+        }
+        self.editing.pending_layout_sync = true;
+    }
+
+    /// Creates editors and syncs window chrome for a layout swapped in during
+    /// workspace switching.
+    pub(crate) fn materialize_workspace_layout(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.editing.pending_layout_sync {
+            return;
+        }
+        self.editing.pending_layout_sync = false;
+        let tabs: Vec<(PaneId, Tab)> = self
+            .editing
+            .layout
+            .tabs()
+            .into_iter()
+            .map(|(pane, _, tab)| (pane, tab.clone()))
+            .collect();
+        for (pane, tab) in tabs {
+            self.ensure_tab(pane, &tab, window, cx);
+        }
+        self.sync_editor(window, cx);
+        if self.editor.is_none() {
+            self.plugins_follow_document(false, window, cx);
+        }
+        self.check_open_documents(window, cx);
     }
 
     /// The editors of the tab shown in the focused pane.
@@ -929,6 +1052,7 @@ impl<B: Hooks> Workbench<B> {
                 self.workspace_chosen = true;
                 if self.workspace != Some(workspace) {
                     self.workspace = Some(workspace);
+                    self.apply_active_workspace_plugins(cx);
                     self.refresh_lists(cx);
                 }
             }

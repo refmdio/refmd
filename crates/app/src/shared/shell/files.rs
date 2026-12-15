@@ -707,9 +707,11 @@ impl<B: Hooks> Workbench<B> {
                     popup = popup.item(
                         PopupMenuItem::new(label)
                             .checked(selected == Some(id))
-                            .on_click(move |_, _, cx| {
-                                this.update(cx, |this, cx| this.select_workspace(id, cx))
-                                    .ok();
+                            .on_click(move |_, window, cx| {
+                                this.update(cx, |this, cx| {
+                                    this.select_workspace_in(id, window, cx)
+                                })
+                                .ok();
                             }),
                     );
                 }

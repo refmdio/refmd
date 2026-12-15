@@ -244,7 +244,13 @@ fn tabs_of_a_lost_workspace_close(cx: &mut TestAppContext) {
         let (workspace, document) = (*workspace, *document);
         cx.update_window(handle, |_, window, cx| {
             workbench.update(cx, |workbench, cx| {
-                workbench.select_workspace(workspace.into(), cx);
+                workbench.select_workspace_in(workspace.into(), window, cx);
+            })
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            workbench.update(cx, |workbench, cx| {
                 workbench.open_in_new_tab(document.into(), window, cx)
             })
         })
@@ -262,9 +268,27 @@ fn tabs_of_a_lost_workspace_close(cx: &mut TestAppContext) {
                 .collect()
         })
     };
-    assert_eq!(open(cx).len(), 2);
-
     let team = documents[0].0;
+    let other = documents[1].0;
+    // Switching to "Other" closed "Team"'s live tab and saved its layout per workspace.
+    assert_eq!(open(cx), vec![crate::shared::ItemId::from(other)]);
+    assert!(cx.read(|cx| {
+        workbench
+            .read(cx)
+            .saved_workspace_layout(team.into())
+            .is_some()
+    }));
+
+    // Switch back to "Team" (restoring its tab), then remove Bob from "Team".
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |workbench, cx| {
+            workbench.select_workspace_in(team.into(), window, cx);
+        })
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(open(cx), vec![crate::shared::ItemId::from(team)]);
+
     alice
         .lock()
         .unwrap()
@@ -288,5 +312,14 @@ fn tabs_of_a_lost_workspace_close(cx: &mut TestAppContext) {
     })
     .unwrap();
     cx.run_until_parked();
-    assert_eq!(open(cx), vec![crate::shared::ItemId::from(documents[1].0)]);
+    cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(open(cx), vec![crate::shared::ItemId::from(other)]);
+    assert!(cx.read(|cx| {
+        workbench
+            .read(cx)
+            .saved_workspace_layout(team.into())
+            .is_none()
+    }));
 }

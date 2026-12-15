@@ -278,18 +278,27 @@ pub fn open_notifications_dialog<B: Manage + Hooks>(
             .map(ItemId);
         match (ws, res) {
             (Some(workspace), Some(resource)) => {
-                this.select_workspace(workspace, cx);
+                this.select_workspace_in(workspace, window, cx);
                 if resource != workspace {
-                    // The documents of the workspace, then the document
-                    // with its comments.
-                    cx.spawn_in(window, async move |this, cx| {
-                        this.update_in(cx, |this, window, cx| {
-                            this.open_document(resource, window, cx);
-                            this.show_comments(window, cx);
-                        })
-                        .ok();
-                    })
-                    .detach();
+                    let reply = this.backend.documents(workspace);
+                    crate::shared::backend::settle_in(
+                        this,
+                        window,
+                        cx,
+                        reply,
+                        move |this, result, window, cx| {
+                            if this.workspace != Some(workspace) {
+                                return;
+                            }
+                            if let Ok(documents) = result {
+                                this.documents = documents;
+                            }
+                            if this.documents.iter().any(|d| d.resource == resource) {
+                                this.open_document(resource, window, cx);
+                                this.show_comments(window, cx);
+                            }
+                        },
+                    );
                 }
             }
             // The workspace is gone; the notice is all there is.

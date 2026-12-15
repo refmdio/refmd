@@ -496,7 +496,7 @@ impl<B: Hooks> Workbench<B> {
                     window.close_all_dialogs(cx);
                 }
                 if self.workspaces.iter().any(|w| w.workspace == workspace) {
-                    self.select_workspace(workspace, cx);
+                    self.select_workspace_in(workspace, window, cx);
                 }
             }
             AppRoute::Home => {
@@ -552,7 +552,7 @@ impl<B: Hooks> Workbench<B> {
             }
             AppRoute::Workspace(workspace) => {
                 if self.workspaces.iter().any(|w| w.workspace == workspace) {
-                    self.select_workspace(workspace, cx);
+                    self.select_workspace_in(workspace, window, cx);
                 }
             }
             AppRoute::Settings(page) => {
@@ -1054,12 +1054,28 @@ impl<B: Hooks> Workbench<B> {
                 let workspaces = this.workspaces.clone();
                 view.update(cx, |view, cx| view.set_workspaces(workspaces, cx));
             }
-            let needs_default = this
-                .workspace
+            let previous = this.workspace;
+            let needs_default = previous
                 .is_none_or(|selected| !this.workspaces.iter().any(|w| w.workspace == selected));
             let preferred = default_workspace(&this.workspaces);
-            if needs_default || (!this.workspace_chosen && preferred != this.workspace) {
-                this.workspace = preferred;
+            if needs_default || (!this.workspace_chosen && preferred != previous) {
+                if previous.is_some() {
+                    let save_previous = !needs_default;
+                    this.transition_workspace(preferred, save_previous, cx);
+                } else {
+                    this.workspace = preferred;
+                    if let Some(ws) = preferred
+                        && this.editing.layout.is_empty()
+                        && let Some(mut saved) = this.editing.workspace_layouts.get(&ws).cloned()
+                    {
+                        saved.retain_workspace(ws);
+                        if !saved.is_empty() {
+                            this.editing.layout = saved;
+                            this.editing.pending_layout_sync = true;
+                        }
+                    }
+                    this.apply_active_workspace_plugins(cx);
+                }
             }
             // Load E2EE-synced shared plugins for all known workspaces so active
             // workspace switching and new-workspace recommendations stay fresh.
@@ -1132,16 +1148,86 @@ impl<B: Hooks> Workbench<B> {
         });
     }
 
+    /// Tears down open state from the previous workspace, optionally remembers
+    /// its tab layout, and switches to `next` (restoring `next`'s remembered
+    /// tab layout, or starting from a clean empty tab).
+    pub(crate) fn transition_workspace(
+        &mut self,
+        next: Option<ItemId>,
+        save_previous: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let previous = self.workspace;
+        if previous == next {
+            return;
+        }
+        self.switch_workspace_layout(previous, next, save_previous, cx);
+        self.workspace = next;
+        self.layout_changed(cx);
+        self.documents.clear();
+        self.documents_loaded = false;
+        self.folder = None;
+        self.place = Place::Nothing;
+        self.link_preview = None;
+        self.pending_open = None;
+        self.pending_plugin_attach = None;
+        self.nvim.config_editor = None;
+        self.document_tree.update(cx, |tree, _| tree.cursor = None);
+        self.shell.sharing = None;
+        self.shell.share_open = false;
+        self.shell.share_aside = false;
+        self.panels.share = None;
+        self.shell.details = None;
+        self.shell.comments = None;
+        self.shell.renaming = None;
+        self.shell.drop = None;
+        self.shell.mobile_sheet = super::shell::MobileSheet::None;
+        self.clear_plugin_workspace_state(next);
+        self.apply_active_workspace_plugins(cx);
+        let own = self.own_views();
+        if self.shell.left == super::shell::LeftView::Plugin
+            && !self.shell.left_plugin.as_ref().is_some_and(|(p, v)| {
+                own.iter()
+                    .any(|item| item.left && item.plugin == *p && item.id == *v)
+            })
+        {
+            self.shell.left = super::shell::LeftView::Files;
+            self.shell.left_plugin = None;
+        }
+        if self.shell.right == super::shell::RightView::Plugin
+            && !self.shell.right_plugin.as_ref().is_some_and(|(p, v)| {
+                own.iter()
+                    .any(|item| item.sidebar && item.plugin == *p && item.id == *v)
+            })
+        {
+            self.shell.right = super::shell::RightView::Outline;
+            self.shell.right_plugin = None;
+        }
+        cx.notify();
+    }
+
     pub fn select_workspace(&mut self, workspace: ItemId, cx: &mut Context<Self>) {
         self.workspace_chosen = true;
         if self.workspace != Some(workspace) {
-            self.save_editor(cx);
-            self.workspace = Some(workspace);
-            self.folder = None;
-            self.place = Place::Nothing;
-            self.apply_active_workspace_plugins(cx);
+            self.transition_workspace(Some(workspace), true, cx);
         }
         self.refresh_lists(cx);
+    }
+
+    /// Switches to `workspace` and immediately materializes its remembered tab
+    /// layout, window title, and keyboard focus.
+    pub fn select_workspace_in(
+        &mut self,
+        workspace: ItemId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let switched = self.workspace != Some(workspace);
+        self.select_workspace(workspace, cx);
+        if switched {
+            self.materialize_workspace_layout(window, cx);
+            self.focus_active(window, cx);
+        }
     }
 
     pub fn save_editor(&mut self, cx: &mut Context<Self>) {
@@ -1171,6 +1257,7 @@ impl<B: Hooks> Workbench<B> {
             cx.notify();
             return;
         }
+        self.materialize_workspace_layout(window, cx);
         self.save_editor(cx);
         self.place = Place::Nothing;
         self.folder = document.parent;
@@ -1194,7 +1281,7 @@ impl<B: Hooks> Workbench<B> {
             crate::shared::workbench::notify(window, tr("links.unavailable"), cx);
             return;
         }
-        self.select_workspace(workspace, cx);
+        self.select_workspace_in(workspace, window, cx);
         let reply = self.backend.documents(workspace);
         settle_in(self, window, cx, reply, move |this, result, window, cx| {
             if this.workspace != Some(workspace) {
@@ -1218,7 +1305,7 @@ impl<B: Hooks> Workbench<B> {
         cx: &mut Context<Self>,
     ) {
         let workspace = hit.workspace;
-        self.select_workspace(workspace, cx);
+        self.select_workspace_in(workspace, window, cx);
         self.search
             .update(cx, |search, cx| search.set_value("", window, cx));
         self.results.clear();

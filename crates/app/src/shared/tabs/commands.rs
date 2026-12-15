@@ -603,7 +603,7 @@ impl<B: Hooks> Workbench<B> {
             tr("command.switch_workspace"),
             tr("tabs.type_workspace"),
             entries,
-            Rc::new(|this, workspace, _, cx| this.select_workspace(workspace, cx)),
+            Rc::new(|this, workspace, window, cx| this.select_workspace_in(workspace, window, cx)),
             window,
             cx,
         );

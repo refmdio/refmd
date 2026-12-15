@@ -4185,3 +4185,120 @@ fn the_title_is_in_the_tab_and_the_folders_in_the_header(cx: &mut TestAppContext
     })
     .unwrap();
 }
+
+/// Switching workspaces closes the previous workspace's open documents,
+/// overlays, and sidebar details so nothing leaks across workspaces, while
+/// remembering each workspace's tab layout when switching back.
+#[gpui_kit::test]
+fn switching_workspace_isolates_open_state_and_restores_per_workspace_tabs(
+    cx: &mut TestAppContext,
+) {
+    use refmd_engine::document::KIND_MARKDOWN;
+
+    init(cx);
+    let (backend, engine) = local_backend();
+    let (ws_a, doc_a, ws_b, doc_b) = {
+        let mut eng = engine.lock().unwrap();
+        let ws_a = eng.create_workspace("Alpha", 2).unwrap();
+        let doc_a = eng
+            .create_document(ws_a, "Alpha Note", KIND_MARKDOWN, None, 3)
+            .unwrap();
+        let ws_b = eng.create_workspace("Beta", 4).unwrap();
+        let doc_b = eng
+            .create_document(ws_b, "Beta Note", KIND_MARKDOWN, None, 5)
+            .unwrap();
+        (ws_a, doc_a, ws_b, doc_b)
+    };
+    backend.changed();
+
+    let (handle, workbench) = {
+        crate::shared::open_test_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| Workbench::new(backend.clone(), window, cx))
+        })
+        .expect("open test window")
+    };
+    cx.run_until_parked();
+
+    // Open Alpha's document, right sidebar details/comments, and share popover.
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |wb, cx| {
+            wb.select_workspace_in(ws_a.into(), window, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |wb, cx| {
+            wb.open_document(doc_a.into(), window, cx);
+            wb.show_comments(window, cx);
+            wb.open_share((ws_a.into(), doc_a.into()), cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+        .unwrap();
+
+    cx.read(|cx| {
+        let wb = workbench.read(cx);
+        assert!(wb.editor().is_some());
+        assert!(wb.shell.share_open);
+        assert!(wb.comments_view().is_some());
+    });
+
+    // Switch to Beta: nothing from Alpha remains open; Beta starts clean.
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |wb, cx| {
+            wb.select_workspace_in(ws_b.into(), window, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+        .unwrap();
+
+    cx.read(|cx| {
+        let wb = workbench.read(cx);
+        assert_eq!(wb.selected_workspace(), Some(ws_b.into()));
+        assert!(wb.editor().is_none(), "Alpha's editor must be closed");
+        assert!(
+            wb.layout().is_empty(),
+            "Beta has no remembered tabs yet and should show a clean empty tab"
+        );
+        assert!(!wb.shell.share_open, "Alpha's share popover must close");
+        assert!(wb.shell.sharing.is_none());
+        assert!(wb.shell.details.is_none());
+        assert!(wb.comments_view().is_none());
+        assert!(wb.saved_workspace_layout(ws_a.into()).is_some());
+    });
+
+    // Open Beta's document, then switch back to Alpha: Alpha's tab returns,
+    // and Beta's document is no longer open.
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |wb, cx| {
+            wb.open_document(doc_b.into(), window, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |wb, cx| {
+            wb.select_workspace_in(ws_a.into(), window, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+        .unwrap();
+
+    cx.read(|cx| {
+        let wb = workbench.read(cx);
+        assert_eq!(wb.selected_workspace(), Some(ws_a.into()));
+        assert_eq!(
+            wb.layout().active_tab().and_then(|t| t.document()),
+            Some((ws_a.into(), doc_a.into()))
+        );
+        assert!(wb.editor().is_some());
+        assert!(wb.saved_workspace_layout(ws_b.into()).is_some());
+    });
+}

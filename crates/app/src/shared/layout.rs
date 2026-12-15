@@ -10,9 +10,15 @@ use super::model::ItemId;
 /// The name of the device setting that holds the layout.
 pub const SETTING: &str = "layout";
 
+/// The name of the device setting that holds per-workspace layouts.
+pub const WORKSPACE_LAYOUTS_SETTING: &str = "workspace_layouts";
+
 /// The version of the stored layout; a layout of another version is not
 /// read, and the window starts with an empty pane.
 const VERSION: u64 = 2;
+
+/// The version of the stored per-workspace layout map.
+const WORKSPACE_LAYOUTS_VERSION: u64 = 1;
 
 /// How a tab shows its document.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -747,8 +753,12 @@ impl Layout {
         visit(&mut self.root, document, title);
     }
 
-    /// Closes the tabs of documents that no longer exist.
-    #[cfg(test)]
+    /// Whether this layout has only a single pane with blank tabs.
+    pub fn is_empty(&self) -> bool {
+        self.panes().len() == 1 && self.tabs().iter().all(|(_, _, tab)| tab.is_blank())
+    }
+
+    /// Closes tabs that do not satisfy `keep`.
     pub fn retain(&mut self, keep: impl Fn(&Tab) -> bool) {
         let closing: Vec<(PaneId, usize)> = self
             .tabs()
@@ -761,8 +771,43 @@ impl Layout {
         }
     }
 
-    /// The layout as stored in the device setting.
-    pub fn to_json(&self) -> String {
+    /// Keeps only tabs belonging to `workspace` (plus blank tabs and
+    /// workspace-scoped plugin tabs that are not bound to another workspace's
+    /// attachment), and strips cross-workspace back/forward history.
+    pub fn retain_workspace(&mut self, workspace: ItemId) {
+        self.retain(|tab| {
+            if let Some((ws, _)) = tab.document() {
+                return ws == workspace;
+            }
+            if let Some(plugin) = &tab.plugin_view
+                && let Some((doc_id, _)) = &plugin.attachment
+            {
+                return super::plugins::parse_document_id(doc_id)
+                    .is_some_and(|(ws, _)| ws == workspace);
+            }
+            true
+        });
+        fn strip_history(node: &mut Node, workspace: ItemId) {
+            match node {
+                Node::Pane(pane) => {
+                    for tab in &mut pane.tabs {
+                        tab.back.retain(|visit| visit.workspace == workspace);
+                        tab.forward.retain(|visit| visit.workspace == workspace);
+                    }
+                }
+                Node::Split { children, .. } => {
+                    for child in children {
+                        strip_history(child, workspace);
+                    }
+                }
+            }
+        }
+        strip_history(&mut self.root, workspace);
+        self.unlink_missing();
+    }
+
+    /// The layout as a JSON value for device storage.
+    pub fn to_value(&self) -> Value {
         let focused = self
             .panes()
             .iter()
@@ -770,12 +815,10 @@ impl Layout {
             .unwrap_or(0);
         let ids: Vec<PaneId> = self.panes().iter().map(|pane| pane.id).collect();
         json!({ "version": VERSION, "focused": focused, "root": node_json(&self.root, &ids) })
-            .to_string()
     }
 
-    /// A stored layout, or `None` if it cannot be read.
-    pub fn from_json(text: &str) -> Option<Self> {
-        let value: Value = serde_json::from_str(text).ok()?;
+    /// A layout parsed from a stored JSON value, or `None` if invalid.
+    pub fn from_value(value: &Value) -> Option<Self> {
         if value["version"].as_u64() != Some(VERSION) {
             return None;
         }
@@ -799,6 +842,57 @@ impl Layout {
         layout.focused = ids.get(focused).copied().unwrap_or(ids[0]);
         Some(layout)
     }
+
+    /// The layout as stored in the device setting.
+    pub fn to_json(&self) -> String {
+        self.to_value().to_string()
+    }
+
+    /// A stored layout, or `None` if it cannot be read.
+    pub fn from_json(text: &str) -> Option<Self> {
+        let value: Value = serde_json::from_str(text).ok()?;
+        Self::from_value(&value)
+    }
+}
+
+/// Serializes per-workspace layouts for device storage.
+pub fn workspace_layouts_to_json(layouts: &std::collections::BTreeMap<ItemId, Layout>) -> String {
+    let mut map = serde_json::Map::new();
+    for (workspace, layout) in layouts {
+        if !layout.is_empty() {
+            map.insert(workspace.encode(), layout.to_value());
+        }
+    }
+    json!({
+        "version": WORKSPACE_LAYOUTS_VERSION,
+        "workspaces": map,
+    })
+    .to_string()
+}
+
+/// Parses per-workspace layouts from device storage.
+pub fn workspace_layouts_from_json(text: &str) -> std::collections::BTreeMap<ItemId, Layout> {
+    let mut result = std::collections::BTreeMap::new();
+    let Ok(value) = serde_json::from_str::<Value>(text) else {
+        return result;
+    };
+    if value["version"].as_u64() != Some(WORKSPACE_LAYOUTS_VERSION) {
+        return result;
+    }
+    let Some(workspaces) = value["workspaces"].as_object() else {
+        return result;
+    };
+    for (key, layout_value) in workspaces {
+        if let Some(workspace) = ItemId::decode(key)
+            && let Some(mut layout) = Layout::from_value(layout_value)
+        {
+            layout.retain_workspace(workspace);
+            if !layout.is_empty() {
+                result.insert(workspace, layout);
+            }
+        }
+    }
+    result
 }
 
 fn take_pane(node: &mut Node, id: PaneId) -> Option<Vec<Tab>> {
@@ -1257,5 +1351,59 @@ mod tests {
         layout.retain(|tab| tab.document().map(|(_, resource)| resource) != Some(ItemId([2; 16])));
         assert_eq!(layout.panes().len(), 1);
         assert_eq!(layout.focused_pane().tabs, [tab(3)]);
+    }
+
+    #[test]
+    fn retain_workspace_strips_foreign_tabs_history_and_attachments() {
+        let ws_a = ItemId([1; 16]);
+        let ws_b = ItemId([2; 16]);
+        let mut layout = Layout::default();
+        layout.open(Tab::new(ws_a, ItemId([10; 16]), "A1"));
+        layout.navigate(Tab::new(ws_b, ItemId([20; 16]), "B1"));
+        layout.navigate(Tab::new(ws_a, ItemId([11; 16]), "A2"));
+        layout.open(Tab::new(ws_b, ItemId([21; 16]), "B2"));
+        layout.open(Tab::plugin(PluginTab {
+            plugin: "org.example.viewer".into(),
+            view: "pdf".into(),
+            title: "Foreign PDF".into(),
+            dynamic_title: None,
+            attachment: Some((
+                super::super::plugins::document_id(ws_b, ItemId([20; 16])),
+                "att-1".into(),
+            )),
+        }));
+        layout.retain_workspace(ws_a);
+        let tabs = layout.tabs();
+        assert_eq!(tabs.len(), 1);
+        assert_eq!(tabs[0].2.document(), Some((ws_a, ItemId([11; 16]))));
+        assert!(tabs[0].2.back.iter().all(|v| v.workspace == ws_a));
+        assert_eq!(tabs[0].2.back.len(), 1);
+    }
+
+    #[test]
+    fn workspace_layouts_round_trip_through_json() {
+        let ws_a = ItemId([1; 16]);
+        let ws_b = ItemId([2; 16]);
+        let mut layout_a = Layout::default();
+        layout_a.open(Tab::new(ws_a, ItemId([10; 16]), "Alpha"));
+        let mut layout_b = Layout::default();
+        layout_b.open(Tab::new(ws_b, ItemId([20; 16]), "Beta"));
+        let empty = Layout::default();
+        let map = std::collections::BTreeMap::from([
+            (ws_a, layout_a.clone()),
+            (ws_b, layout_b.clone()),
+            (ItemId([3; 16]), empty),
+        ]);
+        let json = workspace_layouts_to_json(&map);
+        let restored = workspace_layouts_from_json(&json);
+        assert_eq!(restored.len(), 2);
+        assert_eq!(
+            restored[&ws_a].active_tab().unwrap().document(),
+            Some((ws_a, ItemId([10; 16])))
+        );
+        assert_eq!(
+            restored[&ws_b].active_tab().unwrap().document(),
+            Some((ws_b, ItemId([20; 16])))
+        );
     }
 }

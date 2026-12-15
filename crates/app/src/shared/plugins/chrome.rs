@@ -136,6 +136,15 @@ impl<B: Hooks> Workbench<B> {
                     });
                 }
             }
+        } else {
+            let views: Vec<(StatusBarItem, Entity<PluginView>)> = self.plugins.status_items.clone();
+            for (item, view) in views {
+                if item.follows_selection {
+                    view.update(cx, |view, cx| {
+                        view.set_document(None, cx);
+                    });
+                }
+            }
         }
     }
 

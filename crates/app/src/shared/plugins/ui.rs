@@ -649,6 +649,34 @@ impl<B: Hooks> Workbench<B> {
         });
     }
 
+    /// Clears workspace-scoped plugin views, panes, overlays, and caches when
+    /// switching to `next` so nothing from the previous workspace lingers.
+    pub(crate) fn clear_plugin_workspace_state(&mut self, next: Option<ItemId>) {
+        self.plugins.panes.clear();
+        self.plugins.tab_views.clear();
+        self.plugins.side_view = None;
+        self.plugins.left_view = None;
+        self.plugins.fullscreen = None;
+        self.plugins.dialog = None;
+        self.plugins.opened = None;
+        self.plugins.decorations = None;
+        self.plugins.decorating = None;
+        self.plugins.inline_renders = None;
+        self.plugins.inline_rendering = None;
+        self.plugins.status_items.clear();
+        self.plugins.doc_headers.clear();
+        self.plugins.tree_decorations.clear();
+        self.plugins.tree_decorations_key = 0;
+        if self
+            .plugins
+            .pending_position
+            .as_ref()
+            .is_some_and(|((ws, _), _)| Some(*ws) != next)
+        {
+            self.plugins.pending_position = None;
+        }
+    }
+
     /// Applies the active workspace's shared plugins and permission scope to
     /// the plugin host (`Workspace > Personal` precedence) so the ribbon,
     /// new-document menu, renderers, previews, and per-workspace grants follow
