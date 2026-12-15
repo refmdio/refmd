@@ -393,7 +393,7 @@ pub fn side_details<B: Hooks + References>(
         cx.new(|cx| DocumentDetails::new(backend, document.0, document.1, title, window, cx));
     cx.subscribe_in(&details, window, |this, _, event, window, cx| {
         let DetailsEvent::Open(resource) = event;
-        this.open_document(*resource, window, cx);
+        this.open_in_new_tab(*resource, window, cx);
     })
     .detach();
     workbench.shell.details = Some((document, details.into()));

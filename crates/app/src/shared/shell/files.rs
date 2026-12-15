@@ -271,7 +271,7 @@ impl<B: Hooks> Workbench<B> {
 
     /// Opens a row of the tree: a document in the active tab, or a folder
     /// open or closed, made the place for new documents.
-    pub(super) fn open_item_from_tree(
+    pub(crate) fn open_item_from_tree(
         &mut self,
         resource: ItemId,
         window: &mut Window,
@@ -288,8 +288,10 @@ impl<B: Hooks> Workbench<B> {
                 }
                 cx.notify();
             });
+            self.open_document(resource, window, cx);
+        } else {
+            self.open_in_new_tab(resource, window, cx);
         }
-        self.open_document(resource, window, cx);
     }
 
     /// The menu of a row of the tree.

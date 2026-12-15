@@ -4302,3 +4302,134 @@ fn switching_workspace_isolates_open_state_and_restores_per_workspace_tabs(
         assert!(wb.saved_workspace_layout(ws_b.into()).is_some());
     });
 }
+
+/// Opening documents from the sidebar file tree or search results opens a new
+/// tab (or focuses the document's existing tab without duplicating), while
+/// following an in-document link navigates within the active tab.
+#[gpui_kit::test]
+fn opening_from_sidebar_uses_new_tab_and_focuses_existing_tab(cx: &mut TestAppContext) {
+    use refmd_engine::document::KIND_MARKDOWN;
+
+    init(cx);
+    let (backend, engine) = local_backend();
+    let (ws, doc_a, doc_b, doc_c) = {
+        let mut eng = engine.lock().unwrap();
+        let ws = eng.create_workspace("Notes", 2).unwrap();
+        let doc_a = eng
+            .create_document(ws, "Alpha", KIND_MARKDOWN, None, 3)
+            .unwrap();
+        let doc_b = eng
+            .create_document(ws, "Beta", KIND_MARKDOWN, None, 4)
+            .unwrap();
+        let doc_c = eng
+            .create_document(ws, "Gamma", KIND_MARKDOWN, None, 5)
+            .unwrap();
+        (ws, doc_a, doc_b, doc_c)
+    };
+    backend.changed();
+
+    let (handle, workbench) = {
+        crate::shared::open_test_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| Workbench::new(backend.clone(), window, cx))
+        })
+        .expect("open test window")
+    };
+    cx.run_until_parked();
+
+    // Clicking Alpha from the sidebar reuses the initial blank tab.
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |wb, cx| {
+            wb.open_item_from_tree(doc_a.into(), window, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let wb = workbench.read(cx);
+        let tabs: Vec<_> = wb
+            .layout()
+            .tabs()
+            .into_iter()
+            .filter_map(|(_, _, t)| t.document())
+            .collect();
+        assert_eq!(tabs, vec![(ws.into(), doc_a.into())]);
+    });
+
+    // Clicking Beta from the sidebar opens a second tab instead of replacing Alpha.
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |wb, cx| {
+            wb.open_item_from_tree(doc_b.into(), window, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let wb = workbench.read(cx);
+        let tabs: Vec<_> = wb
+            .layout()
+            .tabs()
+            .into_iter()
+            .filter_map(|(_, _, t)| t.document())
+            .collect();
+        assert_eq!(
+            tabs,
+            vec![(ws.into(), doc_a.into()), (ws.into(), doc_b.into())]
+        );
+        assert_eq!(
+            wb.layout().active_tab().and_then(|t| t.document()),
+            Some((ws.into(), doc_b.into()))
+        );
+    });
+
+    // Clicking Alpha again focuses Alpha's existing tab without duplicating.
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |wb, cx| {
+            wb.open_item_from_tree(doc_a.into(), window, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let wb = workbench.read(cx);
+        let tabs: Vec<_> = wb
+            .layout()
+            .tabs()
+            .into_iter()
+            .filter_map(|(_, _, t)| t.document())
+            .collect();
+        assert_eq!(
+            tabs,
+            vec![(ws.into(), doc_a.into()), (ws.into(), doc_b.into())]
+        );
+        assert_eq!(
+            wb.layout().active_tab().and_then(|t| t.document()),
+            Some((ws.into(), doc_a.into()))
+        );
+    });
+
+    // Following an in-document link navigates within the active tab (still 2 tabs).
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |wb, cx| {
+            wb.open_item(ws.into(), doc_c.into(), window, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let wb = workbench.read(cx);
+        let tabs: Vec<_> = wb
+            .layout()
+            .tabs()
+            .into_iter()
+            .filter_map(|(_, _, t)| t.document())
+            .collect();
+        assert_eq!(
+            tabs,
+            vec![(ws.into(), doc_c.into()), (ws.into(), doc_b.into())]
+        );
+        assert_eq!(
+            wb.layout().active_tab().and_then(|t| t.document()),
+            Some((ws.into(), doc_c.into()))
+        );
+    });
+}

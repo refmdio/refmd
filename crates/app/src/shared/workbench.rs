@@ -1277,6 +1277,29 @@ impl<B: Hooks> Workbench<B> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_item_with_mode(workspace, resource, false, window, cx);
+    }
+
+    /// Opens a document of one of the user's workspaces in a new tab (or
+    /// focuses its existing tab if already open).
+    pub fn open_item_in_new_tab(
+        &mut self,
+        workspace: ItemId,
+        resource: ItemId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_item_with_mode(workspace, resource, true, window, cx);
+    }
+
+    fn open_item_with_mode(
+        &mut self,
+        workspace: ItemId,
+        resource: ItemId,
+        new_tab: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.workspaces.iter().any(|w| w.workspace == workspace) {
             crate::shared::workbench::notify(window, tr("links.unavailable"), cx);
             return;
@@ -1291,7 +1314,11 @@ impl<B: Hooks> Workbench<B> {
                 this.documents = documents;
             }
             if this.documents.iter().any(|d| d.resource == resource) {
-                this.open_document(resource, window, cx);
+                if new_tab {
+                    this.open_in_new_tab(resource, window, cx);
+                } else {
+                    this.open_document(resource, window, cx);
+                }
             } else {
                 crate::shared::workbench::notify(window, tr("links.unavailable"), cx);
             }
@@ -1318,7 +1345,7 @@ impl<B: Hooks> Workbench<B> {
             if let Ok(documents) = result {
                 this.documents = documents;
             }
-            this.open_document(resource, window, cx);
+            this.open_in_new_tab(resource, window, cx);
             if let Some(editor) = &this.editor {
                 editor.update(cx, |editor, cx| {
                     editor.body().update(cx, |body, cx| body.focus(window, cx))

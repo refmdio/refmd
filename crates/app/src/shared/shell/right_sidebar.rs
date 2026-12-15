@@ -600,9 +600,9 @@ impl<B: Hooks> Workbench<B> {
                                 .child(title)
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     if this.workspace == Some(ws) {
-                                        this.open_document(res, window, cx);
+                                        this.open_in_new_tab(res, window, cx);
                                     } else {
-                                        this.open_item(ws, res, window, cx);
+                                        this.open_item_in_new_tab(ws, res, window, cx);
                                     }
                                 })),
                         )
@@ -667,7 +667,7 @@ impl<B: Hooks> Workbench<B> {
                         .hover(|s| s.bg(cx.theme().sidebar_accent))
                         .child(div().truncate().child(title))
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            this.open_document(target, window, cx);
+                            this.open_in_new_tab(target, window, cx);
                         })),
                 );
             }
@@ -710,7 +710,7 @@ impl<B: Hooks> Workbench<B> {
                                 .truncate()
                                 .child(title)
                                 .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.open_document(target, window, cx);
+                                    this.open_in_new_tab(target, window, cx);
                                 })),
                         )
                         .child(
