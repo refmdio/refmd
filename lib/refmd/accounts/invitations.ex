@@ -209,7 +209,11 @@ defmodule Refmd.Accounts.Invitations do
              is_function(register_url_fun, 1) do
     with {:ok, view} when view != nil <- Refmd.Sync.Scopes.view(:workspace, workspace),
          {:ok, ^inviter_account, _role, email} <-
-           Refmd.Protocol.workspace_view_accept_invitation(view, grant, Refmd.Clock.now_ms()),
+           Refmd.Protocol.federated_workspace_view_accept_invitation(
+             view,
+             grant,
+             Refmd.Clock.now_ms()
+           ),
          {:ok, invitation} <- invite(email, inviter_account, workspace, grant) do
       case Refmd.Accounts.get_user_by_email(email) do
         {:ok, %{account_id: <<_::128>> = invitee, confirmed_at: %DateTime{}}} ->

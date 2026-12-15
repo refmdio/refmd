@@ -18,8 +18,6 @@ defmodule Refmd.Sync.Removal do
   alias Refmd.Repo
   alias Refmd.Sync.{Codec, ObjectType, Objects, Scopes}
 
-  require ObjectType
-
   @doc """
   The removal of `account` from `workspace` after position `cursor`, as
   `{entries, accounts}`: an encoded `ObjectBatch` of the entries, and the
@@ -79,8 +77,13 @@ defmodule Refmd.Sync.Removal do
          accounts
        ) do
     case Objects.apply_workspace_object(view, type, bytes, accounts) do
-      {:ok, next_view} when type == ObjectType.authorization_entry() ->
-        after_apply({next_view, member?, tail}, account, cursor, {position, stored, bytes, ids})
+      {:ok, next_view} when type in [16, 32] ->
+        after_apply(
+          {next_view, member?, tail},
+          account,
+          cursor,
+          {position, stored, type, bytes, ids}
+        )
 
       {:ok, next_view} ->
         {:cont, {next_view, member?, tail}}
@@ -90,7 +93,7 @@ defmodule Refmd.Sync.Removal do
     end
   end
 
-  defp after_apply({view, member?, tail}, account, cursor, {position, stored, bytes, ids}) do
+  defp after_apply({view, member?, tail}, account, cursor, {position, stored, type, bytes, ids}) do
     now? = member?(view, account)
 
     cond do
@@ -102,15 +105,15 @@ defmodule Refmd.Sync.Removal do
         {:halt, :outsider}
 
       now? ->
-        {:cont, {view, member?, [{position, stored, bytes, ids} | tail]}}
+        {:cont, {view, member?, [{position, stored, type, bytes, ids} | tail]}}
 
       true ->
-        {:halt, {:removed, [{position, stored, bytes, ids} | tail]}}
+        {:halt, {:removed, [{position, stored, type, bytes, ids} | tail]}}
     end
   end
 
   defp member?(view, account) do
-    state = Protocol.workspace_view_state(view)
+    state = Protocol.federated_workspace_view_state(view)
 
     not state.deleted and
       Enum.any?(state.members, fn {member, _role, _permissions} -> member == account end)
@@ -119,15 +122,15 @@ defmodule Refmd.Sync.Removal do
   defp answer(tail) do
     entries =
       Codec.encode_batch(
-        Enum.map(tail, fn {position, stored, bytes, _} ->
-          {position, Objects.to_unix_ms(stored), ObjectType.authorization_entry(), bytes}
+        Enum.map(tail, fn {position, stored, type, bytes, _} ->
+          {position, Objects.to_unix_ms(stored), type, bytes}
         end),
         true
       )
 
     accounts =
       tail
-      |> Enum.flat_map(fn {_, _, _, ids} -> ids || [] end)
+      |> Enum.flat_map(fn {_, _, _, _, ids} -> ids || [] end)
       |> Enum.uniq()
       |> Enum.map(&{&1, Objects.account_log_batch(&1)})
 

@@ -560,6 +560,86 @@ impl Api {
             .map_err(map_session_error)?;
         Ok(Invited::Pending)
     }
+
+    /// Returns the signed-in user's federated handle status (`GET /api/account/handle`).
+    pub async fn account_handle(&self) -> Result<api_client::HandleInfo, SessionError> {
+        api_client::account_handle(self)
+            .await
+            .map_err(map_session_error)
+    }
+
+    /// Claims a local handle (`POST /api/account/handle`) and returns `@localpart:server`.
+    pub async fn claim_handle(&self, localpart: &str) -> Result<String, SessionError> {
+        api_client::claim_handle(self, localpart)
+            .await
+            .map_err(map_session_error)
+    }
+
+    /// Resolves a federated handle (`@localpart:server_name`) via the homeserver,
+    /// verifies and ingests its `AccountLog` into the local engine, and returns
+    /// `(account_id, home_server)`.
+    pub async fn lookup_handle(
+        &self,
+        handle: &str,
+        workspace: Id,
+    ) -> Result<Option<(Id, String)>, SessionError> {
+        let Some((account, home_server, batch)) =
+            api_client::lookup_account_by_handle(self, handle, workspace)
+                .await
+                .map_err(map_session_error)?
+        else {
+            return Ok(None);
+        };
+        let mut engine = self
+            .engine
+            .lock()
+            .map_err(|_| Error::Internal("engine lock"))?;
+        for stored in &batch.objects {
+            if let Ok(AnyObject::AccountRecord(record)) = stored.object.parse() {
+                let _ = engine.add_account_record(account, &record);
+            }
+        }
+        Ok(Some((account, home_server)))
+    }
+
+    /// Lists pending Stage-1 federated invitations (`GET /api/federated-invites`).
+    pub async fn list_federated_invites(
+        &self,
+    ) -> Result<Vec<api_client::FederatedInviteItem>, SessionError> {
+        api_client::list_federated_invites(self)
+            .await
+            .map_err(map_session_error)
+    }
+
+    /// Sends a Stage-1 signed `FederatedInvite` via `POST /api/federated-invites`.
+    pub async fn send_federated_invite(
+        &self,
+        workspace: Id,
+        invitee_server: &str,
+        raw_invite: &[u8],
+    ) -> Result<(), SessionError> {
+        api_client::send_federated_invite(self, workspace, invitee_server, raw_invite)
+            .await
+            .map_err(map_session_error)
+    }
+
+    /// Accepts a Stage-1 federated invite with a signed `AcceptInvite` entry.
+    pub async fn accept_federated_invite(
+        &self,
+        invite_id: &str,
+        accept_entry_bytes: &[u8],
+    ) -> Result<Id, SessionError> {
+        api_client::accept_federated_invite(self, invite_id, accept_entry_bytes)
+            .await
+            .map_err(map_session_error)
+    }
+
+    /// Declines a pending federated invite locally.
+    pub async fn decline_federated_invite(&self, invite_id: &str) -> Result<(), SessionError> {
+        api_client::decline_federated_invite(self, invite_id)
+            .await
+            .map_err(map_session_error)
+    }
 }
 
 #[cfg(test)]

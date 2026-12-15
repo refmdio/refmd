@@ -56,3 +56,13 @@ config :refmd, Oban, testing: :manual
 
 # Tests may fix the server's clock (Refmd.Clock).
 config :refmd, :clock_overridable, true
+
+# Federation defaults in tests (loopback enabled for local multi-server tests).
+config :refmd, Refmd.Federation,
+  enabled: true,
+  server_name: "alpha.test",
+  allowlist: [],
+  denylist: [],
+  allowed_cidrs: [],
+  allow_loopback: true,
+  v2_writes_enabled: true

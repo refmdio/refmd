@@ -86,6 +86,71 @@ fn a_store_of_another_version_is_incompatible() {
 }
 
 #[test]
+fn migrates_v1_store_to_v2_in_place_and_resets_skipped_cursors() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("v1.db");
+    let key = DatabaseKey::generate().unwrap();
+    {
+        let mut store = Store::open(&path, &key).unwrap();
+        store
+            .transaction(|tx| {
+                tx.execute("DROP TABLE workspace_keys_v2", [])?;
+                tx.execute("DROP TABLE resource_keys_v2", [])?;
+                tx.execute("DROP TABLE federation_warnings", [])?;
+                tx.execute(
+                    "INSERT INTO cursors (scope_kind, scope_id, position) VALUES (1, x'0102030405060708090a0b0c0d0e0f10', 42)",
+                    [],
+                )?;
+                tx.execute(
+                    "INSERT INTO settings (name, value) VALUES ('skipped-objects', x'01')",
+                    [],
+                )?;
+                tx.execute(
+                    "INSERT INTO settings (name, value) VALUES ('user-pref', x'ab')",
+                    [],
+                )?;
+                tx.pragma_update(None, "user_version", 1u32)?;
+                Ok::<(), rusqlite::Error>(())
+            })
+            .unwrap();
+    }
+
+    let migrated = Store::open(&path, &key).unwrap();
+    assert_eq!(migrated.schema_version().unwrap(), SCHEMA_VERSION);
+
+    // Existing user data is preserved.
+    let pref: Vec<u8> = migrated
+        .connection()
+        .query_row(
+            "SELECT value FROM settings WHERE name = 'user-pref'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(pref, vec![0xab]);
+
+    // Cursor was reset to 0 because skipped-objects was present.
+    let cursor: i64 = migrated
+        .connection()
+        .query_row(
+            "SELECT position FROM cursors WHERE scope_kind = 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(cursor, 0);
+
+    // V2 tables exist and accept writes.
+    migrated
+        .connection()
+        .execute(
+            "INSERT INTO workspace_keys_v2 (workspace, key_id, key, poisoned) VALUES (x'01', x'02', x'03', 0)",
+            [],
+        )
+        .unwrap();
+}
+
+#[test]
 fn keys_are_created_once_and_reloaded() {
     let storage = MemoryKeyStorage::default();
     let first = load_or_create(&storage, "server-account").unwrap();

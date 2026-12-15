@@ -109,8 +109,9 @@ defmodule RefmdWeb.Endpoint do
     parsers: [:urlencoded, :multipart, :json],
     pass: ["*/*"],
     json_decoder: Phoenix.json_library(),
-    # Lets the OAuth endpoints reject repeated parameters.
-    body_reader: {AttestoPhoenix.DuplicateParameterGuard, :read_body, []}
+    # Preserves raw body bytes on `/_refmd/*` for ML-DSA-87 S2S signature
+    # verification while delegating OAuth/other routes to DuplicateParameterGuard.
+    body_reader: {RefmdWeb.Plugs.RawBodyReader, :read_body, []}
 
   plug RefmdWeb.Plugs.Locale
   plug RefmdWeb.Plugs.RateLimit

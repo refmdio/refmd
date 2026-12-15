@@ -949,6 +949,7 @@ async fn handle(
                 flush_all(context, client, joined, sender).await?;
             }
         }
+        ScopeEvent::FederatedInviteReceived(_workspace) => {}
         ScopeEvent::Closed => {
             if let Scope::Workspace(workspace) = scope {
                 if let Some(channel) = joined.remove(&scope) {

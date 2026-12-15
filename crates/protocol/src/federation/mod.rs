@@ -132,9 +132,10 @@ pub fn is_valid_handle_localpart(localpart: &str) -> bool {
     if localpart.contains("..") {
         return false;
     }
-    if !bytes.iter().all(|c| {
-        c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(*c, b'.' | b'_' | b'-')
-    }) {
+    if !bytes
+        .iter()
+        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(*c, b'.' | b'_' | b'-'))
+    {
         return false;
     }
     !RESERVED_LOCALPARTS.contains(&localpart)

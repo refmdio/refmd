@@ -15,6 +15,7 @@ mod counters;
 pub mod document;
 mod engine;
 mod enrollment;
+pub mod federation;
 mod forget;
 mod forks;
 pub mod guest;
@@ -57,6 +58,7 @@ pub use enrollment::{
     DeviceAccess, DeviceSummary, Enrolling, EnrollmentEmoji, EnrollmentPrompt, browser_description,
     native_description,
 };
+pub use federation::{FederationWarning, InviteTarget};
 pub use forks::{Evidence as ForkEvidence, Fork};
 pub use history::DocumentVersion;
 pub use invitations::{AcceptedInvitation, PendingInvitation};

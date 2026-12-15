@@ -6,7 +6,8 @@ defmodule RefmdWeb.WorkspaceChannel do
 
   use Phoenix.Channel
 
-  alias Refmd.Sync.{Codec, Memberships, ObjectType, Objects, Trash}
+  alias Refmd.Protocol
+  alias Refmd.Sync.{Codec, Memberships, ObjectType, Objects, Scopes, Trash}
   alias RefmdWeb.{PrincipalLogs, ScopeStream}
 
   require ObjectType
@@ -22,6 +23,7 @@ defmodule RefmdWeb.WorkspaceChannel do
 
     with {:ok, workspace} <- ScopeStream.decode_id(encoded),
          {:ok, kind} <- authorize(workspace, account),
+         :ok <- check_client_capabilities(workspace, kind, params),
          :ok <- RefmdWeb.ChannelLimits.admit(socket, kind) do
       visible? = &visible?(&1, account)
 
@@ -34,6 +36,9 @@ defmodule RefmdWeb.WorkspaceChannel do
       send(self(), :trash_state)
       {:ok, socket}
     else
+      {:error, :upgrade_required} ->
+        {:error, %{reason: "upgrade_required"}}
+
       {:error, :not_member, workspace} ->
         {:error, refusal(workspace, account, ScopeStream.after_position(params))}
 
@@ -42,9 +47,35 @@ defmodule RefmdWeb.WorkspaceChannel do
     end
   end
 
+  # Prevents v1 clients from joining a v2 DAG workspace and corrupting their
+  # local cursor via `ObjectBatch::decode_lossy` (`design_spec.md` §2.4).
+  defp check_client_capabilities(_workspace, :creating, _params), do: :ok
+
+  defp check_client_capabilities(workspace, :joined, params) do
+    caps =
+      case Map.get(params, "capabilities") do
+        list when is_list(list) -> list
+        _ -> []
+      end
+
+    case Scopes.view(:workspace, workspace) do
+      {:ok, view} when view != nil ->
+        if Protocol.federated_workspace_view_state(view).is_v2 and "dag_v2" not in caps do
+          {:error, :upgrade_required}
+        else
+          :ok
+        end
+
+      _ ->
+        :ok
+    end
+  end
+
   # A device of a former member learns the entries up to the one that
   # removed its account, from its cursor, if its account was a member there
   # (`docs/sync.md`, section 4.1); anyone else is refused without more.
+  # Also serves 30-day removal proofs when the last local member left and the
+  # workspace's local objects were hard-deleted (`design_spec.md` §3.4).
   defp refusal(workspace, account, cursor) do
     case Refmd.Sync.Removal.after_cursor(workspace, account, cursor) do
       {entries, accounts} ->
@@ -58,7 +89,17 @@ defmodule RefmdWeb.WorkspaceChannel do
         }
 
       nil ->
-        %{reason: "forbidden"}
+        case Refmd.Federation.Sync.stored_removal_proof(workspace, account) do
+          %{entries: entries, accounts: accounts} when cursor > 0 ->
+            %{
+              reason: "removed",
+              entries: Base.encode64(entries),
+              accounts: accounts
+            }
+
+          _ ->
+            %{reason: "forbidden"}
+        end
     end
   end
 

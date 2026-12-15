@@ -29,6 +29,7 @@ defmodule Refmd.Application do
         if(Refmd.Cluster.mode() == :postgres, do: Refmd.Cluster.Postgres),
         Refmd.Sync.Enrollments,
         Refmd.Sync.Scopes,
+        Refmd.Federation.ServerKeyStore,
         RefmdWeb.ChannelLimits,
         RefmdWeb.GitRelay.Limits,
         {Refmd.RateLimit, clean_period: :timer.minutes(10)},

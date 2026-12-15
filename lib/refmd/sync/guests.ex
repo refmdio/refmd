@@ -127,7 +127,7 @@ defmodule Refmd.Sync.Guests do
 
   defp find_link(workspace, link) do
     with {:ok, view} when view != nil <- Scopes.view(:workspace, workspace),
-         %{deleted: false, links: links} <- Protocol.workspace_view_state(view),
+         %{deleted: false, links: links} <- Protocol.federated_workspace_view_state(view),
          %{} = entry <- Enum.find(links, &(&1.link == link)) do
       {:ok, entry}
     else
@@ -192,9 +192,11 @@ defmodule Refmd.Sync.Guests do
   @doc "The resources that the link keys of a link cover."
   @spec covered_resources(binary(), binary()) :: MapSet.t(binary())
   def covered_resources(workspace, link) do
+    link_types = [ObjectType.link_keys(), ObjectType.link_keys_v2()]
+
     from(o in "objects",
       where: o.scope_kind == "workspace" and o.scope_id == ^workspace and o.link == ^link,
-      where: o.object_type == ^ObjectType.link_keys(),
+      where: o.object_type in ^link_types,
       select: o.resource_ids
     )
     |> Repo.all()
@@ -206,11 +208,12 @@ defmodule Refmd.Sync.Guests do
   @spec covering_links(binary(), MapSet.t(binary())) :: MapSet.t(binary())
   def covering_links(workspace, resources) do
     resources = MapSet.to_list(resources)
+    link_types = [ObjectType.link_keys(), ObjectType.link_keys_v2()]
 
     from(o in "objects",
       where:
         o.scope_kind == "workspace" and o.scope_id == ^workspace and
-          o.object_type == ^ObjectType.link_keys(),
+          o.object_type in ^link_types,
       where: fragment("? && ?", o.resource_ids, type(^resources, {:array, :binary})),
       select: o.link
     )

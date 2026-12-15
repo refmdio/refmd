@@ -44,7 +44,25 @@ defmodule Refmd.Sync.ScopeServer do
   @spec submit(:account | :workspace, binary(), binary(), binary() | nil) ::
           {:ok, [non_neg_integer()]} | {:error, map()}
   def submit(kind, id, submission, principal) do
-    call(kind, id, {:submit, submission, principal})
+    call(kind, id, {:submit, submission, principal, nil})
+  end
+
+  @doc """
+  Submits an encoded `Submission` received over S2S federation from
+  `origin_server`. Skips immediate local attachment chunk presence checks
+  (chunks are fetched on demand from participating peers) and tags stored
+  objects with `origin_server` to avoid echo fan-out.
+  """
+  @spec submit_federated(
+          :account | :workspace,
+          binary(),
+          binary(),
+          binary() | nil,
+          String.t() | nil
+        ) ::
+          {:ok, [non_neg_integer()]} | {:error, map()}
+  def submit_federated(kind, id, submission, principal, origin_server) do
+    call(kind, id, {:submit, submission, principal, origin_server})
   end
 
   @doc "The verified view of a scope."
@@ -79,8 +97,8 @@ defmodule Refmd.Sync.ScopeServer do
   def init({kind, id}), do: {:ok, %__MODULE__{kind: kind, id: id}, @idle_timeout}
 
   @impl true
-  def handle_call({:submit, submission, principal}, _from, state) do
-    {reply, state} = submit(state, submission, principal)
+  def handle_call({:submit, submission, principal, origin_server}, _from, state) do
+    {reply, state} = do_submit(state, submission, principal, origin_server)
     {:reply, reply, state, @idle_timeout}
   end
 
@@ -95,7 +113,7 @@ defmodule Refmd.Sync.ScopeServer do
   def handle_info({:account_updated, account}, %{kind: :workspace, view: view} = state)
       when view != nil do
     with {:ok, account_view} <- view(:account, account) do
-      Protocol.workspace_view_update_account(view, account_view)
+      Protocol.federated_workspace_view_update_account(view, account_view)
     end
 
     {:noreply, state, @idle_timeout}
@@ -106,15 +124,31 @@ defmodule Refmd.Sync.ScopeServer do
 
   ## Submissions
 
-  defp submit(state, submission, principal) do
+  defp do_submit(state, submission, principal, origin_server) do
     with {:ok, objects} <- decode(submission),
+         :ok <- check_v2_write_gate(state, objects, origin_server),
          :not_found <- existing_positions(state, objects) do
-      store(state, submission, objects, principal)
+      store(state, submission, objects, principal, origin_server)
     else
       {:existing, positions} -> {{:ok, positions}, state}
       {:error, _} = error -> {error, state}
     end
   end
+
+  defp check_v2_write_gate(%{kind: :workspace}, objects, nil) do
+    if Refmd.Federation.Config.v2_writes_enabled?() do
+      :ok
+    else
+      v2_types = ObjectType.v2_workspace_types()
+
+      case Enum.find_index(objects, fn {type, _} -> type in v2_types end) do
+        nil -> :ok
+        index -> {:error, rejection(:forbidden, index, nil)}
+      end
+    end
+  end
+
+  defp check_v2_write_gate(_state, _objects, _origin_server), do: :ok
 
   defp decode(submission) do
     case Codec.decode_submission(submission) do
@@ -144,16 +178,16 @@ defmodule Refmd.Sync.ScopeServer do
     end
   end
 
-  defp store(state, submission, objects, principal, attempts \\ 3) do
+  defp store(state, submission, objects, principal, origin_server, attempts \\ 3) do
     # Everything that needs other processes happens before the transaction,
     # which then only checks that no other node stored objects meanwhile.
     with {:ok, state} <- ensure_view(state),
-         {:ok, creator} <- creator_view(state, principal),
-         :ok <- attachments_present(state, objects) do
-      case transaction(state, submission, objects, creator, principal) do
+         {:ok, creator} <- creator_view(state, principal, objects),
+         :ok <- attachments_present(state, objects, origin_server) do
+      case transaction(state, submission, objects, creator, principal, origin_server) do
         {:ok, {positions, state, admitted}} ->
           state = track_accounts(state, admitted)
-          Refmd.Sync.ScopeEffects.after_store(state, positions, objects, admitted)
+          Refmd.Sync.ScopeEffects.after_store(state, positions, objects, admitted, origin_server)
           {{:ok, positions}, state}
 
         {:error, {:quota, state}} ->
@@ -163,7 +197,7 @@ defmodule Refmd.Sync.ScopeServer do
         when attempts > 1 and state.view != nil ->
           # A principal's account log may have grown since the view was built.
           refresh_accounts(state)
-          store(state, submission, objects, principal, attempts - 1)
+          store(state, submission, objects, principal, origin_server, attempts - 1)
 
         {:error, {:rejected, rejection, state}} ->
           {{:error, rejection}, state}
@@ -171,8 +205,11 @@ defmodule Refmd.Sync.ScopeServer do
         # Another node stored objects meanwhile, possibly this submission.
         {:error, :stale} when attempts > 1 ->
           case existing_positions(state, objects) do
-            {:existing, positions} -> {{:ok, positions}, state}
-            :not_found -> store(state, submission, objects, principal, attempts - 1)
+            {:existing, positions} ->
+              {{:ok, positions}, state}
+
+            :not_found ->
+              store(state, submission, objects, principal, origin_server, attempts - 1)
           end
 
         {:error, _} ->
@@ -229,11 +266,10 @@ defmodule Refmd.Sync.ScopeServer do
       else: state
   end
 
-  # An attachment manifest is stored only once the server holds the chunks it
-  # names (docs/sync.md, section 12). Chunks cannot change once uploaded, so
-  # the check runs before the transaction and the view never sees a manifest
-  # whose chunks are missing.
-  defp attachments_present(%{kind: :workspace, id: workspace}, objects) do
+  # An attachment manifest submitted locally is stored only once the server holds
+  # the chunks it names (docs/sync.md, section 12). S2S-originated manifests skip
+  # this local upload check because chunks are fetched on demand from peers.
+  defp attachments_present(%{kind: :workspace, id: workspace}, objects, nil) do
     objects
     |> Enum.with_index()
     |> Enum.find_value(:ok, fn
@@ -244,17 +280,35 @@ defmodule Refmd.Sync.ScopeServer do
           :pending -> {:error, rejection(:pending, index, nil)}
         end
 
+      {{ObjectType.attachment_manifest_v2(), bytes}, index} ->
+        case Refmd.Sync.Attachments.check_manifest_v2(workspace, bytes) do
+          :ok -> nil
+          :too_large -> {:error, rejection(:too_large, index, nil)}
+          :pending -> {:error, rejection(:pending, index, nil)}
+        end
+
       _ ->
         nil
     end)
   end
 
-  defp attachments_present(_state, _objects), do: :ok
+  defp attachments_present(_state, _objects, _origin_server), do: :ok
 
   defp mark_attachments(%{kind: :workspace, id: workspace}, objects, positions) do
-    for {{ObjectType.attachment_manifest(), bytes}, position} <- Enum.zip(objects, positions),
-        {:ok, attachment, _, _, _} <- [Protocol.attachment_manifest_check(bytes, [])] do
-      Refmd.Sync.Attachments.mark_referenced(workspace, attachment, position)
+    for {{type, bytes}, position} <- Enum.zip(objects, positions),
+        type in [ObjectType.attachment_manifest(), ObjectType.attachment_manifest_v2()] do
+      check =
+        if type == ObjectType.attachment_manifest_v2(),
+          do: Protocol.attachment_manifest_v2_check(bytes, []),
+          else: Protocol.attachment_manifest_check(bytes, [])
+
+      case check do
+        {:ok, attachment, _, _, _} ->
+          Refmd.Sync.Attachments.mark_referenced(workspace, attachment, position)
+
+        _ ->
+          :ok
+      end
     end
 
     :ok
@@ -262,24 +316,57 @@ defmodule Refmd.Sync.ScopeServer do
 
   defp mark_attachments(_state, _objects, _positions), do: :ok
 
-  # The account view of the creator of a workspace that has no view yet.
-  defp creator_view(%{kind: :workspace, view: nil}, principal),
-    do: view(:account, principal)
+  # The account views needed to create a workspace that has no view yet.
+  # For federated join imports (`principal == nil`), loads all stored account
+  # logs so the remote creator's account view is available.
+  defp creator_view(%{kind: :workspace, view: nil}, nil, _objects) do
+    views =
+      from(s in "scopes", where: s.kind == "account", select: s.scope_id)
+      |> Repo.all()
+      |> Enum.flat_map(fn acct ->
+        case view(:account, acct) do
+          {:ok, v} when v != nil -> [v]
+          _ -> []
+        end
+      end)
 
-  defp creator_view(_state, _principal), do: {:ok, nil}
+    {:ok, views}
+  end
 
-  defp transaction(state, submission, objects, creator, principal) do
+  defp creator_view(%{kind: :workspace, view: nil}, principal, _objects) do
+    case view(:account, principal) do
+      {:ok, v} when v != nil -> {:ok, [v]}
+      error -> error
+    end
+  end
+
+  defp creator_view(_state, _principal, _objects), do: {:ok, []}
+
+  defp transaction(state, submission, objects, creator_views, principal, origin_server) do
     Repo.transaction(fn ->
       lock(state)
       last = last_position(state)
       if last != state.position, do: Repo.rollback(:stale)
       added = Enum.sum(for {_type, bytes} <- objects, do: byte_size(bytes))
 
-      # The view has not yet evaluated the submission, so it needs no reset.
-      if Refmd.Sync.Quotas.check(state.kind, state.id, added, principal) != :ok,
-        do: Repo.rollback({:quota, state})
+      # V2 control-plane objects and S2S-replicated AccountRecords are exempt
+      # from storage quota refusal so quota pressure can never cause
+      # authorization/key split-brain (`design_spec.md` §3.4).
+      control_types = ObjectType.control_plane_types()
 
-      case evaluate(state, submission, creator) do
+      quota_bytes =
+        Enum.sum(
+          for {type, bytes} <- objects,
+              type not in control_types and
+                not (origin_server != nil and type == ObjectType.account_record()),
+              do: byte_size(bytes)
+        )
+
+      if quota_bytes > 0 and
+           Refmd.Sync.Quotas.check(state.kind, state.id, quota_bytes, principal) != :ok,
+         do: Repo.rollback({:quota, state})
+
+      case evaluate(state, submission, creator_views) do
         {:ok, admitted, state} ->
           # A content header that repeats a stored one with other bytes is a
           # duplicate (docs/sync.md, section 6); checked before inserting, so
@@ -295,7 +382,8 @@ defmodule Refmd.Sync.ScopeServer do
               admitted,
               last,
               added,
-              if(state.kind == :workspace, do: principal)
+              if(state.kind == :workspace, do: principal),
+              origin_server
             )
 
           mark_attachments(state, objects, positions)
@@ -379,25 +467,33 @@ defmodule Refmd.Sync.ScopeServer do
     |> hd()
   end
 
-  # Evaluates a submission against the view, creating the view of a new
-  # workspace from its creation entry and the account view of its creator.
-  defp evaluate(%{kind: :workspace, view: nil} = state, submission, creator) do
-    with {:ok, [{ObjectType.authorization_entry(), entry} | rest]} <- decode(submission),
+  # Evaluates a submission against the unified FederatedWorkspaceView, creating
+  # the view of a new workspace from either a v1 (16) or v2 (32) creation entry.
+  defp evaluate(%{kind: :workspace, view: nil} = state, submission, creator_views) do
+    with {:ok, [{type, entry} | rest]}
+         when type in [ObjectType.authorization_entry(), ObjectType.authorization_entry_v2()] <-
+           decode(submission),
          {:ok, view} <-
-           Protocol.workspace_view_create(
-             Codec.encode_object({ObjectType.authorization_entry(), entry}),
-             [creator]
+           Protocol.federated_workspace_view_create(
+             Codec.encode_object({type, entry}),
+             creator_views
            ) do
       state = %{state | view: view}
 
+      entry_hash =
+        case Protocol.federated_workspace_view_state(view).heads do
+          [h | _] -> h
+          _ -> nil
+        end
+
       case rest do
         [] ->
-          {:ok, [creation_summary(state)], state}
+          {:ok, [creation_summary(state, type, entry_hash)], state}
 
         _ ->
-          case Protocol.workspace_view_apply(view, Codec.encode_submission(rest)) do
+          case Protocol.federated_workspace_view_apply(view, Codec.encode_submission(rest)) do
             {:ok, admitted} ->
-              {:ok, [creation_summary(state) | admitted], state}
+              {:ok, [creation_summary(state, type, entry_hash) | admitted], state}
 
             {:error, {reason, index, sequence}} ->
               {:error, rejection(reason, index + 1, sequence), %{state | view: nil}}
@@ -410,11 +506,11 @@ defmodule Refmd.Sync.ScopeServer do
     end
   end
 
-  defp evaluate(%{kind: :workspace} = state, submission, _creator) do
-    result(Protocol.workspace_view_apply(state.view, submission), state)
+  defp evaluate(%{kind: :workspace} = state, submission, _creator_views) do
+    result(Protocol.federated_workspace_view_apply(state.view, submission), state)
   end
 
-  defp evaluate(%{kind: :account} = state, submission, _creator) do
+  defp evaluate(%{kind: :account} = state, submission, _creator_views) do
     result(Protocol.account_view_apply(state.view, submission), state)
   end
 
@@ -423,15 +519,15 @@ defmodule Refmd.Sync.ScopeServer do
   defp result({:error, {reason, index, sequence}}, state),
     do: {:error, rejection(reason, index, sequence), state}
 
-  defp creation_summary(state) do
+  defp creation_summary(state, type, entry_hash) do
     creator =
       state.view
-      |> Protocol.workspace_view_state()
+      |> Protocol.federated_workspace_view_state()
       |> Map.fetch!(:members)
       |> Enum.map(&elem(&1, 0))
 
     %{
-      object_type: ObjectType.authorization_entry(),
+      object_type: type,
       resources: [],
       signer_certificate: nil,
       header_sequence: nil,
@@ -439,19 +535,20 @@ defmodule Refmd.Sync.ScopeServer do
       recipient_guest: nil,
       link: nil,
       existing: false,
-      accounts: creator
+      accounts: creator,
+      entry_hash: entry_hash
     }
   end
 
   defp refresh_accounts(state) do
     for account <- state.accounts do
       with {:ok, account_view} <- view(:account, account) do
-        Protocol.workspace_view_update_account(state.view, account_view)
+        Protocol.federated_workspace_view_update_account(state.view, account_view)
       end
     end
   end
 
-  defp insert(state, objects, admitted, last, added, creator) do
+  defp insert(state, objects, admitted, last, added, creator, origin_server) do
     now = DateTime.utc_now()
 
     rows =
@@ -474,7 +571,9 @@ defmodule Refmd.Sync.ScopeServer do
           recipient_account: summary.recipient_account,
           recipient_guest: summary.recipient_guest,
           link: summary.link,
-          account_ids: summary.accounts
+          account_ids: summary.accounts,
+          entry_hash: Map.get(summary, :entry_hash),
+          origin_server: origin_server
         }
       end)
 

@@ -508,3 +508,148 @@ pub async fn lookup_account_path<T: ApiTransport>(
     let batch = decode(&bytes).map_err(|_| ApiError::Server(status))?;
     Ok(Some((account, batch)))
 }
+
+/// Federated handle status returned by `GET /api/account/handle`.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+pub struct HandleInfo {
+    pub handle: Option<String>,
+    pub server_name: String,
+    pub full_handle: Option<String>,
+    pub federation_enabled: bool,
+}
+
+/// A pending Stage-1 federated invite returned by `GET /api/federated-invites`.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+pub struct FederatedInviteItem {
+    pub id: String,
+    pub invite_hash: String,
+    pub workspace: String,
+    pub inviter_account: String,
+    pub inviter_server: String,
+    pub role: String,
+    pub invite: String,
+    pub expires_at: String,
+    pub received_at: String,
+}
+
+/// Fetches the current user's handle status from `GET /api/account/handle`.
+pub async fn account_handle<T: ApiTransport>(
+    transport: &T,
+) -> Result<HandleInfo, ApiError<T::Error>> {
+    get_json(transport, "/api/account/handle", None).await
+}
+
+/// Claims or updates the current user's handle via `POST /api/account/handle`.
+pub async fn claim_handle<T: ApiTransport>(
+    transport: &T,
+    localpart: &str,
+) -> Result<String, ApiError<T::Error>> {
+    let body = serde_json::json!({ "handle": localpart });
+    let response = send_json(transport, "POST", "/api/account/handle", Some(&body)).await?;
+    if response.status == 200 {
+        return response
+            .json()
+            .and_then(|j| j["full_handle"].as_str().map(str::to_owned))
+            .ok_or(ApiError::Server(response.status));
+    }
+    if let Some(code) = response
+        .json()
+        .and_then(|j| j["error"].as_str().map(str::to_owned))
+    {
+        return Err(ApiError::Code(code));
+    }
+    Err(ApiError::Server(response.status))
+}
+
+/// Resolves a federated handle (`@localpart:server_name`) for `workspace`.
+pub async fn lookup_account_by_handle<T: ApiTransport>(
+    transport: &T,
+    handle: &str,
+    workspace: Id,
+) -> Result<Option<(Id, String, ObjectBatch)>, ApiError<T::Error>> {
+    let encoded_handle: String = url::form_urlencoded::byte_serialize(handle.as_bytes()).collect();
+    let path = format!(
+        "/api/accounts?handle={encoded_handle}&workspace={}",
+        encode_id(&workspace)
+    );
+    let response = send_json(transport, "GET", &path, None).await?;
+    if response.status == 404 {
+        return Ok(None);
+    }
+    let status = response.status;
+    let json = response
+        .json()
+        .filter(|_| status == 200)
+        .ok_or(ApiError::Server(status))?;
+    let account = json["account"]
+        .as_str()
+        .and_then(decode_id)
+        .ok_or(ApiError::Server(status))?;
+    let home_server = json["home_server"]
+        .as_str()
+        .ok_or(ApiError::Server(status))?
+        .to_owned();
+    let log = json["log"].as_str().unwrap_or("");
+    let bytes = Base64::decode_vec(log)
+        .or_else(|_| Base64Unpadded::decode_vec(log))
+        .map_err(|_| ApiError::Server(status))?;
+    let batch = decode(&bytes).map_err(|_| ApiError::Server(status))?;
+    Ok(Some((account, home_server, batch)))
+}
+
+/// Lists pending Stage-1 federated invitations for the signed-in user.
+pub async fn list_federated_invites<T: ApiTransport>(
+    transport: &T,
+) -> Result<Vec<FederatedInviteItem>, ApiError<T::Error>> {
+    get_json(transport, "/api/federated-invites", Some("invites")).await
+}
+
+/// Sends a Stage-1 signed `FederatedInvite` via `POST /api/federated-invites`.
+pub async fn send_federated_invite<T: ApiTransport>(
+    transport: &T,
+    workspace: Id,
+    invitee_server: &str,
+    raw_invite: &[u8],
+) -> Result<(), ApiError<T::Error>> {
+    let body = serde_json::json!({
+        "workspace": encode_id(&workspace),
+        "invitee_server": invitee_server,
+        "invite": Base64::encode_string(raw_invite),
+    });
+    json_action(transport, "POST", "/api/federated-invites", Some(&body)).await
+}
+
+/// Accepts a Stage-1 federated invite by submitting a signed `AcceptInvite` entry.
+pub async fn accept_federated_invite<T: ApiTransport>(
+    transport: &T,
+    invite_id: &str,
+    accept_entry_bytes: &[u8],
+) -> Result<Id, ApiError<T::Error>> {
+    let body = serde_json::json!({
+        "accept_entry": Base64::encode_string(accept_entry_bytes),
+    });
+    let path = format!("/api/federated-invites/{invite_id}/accept");
+    let response = send_json(transport, "POST", &path, Some(&body)).await?;
+    if response.status == 200 {
+        return response
+            .json()
+            .and_then(|j| j["workspace"].as_str().and_then(decode_id))
+            .ok_or(ApiError::Server(response.status));
+    }
+    if let Some(code) = response
+        .json()
+        .and_then(|j| j["error"].as_str().map(str::to_owned))
+    {
+        return Err(ApiError::Code(code));
+    }
+    Err(ApiError::Server(response.status))
+}
+
+/// Declines a pending federated invite locally via `POST /api/federated-invites/:id/decline`.
+pub async fn decline_federated_invite<T: ApiTransport>(
+    transport: &T,
+    invite_id: &str,
+) -> Result<(), ApiError<T::Error>> {
+    let path = format!("/api/federated-invites/{invite_id}/decline");
+    json_action(transport, "POST", &path, None).await
+}

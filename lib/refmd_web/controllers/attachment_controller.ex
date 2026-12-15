@@ -61,7 +61,7 @@ defmodule RefmdWeb.AttachmentController do
   end
 
   defp fetch_chunk(conn, workspace, attachment, index) do
-    case Attachments.get_chunk(workspace, attachment, index) do
+    case Attachments.get_chunk_or_fetch(workspace, attachment, index) do
       {:ok, data} ->
         conn |> put_resp_content_type("application/octet-stream") |> send_resp(200, data)
 

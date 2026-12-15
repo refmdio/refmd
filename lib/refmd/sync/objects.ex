@@ -13,11 +13,13 @@ defmodule Refmd.Sync.Objects do
 
   @doc """
   Applies one stored workspace state object (`type`, `bytes`) onto `view` (or
-  initializes `view` from its creation authorization entry with `account_views`).
+  initializes `view` from its v1 or v2 creation authorization entry with
+  `account_views`).
   """
-  def apply_workspace_object(nil, ObjectType.authorization_entry(), bytes, account_views) do
-    Refmd.Protocol.workspace_view_create(
-      Codec.encode_object({ObjectType.authorization_entry(), bytes}),
+  def apply_workspace_object(nil, type, bytes, account_views)
+      when type in [ObjectType.authorization_entry(), ObjectType.authorization_entry_v2()] do
+    Refmd.Protocol.federated_workspace_view_create(
+      Codec.encode_object({type, bytes}),
       account_views
     )
   end
@@ -25,7 +27,10 @@ defmodule Refmd.Sync.Objects do
   def apply_workspace_object(nil, _type, _bytes, _account_views), do: {:error, :missing_creation}
 
   def apply_workspace_object(view, type, bytes, _account_views) do
-    case Refmd.Protocol.workspace_view_apply(view, Codec.encode_submission([{type, bytes}])) do
+    case Refmd.Protocol.federated_workspace_view_apply(
+           view,
+           Codec.encode_submission([{type, bytes}])
+         ) do
       {:ok, _} -> {:ok, view}
       error -> error
     end
@@ -57,12 +62,14 @@ defmodule Refmd.Sync.Objects do
   def to_unix_ms(%DateTime{} = stored), do: DateTime.to_unix(stored, :millisecond)
   def to_unix_ms(stored) when is_integer(stored), do: stored
 
-  @doc "Whether any authorization entry of `workspace` names `account`."
+  @doc "Whether any authorization entry (v1 or v2) of `workspace` names `account`."
   def workspace_principal?(workspace, account) do
+    auth_types = ObjectType.authorization_types()
+
     from(o in "objects",
       where: o.scope_kind == "workspace" and o.scope_id == ^workspace,
       where:
-        o.object_type == ^ObjectType.authorization_entry() and
+        o.object_type in ^auth_types and
           fragment("? = ANY(?)", ^account, o.account_ids),
       select: 1,
       limit: 1
@@ -70,11 +77,13 @@ defmodule Refmd.Sync.Objects do
     |> Repo.exists?()
   end
 
-  @doc "The distinct accounts named by authorization entries of `workspace`."
+  @doc "The distinct accounts named by authorization entries (v1 or v2) of `workspace`."
   def workspace_principals(workspace) do
+    auth_types = ObjectType.authorization_types()
+
     from(o in "objects",
       where: o.scope_kind == "workspace" and o.scope_id == ^workspace,
-      where: o.object_type == ^ObjectType.authorization_entry(),
+      where: o.object_type in ^auth_types,
       select: o.account_ids
     )
     |> Repo.all()

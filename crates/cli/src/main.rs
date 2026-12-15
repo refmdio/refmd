@@ -97,6 +97,7 @@ pub(crate) struct Context {
     pub(crate) options: SessionOptions,
     pub(crate) guest_root: PathBuf,
     pub(crate) server: Option<String>,
+    pub(crate) account: Option<String>,
     pub(crate) timeout: Duration,
 }
 
@@ -122,6 +123,7 @@ impl Context {
             },
             guest_root,
             server: global.server.clone(),
+            account: global.account.clone(),
             timeout: Duration::from_secs(global.timeout),
         })
     }
@@ -142,19 +144,25 @@ impl Context {
         Server::parse(&text).map_err(CliError::usage)
     }
 
-    /// The signed-in account to use: the one on `--server`, or the most
-    /// recently used.
+    /// The signed-in account to use: filtered by `--server` and/or `--account`,
+    /// or the most recently used.
     fn profile(&self) -> Result<Profile, CliError> {
         let profiles = self.options.paths.profiles();
-        let profile = match &self.server {
-            Some(text) => {
-                let origin = Server::parse(text).map_err(CliError::usage)?.origin();
-                profiles
-                    .into_iter()
-                    .find(|profile| profile.server == origin)
-            }
-            None => profiles.into_iter().next(),
+        let wanted_origin = match &self.server {
+            Some(text) => Some(Server::parse(text).map_err(CliError::usage)?.origin()),
+            None => None,
         };
+        let wanted_account = match &self.account {
+            Some(raw) => Some(path::parse_id(raw)?),
+            None => None,
+        };
+        let profile = profiles.into_iter().find(|profile| {
+            let server_ok = wanted_origin
+                .as_ref()
+                .is_none_or(|origin| &profile.server == origin);
+            let account_ok = wanted_account.is_none_or(|id| profile.account == id);
+            server_ok && account_ok
+        });
         profile.ok_or_else(|| CliError::signed_out("not signed in; run `refmd login`"))
     }
 
@@ -252,6 +260,13 @@ fn run(cli: Cli) -> Result<Report, CliError> {
             auth::create_account(&context, &browser)
         }
         Command::Account(AccountCommand::Usage) => auth::account_usage(&context),
+        Command::Account(AccountCommand::Handle { set }) => {
+            auth::account_handle(&context, set.as_deref())
+        }
+        Command::Account(AccountCommand::Invites) => auth::account_invites(&context),
+        Command::Account(AccountCommand::DeclineInvite { id }) => {
+            auth::account_decline_invite(&context, &id)
+        }
         Command::Account(AccountCommand::SignOutEverywhere { yes }) => {
             auth::account_sign_out_everywhere(&context, yes)
         }
@@ -339,6 +354,23 @@ fn run(cli: Cli) -> Result<Report, CliError> {
             demote_role,
         }) => change(&context, &Change { offline: false }, |remote| {
             commands::workspace_transfer_owner(remote, &workspace, &account, demote_role.as_deref())
+        }),
+        Command::Workspace(WorkspaceCommand::Invite {
+            workspace,
+            target,
+            role,
+        }) => auth::workspace_invite(&context, &workspace, &target, &role),
+        Command::Workspace(WorkspaceCommand::RemoveMember { workspace, account }) => {
+            change(&context, &Change { offline: false }, |remote| {
+                commands::workspace_remove_member(remote, &workspace, &account)
+            })
+        }
+        Command::Workspace(WorkspaceCommand::SetRole {
+            workspace,
+            account,
+            role,
+        }) => change(&context, &Change { offline: false }, |remote| {
+            commands::workspace_set_role(remote, &workspace, &account, &role)
         }),
         Command::Ls {
             path,

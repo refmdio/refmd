@@ -12,8 +12,6 @@ defmodule Refmd.Sync.Memberships do
   alias Refmd.Repo
   alias Refmd.Sync.{Events, ObjectType, Scopes}
 
-  require ObjectType
-
   @manage_members 9
 
   defdelegate owners_from_members(members), to: Events
@@ -24,8 +22,10 @@ defmodule Refmd.Sync.Memberships do
   @doc "The workspaces whose latest state has `account` as a member."
   @spec list(binary()) :: [binary()]
   def list(account) do
+    auth_types = ObjectType.authorization_types()
+
     from(o in "objects",
-      where: o.scope_kind == "workspace" and o.object_type == ^ObjectType.authorization_entry(),
+      where: o.scope_kind == "workspace" and o.object_type in ^auth_types,
       where: fragment("? = ANY(?)", ^account, o.account_ids),
       distinct: true,
       select: o.scope_id
@@ -39,7 +39,7 @@ defmodule Refmd.Sync.Memberships do
   def member?(workspace, account) do
     case Scopes.view(:workspace, workspace) do
       {:ok, view} when view != nil ->
-        state = Protocol.workspace_view_state(view)
+        state = Protocol.federated_workspace_view_state(view)
 
         not state.deleted and
           Enum.any?(state.members, fn {member, _role, _permissions} -> member == account end)
@@ -54,7 +54,7 @@ defmodule Refmd.Sync.Memberships do
   def owners(workspace) do
     case Scopes.view(:workspace, workspace) do
       {:ok, view} when view != nil ->
-        case Protocol.workspace_view_state(view) do
+        case Protocol.federated_workspace_view_state(view) do
           %{deleted: false, members: members} ->
             owners_from_members(members)
 
@@ -72,7 +72,7 @@ defmodule Refmd.Sync.Memberships do
   def managers(workspace) do
     case Scopes.view(:workspace, workspace) do
       {:ok, view} when view != nil ->
-        case Protocol.workspace_view_state(view) do
+        case Protocol.federated_workspace_view_state(view) do
           %{deleted: false, members: members} ->
             for {member, _role, permissions} <- members,
                 Bitwise.band(permissions, Bitwise.bsl(1, @manage_members)) != 0,

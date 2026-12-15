@@ -32,6 +32,9 @@ pub const RETRY_DELAYS: [Duration; 6] = [
     Duration::from_secs(60),
 ];
 
+/// Protocol capabilities advertised by this v2-capable client on workspace join.
+pub const CLIENT_CAPABILITIES: [&str; 3] = ["dag_v2", "federation_v1", "presence_v2"];
+
 /// A failure of the connection.
 #[derive(Debug)]
 pub enum ClientError {
@@ -39,6 +42,8 @@ pub enum ClientError {
     Engine(Error),
     /// The server refused to let this account join the scope.
     Forbidden,
+    /// The workspace requires a newer client version (`upgrade_required`).
+    UpgradeRequired,
 }
 
 impl core::fmt::Display for ClientError {
@@ -47,6 +52,7 @@ impl core::fmt::Display for ClientError {
             Self::Connection(error) => write!(formatter, "connection: {error}"),
             Self::Engine(error) => write!(formatter, "{error}"),
             Self::Forbidden => formatter.write_str("forbidden"),
+            Self::UpgradeRequired => formatter.write_str("client upgrade required"),
         }
     }
 }
@@ -109,6 +115,8 @@ pub enum ScopeEvent {
     DevicesOnline(u32),
     /// How many invitations wait for this account to be added (`docs/sync.md`, section 11.3).
     InvitationsWaiting(u32),
+    /// A federated Stage-1 workspace invitation arrived for this account.
+    FederatedInviteReceived(Id),
 }
 
 /// Adds the account records of a batch to `engine`.

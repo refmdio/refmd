@@ -62,8 +62,19 @@ defmodule Refmd.Sync.Retention do
         args: %{"action" => "cleanup_deleted_workspace", "workspace" => encoded}
       }) do
     case Base.url_decode64(encoded, padding: false) do
-      {:ok, workspace} -> cleanup_deleted_workspace(workspace)
-      :error -> :ok
+      {:ok, workspace} ->
+        # Re-check that the workspace is still deleted after any deferred grace window.
+        still_deleted? =
+          case Scopes.view(:workspace, workspace) do
+            {:ok, view} when view != nil -> Protocol.federated_workspace_view_state(view).deleted
+            _ -> true
+          end
+
+        if still_deleted?, do: cleanup_deleted_workspace(workspace)
+        :ok
+
+      :error ->
+        :ok
     end
   end
 
@@ -85,14 +96,24 @@ defmodule Refmd.Sync.Retention do
     delete_expired_deleted_workspaces(now)
     delete_unreferenced_chunks(now)
     delete_messages(now)
+    delete_expired_federation_records(now)
     Refmd.Accounts.purge_unconfirmed_users(DateTime.add(now, -@day_ms, :millisecond))
     Refmd.Sync.Quotas.recount()
     :ok
   end
 
+  defp delete_expired_federation_records(now) do
+    from(p in "removed_workspace_proofs", where: p.expires_at < ^now) |> Repo.delete_all()
+
+    from(i in "federated_invites", where: i.expires_at < ^now and i.status == "pending")
+    |> Repo.delete_all()
+
+    :ok
+  end
+
   defp run_workspace(workspace, now) do
     with {:ok, view} when view != nil <- Scopes.view(:workspace, workspace) do
-      state = Protocol.workspace_view_state(view)
+      state = Protocol.federated_workspace_view_state(view)
 
       if state.deleted do
         cleanup_deleted_workspace(workspace, now)
@@ -117,9 +138,11 @@ defmodule Refmd.Sync.Retention do
   end
 
   defp resources_with_snapshots(workspace) do
+    snap_types = [ObjectType.snapshot(), ObjectType.snapshot_v2()]
+
     from(o in "objects",
       where: o.scope_kind == "workspace" and o.scope_id == ^workspace,
-      where: o.object_type == ^ObjectType.snapshot() and is_nil(o.deleted_at),
+      where: o.object_type in ^snap_types and is_nil(o.deleted_at),
       distinct: true,
       select: o.resource_id
     )
@@ -129,17 +152,24 @@ defmodule Refmd.Sync.Retention do
   # Deletes update batches covered by the base snapshot and older snapshots
   # whose coverage the base snapshot includes.
   defp compact(view, workspace, resource, cutoff) do
+    snap_types = [ObjectType.snapshot(), ObjectType.snapshot_v2()]
+    update_types = [ObjectType.update_batch(), ObjectType.update_batch_v2()]
+
     snapshots =
       from(o in "objects",
         where:
           o.scope_kind == "workspace" and o.scope_id == ^workspace and o.resource_id == ^resource,
-        where: o.object_type == ^ObjectType.snapshot() and is_nil(o.deleted_at),
+        where: o.object_type in ^snap_types and is_nil(o.deleted_at),
         order_by: o.position,
-        select: %{id: o.id, bytes: o.bytes, stored_at: o.stored_at}
+        select: %{id: o.id, object_type: o.object_type, bytes: o.bytes, stored_at: o.stored_at}
       )
       |> Repo.all()
 
-    case Protocol.workspace_view_base_snapshot(view, resource, Enum.map(snapshots, & &1.bytes)) do
+    case Protocol.federated_workspace_view_base_snapshot(
+           view,
+           resource,
+           Enum.map(snapshots, &{&1.object_type, &1.bytes})
+         ) do
       nil ->
         :ok
 
@@ -152,7 +182,7 @@ defmodule Refmd.Sync.Retention do
             o.scope_kind == "workspace" and o.scope_id == ^workspace and
               o.resource_id == ^resource,
           where:
-            o.object_type == ^ObjectType.update_batch() and is_nil(o.deleted_at) and
+            o.object_type in ^update_types and is_nil(o.deleted_at) and
               o.stored_at < ^cutoff,
           select: {o.id, o.signer_certificate, o.header_sequence}
         )
@@ -167,7 +197,12 @@ defmodule Refmd.Sync.Retention do
         |> Enum.reject(&(&1.id == base.id))
         |> Enum.filter(&(DateTime.compare(to_datetime(&1.stored_at), cutoff) == :lt))
         |> Enum.filter(fn snapshot ->
-          (Protocol.snapshot_coverage(snapshot.bytes) || [{nil, nil}])
+          cov =
+            if snapshot.object_type == ObjectType.snapshot_v2(),
+              do: Protocol.snapshot_coverage_v2(snapshot.bytes),
+              else: Protocol.snapshot_coverage(snapshot.bytes)
+
+          (cov || [{nil, nil}])
           |> Enum.all?(fn {certificate, last} -> Map.get(covered, certificate, -1) >= last end)
         end)
         |> Enum.map(& &1.id)
@@ -191,7 +226,11 @@ defmodule Refmd.Sync.Retention do
   # stored (docs/sync.md, section 3.2).
   defp delete_messages(now) do
     cutoff = DateTime.add(now, -@message_days * @day_ms, :millisecond)
-    types = [ObjectType.notification() | ObjectType.enrollment_messages()]
+
+    types = [
+      ObjectType.notification(),
+      ObjectType.notification_v2() | ObjectType.enrollment_messages()
+    ]
 
     from(o in "objects",
       where: o.object_type in ^types,
@@ -204,16 +243,23 @@ defmodule Refmd.Sync.Retention do
 
   @doc "Deletes every object and attachment chunk of a resource."
   def delete_resource(workspace, resource) do
+    manifest_types = [ObjectType.attachment_manifest(), ObjectType.attachment_manifest_v2()]
+
     attachments =
       from(o in "objects",
         where:
           o.scope_kind == "workspace" and o.scope_id == ^workspace and o.resource_id == ^resource,
-        where: o.object_type == ^ObjectType.attachment_manifest() and is_nil(o.deleted_at),
-        select: o.bytes
+        where: o.object_type in ^manifest_types and is_nil(o.deleted_at),
+        select: {o.object_type, o.bytes}
       )
       |> Repo.all()
-      |> Enum.flat_map(fn bytes ->
-        case Protocol.attachment_manifest_check(bytes, []) do
+      |> Enum.flat_map(fn {type, bytes} ->
+        res =
+          if type == ObjectType.attachment_manifest_v2(),
+            do: Protocol.attachment_manifest_v2_check(bytes, []),
+            else: Protocol.attachment_manifest_check(bytes, [])
+
+        case res do
           {:ok, attachment, _, _, _} -> [attachment]
           _ -> []
         end

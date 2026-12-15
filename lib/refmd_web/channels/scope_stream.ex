@@ -203,13 +203,14 @@ defmodule RefmdWeb.ScopeStream do
   later.
   """
   def notification_budget(sender, workspace, objects) do
-    count = Enum.count(objects, fn {type, _bytes} -> type == ObjectType.notification() end)
+    notif_types = [ObjectType.notification(), ObjectType.notification_v2()]
+    count = Enum.count(objects, fn {type, _bytes} -> type in notif_types end)
 
     if count == 0 do
       :ok
     else
       index =
-        Enum.find_index(objects, fn {type, _bytes} -> type == ObjectType.notification() end)
+        Enum.find_index(objects, fn {type, _bytes} -> type in notif_types end)
 
       allowed? =
         Enum.all?(@notification_limits, fn {scale, limit} ->
@@ -256,7 +257,9 @@ defmodule RefmdWeb.ScopeStream do
   authorization entry and `still_allowed?.()` returns `false`.
   """
   def check_revoked(socket, entries, still_allowed?) do
-    if Enum.any?(entries, &(&1.type == ObjectType.authorization_entry())) and
+    auth_types = ObjectType.authorization_types()
+
+    if Enum.any?(entries, &(&1.type in auth_types)) and
          not still_allowed?.() do
       push(socket, "removed", %{})
       {:stop, :normal, socket}

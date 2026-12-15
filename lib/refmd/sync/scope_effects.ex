@@ -1,26 +1,32 @@
 defmodule Refmd.Sync.ScopeEffects do
   @moduledoc """
   Post-storage side effects triggered after `Refmd.Sync.ScopeServer` commits a
-  batch of objects: creator quota sync, deleted-workspace cleanup, security
-  notices, membership change fan-out, and PubSub broadcasts.
+  batch of objects: creator quota sync, deleted-workspace cleanup (with 24h
+  grace period for v2 federated workspaces), security notices, membership change
+  fan-out, full-mesh S2S outbox enqueue, peer reconciliation, and PubSub
+  broadcasts.
   """
 
+  alias Refmd.Federation.{Outbox, Sync}
   alias Refmd.Protocol
   alias Refmd.Sync.{Events, ObjectType, Quotas}
 
   require ObjectType
 
-  @doc "Runs post-commit quota sync, PubSub broadcasts, and workspace deletion cleanup."
-  def after_store(state, positions, objects, admitted) do
+  @doc "Runs post-commit quota sync, PubSub broadcasts, federation fan-out, and workspace deletion cleanup."
+  def after_store(state, positions, objects, admitted, origin_server \\ nil) do
     sync_creator(state, admitted)
     broadcast(state, positions, objects, admitted)
+    federate(state, objects, admitted, origin_server)
     cleanup_if_deleted(state, admitted)
   end
 
   defp sync_creator(%{kind: :workspace, view: view, id: workspace}, admitted)
        when view != nil do
-    if Enum.any?(admitted, &(&1.object_type == ObjectType.authorization_entry())) do
-      case Protocol.workspace_view_state(view) do
+    auth_types = ObjectType.authorization_types()
+
+    if Enum.any?(admitted, &(&1.object_type in auth_types)) do
+      case Protocol.federated_workspace_view_state(view) do
         %{deleted: false, members: members} ->
           Quotas.sync_creator(workspace, Events.owners_from_members(members))
 
@@ -32,16 +38,59 @@ defmodule Refmd.Sync.ScopeEffects do
 
   defp sync_creator(_state, _admitted), do: :ok
 
+  defp federate(%{kind: :workspace, view: view, id: workspace}, objects, admitted, origin_server)
+       when view != nil do
+    auth_types = ObjectType.authorization_types()
+
+    Outbox.enqueue_workspace_objects(workspace, objects, origin_server)
+
+    if Enum.any?(admitted, &(&1.object_type in auth_types)) do
+      affected =
+        admitted
+        |> Enum.filter(&(&1.object_type in auth_types))
+        |> Enum.flat_map(& &1.accounts)
+        |> Enum.uniq()
+
+      Sync.reconcile_peers_and_leave(workspace, view, affected)
+    end
+  end
+
+  defp federate(%{kind: :account, id: account}, objects, _admitted, origin_server) do
+    records =
+      for {ObjectType.account_record(), bytes} <- objects, do: bytes
+
+    if records != [] do
+      Outbox.enqueue_account_records(account, records, origin_server)
+    end
+  end
+
+  defp federate(_state, _objects, _admitted, _origin_server), do: :ok
+
   defp cleanup_if_deleted(%{kind: :workspace, view: view, id: workspace}, admitted)
        when view != nil do
-    if Enum.any?(admitted, &(&1.object_type == ObjectType.authorization_entry())) and
-         Protocol.workspace_view_state(view).deleted do
-      %{
-        "action" => "cleanup_deleted_workspace",
-        "workspace" => Base.url_encode64(workspace, padding: false)
-      }
-      |> Oban.Job.new(worker: "Refmd.Sync.Retention", queue: :maintenance, max_attempts: 3)
-      |> Oban.insert()
+    auth_types = ObjectType.authorization_types()
+
+    if Enum.any?(admitted, &(&1.object_type in auth_types)) do
+      view_state = Protocol.federated_workspace_view_state(view)
+
+      if view_state.deleted do
+        # Federated v2 workspaces defer physical content wipe by 24h so a
+        # concurrent higher-tier RemoveMember reversing DeleteWorkspace cannot
+        # destroy data (`design_spec.md` §2.3).
+        schedule_in = if view_state.is_v2, do: 24 * 60 * 60, else: 0
+
+        %{
+          "action" => "cleanup_deleted_workspace",
+          "workspace" => Base.url_encode64(workspace, padding: false)
+        }
+        |> Oban.Job.new(
+          worker: "Refmd.Sync.Retention",
+          queue: :maintenance,
+          max_attempts: 3,
+          schedule_in: schedule_in
+        )
+        |> Oban.insert()
+      end
     end
   end
 
@@ -61,6 +110,7 @@ defmodule Refmd.Sync.ScopeEffects do
 
   defp broadcast(state, positions, objects, admitted) do
     stored_at = System.system_time(:millisecond)
+    auth_types = ObjectType.authorization_types()
 
     entries =
       [positions, objects, admitted]
@@ -76,11 +126,11 @@ defmodule Refmd.Sync.ScopeEffects do
     )
 
     if state.kind == :workspace do
-      auth_entries = Enum.filter(admitted, &(&1.object_type == ObjectType.authorization_entry()))
+      auth_entries = Enum.filter(admitted, &(&1.object_type in auth_types))
 
       if auth_entries != [] do
         affected =
-          case state.view && Protocol.workspace_view_state(state.view) do
+          case state.view && Protocol.federated_workspace_view_state(state.view) do
             %{deleted: true, members: members} ->
               Enum.map(members, &elem(&1, 0))
 

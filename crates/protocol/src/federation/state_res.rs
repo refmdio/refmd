@@ -37,7 +37,11 @@ pub enum DagError {
     InvalidCreation,
     MissingParent(Hash),
     DuplicateEntry(Hash),
-    LegacyFork { sequence: u64, existing: Hash, found: Hash },
+    LegacyFork {
+        sequence: u64,
+        existing: Hash,
+        found: Hash,
+    },
     DowngradeRejected,
     UnknownAccount(Id),
     AccountAhead,
@@ -184,7 +188,9 @@ impl NormalizedOp {
             Self::DeleteRole { .. } => 4,
             Self::RevokeShareLink { .. } => 3,
             Self::ChangeShareLink { .. } | Self::CreateShareLink { .. } => 2,
-            Self::ReplaceWorkspaceKey { .. } | Self::SetAuditKey { .. } | Self::ChangeSettings { .. } => 1,
+            Self::ReplaceWorkspaceKey { .. }
+            | Self::SetAuditKey { .. }
+            | Self::ChangeSettings { .. } => 1,
             Self::DeleteWorkspace => 0,
         }
     }
@@ -540,10 +546,11 @@ impl AuthorizationDag {
                     ..
                 })
             );
-            let latest_legacy = self.legacy_sequences.last_key_value().map(|(s, h)| (*s, *h));
-            if !is_upgrade
-                || latest_legacy.is_none_or(|(_, tip)| entry.tbs.parents != vec![tip])
-            {
+            let latest_legacy = self
+                .legacy_sequences
+                .last_key_value()
+                .map(|(s, h)| (*s, *h));
+            if !is_upgrade || latest_legacy.is_none_or(|(_, tip)| entry.tbs.parents != vec![tip]) {
                 return Err(DagError::DowngradeRejected);
             }
         }
@@ -622,6 +629,82 @@ impl AuthorizationDag {
     /// Looks up a DAG node by hash.
     pub fn node(&self, hash: &Hash) -> Option<&DagNode> {
         self.nodes.get(hash)
+    }
+
+    /// Returns up to `limit` DAG entry hashes in topological (causal) order
+    /// that are NOT in the causal past of `known_heads` (bounded causal backfill
+    /// for `POST /_refmd/federation/v1/workspaces/:workspace/missing`).
+    pub fn missing_from_known(&self, known_heads: &[Hash], limit: usize) -> Vec<Hash> {
+        if limit == 0 {
+            return Vec::new();
+        }
+        // Compute causal past of all known heads that exist in this DAG.
+        let mut known_past: BTreeSet<Hash> = BTreeSet::new();
+        let mut queue: VecDeque<Hash> = VecDeque::new();
+        for &h in known_heads {
+            if self.nodes.contains_key(&h) && known_past.insert(h) {
+                queue.push_back(h);
+            }
+        }
+        while let Some(cur) = queue.pop_front() {
+            if let Some(node) = self.nodes.get(&cur) {
+                for &p in node.parents.iter().chain(node.auth_parents.iter()) {
+                    if self.nodes.contains_key(&p) && known_past.insert(p) {
+                        queue.push_back(p);
+                    }
+                }
+            }
+        }
+
+        // Collect all nodes not in known_past, then Kahn-sort them causally.
+        let missing: BTreeSet<Hash> = self
+            .nodes
+            .keys()
+            .copied()
+            .filter(|h| !known_past.contains(h))
+            .collect();
+        if missing.is_empty() {
+            return Vec::new();
+        }
+
+        let mut in_deg: BTreeMap<Hash, usize> = BTreeMap::new();
+        let mut deps_out: BTreeMap<Hash, BTreeSet<Hash>> = BTreeMap::new();
+        for &h in &missing {
+            let mut deg = 0usize;
+            if let Some(node) = self.nodes.get(&h) {
+                let mut parents_seen: BTreeSet<Hash> = BTreeSet::new();
+                for &p in node.parents.iter().chain(node.auth_parents.iter()) {
+                    if missing.contains(&p) && parents_seen.insert(p) {
+                        deg += 1;
+                        deps_out.entry(p).or_default().insert(h);
+                    }
+                }
+            }
+            in_deg.insert(h, deg);
+        }
+
+        let mut ready: BTreeSet<Hash> = in_deg
+            .iter()
+            .filter_map(|(&h, &d)| (d == 0).then_some(h))
+            .collect();
+        let mut out = Vec::with_capacity(missing.len().min(limit));
+        while let Some(cur) = ready.pop_first() {
+            out.push(cur);
+            if out.len() >= limit {
+                break;
+            }
+            if let Some(kids) = deps_out.get(&cur) {
+                for &k in kids {
+                    if let Some(d) = in_deg.get_mut(&k) {
+                        *d -= 1;
+                        if *d == 0 {
+                            ready.insert(k);
+                        }
+                    }
+                }
+            }
+        }
+        out
     }
 
     /// Maximum `author_account_sequence` authored by `account` on a non-revoked
@@ -945,33 +1028,36 @@ impl AuthorizationDag {
         // that unique key's entry causally dominates ALL accepted RemoveMember
         // entries AND causally dominates a key rotation covering every active
         // member's latest device revocation.
-        state.needs_key_replacement = if state.active_workspace_keys.len() != 1 {
-            true
-        } else {
-            let only_key_id = *state.active_workspace_keys.iter().next().unwrap();
-            let only_entry = state.workspace_keys[&only_key_id].entry_hash;
-            let only_anc = ancestors.get(&only_entry);
-            let all_removals_dominated = state.accepted_removals.iter().all(|rem| {
-                *rem == only_entry || only_anc.is_some_and(|set| set.contains(rem))
-            });
-            let all_revocations_covered = state.members.keys().all(|acct| {
-                let latest_rev = accounts
-                    .account_log(acct)
-                    .and_then(AccountLog::latest_revocation_sequence);
-                match latest_rev {
-                    None => true,
-                    Some(rev_seq) => state.rotation_covered_accounts.iter().any(|(&rot_entry, cov_map)| {
-                        let rot_dominated = rot_entry == only_entry
-                            || only_anc.is_some_and(|set| set.contains(&rot_entry));
-                        rot_dominated
-                            && cov_map
-                                .get(acct)
-                                .is_some_and(|&cov| cov >= rev_seq)
-                    }),
-                }
-            });
-            !(all_removals_dominated && all_revocations_covered)
-        };
+        state.needs_key_replacement =
+            if state.active_workspace_keys.len() != 1 {
+                true
+            } else {
+                let only_key_id = *state.active_workspace_keys.iter().next().unwrap();
+                let only_entry = state.workspace_keys[&only_key_id].entry_hash;
+                let only_anc = ancestors.get(&only_entry);
+                let all_removals_dominated = state
+                    .accepted_removals
+                    .iter()
+                    .all(|rem| *rem == only_entry || only_anc.is_some_and(|set| set.contains(rem)));
+                let all_revocations_covered =
+                    state.members.keys().all(|acct| {
+                        let latest_rev = accounts
+                            .account_log(acct)
+                            .and_then(AccountLog::latest_revocation_sequence);
+                        match latest_rev {
+                            None => true,
+                            Some(rev_seq) => state.rotation_covered_accounts.iter().any(
+                                |(&rot_entry, cov_map)| {
+                                    let rot_dominated = rot_entry == only_entry
+                                        || only_anc.is_some_and(|set| set.contains(&rot_entry));
+                                    rot_dominated
+                                        && cov_map.get(acct).is_some_and(|&cov| cov >= rev_seq)
+                                },
+                            ),
+                        }
+                    });
+                !(all_removals_dominated && all_revocations_covered)
+            };
 
         // Compute maximal active audit keys and universal audit dominance.
         let mut superseded_ak = BTreeSet::new();
@@ -1134,7 +1220,9 @@ impl AuthorizationDag {
                 rank: 3,
                 perm_count: 16,
             }
-        } else if perms.contains(Permission::ManageMembers) || perms.contains(Permission::ManageRoles) {
+        } else if perms.contains(Permission::ManageMembers)
+            || perms.contains(Permission::ManageRoles)
+        {
             PowerTier {
                 rank: 2,
                 perm_count: perms.bits().count_ones() as u8,
@@ -1177,7 +1265,9 @@ impl AuthorizationDag {
                     && anc_node.author_account == node.author_account
                     && accounts
                         .account_log(&anc_node.author_account)
-                        .is_some_and(|l| l.device_revoked_at(&anc_node.author_certificate).is_none())
+                        .is_some_and(|l| {
+                            l.device_revoked_at(&anc_node.author_certificate).is_none()
+                        })
                     && node.author_account_sequence < anc_node.author_account_sequence
                 {
                     return;
@@ -1222,9 +1312,9 @@ impl AuthorizationDag {
             for &anc in anc_set {
                 if let Some(anc_node) = self.nodes.get(&anc)
                     && anc_node.author_account == *inviter_account
-                    && accounts
-                        .account_log(inviter_account)
-                        .is_some_and(|l| l.device_revoked_at(&anc_node.author_certificate).is_none())
+                    && accounts.account_log(inviter_account).is_some_and(|l| {
+                        l.device_revoked_at(&anc_node.author_certificate).is_none()
+                    })
                     && *inviter_account_sequence < anc_node.author_account_sequence
                 {
                     return;
@@ -1257,11 +1347,20 @@ impl AuthorizationDag {
                 return;
             }
             let inviter_tier = if inviter_owner && *inviter_account == state.creator {
-                PowerTier { rank: 4, perm_count: 16 }
+                PowerTier {
+                    rank: 4,
+                    perm_count: 16,
+                }
             } else if inviter_owner {
-                PowerTier { rank: 3, perm_count: 16 }
+                PowerTier {
+                    rank: 3,
+                    perm_count: 16,
+                }
             } else {
-                PowerTier { rank: 2, perm_count: inviter_perms.bits().count_ones() as u8 }
+                PowerTier {
+                    rank: 2,
+                    perm_count: inviter_perms.bits().count_ones() as u8,
+                }
             };
             let seniority = *seniority_counter;
             *seniority_counter += 1;
@@ -1435,8 +1534,7 @@ impl AuthorizationDag {
             }
 
             NormalizedOp::ChangeRole { role, permissions } => {
-                if !perms.contains(Permission::ManageRoles)
-                    || !lww_allowed(role_writers.get(role))
+                if !perms.contains(Permission::ManageRoles) || !lww_allowed(role_writers.get(role))
                 {
                     false
                 } else if let Some(&current) = state.roles.get(role) {
@@ -1459,8 +1557,7 @@ impl AuthorizationDag {
             }
 
             NormalizedOp::DeleteRole { role } => {
-                if !perms.contains(Permission::ManageRoles)
-                    || !lww_allowed(role_writers.get(role))
+                if !perms.contains(Permission::ManageRoles) || !lww_allowed(role_writers.get(role))
                 {
                     false
                 } else if let Some(&current) = state.roles.get(role) {
@@ -1565,23 +1662,23 @@ impl AuthorizationDag {
                     // For legacy v1 entries (linear epoch chain), automatically
                     // link `key_parents` to all currently maximal legacy keys so
                     // v1 epochs supersede their predecessor cleanly.
-                    let effective_key_parents: Vec<Hash> = if *is_legacy_key && key_parents.is_empty()
-                    {
-                        let mut sup = BTreeSet::new();
-                        for wk in state.workspace_keys.values() {
-                            for p in &wk.key_parents {
-                                sup.insert(*p);
+                    let effective_key_parents: Vec<Hash> =
+                        if *is_legacy_key && key_parents.is_empty() {
+                            let mut sup = BTreeSet::new();
+                            for wk in state.workspace_keys.values() {
+                                for p in &wk.key_parents {
+                                    sup.insert(*p);
+                                }
                             }
-                        }
-                        state
-                            .workspace_keys
-                            .values()
-                            .filter(|wk| wk.is_legacy_v1 && !sup.contains(&wk.key_id))
-                            .map(|wk| wk.key_id)
-                            .collect()
-                    } else {
-                        key_parents.clone()
-                    };
+                            state
+                                .workspace_keys
+                                .values()
+                                .filter(|wk| wk.is_legacy_v1 && !sup.contains(&wk.key_id))
+                                .map(|wk| wk.key_id)
+                                .collect()
+                        } else {
+                            key_parents.clone()
+                        };
 
                     // Every parent key must exist AND its entry must lie in the
                     // causal past of this rotation entry.
@@ -1636,20 +1733,19 @@ impl AuthorizationDag {
                                 .get(&node.author_account)
                                 .copied()
                                 .unwrap_or(0);
-                            author_log.revoked_device_between(
-                                covered_prev,
-                                node.author_account_sequence,
-                            ) || covered_accounts.iter().any(|c| {
-                                accounts.account_log(&c.account).is_some_and(|log| {
-                                    let prev = state
-                                        .covered_device_revocations
-                                        .get(&c.account)
-                                        .copied()
-                                        .unwrap_or(0);
-                                    c.sequence <= log.sequence()
-                                        && log.revoked_device_between(prev, c.sequence)
+                            author_log
+                                .revoked_device_between(covered_prev, node.author_account_sequence)
+                                || covered_accounts.iter().any(|c| {
+                                    accounts.account_log(&c.account).is_some_and(|log| {
+                                        let prev = state
+                                            .covered_device_revocations
+                                            .get(&c.account)
+                                            .copied()
+                                            .unwrap_or(0);
+                                        c.sequence <= log.sequence()
+                                            && log.revoked_device_between(prev, c.sequence)
+                                    })
                                 })
-                            })
                         }
                         KeyReplacementReasonV2::ProtocolUpgrade => {
                             // Allowed ONCE when upgrading from legacy v1 keys
@@ -1665,9 +1761,7 @@ impl AuthorizationDag {
                                 .collect();
                             let provided: BTreeSet<Hash> =
                                 effective_key_parents.iter().copied().collect();
-                            !has_native_v2
-                                && !active_legacy.is_empty()
-                                && provided == active_legacy
+                            !has_native_v2 && !active_legacy.is_empty() && provided == active_legacy
                         }
                     };
                     if parents_valid && covered_valid && reason_ok {
@@ -1696,9 +1790,17 @@ impl AuthorizationDag {
                         }
                         for cov in covered_accounts {
                             if let Some(member) = state.members.get(&cov.account) {
-                                if matches!(reason, KeyReplacementReasonV2::DeviceRevoked)
-                                    && role_has_audit(state, member.role)
-                                {
+                                let prev_cov = state
+                                    .covered_device_revocations
+                                    .get(&cov.account)
+                                    .copied()
+                                    .unwrap_or(0);
+                                let covers_revocation =
+                                    matches!(reason, KeyReplacementReasonV2::DeviceRevoked)
+                                        || accounts.account_log(&cov.account).is_some_and(|log| {
+                                            log.revoked_device_between(prev_cov, cov.sequence)
+                                        });
+                                if covers_revocation && role_has_audit(state, member.role) {
                                     audit_removal_nodes.insert(hash);
                                 }
                                 let entry_cov = state
@@ -1706,8 +1808,7 @@ impl AuthorizationDag {
                                     .entry(cov.account)
                                     .or_insert(0);
                                 *entry_cov = (*entry_cov).max(cov.sequence);
-                                let per_rot =
-                                    this_rot_covered.entry(cov.account).or_insert(0);
+                                let per_rot = this_rot_covered.entry(cov.account).or_insert(0);
                                 *per_rot = (*per_rot).max(cov.sequence);
                             }
                         }
@@ -1923,7 +2024,8 @@ impl AuthorizationDag {
                     .and_then(|l| l.device_revoked_at(inviter_certificate))
                     .is_some()
             {
-                let inv_excluded = is_excluded_for_signer(h, *inviter_account, *inviter_certificate);
+                let inv_excluded =
+                    is_excluded_for_signer(h, *inviter_account, *inviter_certificate);
                 // Even without a later same-account witness, an inviter whose
                 // device is already revoked in their AccountLog cannot authorize
                 // a fresh AcceptInvite unless this AcceptInvite is already in the
@@ -2120,8 +2222,7 @@ impl AuthorizationDag {
                 settings,
                 key_id,
             }) => {
-                if !matches!(cert.kind, DeviceKind::Full)
-                    || log.fingerprint() != *owner_fingerprint
+                if !matches!(cert.kind, DeviceKind::Full) || log.fingerprint() != *owner_fingerprint
                 {
                     return Err(DagError::InvalidCreation);
                 }
@@ -2321,8 +2422,12 @@ fn verify_accept_invite(
     let inviter_cert = inviter_log
         .certificate_at(&inv.signer.certificate, inv.signer.account_sequence)
         .ok_or(DagError::InvalidCertificate)?;
-    verify_signed(&inviter_cert.signing_key, sig_label::FEDERATED_INVITE, &accept.invite)
-        .map_err(|_| DagError::InvalidSignature)?;
+    verify_signed(
+        &inviter_cert.signing_key,
+        sig_label::FEDERATED_INVITE,
+        &accept.invite,
+    )
+    .map_err(|_| DagError::InvalidSignature)?;
 
     let invitee_log = accounts
         .account_log(&acc.invitee_account)
@@ -2454,11 +2559,9 @@ fn share_level_permissions(level: ShareLevel) -> Permissions {
     match level {
         ShareLevel::View => Permissions::of(&[Permission::Share]),
         ShareLevel::Comment => Permissions::of(&[Permission::Share, Permission::Comment]),
-        ShareLevel::Edit => Permissions::of(&[
-            Permission::Share,
-            Permission::Comment,
-            Permission::Edit,
-        ]),
+        ShareLevel::Edit => {
+            Permissions::of(&[Permission::Share, Permission::Comment, Permission::Edit])
+        }
     }
 }
 
@@ -2537,7 +2640,10 @@ impl ResourceKeyDag {
 
     /// Records that `resource_key_id` was wrapped for share link `link`.
     pub fn record_link_wrap(&mut self, resource_key_id: Hash, link: Id) {
-        self.link_wraps.entry(resource_key_id).or_default().insert(link);
+        self.link_wraps
+            .entry(resource_key_id)
+            .or_default()
+            .insert(link);
     }
 
     /// Returns whether `resource_key_id` is present and not poisoned.
@@ -2710,9 +2816,9 @@ pub struct SnapshotCandidate {
 /// by `older`.
 pub fn covers_superset(newer: &[Coverage], older: &[Coverage]) -> bool {
     older.iter().all(|o| {
-        newer
-            .iter()
-            .any(|n| n.sender_certificate == o.sender_certificate && n.last_sequence >= o.last_sequence)
+        newer.iter().any(|n| {
+            n.sender_certificate == o.sender_certificate && n.last_sequence >= o.last_sequence
+        })
     })
 }
 

@@ -1,0 +1,570 @@
+//! Engine support for Matrix-style decentralized E2EE federation (Phase 3):
+//! - Signed `HomeServerRecord` emission on opt-in handle setup
+//! - Stage-1 `FederatedInvite` creation and Stage-2 `AcceptInvite` entry signing
+//! - Content-addressed v2 key storage (`workspace_keys_v2`, `resource_keys_v2`)
+//!   with poisoned-key quarantine (`design_spec.md` §2.1)
+//! - Persistent `ResourceTrashEvent` and `ResourcePurgeTombstone` creation
+//! - Stale-branch / eclipse warning persistence (`federation_warnings`)
+
+use refmd_protocol::account::{AccountLog, AccountRecordBody, HomeServerRecord};
+use refmd_protocol::federation::{
+    AcceptInvite, AuthorizationEntryContentV2, AuthorizationEntryV2, AuthorizationRefV2,
+    FederatedHandle, FederatedInvite, FederatedInviteContent, InviteAcceptanceContent, OperationV2,
+    ResourcePurgeTombstone, ResourcePurgeTombstoneContent, ResourceTrashEvent,
+    ResourceTrashEventContent, SignerV2, TrashAction, federated_invite_hash, is_valid_server_name,
+};
+use refmd_protocol::suite::{SignatureSuite, signature};
+use refmd_protocol::sync::{AnyObject, Submission};
+use refmd_protocol::wire::label::{hpke as hpke_label, signature as sig_label};
+use refmd_protocol::wire::ops::{seal, signed};
+use refmd_protocol::wire::{Hash, Id, Timestamp};
+use rusqlite::{OptionalExtension, params};
+use zeroize::Zeroizing;
+
+use crate::account::device_keys;
+use crate::secrets::{self, name};
+use crate::{Engine, Error, Scope};
+
+/// Parsed invite destination from user input (UI / CLI).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InviteTarget {
+    /// A federated Matrix-style handle (`@localpart:server_name`).
+    FederatedHandle(FederatedHandle),
+    /// A same-server email address.
+    Email(String),
+}
+
+impl InviteTarget {
+    /// Parses user input into either a federated `@localpart:server` handle or
+    /// a traditional email address. Requiring `@` + `:` cleanly disambiguates
+    /// federated handles from RefMD `@<22-char-base64url>` IDs and emails.
+    pub fn parse(input: &str) -> Option<Self> {
+        let trimmed = input.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        if trimmed.starts_with('@') {
+            return FederatedHandle::parse(trimmed).map(Self::FederatedHandle);
+        }
+        if trimmed.contains('@') && !trimmed.contains(char::is_whitespace) {
+            return Some(Self::Email(trimmed.to_ascii_lowercase()));
+        }
+        None
+    }
+}
+
+/// A persisted federation warning for a workspace (e.g., eclipse / stale-branch
+/// edits received after a local member removal or device revocation).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FederationWarning {
+    pub workspace: Id,
+    pub warning_kind: String,
+    pub detail: String,
+    pub recorded_at: u64,
+}
+
+impl Engine {
+    /// Signs and queues an `AccountRecordBody::HomeServer` record using this
+    /// full device's `certification_key` (`SignatureLabel::HOME_SERVER`).
+    pub fn set_home_server(&mut self, server_name: &str, created: Timestamp) -> Result<(), Error> {
+        let canonical = server_name.trim().to_ascii_lowercase();
+        if !is_valid_server_name(canonical.as_bytes()) {
+            return Err(Error::Refused("invalid server name"));
+        }
+        let account = self.account()?.ok_or(Error::NoAccount)?;
+        let cert_seed = secrets::get(self.store().connection(), name::CERTIFICATION_SEED)?
+            .ok_or(Error::Refused("requires full device certification key"))?;
+        let cert_key = signature::SigningKey::from_seed(SignatureSuite::MlDsa87, &cert_seed)?;
+        let log = self.account_log(&account).ok_or(Error::NoAccount)?.clone();
+        let body = AccountRecordBody::HomeServer(HomeServerRecord {
+            server_name: canonical.into_bytes(),
+        });
+        let content = log.next_content(created, body);
+        let record = signed(&cert_key, sig_label::HOME_SERVER, content)?;
+        let mut check_log = log;
+        check_log
+            .apply(&record)
+            .map_err(|_| Error::Internal("home server record rejected by account log"))?;
+        let submission = Submission {
+            objects: vec![AnyObject::AccountRecord(record).to_object()],
+        };
+        self.queue_account_submission(account, &submission, created)
+    }
+
+    /// Returns the verified home server domain recorded in this device's own
+    /// `AccountLog`, if set.
+    pub fn home_server(&self) -> Result<Option<String>, Error> {
+        let Some(account) = self.account()? else {
+            return Ok(None);
+        };
+        Ok(self
+            .account_log(&account)
+            .and_then(|log| log.home_server().map(str::to_owned)))
+    }
+
+    /// Returns the current workspace authorization frontier (`AuthorizationRefV2`)
+    /// anchored to the workspace's latest verified authorization entry hash.
+    pub fn workspace_auth_ref_v2(&self, workspace: Id) -> Result<AuthorizationRefV2, Error> {
+        let view = self.workspace(&workspace).ok_or(Error::NoWorkspace)?;
+        Ok(AuthorizationRefV2 {
+            heads: vec![view.log().current().last_hash()],
+        })
+    }
+
+    /// Creates a Stage-1 off-DAG signed `FederatedInvite` addressed to
+    /// `invitee_account`, encrypting `workspace_name_preview` to the invitee's
+    /// verified `AccountLog.encryption_key`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_federated_invite(
+        &self,
+        workspace: Id,
+        invitee_account: Id,
+        invitee_log: &AccountLog,
+        invitee_home_server: Option<&str>,
+        role: Id,
+        workspace_name_preview: &str,
+        authorization: AuthorizationRefV2,
+        expires: Timestamp,
+        created: Timestamp,
+    ) -> Result<FederatedInvite, Error> {
+        let inviter_account = self.account()?.ok_or(Error::NoAccount)?;
+        let inviter_log = self.account_log(&inviter_account).ok_or(Error::NoAccount)?;
+        let keys = device_keys(self.store())?.ok_or(Error::NoAccount)?;
+        let cert_hash =
+            secrets::get_fixed::<48>(self.store().connection(), name::DEVICE_CERTIFICATE)?
+                .ok_or(Error::NoAccount)?;
+        let invite_id = Id::random()?;
+        let preview_bytes = workspace_name_preview.as_bytes();
+        let sealed_preview = if preview_bytes.is_empty() {
+            None
+        } else {
+            struct InvitePreviewContext {
+                workspace: Id,
+                invite_id: Id,
+                invitee_account: Id,
+                encryption_generation: u32,
+            }
+            impl refmd_protocol::wire::Encode for InvitePreviewContext {
+                fn encode(&self, w: &mut refmd_protocol::wire::Writer) {
+                    self.workspace.encode(w);
+                    self.invite_id.encode(w);
+                    self.invitee_account.encode(w);
+                    w.u32(self.encryption_generation);
+                }
+            }
+            let enc = invitee_log
+                .encryption_key()
+                .ok_or(Error::Refused("invitee has no encryption key"))?;
+            let ct = seal(
+                &enc.key.0,
+                hpke_label::INVITE_PREVIEW,
+                &InvitePreviewContext {
+                    workspace,
+                    invite_id,
+                    invitee_account,
+                    encryption_generation: enc.generation,
+                },
+                preview_bytes,
+            )?;
+            Some(ct)
+        };
+        let content = FederatedInviteContent {
+            workspace,
+            invite_id,
+            inviter_account,
+            invitee_account,
+            invitee_fingerprint: invitee_log.fingerprint(),
+            invitee_home_server: invitee_home_server
+                .map(|s| s.trim().to_ascii_lowercase().into_bytes()),
+            role,
+            expires,
+            created,
+            signer: SignerV2 {
+                authorization,
+                account_sequence: inviter_log.sequence(),
+                certificate: Hash(*cert_hash),
+            },
+            preview: sealed_preview,
+        };
+        Ok(signed(&keys.signing, sig_label::FEDERATED_INVITE, content)?)
+    }
+
+    /// Creates a Stage-2 `AuthorizationEntryV2::AcceptInvite` signed by this
+    /// invitee device, ready to submit to `POST /api/federated-invites/:id/accept`.
+    pub fn accept_federated_invite_entry(
+        &self,
+        invite: &FederatedInvite,
+        parents: Vec<Hash>,
+        auth_parents: Vec<Hash>,
+        created: Timestamp,
+    ) -> Result<AuthorizationEntryV2, Error> {
+        let account = self.account()?.ok_or(Error::NoAccount)?;
+        if invite.tbs.invitee_account != account {
+            return Err(Error::Refused("invite is addressed to another account"));
+        }
+        if created > invite.tbs.expires {
+            return Err(Error::Refused("invite has expired"));
+        }
+        let log = self.account_log(&account).ok_or(Error::NoAccount)?;
+        let keys = device_keys(self.store())?.ok_or(Error::NoAccount)?;
+        let cert_hash =
+            secrets::get_fixed::<48>(self.store().connection(), name::DEVICE_CERTIFICATE)?
+                .ok_or(Error::NoAccount)?;
+        let acceptance = signed(
+            &keys.signing,
+            sig_label::INVITE_ACCEPTANCE,
+            InviteAcceptanceContent {
+                invite_hash: federated_invite_hash(invite),
+                workspace: invite.tbs.workspace,
+                invitee_account: account,
+                invitee_certificate: Hash(*cert_hash),
+                invitee_account_sequence: log.sequence(),
+                created,
+            },
+        )?;
+        let entry_content = AuthorizationEntryContentV2 {
+            workspace: invite.tbs.workspace,
+            parents,
+            auth_parents,
+            author_account: account,
+            author_account_sequence: log.sequence(),
+            author_certificate: Hash(*cert_hash),
+            created,
+            operation: OperationV2::AcceptInvite(Box::new(AcceptInvite {
+                invite: invite.clone(),
+                acceptance,
+            })),
+        };
+        Ok(signed(
+            &keys.signing,
+            sig_label::AUTHORIZATION_ENTRY_V2,
+            entry_content,
+        )?)
+    }
+
+    /// Creates a signed persistent `ResourceTrashEvent` (replaces wall-clock
+    /// `ServerRequest` for trash/restore in federated v2 workspaces).
+    pub fn create_trash_event(
+        &self,
+        workspace: Id,
+        resource: Id,
+        action: TrashAction,
+        parents: Vec<Hash>,
+        authorization: AuthorizationRefV2,
+        created: Timestamp,
+    ) -> Result<ResourceTrashEvent, Error> {
+        let account = self.account()?.ok_or(Error::NoAccount)?;
+        let log = self.account_log(&account).ok_or(Error::NoAccount)?;
+        let keys = device_keys(self.store())?.ok_or(Error::NoAccount)?;
+        let cert_hash =
+            secrets::get_fixed::<48>(self.store().connection(), name::DEVICE_CERTIFICATE)?
+                .ok_or(Error::NoAccount)?;
+        let content = ResourceTrashEventContent {
+            workspace,
+            resource,
+            action,
+            parents,
+            created,
+            signer: SignerV2 {
+                authorization,
+                account_sequence: log.sequence(),
+                certificate: Hash(*cert_hash),
+            },
+        };
+        Ok(signed(&keys.signing, sig_label::RESOURCE_TRASH, content)?)
+    }
+
+    /// Creates a signed persistent `ResourcePurgeTombstone` permanently purging
+    /// a resource across all federated peers.
+    pub fn create_purge_tombstone(
+        &self,
+        workspace: Id,
+        resource: Id,
+        authorization: AuthorizationRefV2,
+        created: Timestamp,
+    ) -> Result<ResourcePurgeTombstone, Error> {
+        let account = self.account()?.ok_or(Error::NoAccount)?;
+        let log = self.account_log(&account).ok_or(Error::NoAccount)?;
+        let keys = device_keys(self.store())?.ok_or(Error::NoAccount)?;
+        let cert_hash =
+            secrets::get_fixed::<48>(self.store().connection(), name::DEVICE_CERTIFICATE)?
+                .ok_or(Error::NoAccount)?;
+        let content = ResourcePurgeTombstoneContent {
+            workspace,
+            resource,
+            created,
+            signer: SignerV2 {
+                authorization,
+                account_sequence: log.sequence(),
+                certificate: Hash(*cert_hash),
+            },
+        };
+        Ok(signed(&keys.signing, sig_label::RESOURCE_PURGE, content)?)
+    }
+
+    /// Stores a content-addressed v2 workspace key.
+    pub fn store_workspace_key_v2(
+        &mut self,
+        workspace: Id,
+        key_id: Hash,
+        key: &[u8; 32],
+    ) -> Result<(), Error> {
+        self.store_mut().connection().execute(
+            "INSERT OR IGNORE INTO workspace_keys_v2 (workspace, key_id, key, poisoned)
+             VALUES (?1, ?2, ?3, 0)",
+            params![workspace.0.as_slice(), key_id.0.as_slice(), key.as_slice()],
+        )?;
+        Ok(())
+    }
+
+    /// Loads a non-poisoned v2 workspace key for encryption/redistribution.
+    /// Poisoned keys are quarantined and return `Ok(None)`.
+    pub fn load_workspace_key_v2(
+        &self,
+        workspace: Id,
+        key_id: Hash,
+    ) -> Result<Option<Zeroizing<[u8; 32]>>, Error> {
+        let raw: Option<Vec<u8>> = self
+            .store()
+            .connection()
+            .query_row(
+                "SELECT key FROM workspace_keys_v2
+                 WHERE workspace = ?1 AND key_id = ?2 AND poisoned = 0",
+                params![workspace.0.as_slice(), key_id.0.as_slice()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        match raw {
+            Some(bytes) if bytes.len() == 32 => {
+                let mut arr = Zeroizing::new([0u8; 32]);
+                arr.copy_from_slice(&bytes);
+                Ok(Some(arr))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// Quarantines a v2 workspace key whose `ChainedKey` verification failed
+    /// so it will never be used for encryption or redistributed to peers.
+    pub fn mark_workspace_key_v2_poisoned(
+        &mut self,
+        workspace: Id,
+        key_id: Hash,
+    ) -> Result<(), Error> {
+        self.store_mut().connection().execute(
+            "UPDATE workspace_keys_v2 SET poisoned = 1 WHERE workspace = ?1 AND key_id = ?2",
+            params![workspace.0.as_slice(), key_id.0.as_slice()],
+        )?;
+        Ok(())
+    }
+
+    /// Stores a content-addressed v2 resource key.
+    pub fn store_resource_key_v2(
+        &mut self,
+        workspace: Id,
+        resource: Id,
+        key_id: Hash,
+        key: &[u8; 32],
+    ) -> Result<(), Error> {
+        self.store_mut().connection().execute(
+            "INSERT OR IGNORE INTO resource_keys_v2 (workspace, resource, key_id, key, poisoned)
+             VALUES (?1, ?2, ?3, ?4, 0)",
+            params![
+                workspace.0.as_slice(),
+                resource.0.as_slice(),
+                key_id.0.as_slice(),
+                key.as_slice()
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Loads a non-poisoned v2 resource key for encryption/redistribution.
+    pub fn load_resource_key_v2(
+        &self,
+        workspace: Id,
+        resource: Id,
+        key_id: Hash,
+    ) -> Result<Option<Zeroizing<[u8; 32]>>, Error> {
+        let raw: Option<Vec<u8>> = self
+            .store()
+            .connection()
+            .query_row(
+                "SELECT key FROM resource_keys_v2
+                 WHERE workspace = ?1 AND resource = ?2 AND key_id = ?3 AND poisoned = 0",
+                params![
+                    workspace.0.as_slice(),
+                    resource.0.as_slice(),
+                    key_id.0.as_slice()
+                ],
+                |row| row.get(0),
+            )
+            .optional()?;
+        match raw {
+            Some(bytes) if bytes.len() == 32 => {
+                let mut arr = Zeroizing::new([0u8; 32]);
+                arr.copy_from_slice(&bytes);
+                Ok(Some(arr))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// Quarantines a poisoned v2 resource key.
+    pub fn mark_resource_key_v2_poisoned(
+        &mut self,
+        workspace: Id,
+        resource: Id,
+        key_id: Hash,
+    ) -> Result<(), Error> {
+        self.store_mut().connection().execute(
+            "UPDATE resource_keys_v2 SET poisoned = 1
+             WHERE workspace = ?1 AND resource = ?2 AND key_id = ?3",
+            params![
+                workspace.0.as_slice(),
+                resource.0.as_slice(),
+                key_id.0.as_slice()
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Persists a stale-branch / eclipse warning for UI display.
+    pub fn record_eclipse_warning(
+        &mut self,
+        workspace: Id,
+        warning_kind: &str,
+        detail: &str,
+        recorded_at: u64,
+    ) -> Result<(), Error> {
+        self.store_mut().connection().execute(
+            "INSERT INTO federation_warnings (workspace, warning_kind, detail, recorded_at)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (workspace, warning_kind) DO UPDATE
+               SET detail = excluded.detail, recorded_at = excluded.recorded_at",
+            params![
+                workspace.0.as_slice(),
+                warning_kind,
+                detail,
+                recorded_at as i64
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Lists active federation warnings for `workspace`.
+    pub fn eclipse_warnings(&self, workspace: Id) -> Result<Vec<FederationWarning>, Error> {
+        let mut stmt = self.store().connection().prepare(
+            "SELECT warning_kind, detail, recorded_at FROM federation_warnings
+             WHERE workspace = ?1 ORDER BY recorded_at DESC",
+        )?;
+        let rows = stmt
+            .query_map(params![workspace.0.as_slice()], |row| {
+                Ok(FederationWarning {
+                    workspace,
+                    warning_kind: row.get(0)?,
+                    detail: row.get(1)?,
+                    recorded_at: row.get::<_, i64>(2)? as u64,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// Clears a federation warning after the workspace converges.
+    pub fn clear_eclipse_warning(
+        &mut self,
+        workspace: Id,
+        warning_kind: &str,
+    ) -> Result<(), Error> {
+        self.store_mut().connection().execute(
+            "DELETE FROM federation_warnings WHERE workspace = ?1 AND warning_kind = ?2",
+            params![workspace.0.as_slice(), warning_kind],
+        )?;
+        Ok(())
+    }
+
+    fn queue_account_submission(
+        &mut self,
+        account: Id,
+        submission: &Submission,
+        created: Timestamp,
+    ) -> Result<(), Error> {
+        self.store_mut().transaction(|tx| -> Result<(), Error> {
+            crate::outbox::queue(tx, Scope::Account(account), submission, created)?;
+            Ok(())
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::{DatabaseKey, Store};
+
+    #[test]
+    fn invite_target_disambiguates_handles_emails_and_protocol_ids() {
+        assert!(matches!(
+            InviteTarget::parse("@alice:refmd.io"),
+            Some(InviteTarget::FederatedHandle(h)) if h.localpart == "alice" && h.server_name == "refmd.io"
+        ));
+        assert!(matches!(
+            InviteTarget::parse("alice@example.com"),
+            Some(InviteTarget::Email(e)) if e == "alice@example.com"
+        ));
+        // Protocol ID `@<22-char-base64url>` without `:` is NOT a federated handle.
+        assert!(InviteTarget::parse("@AAAAAAAAAAAAAAAAAAAAAA").is_none());
+        assert!(InviteTarget::parse("not-an-email").is_none());
+    }
+
+    #[test]
+    fn v2_key_quarantine_and_eclipse_warnings_round_trip() {
+        let store = Store::open_in_memory(&DatabaseKey::generate().unwrap()).unwrap();
+        let mut engine = Engine::open(store).unwrap();
+        let ws = Id::random().unwrap();
+        let res = Id::random().unwrap();
+        let wk_id = Hash([0x11; 48]);
+        let rk_id = Hash([0x22; 48]);
+        let key = [0xaa; 32];
+
+        engine.store_workspace_key_v2(ws, wk_id, &key).unwrap();
+        assert_eq!(
+            *engine.load_workspace_key_v2(ws, wk_id).unwrap().unwrap(),
+            key
+        );
+        engine.mark_workspace_key_v2_poisoned(ws, wk_id).unwrap();
+        assert!(engine.load_workspace_key_v2(ws, wk_id).unwrap().is_none());
+
+        engine.store_resource_key_v2(ws, res, rk_id, &key).unwrap();
+        assert_eq!(
+            *engine
+                .load_resource_key_v2(ws, res, rk_id)
+                .unwrap()
+                .unwrap(),
+            key
+        );
+        engine
+            .mark_resource_key_v2_poisoned(ws, res, rk_id)
+            .unwrap();
+        assert!(
+            engine
+                .load_resource_key_v2(ws, res, rk_id)
+                .unwrap()
+                .is_none()
+        );
+
+        engine
+            .record_eclipse_warning(
+                ws,
+                "stale_branch",
+                "Peer editing with pre-revocation key",
+                1234,
+            )
+            .unwrap();
+        let warnings = engine.eclipse_warnings(ws).unwrap();
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0].warning_kind, "stale_branch");
+        engine.clear_eclipse_warning(ws, "stale_branch").unwrap();
+        assert!(engine.eclipse_warnings(ws).unwrap().is_empty());
+    }
+}

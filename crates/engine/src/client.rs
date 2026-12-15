@@ -127,7 +127,10 @@ impl Client {
                     json!({ "after": cursor, "full": full, "reset": true })
                 }
                 Scope::Account(_) => json!({ "after": cursor, "full": full }),
-                Scope::Workspace(_) => json!({ "after": cursor }),
+                Scope::Workspace(_) => json!({
+                    "after": cursor,
+                    "capabilities": crate::channel_wire::CLIENT_CAPABILITIES,
+                }),
             };
             async move { Ok(payload) }.boxed()
         });
@@ -156,11 +159,16 @@ impl Client {
                     ),
                 ) = (scope, &error)
                     && let Some(refusal) = json_payload(response)
-                    && let Ok(mut engine) = self.engine.lock()
-                    && let Ok(changes) = engine.take_in_refusal(workspace, &refusal, now_ms())
-                    && !changes.is_empty()
                 {
-                    let _ = events.send((scope, ScopeEvent::Ingested(changes)));
+                    if refusal["reason"].as_str() == Some("upgrade_required") {
+                        return Err(ClientError::UpgradeRequired);
+                    }
+                    if let Ok(mut engine) = self.engine.lock()
+                        && let Ok(changes) = engine.take_in_refusal(workspace, &refusal, now_ms())
+                        && !changes.is_empty()
+                    {
+                        let _ = events.send((scope, ScopeEvent::Ingested(changes)));
+                    }
                 }
                 return Err(ClientError::Forbidden);
             }

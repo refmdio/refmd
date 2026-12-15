@@ -46,7 +46,10 @@ defmodule RefmdWeb.Plugs.RateLimit do
     {"POST", "/api/guests"} => :guest,
     {"POST", "/api/guests/link"} => :guest,
     {"GET", "/api/accounts"} => :lookup,
-    {"POST", "/api/git-relay/token"} => :git_relay
+    {"POST", "/api/account/handle"} => :account_security,
+    {"POST", "/api/federated-invites"} => :invitation,
+    {"POST", "/api/git-relay/token"} => :git_relay,
+    {"GET", "/_refmd/federation/v1/accounts/resolve"} => :s2s_lookup
   }
 
   # {scale in milliseconds, limit} per address, and per email address.
@@ -65,6 +68,8 @@ defmodule RefmdWeb.Plugs.RateLimit do
     # each invited address receives at most five emails an hour.
     invitation: {{@minute, 100}, nil},
     lookup: {{@minute, 100}, nil},
+    s2s_lookup: {{@minute, 60}, nil},
+    s2s_invite: {{@minute, 30}, nil},
     git_relay: {{@minute, 30}, nil}
   }
 
@@ -84,6 +89,9 @@ defmodule RefmdWeb.Plugs.RateLimit do
   end
 
   defp route_class("GET", _path, ["p", _slug, "og.png"]), do: {:ok, :og_image}
+
+  defp route_class("POST", _path, ["_refmd", "federation", "v1", "invites", _ws]),
+    do: {:ok, :s2s_invite}
 
   defp route_class("POST", "/login/continue", _segments) do
     if Refmd.Accounts.Config.enabled?(:password), do: {:ok, :sign_in}, else: {:ok, :mail}
@@ -126,6 +134,7 @@ defmodule RefmdWeb.Plugs.RateLimit do
 
     api? =
       String.starts_with?(path, "/api/") or String.starts_with?(path, "/oauth/") or
+        String.starts_with?(path, "/_refmd/") or
         (String.contains?(accept, "application/json") and
            not String.contains?(accept, "text/html"))
 

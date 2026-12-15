@@ -43,7 +43,11 @@ defmodule Refmd.Sync.ServerRequests do
     with {:ok, operation} <- operation(operation, operations),
          {:ok, view} when view != nil <- Scopes.view(:workspace, workspace),
          {:ok, account, hash} <-
-           Protocol.workspace_view_accept_server_request(view, request, Refmd.Clock.now_ms()),
+           Protocol.federated_workspace_view_accept_server_request(
+             view,
+             request,
+             Refmd.Clock.now_ms()
+           ),
          accepted = %{
            workspace: workspace,
            resource: resource,

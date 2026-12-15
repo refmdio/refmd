@@ -66,6 +66,51 @@ config :refmd, :git_relay,
   allowed_ports: git_relay_ports,
   allowed_hosts: git_relay_hosts
 
+parse_server_list = fn env_name ->
+  case System.get_env(env_name) do
+    nil ->
+      []
+
+    "" ->
+      []
+
+    value ->
+      value
+      |> String.split(",", trim: true)
+      |> Enum.map(&(&1 |> String.trim() |> String.downcase()))
+      |> Enum.reject(&(&1 == ""))
+      |> Enum.uniq()
+  end
+end
+
+federation_enabled =
+  case System.get_env("REFMD_FEDERATION_ENABLED") do
+    nil -> config_env() != :prod
+    val -> val in ~w(true 1 on)
+  end
+
+federation_server_name =
+  case System.get_env("REFMD_SERVER_NAME") do
+    raw when is_binary(raw) and raw != "" ->
+      raw |> String.trim() |> String.downcase()
+
+    _ ->
+      (System.get_env("PHX_HOST") || "localhost") |> String.trim() |> String.downcase()
+  end
+
+federation_allowed_cidrs = parse_server_list.("REFMD_FEDERATION_ALLOWED_CIDRS")
+
+config :refmd, Refmd.Federation,
+  enabled: federation_enabled,
+  server_name: federation_server_name,
+  delegate_server: System.get_env("REFMD_FEDERATION_DELEGATE_SERVER"),
+  allowlist: parse_server_list.("REFMD_FEDERATION_ALLOWLIST"),
+  denylist: parse_server_list.("REFMD_FEDERATION_DENYLIST"),
+  allowed_cidrs: federation_allowed_cidrs,
+  allow_loopback:
+    config_env() != :prod and System.get_env("REFMD_FEDERATION_ALLOW_LOOPBACK") in ~w(true 1 on),
+  v2_writes_enabled: System.get_env("REFMD_V2_WRITES_ENABLED") not in ~w(false 0 off)
+
 config :refmd, RefmdWeb.Endpoint, http: [port: String.to_integer(System.get_env("PORT", "4000"))]
 
 if config_env() == :dev do
@@ -267,8 +312,18 @@ if config_env() == :prod and
       do: ["localhost", "127.0.0.1", "::1", "[::1]"],
       else: []
 
+  federation_host =
+    federation_server_name
+    |> String.split(":", parts: 2)
+    |> List.first()
+    |> case do
+      nil -> []
+      "" -> []
+      h -> [h]
+    end
+
   allowed_hosts =
-    ([host] ++ local_aliases ++ publication_host ++ extra_hosts)
+    ([host] ++ local_aliases ++ publication_host ++ federation_host ++ extra_hosts)
     |> Enum.map(&String.downcase/1)
     |> Enum.uniq()
 

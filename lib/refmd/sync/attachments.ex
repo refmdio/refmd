@@ -74,10 +74,44 @@ defmodule Refmd.Sync.Attachments do
     if rows == [], do: {:error, :forbidden}, else: :ok
   end
 
-  @doc "Reads a stored chunk."
+  @doc "Reads a stored chunk, or fetches and caches it from a participating federated peer on miss."
   def get_chunk(workspace, attachment, index) do
     Storage.get(Storage.chunk_key(workspace, attachment, index))
   end
+
+  @doc "Reads a local chunk or fetches it from a participating federated peer and caches it locally."
+  def get_chunk_or_fetch(workspace, attachment, index) do
+    case get_chunk(workspace, attachment, index) do
+      {:ok, data} ->
+        {:ok, data}
+
+      {:error, :not_found} ->
+        Refmd.Federation.Sync.fetch_remote_chunk(workspace, attachment, index)
+
+      error ->
+        error
+    end
+  end
+
+  @doc "Caches a chunk fetched from a participating federated peer."
+  def cache_federated_chunk(workspace, attachment, index, data)
+      when byte_size(data) <= @max_chunk and is_integer(index) and index >= 0 do
+    digest = :crypto.hash(:sha384, data)
+    uploader = <<0::128>>
+
+    Repo.query!(
+      """
+      INSERT INTO attachment_chunks (id, workspace, attachment, index, size, digest, uploader, uploaded_at)
+      VALUES (gen_random_uuid(), $1, $2, $3, $4, $5, $6, now() AT TIME ZONE 'utc')
+      ON CONFLICT (workspace, attachment, index) DO NOTHING
+      """,
+      [workspace, attachment, index, byte_size(data), digest, uploader]
+    )
+
+    Storage.put(Storage.chunk_key(workspace, attachment, index), data)
+  end
+
+  def cache_federated_chunk(_, _, _, _), do: {:error, :too_large}
 
   @doc """
   Whether a guest with `covered_resources` (and certificate hash `certificate`)
@@ -111,7 +145,7 @@ defmodule Refmd.Sync.Attachments do
   end
 
   @doc """
-  Checks a submitted manifest against the uploaded chunks: it is admitted only
+  Checks a submitted v1 manifest against the uploaded chunks: it is admitted only
   if the server holds `chunk_count` chunks whose hash is the manifest's.
   """
   @spec check_manifest(binary(), binary()) :: :ok | :pending | :too_large
@@ -121,6 +155,21 @@ defmodule Refmd.Sync.Attachments do
          :ok <- if(count <= max_chunks(), do: :ok, else: :too_large),
          {:ok, chunks} <- read_chunks(workspace, attachment, count),
          {:ok, _, _, _, true} <- Protocol.attachment_manifest_check(manifest, chunks) do
+      :ok
+    else
+      :too_large -> :too_large
+      _ -> :pending
+    end
+  end
+
+  @doc "Checks a submitted v2 `AttachmentManifestV2` against the uploaded chunks."
+  @spec check_manifest_v2(binary(), binary()) :: :ok | :pending | :too_large
+  def check_manifest_v2(workspace, manifest) do
+    with {:ok, attachment, _resource, count, _} <-
+           Protocol.attachment_manifest_v2_check(manifest, []),
+         :ok <- if(count <= max_chunks(), do: :ok, else: :too_large),
+         {:ok, chunks} <- read_chunks(workspace, attachment, count),
+         {:ok, _, _, _, true} <- Protocol.attachment_manifest_v2_check(manifest, chunks) do
       :ok
     else
       :too_large -> :too_large

@@ -21,6 +21,7 @@ defmodule Refmd.Accounts.User do
   @type t :: %__MODULE__{
           id: Ecto.UUID.t() | nil,
           email: String.t() | nil,
+          handle: String.t() | nil,
           hashed_password: String.t() | nil,
           account_id: binary() | nil,
           disabled_at: DateTime.t() | nil,
@@ -32,6 +33,7 @@ defmodule Refmd.Accounts.User do
 
   schema "users" do
     field :email, :string
+    field :handle, :string
     field :hashed_password, :string, redact: true
     field :account_id, :binary
     field :disabled_at, :utc_datetime_usec
@@ -55,5 +57,13 @@ defmodule Refmd.Accounts.User do
     |> change(account_id: account_id)
     |> validate_required([:account_id])
     |> unique_constraint(:account_id, name: :users_unique_account_index)
+  end
+
+  @doc false
+  def handle_changeset(user, handle) do
+    user
+    |> change(handle: handle)
+    |> validate_required([:handle])
+    |> unique_constraint(:handle, name: :users_unique_handle_index)
   end
 end

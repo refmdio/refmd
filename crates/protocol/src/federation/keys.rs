@@ -20,9 +20,7 @@ use crate::suite::{kem, signature};
 use crate::wire::label::{
     DerivationLabel, aead, derivation, hash as hash_label, hpke as hpke_label, signature as label,
 };
-use crate::wire::ops::{
-    decrypt_v2, derive_key, encrypt_v2, open, seal, signed, verify_signed,
-};
+use crate::wire::ops::{decrypt_v2, derive_key, encrypt_v2, open, seal, signed, verify_signed};
 use crate::wire::{
     AeadCiphertext, Decode, Encode, Error, Hash, HpkeCiphertext, Id, KemPublicKey, Reader,
     SignaturePublicKey, Signed, Writer, decode, encode,
@@ -68,7 +66,11 @@ pub fn workspace_metadata_key_v2(
     workspace_key: &[u8],
     context: &WorkspaceKeyContextId,
 ) -> Result<SymmetricKey, Error> {
-    derive_key(workspace_key, derivation::WORKSPACE_METADATA_KEY_V2, context)
+    derive_key(
+        workspace_key,
+        derivation::WORKSPACE_METADATA_KEY_V2,
+        context,
+    )
 }
 
 /// Derives one of the five resource keys from a v2 `resource_key_id`.
@@ -1197,6 +1199,15 @@ pub struct AttachmentManifestContentV2 {
     pub attachment: Id,
     pub chunk_count: u32,
     pub chunks: Hash,
+}
+
+impl AttachmentManifestContentV2 {
+    /// Whether `chunks` has the manifest's non-zero chunk count and v2 hash.
+    pub fn matches_chunks(&self, chunks: &crate::content::AttachmentChunks) -> bool {
+        self.chunk_count > 0
+            && chunks.chunks.len() == self.chunk_count as usize
+            && crate::wire::ops::hash(hash_label::ATTACHMENT_CHUNKS_V2, chunks) == self.chunks
+    }
 }
 
 pub type AttachmentManifestV2 = Signed<AttachmentManifestContentV2>;

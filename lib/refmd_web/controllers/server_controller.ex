@@ -10,6 +10,9 @@ defmodule RefmdWeb.ServerController do
   def show(conn, _params) do
     json(conn, %{
       protocol: 1,
+      server_name: Refmd.Federation.Config.server_name(),
+      federation_enabled: Refmd.Federation.Config.enabled?(),
+      capabilities: Refmd.Federation.Config.capabilities(),
       login_methods: Refmd.Accounts.Methods.enabled(),
       registration: Refmd.Accounts.Methods.registration(),
       retention: Retention.bounds(),

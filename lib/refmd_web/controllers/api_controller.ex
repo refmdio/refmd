@@ -63,6 +63,26 @@ defmodule RefmdWeb.ApiController do
     })
   end
 
+  def lookup_account(conn, %{"handle" => handle, "workspace" => workspace})
+      when is_binary(handle) do
+    with {:ok, _workspace} <- workspace_manager(conn, workspace),
+         {:ok, resolved} <-
+           Refmd.Federation.Accounts.resolve_handle(handle, conn.assigns.current_user.id) do
+      json(conn, %{
+        account: encode_id(resolved.account),
+        handle: resolved.handle,
+        home_server: resolved.home_server,
+        log: Base.encode64(resolved.log)
+      })
+    else
+      {:error, :forbidden} -> forbidden(conn)
+      {:error, :rate_limited} -> conn |> put_status(429) |> json(%{error: "rate_limited"})
+      {:error, :invalid} -> bad_request(conn)
+      {:error, :remote_error} -> conn |> put_status(502) |> json(%{error: "remote_error"})
+      _ -> not_found(conn)
+    end
+  end
+
   def lookup_account(conn, %{"email" => email, "workspace" => workspace}) do
     with {:ok, _workspace} <- workspace_manager(conn, workspace),
          {:ok, %{account_id: <<_::128>> = account, confirmed_at: %DateTime{}}} <-

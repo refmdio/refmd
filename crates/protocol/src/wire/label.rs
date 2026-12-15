@@ -226,6 +226,7 @@ labels!(hash: HashLabel {
     RECOVERY_KEY_CHECK = "refmd.v1.recovery-key-check",
     SAFETY_NUMBER = "refmd.v1.safety-number",
     ATTACHMENT_CHUNKS = "refmd.v1.attachment-chunks",
+    ATTACHMENT_CHUNKS_V2 = "refmd.v2.attachment-chunks",
     WORKSPACE_KEY_CHECK = "refmd.v1.workspace-key-check",
     RESOURCE_KEY_CHECK = "refmd.v1.resource-key-check",
     RESOURCE_KEY_LEAF = "refmd.v1.resource-key-leaf",

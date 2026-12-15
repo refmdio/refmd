@@ -28,6 +28,10 @@ pub(crate) struct Global {
     #[arg(long, global = true, env = "REFMD_SERVER")]
     pub(crate) server: Option<String>,
 
+    /// Account identifier (`@<id>` or `<id>`) to select when multiple profiles exist.
+    #[arg(long, global = true, env = "REFMD_ACCOUNT")]
+    pub(crate) account: Option<String>,
+
     /// The directory of this client's databases and settings.
     #[arg(long, global = true, env = "REFMD_DATA_DIR")]
     pub(crate) data_dir: Option<PathBuf>,
@@ -282,6 +286,19 @@ pub(crate) enum AccountCommand {
     Create(Browser),
     /// Shows storage usage and quota limits for this account and its workspaces.
     Usage,
+    /// Shows or claims this account's federated handle (`@localpart:server`).
+    Handle {
+        /// Claim or update your local handle localpart (e.g. `alice`).
+        #[arg(long)]
+        set: Option<String>,
+    },
+    /// Lists pending federated workspace invitations addressed to this account.
+    Invites,
+    /// Declines a pending federated workspace invitation locally.
+    DeclineInvite {
+        /// Invitation UUID from `refmd account invites`.
+        id: String,
+    },
     /// Signs out every device and revokes all active tokens.
     SignOutEverywhere {
         /// Confirms signing out everywhere without prompting.
@@ -410,5 +427,22 @@ pub(crate) enum WorkspaceCommand {
         /// Role to assign to yourself (defaults to Admin).
         #[arg(long)]
         demote_role: Option<String>,
+    },
+    /// Invites a user by email address or federated handle (`@localpart:server`).
+    Invite {
+        workspace: String,
+        /// Email address (`alice@example.com`) or federated handle (`@alice:refmd.io`).
+        target: String,
+        /// Role name to assign (defaults to Editor).
+        #[arg(long, default_value = "Editor")]
+        role: String,
+    },
+    /// Removes a member from a workspace.
+    RemoveMember { workspace: String, account: String },
+    /// Changes a member's role in a workspace.
+    SetRole {
+        workspace: String,
+        account: String,
+        role: String,
     },
 }

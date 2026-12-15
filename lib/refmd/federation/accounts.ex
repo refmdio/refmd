@@ -1,0 +1,305 @@
+defmodule Refmd.Federation.Accounts do
+  @moduledoc """
+  Federated handle (`@localpart:server_name`) management and remote account
+  resolution/log synchronization.
+
+  - Local users opt in to claiming a unique `handle` (localpart) on their
+    homeserver.
+  - Resolving a remote handle performs a bounded, rate-limited S2S lookup,
+    cryptographically verifies the returned `AccountLog` records via
+    `Refmd.Sync.Scopes.submit/4`, and caches the remote account routing row in
+    `remote_accounts`.
+  """
+
+  import Ecto.Query
+
+  alias Refmd.Accounts.User
+  alias Refmd.Federation.{Config, HttpClient}
+  alias Refmd.{Protocol, Repo}
+  alias Refmd.Sync.{Codec, ObjectType, Objects, Scopes}
+
+  require ObjectType
+
+  @resolve_rate_limit {60_000, 10}
+  @resolve_deadline_ms 4_000
+
+  @doc "Claims or updates the local handle (`localpart`) for `user`."
+  @spec claim_handle(User.t(), String.t()) ::
+          {:ok, %{handle: String.t(), full_handle: String.t()}}
+          | {:error, :invalid | :taken | :no_account}
+  def claim_handle(%User{account_id: nil}, _localpart), do: {:error, :no_account}
+
+  def claim_handle(%User{} = user, raw_localpart) when is_binary(raw_localpart) do
+    localpart = raw_localpart |> String.trim() |> String.trim_leading("@") |> String.downcase()
+    server = Config.server_name()
+
+    case Protocol.validate_federated_handle("@#{localpart}:#{server}") do
+      {:ok, canonical_local, canonical_server} ->
+        user
+        |> User.handle_changeset(canonical_local)
+        |> Repo.update()
+        |> case do
+          {:ok, _updated} ->
+            {:ok,
+             %{
+               handle: canonical_local,
+               full_handle: "@#{canonical_local}:#{canonical_server}"
+             }}
+
+          {:error, %Ecto.Changeset{errors: errors}} ->
+            if Keyword.has_key?(errors, :handle), do: {:error, :taken}, else: {:error, :invalid}
+        end
+
+      {:error, :invalid} ->
+        {:error, :invalid}
+    end
+  end
+
+  def claim_handle(_user, _localpart), do: {:error, :invalid}
+
+  @doc "Looks up a confirmed local user by `localpart` (case-insensitive)."
+  @spec get_local_user_by_handle(String.t()) :: {:ok, User.t()} | {:error, :not_found}
+  def get_local_user_by_handle(localpart) when is_binary(localpart) do
+    case Repo.one(
+           from(u in User,
+             where:
+               fragment("? = ?::citext", u.handle, ^localpart) and
+                 not is_nil(u.account_id) and
+                 not is_nil(u.confirmed_at) and
+                 is_nil(u.disabled_at)
+           )
+         ) do
+      %User{} = user -> {:ok, user}
+      nil -> {:error, :not_found}
+    end
+  end
+
+  def get_local_user_by_handle(_), do: {:error, :not_found}
+
+  @doc """
+  Resolves a canonical `@localpart:server_name` handle, either locally or via
+  signed S2S request to `server_name`.
+
+  When resolving remotely, enforces a per-caller × destination rate limit
+  (10 req/min) to mitigate Slowloris and cross-server enumeration amplification,
+  and cryptographically verifies + persists the returned `AccountRecord`s so
+  downstream workspace authorization views can verify the remote principal.
+  """
+  @spec resolve_handle(String.t(), binary() | nil) ::
+          {:ok, %{account: binary(), handle: String.t(), home_server: String.t(), log: binary()}}
+          | {:error, :invalid | :not_found | :rate_limited | :forbidden | :remote_error}
+  def resolve_handle(raw_handle, caller_id \\ nil) when is_binary(raw_handle) do
+    with {:ok, localpart, server_name} <- Protocol.validate_federated_handle(raw_handle) do
+      canonical = "@#{localpart}:#{server_name}"
+
+      if server_name == Config.server_name() do
+        resolve_local_handle(localpart, server_name, canonical)
+      else
+        resolve_remote_handle(canonical, server_name, caller_id)
+      end
+    else
+      _ -> {:error, :invalid}
+    end
+  end
+
+  defp resolve_local_handle(localpart, server_name, canonical) do
+    case get_local_user_by_handle(localpart) do
+      {:ok, %User{account_id: <<_::128>> = account}} ->
+        {:ok,
+         %{
+           account: account,
+           handle: canonical,
+           home_server: server_name,
+           log: Objects.account_log_batch(account)
+         }}
+
+      _ ->
+        {:error, :not_found}
+    end
+  end
+
+  defp resolve_remote_handle(canonical, server_name, caller_id) do
+    with :ok <- check_remote_resolve_rate(caller_id, server_name),
+         true <- Config.enabled?() and Config.peer_allowed?(server_name) do
+      query = URI.encode_query(%{"handle" => canonical})
+      path = "/_refmd/federation/v1/accounts/resolve?#{query}"
+
+      case HttpClient.signed_request(:get, server_name, path, nil,
+             deadline_ms: @resolve_deadline_ms,
+             body_limit: 512 * 1024
+           ) do
+        {:ok, %{status: 200, body: body}} ->
+          ingest_resolved_account(body, canonical, server_name)
+
+        {:ok, %{status: 404}} ->
+          {:error, :not_found}
+
+        _ ->
+          {:error, :remote_error}
+      end
+    else
+      false -> {:error, :forbidden}
+      {:error, _} = err -> err
+    end
+  end
+
+  defp ingest_resolved_account(body, expected_handle, server_name) do
+    with {:ok, %{"account" => account_b64, "records" => records_b64}}
+         when is_binary(account_b64) and is_list(records_b64) <- Jason.decode(body),
+         {:ok, <<_::128>> = account} <- Base.url_decode64(account_b64, padding: false),
+         {:ok, decoded_records} <- decode_records_list(records_b64),
+         :ok <- ingest_account_records(account, decoded_records, server_name) do
+      upsert_remote_account(account, server_name, expected_handle)
+
+      {:ok,
+       %{
+         account: account,
+         handle: expected_handle,
+         home_server: server_name,
+         log: Objects.account_log_batch(account)
+       }}
+    else
+      _ -> {:error, :remote_error}
+    end
+  end
+
+  @doc """
+  Fetches newer `AccountRecord`s for `account` from `server_name`, verifies
+  them via `ScopeServer`, and stores them locally.
+  """
+  @spec sync_remote_account(binary(), String.t()) :: :ok | {:error, term()}
+  def sync_remote_account(<<_::128>> = account, server_name) when is_binary(server_name) do
+    if not Config.enabled?() or not Config.peer_allowed?(server_name) do
+      {:error, :forbidden}
+    else
+      from_seq = Objects.account_record_count(account)
+      encoded = Base.url_encode64(account, padding: false)
+      path = "/_refmd/federation/v1/accounts/#{encoded}/records?from=#{from_seq}"
+
+      case HttpClient.signed_request(:get, server_name, path, nil,
+             deadline_ms: 4_000,
+             body_limit: 512 * 1024
+           ) do
+        {:ok, %{status: 200, body: body}} ->
+          with {:ok, %{"records" => records_b64}} when is_list(records_b64) <- Jason.decode(body),
+               {:ok, decoded} <- decode_records_list(records_b64) do
+            ingest_account_records(account, decoded, server_name)
+          else
+            _ -> {:error, :invalid_response}
+          end
+
+        {:ok, %{status: status}} ->
+          {:error, {:http_status, status}}
+
+        {:error, reason} ->
+          {:error, reason}
+      end
+    end
+  end
+
+  @doc """
+  Cryptographically verifies and persists `AccountRecord` binaries for `account`
+  (idempotently skipping already-stored records).
+  """
+  @spec ingest_account_records(binary(), [binary()], String.t() | nil) :: :ok | {:error, term()}
+  def ingest_account_records(<<_::128>>, [], _origin_server), do: :ok
+
+  def ingest_account_records(<<_::128>> = account, records, origin_server)
+      when is_list(records) do
+    existing_count = Objects.account_record_count(account)
+    # Only submit records not already stored (or submit one-by-one idempotently).
+    to_submit =
+      records
+      |> Enum.drop(existing_count)
+      |> case do
+        [] -> []
+        remaining -> remaining
+      end
+
+    if to_submit == [] do
+      :ok
+    else
+      objects = Enum.map(to_submit, &{ObjectType.account_record(), &1})
+      submission = Codec.encode_submission(objects)
+
+      case Scopes.submit_federated(:account, account, submission, account, origin_server) do
+        {:ok, _positions} -> :ok
+        {:error, reason} -> {:error, reason}
+      end
+    end
+  end
+
+  @doc "Records or refreshes the remote account routing hint in `remote_accounts`."
+  @spec upsert_remote_account(binary(), String.t(), String.t() | nil) :: :ok
+  def upsert_remote_account(<<_::128>> = account, home_server, handle \\ nil) do
+    now = DateTime.utc_now()
+
+    Repo.insert_all(
+      "remote_accounts",
+      [
+        %{
+          account_id: account,
+          home_server: String.downcase(home_server),
+          handle: handle,
+          last_fetched_at: now,
+          inserted_at: now,
+          updated_at: now
+        }
+      ],
+      on_conflict: {:replace, [:home_server, :handle, :last_fetched_at, :updated_at]},
+      conflict_target: [:account_id]
+    )
+
+    :ok
+  end
+
+  @doc "Returns the cached remote home server for `account`, if any."
+  @spec remote_home_server(binary()) :: String.t() | nil
+  def remote_home_server(<<_::128>> = account) do
+    Repo.one(
+      from(r in "remote_accounts",
+        where: r.account_id == ^account,
+        select: r.home_server
+      )
+    )
+  end
+
+  @doc "Returns the base64-encoded list of `AccountRecord` binaries for `account` from offset `from`."
+  @spec export_account_records_b64(binary(), non_neg_integer()) :: [String.t()]
+  def export_account_records_b64(<<_::128>> = account, from \\ 0) do
+    account
+    |> Objects.account_records(from)
+    |> Enum.map(fn {_pos, _stored, _type, bytes} -> Base.encode64(bytes) end)
+  end
+
+  defp decode_records_list(list) when length(list) > 256, do: {:error, :too_many_records}
+
+  defp decode_records_list(list) do
+    Enum.reduce_while(list, {:ok, []}, fn item, {:ok, acc} ->
+      if is_binary(item) do
+        case Base.decode64(item) do
+          {:ok, bin} when byte_size(bin) > 0 -> {:cont, {:ok, [bin | acc]}}
+          _ -> {:halt, {:error, :invalid_record}}
+        end
+      else
+        {:halt, {:error, :invalid_record}}
+      end
+    end)
+    |> case do
+      {:ok, acc} -> {:ok, Enum.reverse(acc)}
+      error -> error
+    end
+  end
+
+  defp check_remote_resolve_rate(nil, _server), do: :ok
+
+  defp check_remote_resolve_rate(caller_id, server_name) do
+    {scale, limit} = @resolve_rate_limit
+    key = "fed_resolve:#{caller_id}:#{server_name}"
+
+    case Refmd.RateLimit.hit(key, scale, limit) do
+      {:allow, _} -> :ok
+      {:deny, _} -> {:error, :rate_limited}
+    end
+  end
+end

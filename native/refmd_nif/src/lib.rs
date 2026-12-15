@@ -13,8 +13,8 @@ use refmd_protocol::authorization::WorkspaceState;
 use refmd_protocol::federation::{
     FederatedHandle, FederatedInvite, FederatedWorkspaceView, OldServerVerifyKey,
     ResolvedWorkspaceState, S2sRequestToSign, ServerKeyDocument, ServerKeyDocumentContent,
-    ServerVerifyKey, federated_invite_hash, is_valid_server_name, s2s_body_hash as proto_s2s_body_hash,
-    sign_s2s_request, verify_s2s_request,
+    ServerVerifyKey, federated_invite_hash, is_valid_server_name,
+    s2s_body_hash as proto_s2s_body_hash, sign_s2s_request, verify_s2s_request,
 };
 use refmd_protocol::suite::{SignatureSuite, signature};
 use refmd_protocol::sync::{AccountView, Admitted, Object, Rejection, Submission, WorkspaceView};
@@ -67,6 +67,9 @@ mod atoms {
         invite_id,
         role,
         invite_hash,
+        parents,
+        auth_parents,
+        operation,
     }
 }
 
@@ -330,7 +333,9 @@ fn account_view_apply<'a>(
     let result = {
         let mut locked = view.lock();
         let result = locked.apply(&submission);
-        view.publish(&locked);
+        if result.is_ok() && submission.changes_view() {
+            view.publish(&locked);
+        }
         result
     };
     submission_result(env, result)
@@ -385,7 +390,9 @@ fn workspace_view_apply<'a>(
     let result = {
         let mut locked = view.lock();
         let result = locked.apply(&submission);
-        view.publish(&locked);
+        if result.is_ok() && submission.changes_view() {
+            view.publish(&locked);
+        }
         result
     };
     submission_result(env, result)
@@ -823,7 +830,9 @@ fn federated_workspace_view_apply<'a>(
     let result = {
         let mut locked = view.lock();
         let result = locked.apply(&submission);
-        view.publish(&locked);
+        if result.is_ok() && submission.changes_view() {
+            view.publish(&locked);
+        }
         result
     };
     submission_result(env, result)
@@ -938,6 +947,249 @@ fn federated_workspace_view_participating_servers<'a>(
         .collect()
 }
 
+/// Evaluates an encoded `ServerRequest` against a federated workspace view at `now`.
+#[rustler::nif(schedule = "DirtyCpu")]
+fn federated_workspace_view_accept_server_request<'a>(
+    env: Env<'a>,
+    view: ResourceArc<FederatedWorkspaceViewResource>,
+    bytes: Binary,
+    now: u64,
+) -> NifResult<Term<'a>> {
+    let Ok(request) = wire::decode::<refmd_protocol::sync::ServerRequest>(bytes.as_slice()) else {
+        return Ok((atoms::error(), atoms::invalid()).encode(env));
+    };
+    let view = view.lock();
+    match view.accept_server_request(&request, now) {
+        Ok(account) => {
+            let hash = refmd_protocol::sync::server_request_hash(&request);
+            Ok((atoms::ok(), binary(env, &account.0), binary(env, &hash.0)).encode(env))
+        }
+        Err(error) => {
+            let reason = rustler::Atom::from_str(env, error.reason())?;
+            Ok((atoms::error(), reason).encode(env))
+        }
+    }
+}
+
+/// Evaluates an encoded email `Invitation` against a federated workspace view at `now`.
+#[rustler::nif(schedule = "DirtyCpu")]
+fn federated_workspace_view_accept_invitation<'a>(
+    env: Env<'a>,
+    view: ResourceArc<FederatedWorkspaceViewResource>,
+    bytes: Binary,
+    now: u64,
+) -> NifResult<Term<'a>> {
+    let Ok(invitation) = wire::decode::<refmd_protocol::sync::Invitation>(bytes.as_slice()) else {
+        return Ok((atoms::error(), atoms::invalid()).encode(env));
+    };
+    let Ok(email) = std::str::from_utf8(&invitation.tbs.email) else {
+        return Ok((atoms::error(), atoms::invalid()).encode(env));
+    };
+    let view = view.lock();
+    match view.accept_invitation(&invitation, email, now) {
+        Ok(grant) => Ok((
+            atoms::ok(),
+            binary(env, &grant.inviter.0),
+            binary(env, &grant.role.0),
+            binary(env, email.as_bytes()),
+        )
+            .encode(env)),
+        Err(error) => {
+            let reason = rustler::Atom::from_str(env, error.reason())?;
+            Ok((atoms::error(), reason).encode(env))
+        }
+    }
+}
+
+/// Selects the base snapshot of a resource among encoded `(object_type, bytes)`
+/// snapshots (supporting both v1 `Snapshot` and v2 `SnapshotV2`).
+#[rustler::nif(schedule = "DirtyCpu")]
+fn federated_workspace_view_base_snapshot<'a>(
+    env: Env<'a>,
+    view: ResourceArc<FederatedWorkspaceViewResource>,
+    resource: Binary,
+    snapshots: Vec<(u16, Binary)>,
+) -> NifResult<Term<'a>> {
+    let resource = id(&resource)?;
+    let view = view.lock();
+    if view.is_v2() {
+        let mut v2_indices = Vec::new();
+        let mut v2_snaps = Vec::new();
+        for (idx, (obj_type, bytes)) in snapshots.iter().enumerate() {
+            if *obj_type == refmd_protocol::sync::ObjectType::SnapshotV2.value()
+                && let Ok(snap) =
+                    wire::decode::<refmd_protocol::federation::SnapshotV2>(bytes.as_slice())
+            {
+                v2_indices.push(idx);
+                v2_snaps.push(snap);
+            }
+        }
+        if let Some(sub_idx) = view.base_snapshot_v2(&resource, &v2_snaps) {
+            let orig_idx = v2_indices[sub_idx];
+            let coverage: Vec<(Term<'a>, u64)> = v2_snaps[sub_idx]
+                .tbs
+                .covers
+                .iter()
+                .map(|c| (binary(env, &c.sender_certificate.0), c.last_sequence))
+                .collect();
+            return Ok((orig_idx, coverage).encode(env));
+        }
+        return Ok(rustler::types::atom::nil().encode(env));
+    }
+
+    let mut v1_indices = Vec::new();
+    let mut v1_snaps = Vec::new();
+    for (idx, (obj_type, bytes)) in snapshots.iter().enumerate() {
+        if *obj_type == refmd_protocol::sync::ObjectType::Snapshot.value()
+            && let Ok(snap) = wire::decode::<refmd_protocol::content::Snapshot>(bytes.as_slice())
+        {
+            v1_indices.push(idx);
+            v1_snaps.push(snap);
+        }
+    }
+    match view.base_snapshot_v1(&resource, &v1_snaps) {
+        Some(sub_idx) => {
+            let orig_idx = v1_indices[sub_idx];
+            let coverage: Vec<(Term<'a>, u64)> = v1_snaps[sub_idx]
+                .tbs
+                .covers
+                .iter()
+                .map(|c| (binary(env, &c.sender_certificate.0), c.last_sequence))
+                .collect();
+            Ok((orig_idx, coverage).encode(env))
+        }
+        None => Ok(rustler::types::atom::nil().encode(env)),
+    }
+}
+
+/// The coverage of an encoded v2 `SnapshotV2`, or `nil`.
+#[rustler::nif]
+fn snapshot_coverage_v2<'a>(env: Env<'a>, snapshot: Binary) -> Term<'a> {
+    match wire::decode::<refmd_protocol::federation::SnapshotV2>(snapshot.as_slice()) {
+        Ok(snapshot) => snapshot
+            .tbs
+            .covers
+            .iter()
+            .map(|c| (binary(env, &c.sender_certificate.0), c.last_sequence))
+            .collect::<Vec<_>>()
+            .encode(env),
+        Err(_) => rustler::types::atom::nil().encode(env),
+    }
+}
+
+/// Validates an encoded v2 `AttachmentManifestV2` against chunk ciphertexts.
+#[rustler::nif(schedule = "DirtyCpu")]
+fn attachment_manifest_v2_check<'a>(
+    env: Env<'a>,
+    manifest: Binary,
+    chunks: Vec<Binary>,
+) -> NifResult<Term<'a>> {
+    use refmd_protocol::content::AttachmentChunks;
+    use refmd_protocol::federation::AttachmentManifestV2;
+    use refmd_protocol::wire::AeadCiphertext;
+
+    let Ok(manifest) = wire::decode::<AttachmentManifestV2>(manifest.as_slice()) else {
+        return Ok(invalid(env));
+    };
+    let content = &manifest.tbs;
+    let decoded: Result<Vec<AeadCiphertext>, _> = chunks
+        .iter()
+        .map(|chunk| wire::decode(chunk.as_slice()))
+        .collect();
+    let complete = match decoded {
+        Ok(chunks) => content.matches_chunks(&AttachmentChunks { chunks }),
+        Err(_) => false,
+    };
+    Ok((
+        atoms::ok(),
+        binary(env, &content.attachment.0),
+        binary(env, &content.header.resource.0),
+        content.chunk_count,
+        complete,
+    )
+        .encode(env))
+}
+
+/// Returns up to `limit` DAG entry hashes in topological order missing from `known_heads`.
+#[rustler::nif(schedule = "DirtyCpu")]
+fn federated_workspace_view_missing_entries<'a>(
+    env: Env<'a>,
+    view: ResourceArc<FederatedWorkspaceViewResource>,
+    known_heads: Vec<Binary>,
+    limit: usize,
+) -> NifResult<Vec<Term<'a>>> {
+    let capped = limit.min(500);
+    let mut parsed_heads = Vec::with_capacity(known_heads.len().min(64));
+    for h in known_heads.iter().take(64) {
+        if let Ok(arr) = <[u8; 48]>::try_from(h.as_slice()) {
+            parsed_heads.push(Hash(arr));
+        }
+    }
+    let view = view.lock();
+    Ok(view
+        .missing_entries(&parsed_heads, capped)
+        .into_iter()
+        .map(|h| binary(env, &h.0))
+        .collect())
+}
+
+/// Inspects an encoded `AuthorizationEntryV2`, returning its workspace, hash,
+/// parents, auth_parents, and operation tag name.
+#[rustler::nif]
+fn authorization_entry_v2_info<'a>(env: Env<'a>, bytes: Binary) -> NifResult<Term<'a>> {
+    let Ok(entry) =
+        wire::decode::<refmd_protocol::federation::AuthorizationEntryV2>(bytes.as_slice())
+    else {
+        return Ok((atoms::error(), atoms::invalid()).encode(env));
+    };
+    let entry_hash = refmd_protocol::federation::authorization_entry_hash_v2(&entry);
+    let op_name = match entry.tbs.operation {
+        refmd_protocol::federation::OperationV2::CreateWorkspace(_) => "create_workspace",
+        refmd_protocol::federation::OperationV2::DefineRole(_) => "define_role",
+        refmd_protocol::federation::OperationV2::ChangeRole(_) => "change_role",
+        refmd_protocol::federation::OperationV2::DeleteRole(_) => "delete_role",
+        refmd_protocol::federation::OperationV2::AddMember(_) => "add_member",
+        refmd_protocol::federation::OperationV2::AcceptInvite(_) => "accept_invite",
+        refmd_protocol::federation::OperationV2::ChangeMemberRole(_) => "change_member_role",
+        refmd_protocol::federation::OperationV2::RemoveMember(_) => "remove_member",
+        refmd_protocol::federation::OperationV2::CreateShareLink(_) => "create_share_link",
+        refmd_protocol::federation::OperationV2::ChangeShareLink(_) => "change_share_link",
+        refmd_protocol::federation::OperationV2::RevokeShareLink(_) => "revoke_share_link",
+        refmd_protocol::federation::OperationV2::ReplaceWorkspaceKey(_) => "replace_workspace_key",
+        refmd_protocol::federation::OperationV2::SetAuditKey(_) => "set_audit_key",
+        refmd_protocol::federation::OperationV2::ChangeSettings(_) => "change_settings",
+        refmd_protocol::federation::OperationV2::DeleteWorkspace => "delete_workspace",
+    };
+    let parents: Vec<Term<'a>> = entry
+        .tbs
+        .parents
+        .iter()
+        .map(|h| binary(env, &h.0))
+        .collect();
+    let auth_parents: Vec<Term<'a>> = entry
+        .tbs
+        .auth_parents
+        .iter()
+        .map(|h| binary(env, &h.0))
+        .collect();
+    let keys = [
+        atoms::workspace().encode(env),
+        atoms::entry_hash().encode(env),
+        atoms::parents().encode(env),
+        atoms::auth_parents().encode(env),
+        atoms::operation().encode(env),
+    ];
+    let values = [
+        binary(env, &entry.tbs.workspace.0),
+        binary(env, &entry_hash.0),
+        parents.encode(env),
+        auth_parents.encode(env),
+        op_name.encode(env),
+    ];
+    let map = Term::map_from_term_arrays(env, &keys, &values)?;
+    Ok((atoms::ok(), map).encode(env))
+}
+
 /// Extracts Merkle excerpts from an encoded v2 `ResourceKeysV2` for `resources`
 /// (building the Merkle tree once in O(N)).
 #[rustler::nif(schedule = "DirtyCpu")]
@@ -950,7 +1202,8 @@ fn resource_key_excerpts_v2<'a>(
         .iter()
         .map(|resource| id(resource))
         .collect::<NifResult<std::collections::HashSet<Id>>>()?;
-    let Ok(keys) = wire::decode::<refmd_protocol::federation::ResourceKeysV2>(keys.as_slice()) else {
+    let Ok(keys) = wire::decode::<refmd_protocol::federation::ResourceKeysV2>(keys.as_slice())
+    else {
         return Ok(Vec::<Term<'a>>::new().encode(env));
     };
     let indices: Vec<usize> = keys
@@ -993,16 +1246,19 @@ fn large_stack_pool() -> &'static mpsc::SyncSender<StackJob> {
             std::thread::Builder::new()
                 .name(format!("refmd-mldsa-{idx}"))
                 .stack_size(4 * 1024 * 1024)
-                .spawn(move || loop {
-                    let job = {
-                        let guard = rx_clone.lock().unwrap_or_else(|e| e.into_inner());
-                        guard.recv()
-                    };
-                    match job {
-                        Ok(task) => {
-                            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(task));
+                .spawn(move || {
+                    loop {
+                        let job = {
+                            let guard = rx_clone.lock().unwrap_or_else(|e| e.into_inner());
+                            guard.recv()
+                        };
+                        match job {
+                            Ok(task) => {
+                                let _ =
+                                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(task));
+                            }
+                            Err(_) => break,
                         }
-                        Err(_) => break,
                     }
                 })
                 .expect("spawn refmd-mldsa worker");
@@ -1078,8 +1334,8 @@ fn s2s_sign_request<'a>(
         body_sha384: proto_s2s_body_hash(body.as_slice()),
     };
     let signed = run_on_large_stack(move || {
-        let sk = signature::SigningKey::from_seed(SignatureSuite::MlDsa87, &seed_vec)
-            .map_err(|_| ())?;
+        let sk =
+            signature::SigningKey::from_seed(SignatureSuite::MlDsa87, &seed_vec).map_err(|_| ())?;
         let sig = sign_s2s_request(&req, &sk).map_err(|_| ())?;
         Ok::<Vec<u8>, ()>(wire::encode(&sig))
     });
@@ -1162,8 +1418,8 @@ fn server_key_document_sign<'a>(
         .collect();
 
     let signed = run_on_large_stack(move || {
-        let sk = signature::SigningKey::from_seed(SignatureSuite::MlDsa87, &seed_vec)
-            .map_err(|_| ())?;
+        let sk =
+            signature::SigningKey::from_seed(SignatureSuite::MlDsa87, &seed_vec).map_err(|_| ())?;
         let pk = SignaturePublicKey(sk.verifying_key());
         let mut old_verify_keys = Vec::with_capacity(old_keys_vec.len());
         for (old_id, old_pk_bytes, expired_ts) in old_keys_vec {
@@ -1239,12 +1495,15 @@ fn server_key_document_verify<'a>(
             .into_iter()
             .map(|vk| (vk.key_id, wire::encode(&vk.key), vk.expired_ts))
             .collect();
-        Ok::<(Vec<u8>, u64, Vec<(Vec<u8>, Vec<u8>)>, Vec<(Vec<u8>, Vec<u8>, u64)>), ()>((
-            content.server_name,
-            content.valid_until_ts,
-            vks,
-            old_vks,
-        ))
+        Ok::<
+            (
+                Vec<u8>,
+                u64,
+                Vec<(Vec<u8>, Vec<u8>)>,
+                Vec<(Vec<u8>, Vec<u8>, u64)>,
+            ),
+            (),
+        >((content.server_name, content.valid_until_ts, vks, old_vks))
     });
 
     let Ok(Ok((srv_name, valid_until, vks, old_vks))) = verified else {
@@ -1319,8 +1578,7 @@ fn federated_invite_verify<'a>(
     let Some(log) = locked.log() else {
         return Ok((atoms::error(), atoms::invalid()).encode(env));
     };
-    if log.account() != content.inviter_account
-        || content.signer.account_sequence > log.sequence()
+    if log.account() != content.inviter_account || content.signer.account_sequence > log.sequence()
     {
         return Ok((atoms::error(), atoms::invalid()).encode(env));
     }

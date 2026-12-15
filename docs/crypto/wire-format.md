@@ -1261,6 +1261,7 @@ only where this table says so.
 | `refmd.v2.resource-key-leaf` | Hash |
 | `refmd.v2.resource-key-node` | Hash |
 | `refmd.v2.frontier-hash` | Hash |
+| `refmd.v2.attachment-chunks` | Hash |
 
 ## 11. Rationale
 

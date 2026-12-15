@@ -22,18 +22,23 @@ use super::keys::{
 };
 use super::state_res::{
     AuthorizationDag, DagError, ResolvedWorkspaceState, ResourceKeyDag, ResourceKeyDagError,
-    ResourceKeyNode,
+    ResourceKeyNode, SnapshotCandidate, select_base_snapshot_v2,
 };
-use crate::acceptance::Verified;
+use crate::acceptance::{
+    AcceptError, AcceptedInvitationGrant, Context as LegacyContext, INVITATION_CLOCK_SKEW,
+    INVITATION_LIFETIME, SERVER_REQUEST_WINDOW, Verified, server_operation_permission,
+};
 use crate::account::{AccountLog, DeviceCertificate, DeviceKind};
 use crate::authorization::{AuthorizationEntry, Permission, Permissions, ShareLevel};
+use crate::content::Snapshot;
 use crate::keys::{GuestCertificate, guest_certificate_hash, verify_guest_certificate};
 use crate::sync::{
-    Admitted, AnyObject, Object, Rejection, Submission, Summary, WorkspaceView as LegacyV1View,
+    Admitted, AnyObject, Invitation, Object, Rejection, ServerOperation, ServerRequest, Submission,
+    Summary, WorkspaceView as LegacyV1View, invitation_email,
 };
 use crate::wire::label::{SignatureLabel, signature as sig_label};
 use crate::wire::ops::verify_signed;
-use crate::wire::{Hash, Id, SignaturePublicKey, Signed, encode};
+use crate::wire::{Hash, Id, SignaturePublicKey, Signed, Timestamp, encode};
 
 /// Unified workspace view backed by [`AuthorizationDag`] and [`ResourceKeyDag`],
 /// with a frozen legacy v1 view shim for pre-upgrade v1 workspaces.
@@ -65,13 +70,8 @@ struct ResolvedSigner {
 }
 
 enum SignerPrincipal {
-    Member {
-        permissions: Permissions,
-    },
-    Guest {
-        link: Id,
-        level: ShareLevel,
-    },
+    Member { permissions: Permissions },
+    Guest { link: Id, level: ShareLevel },
 }
 
 impl FederatedWorkspaceView {
@@ -115,8 +115,8 @@ impl FederatedWorkspaceView {
             accounts,
             guests: BTreeMap::new(),
         };
-        let mut dag =
-            AuthorizationDag::create_legacy_v1(entry, &directory.accounts).map_err(dag_rejection)?;
+        let mut dag = AuthorizationDag::create_legacy_v1(entry, &directory.accounts)
+            .map_err(dag_rejection)?;
         let current_state = dag
             .resolve_current(&directory.accounts)
             .map_err(dag_rejection)?;
@@ -189,6 +189,178 @@ impl FederatedWorkspaceView {
     pub fn participating_servers(&self) -> BTreeSet<String> {
         self.current_state
             .participating_servers(&self.directory.accounts)
+    }
+
+    /// Returns up to `limit` DAG entry hashes in causal order missing from
+    /// `known_heads`.
+    pub fn missing_entries(&self, known_heads: &[Hash], limit: usize) -> Vec<Hash> {
+        self.dag.missing_from_known(known_heads, limit)
+    }
+
+    /// Evaluates a `ServerRequest` against this workspace view (works for both
+    /// legacy v1 and upgraded/native v2 workspaces).
+    pub fn accept_server_request(
+        &self,
+        request: &ServerRequest,
+        now: Timestamp,
+    ) -> Result<Id, AcceptError> {
+        if let Some(legacy) = &self.legacy_v1 {
+            return LegacyContext::new(legacy.log(), legacy.directory())
+                .accept_server_request(request, now);
+        }
+        let content = &request.tbs;
+        if content.workspace != self.dag.workspace() {
+            return Err(AcceptError::Invalid);
+        }
+        if (content.operation == ServerOperation::Publish) == content.content.is_zero() {
+            return Err(AcceptError::Invalid);
+        }
+        if now.abs_diff(content.created) > SERVER_REQUEST_WINDOW {
+            return Err(AcceptError::Expired);
+        }
+        if self.current_state.deleted {
+            return Err(AcceptError::Deleted);
+        }
+        let (account, cert) = self.find_active_member_cert(
+            &content.signer.certificate,
+            content.signer.account_sequence,
+        )?;
+        let perms = self.current_state.effective_permissions_for(
+            &account,
+            &cert.kind,
+            Some(content.resource),
+        );
+        let required = server_operation_permission(content.operation);
+        if !perms.is_some_and(|p| p.contains(required)) {
+            return Err(AcceptError::Forbidden);
+        }
+        verify_signed(&cert.signing_key, sig_label::SERVER_REQUEST, request)
+            .map_err(|_| AcceptError::InvalidSignature)?;
+        Ok(account)
+    }
+
+    /// Evaluates an email `Invitation` grant against this workspace view (works
+    /// for both legacy v1 and upgraded/native v2 workspaces).
+    pub fn accept_invitation(
+        &self,
+        invitation: &Invitation,
+        email: &str,
+        now: Timestamp,
+    ) -> Result<AcceptedInvitationGrant, AcceptError> {
+        if let Some(legacy) = &self.legacy_v1 {
+            return LegacyContext::new(legacy.log(), legacy.directory())
+                .accept_invitation(invitation, email, now);
+        }
+        let content = &invitation.tbs;
+        if content.workspace != self.dag.workspace() {
+            return Err(AcceptError::Invalid);
+        }
+        if content.email != invitation_email(email) {
+            return Err(AcceptError::Invalid);
+        }
+        if content.created > now.saturating_add(INVITATION_CLOCK_SKEW)
+            || now.saturating_sub(content.created) > INVITATION_LIFETIME
+        {
+            return Err(AcceptError::Expired);
+        }
+        if self.current_state.deleted {
+            return Err(AcceptError::Deleted);
+        }
+        let (account, cert) = self.find_active_member_cert(
+            &content.signer.certificate,
+            content.signer.account_sequence,
+        )?;
+        let Some(perms) = self
+            .current_state
+            .effective_permissions(&account, &cert.kind)
+        else {
+            return Err(AcceptError::Forbidden);
+        };
+        let is_owner = self.current_state.is_owner(&account, &cert.kind);
+        if !perms.contains(Permission::ManageMembers) {
+            return Err(AcceptError::Forbidden);
+        }
+        let assignable = if content.role == Id::OWNER_ROLE {
+            is_owner
+        } else {
+            self.current_state
+                .roles
+                .get(&content.role)
+                .is_some_and(|role_perms| perms.includes(*role_perms))
+        };
+        if !assignable {
+            return Err(AcceptError::Forbidden);
+        }
+        verify_signed(&cert.signing_key, sig_label::INVITATION, invitation)
+            .map_err(|_| AcceptError::InvalidSignature)?;
+        Ok(AcceptedInvitationGrant {
+            inviter: account,
+            role: content.role,
+        })
+    }
+
+    /// Selects the base snapshot index among legacy v1 `Snapshot`s.
+    pub fn base_snapshot_v1(&self, resource: &Id, snapshots: &[Snapshot]) -> Option<usize> {
+        self.legacy_v1
+            .as_ref()
+            .and_then(|legacy| legacy.base_snapshot(resource, snapshots))
+    }
+
+    /// Selects the base snapshot index among v2 `SnapshotV2`s using the
+    /// Condorcet-free lexicographic partial order (`select_base_snapshot_v2`).
+    pub fn base_snapshot_v2(
+        &self,
+        resource: &Id,
+        snapshots: &[super::keys::SnapshotV2],
+    ) -> Option<usize> {
+        let res_dag = self.resource_dags.get(resource)?;
+        let current_keys = res_dag.current_at(&self.dag, &self.current_state.frontier);
+        let mut candidates = Vec::new();
+        for (index, snap) in snapshots.iter().enumerate() {
+            let h = &snap.tbs.header;
+            if h.workspace != self.dag.workspace() || h.resource != *resource {
+                continue;
+            }
+            if !current_keys.contains(&h.resource_key_id) {
+                continue;
+            }
+            candidates.push(SnapshotCandidate {
+                index,
+                authorization: h.signer.authorization.clone(),
+                covers: snap.tbs.covers.clone(),
+                sender_certificate: h.signer.certificate,
+                header_sequence: h.sequence,
+            });
+        }
+        select_base_snapshot_v2(&self.dag, &candidates)
+    }
+
+    fn find_active_member_cert(
+        &self,
+        cert_hash: &Hash,
+        account_sequence: u64,
+    ) -> Result<(Id, DeviceCertificate), AcceptError> {
+        for (&account, member) in &self.current_state.members {
+            let Some(log) = self.directory.accounts.get(&account) else {
+                continue;
+            };
+            if member.fingerprint != log.fingerprint() {
+                continue;
+            }
+            if account_sequence > log.sequence() {
+                if log.certificate_at(cert_hash, log.sequence()).is_some() {
+                    return Err(AcceptError::Pending);
+                }
+                continue;
+            }
+            if log.certificate_at(cert_hash, account_sequence).is_some() {
+                let Some(cert) = log.valid_certificate(cert_hash) else {
+                    return Err(AcceptError::InvalidSigner);
+                };
+                return Ok((account, cert.clone()));
+            }
+        }
+        Err(AcceptError::InvalidSigner)
     }
 
     /// Eclipse-attack warning helper: detects whether an incoming frontier fails
@@ -671,10 +843,7 @@ impl FederatedWorkspaceView {
             if guest.tbs.workspace != state.workspace || signer.account_sequence != 0 {
                 return Err(Rejection::Invalid);
             }
-            let hist_link = state
-                .links
-                .get(&guest.tbs.link)
-                .ok_or(Rejection::Pending)?;
+            let hist_link = state.links.get(&guest.tbs.link).ok_or(Rejection::Pending)?;
             let cur_link = self
                 .current_state
                 .links
@@ -719,7 +888,9 @@ impl FederatedWorkspaceView {
             return Err(Rejection::Invalid);
         }
         let (_, sender_cert, _) = self.verify_member_signer(&content.signer, &state, true, None)?;
-        if !state.members.contains_key(&content.context.recipient_account)
+        if !state
+            .members
+            .contains_key(&content.context.recipient_account)
             || !self
                 .current_state
                 .members
@@ -802,7 +973,11 @@ impl FederatedWorkspaceView {
             .workspace_keys
             .get(&batch.workspace_key_id)
             .ok_or(Rejection::Pending)?;
-        if wk.is_legacy_v1 || !state.active_workspace_keys.contains(&batch.workspace_key_id) {
+        if wk.is_legacy_v1
+            || !state
+                .active_workspace_keys
+                .contains(&batch.workspace_key_id)
+        {
             return Err(Rejection::Invalid);
         }
         let (account, sender_cert, _) =
@@ -869,8 +1044,7 @@ impl FederatedWorkspaceView {
         if !perms.contains(Permission::Edit) && !perms.contains(Permission::ManageWorkspace) {
             return Err(Rejection::Forbidden);
         }
-        if matches!(sender_cert.kind, DeviceKind::Restricted { .. })
-            && !item.key_parents.is_empty()
+        if matches!(sender_cert.kind, DeviceKind::Restricted { .. }) && !item.key_parents.is_empty()
         {
             return Err(Rejection::Forbidden);
         }
@@ -1225,12 +1399,8 @@ impl FederatedWorkspaceView {
             }
         }
         let state = self.resolve_state(&content.signer.authorization)?;
-        let (_, sender_cert, perms) = self.verify_member_signer(
-            &content.signer,
-            &state,
-            false,
-            Some(content.resource),
-        )?;
+        let (_, sender_cert, perms) =
+            self.verify_member_signer(&content.signer, &state, false, Some(content.resource))?;
         if !perms.contains(Permission::Delete) {
             return Err(Rejection::Forbidden);
         }
@@ -1247,12 +1417,8 @@ impl FederatedWorkspaceView {
             return Err(Rejection::Invalid);
         }
         let state = self.resolve_state(&content.signer.authorization)?;
-        let (_, sender_cert, perms) = self.verify_member_signer(
-            &content.signer,
-            &state,
-            false,
-            Some(content.resource),
-        )?;
+        let (_, sender_cert, perms) =
+            self.verify_member_signer(&content.signer, &state, false, Some(content.resource))?;
         if !perms.contains(Permission::Purge) {
             return Err(Rejection::Forbidden);
         }

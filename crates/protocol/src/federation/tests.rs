@@ -265,7 +265,10 @@ fn defeats_shallow_depth_anchoring_and_hash_grinding_attacks() {
         .unwrap();
 
     // Creator-Owner (Tier 4) strictly defeats Co-Owner (Tier 3) regardless of depth!
-    assert!(!resolved.deleted, "evicted co-owner must NOT delete workspace");
+    assert!(
+        !resolved.deleted,
+        "evicted co-owner must NOT delete workspace"
+    );
     assert!(resolved.members.contains_key(&alice.account));
     assert!(!resolved.members.contains_key(&bob.account));
     assert!(resolved.needs_key_replacement);
@@ -669,7 +672,9 @@ fn concurrent_partition_key_rotations_converge_under_universal_dominance() {
         )
         .unwrap();
 
-    let converged = dag.resolve(&AuthorizationRefV2::single(rot_m), &accounts).unwrap();
+    let converged = dag
+        .resolve(&AuthorizationRefV2::single(rot_m), &accounts)
+        .unwrap();
     assert_eq!(converged.active_workspace_keys.len(), 1);
     assert!(converged.active_workspace_keys.contains(&wk_m_id));
     assert!(!converged.needs_key_replacement);
@@ -804,7 +809,9 @@ fn legacy_v1_one_way_ratchet_and_clean_protocol_upgrade() {
     let h_up = dag.insert_v2(&upgrade_entry, &accounts).unwrap();
     assert!(dag.has_v2_entries());
 
-    let state = dag.resolve(&AuthorizationRefV2::single(h_up), &accounts).unwrap();
+    let state = dag
+        .resolve(&AuthorizationRefV2::single(h_up), &accounts)
+        .unwrap();
     assert_eq!(state.active_workspace_keys.len(), 1);
     assert!(state.active_workspace_keys.contains(&wk_v2_id));
     assert!(!state.workspace_keys[&wk_v2_id].is_legacy_v1);
@@ -929,9 +936,14 @@ fn federated_consent_invite_and_accept_invite_flow() {
         })),
     );
     let h_acc = dag.insert_v2(&accept_entry, &accounts).unwrap();
-    let state = dag.resolve(&AuthorizationRefV2::single(h_acc), &accounts).unwrap();
+    let state = dag
+        .resolve(&AuthorizationRefV2::single(h_acc), &accounts)
+        .unwrap();
     assert!(state.members.contains_key(&bob.account));
-    assert_eq!(state.members[&bob.account].home_server.as_deref(), Some("bob.example"));
+    assert_eq!(
+        state.members[&bob.account].home_server.as_deref(),
+        Some("bob.example")
+    );
 }
 
 #[test]
@@ -1133,13 +1145,8 @@ fn s2s_request_signing_and_server_key_tofu_rotation() {
         &alice.device_signing,
     )
     .unwrap();
-    let opened = open_scoped_keys_v2(
-        &scoped,
-        &scoped_ctx,
-        &alice.device_public(),
-        &kem_dk,
-    )
-    .unwrap();
+    let opened =
+        open_scoped_keys_v2(&scoped, &scoped_ctx, &alice.device_public(), &kem_dk).unwrap();
     assert_eq!(opened.items.len(), 1);
     assert_eq!(*opened.items[0].key, [0x44; 32]);
 
@@ -1148,7 +1155,14 @@ fn s2s_request_signing_and_server_key_tofu_rotation() {
         resource: Id([2; 16]),
         resource_key_id: Hash([3; 48]),
     };
-    let pmsg = seal_presence_v2(pctx, b"cursor:10", &[0x55; 32], &alice.device_certificate, 0).unwrap();
+    let pmsg = seal_presence_v2(
+        pctx,
+        b"cursor:10",
+        &[0x55; 32],
+        &alice.device_certificate,
+        0,
+    )
+    .unwrap();
     let pplain = open_presence_v2(&pmsg, &[0x55; 32]).unwrap();
     assert_eq!(pplain.as_slice(), b"cursor:10");
 }
@@ -1190,8 +1204,14 @@ fn federated_workspace_view_admits_v2_objects_and_enforces_purge_tombstone() {
         account_sequence: alice.log.sequence(),
         authorization: AuthorizationRefV2 { heads: vec![h0] },
     };
-    let batch = ResourceKeysV2::sign(ws, wk0_id, signer.clone(), vec![item], &alice.device_signing)
-        .unwrap();
+    let batch = ResourceKeysV2::sign(
+        ws,
+        wk0_id,
+        signer.clone(),
+        vec![item],
+        &alice.device_signing,
+    )
+    .unwrap();
 
     let header = ContentHeaderV2 {
         workspace: ws,
@@ -1200,8 +1220,8 @@ fn federated_workspace_view_admits_v2_objects_and_enforces_purge_tombstone() {
         signer: signer.clone(),
         sequence: 1,
     };
-    let update = seal_update_batch_v2(header.clone(), b"hello v2", &rk0, &alice.device_signing, 0)
-        .unwrap();
+    let update =
+        seal_update_batch_v2(header.clone(), b"hello v2", &rk0, &alice.device_signing, 0).unwrap();
 
     let sub = Submission {
         objects: vec![
@@ -1350,7 +1370,10 @@ fn audit_regressions_tofu_replay_folder_link_condorcet_and_covered_bounds() {
             }],
         }),
     );
-    assert_eq!(dag.insert_v2(&bogus_cov, &accounts), Err(DagError::AccountAhead));
+    assert_eq!(
+        dag.insert_v2(&bogus_cov, &accounts),
+        Err(DagError::AccountAhead)
+    );
 
     // 4. B5: Folder share link revocation triggers needs_new_version on child doc
     let folder_id = Id([0x61; 16]);
@@ -1384,7 +1407,9 @@ fn audit_regressions_tofu_replay_folder_link_condorcet_and_covered_bounds() {
     rdag.insert(ResourceKeyNode {
         key_id: rk0_id,
         workspace_key_id: wk0_id,
-        authorization: AuthorizationRefV2 { heads: vec![h_link] },
+        authorization: AuthorizationRefV2 {
+            heads: vec![h_link],
+        },
         key_parents: vec![],
         author_certificate: alice.device_certificate,
         is_legacy_v1: false,
@@ -1417,7 +1442,9 @@ fn audit_regressions_tofu_replay_folder_link_condorcet_and_covered_bounds() {
     rdag.insert(ResourceKeyNode {
         key_id: rk1_id,
         workspace_key_id: wk0_id,
-        authorization: AuthorizationRefV2 { heads: vec![h_link] },
+        authorization: AuthorizationRefV2 {
+            heads: vec![h_link],
+        },
         key_parents: vec![rk0_id],
         author_certificate: alice.device_certificate,
         is_legacy_v1: false,

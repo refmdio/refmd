@@ -6,9 +6,8 @@ use super::StoreError;
 
 /// The version of the store: its tables and the encodings of what they hold.
 /// A store of another version is refused as incompatible (storage, section
-/// 1). A later version that changes either brings stores of this version to
-/// it with a migration.
-pub const SCHEMA_VERSION: u32 = 1;
+/// 1). Version 1 stores are migrated atomically in place to version 2.
+pub const SCHEMA_VERSION: u32 = 2;
 
 const SCHEMA: &str = "
 CREATE TABLE settings (
@@ -277,8 +276,37 @@ fn ensure_auxiliary_tables(connection: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// Creates the schema in a new store, and refuses a store of another
-/// version.
+/// V2 content-addressed key storage and federation warning tables added in
+/// `SCHEMA_VERSION = 2` (single source of truth shared with `forget.rs`).
+pub(crate) const V2_FEDERATION_TABLES_SQL: &str = "
+CREATE TABLE IF NOT EXISTS workspace_keys_v2 (
+    workspace BLOB NOT NULL,
+    key_id BLOB NOT NULL,
+    key BLOB NOT NULL,
+    poisoned INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (workspace, key_id)
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS resource_keys_v2 (
+    workspace BLOB NOT NULL,
+    resource BLOB NOT NULL,
+    key_id BLOB NOT NULL,
+    key BLOB NOT NULL,
+    poisoned INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (workspace, resource, key_id)
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS federation_warnings (
+    workspace BLOB NOT NULL,
+    warning_kind TEXT NOT NULL,
+    detail TEXT NOT NULL,
+    recorded_at INTEGER NOT NULL,
+    PRIMARY KEY (workspace, warning_kind)
+) STRICT;
+";
+
+/// Creates the schema in a new store, migrates v1 -> v2 in place, and refuses
+/// stores written by newer versions.
 pub(super) fn prepare(connection: &mut Connection) -> Result<(), StoreError> {
     let version: u32 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     match version {
@@ -287,6 +315,7 @@ pub(super) fn prepare(connection: &mut Connection) -> Result<(), StoreError> {
             transaction.execute_batch(SCHEMA)?;
             transaction.execute_batch(REFERENCE_TABLES_SQL)?;
             transaction.execute_batch(AUDIT_TABLES_SQL)?;
+            transaction.execute_batch(V2_FEDERATION_TABLES_SQL)?;
             transaction.execute(
                 "INSERT OR REPLACE INTO settings (name, value) VALUES ('inline_tags_indexed_v1', X'01')",
                 [],
@@ -295,8 +324,34 @@ pub(super) fn prepare(connection: &mut Connection) -> Result<(), StoreError> {
             transaction.commit()?;
             Ok(())
         }
+        1 => {
+            let transaction = connection.transaction()?;
+            transaction.execute_batch(V2_FEDERATION_TABLES_SQL)?;
+            // If a previous v1 client silently skipped unknown v2 objects via
+            // `ObjectBatch::decode_lossy`, reset cursors back to 0 so the v2
+            // client re-syncs all skipped objects cleanly (`design_spec.md` §2.4).
+            let had_skipped: bool = transaction
+                .query_row(
+                    "SELECT count(*) > 0 FROM settings WHERE name LIKE 'skipped-objects%'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap_or(false);
+            if had_skipped {
+                transaction.execute("UPDATE cursors SET position = 0", [])?;
+                transaction.execute(
+                    "DELETE FROM settings WHERE name LIKE 'skipped-objects%'",
+                    [],
+                )?;
+            }
+            transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            transaction.commit()?;
+            ensure_auxiliary_tables(connection)?;
+            Ok(())
+        }
         SCHEMA_VERSION => {
             ensure_auxiliary_tables(connection)?;
+            connection.execute_batch(V2_FEDERATION_TABLES_SQL)?;
             Ok(())
         }
         _ => Err(StoreError::Incompatible),

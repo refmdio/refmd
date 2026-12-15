@@ -175,7 +175,7 @@ defmodule Refmd.Accounts.Deletion do
       fn workspace, acc ->
         case Scopes.view(:workspace, workspace) do
           {:ok, view} when view != nil ->
-            state = Protocol.workspace_view_state(view)
+            state = Protocol.federated_workspace_view_state(view)
             members = state.members
             owners = Memberships.owners_from_members(members)
 

@@ -71,8 +71,9 @@ defmodule Refmd.Sync.ScopesTest do
     assert_receive {:DOWN, ^ref, :process, ^pid, _}
 
     assert {:ok, view} = Scopes.view(:workspace, workspace)
-    state = Refmd.Protocol.workspace_view_state(view)
-    assert state.sequence == 1
+    state = Refmd.Protocol.federated_workspace_view_state(view)
+    assert length(state.heads) == 1
+    assert state.is_v2 == false
     assert length(state.members) == 2
   end
 end

@@ -109,10 +109,11 @@ config :phoenix_live_view,
 # at the `config/runtime.exs`.
 config :refmd, Refmd.Mailer, adapter: Swoosh.Adapters.Local
 
-# Background jobs: retention runs daily (docs/sync.md, section 8.3).
+# Background jobs: retention runs daily (docs/sync.md, section 8.3),
+# federation outbox delivery runs concurrently on its own queue.
 config :refmd, Oban,
   repo: Refmd.Repo,
-  queues: [maintenance: 1],
+  queues: [maintenance: 1, federation: 4],
   plugins: [{Oban.Plugins.Cron, crontab: [{"17 3 * * *", Refmd.Sync.Retention}]}]
 
 # Attachment chunks are kept on the local file system by default; production

@@ -232,6 +232,71 @@ pub fn workspace_promote_owner(
     ))
 }
 
+/// `workspace remove-member WORKSPACE ACCOUNT`.
+pub fn workspace_remove_member(
+    remote: &dyn Remote,
+    target: &str,
+    account_str: &str,
+) -> Result<Report, CliError> {
+    let parsed = Path::parse(target)?;
+    if !parsed.items.is_empty() {
+        return Err(CliError::usage("give a workspace name or @id"));
+    }
+    let account = decode_cli_id(account_str)?;
+    let mut engine = remote.lock()?;
+    let workspace = path::resolve_workspace(&engine, &parsed.workspace)?;
+    engine.change_members(
+        workspace,
+        refmd_engine::Intent::RemoveMember { account },
+        now(),
+    )?;
+    Ok(Report::new(
+        format!(
+            "Removed @{} from @{}",
+            id_text(&account),
+            id_text(&workspace)
+        ),
+        json!({ "workspace": id_text(&workspace), "account": id_text(&account), "removed": true }),
+    ))
+}
+
+/// `workspace set-role WORKSPACE ACCOUNT ROLE`.
+pub fn workspace_set_role(
+    remote: &dyn Remote,
+    target: &str,
+    account_str: &str,
+    role_name: &str,
+) -> Result<Report, CliError> {
+    let parsed = Path::parse(target)?;
+    if !parsed.items.is_empty() {
+        return Err(CliError::usage("give a workspace name or @id"));
+    }
+    let account = decode_cli_id(account_str)?;
+    let mut engine = remote.lock()?;
+    let workspace = path::resolve_workspace(&engine, &parsed.workspace)?;
+    let roles = engine.roles(workspace)?;
+    let (role_id, resolved_name, _) = roles
+        .into_iter()
+        .find(|(_, name, _)| name.eq_ignore_ascii_case(role_name))
+        .ok_or_else(|| CliError::not_found(format!("no role named {role_name:?}")))?;
+    engine.change_members(
+        workspace,
+        refmd_engine::Intent::ChangeMemberRole {
+            account,
+            role: role_id,
+        },
+        now(),
+    )?;
+    Ok(Report::new(
+        format!(
+            "Set @{} role to {resolved_name} in @{}",
+            id_text(&account),
+            id_text(&workspace)
+        ),
+        json!({ "workspace": id_text(&workspace), "account": id_text(&account), "role": resolved_name }),
+    ))
+}
+
 /// `workspace transfer-owner WORKSPACE ACCOUNT [--demote-role ROLE]`.
 pub fn workspace_transfer_owner(
     remote: &dyn Remote,

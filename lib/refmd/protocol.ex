@@ -200,6 +200,55 @@ defmodule Refmd.Protocol do
   def federated_workspace_view_participating_servers(_view),
     do: :erlang.nif_error(:nif_not_loaded)
 
+  @doc "Evaluates an encoded `ServerRequest` against a federated workspace view at `now`."
+  @spec federated_workspace_view_accept_server_request(
+          federated_workspace_view(),
+          binary(),
+          non_neg_integer()
+        ) :: {:ok, id(), hash()} | {:error, atom()}
+  def federated_workspace_view_accept_server_request(_view, _request, _now),
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc "Evaluates an encoded email `Invitation` against a federated workspace view at `now`."
+  @spec federated_workspace_view_accept_invitation(
+          federated_workspace_view(),
+          binary(),
+          non_neg_integer()
+        ) :: {:ok, id(), id(), binary()} | {:error, atom()}
+  def federated_workspace_view_accept_invitation(_view, _invitation, _now),
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc "Selects the base snapshot among `{object_type, bytes}` v1/v2 snapshots."
+  @spec federated_workspace_view_base_snapshot(
+          federated_workspace_view(),
+          id(),
+          [{non_neg_integer(), binary()}]
+        ) :: {non_neg_integer(), [{hash(), non_neg_integer()}]} | nil
+  def federated_workspace_view_base_snapshot(_view, _resource, _snapshots),
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc "The coverage of an encoded v2 `SnapshotV2`, or `nil`."
+  @spec snapshot_coverage_v2(binary()) :: [{hash(), non_neg_integer()}] | nil
+  def snapshot_coverage_v2(_snapshot), do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc "Checks an encoded v2 `AttachmentManifestV2` against chunk ciphertexts."
+  @spec attachment_manifest_v2_check(binary(), [binary()]) ::
+          {:ok, id(), id(), non_neg_integer(), boolean()} | {:error, rejection()}
+  def attachment_manifest_v2_check(_manifest, _chunks), do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc "Returns up to `limit` DAG entry hashes in topological order missing from `known_heads`."
+  @spec federated_workspace_view_missing_entries(
+          federated_workspace_view(),
+          [hash()],
+          non_neg_integer()
+        ) :: [hash()]
+  def federated_workspace_view_missing_entries(_view, _known_heads, _limit),
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc "Inspects an encoded `AuthorizationEntryV2` without mutating any view."
+  @spec authorization_entry_v2_info(binary()) :: {:ok, map()} | {:error, :invalid}
+  def authorization_entry_v2_info(_bytes), do: :erlang.nif_error(:nif_not_loaded)
+
   @doc "Extracts Merkle excerpts from an encoded v2 `ResourceKeysV2` for `resources`."
   @spec resource_key_excerpts_v2(binary(), [id()]) :: [binary()]
   def resource_key_excerpts_v2(_keys, _resources), do: :erlang.nif_error(:nif_not_loaded)

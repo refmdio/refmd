@@ -101,6 +101,39 @@ defmodule RefmdWeb.Router do
     plug :accepts, ["json"]
   end
 
+  # Authenticated Server-to-Server (S2S) federation endpoints signed with ML-DSA-87.
+  pipeline :s2s_api do
+    plug :accepts, ["json"]
+    plug RefmdWeb.Plugs.S2sAuth
+  end
+
+  scope "/.well-known/refmd", RefmdWeb do
+    get "/server", WellKnownController, :server
+    get "/client", WellKnownController, :client
+  end
+
+  scope "/_refmd/key/v1", RefmdWeb do
+    pipe_through :public_api
+
+    get "/server", FederationKeyController, :server
+  end
+
+  scope "/_refmd/federation/v1", RefmdWeb do
+    pipe_through :s2s_api
+
+    get "/accounts/resolve", FederationController, :resolve_account
+    get "/accounts/:account/records", FederationController, :account_records
+    post "/invites/:workspace", FederationController, :receive_invite
+    post "/workspaces/:workspace/join", FederationController, :join_workspace
+    put "/transactions/:txn_id", FederationController, :receive_transaction
+    post "/workspaces/:workspace/missing", FederationController, :missing_entries
+    get "/workspaces/:workspace/state", FederationController, :workspace_state
+
+    get "/workspaces/:workspace/attachments/:attachment/chunks/:index",
+        FederationController,
+        :get_attachment_chunk
+  end
+
   scope "/api", RefmdWeb do
     pipe_through :public_api
 
@@ -169,6 +202,12 @@ defmodule RefmdWeb.Router do
     get "/workspaces/:workspace/publications", PublicationController, :list
 
     get "/accounts", ApiController, :lookup_account
+    get "/account/handle", FederatedInviteController, :show_handle
+    post "/account/handle", FederatedInviteController, :claim_handle
+    get "/federated-invites", FederatedInviteController, :index
+    post "/federated-invites", FederatedInviteController, :create
+    post "/federated-invites/:id/accept", FederatedInviteController, :accept
+    post "/federated-invites/:id/decline", FederatedInviteController, :decline
     get "/invitations", InvitationController, :index
     post "/invitations", InvitationController, :create
     post "/invitations/resend", InvitationController, :resend

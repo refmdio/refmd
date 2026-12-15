@@ -136,11 +136,12 @@ defmodule RefmdWeb.AccountChannel do
     end
   end
 
-  # Follows the account's memberships and accepted invitations.
+  # Follows the account's memberships, accepted invitations, and federated invites.
   defp watch_account(account) do
     Phoenix.PubSub.subscribe(Refmd.PubSub, Memberships.topic(account))
     Phoenix.PubSub.subscribe(Refmd.PubSub, Invitations.topic(account))
     Phoenix.PubSub.subscribe(Refmd.PubSub, Enrollments.topic(account))
+    Phoenix.PubSub.subscribe(Refmd.PubSub, Refmd.Federation.Invites.topic(account))
     send(self(), :invitations)
   end
 
@@ -191,6 +192,14 @@ defmodule RefmdWeb.AccountChannel do
 
   def handle_info({:invitation_accepted, invitation}, socket) do
     push_invitation(socket, invitation)
+    {:noreply, socket}
+  end
+
+  def handle_info({:federated_invite_received, workspace}, socket) do
+    push(socket, "federated_invite_received", %{
+      workspace: Base.url_encode64(workspace, padding: false)
+    })
+
     {:noreply, socket}
   end
 

@@ -534,3 +534,205 @@ pub(crate) fn status(context: &Context) -> Result<Report, CliError> {
         ..Report::default()
     })
 }
+
+/// `account handle [--set LOCALPART]`.
+pub(crate) fn account_handle(context: &Context, set: Option<&str>) -> Result<Report, CliError> {
+    let profile = context.profile()?;
+    let mut online = context.open_online(&profile)?;
+    let mut warnings = online.sync()?;
+    let api = online.session().api();
+
+    if let Some(localpart) = set {
+        let full = run_blocking(api.claim_handle(localpart))
+            .map_err(|e| CliError::failure(e.to_string()))?
+            .map_err(|e| CliError::failure(e.to_string()))?;
+        if let Some((_, server_name)) = full.split_once(':') {
+            // Emit signed `HomeServerRecord` in the user's AccountLog when on a full device.
+            let _ = online.lock()?.set_home_server(server_name, now());
+            online.session().changed();
+            warnings.extend(online.sync()?);
+        }
+        let mut report = Report::new(
+            format!("Handle set to {full}"),
+            json!({ "full_handle": full }),
+        );
+        report.warnings = warnings;
+        return Ok(report);
+    }
+
+    let info = run_blocking(api.account_handle())
+        .map_err(|e| CliError::failure(e.to_string()))?
+        .map_err(|e| CliError::failure(e.to_string()))?;
+    let text = match &info.full_handle {
+        Some(handle) => format!("{handle} (federation: {})", info.federation_enabled),
+        None => format!(
+            "No handle set on {} (run `refmd account handle --set <name>`)",
+            info.server_name
+        ),
+    };
+    let mut report = Report::new(text, serde_json::to_value(&info).unwrap_or_default());
+    report.warnings = warnings;
+    Ok(report)
+}
+
+/// `account invites` — lists pending Stage-1 federated invitations.
+pub(crate) fn account_invites(context: &Context) -> Result<Report, CliError> {
+    let profile = context.profile()?;
+    let online = context.open_online(&profile)?;
+    let api = online.session().api();
+    let invites = run_blocking(api.list_federated_invites())
+        .map_err(|e| CliError::failure(e.to_string()))?
+        .map_err(|e| CliError::failure(e.to_string()))?;
+    let text = if invites.is_empty() {
+        "No pending federated invitations".to_owned()
+    } else {
+        invites
+            .iter()
+            .map(|inv| {
+                format!(
+                    "{}\tworkspace=@{}\tfrom=@{} ({})\texpires={}",
+                    inv.id, inv.workspace, inv.inviter_account, inv.inviter_server, inv.expires_at
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    Ok(Report::new(
+        text,
+        serde_json::to_value(&invites).unwrap_or_default(),
+    ))
+}
+
+/// `account decline-invite ID`.
+pub(crate) fn account_decline_invite(context: &Context, id: &str) -> Result<Report, CliError> {
+    let profile = context.profile()?;
+    let online = context.open_online(&profile)?;
+    let api = online.session().api();
+    run_blocking(api.decline_federated_invite(id))
+        .map_err(|e| CliError::failure(e.to_string()))?
+        .map_err(|e| CliError::failure(e.to_string()))?;
+    Ok(Report::new(
+        format!("Declined invitation {id}"),
+        json!({ "id": id, "declined": true }),
+    ))
+}
+
+/// `workspace invite WORKSPACE TARGET [--role ROLE]`.
+pub(crate) fn workspace_invite(
+    context: &Context,
+    workspace_str: &str,
+    target_str: &str,
+    role_name: &str,
+) -> Result<Report, CliError> {
+    let target = refmd_engine::InviteTarget::parse(target_str).ok_or_else(|| {
+        CliError::usage(format!(
+            "invalid invite target {target_str:?}; expected an email address or @localpart:server handle"
+        ))
+    })?;
+    let parsed = crate::path::Path::parse(workspace_str)?;
+    if !parsed.items.is_empty() {
+        return Err(CliError::usage("give a workspace name or @id"));
+    }
+
+    let profile = context.profile()?;
+    let mut online = context.open_online(&profile)?;
+    let mut warnings = online.sync()?;
+    let (workspace, role_id, resolved_role_name) = {
+        let engine = online.lock()?;
+        let workspace = crate::path::resolve_workspace(&engine, &parsed.workspace)?;
+        let roles = engine.roles(workspace)?;
+        let (role_id, name, _) = roles
+            .into_iter()
+            .find(|(_, name, _)| name.eq_ignore_ascii_case(role_name))
+            .ok_or_else(|| CliError::not_found(format!("no role named {role_name:?}")))?;
+        (workspace, role_id, name)
+    };
+    let api = online.session().api();
+
+    match target {
+        refmd_engine::InviteTarget::Email(email) => {
+            let outcome = run_blocking(api.invite(&email, workspace, role_id))
+                .map_err(|e| CliError::failure(e.to_string()))?
+                .map_err(|e| CliError::failure(e.to_string()))?;
+            match outcome {
+                refmd_engine::session::api::Invited::Account(account) => {
+                    online.lock()?.change_members(
+                        workspace,
+                        refmd_engine::Intent::AddMember {
+                            account,
+                            role: role_id,
+                        },
+                        now(),
+                    )?;
+                    online.session().changed();
+                    warnings.extend(online.sync()?);
+                    let mut report = Report::new(
+                        format!(
+                            "Added {email} (@{}) as {resolved_role_name}",
+                            encode_id(&account)
+                        ),
+                        json!({ "target": email, "account": encode_id(&account), "role": resolved_role_name, "status": "added" }),
+                    );
+                    report.warnings = warnings;
+                    Ok(report)
+                }
+                refmd_engine::session::api::Invited::Pending => {
+                    let mut report = Report::new(
+                        format!("Invited {email} as {resolved_role_name} (pending sign-up)"),
+                        json!({ "target": email, "role": resolved_role_name, "status": "pending" }),
+                    );
+                    report.warnings = warnings;
+                    Ok(report)
+                }
+            }
+        }
+        refmd_engine::InviteTarget::FederatedHandle(handle) => {
+            let canonical = handle.to_canonical();
+            let resolved = run_blocking(api.lookup_handle(&canonical, workspace))
+                .map_err(|e| CliError::failure(e.to_string()))?
+                .map_err(|e| CliError::failure(e.to_string()))?
+                .ok_or_else(|| CliError::not_found(format!("handle {canonical} not found")))?;
+            let (invitee_account, home_server) = resolved;
+            let raw_invite = {
+                let engine = online.lock()?;
+                let invitee_log = engine
+                    .account_log(&invitee_account)
+                    .ok_or_else(|| CliError::failure("missing verified invitee account log"))?;
+                let ws_name = engine.workspace_name(workspace).unwrap_or_default();
+                let auth_ref = engine.workspace_auth_ref_v2(workspace)?;
+                let created = now();
+                let expires = created + 7 * 24 * 60 * 60 * 1000;
+                let invite = engine.create_federated_invite(
+                    workspace,
+                    invitee_account,
+                    invitee_log,
+                    Some(&home_server),
+                    role_id,
+                    &ws_name,
+                    auth_ref,
+                    expires,
+                    created,
+                )?;
+                refmd_protocol::wire::encode(&invite)
+            };
+            run_blocking(api.send_federated_invite(workspace, &home_server, &raw_invite))
+                .map_err(|e| CliError::failure(e.to_string()))?
+                .map_err(|e| CliError::failure(e.to_string()))?;
+            let mut report = Report::new(
+                format!(
+                    "Sent federated invitation to {canonical} (@{}) as {resolved_role_name}",
+                    encode_id(&invitee_account)
+                ),
+                json!({
+                    "target": canonical,
+                    "account": encode_id(&invitee_account),
+                    "home_server": home_server,
+                    "role": resolved_role_name,
+                    "status": "invited"
+                }),
+            );
+            report.warnings = warnings;
+            Ok(report)
+        }
+    }
+}

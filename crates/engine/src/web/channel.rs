@@ -109,7 +109,10 @@ impl Client {
                     "after": cursor,
                     "full": engine.is_full_device().unwrap_or(false),
                 }),
-                Scope::Workspace(_) => json!({ "after": cursor }),
+                Scope::Workspace(_) => json!({
+                    "after": cursor,
+                    "capabilities": crate::channel_wire::CLIENT_CAPABILITIES,
+                }),
             };
             Box::pin(async move { Ok(payload) })
         });
@@ -133,14 +136,18 @@ impl Client {
                     phoenix_channel_client::ClientError::JoinRejected { response, .. },
                 ) = (scope, &error)
                     && let Some(refusal) = json_payload(response)
-                    && let Ok(changes) = self.engine.borrow_mut().take_in_refusal(
+                {
+                    if refusal["reason"].as_str() == Some("upgrade_required") {
+                        return Err(ClientError::UpgradeRequired);
+                    }
+                    if let Ok(changes) = self.engine.borrow_mut().take_in_refusal(
                         workspace,
                         &refusal,
                         js_sys::Date::now() as u64,
-                    )
-                    && !changes.is_empty()
-                {
-                    let _ = events.unbounded_send((scope, ScopeEvent::Ingested(changes)));
+                    ) && !changes.is_empty()
+                    {
+                        let _ = events.unbounded_send((scope, ScopeEvent::Ingested(changes)));
+                    }
                 }
                 return Err(ClientError::Forbidden);
             }

@@ -144,7 +144,7 @@ impl Store {
         if readable.is_err() {
             return Err(StoreError::WrongKey);
         }
-        connection.execute_batch("PRAGMA foreign_keys = ON;")?;
+        connection.execute_batch("PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;")?;
         #[cfg(not(target_arch = "wasm32"))]
         connection.execute_batch("PRAGMA journal_mode = WAL;")?;
         let mut store = Self { connection };
