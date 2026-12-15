@@ -2,13 +2,15 @@ defmodule RefmdWeb.Plugs.Health do
   @moduledoc """
   Lightweight liveness (`/healthz`) and readiness (`/readyz`) endpoints.
 
-  Mounted before `HostGuard` and `Plug.SSL` so internal container orchestrator
-  probes hitting the Pod IP over plain HTTP always succeed.
+  Mounted in `RefmdWeb.Plugs.Ingress` before `HostGuard` and `Plug.SSL` so
+  internal container orchestrator probes hitting the Pod IP over plain HTTP
+  always succeed.
 
-  `/readyz` queries PostgreSQL (`SELECT 1`) and is restricted to loopback and
-  private network peers unless `config :refmd, :public_readyz, true` is set,
-  preventing public internet callers from using readiness checks to load the
-  database.
+  `/readyz` queries PostgreSQL (`SELECT 1`) and requires BOTH the real socket
+  peer AND the resolved client IP (`conn.remote_ip`, after `TrustedProxy`) to
+  be loopback or private unless `config :refmd, :public_readyz, true` is set.
+  This prevents public internet requests arriving through a reverse proxy from
+  triggering readiness database queries.
   """
 
   @behaviour Plug
@@ -55,10 +57,12 @@ defmodule RefmdWeb.Plugs.Health do
           |> halt()
       end
     else
+      body = if method == "HEAD", do: "", else: "Not found"
+
       conn
       |> put_resp_header("cache-control", "no-store")
       |> put_resp_content_type("text/plain")
-      |> send_resp(404, "Not found")
+      |> send_resp(404, body)
       |> halt()
     end
   end
@@ -66,7 +70,10 @@ defmodule RefmdWeb.Plugs.Health do
   def call(conn, _opts), do: conn
 
   defp allowed_readyz?(conn) do
-    Application.get_env(:refmd, :public_readyz, false) or TrustedProxy.private_peer?(conn)
+    Application.get_env(:refmd, :public_readyz, false) or
+      (TrustedProxy.private_peer?(conn) and
+         not Map.get(conn.private, :refmd_forwarded_for_invalid, false) and
+         TrustedProxy.private_ip?(conn.remote_ip))
   end
 
   defp check_database do

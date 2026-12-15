@@ -189,6 +189,13 @@ if config_env() == :prod and
           cleaned = entry |> String.trim_leading("[") |> String.trim_trailing("]")
 
           case :inet.parse_strict_address(String.to_charlist(cleaned)) do
+            {:ok, {0, 0, 0, 0, 0, 0xFFFF, high, low}} ->
+              ipv4 =
+                {Bitwise.bsr(high, 8), Bitwise.band(high, 0xFF), Bitwise.bsr(low, 8),
+                 Bitwise.band(low, 0xFF)}
+
+              ["#{:inet.ntoa(ipv4)}/32"]
+
             {:ok, {_a, _b, _c, _d} = ipv4} ->
               ["#{:inet.ntoa(ipv4)}/32"]
 
@@ -207,12 +214,20 @@ if config_env() == :prod and
   trusted_proxies =
     case System.get_env("REFMD_TRUSTED_PROXIES") do
       raw when is_binary(raw) and raw != "" ->
-        raw
-        |> String.split(",", trim: true)
-        |> Enum.map(&String.trim/1)
-        |> Enum.reject(&(&1 == ""))
-        |> Enum.flat_map(expand_proxy_entry)
-        |> Enum.uniq()
+        cidrs =
+          raw
+          |> String.split(",", trim: true)
+          |> Enum.map(&String.trim/1)
+          |> Enum.reject(&(&1 == ""))
+          |> Enum.flat_map(expand_proxy_entry)
+          |> Enum.uniq()
+
+        # Validate every CIDR at boot (fail-fast rather than 500 per request).
+        if Code.ensure_loaded?(Attesto.IPAddress) do
+          _ = Attesto.IPAddress.parse_cidrs!(cidrs)
+        end
+
+        cidrs
 
       _ ->
         if behind_proxy?, do: private_cidrs, else: []
@@ -248,8 +263,8 @@ if config_env() == :prod and
     end
 
   local_aliases =
-    if String.downcase(host) in ["localhost", "127.0.0.1"],
-      do: ["localhost", "127.0.0.1", "::1"],
+    if String.downcase(host) in ["localhost", "127.0.0.1", "::1", "[::1]"],
+      do: ["localhost", "127.0.0.1", "::1", "[::1]"],
       else: []
 
   allowed_hosts =

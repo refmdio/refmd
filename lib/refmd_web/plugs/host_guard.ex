@@ -85,13 +85,18 @@ defmodule RefmdWeb.Plugs.HostGuard do
         :ok
 
       allowed when is_list(allowed) ->
-        if Enum.any?(allowed, &(String.downcase(&1) == host)) do
+        bare = strip_brackets(host)
+
+        if Enum.any?(allowed, &(strip_brackets(String.downcase(&1)) == bare)) do
           :ok
         else
           {:error, :misdirected}
         end
     end
   end
+
+  defp strip_brackets(host),
+    do: host |> String.trim_leading("[") |> String.trim_trailing("]")
 
   defp check_publication_isolation(host, path_info) do
     case separate_publication_host() do

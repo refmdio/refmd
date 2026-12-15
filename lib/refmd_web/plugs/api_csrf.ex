@@ -111,7 +111,7 @@ defmodule RefmdWeb.Plugs.ApiCsrf do
           _ -> {:error, :unsupported_media_type}
         end
 
-      [raw | _] ->
+      [raw] ->
         media_type =
           raw
           |> String.split(";", parts: 2)
@@ -132,6 +132,9 @@ defmodule RefmdWeb.Plugs.ApiCsrf do
           true ->
             {:error, :unsupported_media_type}
         end
+
+      _multiple ->
+        {:error, :unsupported_media_type}
     end
   end
 
@@ -140,11 +143,11 @@ defmodule RefmdWeb.Plugs.ApiCsrf do
     with %URI{scheme: scheme, host: host, port: port} when is_binary(scheme) and is_binary(host) <-
            URI.parse(raw_origin) do
       req_scheme = Atom.to_string(conn.scheme)
-      req_host = String.downcase(conn.host)
+      req_host = normalize_host(conn.host)
       req_port = normalize_port(req_scheme, conn.port)
 
       String.downcase(scheme) == req_scheme and
-        String.downcase(host) == req_host and
+        normalize_host(host) == req_host and
         normalize_port(String.downcase(scheme), port) == req_port
     else
       _ -> false
@@ -152,6 +155,13 @@ defmodule RefmdWeb.Plugs.ApiCsrf do
   end
 
   def same_origin?(_, _), do: false
+
+  defp normalize_host(host) do
+    host
+    |> String.downcase()
+    |> String.trim_leading("[")
+    |> String.trim_trailing("]")
+  end
 
   defp normalize_port("https", nil), do: 443
   defp normalize_port("http", nil), do: 80

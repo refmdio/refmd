@@ -26,7 +26,7 @@ defmodule RefmdWeb.Plugs.DeepLinkGuard do
   end
 
   defp send_not_found(conn) do
-    accept = get_req_header(conn, "accept") |> Enum.join(",")
+    accept = conn |> get_req_header("accept") |> Enum.join(",") |> String.downcase()
 
     if String.contains?(accept, "application/json") and not String.contains?(accept, "text/html") do
       conn

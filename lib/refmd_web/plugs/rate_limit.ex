@@ -19,6 +19,7 @@ defmodule RefmdWeb.Plugs.RateLimit do
 
   # {method, path, class}
   @routes %{
+    {"POST", "/login/continue"} => :mail,
     {"POST", "/login/password"} => :sign_in,
     {"POST", "/login/password/reset/request"} => :mail,
     {"POST", "/login/password/reset"} => :sign_in,

@@ -63,6 +63,22 @@ defmodule RefmdWeb.Plugs.PublicSurfaceTest do
       assert conn.private[:refmd_trusted_proxy] == true
     end
 
+    test "ignores attacker-injected garbage tokens to the left of the real client IP" do
+      previous = Application.get_env(:refmd, :trusted_proxies)
+      Application.put_env(:refmd, :trusted_proxies, ["10.0.0.0/8"])
+      on_exit(fn -> restore_env(:trusted_proxies, previous) end)
+
+      conn =
+        Plug.Test.conn(:get, "/login")
+        |> with_peer({10, 0, 0, 5})
+        |> Map.put(:remote_ip, {10, 0, 0, 5})
+        |> put_req_header("x-forwarded-for", "not-an-ip, 203.0.113.42, 10.0.0.2")
+        |> TrustedProxy.call([])
+
+      assert conn.remote_ip == {203, 0, 113, 42}
+      refute conn.private[:refmd_forwarded_for_invalid]
+    end
+
     test "parse_env expands presets and bare IPs and rejects invalid entries" do
       assert "127.0.0.0/8" in TrustedProxy.parse_env("loopback")
       assert "10.0.0.0/8" in TrustedProxy.parse_env("private")
@@ -95,21 +111,52 @@ defmodule RefmdWeb.Plugs.PublicSurfaceTest do
       assert get_resp_header(conn, "cache-control") == ["no-store"]
     end
 
-    test "GET /readyz answers private/loopback peers and refuses public peers" do
+    test "GET /readyz answers private/loopback peers and refuses public peers (direct or proxied)" do
+      previous = Application.get_env(:refmd, :trusted_proxies)
+      Application.put_env(:refmd, :trusted_proxies, ["127.0.0.0/8"])
+      on_exit(fn -> restore_env(:trusted_proxies, previous) end)
+
       private_conn =
         Plug.Test.conn(:get, "/readyz")
         |> with_peer({127, 0, 0, 1})
+        |> Map.put(:remote_ip, {127, 0, 0, 1})
+        |> TrustedProxy.call([])
         |> Health.call([])
 
       assert private_conn.status == 200
       assert private_conn.resp_body == "ok\n"
 
-      public_conn =
+      public_direct =
         Plug.Test.conn(:get, "/readyz")
         |> with_peer({203, 0, 113, 5})
+        |> Map.put(:remote_ip, {203, 0, 113, 5})
+        |> TrustedProxy.call([])
         |> Health.call([])
 
-      assert public_conn.status == 404
+      assert public_direct.status == 404
+
+      # Public client arriving through a trusted local reverse proxy must be rejected.
+      public_proxied =
+        Plug.Test.conn(:get, "/readyz")
+        |> with_peer({127, 0, 0, 1})
+        |> Map.put(:remote_ip, {127, 0, 0, 1})
+        |> put_req_header("x-forwarded-for", "203.0.113.5")
+        |> TrustedProxy.call([])
+        |> Health.call([])
+
+      assert public_proxied.status == 404
+
+      # Malformed rightmost XFF from a proxy fails closed as well.
+      malformed_proxied =
+        Plug.Test.conn(:head, "/readyz")
+        |> with_peer({127, 0, 0, 1})
+        |> Map.put(:remote_ip, {127, 0, 0, 1})
+        |> put_req_header("x-forwarded-for", "garbage")
+        |> TrustedProxy.call([])
+        |> Health.call([])
+
+      assert malformed_proxied.status == 404
+      assert malformed_proxied.resp_body == ""
     end
   end
 
@@ -155,11 +202,22 @@ defmodule RefmdWeb.Plugs.PublicSurfaceTest do
         restore_env(:allowed_hosts, prev_hosts)
       end)
 
-      # Publication host cannot access app, login, API, or service worker.
-      for path <- ["/", "/login", "/api/server", "/sw.js"] do
+      # Publication host cannot access app, login, API, service worker, or WebSocket endpoints.
+      for path <- [
+            "/",
+            "/login",
+            "/api/server",
+            "/sw.js",
+            "/socket/websocket",
+            "/guest_socket/websocket"
+          ] do
         resp = build_conn() |> Map.put(:host, "pages.example.com") |> get(path)
         assert resp.status == 404, "expected 404 on publication host for #{path}"
       end
+
+      # Unknown host is also rejected before `:socket_dispatch`.
+      unknown_ws = build_conn() |> Map.put(:host, "evil.example") |> get("/socket/websocket")
+      assert unknown_ws.status == 421
 
       # Publication host still serves /robots.txt and /p/*.
       assert build_conn()
@@ -308,6 +366,30 @@ defmodule RefmdWeb.Plugs.PublicSurfaceTest do
 
       assert Enum.take(results, 5) == List.duplicate({:error, :email_taken}, 5)
       assert List.last(results) == {:error, :rate_limited}
+    end
+
+    test "EmailChange.confirm checks verification code before email_in_use?" do
+      caller = user_fixture("caller-confirm-enum@example.com")
+      taken = user_fixture("taken-confirm-enum@example.com")
+
+      assert {:error, :invalid_code} =
+               EmailChange.confirm(caller, to_string(taken.email), "00000000")
+    end
+
+    test "API-triggered emails preserve locale from Accept-Language without setting cookies" do
+      caller = user_fixture("caller-locale-api@example.com")
+      new_email = "localized-#{System.unique_integer([:positive])}@example.com"
+
+      conn =
+        build_conn()
+        |> sign_in_conn(caller)
+        |> put_req_header("accept-language", "ja")
+        |> post("/api/account/email/request", %{"email" => new_email})
+
+      assert conn.status == 204
+      assert conn.assigns.locale == "ja"
+      refute Map.has_key?(conn.resp_cookies, "refmd_locale")
+      assert_email_sent(to: [{"", new_email}])
     end
 
     test "GET /api/git-relay/connect rejects cross-origin browser upgrades" do

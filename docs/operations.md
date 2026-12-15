@@ -168,8 +168,11 @@ Ready-to-adapt reverse proxy templates live under `deploy/proxy/` (`Caddyfile`,
   plain HTTP succeed. `/readyz` responds only to loopback and private network
   peers by default (`404` from public IPs).
 - **Trusted proxies**: Set `REFMD_TRUSTED_PROXIES` to the exact CIDR or IP of
-  your reverse proxy (or `loopback` / `private`). Untrusted peers cannot spoof
-  `X-Forwarded-Proto` or `X-Forwarded-For`.
+  your reverse proxy, or `private` for Docker Compose bridge networks (where
+  host proxies arrive via the bridge gateway such as `172.17.0.1`) and
+  Kubernetes/cloud ingress, or `loopback` only for same-host native /
+  host-network runs. Untrusted peers cannot spoof `X-Forwarded-Proto` or
+  `X-Forwarded-For`.
 - **Host validation and separate publication origin**: `HostGuard` rejects
   malformed or unrecognized `Host` headers (`421`). When `REFMD_PUBLICATION_URL`
   is set to a different host than `PHX_HOST`, the publication host serves only

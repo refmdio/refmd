@@ -20,7 +20,7 @@ defmodule RefmdWeb.Plugs.Locale do
 
   @cookie "refmd_locale"
   @secure_cookie Application.compile_env(:refmd, :secure_cookies, false)
-  @skipped_prefixes ~w(api _refmd .well-known healthz readyz)
+  @skipped_prefixes ~w(_refmd .well-known healthz readyz)
 
   # Each language's name in that language.
   @names %{"en" => "English", "ja" => "日本語"}
@@ -37,6 +37,16 @@ defmodule RefmdWeb.Plugs.Locale do
   @impl true
   def call(%Plug.Conn{path_info: [first | _]} = conn, _opts) when first in @skipped_prefixes,
     do: conn
+
+  # API endpoints do not render HTML language switchers or emit locale cookies,
+  # but still set Gettext's process locale so API-triggered emails (e.g.
+  # invitations, password reset codes, email changes) use the user's language.
+  def call(%Plug.Conn{path_info: ["api" | _]} = conn, _opts) do
+    conn = fetch_cookies(conn)
+    locale = supported(conn.cookies[@cookie]) || accepted(conn) || "en"
+    Gettext.put_locale(RefmdWeb.Gettext, locale)
+    assign(conn, :locale, locale)
+  end
 
   def call(conn, _opts) do
     conn = fetch_cookies(conn)

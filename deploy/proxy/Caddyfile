@@ -4,8 +4,9 @@
 # key exchange (X25519MLKEM768) automatically, as required by native and CLI
 # RefMD clients.
 #
-# Pair with `REFMD_TRUSTED_PROXIES=loopback` (when Caddy runs on the same host
-# as `127.0.0.1:4000`) or your exact proxy subnet CIDR.
+# Pair with `REFMD_TRUSTED_PROXIES=private` (or your Docker bridge / proxy
+# subnet CIDR) when running RefMD via `deploy/compose.yaml`, or `loopback`
+# only when running RefMD natively on the same host without bridge NAT.
 
 refmd.example.com {
 	encode zstd gzip

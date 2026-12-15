@@ -71,11 +71,11 @@ defmodule Refmd.Accounts.EmailChange do
       not verify_password_if_set(user, current_password) ->
         {:error, :current_password_invalid}
 
-      email_in_use?(target) ->
-        {:error, :email_taken}
-
       LoginCodes.verify_purpose(target, code, :email_change) != :ok ->
         {:error, :invalid_code}
+
+      email_in_use?(target) ->
+        {:error, :email_taken}
 
       true ->
         case Accounts.change_email(user, target) do

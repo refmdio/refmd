@@ -43,25 +43,36 @@ defmodule RefmdWeb.Plugs.TrustedProxy do
   `AttestoPhoenix.Config`.
 
   Supports `"loopback"` and `"private"` presets, bare IPv4/IPv6 addresses
-  (converted to `/32` or `/128`), and CIDR blocks.
+  (converted to `/32` or `/128`, with IPv4-mapped IPv6 unmapped), and CIDR
+  blocks. Validates every resulting CIDR eagerly.
   """
   @spec parse_env(String.t() | nil) :: [String.t()]
   def parse_env(nil), do: []
 
   def parse_env(raw) when is_binary(raw) do
-    raw
-    |> String.split(",", trim: true)
-    |> Enum.map(&String.trim/1)
-    |> Enum.reject(&(&1 == ""))
-    |> Enum.flat_map(&expand_entry/1)
-    |> Enum.uniq()
+    cidrs =
+      raw
+      |> String.split(",", trim: true)
+      |> Enum.map(&String.trim/1)
+      |> Enum.reject(&(&1 == ""))
+      |> Enum.flat_map(&expand_entry/1)
+      |> Enum.uniq()
+
+    # Validate eagerly so invalid CIDRs fail fast at boot.
+    _ = Attesto.IPAddress.parse_cidrs!(cidrs)
+    cidrs
   end
+
+  @doc "Returns true when the given IP tuple is loopback or private."
+  @spec private_ip?(term()) :: boolean()
+  def private_ip?(ip) when is_tuple(ip), do: Attesto.IPAddress.in_any_cidr?(ip, @private_parsed)
+  def private_ip?(_), do: false
 
   @doc "Returns true when the real socket peer address is loopback or private."
   @spec private_peer?(Plug.Conn.t()) :: boolean()
   def private_peer?(%Plug.Conn{} = conn) do
     case socket_peer_ip(conn) do
-      ip when is_tuple(ip) -> Attesto.IPAddress.in_any_cidr?(ip, @private_parsed)
+      ip when is_tuple(ip) -> private_ip?(ip)
       _ -> false
     end
   end
@@ -109,9 +120,10 @@ defmodule RefmdWeb.Plugs.TrustedProxy do
     end
   end
 
-  # Walk the X-Forwarded-For chain from right (most recently appended by the
-  # trusted proxy) to left, skipping trusted proxy hops so client-injected
-  # leftmost values cannot spoof the client IP.
+  # Walk `x-forwarded-for` strictly right-to-left (most recently appended by
+  # the trusted proxy first), stopping immediately at the first valid IP that
+  # is not itself a trusted proxy. Client-injected garbage tokens farther left
+  # are never parsed and cannot force a fallback to the proxy's own IP.
   defp rewrite_remote_ip(conn, trusted_cidrs) do
     hops =
       conn
@@ -122,39 +134,37 @@ defmodule RefmdWeb.Plugs.TrustedProxy do
       |> Enum.reverse()
 
     case pick_client_ip(hops, trusted_cidrs) do
-      nil -> conn
-      client_ip -> %{conn | remote_ip: client_ip}
+      {:ok, client_ip} ->
+        %{conn | remote_ip: client_ip}
+
+      :none ->
+        conn
+
+      :invalid ->
+        put_private(conn, :refmd_forwarded_for_invalid, true)
     end
   end
 
-  defp pick_client_ip([], _trusted_cidrs), do: nil
+  defp pick_client_ip([], _trusted_cidrs), do: :none
 
   defp pick_client_ip(reversed_hops, trusted_cidrs) do
-    parsed =
-      Enum.reduce_while(reversed_hops, [], fn raw, acc ->
-        case parse_ip(raw) do
-          {:ok, ip} -> {:cont, [ip | acc]}
-          :error -> {:halt, :invalid}
+    walk_right_to_left(reversed_hops, trusted_cidrs, nil)
+  end
+
+  defp walk_right_to_left([], _trusted_cidrs, nil), do: :none
+  defp walk_right_to_left([], _trusted_cidrs, last_trusted), do: {:ok, last_trusted}
+
+  defp walk_right_to_left([raw | rest], trusted_cidrs, last_trusted) do
+    case parse_ip(raw) do
+      {:ok, ip} ->
+        if Attesto.IPAddress.in_any_cidr?(ip, trusted_cidrs) do
+          walk_right_to_left(rest, trusted_cidrs, ip)
+        else
+          {:ok, ip}
         end
-      end)
 
-    case parsed do
-      :invalid ->
-        nil
-
-      [] ->
-        nil
-
-      ips ->
-        # `ips` is back in left-to-right order; inspect right-to-left for the
-        # first hop that is not itself a trusted proxy.
-        ips
-        |> Enum.reverse()
-        |> Enum.find(fn ip -> not Attesto.IPAddress.in_any_cidr?(ip, trusted_cidrs) end)
-        |> case do
-          nil -> List.first(ips)
-          client_ip -> client_ip
-        end
+      :error ->
+        if last_trusted, do: {:ok, last_trusted}, else: :invalid
     end
   end
 
@@ -179,13 +189,25 @@ defmodule RefmdWeb.Plugs.TrustedProxy do
   end
 
   defp parsed_trusted_cidrs do
-    case Application.get_env(:refmd, :trusted_proxies, []) do
+    raw = Application.get_env(:refmd, :trusted_proxies, [])
+
+    case raw do
       [] ->
         []
 
       cidrs when is_list(cidrs) ->
-        normalized = Enum.flat_map(cidrs, &expand_entry/1)
-        Attesto.IPAddress.parse_cidrs!(normalized)
+        cache_key = {__MODULE__, :parsed_cidrs}
+
+        case :persistent_term.get(cache_key, nil) do
+          {^cidrs, parsed} ->
+            parsed
+
+          _ ->
+            normalized = Enum.flat_map(cidrs, &expand_entry/1)
+            parsed = Attesto.IPAddress.parse_cidrs!(normalized)
+            :persistent_term.put(cache_key, {cidrs, parsed})
+            parsed
+        end
     end
   end
 

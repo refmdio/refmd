@@ -1,28 +1,12 @@
 defmodule RefmdWeb.Endpoint do
   use Phoenix.Endpoint, otp_app: :refmd
 
-  # 1. Normalize scheme/port/remote_ip only when the real socket peer is in the
-  #    configured `REFMD_TRUSTED_PROXIES` allowlist (fail-closed otherwise).
-  plug RefmdWeb.Plugs.TrustedProxy
+  # Runs `TrustedProxy -> Health -> HostGuard -> Plug.SSL` BEFORE
+  # `Phoenix.Endpoint`'s `:socket_dispatch` so `/socket/websocket` and
+  # `/guest_socket/websocket` cannot bypass proxy trust, host isolation, or SSL.
+  @before_compile RefmdWeb.Plugs.Ingress
 
-  # 2. Liveness (`/healthz`) and readiness (`/readyz`) run before HostGuard and
-  #    SSL redirects so orchestrator Pod-IP HTTP probes always work.
-  plug RefmdWeb.Plugs.Health
-
-  # 3. Validate `Host` headers and enforce bidirectional publication-origin
-  #    isolation before serving any static asset, socket, or route.
-  plug RefmdWeb.Plugs.HostGuard
-
-  # 4. Enforce HTTPS in production while preserving the verified `conn.host`
-  #    (so separate publication hosts redirect to themselves, not `PHX_HOST`).
-  if Application.compile_env(:refmd, :force_ssl, false) do
-    plug Plug.SSL,
-      host: nil,
-      rewrite_on: [],
-      exclude: [hosts: ["localhost", "127.0.0.1"]]
-  end
-
-  # 5. Before every static file, so the client's own files carry the headers too.
+  # Before every static file, so the client's own files carry the headers too.
   plug RefmdWeb.Plugs.Isolation
 
   # The web client's release bundle, served with the gzip files that
