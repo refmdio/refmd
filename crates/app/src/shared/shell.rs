@@ -78,6 +78,13 @@ pub enum MobileSheet {
     Ribbon,
 }
 
+/// Locked drag axis for an active mobile swipe gesture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SwipeAxis {
+    Horizontal,
+    Vertical,
+}
+
 /// Active touch/pointer swipe gesture tracked on narrow viewports.
 #[derive(Clone, Copy, Debug)]
 pub struct MobileSwipe {
@@ -85,6 +92,25 @@ pub struct MobileSwipe {
     pub current: Point<Pixels>,
     /// Whether pulling downward from the top region can open the Quick Action.
     pub pull_eligible: bool,
+    /// Whether horizontal dragging can open or close a slide-over drawer.
+    pub horizontal_eligible: bool,
+    /// Dominant axis locked after initial drag threshold.
+    pub axis: Option<SwipeAxis>,
+}
+
+/// Active swipe-to-dismiss gesture on an open mobile bottom sheet.
+#[derive(Clone, Copy, Debug)]
+pub struct MobileSheetSwipe {
+    pub start_y: Pixels,
+    pub current_y: Pixels,
+}
+
+/// Active horizontal swipe-to-close gesture on a mobile Tab Switcher card.
+#[derive(Clone, Copy, Debug)]
+pub struct MobileTabSwipe {
+    pub index: usize,
+    pub start_x: Pixels,
+    pub current_x: Pixels,
 }
 
 /// What the frame shows.
@@ -119,8 +145,10 @@ pub struct Shell {
     pub mobile_sheet: MobileSheet,
     /// Active swipe gesture on narrow viewports (horizontal drawers or vertical pull-down).
     pub mobile_swipe: Option<MobileSwipe>,
-    /// Starting Y coordinate of a swipe-down gesture on an open mobile bottom sheet.
-    pub mobile_sheet_swipe_y: Option<Pixels>,
+    /// Live vertical drag state on an open mobile bottom sheet.
+    pub mobile_sheet_swipe: Option<MobileSheetSwipe>,
+    /// Live horizontal drag state on a card in the mobile Tab Switcher.
+    pub mobile_tab_swipe: Option<MobileTabSwipe>,
     /// Where a tab or document being dragged would drop now.
     pub drop: Option<super::dragging::DropTarget>,
     /// The comments view, once shown, and what it asks of the workbench.
@@ -145,7 +173,8 @@ impl Default for Shell {
             narrow: false,
             mobile_sheet: MobileSheet::None,
             mobile_swipe: None,
-            mobile_sheet_swipe_y: None,
+            mobile_sheet_swipe: None,
+            mobile_tab_swipe: None,
             drop: None,
             comments: None,
         }
@@ -927,17 +956,33 @@ impl<B: Hooks> Workbench<B> {
         } else {
             tr("shell.open_right")
         };
-        Button::new("toggle-right-sidebar")
-            .ghost()
-            .when(self.shell.narrow, |this| {
-                this.rounded_full().w(px(40.)).h(px(40.))
+        let icon = Icon::new(Lucide::PanelRight);
+        if self.shell.narrow {
+            Button::new(if self.shell.right_open {
+                "toggle-right-sidebar-underlay"
+            } else {
+                "toggle-right-sidebar"
             })
-            .when(!self.shell.narrow, |this| this.small())
-            .icon(Icon::new(Lucide::PanelRight))
+            .ghost()
+            .rounded_full()
+            .w(px(44.))
+            .h(px(44.))
+            .p_0()
+            .child(icon.with_size(px(22.)))
             .tooltip(label.clone())
             .accessibility_label(label)
             .on_click(cx.listener(|this, _, _, cx| this.toggle_right_sidebar(cx)))
             .into_any_element()
+        } else {
+            Button::new("toggle-right-sidebar")
+                .ghost()
+                .small()
+                .icon(icon)
+                .tooltip(label.clone())
+                .accessibility_label(label)
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_right_sidebar(cx)))
+                .into_any_element()
+        }
     }
 
     /// A sidebar's header: a button for each of its views, and the given
@@ -1001,20 +1046,30 @@ impl<B: Hooks> Workbench<B> {
             .into_any_element()
     }
 
-    /// The left sidebar in place of the document, in a narrow window.
+    /// The left sidebar drawer in a narrow (mobile) window:
+    /// top workspace header + counts + settings, middle body, bottom full-width view switcher.
     pub(crate) fn render_narrow_sidebar(
         &self,
+        inset_top: Pixels,
+        inset_bottom: Pixels,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        self.left_sidebar(true, window, cx)
+        self.left_sidebar(true, inset_top, inset_bottom, window, cx)
     }
 
     fn render_left_sidebar(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        self.left_sidebar(false, window, cx)
+        self.left_sidebar(false, px(0.), px(0.), window, cx)
     }
 
-    fn left_sidebar(&self, full: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn left_sidebar(
+        &self,
+        full: bool,
+        inset_top: Pixels,
+        inset_bottom: Pixels,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let left = self.shell.left;
         let mut views = vec![
             (
@@ -1075,18 +1130,23 @@ impl<B: Hooks> Workbench<B> {
                 selected,
             ));
         }
-        let header = (!full).then(|| {
-            self.sidebar_header(
-                "left-views",
-                views,
-                (!ribbon_shown(cx) || cfg!(target_os = "macos")).then(|| self.left_toggle(cx)),
-                macos_header_left_inset(ribbon_shown(cx)),
-                None,
-                true,
-                cx,
+        let header: Option<AnyElement> = if full {
+            Some(self.render_mobile_workspace_header(inset_top, cx))
+        } else {
+            Some(
+                self.sidebar_header(
+                    "left-views",
+                    views,
+                    (!ribbon_shown(cx) || cfg!(target_os = "macos")).then(|| self.left_toggle(cx)),
+                    macos_header_left_inset(ribbon_shown(cx)),
+                    None,
+                    true,
+                    cx,
+                )
+                .into_any_element(),
             )
-        });
-        let mobile_pill = full.then(|| self.render_mobile_left_view_pill(cx));
+        };
+        let mobile_pill = full.then(|| self.render_mobile_left_view_pill(inset_bottom, cx));
         let body = match left {
             LeftView::Files => self.render_files(cx),
             LeftView::Search => self.render_search(cx),
@@ -1096,22 +1156,6 @@ impl<B: Hooks> Workbench<B> {
                 .render_left_view(cx)
                 .unwrap_or_else(|| self.render_files(cx)),
         };
-        let mobile_counts = full.then(|| {
-            let files = self.documents.iter().filter(|doc| !doc.is_folder()).count();
-            let folders = self.documents.iter().filter(|doc| doc.is_folder()).count();
-            div()
-                .id("mobile-drawer-counts")
-                .test_support()
-                .px_3()
-                .pb_2()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child(format!(
-                    "{}, {}",
-                    crate::i18n::count("count.files", files),
-                    crate::i18n::count("count.folders", folders),
-                ))
-        });
         let sidebar = v_flex()
             .id("left-sidebar")
             .test_support()
@@ -1128,8 +1172,7 @@ impl<B: Hooks> Workbench<B> {
             .children(header)
             .child(div().flex_1().min_h_0().child(body))
             .children(mobile_pill)
-            .child(self.render_workspace_profile(cx))
-            .children(mobile_counts);
+            .when(!full, |this| this.child(self.render_workspace_profile(cx)));
         // A theme's image is drawn behind the sidebar (themes section 7).
         match area_layer(&chain(&["window", "sidebar"]), window, cx) {
             Some(layer) => div()

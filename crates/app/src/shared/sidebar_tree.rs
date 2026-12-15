@@ -82,6 +82,9 @@ pub struct KeyboardTree {
     /// Imports files or folders dropped from the system into a folder, or
     /// the top level, where they are dropped.
     on_import: Option<Import>,
+    /// Uses touch-sized row height, font size, and chevron hit area on narrow
+    /// viewports.
+    touch: bool,
 }
 
 impl KeyboardTree {
@@ -105,7 +108,14 @@ impl KeyboardTree {
             cancel: None,
             on_move: None,
             on_import: None,
+            touch: false,
         }
+    }
+
+    /// Enables touch-friendly row height, typography, and disclosure targets.
+    pub fn touch(mut self, touch: bool) -> Self {
+        self.touch = touch;
+        self
     }
 
     /// Imports files or folders dropped from the system on a folder into
@@ -239,6 +249,9 @@ const ROW: f32 = 1.5625;
 const GAP: f32 = 0.125;
 const TEXT_INSET: f32 = 1.5;
 const LEVEL: f32 = 1.0625;
+const ROW_TOUCH: f32 = 2.625;
+const TEXT_INSET_TOUCH: f32 = 2.25;
+const LEVEL_TOUCH: f32 = 1.25;
 
 impl RenderOnce for KeyboardTree {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
@@ -305,6 +318,13 @@ impl RenderOnce for KeyboardTree {
             }
         };
         let theme = cx.theme().clone();
+        let touch = self.touch;
+        let row_height = if touch { ROW_TOUCH } else { ROW };
+        let text_inset = if touch { TEXT_INSET_TOUCH } else { TEXT_INSET };
+        let level_step = if touch { LEVEL_TOUCH } else { LEVEL };
+        let guide_offset = if touch { 1.0 } else { 0.75 };
+        let font_size = if touch { rems(0.9375) } else { rems(0.8125) };
+        let row_radius = if touch { rems(0.625) } else { rems(0.5) };
         // The menu of the row the keyboard's cursor is on, which a secondary
         // click on a row moves to it first; Shift+F10 opens it while the
         // tree has focus.
@@ -358,7 +378,7 @@ impl RenderOnce for KeyboardTree {
                                 .absolute()
                                 .top_0()
                                 .bottom_0()
-                                .left(rems(0.75 + LEVEL * level as f32))
+                                .left(rems(guide_offset + level_step * level as f32))
                                 .w_px()
                                 .bg(theme.border)
                         });
@@ -376,12 +396,13 @@ impl RenderOnce for KeyboardTree {
                             .relative()
                             .flex()
                             .items_center()
-                            .h(rems(ROW))
-                            .ml(rems(LEVEL * depth as f32))
-                            .pl(rems(TEXT_INSET))
-                            .pr_2()
-                            .rounded(rems(0.5))
-                            .text_size(rems(0.8125))
+                            .h(rems(row_height))
+                            .ml(rems(level_step * depth as f32))
+                            .pl(rems(text_inset))
+                            .when(touch, |this| this.pr_3())
+                            .when(!touch, |this| this.pr_2())
+                            .rounded(row_radius)
+                            .text_size(font_size)
                             .border_1()
                             .border_color(transparent_black())
                             .when(!row.selected, |this| {
@@ -403,20 +424,30 @@ impl RenderOnce for KeyboardTree {
                                     div()
                                         .id("toggle")
                                         .absolute()
-                                        .left(rems(0.25))
+                                        .when(touch, |this| {
+                                            this.left(px(4.)).w(px(32.)).justify_center()
+                                        })
+                                        .when(!touch, |this| this.left(rems(0.25)))
                                         .top_0()
                                         .bottom_0()
                                         .flex()
                                         .items_center()
                                         .text_color(theme.muted_foreground)
-                                        .child(
+                                        .child(if touch {
                                             Icon::new(if open_row {
                                                 IconName::ChevronDown
                                             } else {
                                                 IconName::ChevronRight
                                             })
-                                            .xsmall(),
-                                        )
+                                            .with_size(px(18.))
+                                        } else {
+                                            Icon::new(if open_row {
+                                                IconName::ChevronDown
+                                            } else {
+                                                IconName::ChevronRight
+                                            })
+                                            .xsmall()
+                                        })
                                         .on_click(move |_, _, cx| {
                                             cx.stop_propagation();
                                             toggle_state.update(cx, |state, cx| {

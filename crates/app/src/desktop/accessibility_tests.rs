@@ -1309,27 +1309,108 @@ fn mobile_shell_navigation_tabs_ribbon_and_drawers(cx: &mut TestAppContext) {
     })
     .unwrap();
 
-    // Open right slide-over drawer (with bottom view-switcher pill and footer), then close.
+    // Open right slide-over drawer (with top document header and bottom view-switcher bar), then close.
     cx.update_window(handle, |_, window, cx| {
         window.click("toggle-right-sidebar", cx);
         window.render_frame(cx);
         assert!(window.try_find("right-sidebar").is_some());
+        assert!(window.try_find("mobile-right-header").is_some());
         assert!(window.try_find("mobile-right-view-pill").is_some());
-        assert!(window.try_find("mobile-right-footer").is_some());
         window.click("toggle-right-sidebar", cx);
         window.render_frame(cx);
         assert!(window.try_find("right-sidebar").is_none());
     })
     .unwrap();
 
-    // Tapping Search in the bottom pill opens the left drawer on Search.
+    // Horizontal swipe right from mid-screen live-peeks and opens the left drawer,
+    // and horizontal swipe left closes it.
+    cx.update_window(handle, |_, window, cx| {
+        let start = gpui_kit::point(gpui_kit::px(60.), gpui_kit::px(400.));
+        let mid = gpui_kit::point(gpui_kit::px(180.), gpui_kit::px(404.));
+        let _ = window.dispatch_event(
+            gpui_kit::PlatformInput::MouseDown(gpui_kit::MouseDownEvent {
+                button: gpui_kit::MouseButton::Left,
+                position: start,
+                modifiers: gpui_kit::Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        let _ = window.dispatch_event(
+            gpui_kit::PlatformInput::MouseMove(gpui_kit::MouseMoveEvent {
+                position: mid,
+                pressed_button: Some(gpui_kit::MouseButton::Left),
+                modifiers: gpui_kit::Modifiers::default(),
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(
+            window.try_find("left-sidebar").is_some(),
+            "horizontal drag right should live-peek the left drawer"
+        );
+        let _ = window.dispatch_event(
+            gpui_kit::PlatformInput::MouseUp(gpui_kit::MouseUpEvent {
+                button: gpui_kit::MouseButton::Left,
+                position: mid,
+                modifiers: gpui_kit::Modifiers::default(),
+                click_count: 1,
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(window.try_find("left-sidebar").is_some());
+        assert!(window.try_find("mobile-drawer-header").is_some());
+        // Close left drawer by swiping left.
+        let close_start = gpui_kit::point(gpui_kit::px(220.), gpui_kit::px(400.));
+        let close_end = gpui_kit::point(gpui_kit::px(90.), gpui_kit::px(402.));
+        let _ = window.dispatch_event(
+            gpui_kit::PlatformInput::MouseDown(gpui_kit::MouseDownEvent {
+                button: gpui_kit::MouseButton::Left,
+                position: close_start,
+                modifiers: gpui_kit::Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        let _ = window.dispatch_event(
+            gpui_kit::PlatformInput::MouseMove(gpui_kit::MouseMoveEvent {
+                position: close_end,
+                pressed_button: Some(gpui_kit::MouseButton::Left),
+                modifiers: gpui_kit::Modifiers::default(),
+            }),
+            cx,
+        );
+        let _ = window.dispatch_event(
+            gpui_kit::PlatformInput::MouseUp(gpui_kit::MouseUpEvent {
+                button: gpui_kit::MouseButton::Left,
+                position: close_end,
+                modifiers: gpui_kit::Modifiers::default(),
+                click_count: 1,
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(
+            window.try_find("left-sidebar").is_none(),
+            "swiping left should dismiss the left drawer"
+        );
+    })
+    .unwrap();
+
+    // Tapping Search in the bottom pill opens the Quick Switcher, and `+` opens a new tab.
     cx.update_window(handle, |_, window, cx| {
         window.click("mobile-nav-search", cx);
         window.render_frame(cx);
-        assert!(window.try_find("left-sidebar").is_some());
-        window.click("toggle-sidebar", cx);
+        window.press("escape", cx);
         window.render_frame(cx);
-        assert!(window.try_find("left-sidebar").is_none());
+        let before = workbench.read(cx).editing.layout.focused_pane().tabs.len();
+        window.click("mobile-nav-new", cx);
+        window.render_frame(cx);
+        let after = workbench.read(cx).editing.layout.focused_pane().tabs.len();
+        assert_eq!(after, before + 1);
     })
     .unwrap();
 }

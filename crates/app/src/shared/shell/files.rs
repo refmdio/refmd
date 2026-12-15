@@ -25,13 +25,21 @@ impl<B: Hooks> Workbench<B> {
             && self
                 .workspace
                 .is_some_and(|workspace| self.can_edit_in(workspace));
+        let narrow = self.shell.narrow;
         let action = |id: &'static str, icon: Icon, label: SharedString| {
-            Button::new(id)
+            let btn = Button::new(id)
                 .ghost()
-                .small()
-                .icon(icon)
                 .tooltip(label.clone())
-                .accessibility_label(label)
+                .accessibility_label(label);
+            if narrow {
+                btn.rounded_full()
+                    .w(px(44.))
+                    .h(px(44.))
+                    .p_0()
+                    .child(icon.with_size(px(22.)))
+            } else {
+                btn.small().icon(icon)
+            }
         };
         let sort = {
             let this = this.clone();
@@ -98,11 +106,18 @@ impl<B: Hooks> Workbench<B> {
         });
         let actions = h_flex()
             .id("file-actions")
-            .h(rems(HEADER))
+            .when(narrow, |this| {
+                this.h(px(52.))
+                    .px_3()
+                    .gap_3()
+                    .justify_around()
+                    .border_t_1()
+                    .border_color(cx.theme().sidebar_border)
+            })
+            .when(!narrow, |this| {
+                this.h(rems(HEADER)).p_2().gap_1().justify_center()
+            })
             .flex_none()
-            .p_2()
-            .gap_1()
-            .justify_center()
             .items_center()
             .when(editable, |this| {
                 this.child(
@@ -157,6 +172,7 @@ impl<B: Hooks> Workbench<B> {
                     .ok();
                 },
             )
+            .touch(narrow)
             .when(editable_tree, |tree| {
                 let (moving, importing) = (cx.entity().downgrade(), cx.entity().downgrade());
                 tree.on_move(move |resource, into, window, cx| {
@@ -251,22 +267,29 @@ impl<B: Hooks> Workbench<B> {
             })
             .into_any_element()
         };
-        v_flex()
-            .size_full()
-            .child(actions)
-            .child(
-                div()
-                    .id("files")
-                    .flex_1()
-                    .min_h_0()
-                    // The rows' fills on the spine of the header's and the
-                    // footer's buttons.
-                    .px_2()
-                    .pb_2()
-                    .overflow_y_scroll()
-                    .child(v_flex().min_h_full().child(body).child(empty_area)),
-            )
-            .into_any_element()
+        let scroll_list = div()
+            .id("files")
+            .flex_1()
+            .min_h_0()
+            // The rows' fills on the spine of the header's and the
+            // footer's buttons.
+            .when(narrow, |this| this.px_3().pt_2().pb_2())
+            .when(!narrow, |this| this.px_2().pb_2())
+            .overflow_y_scroll()
+            .child(v_flex().min_h_full().child(body).child(empty_area));
+        if narrow {
+            v_flex()
+                .size_full()
+                .child(scroll_list)
+                .child(actions)
+                .into_any_element()
+        } else {
+            v_flex()
+                .size_full()
+                .child(actions)
+                .child(scroll_list)
+                .into_any_element()
+        }
     }
 
     /// Opens a row of the tree: a document in the active tab, or a folder
@@ -583,32 +606,45 @@ impl<B: Hooks> Workbench<B> {
         let this = cx.entity().downgrade();
         let query = self.search.read(cx).value();
         let count = self.results.len();
+        let narrow = self.shell.narrow;
+        let search_input = if narrow {
+            Input::new(&self.search)
+                .id("search")
+                .large()
+                .cleanable(true)
+                .prefix(Icon::new(IconName::Search).with_size(px(18.)))
+                .aria_label(tr("workbench.search"))
+        } else {
+            Input::new(&self.search)
+                .id("search")
+                .small()
+                .cleanable(true)
+                .prefix(Icon::new(IconName::Search).small())
+                .aria_label(tr("workbench.search"))
+        };
         v_flex()
             .size_full()
             .child(
-                div().p_2().child(
-                    Input::new(&self.search)
-                        .id("search")
-                        .small()
-                        .cleanable(true)
-                        .prefix(Icon::new(IconName::Search).small())
-                        .aria_label(tr("workbench.search")),
-                ),
+                div()
+                    .when(narrow, |this| this.px_3().py_2())
+                    .when(!narrow, |this| this.p_2())
+                    .child(search_input),
             )
             .child(
                 v_flex()
                     .id("search-results")
                     .flex_1()
                     .min_h_0()
-                    .px_2()
-                    .gap_0p5()
+                    .when(narrow, |this| this.px_3().gap_1())
+                    .when(!narrow, |this| this.px_2().gap_0p5())
                     .overflow_y_scroll()
                     .when(!query.trim().is_empty(), |results| {
                         results.child(
                             div()
                                 .px_2()
                                 .py_1()
-                                .text_xs()
+                                .when(narrow, |this| this.text_sm())
+                                .when(!narrow, |this| this.text_xs())
                                 .text_color(cx.theme().muted_foreground)
                                 .child(match count {
                                     0 => tr("workbench.no_matches").to_string(),
@@ -645,6 +681,7 @@ impl<B: Hooks> Workbench<B> {
                                     Some(workspace.clone()),
                                     cx,
                                 )
+                                .when(narrow, |row| row.min_h(px(44.)).text_size(px(15.)))
                                 .on_click(move |_, window, cx| {
                                     this.update(cx, |this, cx| this.open_hit(&hit, window, cx))
                                         .ok();
@@ -652,6 +689,191 @@ impl<B: Hooks> Workbench<B> {
                             }),
                     ),
             )
+            .into_any_element()
+    }
+
+    /// Top header of the mobile left slide-over drawer:
+    /// large workspace switcher + file/folder counts on the left,
+    /// touch-sized settings and close buttons on the right.
+    pub(super) fn render_mobile_workspace_header(
+        &self,
+        inset_top: Pixels,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        let this = cx.entity().downgrade();
+        let name = self
+            .workspace
+            .and_then(|workspace| {
+                self.workspaces
+                    .iter()
+                    .find(|item| item.workspace == workspace)
+                    .map(|item| workspace_display_name(item, &self.workspaces))
+            })
+            .unwrap_or_else(|| tr("shell.choose_workspace"));
+        let files = self.documents.iter().filter(|doc| !doc.is_folder()).count();
+        let folders = self.documents.iter().filter(|doc| doc.is_folder()).count();
+        let counts_text = format!(
+            "{}, {}",
+            crate::i18n::count("count.files", files),
+            crate::i18n::count("count.folders", folders),
+        );
+
+        let title_control: AnyElement = if self.is_guest() {
+            h_flex()
+                .w_full()
+                .min_w_0()
+                .gap_2()
+                .items_center()
+                .text_size(px(18.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.foreground)
+                .child(Icon::new(Lucide::Link2).with_size(px(18.)))
+                .child(div().truncate().child(name))
+                .into_any_element()
+        } else {
+            Button::new("workspace-menu")
+                .ghost()
+                .h(px(34.))
+                .px_1()
+                .rounded_md()
+                .child(
+                    h_flex()
+                        .min_w_0()
+                        .gap_1p5()
+                        .items_center()
+                        .child(
+                            div()
+                                .text_size(px(18.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.foreground)
+                                .truncate()
+                                .child(name.clone()),
+                        )
+                        .child(
+                            Icon::new(Lucide::ChevronDown)
+                                .with_size(px(18.))
+                                .text_color(theme.muted_foreground),
+                        ),
+                )
+                .tooltip(tr("workbench.workspace_menu"))
+                .accessibility_label(tr_with("shell.workspace_named", &[("name", &name)]))
+                .dropdown_menu_with_anchor(Anchor::TopLeft, move |popup, _, cx| {
+                    let Some(workbench) = this.upgrade() else {
+                        return popup;
+                    };
+                    let (workspaces, selected) = {
+                        let workbench = workbench.read(cx);
+                        (workbench.workspaces.clone(), workbench.workspace)
+                    };
+                    let mut popup = popup;
+                    for workspace in &workspaces {
+                        let id = workspace.workspace;
+                        let this = this.clone();
+                        let display = workspace_display_name(workspace, &workspaces);
+                        let label = match workspace.pending {
+                            true => format!("{display} ({})", tr("workbench.not_synced")),
+                            false => display.to_string(),
+                        };
+                        popup = popup.item(
+                            PopupMenuItem::new(label)
+                                .checked(selected == Some(id))
+                                .on_click(move |_, window, cx| {
+                                    this.update(cx, |this, cx| {
+                                        this.select_workspace_in(id, window, cx)
+                                    })
+                                    .ok();
+                                }),
+                        );
+                    }
+                    let (new_workspace, manage) = (this.clone(), this.clone());
+                    popup = popup.separator().item(
+                        PopupMenuItem::new(tr("workbench.new_workspace")).on_click(
+                            move |_, window, cx| {
+                                new_workspace
+                                    .update(cx, |this, cx| this.new_workspace(window, cx))
+                                    .ok();
+                            },
+                        ),
+                    );
+                    if selected.is_some() {
+                        popup = popup.item(PopupMenuItem::new(tr("workspace.settings")).on_click(
+                            move |_, window, cx| {
+                                manage
+                                    .update(cx, |this, cx| {
+                                        this.open_workspace_dialog(None, window, cx);
+                                    })
+                                    .ok();
+                            },
+                        ));
+                    }
+                    popup
+                })
+                .into_any_element()
+        };
+
+        let settings = Button::new("open-settings")
+            .ghost()
+            .rounded_full()
+            .w(px(44.))
+            .h(px(44.))
+            .p_0()
+            .child(Icon::new(Lucide::Settings).with_size(px(22.)))
+            .tooltip(tr("shell.settings"))
+            .accessibility_label(tr("shell.settings"))
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.sidebar_open = false;
+                this.open_settings(None, window, cx);
+            }));
+
+        let close_drawer = Button::new(if self.sidebar_open {
+            "toggle-sidebar"
+        } else {
+            "mobile-left-drawer-close"
+        })
+        .ghost()
+        .rounded_full()
+        .w(px(44.))
+        .h(px(44.))
+        .p_0()
+        .child(Icon::new(Lucide::PanelLeftClose).with_size(px(22.)))
+        .tooltip(tr("shell.close_left"))
+        .accessibility_label(tr("shell.close_left"))
+        .on_click(cx.listener(|this, _, _, cx| this.toggle_left_sidebar(cx)));
+
+        h_flex()
+            .id("mobile-drawer-header")
+            .test_support()
+            .w_full()
+            .flex_none()
+            .pt(inset_top + px(12.))
+            .pb(px(10.))
+            .pl(px(16.))
+            .pr(px(8.))
+            .gap_1()
+            .items_center()
+            .border_b_1()
+            .border_color(theme.sidebar_border)
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(2.))
+                    .child(title_control)
+                    .child(
+                        div()
+                            .id("mobile-drawer-counts")
+                            .test_support()
+                            .pl_1()
+                            .text_size(px(13.))
+                            .text_color(theme.muted_foreground)
+                            .truncate()
+                            .child(counts_text),
+                    ),
+            )
+            .children(B::status_actions(self, cx))
+            .child(settings)
+            .child(close_drawer)
             .into_any_element()
     }
 

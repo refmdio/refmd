@@ -14,13 +14,17 @@ use crate::shared::workbench::{Hooks, Workbench};
 use gpui_kit::assets::IconName as Lucide;
 
 impl<B: Hooks> Workbench<B> {
-    /// The right sidebar in place of the document, in a narrow window.
+    /// The right sidebar drawer in a narrow (mobile) window:
+    /// top document title + word/character counts header, middle body,
+    /// bottom full-width view switcher bar.
     pub(crate) fn render_narrow_right_sidebar(
         &self,
+        inset_top: Pixels,
+        inset_bottom: Pixels,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        self.right_sidebar(true, window, cx)
+        self.right_sidebar(true, inset_top, inset_bottom, window, cx)
     }
 
     pub(super) fn render_right_sidebar(
@@ -28,12 +32,14 @@ impl<B: Hooks> Workbench<B> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        self.right_sidebar(false, window, cx)
+        self.right_sidebar(false, px(0.), px(0.), window, cx)
     }
 
     pub(super) fn right_sidebar(
         &self,
         full: bool,
+        inset_top: Pixels,
+        inset_bottom: Pixels,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -115,24 +121,28 @@ impl<B: Hooks> Workbench<B> {
         let side = (right == RightView::Plugin)
             .then(|| self.render_side_view(cx))
             .flatten();
-        let header = (!full).then(|| {
-            self.sidebar_header(
-                "right-views",
-                views,
-                None,
-                px(0.),
-                window_controls(window, cx),
-                true,
-                cx,
+        let header: Option<AnyElement> = if full {
+            Some(self.render_mobile_right_header(inset_top, cx))
+        } else {
+            Some(
+                self.sidebar_header(
+                    "right-views",
+                    views,
+                    None,
+                    px(0.),
+                    window_controls(window, cx),
+                    true,
+                    cx,
+                )
+                .into_any_element(),
             )
-        });
+        };
         let has_details = details.is_some();
         let has_doc = self.focused_document().is_some();
-        let mobile_pill =
-            full.then(|| self.render_mobile_right_view_pill(has_details, has_doc, cx));
-        let mobile_footer = full.then(|| self.render_mobile_right_footer(cx)).flatten();
+        let mobile_pill = full
+            .then(|| self.render_mobile_right_view_pill(has_details, has_doc, inset_bottom, cx));
         if let Some(side) = side {
-            return self.right_sidebar_frame(full, header, side, mobile_pill, mobile_footer, cx);
+            return self.right_sidebar_frame(full, header, side, mobile_pill, cx);
         }
         let body = match (right, comments, details) {
             (RightView::Comments, Some(comments), _) => comments.into_any_element(),
@@ -159,15 +169,20 @@ impl<B: Hooks> Workbench<B> {
             _ => self.render_outline(cx),
         };
         let _ = window;
-        self.right_sidebar_frame(full, header, body, mobile_pill, mobile_footer, cx)
+        self.right_sidebar_frame(full, header, body, mobile_pill, cx)
     }
 
-    pub(super) fn render_mobile_left_view_pill(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_mobile_left_view_pill(
+        &self,
+        inset_bottom: Pixels,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
         let left = self.shell.left;
-        let current_label: SharedString = match left {
-            LeftView::Files => tr("shell.files"),
-            LeftView::Search => tr("shell.search"),
-            LeftView::Bookmarks => tr("features.bookmarks"),
+        let (current_icon, current_label): (Icon, SharedString) = match left {
+            LeftView::Files => (Icon::new(Lucide::Files), tr("shell.files")),
+            LeftView::Search => (Icon::new(Lucide::Search), tr("shell.search")),
+            LeftView::Bookmarks => (Icon::new(Lucide::Bookmark), tr("features.bookmarks")),
             LeftView::Plugin => self
                 .own_views()
                 .into_iter()
@@ -176,8 +191,8 @@ impl<B: Hooks> Workbench<B> {
                         && self.shell.left_plugin.as_ref()
                             == Some(&(own.plugin.clone(), own.id.clone()))
                 })
-                .map(|own| SharedString::from(own.title))
-                .unwrap_or_else(|| tr("shell.files")),
+                .map(|own| (own.icon.icon(), SharedString::from(own.title)))
+                .unwrap_or_else(|| (Icon::new(Lucide::Files), tr("shell.files"))),
         };
         let this = cx.entity().downgrade();
         let bookmarks_on = self.features.bookmarks;
@@ -187,26 +202,43 @@ impl<B: Hooks> Workbench<B> {
             .filter(|own| own.left)
             .collect();
         let active_plugin = self.shell.left_plugin.clone();
-        h_flex()
+        let bottom_pad = inset_bottom.max(px(12.));
+        div()
             .w_full()
             .flex_none()
-            .justify_center()
-            .py_2()
+            .px_3()
+            .pt_2()
+            .pb(bottom_pad)
             .child(
                 Button::new("mobile-left-view-pill")
                     .outline()
-                    .rounded_full()
-                    .h(px(36.))
+                    .w_full()
+                    .h(px(52.))
                     .px_4()
+                    .rounded(px(26.))
+                    .bg(theme.background)
                     .accessibility_label(tr("mobile.switch_view"))
                     .child(
                         h_flex()
-                            .gap_1p5()
+                            .w_full()
+                            .gap_3()
                             .items_center()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(current_label)
-                            .child(Icon::new(Lucide::ChevronUp).xsmall()),
+                            .child(current_icon.with_size(px(20.)).text_color(theme.foreground))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(px(15.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme.foreground)
+                                    .truncate()
+                                    .child(current_label),
+                            )
+                            .child(
+                                Icon::new(Lucide::ChevronsUpDown)
+                                    .with_size(px(18.))
+                                    .text_color(theme.muted_foreground),
+                            ),
                     )
                     .dropdown_menu_with_anchor(Anchor::BottomLeft, move |mut menu, _, _| {
                         let wb = this.clone();
@@ -270,13 +302,15 @@ impl<B: Hooks> Workbench<B> {
         &self,
         has_details: bool,
         has_doc: bool,
+        inset_bottom: Pixels,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let theme = cx.theme().clone();
         let right = self.shell.right;
-        let current_label: SharedString = match right {
-            RightView::Outline => tr("shell.outline"),
-            RightView::Links => tr("shell.links"),
-            RightView::Comments => tr("comments.title"),
+        let (current_icon, current_label): (Icon, SharedString) = match right {
+            RightView::Outline => (Icon::new(Lucide::ListTree), tr("shell.outline")),
+            RightView::Links => (Icon::new(Lucide::Link), tr("shell.links")),
+            RightView::Comments => (Icon::new(Lucide::MessageSquare), tr("comments.title")),
             RightView::Plugin => self
                 .own_views()
                 .into_iter()
@@ -285,8 +319,8 @@ impl<B: Hooks> Workbench<B> {
                         && self.shell.right_plugin.as_ref()
                             == Some(&(own.plugin.clone(), own.id.clone()))
                 })
-                .map(|own| SharedString::from(own.title))
-                .unwrap_or_else(|| tr("shell.outline")),
+                .map(|own| (own.icon.icon(), SharedString::from(own.title)))
+                .unwrap_or_else(|| (Icon::new(Lucide::ListTree), tr("shell.outline"))),
         };
         let this = cx.entity().downgrade();
         let outline_on = self.features.outline;
@@ -296,26 +330,43 @@ impl<B: Hooks> Workbench<B> {
             .filter(|own| own.sidebar)
             .collect();
         let active_plugin = self.shell.right_plugin.clone();
-        h_flex()
+        let bottom_pad = inset_bottom.max(px(12.));
+        div()
             .w_full()
             .flex_none()
-            .justify_center()
-            .py_2()
+            .px_3()
+            .pt_2()
+            .pb(bottom_pad)
             .child(
                 Button::new("mobile-right-view-pill")
                     .outline()
-                    .rounded_full()
-                    .h(px(36.))
+                    .w_full()
+                    .h(px(52.))
                     .px_4()
+                    .rounded(px(26.))
+                    .bg(theme.background)
                     .accessibility_label(tr("mobile.switch_view"))
                     .child(
                         h_flex()
-                            .gap_1p5()
+                            .w_full()
+                            .gap_3()
                             .items_center()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(current_label)
-                            .child(Icon::new(Lucide::ChevronUp).xsmall()),
+                            .child(current_icon.with_size(px(20.)).text_color(theme.foreground))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(px(15.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme.foreground)
+                                    .truncate()
+                                    .child(current_label),
+                            )
+                            .child(
+                                Icon::new(Lucide::ChevronsUpDown)
+                                    .with_size(px(18.))
+                                    .text_color(theme.muted_foreground),
+                            ),
                     )
                     .dropdown_menu_with_anchor(Anchor::BottomLeft, move |mut menu, _, _| {
                         if outline_on {
@@ -375,13 +426,20 @@ impl<B: Hooks> Workbench<B> {
             .into_any_element()
     }
 
-    pub(super) fn render_mobile_right_footer(&self, cx: &Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_mobile_right_header(
+        &self,
+        inset_top: Pixels,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
         let tab = self
             .editing
             .layout
             .active_tab()
-            .filter(|t| t.page.is_some())?;
-        let title = self.tab_title(tab);
+            .filter(|t| t.page.is_some());
+        let title = tab
+            .map(|tab| self.tab_title(tab))
+            .unwrap_or_else(|| tr("shell.right_sidebar").to_string());
         let count_line = self.editor.as_ref().map(|editor| {
             let text = editor.read(cx).body().read(cx).value();
             let (words, chars) = counts(&text);
@@ -391,44 +449,65 @@ impl<B: Hooks> Workbench<B> {
                 crate::i18n::count("count.characters", chars),
             )
         });
-        Some(
-            v_flex()
-                .id("mobile-right-footer")
-                .test_support()
-                .w_full()
-                .flex_none()
-                .items_center()
-                .px_3()
-                .py_2()
-                .gap(px(2.))
-                .border_t_1()
-                .border_color(cx.theme().sidebar_border)
-                .child(
-                    div()
-                        .max_w_full()
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(cx.theme().foreground)
-                        .truncate()
-                        .child(title),
-                )
-                .children(count_line.map(|line| {
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(line)
-                }))
-                .into_any_element(),
-        )
+        let close_drawer = Button::new(if self.shell.right_open {
+            "toggle-right-sidebar"
+        } else {
+            "mobile-right-drawer-close"
+        })
+        .ghost()
+        .rounded_full()
+        .w(px(44.))
+        .h(px(44.))
+        .p_0()
+        .child(Icon::new(Lucide::PanelRightClose).with_size(px(22.)))
+        .tooltip(tr("shell.close_right"))
+        .accessibility_label(tr("shell.close_right"))
+        .on_click(cx.listener(|this, _, _, cx| this.toggle_right_sidebar(cx)));
+        h_flex()
+            .id("mobile-right-header")
+            .test_support()
+            .w_full()
+            .flex_none()
+            .pt(inset_top + px(12.))
+            .pb(px(10.))
+            .pl(px(16.))
+            .pr(px(8.))
+            .gap_2()
+            .items_center()
+            .border_b_1()
+            .border_color(theme.sidebar_border)
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .max_w_full()
+                            .text_size(px(17.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.foreground)
+                            .truncate()
+                            .child(title),
+                    )
+                    .children(count_line.map(|line| {
+                        div()
+                            .text_size(px(13.))
+                            .text_color(theme.muted_foreground)
+                            .truncate()
+                            .child(line)
+                    })),
+            )
+            .child(close_drawer)
+            .into_any_element()
     }
 
     pub(super) fn right_sidebar_frame(
         &self,
         full: bool,
-        header: Option<Div>,
+        header: Option<AnyElement>,
         body: AnyElement,
         mobile_pill: Option<AnyElement>,
-        mobile_footer: Option<AnyElement>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         v_flex()
@@ -453,7 +532,6 @@ impl<B: Hooks> Workbench<B> {
             .children(header)
             .child(div().flex_1().min_h_0().child(body))
             .children(mobile_pill)
-            .children(mobile_footer)
             .into_any_element()
     }
 
@@ -477,6 +555,7 @@ impl<B: Hooks> Workbench<B> {
                 .child(tr("shell.no_headings"))
                 .into_any_element();
         }
+        let narrow = self.shell.narrow;
         let lowest = headings
             .iter()
             .map(|heading| heading.level)
@@ -487,28 +566,40 @@ impl<B: Hooks> Workbench<B> {
             .role(Role::List)
             .aria_label(tr("shell.outline"))
             .size_full()
-            .px_2()
-            .py_2()
+            .when(narrow, |this| this.px_3().py_2().gap(px(2.)))
+            .when(!narrow, |this| this.px_2().py_2())
             .overflow_y_scroll()
             .children(headings.into_iter().enumerate().map(|(index, heading)| {
                 let editor = editor.clone();
                 let line = heading.line;
+                let wb = cx.entity().downgrade();
                 div()
                     .id(("outline-heading", index))
                     .role(Role::ListItem)
                     .aria_label(SharedString::from(heading.text.clone()))
                     .test_support()
-                    .h(rems(1.5625))
+                    .h(if narrow { rems(2.625) } else { rems(1.5625) })
                     .flex()
                     .items_center()
-                    .pl(rems(0.5 + 1.0625 * (heading.level - lowest) as f32))
+                    .pl(rems(
+                        (if narrow { 0.75 } else { 0.5 })
+                            + (if narrow { 1.125 } else { 1.0625 })
+                                * (heading.level - lowest) as f32,
+                    ))
                     .pr_2()
-                    .rounded(rems(0.5))
-                    .text_size(rems(0.8125))
+                    .rounded(if narrow { rems(0.625) } else { rems(0.5) })
+                    .text_size(if narrow { rems(0.9375) } else { rems(0.8125) })
                     .hover(|this| this.bg(cx.theme().sidebar_accent))
                     .child(div().truncate().child(heading.text))
                     .on_click(move |_, window, cx| {
                         editor.update(cx, |editor, cx| editor.go_to_line(line, window, cx));
+                        if narrow {
+                            wb.update(cx, |this, cx| {
+                                this.shell.right_open = false;
+                                cx.notify();
+                            })
+                            .ok();
+                        }
                     })
             }))
             .into_any_element()
@@ -516,6 +607,7 @@ impl<B: Hooks> Workbench<B> {
 
     /// Left-sidebar bookmarks view (`FeatureId::Bookmarks`).
     pub(super) fn render_bookmarks(&self, cx: &mut Context<Self>) -> AnyElement {
+        let narrow = self.shell.narrow;
         let muted = cx.theme().muted_foreground;
         let active_doc = self.editor.as_ref().map(|ed| {
             let ed = ed.read(cx);
@@ -525,33 +617,49 @@ impl<B: Hooks> Workbench<B> {
         let mut col = v_flex()
             .id("bookmarks-list")
             .size_full()
-            .px_2()
-            .py_2()
-            .gap_1()
+            .when(narrow, |this| this.px_3().py_2().gap_1p5())
+            .when(!narrow, |this| this.px_2().py_2().gap_1())
             .overflow_y_scroll();
         if active_doc.is_some() {
-            col = col.child(
+            let label = if is_pinned {
+                tr("bookmarks.unpin_current")
+            } else {
+                tr("bookmarks.pin_current")
+            };
+            let btn = if narrow {
+                Button::new("bookmark-toggle-current")
+                    .outline()
+                    .w_full()
+                    .h(px(44.))
+                    .rounded(px(12.))
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .text_size(px(15.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(Icon::new(Lucide::Bookmark).with_size(px(18.)))
+                            .child(label),
+                    )
+            } else {
                 Button::new("bookmark-toggle-current")
                     .ghost()
                     .small()
                     .w_full()
                     .icon(Icon::new(Lucide::Bookmark))
-                    .label(if is_pinned {
-                        tr("bookmarks.unpin_current")
-                    } else {
-                        tr("bookmarks.pin_current")
-                    })
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.toggle_bookmark_current(window, cx);
-                    })),
-            );
+                    .label(label)
+            };
+            col = col.child(btn.on_click(cx.listener(|this, _, window, cx| {
+                this.toggle_bookmark_current(window, cx);
+            })));
         }
         if self.bookmarks.is_empty() {
             col = col.child(
                 div()
                     .px_2()
                     .py_2()
-                    .text_xs()
+                    .when(narrow, |this| this.text_sm())
+                    .when(!narrow, |this| this.text_xs())
                     .text_color(muted)
                     .child(tr("bookmarks.empty")),
             );
@@ -564,22 +672,37 @@ impl<B: Hooks> Workbench<B> {
                 } else {
                     bookmark.title.clone()
                 };
+                let remove = if narrow {
+                    Button::new(("bookmark-remove", index))
+                        .ghost()
+                        .rounded_full()
+                        .w(px(40.))
+                        .h(px(40.))
+                        .p_0()
+                        .child(Icon::new(IconName::Close).with_size(px(18.)))
+                } else {
+                    Button::new(("bookmark-remove", index))
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::Close)
+                };
                 col = col.child(
                     h_flex()
                         .id(("bookmark-item", index))
                         .w_full()
                         .items_center()
                         .gap_1()
-                        .px_2()
-                        .h(rems(1.75))
-                        .rounded(rems(0.4))
+                        .when(narrow, |this| {
+                            this.pl_3().pr_1().h(px(44.)).rounded(px(10.))
+                        })
+                        .when(!narrow, |this| this.px_2().h(rems(1.75)).rounded(rems(0.4)))
                         .hover(|s| s.bg(cx.theme().sidebar_accent))
                         .child(
                             div()
                                 .id(("bookmark-open", index))
                                 .flex_1()
                                 .min_w_0()
-                                .text_size(rems(0.8125))
+                                .text_size(if narrow { rems(0.9375) } else { rems(0.8125) })
                                 .truncate()
                                 .child(title)
                                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -588,17 +711,15 @@ impl<B: Hooks> Workbench<B> {
                                     } else {
                                         this.open_item_in_new_tab(ws, res, window, cx);
                                     }
+                                    if narrow {
+                                        this.sidebar_open = false;
+                                        cx.notify();
+                                    }
                                 })),
                         )
-                        .child(
-                            Button::new(("bookmark-remove", index))
-                                .ghost()
-                                .xsmall()
-                                .icon(IconName::Close)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.remove_bookmark(ws, res, cx);
-                                })),
-                        ),
+                        .child(remove.on_click(cx.listener(move |this, _, _, cx| {
+                            this.remove_bookmark(ws, res, cx);
+                        }))),
                 );
             }
         }

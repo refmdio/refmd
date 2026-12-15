@@ -1,19 +1,21 @@
 //! Mobile (narrow viewport) chrome for [`Workbench`]:
 //!
-//! - Single 48px top header bar: left drawer toggle, centered title,
-//!   editing/reading mode toggle, document menu, and right drawer toggle (no
-//!   duplicate desktop pane header row).
-//! - Slide-over left and right overlay drawers (`min(84vw, 400px)`, full width
-//!   at `<= 360px`) over a dimmed scrim, with bottom view-switcher pills, drawer
-//!   footers, and mid-screen horizontal swipe gestures (24px edge guard).
-//! - 56px floating pill bottom navigation bar (`rounded(28px)`) when the
-//!   software keyboard is closed: Back, Forward, Search, New note, Tab count
-//!   (`[N]`), and Ribbon menu (`≡`).
-//! - Full-screen 2-column card grid Tab Switcher with bottom bar (`+`,
-//!   `N tabs ▾`, `Done`).
-//! - Slide-up Ribbon action bottom sheet (`≡`).
-//! - 44px horizontally scrollable Markdown formatting toolbar anchored above
-//!   the software keyboard while editing.
+//! - Single 44px/52px top header bar with 44x44px touch buttons (22px icons):
+//!   left drawer toggle, contextual title (suppressed when Markdown inline title
+//!   is visible), editing/reading toggle, document menu, and right drawer toggle.
+//! - Full-height slide-over left and right overlay drawers (`min(86vw, 380px)`,
+//!   full width at `<= 360px`) covering the full viewport over a dimmed scrim,
+//!   with live drag-tracking horizontal swipe open/close, top headers, bottom
+//!   full-width 52px view-switcher bars, and touch-sized rows.
+//! - 54px floating pill bottom navigation bar (`rounded(27px)`) when the
+//!   software keyboard is closed, with 48x48px touch targets (24px icons):
+//!   Back, Forward, Quick Switcher, New Tab, Tab count (`[N]`), and Ribbon (`≡`).
+//! - Full-screen 2-column card grid Tab Switcher with live horizontal
+//!   swipe-to-close cards and 56px bottom bar (`+`, `N tabs ▾`, `Done`).
+//! - Slide-up Ribbon action bottom sheet (`≡`) with live drag-down dismiss and
+//!   48px touch rows.
+//! - 52px mobile keyboard formatting toolbar with a scrollable raised pill of
+//!   44x44px buttons (22px icons) and a pinned keyboard-hide button.
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::Button;
@@ -24,14 +26,20 @@ use gpui_kit::component::{Disableable as _, Icon, IconName, Selectable as _, h_f
 use super::*;
 use crate::shared::commands::Command;
 use crate::shared::layout::{Mode, Tab};
-use crate::shared::shell::{LeftView, MobileSheet, MobileSwipe};
+use crate::shared::shell::{
+    LeftView, MobileSheet, MobileSheetSwipe, MobileSwipe, MobileTabSwipe, SwipeAxis,
+};
 use crate::shared::text_input::TextInput;
 
 /// Screen-edge margin (CSS px) excluded from horizontal drawer swipe detection
 /// so system edge-back gestures remain unobstructed.
 const SWIPE_EDGE: f32 = 24.;
 
-/// Minimum horizontal travel (CSS px) required to trigger a drawer swipe.
+/// Drag travel (CSS px) required before locking a swipe gesture to horizontal
+/// or vertical so normal scrolling never jitters drawers.
+const SWIPE_AXIS_LOCK: f32 = 10.;
+
+/// Minimum horizontal travel (CSS px) required to commit a drawer open/close.
 const SWIPE_THRESHOLD: f32 = 60.;
 
 /// Vertical region from the top of the content stage (CSS px) where a downward
@@ -46,6 +54,25 @@ const PULL_DOWN_THRESHOLD: f32 = 72.;
 
 /// Downward drag distance (CSS px) to dismiss the slide-up Ribbon bottom sheet.
 const SHEET_DISMISS_THRESHOLD: f32 = 52.;
+
+/// Horizontal drag distance (CSS px) to swipe-close a Tab Switcher card.
+const TAB_SWIPE_CLOSE_THRESHOLD: f32 = 72.;
+
+/// Builds a touch-sized circular ghost icon button with an explicit icon size.
+fn mobile_icon_button(
+    id: impl Into<ElementId>,
+    icon: Icon,
+    icon_size: Pixels,
+    box_size: Pixels,
+) -> Button {
+    Button::new(id)
+        .ghost()
+        .rounded_full()
+        .w(box_size)
+        .h(box_size)
+        .p_0()
+        .child(icon.with_size(icon_size))
+}
 
 /// Markdown formatting operations offered in the mobile keyboard toolbar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -111,76 +138,113 @@ impl<B: Hooks> Workbench<B> {
 
         // On ultra-narrow viewports (<= 360px, e.g. 320px WCAG reflow), let the
         // drawer fill the width so every sidebar control fits without clipping;
-        // on wider phones/tablets, match `min(84vw, 400px)` with a tappable scrim.
+        // on wider phones/tablets, match `min(86vw, 380px)` with a tappable scrim.
         let full_drawer = viewport_width <= px(360.) || replace_main;
-        let drawer_width = (viewport_width * 0.84).min(px(400.));
-        let scrim_color = cx.theme().foreground.opacity(0.28);
+        let drawer_width = if full_drawer {
+            viewport_width
+        } else {
+            (viewport_width * 0.86).min(px(380.))
+        };
+        let drawer_w_f32 = f32::from(drawer_width).max(1.);
 
-        let drawer_overlay: Option<AnyElement> = if left_open {
+        // Determine live horizontal drag offset and whether a drawer is actively
+        // peeking in from closed or sliding out from open.
+        let horiz_dx = self
+            .shell
+            .mobile_swipe
+            .filter(|swipe| swipe.horizontal_eligible && swipe.axis == Some(SwipeAxis::Horizontal))
+            .map(|swipe| f32::from(swipe.current.x - swipe.start.x))
+            .unwrap_or(0.);
+
+        let show_left_drawer = left_open || (!right_open && horiz_dx > 0.);
+        let show_right_drawer = !show_left_drawer && (right_open || (!left_open && horiz_dx < 0.));
+
+        let drawer_overlay: Option<AnyElement> = if show_left_drawer {
+            let offset_x = if left_open {
+                horiz_dx.clamp(-drawer_w_f32, 0.)
+            } else {
+                (horiz_dx - drawer_w_f32).clamp(-drawer_w_f32, 0.)
+            };
+            let progress = ((drawer_w_f32 + offset_x) / drawer_w_f32).clamp(0., 1.);
+            let scrim_color = cx.theme().foreground.opacity(0.32 * progress);
             Some(
-                h_flex()
+                div()
                     .id("mobile-left-drawer-host")
                     .absolute()
                     .inset_0()
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .id("mobile-left-scrim")
+                            .absolute()
+                            .inset_0()
+                            .bg(scrim_color)
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| {
+                                    this.sidebar_open = false;
+                                    this.shell.mobile_swipe = None;
+                                    cx.notify();
+                                }),
+                            ),
+                    )
                     .child(
                         div()
                             .id("mobile-left-drawer")
-                            .h_full()
-                            .when(full_drawer, |this| this.w_full())
-                            .when(!full_drawer, |this| {
-                                this.w(drawer_width).flex_none().shadow_lg()
-                            })
-                            .child(self.render_narrow_sidebar(window, cx)),
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .left(px(offset_x))
+                            .w(drawer_width)
+                            .shadow_lg()
+                            .child(self.render_narrow_sidebar(inset_top, inset_bottom, window, cx)),
                     )
-                    .when(!full_drawer, |this| {
-                        this.child(
-                            div()
-                                .id("mobile-left-scrim")
-                                .flex_1()
-                                .h_full()
-                                .bg(scrim_color)
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(|this, _, _, cx| {
-                                        this.sidebar_open = false;
-                                        cx.notify();
-                                    }),
-                                ),
-                        )
-                    })
                     .into_any_element(),
             )
-        } else if right_open {
+        } else if show_right_drawer {
+            let offset_right = if right_open {
+                (-horiz_dx).clamp(-drawer_w_f32, 0.)
+            } else {
+                ((-horiz_dx) - drawer_w_f32).clamp(-drawer_w_f32, 0.)
+            };
+            let progress = ((drawer_w_f32 + offset_right) / drawer_w_f32).clamp(0., 1.);
+            let scrim_color = cx.theme().foreground.opacity(0.32 * progress);
             Some(
-                h_flex()
+                div()
                     .id("mobile-right-drawer-host")
                     .absolute()
                     .inset_0()
-                    .when(!full_drawer, |this| {
-                        this.child(
-                            div()
-                                .id("mobile-right-scrim")
-                                .flex_1()
-                                .h_full()
-                                .bg(scrim_color)
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(|this, _, _, cx| {
-                                        this.shell.right_open = false;
-                                        cx.notify();
-                                    }),
-                                ),
-                        )
-                    })
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .id("mobile-right-scrim")
+                            .absolute()
+                            .inset_0()
+                            .bg(scrim_color)
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| {
+                                    this.shell.right_open = false;
+                                    this.shell.mobile_swipe = None;
+                                    cx.notify();
+                                }),
+                            ),
+                    )
                     .child(
                         div()
                             .id("mobile-right-drawer")
-                            .h_full()
-                            .when(full_drawer, |this| this.w_full())
-                            .when(!full_drawer, |this| {
-                                this.w(drawer_width).flex_none().shadow_lg()
-                            })
-                            .child(self.render_narrow_right_sidebar(window, cx)),
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .right(px(offset_right))
+                            .w(drawer_width)
+                            .shadow_lg()
+                            .child(self.render_narrow_right_sidebar(
+                                inset_top,
+                                inset_bottom,
+                                window,
+                                cx,
+                            )),
                     )
                     .into_any_element(),
             )
@@ -189,7 +253,12 @@ impl<B: Hooks> Workbench<B> {
         };
 
         let pull_indicator = self.shell.mobile_swipe.and_then(|swipe| {
-            if !swipe.pull_eligible || left_open || right_open || ribbon_open {
+            if !swipe.pull_eligible
+                || left_open
+                || right_open
+                || ribbon_open
+                || swipe.axis == Some(SwipeAxis::Horizontal)
+            {
                 return None;
             }
             let dy = swipe.current.y - swipe.start.y;
@@ -236,7 +305,11 @@ impl<B: Hooks> Workbench<B> {
                         FontWeight::MEDIUM
                     })
                     .text_color(fg)
-                    .child(Icon::new(Lucide::SquareTerminal).small().text_color(fg))
+                    .child(
+                        Icon::new(Lucide::SquareTerminal)
+                            .with_size(px(18.))
+                            .text_color(fg),
+                    )
                     .child(label)
                     .into_any_element(),
             )
@@ -246,10 +319,116 @@ impl<B: Hooks> Workbench<B> {
             keyboard_open && !left_open && !right_open && self.can_format_active(cx);
 
         let shell = v_flex()
+            .id("mobile-shell")
             .relative()
             .w_full()
             .flex_1()
             .min_h_0()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, _, _| {
+                    if this.shell.mobile_sheet == MobileSheet::None {
+                        let pull_zone = if pointer_surface {
+                            px(48.)
+                        } else {
+                            px(PULL_DOWN_ZONE)
+                        };
+                        let pull_eligible = !this.sidebar_open
+                            && !this.shell.right_open
+                            && event.position.y >= top_bar_bottom
+                            && event.position.y <= top_bar_bottom + pull_zone;
+                        let drawer_open = this.sidebar_open || this.shell.right_open;
+                        let horizontal_eligible = (drawer_open || !pointer_surface)
+                            && event.position.x > px(SWIPE_EDGE)
+                            && event.position.x < viewport_width - px(SWIPE_EDGE);
+                        this.shell.mobile_swipe = Some(MobileSwipe {
+                            start: event.position,
+                            current: event.position,
+                            pull_eligible,
+                            horizontal_eligible,
+                            axis: None,
+                        });
+                    } else {
+                        this.shell.mobile_swipe = None;
+                    }
+                }),
+            )
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                let Some(mut swipe) = this.shell.mobile_swipe else {
+                    return;
+                };
+                if event.pressed_button != Some(MouseButton::Left) {
+                    this.shell.mobile_swipe = None;
+                    cx.notify();
+                    return;
+                }
+                let prev_dy = swipe.current.y - swipe.start.y;
+                let dx = event.position.x - swipe.start.x;
+                let dy = event.position.y - swipe.start.y;
+                if swipe.axis.is_none()
+                    && (dx.abs() >= px(SWIPE_AXIS_LOCK) || dy.abs() >= px(SWIPE_AXIS_LOCK))
+                {
+                    if dx.abs() > dy.abs() * 1.25 && swipe.horizontal_eligible {
+                        swipe.axis = Some(SwipeAxis::Horizontal);
+                    } else {
+                        swipe.axis = Some(SwipeAxis::Vertical);
+                    }
+                }
+                swipe.current = event.position;
+                this.shell.mobile_swipe = Some(swipe);
+                if swipe.axis == Some(SwipeAxis::Horizontal)
+                    || (swipe.pull_eligible
+                        && (dy >= px(PULL_DOWN_SHOW) || prev_dy >= px(PULL_DOWN_SHOW)))
+                {
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseUpEvent, window, cx| {
+                    let Some(swipe) = this.shell.mobile_swipe.take() else {
+                        return;
+                    };
+                    if this.shell.mobile_sheet != MobileSheet::None {
+                        cx.notify();
+                        return;
+                    }
+                    let dx = event.position.x - swipe.start.x;
+                    let dy = event.position.y - swipe.start.y;
+                    // Vertical pull-down from the upper stage opens the Command Palette.
+                    if swipe.pull_eligible
+                        && swipe.axis != Some(SwipeAxis::Horizontal)
+                        && dy >= px(PULL_DOWN_THRESHOLD)
+                        && dy > dx.abs() * 1.3
+                    {
+                        this.run_command(Command::ShowCommands, window, cx);
+                        cx.notify();
+                        return;
+                    }
+                    // Horizontal drag commits drawer open/close when travel exceeds threshold.
+                    let commit_threshold = px(SWIPE_THRESHOLD.min(drawer_w_f32 * 0.28));
+                    if !swipe.horizontal_eligible
+                        || swipe.axis == Some(SwipeAxis::Vertical)
+                        || dx.abs() < commit_threshold
+                        || dy.abs() > dx.abs() * 0.75
+                    {
+                        cx.notify();
+                        return;
+                    }
+                    if dx > px(0.) {
+                        if this.shell.right_open {
+                            this.shell.right_open = false;
+                        } else if !this.sidebar_open {
+                            this.sidebar_open = true;
+                        }
+                    } else if this.sidebar_open {
+                        this.sidebar_open = false;
+                    } else if !this.shell.right_open {
+                        this.shell.right_open = true;
+                    }
+                    cx.notify();
+                }),
+            )
             .child(self.render_mobile_top_bar(
                 left_open,
                 right_open,
@@ -266,96 +445,6 @@ impl<B: Hooks> Workbench<B> {
                     .min_h_0()
                     .w_full()
                     .flex()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, event: &MouseDownEvent, _, _| {
-                            if this.shell.mobile_sheet == MobileSheet::None {
-                                let pull_zone = if pointer_surface {
-                                    px(48.)
-                                } else {
-                                    px(PULL_DOWN_ZONE)
-                                };
-                                let pull_eligible = !this.sidebar_open
-                                    && !this.shell.right_open
-                                    && event.position.y <= top_bar_bottom + pull_zone;
-                                this.shell.mobile_swipe = Some(MobileSwipe {
-                                    start: event.position,
-                                    current: event.position,
-                                    pull_eligible,
-                                });
-                            } else {
-                                this.shell.mobile_swipe = None;
-                            }
-                        }),
-                    )
-                    .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
-                        let Some(mut swipe) = this.shell.mobile_swipe else {
-                            return;
-                        };
-                        if event.pressed_button != Some(MouseButton::Left) {
-                            this.shell.mobile_swipe = None;
-                            cx.notify();
-                            return;
-                        }
-                        let prev_dy = swipe.current.y - swipe.start.y;
-                        let next_dy = event.position.y - swipe.start.y;
-                        swipe.current = event.position;
-                        this.shell.mobile_swipe = Some(swipe);
-                        if swipe.pull_eligible
-                            && (next_dy >= px(PULL_DOWN_SHOW) || prev_dy >= px(PULL_DOWN_SHOW))
-                        {
-                            cx.notify();
-                        }
-                    }))
-                    .on_mouse_up(
-                        MouseButton::Left,
-                        cx.listener(move |this, event: &MouseUpEvent, window, cx| {
-                            let Some(swipe) = this.shell.mobile_swipe.take() else {
-                                return;
-                            };
-                            if this.shell.mobile_sheet != MobileSheet::None {
-                                cx.notify();
-                                return;
-                            }
-                            let dx = event.position.x - swipe.start.x;
-                            let dy = event.position.y - swipe.start.y;
-                            // Vertical pull-down from the upper stage opens the Command Palette.
-                            if swipe.pull_eligible
-                                && dy >= px(PULL_DOWN_THRESHOLD)
-                                && dy > dx.abs() * 1.3
-                            {
-                                this.run_command(Command::ShowCommands, window, cx);
-                                cx.notify();
-                                return;
-                            }
-                            // Horizontal mid-screen swipe (outside 24px OS edge-back margin)
-                            // opens or closes the slide-over drawers. Disabled when the active
-                            // view declares an interactive pointer-drag surface (`pointermove`)
-                            // so panning/dragging never opens a drawer.
-                            let in_horizontal_zone = !pointer_surface
-                                && swipe.start.x > px(SWIPE_EDGE)
-                                && swipe.start.x < viewport_width - px(SWIPE_EDGE);
-                            if !in_horizontal_zone
-                                || dx.abs() < px(SWIPE_THRESHOLD)
-                                || dy.abs() > dx.abs() * 0.6
-                            {
-                                cx.notify();
-                                return;
-                            }
-                            if dx > px(0.) {
-                                if this.shell.right_open {
-                                    this.shell.right_open = false;
-                                } else if !this.sidebar_open {
-                                    this.sidebar_open = true;
-                                }
-                            } else if this.sidebar_open {
-                                this.sidebar_open = false;
-                            } else if !this.shell.right_open {
-                                this.shell.right_open = true;
-                            }
-                            cx.notify();
-                        }),
-                    )
                     .when(!replace_main, |this| {
                         this.child(
                             div()
@@ -367,8 +456,7 @@ impl<B: Hooks> Workbench<B> {
                                 .child(main),
                         )
                     })
-                    .children(pull_indicator)
-                    .children(drawer_overlay),
+                    .children(pull_indicator),
             )
             .when(show_editor_toolbar, |this| {
                 this.child(self.render_mobile_editor_toolbar(cx))
@@ -376,6 +464,7 @@ impl<B: Hooks> Workbench<B> {
             .when(!keyboard_open, |this| {
                 this.child(self.render_mobile_nav_bar(inset_bottom, cx))
             })
+            .children(drawer_overlay)
             .when(ribbon_open, |this| {
                 this.child(self.render_mobile_ribbon_sheet(inset_bottom, cx))
             });
@@ -403,28 +492,6 @@ impl<B: Hooks> Workbench<B> {
             .cloned();
         let can_close_tab = pane.is_some_and(|pane| pane.tabs.len() > 1);
 
-        let title = if left_open {
-            match self.shell.left {
-                LeftView::Files => tr("shell.files").to_string(),
-                LeftView::Search => tr("shell.search").to_string(),
-                LeftView::Bookmarks => tr("features.bookmarks").to_string(),
-                LeftView::Plugin => tr("workbench.documents").to_string(),
-            }
-        } else if right_open {
-            match self.shell.right {
-                crate::shared::shell::RightView::Outline => tr("shell.outline").to_string(),
-                crate::shared::shell::RightView::Links => tr("shell.links").to_string(),
-                crate::shared::shell::RightView::Comments => tr("comments.title").to_string(),
-                crate::shared::shell::RightView::Plugin => tr("shell.right_sidebar").to_string(),
-            }
-        } else if let Some(tab) = &tab {
-            self.tab_title(tab)
-        } else {
-            self.workspace
-                .map(|ws| self.workspace_name(ws).to_string())
-                .unwrap_or_else(|| tr("tabs.new_tab").to_string())
-        };
-
         let scratch_id = tab
             .as_ref()
             .filter(|tab| tab.is_scratch())
@@ -442,25 +509,34 @@ impl<B: Hooks> Workbench<B> {
             open_doc.and_then(|open| Some((open.as_text, self.type_name(open.kind.as_deref()?))));
         let reading = mode == Some(Mode::Preview);
 
+        let show_inline_markdown_title =
+            !left_open && !right_open && !typed && scratch_id.is_none() && open_doc.is_some();
+        let title = if show_inline_markdown_title {
+            String::new()
+        } else if let Some(tab) = &tab {
+            self.tab_title(tab)
+        } else {
+            self.workspace
+                .map(|ws| self.workspace_name(ws).to_string())
+                .unwrap_or_else(|| tr("tabs.new_tab").to_string())
+        };
+
         let view_switch = (!left_open && !right_open && tab.is_some() && !typed).then(|| {
             let label = if reading {
                 tr("tabs.current_reading")
             } else {
                 tr("tabs.current_editing")
             };
-            Button::new(ElementId::NamedInteger(
-                "toggle-reading".into(),
-                u64::from(pane_id.0),
-            ))
-            .ghost()
-            .rounded_full()
-            .w(px(40.))
-            .h(px(40.))
-            .icon(if reading {
-                Icon::new(Lucide::Pencil)
-            } else {
-                Icon::new(Lucide::BookOpen)
-            })
+            mobile_icon_button(
+                ElementId::NamedInteger("toggle-reading".into(), u64::from(pane_id.0)),
+                if reading {
+                    Icon::new(Lucide::Pencil)
+                } else {
+                    Icon::new(Lucide::BookOpen)
+                },
+                px(22.),
+                px(44.),
+            )
             .tooltip(label.clone())
             .accessibility_label(label)
             .on_click(cx.listener(move |this, _, window, cx| {
@@ -474,15 +550,17 @@ impl<B: Hooks> Workbench<B> {
             let plugin_actions = self.plugin_document_actions(cx);
             let doc_id = tab.as_ref().and_then(Tab::document);
             let can_share = !self.is_guest() && doc_id.is_some();
-            Button::new("document-menu")
-                .ghost()
-                .rounded_full()
-                .w(px(40.))
-                .h(px(40.))
-                .icon(IconName::EllipsisVertical)
-                .tooltip(tr("tabs.document_menu"))
-                .accessibility_label(tr("tabs.document_menu"))
-                .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, window, cx| {
+            mobile_icon_button(
+                "document-menu",
+                Icon::new(IconName::EllipsisVertical),
+                px(22.),
+                px(44.),
+            )
+            .tooltip(tr("tabs.document_menu"))
+            .accessibility_label(tr("tabs.document_menu"))
+            .dropdown_menu_with_anchor(
+                Anchor::TopRight,
+                move |mut menu, window, cx| {
                     if can_close_tab {
                         let wb = this.clone();
                         menu = menu
@@ -604,7 +682,8 @@ impl<B: Hooks> Workbench<B> {
                     }
                     let menu = B::document_menu(&this, menu, window, cx);
                     Workbench::<B>::with_plugin_actions(&this, menu, &plugin_actions)
-                })
+                },
+            )
         });
 
         let sidebar_label = if left_open {
@@ -620,27 +699,32 @@ impl<B: Hooks> Workbench<B> {
             .h(bar_height + inset_top)
             .pt(inset_top)
             .flex_none()
-            .pl(px(4.) + crate::shared::shell::macos_header_left_inset(false))
-            .when(!has_controls, |this| this.pr(px(4.)))
+            .pl(px(6.) + crate::shared::shell::macos_header_left_inset(false))
+            .when(!has_controls, |this| this.pr(px(6.)))
             .gap(px(2.))
-            .bg(theme.tab_bar)
-            .border_b_1()
-            .border_color(theme.border)
+            .bg(theme.background)
+            .when(!show_inline_markdown_title, |this| {
+                this.border_b_1().border_color(theme.border)
+            })
             .items_center()
             .child(
-                Button::new("toggle-sidebar")
-                    .ghost()
-                    .rounded_full()
-                    .w(px(40.))
-                    .h(px(40.))
-                    .icon(Icon::new(if left_open {
+                mobile_icon_button(
+                    if left_open {
+                        "toggle-sidebar-underlay"
+                    } else {
+                        "toggle-sidebar"
+                    },
+                    Icon::new(if left_open {
                         Lucide::PanelLeftClose
                     } else {
                         Lucide::PanelLeft
-                    }))
-                    .tooltip(sidebar_label.clone())
-                    .accessibility_label(sidebar_label)
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_left_sidebar(cx))),
+                    }),
+                    px(22.),
+                    px(44.),
+                )
+                .tooltip(sidebar_label.clone())
+                .accessibility_label(sidebar_label)
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_left_sidebar(cx))),
             )
             .child(
                 div()
@@ -651,14 +735,16 @@ impl<B: Hooks> Workbench<B> {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(
-                        div()
-                            .text_size(px(15.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.foreground)
-                            .truncate()
-                            .child(title),
-                    ),
+                    .when(!title.is_empty(), |this| {
+                        this.child(
+                            div()
+                                .text_size(px(16.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.foreground)
+                                .truncate()
+                                .child(title),
+                        )
+                    }),
             )
             .children(view_switch)
             .children(more)
@@ -667,8 +753,8 @@ impl<B: Hooks> Workbench<B> {
             .into_any_element()
     }
 
-    /// 56px floating pill bottom navigation bar:
-    /// `‹` (Back) · `›` (Forward) · `Search` · `+` (New note) · `[N]` (Tabs) · `≡` (Menu)
+    /// 54px floating pill bottom navigation bar with 48x48px touch targets (24px icons):
+    /// `‹` (Back) · `›` (Forward) · `Search` (Quick Switcher) · `+` (New tab) · `[N]` (Tabs) · `≡` (Menu)
     fn render_mobile_nav_bar(&self, inset_bottom: Pixels, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let pane_id = self.editing.layout.focused;
@@ -685,7 +771,6 @@ impl<B: Hooks> Workbench<B> {
             tab_count.to_string()
         };
 
-        let search_active = self.sidebar_open && self.shell.left == LeftView::Search;
         let tabs_active = self.shell.mobile_sheet == MobileSheet::Tabs;
         let ribbon_active = self.shell.mobile_sheet == MobileSheet::Ribbon;
 
@@ -714,83 +799,95 @@ impl<B: Hooks> Workbench<B> {
                     .test_support()
                     .w_full()
                     .max_w(px(336.))
-                    .h(px(52.))
+                    .h(px(54.))
                     .px(px(6.))
-                    .rounded(px(26.))
+                    .rounded(px(27.))
                     .bg(theme.sidebar)
                     .border_1()
                     .border_color(theme.border)
-                    .shadow_md()
+                    .shadow_lg()
                     .items_center()
                     .justify_around()
                     .child(
                         div().flex_1().flex().justify_center().child(
-                            Button::new("mobile-nav-back")
-                                .ghost()
-                                .rounded_full()
-                                .icon(Icon::new(Lucide::ChevronLeft))
-                                .disabled(!can_back)
-                                .tooltip(tr("tabs.go_back"))
-                                .accessibility_label(tr("tabs.go_back"))
-                                .on_click(cx.listener(|this, _, window, cx| {
+                            mobile_icon_button(
+                                "mobile-nav-back",
+                                Icon::new(Lucide::ChevronLeft),
+                                px(24.),
+                                px(48.),
+                            )
+                            .disabled(!can_back)
+                            .tooltip(tr("tabs.go_back"))
+                            .accessibility_label(tr("tabs.go_back"))
+                            .on_click(cx.listener(
+                                |this, _, window, cx| {
                                     this.sidebar_open = false;
                                     this.shell.right_open = false;
                                     this.shell.mobile_sheet = MobileSheet::None;
                                     this.go_back(window, cx);
-                                })),
+                                },
+                            )),
                         ),
                     )
                     .child(
                         div().flex_1().flex().justify_center().child(
-                            Button::new("mobile-nav-forward")
-                                .ghost()
-                                .rounded_full()
-                                .icon(Icon::new(Lucide::ChevronRight))
-                                .disabled(!can_forward)
-                                .tooltip(tr("tabs.go_forward"))
-                                .accessibility_label(tr("tabs.go_forward"))
-                                .on_click(cx.listener(|this, _, window, cx| {
+                            mobile_icon_button(
+                                "mobile-nav-forward",
+                                Icon::new(Lucide::ChevronRight),
+                                px(24.),
+                                px(48.),
+                            )
+                            .disabled(!can_forward)
+                            .tooltip(tr("tabs.go_forward"))
+                            .accessibility_label(tr("tabs.go_forward"))
+                            .on_click(cx.listener(
+                                |this, _, window, cx| {
                                     this.sidebar_open = false;
                                     this.shell.right_open = false;
                                     this.shell.mobile_sheet = MobileSheet::None;
                                     this.go_forward(window, cx);
-                                })),
+                                },
+                            )),
                         ),
                     )
                     .child(
                         div().flex_1().flex().justify_center().child(
-                            Button::new("mobile-nav-search")
-                                .ghost()
-                                .rounded_full()
-                                .selected(search_active)
-                                .icon(Icon::new(Lucide::Search))
-                                .tooltip(tr("shell.search"))
-                                .accessibility_label(tr("shell.search"))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.shell.right_open = false;
-                                    this.shell.mobile_sheet = MobileSheet::None;
-                                    this.shell.left = LeftView::Search;
-                                    this.sidebar_open = true;
-                                    this.search
-                                        .update(cx, |search, cx| search.focus(window, cx));
-                                    cx.notify();
-                                })),
-                        ),
-                    )
-                    .child(
-                        div().flex_1().flex().justify_center().child(
-                            Button::new("mobile-nav-new")
-                                .ghost()
-                                .rounded_full()
-                                .icon(Icon::new(Lucide::Plus))
-                                .tooltip(tr("workbench.new_document"))
-                                .accessibility_label(tr("workbench.new_document"))
-                                .on_click(cx.listener(|this, _, window, cx| {
+                            mobile_icon_button(
+                                "mobile-nav-search",
+                                Icon::new(Lucide::Search),
+                                px(24.),
+                                px(48.),
+                            )
+                            .tooltip(Command::GoToDocument.title())
+                            .accessibility_label(Command::GoToDocument.title())
+                            .on_click(cx.listener(
+                                |this, _, window, cx| {
                                     this.sidebar_open = false;
                                     this.shell.right_open = false;
                                     this.shell.mobile_sheet = MobileSheet::None;
-                                    this.new_document(window, cx);
-                                })),
+                                    this.run_command(Command::GoToDocument, window, cx);
+                                },
+                            )),
+                        ),
+                    )
+                    .child(
+                        div().flex_1().flex().justify_center().child(
+                            mobile_icon_button(
+                                "mobile-nav-new",
+                                Icon::new(Lucide::Plus),
+                                px(24.),
+                                px(48.),
+                            )
+                            .tooltip(tr("tabs.new_tab"))
+                            .accessibility_label(tr("tabs.new_tab"))
+                            .on_click(cx.listener(
+                                |this, _, window, cx| {
+                                    this.sidebar_open = false;
+                                    this.shell.right_open = false;
+                                    this.shell.mobile_sheet = MobileSheet::None;
+                                    this.new_tab(window, cx);
+                                },
+                            )),
                         ),
                     )
                     .child(
@@ -798,6 +895,9 @@ impl<B: Hooks> Workbench<B> {
                             Button::new("mobile-nav-tabs")
                                 .ghost()
                                 .rounded_full()
+                                .w(px(48.))
+                                .h(px(48.))
+                                .p_0()
                                 .selected(tabs_active)
                                 .tooltip(tr("mobile.tabs"))
                                 .accessibility_label(tr_with(
@@ -806,16 +906,16 @@ impl<B: Hooks> Workbench<B> {
                                 ))
                                 .child(
                                     div()
-                                        .w(px(28.))
+                                        .w(px(24.))
                                         .h(px(24.))
                                         .rounded(px(7.))
-                                        .border(px(1.6))
+                                        .border(px(1.8))
                                         .border_color(tab_badge_color)
                                         .flex()
                                         .items_center()
                                         .justify_center()
                                         .text_size(px(12.))
-                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .font_weight(FontWeight::BOLD)
                                         .text_color(tab_badge_color)
                                         .child(count_text),
                                 )
@@ -834,24 +934,26 @@ impl<B: Hooks> Workbench<B> {
                     )
                     .child(
                         div().flex_1().flex().justify_center().child(
-                            Button::new("mobile-nav-ribbon")
-                                .ghost()
-                                .rounded_full()
-                                .selected(ribbon_active)
-                                .icon(Icon::new(Lucide::Menu))
-                                .tooltip(tr("shell.ribbon"))
-                                .accessibility_label(tr("shell.ribbon"))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.sidebar_open = false;
-                                    this.shell.right_open = false;
-                                    this.shell.mobile_sheet =
-                                        if this.shell.mobile_sheet == MobileSheet::Ribbon {
-                                            MobileSheet::None
-                                        } else {
-                                            MobileSheet::Ribbon
-                                        };
-                                    cx.notify();
-                                })),
+                            mobile_icon_button(
+                                "mobile-nav-ribbon",
+                                Icon::new(Lucide::Menu),
+                                px(24.),
+                                px(48.),
+                            )
+                            .selected(ribbon_active)
+                            .tooltip(tr("shell.ribbon"))
+                            .accessibility_label(tr("shell.ribbon"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.sidebar_open = false;
+                                this.shell.right_open = false;
+                                this.shell.mobile_sheet =
+                                    if this.shell.mobile_sheet == MobileSheet::Ribbon {
+                                        MobileSheet::None
+                                    } else {
+                                        MobileSheet::Ribbon
+                                    };
+                                cx.notify();
+                            })),
                         ),
                     ),
             )
@@ -915,6 +1017,7 @@ impl<B: Hooks> Workbench<B> {
         let tab_count = tabs.len();
         let two_cols = viewport_width >= px(340.);
 
+        let active_tab_swipe = self.shell.mobile_tab_swipe;
         let make_card = |(index, title, folder, snippet): (usize, String, String, String)| {
             let selected = index == active;
             let border_color = if selected {
@@ -923,6 +1026,15 @@ impl<B: Hooks> Workbench<B> {
                 theme.border
             };
             let title_label: SharedString = title.into();
+            let swipe_dx = active_tab_swipe
+                .filter(|s| s.index == index)
+                .map(|s| f32::from(s.current_x - s.start_x))
+                .unwrap_or(0.);
+            let card_opacity = if tab_count > 1 && swipe_dx.abs() > 4. {
+                (1. - (swipe_dx.abs() / 160.)).clamp(0.25, 1.)
+            } else {
+                1.
+            };
             v_flex()
                 .id(ElementId::NamedInteger(
                     "mobile-tab-card".into(),
@@ -931,13 +1043,62 @@ impl<B: Hooks> Workbench<B> {
                 .test_support()
                 .flex_1()
                 .min_w_0()
-                .min_h(px(120.))
-                .rounded(px(12.))
+                .min_h(px(148.))
+                .when(swipe_dx.abs() > 4. && tab_count > 1, |this| {
+                    this.ml(px(swipe_dx)).opacity(card_opacity)
+                })
+                .rounded(px(14.))
                 .when(selected, |this| this.border_2())
                 .when(!selected, |this| this.border_1())
                 .border_color(border_color)
                 .bg(theme.background)
                 .overflow_hidden()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, event: &MouseDownEvent, _, _| {
+                        if tab_count > 1 {
+                            this.shell.mobile_tab_swipe = Some(MobileTabSwipe {
+                                index,
+                                start_x: event.position.x,
+                                current_x: event.position.x,
+                            });
+                        }
+                    }),
+                )
+                .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
+                    let Some(mut swipe) = this.shell.mobile_tab_swipe else {
+                        return;
+                    };
+                    if swipe.index != index {
+                        return;
+                    }
+                    if event.pressed_button != Some(MouseButton::Left) {
+                        this.shell.mobile_tab_swipe = None;
+                        cx.notify();
+                        return;
+                    }
+                    swipe.current_x = event.position.x;
+                    this.shell.mobile_tab_swipe = Some(swipe);
+                    if (swipe.current_x - swipe.start_x).abs() > px(4.) {
+                        cx.notify();
+                    }
+                }))
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(move |this, event: &MouseUpEvent, window, cx| {
+                        let Some(swipe) = this.shell.mobile_tab_swipe.take() else {
+                            return;
+                        };
+                        if swipe.index == index
+                            && tab_count > 1
+                            && (event.position.x - swipe.start_x).abs()
+                                >= px(TAB_SWIPE_CLOSE_THRESHOLD)
+                        {
+                            this.request_close_tab(pane_id, index, window, cx);
+                        }
+                        cx.notify();
+                    }),
+                )
                 .child(
                     h_flex()
                         .w_full()
@@ -959,17 +1120,18 @@ impl<B: Hooks> Workbench<B> {
                                 .test_support()
                                 .flex_1()
                                 .min_w_0()
-                                .min_h(px(32.))
+                                .min_h(px(36.))
                                 .flex()
                                 .items_center()
                                 .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.shell.mobile_tab_swipe = None;
                                     this.shell.mobile_sheet = MobileSheet::None;
                                     this.activate_tab(pane_id, index, window, cx);
                                     cx.notify();
                                 }))
                                 .child(
                                     div()
-                                        .text_sm()
+                                        .text_size(px(15.))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(theme.foreground)
                                         .truncate()
@@ -978,18 +1140,20 @@ impl<B: Hooks> Workbench<B> {
                         )
                         .when(tab_count > 1, |this| {
                             this.child(
-                                Button::new(ElementId::NamedInteger(
-                                    "mobile-tab-close".into(),
-                                    index as u64,
-                                ))
-                                .ghost()
-                                .small()
-                                .rounded_full()
-                                .icon(Icon::new(Lucide::X))
+                                mobile_icon_button(
+                                    ElementId::NamedInteger(
+                                        "mobile-tab-close".into(),
+                                        index as u64,
+                                    ),
+                                    Icon::new(Lucide::X),
+                                    px(18.),
+                                    px(36.),
+                                )
                                 .tooltip(tr("tabs.close"))
                                 .accessibility_label(tr("tabs.close"))
                                 .on_click(cx.listener(
                                     move |this, _, window, cx| {
+                                        this.shell.mobile_tab_swipe = None;
                                         this.request_close_tab(pane_id, index, window, cx);
                                         cx.notify();
                                     },
@@ -1009,6 +1173,7 @@ impl<B: Hooks> Workbench<B> {
                         .py_2()
                         .gap_1()
                         .on_click(cx.listener(move |this, _, window, cx| {
+                            this.shell.mobile_tab_swipe = None;
                             this.shell.mobile_sheet = MobileSheet::None;
                             this.activate_tab(pane_id, index, window, cx);
                             cx.notify();
@@ -1023,7 +1188,7 @@ impl<B: Hooks> Workbench<B> {
                         .when(!snippet.is_empty(), |this| {
                             this.child(
                                 div()
-                                    .text_xs()
+                                    .text_sm()
                                     .text_color(theme.foreground.opacity(0.75))
                                     .truncate()
                                     .child(snippet),
@@ -1083,33 +1248,40 @@ impl<B: Hooks> Workbench<B> {
                     .border_t_1()
                     .border_color(theme.border)
                     .child(
-                        Button::new("mobile-tabs-new")
-                            .ghost()
-                            .rounded_full()
-                            .icon(Icon::new(Lucide::Plus))
-                            .tooltip(tr("tabs.new_tab"))
-                            .accessibility_label(tr("tabs.new_tab"))
-                            .on_click(cx.listener(move |this, _, window, cx| {
+                        mobile_icon_button(
+                            "mobile-tabs-new",
+                            Icon::new(Lucide::Plus),
+                            px(24.),
+                            px(44.),
+                        )
+                        .tooltip(tr("tabs.new_tab"))
+                        .accessibility_label(tr("tabs.new_tab"))
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                this.shell.mobile_tab_swipe = None;
                                 this.shell.mobile_sheet = MobileSheet::None;
                                 this.editing.layout.focus(pane_id);
                                 this.new_tab(window, cx);
                                 cx.notify();
-                            })),
+                            },
+                        )),
                     )
                     .child(
                         Button::new("mobile-tabs-count")
                             .ghost()
                             .rounded_full()
+                            .h(px(44.))
+                            .px_4()
                             .accessibility_label(tr("mobile.tab_options"))
                             .child(
                                 h_flex()
-                                    .gap_1()
+                                    .gap_1p5()
                                     .items_center()
-                                    .text_sm()
+                                    .text_size(px(15.))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(theme.muted_foreground)
+                                    .text_color(theme.foreground)
                                     .child(tabs_label)
-                                    .child(Icon::new(Lucide::ChevronDown).xsmall()),
+                                    .child(Icon::new(Lucide::ChevronDown).with_size(px(16.))),
                             )
                             .dropdown_menu_with_anchor(
                                 Anchor::BottomLeft,
@@ -1169,8 +1341,16 @@ impl<B: Hooks> Workbench<B> {
                         Button::new("mobile-tabs-done")
                             .ghost()
                             .rounded_full()
-                            .label(tr("mobile.done"))
+                            .h(px(44.))
+                            .px_4()
+                            .child(
+                                div()
+                                    .text_size(px(15.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(tr("mobile.done")),
+                            )
                             .on_click(cx.listener(|this, _, _, cx| {
+                                this.shell.mobile_tab_swipe = None;
                                 this.shell.mobile_sheet = MobileSheet::None;
                                 cx.notify();
                             })),
@@ -1192,11 +1372,27 @@ impl<B: Hooks> Workbench<B> {
             Button::new(id)
                 .ghost()
                 .w_full()
-                .h(px(44.))
-                .rounded(px(10.))
+                .h(px(48.))
+                .px_4()
+                .rounded(px(12.))
                 .justify_start()
-                .icon(icon)
-                .label(label)
+                .child(
+                    h_flex()
+                        .w_full()
+                        .gap_3()
+                        .items_center()
+                        .child(icon.with_size(px(20.)).text_color(theme.muted_foreground))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(px(15.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme.foreground)
+                                .truncate()
+                                .child(label),
+                        ),
+                )
                 .on_click(move |ev, window, cx| on_click(ev, window, cx))
                 .into_any_element()
         };
@@ -1332,16 +1528,25 @@ impl<B: Hooks> Workbench<B> {
             })),
         ));
 
+        let sheet_dy = self
+            .shell
+            .mobile_sheet_swipe
+            .map(|s| f32::from(s.current_y - s.start_y).max(0.))
+            .unwrap_or(0.);
+        let scrim_opacity = 0.32 * (1. - (sheet_dy / 260.).clamp(0., 1.));
+
         v_flex()
             .id("mobile-ribbon-overlay")
             .test_support()
             .absolute()
             .inset_0()
+            .overflow_hidden()
             .justify_end()
-            .bg(theme.foreground.opacity(0.28))
+            .bg(theme.foreground.opacity(scrim_opacity))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
+                    this.shell.mobile_sheet_swipe = None;
                     this.shell.mobile_sheet = MobileSheet::None;
                     cx.notify();
                 }),
@@ -1350,32 +1555,49 @@ impl<B: Hooks> Workbench<B> {
                 v_flex()
                     .id("mobile-ribbon-sheet")
                     .w_full()
-                    .max_h(px(460.))
+                    .max_h(px(500.))
+                    .when(sheet_dy > 0., |this| this.mb(px(-sheet_dy)))
                     .bg(theme.background)
                     .text_color(theme.foreground)
                     .border_t_1()
                     .border_color(theme.border)
-                    .rounded_t(px(16.))
+                    .rounded_t(px(20.))
                     .shadow_lg()
                     .pt(px(8.))
-                    .pb(inset_bottom + px(10.))
+                    .pb(inset_bottom + px(12.))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, event: &MouseDownEvent, _, cx| {
                             cx.stop_propagation();
-                            this.shell.mobile_sheet_swipe_y = Some(event.position.y);
+                            this.shell.mobile_sheet_swipe = Some(MobileSheetSwipe {
+                                start_y: event.position.y,
+                                current_y: event.position.y,
+                            });
                         }),
                     )
+                    .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                        let Some(mut swipe) = this.shell.mobile_sheet_swipe else {
+                            return;
+                        };
+                        if event.pressed_button != Some(MouseButton::Left) {
+                            this.shell.mobile_sheet_swipe = None;
+                            cx.notify();
+                            return;
+                        }
+                        swipe.current_y = event.position.y;
+                        this.shell.mobile_sheet_swipe = Some(swipe);
+                        cx.notify();
+                    }))
                     .on_mouse_up(
                         MouseButton::Left,
                         cx.listener(|this, event: &MouseUpEvent, _, cx| {
-                            let Some(start_y) = this.shell.mobile_sheet_swipe_y.take() else {
+                            let Some(swipe) = this.shell.mobile_sheet_swipe.take() else {
                                 return;
                             };
-                            if event.position.y - start_y >= px(SHEET_DISMISS_THRESHOLD) {
+                            if event.position.y - swipe.start_y >= px(SHEET_DISMISS_THRESHOLD) {
                                 this.shell.mobile_sheet = MobileSheet::None;
-                                cx.notify();
                             }
+                            cx.notify();
                         }),
                     )
                     .child(
@@ -1386,7 +1608,7 @@ impl<B: Hooks> Workbench<B> {
                             .py_2()
                             .flex()
                             .justify_center()
-                            .child(div().w(px(36.)).h(px(4.)).rounded_full().bg(theme.border)),
+                            .child(div().w(px(40.)).h(px(4.)).rounded_full().bg(theme.border)),
                     )
                     .child(
                         v_flex()
@@ -1415,18 +1637,13 @@ impl<B: Hooks> Workbench<B> {
             && open.editor.read(cx).editable()
     }
 
-    /// 52px horizontally scrollable editing toolbar with 40px touch buttons
-    /// anchored directly above the mobile software keyboard.
+    /// 52px mobile keyboard formatting toolbar with a scrollable raised pill of
+    /// 44x44px touch buttons (22px icons) and a pinned keyboard-dismiss button.
     fn render_mobile_editor_toolbar(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let tool = |id: &'static str, icon: Lucide, label: SharedString, fmt: MarkdownFormat| {
-            Button::new(id)
-                .ghost()
+            mobile_icon_button(id, Icon::new(icon), px(22.), px(44.))
                 .flex_none()
-                .min_w(px(40.))
-                .h(px(40.))
-                .rounded_md()
-                .icon(Icon::new(icon))
                 .tooltip(label.clone())
                 .accessibility_label(label)
                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -1442,109 +1659,135 @@ impl<B: Hooks> Workbench<B> {
             .w_full()
             .h(px(52.))
             .px_2()
-            .gap(px(2.))
+            .gap_2()
             .flex_none()
-            .overflow_x_scroll()
             .items_center()
-            .bg(theme.sidebar)
-            .border_t_1()
-            .border_color(theme.border)
-            .child(tool(
-                "mobile-fmt-undo",
-                Lucide::Undo2,
-                tr("mobile.fmt_undo"),
-                MarkdownFormat::Undo,
-            ))
-            .child(tool(
-                "mobile-fmt-redo",
-                Lucide::Redo2,
-                tr("mobile.fmt_redo"),
-                MarkdownFormat::Redo,
-            ))
-            .child(tool(
-                "mobile-fmt-bold",
-                Lucide::Bold,
-                tr("mobile.fmt_bold"),
-                MarkdownFormat::Bold,
-            ))
-            .child(tool(
-                "mobile-fmt-italic",
-                Lucide::Italic,
-                tr("mobile.fmt_italic"),
-                MarkdownFormat::Italic,
-            ))
-            .child(tool(
-                "mobile-fmt-strike",
-                Lucide::Strikethrough,
-                tr("mobile.fmt_strike"),
-                MarkdownFormat::Strikethrough,
-            ))
-            .child(tool(
-                "mobile-fmt-code",
-                Lucide::Code,
-                tr("mobile.fmt_code"),
-                MarkdownFormat::InlineCode,
-            ))
-            .child(tool(
-                "mobile-fmt-heading",
-                Lucide::Heading,
-                tr("mobile.fmt_heading"),
-                MarkdownFormat::Heading,
-            ))
-            .child(tool(
-                "mobile-fmt-link",
-                Lucide::Link,
-                tr("mobile.fmt_link"),
-                MarkdownFormat::WikiLink,
-            ))
-            .child(tool(
-                "mobile-fmt-checklist",
-                Lucide::ListTodo,
-                tr("mobile.fmt_checklist"),
-                MarkdownFormat::Checklist,
-            ))
-            .child(tool(
-                "mobile-fmt-list",
-                Lucide::List,
-                tr("mobile.fmt_list"),
-                MarkdownFormat::BulletList,
-            ))
-            .child(tool(
-                "mobile-fmt-numbered",
-                Lucide::ListOrdered,
-                tr("mobile.fmt_numbered_list"),
-                MarkdownFormat::NumberedList,
-            ))
-            .child(tool(
-                "mobile-fmt-quote",
-                Lucide::Quote,
-                tr("mobile.fmt_quote"),
-                MarkdownFormat::Quote,
-            ))
-            .child(tool(
-                "mobile-fmt-indent",
-                Lucide::ListIndentIncrease,
-                tr("mobile.fmt_indent"),
-                MarkdownFormat::Indent,
-            ))
-            .child(tool(
-                "mobile-fmt-outdent",
-                Lucide::ListIndentDecrease,
-                tr("mobile.fmt_outdent"),
-                MarkdownFormat::Outdent,
-            ))
-            .child(tool(
-                "mobile-fmt-commands",
-                Lucide::SquareTerminal,
-                tr("mobile.fmt_commands"),
-                MarkdownFormat::CommandPalette,
-            ))
-            .child(tool(
-                "mobile-fmt-hide-kb",
-                Lucide::KeyboardOff,
-                tr("mobile.fmt_hide_keyboard"),
-                MarkdownFormat::HideKeyboard,
-            ))
+            .bg(theme.background)
+            .child(
+                h_flex()
+                    .id("mobile-editor-toolbar-list")
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(44.))
+                    .px_1()
+                    .rounded(px(22.))
+                    .bg(theme.sidebar)
+                    .border_1()
+                    .border_color(theme.border)
+                    .shadow_sm()
+                    .overflow_x_scroll()
+                    .items_center()
+                    .child(tool(
+                        "mobile-fmt-undo",
+                        Lucide::Undo2,
+                        tr("mobile.fmt_undo"),
+                        MarkdownFormat::Undo,
+                    ))
+                    .child(tool(
+                        "mobile-fmt-redo",
+                        Lucide::Redo2,
+                        tr("mobile.fmt_redo"),
+                        MarkdownFormat::Redo,
+                    ))
+                    .child(tool(
+                        "mobile-fmt-bold",
+                        Lucide::Bold,
+                        tr("mobile.fmt_bold"),
+                        MarkdownFormat::Bold,
+                    ))
+                    .child(tool(
+                        "mobile-fmt-italic",
+                        Lucide::Italic,
+                        tr("mobile.fmt_italic"),
+                        MarkdownFormat::Italic,
+                    ))
+                    .child(tool(
+                        "mobile-fmt-strike",
+                        Lucide::Strikethrough,
+                        tr("mobile.fmt_strike"),
+                        MarkdownFormat::Strikethrough,
+                    ))
+                    .child(tool(
+                        "mobile-fmt-code",
+                        Lucide::Code,
+                        tr("mobile.fmt_code"),
+                        MarkdownFormat::InlineCode,
+                    ))
+                    .child(tool(
+                        "mobile-fmt-heading",
+                        Lucide::Heading,
+                        tr("mobile.fmt_heading"),
+                        MarkdownFormat::Heading,
+                    ))
+                    .child(tool(
+                        "mobile-fmt-link",
+                        Lucide::Link,
+                        tr("mobile.fmt_link"),
+                        MarkdownFormat::WikiLink,
+                    ))
+                    .child(tool(
+                        "mobile-fmt-checklist",
+                        Lucide::ListTodo,
+                        tr("mobile.fmt_checklist"),
+                        MarkdownFormat::Checklist,
+                    ))
+                    .child(tool(
+                        "mobile-fmt-list",
+                        Lucide::List,
+                        tr("mobile.fmt_list"),
+                        MarkdownFormat::BulletList,
+                    ))
+                    .child(tool(
+                        "mobile-fmt-numbered",
+                        Lucide::ListOrdered,
+                        tr("mobile.fmt_numbered_list"),
+                        MarkdownFormat::NumberedList,
+                    ))
+                    .child(tool(
+                        "mobile-fmt-quote",
+                        Lucide::Quote,
+                        tr("mobile.fmt_quote"),
+                        MarkdownFormat::Quote,
+                    ))
+                    .child(tool(
+                        "mobile-fmt-indent",
+                        Lucide::ListIndentIncrease,
+                        tr("mobile.fmt_indent"),
+                        MarkdownFormat::Indent,
+                    ))
+                    .child(tool(
+                        "mobile-fmt-outdent",
+                        Lucide::ListIndentDecrease,
+                        tr("mobile.fmt_outdent"),
+                        MarkdownFormat::Outdent,
+                    ))
+                    .child(tool(
+                        "mobile-fmt-commands",
+                        Lucide::SquareTerminal,
+                        tr("mobile.fmt_commands"),
+                        MarkdownFormat::CommandPalette,
+                    )),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(44.))
+                    .h(px(44.))
+                    .rounded_full()
+                    .bg(theme.sidebar)
+                    .border_1()
+                    .border_color(theme.border)
+                    .shadow_sm()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(tool(
+                        "mobile-fmt-hide-kb",
+                        Lucide::KeyboardOff,
+                        tr("mobile.fmt_hide_keyboard"),
+                        MarkdownFormat::HideKeyboard,
+                    )),
+            )
             .into_any_element()
     }
 
