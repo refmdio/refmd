@@ -63,6 +63,32 @@ fn the_mermaid_plugin_renders_sanitizable_svg() {
     let clean = sanitize_svg(svg).unwrap();
     assert!(clean.contains("Alice"));
     eprintln!("rendered in {:?}, {} bytes", started.elapsed(), clean.len());
+    let custom_dark = instance
+        .request(
+            "render",
+            json!({
+                "source": "flowchart LR\n  A[Start] --> B[End]",
+                "theme": {
+                    "mode": "dark",
+                    "colors": {
+                        "background": "#1e1e2e",
+                        "foreground": "#cdd6f4",
+                        "muted": "#a6adc8",
+                        "accent": "#89b4fa",
+                        "border": "#45475a"
+                    }
+                }
+            }),
+            vec![],
+            Duration::from_secs(5),
+        )
+        .unwrap();
+    let dark_clean = sanitize_svg(custom_dark["svg"].as_str().unwrap()).unwrap();
+    assert!(dark_clean.contains("Start"));
+    assert!(
+        dark_clean.contains("#cdd6f4") || dark_clean.contains("rgb(205, 214, 244)"),
+        "expected custom dark foreground after sanitization"
+    );
     assert!(
         instance
             .request(
@@ -96,6 +122,26 @@ fn the_math_plugin_renders_formulas() {
         .unwrap();
     let clean = sanitize_svg(result["svg"].as_str().unwrap()).unwrap();
     assert!(clean.contains("<path"));
+    let dark = instance
+        .request(
+            "render",
+            json!({
+                "source": r"\frac{a}{b} + \color{#ff0000}{x}",
+                "theme": {
+                    "mode": "dark",
+                    "colors": {
+                        "background": "#1e1e2e",
+                        "foreground": "#a6e3a1"
+                    }
+                }
+            }),
+            vec![],
+            Duration::from_secs(5),
+        )
+        .unwrap();
+    let dark_clean = sanitize_svg(dark["svg"].as_str().unwrap()).unwrap();
+    assert!(dark_clean.contains("rgb(166,227,161)"));
+    assert!(dark_clean.contains("rgb(255,0,0)"));
 }
 
 #[test]

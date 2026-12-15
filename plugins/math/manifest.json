@@ -10,7 +10,9 @@
   "contributes": {
     "renderers": [
       { "language": "math" },
-      { "language": "latex" }
+      { "language": "latex" },
+      { "language": "tex" },
+      { "language": "katex" }
     ]
   }
 }

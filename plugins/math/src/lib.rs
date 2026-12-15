@@ -10,7 +10,8 @@ use ab_glyph::{Font, FontRef, OutlineCurve};
 use ratex_font::{FontId, katex_ttf_glyph_char};
 use ratex_layout::{LayoutOptions, layout, to_display_list, validate_layout};
 use ratex_parser::parser::parse;
-use ratex_svg::{SvgOptions, render_to_svg};
+use ratex_svg::{SvgColorSyntax, SvgOptions, render_to_svg_with_color_syntax};
+use ratex_types::color::Color;
 use ratex_types::display_item::{DisplayItem, DisplayList};
 use refmd_plugin_sdk::{Error, Plugin, params};
 use serde::Deserialize;
@@ -33,6 +34,27 @@ pub struct Math {
 #[derive(Deserialize)]
 struct RenderParams {
     source: String,
+    /// The client's theme (docs/plugins.md, section 5.12), or the mode alone
+    /// as clients before it sent it.
+    #[serde(default)]
+    theme: Value,
+}
+
+/// Default foreground color for dark themes when `colors.foreground` is absent.
+const DARK_FALLBACK_HEX: &str = "#f4f4f5";
+
+/// Resolves the formula's default ink color from the client's theme.
+fn foreground_color(theme: &Value) -> Color {
+    if let Some(hex) = theme["colors"]["foreground"].as_str()
+        && let Some(color) = Color::from_hex(hex.trim())
+    {
+        return color;
+    }
+    if theme == "dark" || theme["mode"] == "dark" {
+        Color::from_hex(DARK_FALLBACK_HEX).unwrap_or(Color::WHITE)
+    } else {
+        Color::BLACK
+    }
 }
 
 impl Plugin for Math {
@@ -41,7 +63,8 @@ impl Plugin for Math {
             "plugin.activate" => Ok(Value::Null),
             "render" => {
                 let request: RenderParams = params(request)?;
-                Ok(json!({ "svg": self.fonts.render(&request.source)? }))
+                let foreground = foreground_color(&request.theme);
+                Ok(json!({ "svg": self.fonts.render_with_color(&request.source, foreground)? }))
             }
             other => Err(Error::new("not_found", other)),
         }
@@ -71,10 +94,17 @@ impl Fonts {
             .as_ref()
     }
 
-    /// Renders a LaTeX formula to SVG.
+    /// Renders a LaTeX formula to SVG using the default black ink.
     pub fn render(&mut self, source: &str) -> Result<String, Error> {
+        self.render_with_color(source, Color::BLACK)
+    }
+
+    /// Renders a LaTeX formula to SVG using `foreground` as the default ink color.
+    /// Explicit `\color{...}` commands in `source` override this color.
+    pub fn render_with_color(&mut self, source: &str, foreground: Color) -> Result<String, Error> {
         let ast = parse(source).map_err(|error| Error::invalid(error.to_string()))?;
-        let layout_box = layout(&ast, &LayoutOptions::default());
+        let layout_options = LayoutOptions::default().with_color(foreground);
+        let layout_box = layout(&ast, &layout_options);
         validate_layout(&layout_box).map_err(Error::invalid)?;
         let list = to_display_list(&layout_box);
 
@@ -89,12 +119,13 @@ impl Fonts {
             padding: PADDING,
             ..SvgOptions::default()
         };
-        let mut svg = render_to_svg(
+        let mut svg = render_to_svg_with_color_syntax(
             &DisplayList {
                 items: others,
                 ..list.clone()
             },
             &options,
+            SvgColorSyntax::Rgb,
         );
         let mut paths = String::new();
         for glyph in glyphs {
@@ -178,7 +209,15 @@ impl Fonts {
             (color.g * 255.0).round() as u8,
             (color.b * 255.0).round() as u8
         );
-        let _ = write!(out, r#"<path d="{d}" fill="{fill}"/>"#);
+        if color.a < 0.999 {
+            let _ = write!(
+                out,
+                r#"<path d="{d}" fill="{fill}" fill-opacity="{:.3}"/>"#,
+                color.a
+            );
+        } else {
+            let _ = write!(out, r#"<path d="{d}" fill="{fill}"/>"#);
+        }
     }
 }
 
@@ -199,5 +238,67 @@ mod tests {
         assert!(svg.matches("<path").count() > 10, "{svg}");
         assert!(!svg.contains("<text"), "glyphs are outlines");
         assert!(render(r"\frac{a}{").is_err());
+    }
+
+    #[test]
+    fn formulas_follow_light_dark_and_custom_theme_foreground() {
+        let mut math = Math::default();
+        let light = math
+            .handle(
+                "render",
+                json!({
+                    "language": "math",
+                    "source": r"\frac{a}{b}",
+                    "theme": { "mode": "light" }
+                }),
+            )
+            .unwrap()["svg"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(light.contains("rgb(0,0,0)"), "{light}");
+
+        let dark_fallback = math
+            .handle(
+                "render",
+                json!({
+                    "language": "math",
+                    "source": r"\frac{a}{b}",
+                    "theme": { "mode": "dark" }
+                }),
+            )
+            .unwrap()["svg"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(
+            dark_fallback.contains("rgb(244,244,245)"),
+            "{dark_fallback}"
+        );
+        assert!(!dark_fallback.contains("rgb(0,0,0)"), "{dark_fallback}");
+
+        let custom = math
+            .handle(
+                "render",
+                json!({
+                    "language": "math",
+                    "source": r"\frac{a}{b} + \color{#ff0000}{x}",
+                    "theme": {
+                        "mode": "dark",
+                        "colors": {
+                            "background": "#1e1e2e",
+                            "foreground": "#a6e3a1"
+                        }
+                    }
+                }),
+            )
+            .unwrap()["svg"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        // Both outlined glyphs and fraction bar use the custom foreground.
+        assert!(custom.contains("rgb(166,227,161)"), "{custom}");
+        // Explicit \color override inside the formula is preserved.
+        assert!(custom.contains("rgb(255,0,0)"), "{custom}");
     }
 }
