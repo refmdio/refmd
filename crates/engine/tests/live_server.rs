@@ -688,7 +688,7 @@ async fn socket_token(server: &str, cookie: &str) -> String {
         .unwrap()
         .join("/api/socket-token")
         .unwrap();
-    let (status, _, body) = raw_request(&url, cookie, "POST", Some("")).await;
+    let (status, _, body) = raw_request(&url, cookie, "POST", None).await;
     assert_eq!(status, 200, "a socket token: {body}");
     let answer: serde_json::Value = serde_json::from_str(&body).unwrap();
     answer["token"].as_str().unwrap().to_owned()
@@ -750,8 +750,13 @@ async fn raw_request(
         Some(query) => format!("{}?{query}", url.path()),
         None => url.path().to_owned(),
     };
+    let content_type_header = if form.is_some() {
+        "Content-Type: application/x-www-form-urlencoded\r\n"
+    } else {
+        ""
+    };
     let request = format!(
-        "{method} {target} HTTP/1.1\r\nHost: {host}:{port}\r\nCookie: {cookie}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        "{method} {target} HTTP/1.1\r\nHost: {host}:{port}\r\nCookie: {cookie}\r\n{content_type_header}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
     let mut raw = Vec::new();
