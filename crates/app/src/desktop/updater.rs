@@ -15,7 +15,6 @@ use gpui_kit::component::{Disableable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde::Deserialize;
-use sha2::{Digest as _, Sha256};
 
 use crate::i18n::{tr, tr_with};
 use crate::shared::settings_view::setting_row;
@@ -345,52 +344,12 @@ fn update_cache_dir(tag: &str) -> PathBuf {
     base.join("refmd").join("updates").join(safe_tag)
 }
 
-pub(super) fn fetch_https(initial_url: &str, accept: &str) -> Result<Vec<u8>, String> {
-    let mut url: url::Url = initial_url
-        .parse()
-        .map_err(|_| "invalid release URL".to_owned())?;
-    for _ in 0..5 {
-        let response =
-            refmd_engine::session::run_blocking(super::fetch::fetch(super::fetch::FetchRequest {
-                method: "GET".into(),
-                url: url.clone(),
-                headers: vec![
-                    ("Accept".into(), accept.into()),
-                    ("User-Agent".into(), USER_AGENT.into()),
-                ],
-                body: Vec::new(),
-            }))
-            .map_err(|e| e.to_string())?
-            .map_err(|e| e.to_string())?;
-        if matches!(response.status, 301 | 302 | 303 | 307 | 308) {
-            let location = response
-                .header("location")
-                .ok_or_else(|| format!("HTTP {} without Location", response.status))?;
-            let next = url
-                .join(location)
-                .map_err(|_| "invalid redirect URL".to_owned())?;
-            if next.scheme() != "https" {
-                return Err("refusing non-HTTPS redirect".to_owned());
-            }
-            url = next;
-            continue;
-        }
-        if response.status != 200 {
-            return Err(format!("HTTP {}", response.status));
-        }
-        return Ok(response.body);
-    }
-    Err("too many redirects".to_owned())
+fn fetch_https(initial_url: &str, accept: &str) -> Result<Vec<u8>, String> {
+    refmd_engine::session::http::fetch_https_bytes(initial_url, accept, USER_AGENT)
 }
 
-pub(super) fn sha256_hex(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
-    let mut hex = String::with_capacity(digest.len() * 2);
-    for byte in digest {
-        use std::fmt::Write as _;
-        let _ = write!(hex, "{byte:02x}");
-    }
-    hex
+fn sha256_hex(bytes: &[u8]) -> String {
+    crate::shared::text::sha256_hex(bytes)
 }
 
 /// Compares a GitHub release tag against the running package version and build SHA.

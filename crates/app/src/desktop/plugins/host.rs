@@ -8,10 +8,10 @@ use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
-use crate::desktop::fetch::{FetchRequest, MAX_BODY, fetch};
 use base64ct::{Base64, Encoding as _};
 use futures::channel::mpsc::UnboundedSender;
 use refmd_engine::plugin_host::{HostError, PluginScope};
+use refmd_engine::session::http::{FetchRequest, MAX_FETCH_BODY as MAX_BODY, fetch};
 use refmd_engine::{Engine, Id};
 use refmd_plugins::PluginError;
 use refmd_plugins::dispatch::Services;

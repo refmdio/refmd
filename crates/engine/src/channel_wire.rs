@@ -2,7 +2,6 @@
 //! shared by both the native (`client`, `session::sync`) and web worker
 //! (`web::channel`, `web::session`) synchronization stacks.
 
-#[cfg(not(target_arch = "wasm32"))]
 use std::time::Duration;
 
 use base64ct::{Base64UrlUnpadded, Encoding as _};
@@ -22,7 +21,6 @@ pub const RETRYABLE: [&str; 3] = ["pending", "quota", "rate_limited"];
 pub const CONFLICT: &str = "conflict";
 
 /// Delays between attempts to connect.
-#[cfg(not(target_arch = "wasm32"))]
 pub const RETRY_DELAYS: [Duration; 6] = [
     Duration::from_secs(1),
     Duration::from_secs(2),

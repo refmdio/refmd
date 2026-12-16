@@ -353,23 +353,35 @@ impl From<JsValue> for TokenError {
     }
 }
 
-/// A share link's level and expiry, which the guest certificate states.
-pub struct LinkInfo {
-    pub level: crate::ShareLevel,
-    pub expires: Option<u64>,
+pub use crate::api_client::LinkInfo;
+
+/// Browser unauthenticated transport for public guest endpoints.
+struct PublicWebTransport;
+
+impl ApiTransport for PublicWebTransport {
+    type Error = TokenError;
+
+    async fn request(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<(&str, &[u8])>,
+    ) -> Result<RawResponse, TokenError> {
+        let reply = send(method, path, body).await?;
+        Ok(RawResponse {
+            status: reply.status,
+            body: reply.body,
+        })
+    }
 }
 
 /// Why a share link cannot be opened.
-fn link_error(reply: &Reply) -> String {
+fn link_error(reply: &RawResponse) -> String {
     let json = reply.json();
     if json.as_ref().and_then(|j| j["error"].as_str()) == Some("registered") {
         return "This browser's access to the link can't be renewed. Open the link in a new private window to join again.".to_owned();
     }
     crate::channel_wire::format_link_error(reply.status, json.as_ref())
-}
-
-fn guest_body(workspace: Id, link: Id, access_token: &[u8; 32]) -> serde_json::Value {
-    crate::channel_wire::guest_body(workspace, link, access_token)
 }
 
 /// Asks for a share link's level and expiry (sync, section 9.1).
@@ -378,21 +390,14 @@ pub async fn link_info(
     link: Id,
     access_token: &[u8; 32],
 ) -> Result<LinkInfo, String> {
-    let body = guest_body(workspace, link, access_token).to_string();
-    let reply = send(
-        "POST",
-        "/api/guests/link",
-        Some(("application/json", body.as_bytes())),
+    api_client::link_info(
+        &PublicWebTransport,
+        workspace,
+        link,
+        access_token,
+        link_error,
     )
     .await
-    .map_err(|error| error.to_string())?;
-    if reply.status != 200 {
-        return Err(link_error(&reply));
-    }
-    let json = reply.json().ok_or_else(|| link_error(&reply))?;
-    let (level, expires) =
-        crate::channel_wire::parse_link_info(&json).ok_or_else(|| link_error(&reply))?;
-    Ok(LinkInfo { level, expires })
 }
 
 /// Registers a guest certificate with a share link and returns the guest
@@ -405,32 +410,16 @@ pub async fn register_guest(
     certificate: &[u8],
     renewal: &[u8],
 ) -> Result<Zeroizing<String>, String> {
-    let body = crate::channel_wire::register_guest_body(
+    api_client::register_guest(
+        &PublicWebTransport,
         workspace,
         link,
         access_token,
         certificate,
         renewal,
-    )
-    .to_string();
-    let reply = send(
-        "POST",
-        "/api/guests",
-        Some(("application/json", body.as_bytes())),
+        link_error,
     )
     .await
-    .map_err(|error| error.to_string())?;
-    if reply.status != 200 {
-        return Err(link_error(&reply));
-    }
-    reply
-        .json()
-        .and_then(|json| {
-            json["token"]
-                .as_str()
-                .map(|token| Zeroizing::new(token.to_owned()))
-        })
-        .ok_or_else(|| link_error(&reply))
 }
 
 /// The URL of the server's guest socket.

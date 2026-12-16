@@ -16,13 +16,14 @@ use wasm_bindgen_futures::spawn_local;
 use super::channel::{
     Client, ClientError, JoinedScope, ScopeEvent, Sent, SharedEngine, TokenLoader,
 };
-use super::http::{self, TokenError};
-use super::messages::{Status, encode_id};
+use super::http::{self, TokenError, WebTransport, map_web_ui_error};
+use super::messages::Status;
 use super::presence::WebPresence;
-use crate::{AcceptedInvitation, Changes, Enrolling, Error, Scope, outbox};
+use crate::api_client::{self, EngineAccess, WorkflowError};
+use crate::sync_driver::{self, SyncHost};
+use crate::{AcceptedInvitation, Changes, Enrolling, EnrollmentPrompt, Error, Scope};
 
 use super::offline::{NetworkChange, network_change, retry_delay};
-use crate::channel_wire::{CONFLICT, RETRYABLE};
 
 thread_local! {
     /// What the page last said of the network, which it hears of even where
@@ -404,12 +405,17 @@ async fn joined_loop(
     claiming: bool,
 ) -> Result<Exit, SyncError> {
     let (sender, mut events) = mpsc::unbounded();
+    let host = WebHost {
+        context,
+        client,
+        sender: &sender,
+    };
     let mut joined: Joined = BTreeMap::new();
     let account = Scope::Account(context.account);
     let account_channel = client.join(account, sender.clone()).await?;
     let listed = account_channel.workspaces();
     joined.insert(account, account_channel);
-    flush_scope(context, client, &joined, account).await?;
+    sync_driver::flush_scope(&host, &joined, account).await?;
     if claiming {
         // The first stored submission binds the account to the user; only a
         // socket token issued after that carries it.
@@ -430,7 +436,7 @@ async fn joined_loop(
     // scope; waiting for enrollment would find it enrolled and reconnect
     // without end.
     if !context.with(|engine| Ok(engine.is_full_device()? || engine.is_restricted_device()?))? {
-        return enroll(context, signals, client, &joined, &mut events).await;
+        return enroll(&host, signals, &joined, &mut events).await;
     }
 
     let scope = context.with(|engine| Ok(engine.scope_workspaces()))?;
@@ -440,9 +446,9 @@ async fn joined_loop(
         workspaces.retain(|workspace| scope.contains(workspace));
     }
     for workspace in workspaces {
-        join_workspace(context, client, &mut joined, &sender, workspace).await;
+        sync_driver::join_workspace(&host, &mut joined, workspace).await;
     }
-    flush_all(context, client, &mut joined, &sender).await?;
+    sync_driver::flush_all(&host, &mut joined).await?;
 
     let mut status = client.status_changes();
     let mut was_connected = true;
@@ -464,7 +470,7 @@ async fn joined_loop(
     loop {
         if catching_up.as_ref().is_some_and(BTreeSet::is_empty) {
             catching_up = None;
-            flush_all(context, client, &mut joined, &sender).await?;
+            sync_driver::flush_all(&host, &mut joined).await?;
             context.emit(SessionEvent::CaughtUp);
         }
         futures::select! {
@@ -481,8 +487,8 @@ async fn joined_loop(
                 }
             }
             _ = signals.wake.next() => {
-                flush_all(context, client, &mut joined, &sender).await?;
-                fetch_opened(context, client, &joined).await?;
+                sync_driver::flush_all(&host, &mut joined).await?;
+                sync_driver::fetch_opened(&host, &joined).await?;
                 index_after = INDEX_IDLE;
             }
             () = gloo_timers::future::sleep(index_after).fuse() => {
@@ -503,7 +509,7 @@ async fn joined_loop(
                 {
                     waiting.remove(&scope);
                 }
-                handle(context, client, &mut joined, &sender, scope, event).await?;
+                sync_driver::handle(&host, &mut joined, scope, event).await?;
                 if matches!(scope, Scope::Account(_))
                     && context.with(|engine| engine.is_this_device_revoked())?
                 {
@@ -523,7 +529,7 @@ async fn joined_loop(
                         was_connected = true;
                         catching_up = Some(joined.keys().copied().collect());
                         context.status(Status::Online);
-                        flush_all(context, client, &mut joined, &sender).await?;
+                        sync_driver::flush_all(&host, &mut joined).await?;
                     }
                     Some(SocketStatus::Connected) => {}
                     _ => {
@@ -538,45 +544,19 @@ async fn joined_loop(
     }
 }
 
-/// Fetches the documents opened before the catch-up reached them, one
-/// resource request at a time (sync, section 4.3).
-async fn fetch_opened(
-    context: &Context,
-    client: &Client,
-    joined: &Joined,
-) -> Result<(), SyncError> {
-    // Each stays requested, and shown as loading, until its fetch ends.
-    let requested: Vec<(Id, Id)> = context.fetch.borrow().iter().copied().collect();
-    for (workspace, resource) in requested {
-        let mut changes = Changes::default();
-        if let Some(channel) = joined.get(&Scope::Workspace(workspace))
-            && !context.with(|engine| engine.holds_document(workspace, resource))?
-        {
-            // A failed request is made again when the document is opened
-            // again.
-            if let Ok(fetched) = client.fetch_resource(channel, resource).await {
-                changes = fetched;
-            }
-        }
-        context.fetch.borrow_mut().remove(&(workspace, resource));
-        changes.documents.insert((workspace, resource));
-        context.changed(changes);
-    }
-    Ok(())
-}
-
 /// How long nothing happens before documents are indexed for search.
 const INDEX_IDLE: Duration = Duration::from_secs(1);
 
 /// Waits on the account channel until another device adds this browser, or
 /// the recovery key does, then reconnects to join the account's workspaces.
 async fn enroll(
-    context: &Context,
+    host: &WebHost<'_>,
     signals: &mut Signals,
-    client: &Client,
     joined: &Joined,
     events: &mut mpsc::UnboundedReceiver<(Scope, ScopeEvent)>,
 ) -> Result<Exit, SyncError> {
+    let context = host.context;
+    let client = host.client;
     let account = Scope::Account(context.account);
     let mut shown = None;
     let mut status = client.status_changes();
@@ -589,7 +569,7 @@ async fn enroll(
             }
             progress => Ok(progress),
         })?;
-        flush_scope(context, client, joined, account).await?;
+        sync_driver::flush_scope(host, joined, account).await?;
         if shown.as_ref() != Some(&progress) {
             context.emit(SessionEvent::Enrollment(progress.clone()));
             shown = Some(progress.clone());
@@ -632,24 +612,6 @@ async fn enroll(
     }
 }
 
-/// On a full device: answers new requests to join the account at once, and
-/// shows the requests the user may approve (sync, section 11.2).
-async fn enrollment_prompts(
-    context: &Context,
-    client: &Client,
-    joined: &Joined,
-) -> Result<(), SyncError> {
-    if !context.with(|engine| engine.is_full_device())? {
-        return Ok(());
-    }
-    if context.with(|engine| engine.answer_enrollment_requests(now()))? {
-        flush_scope(context, client, joined, Scope::Account(context.account)).await?;
-    }
-    let prompts = context.with(|engine| engine.enrollment_prompts(now()))?;
-    context.emit(SessionEvent::EnrollmentPrompts(prompts));
-    Ok(())
-}
-
 /// How this browser describes itself in a request to join the account.
 pub fn browser_description() -> String {
     let agent = js_sys::global()
@@ -660,318 +622,13 @@ pub fn browser_description() -> String {
     crate::browser_description(&agent)
 }
 
-async fn join_workspace(
-    context: &Context,
-    client: &Client,
-    joined: &mut Joined,
-    sender: &Events,
-    workspace: Id,
-) {
-    let scope = Scope::Workspace(workspace);
-    if joined.contains_key(&scope) {
-        return;
+impl EngineAccess for SharedEngine {
+    fn with_engine<R>(
+        &self,
+        body: impl FnOnce(&mut crate::Engine) -> Result<R, Error>,
+    ) -> Result<R, Error> {
+        body(&mut self.borrow_mut())
     }
-    // A restricted device works only in the workspaces of its scope.
-    if !context.engine.borrow().works_in(workspace) {
-        return;
-    }
-    match client.join(scope, sender.clone()).await {
-        Ok(channel) => {
-            joined.insert(scope, channel);
-        }
-        Err(_) => {
-            // The account is not a member, or the workspace was deleted.
-            context.changed(Changes {
-                workspaces: BTreeSet::from([workspace]),
-                ..Changes::default()
-            });
-        }
-    }
-}
-
-/// Sends the outbox of every scope that has one, joining scopes first, then
-/// settled invitations, attachment chunks, and requests about resources.
-async fn flush_all(
-    context: &Context,
-    client: &Client,
-    joined: &mut Joined,
-    sender: &Events,
-) -> Result<(), SyncError> {
-    let scopes = context.with(|engine| engine.scopes_with_outbox())?;
-    for scope in scopes {
-        if let Scope::Workspace(workspace) = scope {
-            join_workspace(context, client, joined, sender, workspace).await;
-        }
-        flush_scope(context, client, joined, scope).await?;
-    }
-    flush_dismissals(context, client, joined).await?;
-    upload_chunks(context, client, joined).await?;
-    // Requests about resources follow the changes they describe.
-    let requests = context.with(|engine| engine.pending_requests())?;
-    for request in requests {
-        let scope = Scope::Workspace(request.workspace);
-        if context.with(|engine| engine.has_outbox(scope))? {
-            continue;
-        }
-        let Some(channel) = joined.get(&scope) else {
-            continue;
-        };
-        let Some(operation) = request.operation() else {
-            context.with(|engine| engine.remove_request(request.id))?;
-            continue;
-        };
-        // A fresh signature for every attempt: the server accepts each
-        // request once, within minutes of its time (wire format, 8.8).
-        let signed = context.with(|engine| {
-            engine.sign_server_request(request.workspace, request.resource, operation, None, now())
-        })?;
-        match client
-            .resource_request(channel, &request.event, &signed)
-            .await?
-        {
-            // The state the request refers to is not stored yet; sent again
-            // later.
-            Err(reason) if reason == "pending" => continue,
-            Err(reason) => {
-                context.with(|engine| engine.remove_request(request.id))?;
-                context.emit(SessionEvent::Rejected(format!(
-                    "the server refused to {} a document ({reason})",
-                    request.event
-                )));
-            }
-            Ok(()) => {
-                context.with(|engine| {
-                    engine.remove_request(request.id)?;
-                    if request.event == "purge" {
-                        engine.record_audit(
-                            request.workspace,
-                            refmd_protocol::content::AuditOperation::Purge,
-                            request.resource,
-                            now(),
-                        )?;
-                        engine.forget_document(request.workspace, request.resource)?;
-                    }
-                    Ok(())
-                })?;
-                if request.event == "purge" {
-                    context.changed(Changes {
-                        workspaces: BTreeSet::from([request.workspace]),
-                        ..Changes::default()
-                    });
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
-async fn flush_scope(
-    context: &Context,
-    client: &Client,
-    joined: &Joined,
-    scope: Scope,
-) -> Result<(), SyncError> {
-    let Some(channel) = joined.get(&scope) else {
-        return Ok(());
-    };
-    if let Scope::Workspace(workspace) = scope {
-        let rebuilt = context.with(|engine| engine.rebuild_stale(workspace, now()))?;
-        for result in rebuilt {
-            if let crate::Rebuilt::Dropped(reason) = result {
-                context.emit(SessionEvent::Rejected(reason));
-            }
-        }
-    }
-    let sent = client.flush(channel).await?;
-    if let Some(Sent::Rejected(reason)) = sent.last() {
-        if reason == CONFLICT {
-            // Kept; built again after the entries that took its place arrive.
-            return Ok(());
-        }
-        if !RETRYABLE.contains(&reason.as_str()) {
-            // A change the server will never accept would block every later
-            // one; it is dropped and reported.
-            let engine = context.engine.borrow();
-            if let Some(first) = outbox::pending(engine.store().connection(), scope)?.first() {
-                outbox::remove(engine.store().connection(), first.id)?;
-            }
-        }
-        context.emit(SessionEvent::Rejected(reason.clone()));
-    }
-    Ok(())
-}
-
-async fn handle(
-    context: &Context,
-    client: &Client,
-    joined: &mut Joined,
-    sender: &Events,
-    scope: Scope,
-    event: ScopeEvent,
-) -> Result<(), SyncError> {
-    match event {
-        ScopeEvent::Ingested(mut changes) => {
-            // Workspaces this browser lost are deleted; their channels are
-            // left (storage, section 7).
-            for workspace in &changes.removed {
-                if let Some(channel) = joined.remove(&Scope::Workspace(*workspace)) {
-                    let _ = client.leave(channel).await;
-                }
-            }
-            let lost = matches!(scope, Scope::Workspace(workspace) if changes.removed.contains(&workspace));
-            // Another device removed a device and sent this one new keys.
-            if matches!(scope, Scope::Account(_))
-                && (changes.account_messages || !changes.accounts.is_empty())
-                && context.with(|engine| engine.receive_rotated_secrets())?
-            {
-                changes.accounts.insert(context.account);
-            }
-            // Keys for this account's devices with limited access, delivered
-            // by a full device and taken by the limited one; it can check
-            // them only once it has the workspace's records.
-            if context.with(|engine| engine.receive_scoped_keys(&mut changes))? {
-                changes.accounts.insert(context.account);
-            }
-            // A device with limited access given more workspaces joins them.
-            if matches!(scope, Scope::Account(_)) && !changes.accounts.is_empty() {
-                let scope_workspaces =
-                    context.with(|engine| Ok(engine.scope_workspaces().unwrap_or_default()))?;
-                for workspace in scope_workspaces {
-                    join_workspace(context, client, joined, sender, workspace).await;
-                }
-            }
-            if changes.is_live_doc_only(scope, lost) {
-                // Deliver live document edits to the UI immediately before
-                // running background workspace maintenance.
-                context.changed(changes.clone());
-                if let Scope::Workspace(workspace) = scope {
-                    context.with(|engine| engine.wrap_uncovered(workspace, now()))?;
-                    if context.with(|engine| engine.has_outbox(scope))? {
-                        flush_scope(context, client, joined, scope).await?;
-                    }
-                }
-                return Ok(());
-            }
-            if let Scope::Workspace(workspace) = scope
-                && !lost
-            {
-                changes.extend(fetch_missing_accounts(context, client, joined, workspace).await?);
-                context.with(|engine| engine.maintain_workspace(workspace, now()))?;
-                // A change refused for a conflict can be built again now.
-                if context.with(|engine| engine.has_outbox(scope))? {
-                    flush_scope(context, client, joined, scope).await?;
-                }
-            }
-            // New keys, or a device with limited access that another device
-            // certified: this full device delivers their keys.
-            if context.with(|engine| engine.deliver_scoped_keys(now()))? {
-                flush_scope(context, client, joined, Scope::Account(context.account)).await?;
-            }
-            if matches!(scope, Scope::Account(_)) {
-                enrollment_prompts(context, client, joined).await?;
-            }
-            context.changed(changes);
-        }
-        ScopeEvent::CaughtUp => {
-            if let Scope::Workspace(workspace) = scope {
-                let changes = refresh_principals(context, client, joined, workspace).await?;
-                context.changed(changes);
-                if context.with(|engine| engine.upgrade_workspace_if_ready(workspace, now()))? {
-                    flush_scope(context, client, joined, scope).await?;
-                }
-            } else {
-                enrollment_prompts(context, client, joined).await?;
-                let backfilled = context.with(|engine| engine.backfill_synced_preferences())?;
-                if backfilled {
-                    flush_scope(context, client, joined, Scope::Account(context.account)).await?;
-                }
-            }
-        }
-        ScopeEvent::EnrollmentExpired => enrollment_prompts(context, client, joined).await?,
-        ScopeEvent::DevicesOnline(full) => context.emit(SessionEvent::DevicesOnline(full)),
-        ScopeEvent::Workspaces(list) => {
-            for workspace in list {
-                join_workspace(context, client, joined, sender, workspace).await;
-            }
-        }
-        ScopeEvent::AccountRecords(mut changes) => {
-            let workspaces: Vec<Id> = joined
-                .keys()
-                .filter_map(|scope| match scope {
-                    Scope::Workspace(workspace) => Some(*workspace),
-                    Scope::Account(_) => None,
-                })
-                .collect();
-            for workspace in workspaces {
-                changes.extend(context.with(|engine| engine.retry_pending(workspace))?);
-            }
-            context.changed(changes);
-        }
-        ScopeEvent::InvitationAccepted {
-            email,
-            account,
-            workspace,
-            invitation,
-        } => {
-            if let Some(invitation) =
-                accepted_invitation(context, &email, account, workspace, invitation).await?
-            {
-                context.emit(SessionEvent::InvitationAccepted(invitation));
-                flush_all(context, client, joined, sender).await?;
-            }
-            flush_dismissals(context, client, joined).await?;
-        }
-        ScopeEvent::InvitationsWaiting(count) => {
-            if context.with(|engine| engine.set_waiting_invitations(count))? {
-                context.changed(Changes {
-                    account_messages: true,
-                    ..Changes::default()
-                });
-            }
-        }
-        ScopeEvent::TrashState(marks) => {
-            if let Scope::Workspace(workspace) = scope {
-                let restored = context.with(|engine| engine.reconcile_trash(workspace, &marks))?;
-                for (resource, by) in restored {
-                    let (title, name) = context.with(|engine| {
-                        let title = engine
-                            .all_documents(workspace)?
-                            .into_iter()
-                            .find(|document| document.resource == resource)
-                            .map(|document| document.title)
-                            .unwrap_or_default();
-                        let name = engine
-                            .person_name(by)
-                            .unwrap_or_else(|| format!("the account {}", encode_id(&by)));
-                        Ok((title, name))
-                    })?;
-                    context.emit(SessionEvent::Warning(format!(
-                        "The server marked “{title}” as in the trash without a signed change; \
-                         this browser restored it. The server names {name} as having done it."
-                    )));
-                }
-                flush_all(context, client, joined, sender).await?;
-            }
-        }
-        ScopeEvent::FederatedInviteReceived(workspace) => {
-            context.changed(Changes {
-                workspaces: BTreeSet::from([workspace]),
-                ..Changes::default()
-            });
-        }
-        ScopeEvent::Closed => {
-            if let Scope::Workspace(workspace) = scope {
-                if let Some(channel) = joined.remove(&scope) {
-                    let _ = client.leave(channel).await;
-                }
-                context.changed(Changes {
-                    workspaces: BTreeSet::from([workspace]),
-                    ..Changes::default()
-                });
-            }
-        }
-    }
-    Ok(())
 }
 
 /// Looks up the account of an email address for adding it to `workspace`,
@@ -982,162 +639,150 @@ pub async fn verified_account(
     email: &str,
     workspace: Id,
 ) -> Result<Option<Id>, String> {
-    let Some((account, batch)) = http::lookup_account(email, workspace)
+    api_client::lookup_verified_account(&WebTransport, engine, email, workspace)
         .await
-        .map_err(|error| error.to_string())?
-    else {
-        return Ok(None);
-    };
-    let mut engine = engine.borrow_mut();
-    for stored in &batch.objects {
-        if let Ok(refmd_protocol::sync::AnyObject::AccountRecord(record)) = stored.object.parse() {
-            engine
-                .add_account_record(account, &record)
-                .map_err(|error| error.to_string())?;
-        }
-    }
-    if engine.account_log(&account).is_none() {
-        return Err(Error::Refused("account log").to_string());
-    }
-    Ok(Some(account))
+        .map_err(|error| match error {
+            WorkflowError::Api(err) => map_web_ui_error(err),
+            WorkflowError::Engine(err) => err.to_string(),
+            WorkflowError::Invalid(msg) => msg.to_owned(),
+        })
 }
 
-/// Acts on an invitation whose address belongs to an account now: adds the
-/// account with the signed role if this device may add members, or tells the
-/// server the invitation is done (sync, section 11.3). Returns the added
-/// invitation. The account the server names is trusted on first use (threat
-/// model, N8); the invitation and its role are checked.
-async fn accepted_invitation(
-    context: &Context,
-    email: &str,
-    account: Id,
-    workspace: Id,
-    invitation: Option<refmd_protocol::sync::Invitation>,
-) -> Result<Option<AcceptedInvitation>, SyncError> {
-    use crate::invitations::InvitationAction;
-    let Some(invitation) = invitation else {
-        return Ok(None);
-    };
-    let action = context.with(|engine| {
-        Ok(engine.invitation_action(workspace, email, account, &invitation, now()))
-    })?;
-    let role = match action {
-        InvitationAction::Add { role } => role,
-        InvitationAction::Done | InvitationAction::Drop => {
-            context.with(|engine| engine.queue_dismissal(workspace, email))?;
-            return Ok(None);
-        }
-        InvitationAction::Leave => return Ok(None),
-    };
-    let found = verified_account(&context.engine, email, workspace)
-        .await
-        .map_err(SyncError::Connection)?;
-    if found != Some(account) {
-        return Ok(None);
-    }
-    let invitation = AcceptedInvitation {
-        email: email.trim().to_lowercase(),
-        account,
-        workspace,
-    };
-    // If another device added it first, or the state changed, the next report
-    // of the invitation settles it.
-    let added = context.with(|engine| engine.add_invited(&invitation, role, now()));
-    Ok(added.ok().map(|()| invitation))
+struct WebHost<'a> {
+    context: &'a Context,
+    client: &'a Client,
+    sender: &'a Events,
 }
 
-/// Uploads the chunks of new attachments, then sends their manifests.
-async fn upload_chunks(
-    context: &Context,
-    client: &Client,
-    joined: &Joined,
-) -> Result<(), SyncError> {
-    let chunks = context.with(|engine| engine.pending_chunks())?;
-    if chunks.is_empty() {
-        return Ok(());
-    }
-    let mut manifests = BTreeSet::new();
-    for chunk in chunks {
-        http::upload_chunk(chunk.workspace, chunk.attachment, chunk.index, &chunk.bytes).await?;
-        context.with(|engine| {
-            engine.chunk_uploaded(chunk.workspace, chunk.attachment, chunk.index, now())
-        })?;
-        manifests.insert(chunk.workspace);
-    }
-    for workspace in manifests {
-        flush_scope(context, client, joined, Scope::Workspace(workspace)).await?;
-    }
-    Ok(())
-}
+impl SyncHost for WebHost<'_> {
+    type Channel = JoinedScope;
+    type Error = SyncError;
 
-/// Sends the dismissals of settled invitations on the account channel.
-async fn flush_dismissals(
-    context: &Context,
-    client: &Client,
-    joined: &Joined,
-) -> Result<(), SyncError> {
-    let Some(channel) = joined.get(&Scope::Account(context.account)) else {
-        return Ok(());
-    };
-    let dismissals = context.with(|engine| engine.pending_dismissals())?;
-    for (workspace, email) in dismissals {
-        if client
-            .dismiss_invitation(channel, &email, workspace)
+    fn account(&self) -> Id {
+        self.context.account
+    }
+
+    fn now(&self) -> u64 {
+        now()
+    }
+
+    fn device_noun(&self) -> &'static str {
+        "browser"
+    }
+
+    fn with_engine<R>(
+        &self,
+        body: impl FnOnce(&mut crate::Engine) -> Result<R, Error>,
+    ) -> Result<R, SyncError> {
+        Ok(self.context.with(body)?)
+    }
+
+    fn pending_fetches(&self) -> Result<Vec<(Id, Id)>, SyncError> {
+        Ok(self.context.fetch.borrow().iter().copied().collect())
+    }
+
+    fn finish_fetch(&self, workspace: Id, resource: Id) -> Result<(), SyncError> {
+        self.context
+            .fetch
+            .borrow_mut()
+            .remove(&(workspace, resource));
+        Ok(())
+    }
+
+    fn emit_changed(&self, changes: Changes) {
+        self.context.changed(changes);
+    }
+
+    fn emit_rejected(&self, reason: String) {
+        self.context.emit(SessionEvent::Rejected(reason));
+    }
+
+    fn emit_warning(&self, warning: String) {
+        self.context.emit(SessionEvent::Warning(warning));
+    }
+
+    fn emit_enrollment_prompts(&self, prompts: Vec<EnrollmentPrompt>) {
+        self.context.emit(SessionEvent::EnrollmentPrompts(prompts));
+    }
+
+    fn emit_devices_online(&self, full: u32) {
+        self.context.emit(SessionEvent::DevicesOnline(full));
+    }
+
+    fn emit_invitation_accepted(&self, invitation: AcceptedInvitation) {
+        self.context
+            .emit(SessionEvent::InvitationAccepted(invitation));
+    }
+
+    async fn join_scope(&self, scope: Scope) -> Result<JoinedScope, ()> {
+        self.client
+            .join(scope, self.sender.clone())
             .await
-            .is_ok()
-        {
-            context.with(|engine| engine.dismissed(workspace, &email))?;
-        }
+            .map_err(|_| ())
     }
-    Ok(())
-}
 
-/// Requests the logs of accounts that a workspace's entries name and this
-/// browser does not hold, then evaluates waiting objects again.
-async fn fetch_missing_accounts(
-    context: &Context,
-    client: &Client,
-    joined: &Joined,
-    workspace: Id,
-) -> Result<Changes, SyncError> {
-    let Some(channel) = joined.get(&Scope::Workspace(workspace)) else {
-        return Ok(Changes::default());
-    };
-    let missing = context.with(|engine| engine.missing_accounts(workspace))?;
-    let mut changes = Changes::default();
-    for account in missing {
-        if let Ok(fetched) = client.request_account_records(channel, account, 0).await {
-            changes.extend(fetched);
-        }
+    async fn leave_scope(&self, channel: JoinedScope) {
+        let _ = self.client.leave(channel).await;
     }
-    changes.extend(context.with(|engine| engine.retry_pending(workspace))?);
-    Ok(changes)
-}
 
-/// Brings the logs of a workspace's principals up to date after catching up,
-/// since records added while this browser was away are not pushed again.
-async fn refresh_principals(
-    context: &Context,
-    client: &Client,
-    joined: &Joined,
-    workspace: Id,
-) -> Result<Changes, SyncError> {
-    let mut changes = fetch_missing_accounts(context, client, joined, workspace).await?;
-    let Some(channel) = joined.get(&Scope::Workspace(workspace)) else {
-        return Ok(changes);
-    };
-    let counts = context.engine.borrow().principal_record_counts(workspace);
-    for (account, count) in counts {
-        if account == context.account {
-            continue;
-        }
-        if let Ok(fetched) = client
-            .request_account_records(channel, account, count)
+    async fn flush_channel(&self, channel: &JoinedScope) -> Result<Vec<Sent>, SyncError> {
+        Ok(self.client.flush(channel).await?)
+    }
+
+    async fn fetch_resource(&self, channel: &JoinedScope, resource: Id) -> Result<Changes, ()> {
+        self.client
+            .fetch_resource(channel, resource)
             .await
-        {
-            changes.extend(fetched);
-        }
+            .map_err(|_| ())
     }
-    changes.extend(context.with(|engine| engine.retry_pending(workspace))?);
-    Ok(changes)
+
+    async fn resource_request(
+        &self,
+        channel: &JoinedScope,
+        event: &str,
+        signed: &refmd_protocol::sync::ServerRequest,
+    ) -> Result<Result<(), String>, SyncError> {
+        Ok(self.client.resource_request(channel, event, signed).await?)
+    }
+
+    async fn dismiss_invitation(
+        &self,
+        channel: &JoinedScope,
+        email: &str,
+        workspace: Id,
+    ) -> Result<(), ()> {
+        self.client
+            .dismiss_invitation(channel, email, workspace)
+            .await
+            .map_err(|_| ())
+    }
+
+    async fn request_account_records(
+        &self,
+        channel: &JoinedScope,
+        account: Id,
+        from: u64,
+    ) -> Result<Changes, ()> {
+        self.client
+            .request_account_records(channel, account, from)
+            .await
+            .map_err(|_| ())
+    }
+
+    async fn lookup_account(&self, email: &str, workspace: Id) -> Result<Option<Id>, SyncError> {
+        verified_account(&self.context.engine, email, workspace)
+            .await
+            .map_err(SyncError::Connection)
+    }
+
+    async fn upload_chunk(
+        &self,
+        workspace: Id,
+        attachment: Id,
+        index: u32,
+        bytes: &[u8],
+    ) -> Result<(), SyncError> {
+        http::upload_chunk(workspace, attachment, index, bytes).await?;
+        Ok(())
+    }
 }

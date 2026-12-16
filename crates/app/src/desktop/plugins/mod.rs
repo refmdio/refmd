@@ -35,8 +35,8 @@ pub use crate::shared::plugins::manager::TASK_LIMIT;
 
 /// Downloads a module; blocks, so it runs on a background thread.
 pub fn download(url: &url::Url) -> Result<Vec<u8>, String> {
-    let response = refmd_engine::session::run_blocking(crate::desktop::fetch::fetch(
-        crate::desktop::fetch::FetchRequest {
+    let response = refmd_engine::session::run_blocking(refmd_engine::session::http::fetch(
+        refmd_engine::session::http::FetchRequest {
             method: "GET".into(),
             url: url.clone(),
             headers: vec![("Accept".into(), "application/wasm".into())],

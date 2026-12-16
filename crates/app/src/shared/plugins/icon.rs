@@ -5,8 +5,9 @@
 //! GPUI's renderer from memory, by a hash of their markup.
 
 use std::borrow::Cow;
-use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, LazyLock, RwLock};
+
+use crate::shared::lru::BoundedLru;
 
 use gpui_kit::SharedString;
 use gpui_kit::assets::IconName;
@@ -22,39 +23,22 @@ const MAX_SVG_ICON_BYTES: usize = 4 * 1024 * 1024;
 /// Where plugins' SVG icons are served from.
 const PREFIX: &str = "plugin-icons/";
 
-#[derive(Default)]
-struct SvgIconStore {
-    entries: HashMap<String, Arc<[u8]>>,
-    order: VecDeque<String>,
-    total_bytes: usize,
+struct SvgIconStore(BoundedLru<String, Arc<[u8]>>);
+
+impl Default for SvgIconStore {
+    fn default() -> Self {
+        Self(BoundedLru::new(MAX_SVG_ICONS, MAX_SVG_ICON_BYTES))
+    }
 }
 
 impl SvgIconStore {
     fn insert(&mut self, path: String, bytes: Arc<[u8]>) {
-        if self.entries.contains_key(&path) {
-            return;
-        }
         let len = bytes.len();
-        if len > MAX_SVG_ICON_BYTES {
-            return;
-        }
-        while (self.entries.len() >= MAX_SVG_ICONS
-            || self.total_bytes.saturating_add(len) > MAX_SVG_ICON_BYTES)
-            && let Some(oldest) = self.order.pop_front()
-        {
-            if let Some(evicted) = self.entries.remove(&oldest) {
-                self.total_bytes = self.total_bytes.saturating_sub(evicted.len());
-            }
-        }
-        self.total_bytes = self.total_bytes.saturating_add(len);
-        self.entries.insert(path.clone(), bytes);
-        self.order.push_back(path);
+        self.0.insert_if_absent(path, bytes, len);
     }
 
     fn clear(&mut self) {
-        self.entries.clear();
-        self.order.clear();
-        self.total_bytes = 0;
+        self.0.clear();
     }
 }
 
@@ -152,8 +136,8 @@ pub fn load(path: &str) -> Option<Cow<'static, [u8]>> {
     SVG_ICONS
         .read()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .entries
-        .get(path)
+        .0
+        .get_ref(path)
         .map(|svg| Cow::Owned(svg.to_vec()))
 }
 
@@ -213,13 +197,12 @@ mod tests {
             store.insert(path, bytes);
         }
         assert!(
-            !store.entries.contains_key(first_path.as_deref().unwrap()),
+            !store.0.contains_key(first_path.as_deref().unwrap()),
             "oldest SVG icon should be evicted past MAX_SVG_ICONS"
         );
-        assert_eq!(store.entries.len(), super::MAX_SVG_ICONS);
+        assert_eq!(store.0.len(), super::MAX_SVG_ICONS);
         store.clear();
-        assert!(store.entries.is_empty());
-        assert!(store.order.is_empty());
-        assert_eq!(store.total_bytes, 0);
+        assert!(store.0.is_empty());
+        assert_eq!(store.0.total_bytes(), 0);
     }
 }

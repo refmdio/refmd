@@ -151,7 +151,7 @@ pub(crate) mod testing {
         use allsorts::binary::read::ReadScope;
         use allsorts::font_data::FontData;
         use allsorts::subset::{CmapTarget, SubsetProfile, subset};
-        let source = include_bytes!("../../assets/fonts/IBMPlexMono-Regular.ttf");
+        let source = crate::MONO_FONT;
         let data = ReadScope::new(source).read::<FontData<'_>>().unwrap();
         let provider = data.table_provider(0).unwrap();
         let glyphs: Vec<u16> = (0..40).collect();
@@ -213,7 +213,7 @@ mod tests {
 
     #[test]
     fn fonts_cannot_take_the_names_of_bundled_faces() {
-        let bundled = include_bytes!("../../assets/fonts/IBMPlexSans-Regular.ttf");
+        let bundled = crate::LATIN_FONT;
         assert!(matches!(check(bundled), Err(FontError::Reserved(_))));
         for name in [
             "IBM Plex Sans",

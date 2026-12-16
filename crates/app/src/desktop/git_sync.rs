@@ -9,10 +9,10 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::sync::{Mutex, Weak};
 
-use super::fetch::{FetchRequest, MAX_BODY, fetch};
 use base64ct::{Base64, Encoding as _};
 use futures::channel::oneshot;
 use refmd_engine::plugin_host::PluginScope;
+use refmd_engine::session::http::{FetchRequest, MAX_FETCH_BODY as MAX_BODY, fetch};
 use refmd_engine::{Engine, Id};
 use refmd_git_sync::GitError;
 use refmd_git_sync::host::{

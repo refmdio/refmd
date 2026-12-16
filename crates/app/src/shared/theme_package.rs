@@ -6,27 +6,26 @@
 use gpui_kit::component::ThemeConfig;
 use refmd_plugins::sanitize::raster_size;
 use serde_json::Value;
-use sha2::{Digest as _, Sha384};
 
 use super::theme_settings::{Setting, parse_settings};
 
 /// The largest package (themes section 2).
-pub const MAX_PACKAGE: usize = 20 * 1024 * 1024;
+pub const MAX_PACKAGE: usize = refmd_model::THEME_MAX_PACKAGE;
 /// The most bytes all entries may hold once decompressed.
-pub const MAX_CONTENT: usize = 64 * 1024 * 1024;
+pub const MAX_CONTENT: usize = refmd_model::THEME_MAX_CONTENT;
 /// The most entries of a package.
-pub const MAX_ENTRIES: usize = 256;
+pub const MAX_ENTRIES: usize = refmd_model::THEME_MAX_ENTRIES;
 /// The largest compression ratio of an entry (themes section 2).
 const MAX_RATIO: u64 = 100;
 /// The largest manifest and stylesheet.
-const MAX_TEXT: usize = 1024 * 1024;
+const MAX_TEXT: usize = refmd_model::THEME_MAX_TEXT;
 /// The most design token sets of a package.
-const MAX_THEMES: usize = 16;
+const MAX_THEMES: usize = refmd_model::THEME_MAX_THEMES;
 /// The most pixels of an image (themes section 7).
 pub const MAX_IMAGE_PIXELS: u64 = 16 * 1024 * 1024;
 /// The newest version of the list of names (themes section 4.3) this client
 /// knows.
-pub const NAMES_VERSION: u64 = 1;
+pub const NAMES_VERSION: u64 = refmd_model::THEME_NAMES_VERSION;
 
 /// Why a package is refused. Each kind has a message for people
 /// (`theme.invalid.*` in the catalog).
@@ -126,10 +125,7 @@ pub struct ThemePackage {
 
 /// The SHA-384 hash of bytes in hexadecimal.
 pub fn hash_hex(bytes: &[u8]) -> String {
-    Sha384::digest(bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    crate::shared::text::sha384_hex(bytes)
 }
 
 /// Reads and checks a package.
@@ -216,10 +212,7 @@ pub fn parse(bytes: &[u8]) -> Result<ThemePackage, PackageError> {
 /// Whether a font file is OpenType or TrueType, by its signature: the only
 /// formats the clients' text systems read.
 fn is_font(data: &[u8]) -> bool {
-    matches!(
-        data.get(..4),
-        Some([0x00, 0x01, 0x00, 0x00] | b"OTTO" | b"true" | b"ttcf")
-    )
+    refmd_model::is_theme_font_signature(data)
 }
 
 /// Whether an image is of the kind its extension says, has one frame, and
@@ -249,53 +242,16 @@ fn text(data: Vec<u8>, name: &str) -> Result<String, PackageError> {
     String::from_utf8(data).map_err(|_| PackageError::Entry(name.to_owned()))
 }
 
-#[derive(Debug, PartialEq, Eq)]
-enum Place {
-    Manifest,
-    Style,
-    Font(String),
-    Image(String),
-    Directory,
-}
+use refmd_model::ThemeEntryPlace as Place;
 
 /// Where an entry belongs, or `None` if the format does not allow it.
 fn place(path: &str) -> Option<Place> {
-    match path {
-        "theme.json" => return Some(Place::Manifest),
-        "style.css" => return Some(Place::Style),
-        "fonts/" | "images/" => return Some(Place::Directory),
-        _ => {}
-    }
-    let (directory, name) = path.split_once('/')?;
-    let plain = !name.is_empty()
-        && name != "."
-        && name != ".."
-        && !name.starts_with('.')
-        && name.len() <= 128
-        && name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ' '));
-    if !plain {
-        return None;
-    }
-    let extension = name.rsplit_once('.')?.1.to_ascii_lowercase();
-    match (directory, extension.as_str()) {
-        ("fonts", "otf" | "ttf") => Some(Place::Font(name.to_owned())),
-        ("images", "png" | "jpg" | "jpeg" | "webp") => Some(Place::Image(name.to_owned())),
-        _ => None,
-    }
+    refmd_model::classify_theme_entry(path)
 }
 
 /// Whether a theme identifier is a reverse domain name of at most 255 bytes.
 pub fn valid_id(id: &str) -> bool {
-    id.len() <= 255
-        && id.split('.').count() >= 2
-        && id.split('.').all(|part| {
-            !part.is_empty()
-                && part
-                    .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-        })
+    refmd_model::is_valid_theme_id(id)
 }
 
 fn manifest(value: &Value) -> Result<(Manifest, Vec<ThemeConfig>), PackageError> {
@@ -561,7 +517,7 @@ mod tests {
             with("fonts/A.ttf", &[0, 1, 0, 0, 9]).unwrap_err(),
             PackageError::Font("fonts/A.ttf".into())
         );
-        let bundled = include_bytes!("../../assets/fonts/IBMPlexSans-Regular.ttf");
+        let bundled = crate::LATIN_FONT;
         assert_eq!(
             with("fonts/A.ttf", bundled).unwrap_err(),
             PackageError::FontName("fonts/A.ttf".into())

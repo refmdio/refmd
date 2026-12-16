@@ -4,9 +4,11 @@
 //! or Web Worker RPC framing.
 
 pub mod dto;
+pub mod theme_package;
 pub mod util;
 
 pub use dto::*;
+pub use theme_package::*;
 pub use util::*;
 
 #[cfg(test)]

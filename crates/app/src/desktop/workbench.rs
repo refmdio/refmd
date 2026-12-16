@@ -211,25 +211,7 @@ impl Hooks for Backend {
         cx: &mut Context<Workbench>,
     ) {
         let name = super::attachments::safe_file_name(&name);
-        let path = cx.prompt_for_new_path(&dirs_home(), Some(&name));
-        cx.spawn_in(window, async move |_, cx| {
-            let Ok(Ok(Some(path))) = path.await else {
-                return;
-            };
-            let result = std::fs::write(&path, &content);
-            cx.update(|window, cx| {
-                let message = match result {
-                    Ok(()) => tr_with(
-                        "attachments.saved",
-                        &[("name", &path.display().to_string())],
-                    ),
-                    Err(error) => tr_with("plugins.save_failed", &[("error", &error.to_string())]),
-                };
-                crate::shared::workbench::notify(window, message, cx);
-            })
-            .ok();
-        })
-        .detach();
+        save_bytes_dialog(&name, content, "attachments.saved", window, cx);
     }
 
     /// Opens an attachment with the system's application, from a private
@@ -341,23 +323,7 @@ impl Hooks for Backend {
         window: &mut Window,
         cx: &mut Context<Workbench>,
     ) {
-        let directory = dirs_home();
-        let path = cx.prompt_for_new_path(&directory, Some(&name));
-        cx.spawn_in(window, async move |_, cx| {
-            let Ok(Ok(Some(path))) = path.await else {
-                return;
-            };
-            let result = std::fs::write(&path, &content);
-            cx.update(|window, cx| {
-                let message = match result {
-                    Ok(()) => tr_with("plugins.exported", &[("name", &path.display().to_string())]),
-                    Err(error) => tr_with("plugins.save_failed", &[("error", &error.to_string())]),
-                };
-                crate::shared::workbench::notify(window, message, cx);
-            })
-            .ok();
-        })
-        .detach();
+        save_bytes_dialog(&name, content, "plugins.exported", window, cx);
     }
 
     /// Reads a file the user picks to import with a plugin's format.
@@ -719,4 +685,35 @@ pub(crate) fn clear_nvim_home() {
             let _ = std::fs::create_dir_all(&dir);
         }
     }
+}
+
+/// Prompts for a destination path and writes `content` on a background
+/// executor so disk I/O never stalls the UI thread.
+fn save_bytes_dialog(
+    name: &str,
+    content: Vec<u8>,
+    saved_key: &'static str,
+    window: &mut Window,
+    cx: &mut Context<Workbench>,
+) {
+    let path = cx.prompt_for_new_path(&dirs_home(), Some(name));
+    let bg = cx.background_executor().clone();
+    cx.spawn_in(window, async move |_, cx| {
+        let Ok(Ok(Some(path))) = path.await else {
+            return;
+        };
+        let write_path = path.clone();
+        let result = bg
+            .spawn(async move { std::fs::write(&write_path, &content) })
+            .await;
+        cx.update(|window, cx| {
+            let message = match result {
+                Ok(()) => tr_with(saved_key, &[("name", &path.display().to_string())]),
+                Err(error) => tr_with("plugins.save_failed", &[("error", &error.to_string())]),
+            };
+            crate::shared::workbench::notify(window, message, cx);
+        })
+        .ok();
+    })
+    .detach();
 }

@@ -166,12 +166,8 @@ pub const PINNED_MONO: &str = "IBM Plex Mono";
 pub fn add_pinned_faces(cx: &mut App) {
     let _ = cx.text_system().add_fonts(vec![
         std::borrow::Cow::Borrowed(crate::LATIN_FONT),
-        std::borrow::Cow::Borrowed(
-            include_bytes!("../../../assets/fonts/IBMPlexSans-SemiBold.ttf").as_slice(),
-        ),
-        std::borrow::Cow::Borrowed(
-            include_bytes!("../../../assets/fonts/IBMPlexMono-Regular.ttf").as_slice(),
-        ),
+        std::borrow::Cow::Borrowed(crate::LATIN_SEMIBOLD_FONT),
+        std::borrow::Cow::Borrowed(crate::MONO_FONT),
     ]);
 }
 

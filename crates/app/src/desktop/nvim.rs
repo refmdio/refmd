@@ -105,8 +105,12 @@ pub fn ensure_assets(server_origin: Option<&str>, root: &Path) -> Result<PathBuf
 }
 
 fn download_verified(initial_url: &str, expected_sha256: &str) -> Result<Vec<u8>, String> {
-    let body = super::updater::fetch_https(initial_url, "application/octet-stream")?;
-    let actual = super::updater::sha256_hex(&body);
+    let body = refmd_engine::session::http::fetch_https_bytes(
+        initial_url,
+        "application/octet-stream",
+        concat!("RefMD/", env!("CARGO_PKG_VERSION")),
+    )?;
+    let actual = crate::shared::text::sha256_hex(&body);
     if actual != expected_sha256 {
         return Err(format!(
             "SHA-256 mismatch (expected {expected_sha256}, got {actual})"

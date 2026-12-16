@@ -15,7 +15,6 @@ use refmd_plugins::capability::Grants;
 use refmd_plugins::manifest::Manifest;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sha2::{Digest as _, Sha384};
 
 use crate::i18n::tr;
 
@@ -30,10 +29,7 @@ pub fn module_setting(hash: &str) -> String {
 
 /// A module's SHA-384 hash in hexadecimal.
 pub fn hash_hex(module: &[u8]) -> String {
-    Sha384::digest(module)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    crate::shared::text::sha384_hex(module)
 }
 
 /// The address a plugin may be downloaded from: HTTPS, or plain HTTP on the

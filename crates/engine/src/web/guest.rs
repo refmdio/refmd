@@ -6,7 +6,6 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::time::Duration;
 
 use futures::channel::mpsc;
 use futures::{FutureExt, StreamExt};
@@ -25,20 +24,12 @@ use super::http;
 use super::messages::{Status, encode_id};
 use super::presence::WebPresence;
 use super::session::SessionEvent;
+use crate::channel_wire::{RETRY_DELAYS, binary};
 use crate::guest::GuestEngine;
 use crate::{Changes, Error, Scope, outbox};
 
 /// The guest engine shared by the worker's tasks.
 pub type SharedGuest = Rc<RefCell<GuestEngine>>;
-
-const RETRY_DELAYS: [Duration; 6] = [
-    Duration::from_secs(1),
-    Duration::from_secs(2),
-    Duration::from_secs(5),
-    Duration::from_secs(10),
-    Duration::from_secs(30),
-    Duration::from_secs(60),
-];
 
 /// Rejection reasons after which the same submission may be accepted later.
 const RETRYABLE: [&str; 3] = ["pending", "quota", "rate_limited"];
@@ -441,12 +432,4 @@ async fn upload_chunks(context: &Context) -> Result<(), String> {
         })?;
     }
     Ok(())
-}
-
-fn binary(payload: &Payload) -> Option<&[u8]> {
-    match payload {
-        Payload::Binary(bytes) => Some(bytes),
-        Payload::Reply { response, .. } => binary(response),
-        Payload::Json(_) => None,
-    }
 }

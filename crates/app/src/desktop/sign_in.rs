@@ -78,6 +78,9 @@ pub struct SignInView {
     /// Whether the step changed and focus should move to its main control
     /// (WCAG 2.4.3), rather than stay on the window.
     refocus: bool,
+    /// Cached local profiles and optional labels loaded from disk once on init
+    /// so `render_server` never performs synchronous filesystem I/O per frame.
+    saved_profiles: Vec<(refmd_engine::session::Profile, Option<String>)>,
     /// The interface's language, which can be chosen before signing in.
     preferences: Entity<super::preferences::PreferencesPanel>,
     _task: Option<Task<()>>,
@@ -128,6 +131,21 @@ impl SignInView {
                 }
                 _ => {}
             });
+        let saved_profiles = platform
+            .options
+            .as_ref()
+            .map(|options| {
+                options
+                    .paths
+                    .profiles()
+                    .into_iter()
+                    .map(|profile| {
+                        let label = options.paths.profile_label(&profile);
+                        (profile, label)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         server.update(cx, |input, cx| input.focus(window, cx));
         Self {
             platform,
@@ -143,6 +161,7 @@ impl SignInView {
             recovery_focus: cx.focus_handle().tab_stop(true),
             step_focus: cx.focus_handle().tab_stop(true),
             refocus: false,
+            saved_profiles,
             preferences: cx.new(super::preferences::PreferencesPanel::for_sign_in),
             _task: None,
             _handle_check: None,
@@ -332,11 +351,14 @@ impl SignInView {
             .map(std::path::PathBuf::from)
             .unwrap_or_else(|| std::path::PathBuf::from("."));
         let path = cx.prompt_for_new_path(&directory, Some("refmd-recovery-key.txt"));
+        let bg = cx.background_executor().clone();
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(path))) = path.await else {
                 return;
             };
-            let result = std::fs::write(&path, format!("{key}\n"));
+            let result = bg
+                .spawn(async move { std::fs::write(&path, format!("{key}\n")) })
+                .await;
             this.update(cx, |this, cx| match result {
                 Ok(()) => this.mark_recovery_saved(cx),
                 Err(error) => {
@@ -514,12 +536,7 @@ impl SignInView {
     }
 
     fn render_server(&self, cx: &mut Context<Self>) -> AnyElement {
-        let profiles = self
-            .platform
-            .options
-            .as_ref()
-            .map(|options| options.paths.profiles())
-            .unwrap_or_default();
+        let profiles = &self.saved_profiles;
         v_flex()
             .gap_4()
             .child(heading(tr("sign_in.title")))
@@ -541,21 +558,16 @@ impl SignInView {
                                     cx,
                                 )),
                         )
-                        .children(profiles.into_iter().enumerate().map(|(index, profile)| {
+                        .children(profiles.iter().enumerate().map(|(index, (profile, saved_label))| {
                             let host = crate::shared::workbench::server_host(&profile.server);
                             let short = crate::shared::ItemId::from(profile.account).encode();
                             let short = &short[..short.len().min(8)];
                             let host_short = format!("{host} ({short})");
-                            let saved_label = self
-                                .platform
-                                .options
-                                .as_ref()
-                                .and_then(|o| o.paths.profile_label(&profile));
                             let primary_label: SharedString = saved_label
                                 .clone()
                                 .unwrap_or_else(|| host_short.clone())
                                 .into();
-                            let secondary_label = saved_label.map(|_| SharedString::from(host_short));
+                            let secondary_label = saved_label.as_ref().map(|_| SharedString::from(host_short));
                             let resume_profile = profile.clone();
                             let remove_profile = profile.clone();
                             let remove_label = primary_label.clone();

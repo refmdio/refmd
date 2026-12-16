@@ -426,7 +426,7 @@ impl Manage for Backend {
             guest_limit: settings.guest_limit,
             invitee_name: settings.invitee_name,
         };
-        let result = {
+        let created = {
             let mut engine = self.engine();
             engine
                 .create_share_link_with(
@@ -437,34 +437,28 @@ impl Manage for Backend {
                     now(),
                 )
                 .and_then(|link| {
-                    let url = match engine.share_link_url(workspace.into(), link, self.label())? {
-                        Some(url) => {
-                            let url_text = url.to_string();
-                            match password.as_deref().filter(|p| !p.is_empty()) {
-                                Some(pw) => {
-                                    let wrapped =
-                                        refmd_protocol::keys::ShareLinkUrl::parse(&url_text)
-                                            .and_then(|parsed| parsed.to_password_url(pw))
-                                            .map_err(|_| {
-                                                refmd_engine::Error::Internal(
-                                                    "password wrap failed",
-                                                )
-                                            })?;
-                                    Some((*wrapped).clone())
-                                }
-                                None => Some(url_text),
-                            }
-                        }
-                        None => None,
-                    };
+                    let url = engine
+                        .share_link_url(workspace.into(), link, self.label())?
+                        .map(|url| url.to_string());
                     Ok((ItemId::from(link), url))
                 })
                 .map_err(|error| describe(&error))
         };
-        if result.is_ok() {
-            self.changed();
+        let (link, url) = match created {
+            Ok(pair) => {
+                self.changed();
+                pair
+            }
+            Err(error) => return answer(Err(error)),
+        };
+        match (url, password.filter(|pw| !pw.is_empty())) {
+            (Some(url_text), Some(pw)) => in_background(move || {
+                let wrapped = refmd_engine::wrap_share_link_password(&url_text, Some(&pw))
+                    .map_err(|error| describe(&error))?;
+                Ok((link, Some(wrapped)))
+            }),
+            (url, _) => answer(Ok((link, url))),
         }
-        answer(result)
     }
 
     fn share_link_url(&self, workspace: ItemId, link: ItemId) -> Reply<Option<String>> {

@@ -324,16 +324,7 @@ pub(super) fn unmark(encoded: &str) -> String {
 }
 
 pub(super) fn now_millis() -> i64 {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |since| since.as_millis() as i64)
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        js_sys::Date::now() as i64
-    }
+    crate::shared::text::now_millis() as i64
 }
 
 /// A duration in milliseconds, with `%H`, `%M`, and `%S` fields.

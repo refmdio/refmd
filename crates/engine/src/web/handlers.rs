@@ -11,8 +11,16 @@ use super::messages::{
 };
 use super::session::{now, verified_account};
 use super::worker::{TabChanges, changed, shared_engine, with_engine};
-use crate::api_client;
+use crate::api_client::{self, FederatedInviteOutcome, WorkflowError};
 use crate::{AcceptedInvitation, Error, Id, Intent};
+
+fn map_web_workflow_error(error: WorkflowError<http::TokenError>) -> String {
+    match error {
+        WorkflowError::Api(err) => map_web_ui_error(err),
+        WorkflowError::Engine(err) => err.to_string(),
+        WorkflowError::Invalid(msg) => msg.to_owned(),
+    }
+}
 
 fn id(text: &str) -> Result<Id, String> {
     decode_id(text).ok_or_else(|| "invalid identifier".to_owned())
@@ -741,66 +749,38 @@ pub(super) async fn answer(call: Call, tab_changes: &mut TabChanges) -> Result<R
             .map(|info| Reply::AccountHandle { info })
             .map_err(map_web_ui_error),
         Call::ClaimHandle { localpart } => {
-            let full_handle = api_client::claim_handle(&WebTransport, &localpart)
-                .await
-                .map_err(map_web_ui_error)?;
-            if let Some(parsed) = refmd_protocol::federation::FederatedHandle::parse(&full_handle) {
-                with_engine(|engine| {
-                    if engine.is_full_device()?
-                        && engine.home_server()?.as_deref() != Some(parsed.server_name.as_str())
-                    {
-                        engine.set_home_server(&parsed.server_name, now())?;
-                    }
-                    Ok(())
-                })?;
+            let engine = shared_engine()?;
+            let (full_handle, recorded) =
+                api_client::claim_handle_and_record(&WebTransport, &engine, &localpart, now())
+                    .await
+                    .map_err(map_web_workflow_error)?;
+            if recorded {
                 changed();
             }
             tab_changes.account();
             Ok(Reply::HandleClaimed { full_handle })
         }
         Call::FederatedInvites => {
-            use base64ct::Encoding as _;
-            let mut invites = api_client::list_federated_invites(&WebTransport)
+            let engine = shared_engine()?;
+            let invites = api_client::list_federated_invites_with_previews(&WebTransport, &engine)
                 .await
                 .map_err(map_web_ui_error)?;
-            let _ = with_engine(|engine| {
-                for item in &mut invites {
-                    if let Ok(raw) = base64ct::Base64::decode_vec(&item.invite)
-                        && let Ok(parsed) = refmd_protocol::wire::decode::<
-                            refmd_protocol::federation::FederatedInvite,
-                        >(&raw)
-                    {
-                        item.preview_name = engine.open_federated_invite_preview(&parsed);
-                    }
-                }
-                Ok(())
-            });
             Ok(Reply::FederatedInvites { invites })
         }
         Call::AcceptFederatedInvite {
             id: invite_id,
             invite,
         } => {
-            use base64ct::Encoding as _;
-            let raw = base64ct::Base64::decode_vec(&invite)
-                .map_err(|_| "invalid invite encoding".to_owned())?;
-            let parsed: refmd_protocol::federation::FederatedInvite =
-                refmd_protocol::wire::decode(&raw)
-                    .map_err(|_| "invalid invite payload".to_owned())?;
-            let entry_bytes = with_engine(|engine| {
-                let parents = parsed.tbs.signer.authorization.heads.clone();
-                let entry = engine.accept_federated_invite_entry(
-                    &parsed,
-                    parents.clone(),
-                    parents,
-                    now(),
-                )?;
-                Ok(refmd_protocol::wire::encode(&entry))
-            })?;
-            let workspace =
-                api_client::accept_federated_invite(&WebTransport, &invite_id, &entry_bytes)
-                    .await
-                    .map_err(map_web_ui_error)?;
+            let engine = shared_engine()?;
+            let workspace = api_client::accept_federated_invite_b64(
+                &WebTransport,
+                &engine,
+                &invite_id,
+                &invite,
+                now(),
+            )
+            .await
+            .map_err(map_web_workflow_error)?;
             changed();
             tab_changes.account();
             Ok(Reply::FederatedInviteAccepted {
@@ -1428,18 +1408,10 @@ pub(super) async fn answer(call: Call, tab_changes: &mut TabChanges) -> Result<R
                     now(),
                 )?;
                 let url = match engine.share_link_url(workspace, link, &host)? {
-                    Some(url) => {
-                        let url_text = url.to_string();
-                        match password.as_deref().filter(|p| !p.is_empty()) {
-                            Some(pw) => {
-                                let wrapped = refmd_protocol::keys::ShareLinkUrl::parse(&url_text)
-                                    .and_then(|parsed| parsed.to_password_url(pw))
-                                    .map_err(|_| crate::Error::Internal("password wrap failed"))?;
-                                Some((*wrapped).clone())
-                            }
-                            None => Some(url_text),
-                        }
-                    }
+                    Some(url) => Some(crate::wrap_share_link_password(
+                        url.as_ref(),
+                        password.as_deref(),
+                    )?),
                     None => None,
                 };
                 Ok(Reply::LinkCreated {
@@ -1548,28 +1520,20 @@ async fn publish(
     language: Option<String>,
     theme: Option<serde_json::Value>,
 ) -> Result<Reply, String> {
-    let request = with_engine(|engine| {
-        engine.sign_publication(workspace, resource, &publication.markdown, now())
-    })?;
-    let url = api_client::publish_signed(
+    let engine = shared_engine()?;
+    let url = api_client::publish_document(
         &WebTransport,
-        &request,
-        &publication.title,
-        &publication.markdown,
+        &engine,
+        workspace,
+        resource,
+        &publication,
         listed,
         language.as_deref(),
         theme.as_ref(),
+        now(),
     )
     .await
-    .map_err(map_web_ui_error)?;
-    with_engine(|engine| {
-        engine.record_audit(
-            workspace,
-            refmd_protocol::content::AuditOperation::Publish,
-            resource,
-            now(),
-        )
-    })?;
+    .map_err(map_web_workflow_error)?;
     changed();
     Ok(Reply::Url { url: Some(url) })
 }
@@ -1594,18 +1558,10 @@ async fn publication_status(workspace: Id, resource: Id) -> Result<Reply, String
 
 /// Withdraws a document's publication.
 async fn withdraw(workspace: Id, resource: Id) -> Result<Reply, String> {
-    let request = with_engine(|engine| engine.withdraw_request(workspace, resource, now()))?;
-    api_client::withdraw_signed(&WebTransport, &request)
+    let engine = shared_engine()?;
+    api_client::withdraw_document(&WebTransport, &engine, workspace, resource, now())
         .await
-        .map_err(map_web_ui_error)?;
-    with_engine(|engine| {
-        engine.record_audit(
-            workspace,
-            refmd_protocol::content::AuditOperation::Withdraw,
-            resource,
-            now(),
-        )
-    })?;
+        .map_err(map_web_workflow_error)?;
     changed();
     Ok(Reply::Done)
 }
@@ -1619,89 +1575,21 @@ async fn invite(workspace: Id, email: &str, role: Id) -> Result<Reply, String> {
     if let Some(crate::federation::InviteTarget::FederatedHandle(handle)) =
         crate::federation::InviteTarget::parse(email)
     {
-        let handle_str = handle.to_string();
-        let Some((account, home_server, batch)) =
-            api_client::lookup_account_by_handle(&WebTransport, &handle_str, workspace)
-                .await
-                .map_err(map_web_ui_error)?
-        else {
-            return Err("Handle not found.".to_owned());
-        };
-        if !home_server.eq_ignore_ascii_case(&handle.server_name) {
-            return Err("Home server mismatch.".to_owned());
-        }
-        let raw_invite = {
-            let mut engine = engine.borrow_mut();
-            if !engine
-                .workspace(&workspace)
-                .is_some_and(|view| view.is_v2())
-            {
-                return Err(
-                    "Workspace must be upgraded before sending federated invitations.".to_owned(),
-                );
-            }
-            for stored in &batch.objects {
-                if let Ok(refmd_protocol::sync::AnyObject::AccountRecord(record)) =
-                    stored.object.parse()
-                {
-                    engine
-                        .add_account_record(account, &record)
-                        .map_err(|error| error.to_string())?;
-                }
-            }
-            if engine
-                .members(workspace)
-                .map_err(|error| error.to_string())?
-                .iter()
-                .any(|member| member.account == account)
-            {
-                return Ok(Reply::Invited {
-                    invited: Invited::AlreadyMember,
-                });
-            }
-            let invitee_log = engine
-                .account_log(&account)
-                .ok_or_else(|| "Unable to verify recipient account log.".to_owned())?
-                .clone();
-            if invitee_log.account() != account
-                || !invitee_log
-                    .home_server()
-                    .is_some_and(|hs| hs.eq_ignore_ascii_case(&handle.server_name))
-            {
-                return Err("Unable to verify recipient home server in account log.".to_owned());
-            }
-            let auth_ref = engine
-                .workspace_auth_ref_v2(workspace)
-                .map_err(|error| error.to_string())?;
-            let preview = engine.workspace_name(workspace).unwrap_or_default();
-            let created = now();
-            let expires = created.saturating_add(7 * 24 * 60 * 60 * 1000);
-            let invite = engine
-                .create_federated_invite(
-                    workspace,
-                    account,
-                    &invitee_log,
-                    Some(&handle.server_name),
-                    role,
-                    &preview,
-                    auth_ref,
-                    expires,
-                    created,
-                )
-                .map_err(|error| error.to_string())?;
-            refmd_protocol::wire::encode(&invite)
-        };
-        api_client::send_federated_invite(
+        let invited = match api_client::send_federated_handle_invite(
             &WebTransport,
+            &engine,
             workspace,
-            &handle.server_name,
-            &raw_invite,
+            &handle,
+            role,
+            now(),
         )
         .await
-        .map_err(map_web_ui_error)?;
-        return Ok(Reply::Invited {
-            invited: Invited::Pending,
-        });
+        .map_err(map_web_workflow_error)?
+        {
+            FederatedInviteOutcome::AlreadyMember(_) => Invited::AlreadyMember,
+            FederatedInviteOutcome::Sent => Invited::Pending,
+        };
+        return Ok(Reply::Invited { invited });
     }
     let invited = match verified_account(&engine, email, workspace).await? {
         Some(account) => {

@@ -341,13 +341,12 @@ fn validate_mode(mode: &str) -> Result<(), CliError> {
 }
 
 fn read_theme_manifest(bytes: &[u8]) -> Result<(String, String), CliError> {
-    const MAX_PACKAGE: usize = 20 * 1024 * 1024;
-    const MAX_CONTENT: usize = 64 * 1024 * 1024;
-    const MAX_ENTRIES: usize = 256;
-    const MAX_TEXT: usize = 1024 * 1024;
-    const MAX_THEMES: usize = 16;
+    use refmd_engine::theme_package::{
+        THEME_MAX_CONTENT, THEME_MAX_ENTRIES, THEME_MAX_PACKAGE, THEME_MAX_TEXT, THEME_MAX_THEMES,
+        ThemeEntryPlace, classify_theme_entry, is_theme_font_signature, is_valid_theme_id,
+    };
 
-    if bytes.len() > MAX_PACKAGE {
+    if bytes.len() > THEME_MAX_PACKAGE {
         return Err(CliError::usage(
             "invalid .refmd-theme archive: package exceeds 20 MiB limit",
         ));
@@ -355,7 +354,7 @@ fn read_theme_manifest(bytes: &[u8]) -> Result<(String, String), CliError> {
     let mut zip = ZipSource::from_bytes(bytes.to_vec())
         .map_err(|e| CliError::usage(format!("invalid .refmd-theme archive: {e}")))?;
     let paths = zip.paths();
-    if paths.len() > MAX_ENTRIES {
+    if paths.len() > THEME_MAX_ENTRIES {
         return Err(CliError::usage(
             "invalid .refmd-theme archive: too many entries",
         ));
@@ -366,55 +365,30 @@ fn read_theme_manifest(bytes: &[u8]) -> Result<(String, String), CliError> {
     let mut has_manifest = false;
     for segments in &paths {
         let joined = segments.join("/");
-        let allowed = match joined.as_str() {
-            "theme.json" => {
-                has_manifest = true;
-                true
-            }
-            "style.css" => true,
-            _ => match segments.as_slice() {
-                [dir, name] => {
-                    let plain = !name.is_empty()
-                        && name != "."
-                        && name != ".."
-                        && !name.starts_with('.')
-                        && name.len() <= 128
-                        && name.chars().all(|c| {
-                            c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ' ')
-                        });
-                    let ext = name
-                        .rsplit_once('.')
-                        .map(|(_, ext)| ext.to_ascii_lowercase())
-                        .unwrap_or_default();
-                    plain
-                        && match (dir.as_str(), ext.as_str()) {
-                            ("fonts", "otf" | "ttf") => {
-                                font_files.insert(name.clone());
-                                true
-                            }
-                            ("images", "png" | "jpg" | "jpeg" | "webp") => true,
-                            _ => false,
-                        }
-                }
-                _ => false,
-            },
-        };
-        if !allowed {
+        let Some(place) = classify_theme_entry(&joined) else {
             return Err(CliError::usage(format!(
                 "invalid .refmd-theme archive: disallowed entry `{joined}`"
             )));
+        };
+        if matches!(place, ThemeEntryPlace::Directory) {
+            continue;
+        }
+        if matches!(place, ThemeEntryPlace::Manifest) {
+            has_manifest = true;
+        } else if let ThemeEntryPlace::Font(name) = &place {
+            font_files.insert(name.clone());
         }
         let data = zip
             .read(segments)
             .map_err(|e| CliError::usage(format!("unreadable entry `{joined}`: {e}")))?;
         total_content = total_content.saturating_add(data.len());
-        if total_content > MAX_CONTENT {
+        if total_content > THEME_MAX_CONTENT {
             return Err(CliError::usage(
                 "invalid .refmd-theme archive: decompressed size exceeds 64 MiB limit",
             ));
         }
-        if joined == "style.css" {
-            if data.len() > MAX_TEXT {
+        if matches!(place, ThemeEntryPlace::Style) {
+            if data.len() > THEME_MAX_TEXT {
                 return Err(CliError::usage(
                     "invalid .refmd-theme archive: style.css exceeds 1 MiB limit",
                 ));
@@ -428,12 +402,7 @@ fn read_theme_manifest(bytes: &[u8]) -> Result<(String, String), CliError> {
                     "invalid .refmd-theme archive: style.css contains disallowed directives",
                 ));
             }
-        } else if segments.first().map(String::as_str) == Some("fonts")
-            && !matches!(
-                data.get(..4),
-                Some([0x00, 0x01, 0x00, 0x00] | b"OTTO" | b"true" | b"ttcf")
-            )
-        {
+        } else if matches!(place, ThemeEntryPlace::Font(_)) && !is_theme_font_signature(&data) {
             return Err(CliError::usage(format!(
                 "invalid .refmd-theme archive: `{joined}` is not a valid OpenType/TrueType font"
             )));
@@ -448,7 +417,7 @@ fn read_theme_manifest(bytes: &[u8]) -> Result<(String, String), CliError> {
     let manifest_bytes = zip
         .read(&["theme.json".to_owned()])
         .map_err(|e| CliError::usage(format!("missing or unreadable theme.json: {e}")))?;
-    if manifest_bytes.len() > MAX_TEXT {
+    if manifest_bytes.len() > THEME_MAX_TEXT {
         return Err(CliError::usage("theme.json exceeds 1 MiB limit"));
     }
     let manifest: Value = serde_json::from_slice(&manifest_bytes)
@@ -463,15 +432,7 @@ fn read_theme_manifest(bytes: &[u8]) -> Result<(String, String), CliError> {
             .ok_or_else(|| CliError::usage(format!("theme.json has invalid or missing `{field}`")))
     };
     let id = req_string("id", 255)?;
-    let valid_id = id.len() <= 255
-        && id.split('.').count() >= 2
-        && id.split('.').all(|part| {
-            !part.is_empty()
-                && part
-                    .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-        });
-    if !valid_id {
+    if !is_valid_theme_id(&id) {
         return Err(CliError::usage(format!(
             "theme.json `id` must be a reverse-domain identifier (e.g. `com.example.theme`), got `{id}`"
         )));
@@ -485,7 +446,7 @@ fn read_theme_manifest(bytes: &[u8]) -> Result<(String, String), CliError> {
     }
     let themes = manifest["themes"]
         .as_array()
-        .filter(|arr| !arr.is_empty() && arr.len() <= MAX_THEMES)
+        .filter(|arr| !arr.is_empty() && arr.len() <= THEME_MAX_THEMES)
         .ok_or_else(|| {
             CliError::usage("theme.json `themes` must be a non-empty array of at most 16 entries")
         })?;

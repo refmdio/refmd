@@ -7,7 +7,7 @@ use std::cell::OnceCell;
 /// the text face in the two weights the interface uses, and a monospace face
 /// for code, keys, and codes to compare.
 const IBM_PLEX_SANS: &[u8] = app::LATIN_FONT;
-const IBM_PLEX_SANS_SEMIBOLD: &[u8] = include_bytes!("../../assets/fonts/IBMPlexSans-SemiBold.ttf");
+const IBM_PLEX_SANS_SEMIBOLD: &[u8] = app::LATIN_SEMIBOLD_FONT;
 const IBM_PLEX_MONO: &[u8] = app::MONO_FONT;
 
 // The browser has no bundled icon set: the icons the components and the

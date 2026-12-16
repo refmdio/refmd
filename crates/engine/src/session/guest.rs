@@ -16,7 +16,6 @@ use phoenix_channel_runtime_native::{
     NativeChannel, NativeConnectionConfigLoader, NativeOptions, NativeSocket,
     NativeTransportOptions,
 };
-use refmd_protocol::authorization::ShareLevel;
 use refmd_protocol::keys::ShareLinkUrl;
 use refmd_protocol::sync::{AnyObject, ObjectBatch};
 use refmd_protocol::wire::{Id, decode, encode};
@@ -25,18 +24,13 @@ use url::Url;
 use zeroize::Zeroizing;
 
 use super::http;
+use crate::api_client::{self, ApiTransport, RawResponse};
+use crate::channel_wire::{RETRYABLE, binary};
 use crate::guest::{GuestEngine, LinkSecret};
 use crate::store::{DatabaseKey, Store};
 use crate::{Scope, outbox};
 
-const RETRYABLE: [&str; 3] = ["pending", "quota", "rate_limited"];
-
-/// A share link's level and expiry as reported by `POST /api/guests/link`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct LinkInfo {
-    pub level: ShareLevel,
-    pub expires: Option<u64>,
-}
+pub use crate::api_client::LinkInfo;
 
 /// An isolated native guest session bound to a single share link.
 pub struct GuestLinkSession {
@@ -392,11 +386,29 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-fn guest_body(workspace: Id, link: Id, access_token: &[u8; 32]) -> serde_json::Value {
-    crate::channel_wire::guest_body(workspace, link, access_token)
+struct OriginTransport<'a>(&'a str);
+
+impl ApiTransport for OriginTransport<'_> {
+    type Error = String;
+
+    async fn request(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<(&str, &[u8])>,
+    ) -> Result<RawResponse, String> {
+        let url = Url::parse(&format!("{}{path}", self.0)).map_err(|error| error.to_string())?;
+        let response = http::request(method, &url, &[], body)
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok(RawResponse {
+            status: response.status,
+            body: response.body,
+        })
+    }
 }
 
-fn link_error(response: &http::Response) -> String {
+fn link_error(response: &RawResponse) -> String {
     crate::channel_wire::format_link_error(response.status, response.json().as_ref())
 }
 
@@ -407,24 +419,14 @@ pub async fn link_info(
     link: Id,
     access_token: &[u8; 32],
 ) -> Result<LinkInfo, String> {
-    let url =
-        Url::parse(&format!("{origin}/api/guests/link")).map_err(|error| error.to_string())?;
-    let body = guest_body(workspace, link, access_token).to_string();
-    let response = http::request(
-        "POST",
-        &url,
-        &[],
-        Some(("application/json", body.as_bytes())),
+    api_client::link_info(
+        &OriginTransport(origin),
+        workspace,
+        link,
+        access_token,
+        link_error,
     )
     .await
-    .map_err(|error| error.to_string())?;
-    if response.status != 200 {
-        return Err(link_error(&response));
-    }
-    let json = response.json().ok_or_else(|| link_error(&response))?;
-    let (level, expires) =
-        crate::channel_wire::parse_link_info(&json).ok_or_else(|| link_error(&response))?;
-    Ok(LinkInfo { level, expires })
 }
 
 /// Registers a guest certificate (or renews its token) with a share link.
@@ -436,40 +438,14 @@ pub async fn register_guest(
     certificate: &[u8],
     renewal: &[u8],
 ) -> Result<Zeroizing<String>, String> {
-    let url = Url::parse(&format!("{origin}/api/guests")).map_err(|error| error.to_string())?;
-    let body = crate::channel_wire::register_guest_body(
+    api_client::register_guest(
+        &OriginTransport(origin),
         workspace,
         link,
         access_token,
         certificate,
         renewal,
-    )
-    .to_string();
-    let response = http::request(
-        "POST",
-        &url,
-        &[],
-        Some(("application/json", body.as_bytes())),
+        link_error,
     )
     .await
-    .map_err(|error| error.to_string())?;
-    if response.status != 200 {
-        return Err(link_error(&response));
-    }
-    response
-        .json()
-        .and_then(|json| {
-            json["token"]
-                .as_str()
-                .map(|token| Zeroizing::new(token.to_owned()))
-        })
-        .ok_or_else(|| link_error(&response))
-}
-
-fn binary(payload: &Payload) -> Option<&[u8]> {
-    match payload {
-        Payload::Binary(bytes) => Some(bytes),
-        Payload::Reply { response, .. } => binary(response),
-        Payload::Json(_) => None,
-    }
 }

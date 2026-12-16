@@ -77,6 +77,31 @@ pub fn format_time(milliseconds: u64) -> String {
     crate::i18n::format_datetime(year, month, day, hour as u32, minute as u32)
 }
 
+/// Lowercase hexadecimal SHA-256 digest of `bytes`.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest as _, Sha256};
+    let digest = Sha256::digest(bytes);
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(hex, "{byte:02x}");
+    }
+    hex
+}
+
+/// Lowercase hexadecimal SHA-384 digest of `bytes`.
+pub fn sha384_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest as _, Sha384};
+    let digest = Sha384::digest(bytes);
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(hex, "{byte:02x}");
+    }
+    hex
+}
+
 #[cfg(test)]
 mod tests {
     use super::{display_title, format_time, line_and_column, map_offset};

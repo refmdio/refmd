@@ -44,66 +44,7 @@ pub const DEFAULT_STYLESHEET: &str = include_str!("default.css");
 /// The size of text in plugin views, before their stylesheets.
 const BASE_FONT: f32 = 14.;
 
-/// Small bounded LRU cache with optional total-byte budget.
-struct LruCache<K, V> {
-    entries: HashMap<K, (V, usize)>,
-    order: Vec<K>,
-    max_entries: usize,
-    max_bytes: usize,
-    total_bytes: usize,
-}
-
-impl<K: Eq + std::hash::Hash + Clone, V: Clone> LruCache<K, V> {
-    fn new(max_entries: usize, max_bytes: usize) -> Self {
-        Self {
-            entries: HashMap::new(),
-            order: Vec::new(),
-            max_entries,
-            max_bytes,
-            total_bytes: 0,
-        }
-    }
-
-    fn get(&mut self, key: &K) -> Option<V> {
-        let value = self.entries.get(key)?.0.clone();
-        if let Some(pos) = self.order.iter().position(|existing| existing == key) {
-            self.order.remove(pos);
-            self.order.push(key.clone());
-        }
-        Some(value)
-    }
-
-    fn insert(&mut self, key: K, value: V, bytes: usize) {
-        if self.max_bytes != usize::MAX && bytes > self.max_bytes {
-            return;
-        }
-        if let Some((_, old_bytes)) = self.entries.remove(&key) {
-            self.total_bytes = self.total_bytes.saturating_sub(old_bytes);
-            if let Some(pos) = self.order.iter().position(|existing| existing == &key) {
-                self.order.remove(pos);
-            }
-        }
-        while (self.entries.len() >= self.max_entries
-            || (self.max_bytes != usize::MAX
-                && self.total_bytes.saturating_add(bytes) > self.max_bytes))
-            && !self.order.is_empty()
-        {
-            let oldest = self.order.remove(0);
-            if let Some((_, evicted_bytes)) = self.entries.remove(&oldest) {
-                self.total_bytes = self.total_bytes.saturating_sub(evicted_bytes);
-            }
-        }
-        self.total_bytes = self.total_bytes.saturating_add(bytes);
-        self.entries.insert(key.clone(), (value, bytes));
-        self.order.push(key);
-    }
-
-    fn clear(&mut self) {
-        self.entries.clear();
-        self.order.clear();
-        self.total_bytes = 0;
-    }
-}
+use crate::shared::lru::BoundedLru as LruCache;
 
 type SvgCacheEntry = Option<(Arc<Image>, f32, f32)>;
 

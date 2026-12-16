@@ -23,6 +23,10 @@ mod web_backend;
 /// client and by PDF export on both web and desktop.
 pub const LATIN_FONT: &[u8] = include_bytes!("../assets/fonts/IBMPlexSans-Regular.ttf");
 
+/// Bundled Latin semibold sans-serif font (`IBM Plex Sans SemiBold`), used by
+/// the web client and by protected dialogs on desktop.
+pub const LATIN_SEMIBOLD_FONT: &[u8] = include_bytes!("../assets/fonts/IBMPlexSans-SemiBold.ttf");
+
 /// Bundled monospace font (`IBM Plex Mono Regular`), used by the web client
 /// and by PDF export on both web and desktop.
 pub const MONO_FONT: &[u8] = include_bytes!("../assets/fonts/IBMPlexMono-Regular.ttf");

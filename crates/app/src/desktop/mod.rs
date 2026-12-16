@@ -4,7 +4,6 @@ pub mod appearance;
 pub mod attachments;
 pub mod backend;
 pub mod enroll;
-pub(crate) mod fetch;
 pub(crate) mod fonts;
 pub(crate) mod git_sync;
 pub mod manage;

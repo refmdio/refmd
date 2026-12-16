@@ -4,13 +4,14 @@
 
 use std::rc::Rc;
 
-use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
 use refmd_engine::Enrolling;
 use refmd_engine::session::{SessionEvent, SyncStatus};
 
 use super::backend::Backend;
 use crate::i18n::tr;
+use crate::shared::enroll_view::{EnrollCopy, EnrollState};
+use crate::shared::enrollment::EnrollProgress;
 
 pub enum EnrollEvent {
     /// This device is a full device of the account.
@@ -25,37 +26,21 @@ pub enum EnrollEvent {
 pub struct EnrollView {
     backend: Rc<Backend>,
     progress: Enrolling,
-    /// The screen's main control, which takes focus when the request's
-    /// progress changes (WCAG 2.4.3): the emoji to compare, asking again,
-    /// or restoring with the recovery key.
-    main_focus: FocusHandle,
-    refocus: bool,
     status: SyncStatus,
-    /// How many full devices of the account are connected, once known.
-    online: Option<u32>,
-    recovery: Entity<InputState>,
-    using_recovery_key: bool,
-    /// The confirmation of starting over with a new account, while shown.
-    reset: Option<Entity<crate::shared::account_reset::ResetForm>>,
-    error: Option<SharedString>,
+    state: EnrollState,
     _events: Option<Task<()>>,
-    _subscriptions: Vec<Subscription>,
 }
 
 impl EventEmitter<EnrollEvent> for EnrollView {}
 
 impl EnrollView {
     pub fn new(backend: Rc<Backend>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let recovery = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-…")
-                .masked(true)
-        });
-        let subscription = cx.subscribe_in(&recovery, window, |this, _, event, _, cx| {
-            if let InputEvent::PressEnter { .. } = event {
-                this.restore(cx);
-            }
-        });
+        let state = EnrollState::new(
+            "XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-…",
+            |this: &mut Self, _, cx| this.restore(cx),
+            window,
+            cx,
+        );
         let events = backend.take_session_events().map(|mut events| {
             cx.spawn(async move |this, cx| {
                 while let Some(event) = events.recv().await {
@@ -80,16 +65,9 @@ impl EnrollView {
         Self {
             backend,
             progress: Enrolling::NotRequested,
-            main_focus: cx.focus_handle().tab_stop(true),
-            refocus: true,
             status: SyncStatus::Connecting,
-            online: None,
-            recovery,
-            using_recovery_key: false,
-            reset: None,
-            error: None,
+            state,
             _events: events,
-            _subscriptions: vec![subscription],
         }
     }
 
@@ -98,7 +76,7 @@ impl EnrollView {
         match event {
             SessionEvent::Enrollment(progress) => {
                 if progress != self.progress {
-                    self.refocus = true;
+                    self.state.refocus = true;
                 }
                 self.progress = progress;
             }
@@ -107,57 +85,40 @@ impl EnrollView {
                 cx.emit(EnrollEvent::Cancel);
             }
             SessionEvent::Status(status) => self.status = status,
-            SessionEvent::DevicesOnline(full) => self.online = Some(full),
+            SessionEvent::DevicesOnline(full) => self.state.online = Some(full),
             _ => {}
         }
         cx.notify();
     }
 
     fn restore(&mut self, cx: &mut Context<Self>) {
-        // Recovery keys are read without regard to case, spaces, or dashes;
-        // the key is sent in the form it is shown in.
-        let key = self.recovery.read(cx).value().trim().to_ascii_uppercase();
-        if key.is_empty() {
-            self.error = Some(tr("enroll.enter_recovery_key"));
-        } else {
-            match self.backend.restore_with_recovery_key(&key) {
-                Ok(()) => self.error = None,
-                Err(message) => self.error = Some(message.into()),
-            }
+        match self.state.recovery_key(cx) {
+            Err(message) => self.state.error = Some(message),
+            Ok(key) => match self.backend.restore_with_recovery_key(&key) {
+                Ok(()) => self.state.error = None,
+                Err(message) => self.state.error = Some(message.into()),
+            },
         }
         cx.notify();
     }
 
-    /// Shows what starting over means, and asks the user to confirm it.
     fn offer_reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        use crate::shared::account_reset::{ResetEvent, ResetForm};
-        let form = cx.new(|cx| ResetForm::new(window, cx));
-        self._subscriptions
-            .push(cx.subscribe(&form, |this, _, event, cx| match event {
-                ResetEvent::Confirm(name) => cx.emit(EnrollEvent::Reset(name.clone())),
-                ResetEvent::Cancel => {
-                    this.reset = None;
-                    cx.notify();
-                }
-            }));
-        self.reset = Some(form);
-        cx.notify();
+        self.state.offer_reset(
+            |this: &mut Self| &mut this.state,
+            |_, name, cx| cx.emit(EnrollEvent::Reset(name)),
+            window,
+            cx,
+        );
     }
 
     fn ask_again(&mut self, cx: &mut Context<Self>) {
-        self.error = self.backend.request_enrollment().err().map(Into::into);
+        self.state.error = self.backend.request_enrollment().err().map(Into::into);
         cx.notify();
     }
 }
 
 impl Render for EnrollView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        use crate::shared::enrollment::{
-            EnrollHandlers, EnrollProgress, EnrollScreenProps, render_enroll_screen,
-        };
-        if std::mem::take(&mut self.refocus) && !self.using_recovery_key {
-            window.focus(&self.main_focus, cx);
-        }
         let progress = match &self.progress {
             Enrolling::Compare { emoji } => EnrollProgress::Compare(*emoji),
             Enrolling::Enrolled => EnrollProgress::Enrolled,
@@ -165,42 +126,23 @@ impl Render for EnrollView {
             Enrolling::Expired => EnrollProgress::Expired,
             Enrolling::NotRequested | Enrolling::Waiting => EnrollProgress::Waiting {
                 offline: matches!(self.status, SyncStatus::Offline(_)),
-                online: self.online,
+                online: self.state.online,
             },
         };
-        render_enroll_screen(
-            EnrollScreenProps {
+        self.state.render(
+            |this: &mut Self| &mut this.state,
+            EnrollCopy {
                 title: tr("enroll.title"),
                 hint: tr("enroll.hint"),
                 added_label: tr("enroll.added"),
                 offline_label: tr("enroll.offline"),
-                progress,
-                main_focus: &self.main_focus,
-                recovery_input: &self.recovery,
-                using_recovery_key: self.using_recovery_key,
-                restoring: false,
-                error: self.error.clone(),
-                reset: self.reset.clone(),
             },
-            EnrollHandlers {
-                on_ask_again: Box::new(cx.listener(|this, _, _, cx| this.ask_again(cx))),
-                on_back: Box::new(cx.listener(|this, _, _, cx| {
-                    this.using_recovery_key = false;
-                    this.error = None;
-                    cx.notify();
-                })),
-                on_restore: Box::new(cx.listener(|this, _, _, cx| this.restore(cx))),
-                on_offer_reset: Box::new(
-                    cx.listener(|this, _, window, cx| this.offer_reset(window, cx)),
-                ),
-                on_cancel: Box::new(cx.listener(|_, _, _, cx| cx.emit(EnrollEvent::Cancel))),
-                on_use_recovery_key: Box::new(cx.listener(|this, _, window, cx| {
-                    this.using_recovery_key = true;
-                    this.recovery
-                        .update(cx, |input, cx| input.focus(window, cx));
-                    cx.notify();
-                })),
-            },
+            progress,
+            |this, _, cx| this.ask_again(cx),
+            |this, _, cx| this.restore(cx),
+            |this, window, cx| this.offer_reset(window, cx),
+            |_, _, cx| cx.emit(EnrollEvent::Cancel),
+            window,
             cx,
         )
     }

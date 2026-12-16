@@ -48,6 +48,20 @@ pub struct LinkOptions {
 /// The longest name of an invited guest, in bytes.
 pub const MAX_INVITEE_NAME: usize = 256;
 
+/// Wraps a share link URL with an optional password using Argon2id, or returns
+/// `url` unchanged when `password` is `None` or empty.
+pub fn wrap_share_link_password(url: &str, password: Option<&str>) -> Result<String, Error> {
+    match password.filter(|p| !p.is_empty()) {
+        Some(pw) => {
+            let wrapped = ShareLinkUrl::parse(url)
+                .and_then(|parsed| parsed.to_password_url(pw))
+                .map_err(|_| Error::Internal("password wrap failed"))?;
+            Ok((*wrapped).clone())
+        }
+        None => Ok(url.to_owned()),
+    }
+}
+
 type KeyMaterialV2 = Zeroizing<[u8; 32]>;
 type ResourceKeyV2 = (refmd_protocol::wire::Hash, KeyMaterialV2);
 

@@ -681,6 +681,377 @@ mod federation_endpoints {
         );
         json_action(transport, "POST", &path, None).await
     }
+
+    /// Synchronous access to a local [`crate::Engine`] without holding a lock
+    /// across `.await` points.
+    pub trait EngineAccess {
+        fn with_engine<R>(
+            &self,
+            body: impl FnOnce(&mut crate::Engine) -> Result<R, crate::Error>,
+        ) -> Result<R, crate::Error>;
+    }
+
+    /// Error from a multi-step engine + HTTP workflow.
+    #[derive(Debug)]
+    pub enum WorkflowError<E> {
+        Api(ApiError<E>),
+        Engine(crate::Error),
+        Invalid(&'static str),
+    }
+
+    impl<E> From<ApiError<E>> for WorkflowError<E> {
+        fn from(error: ApiError<E>) -> Self {
+            Self::Api(error)
+        }
+    }
+
+    impl<E> From<crate::Error> for WorkflowError<E> {
+        fn from(error: crate::Error) -> Self {
+            Self::Engine(error)
+        }
+    }
+
+    /// Outcome of sending a Stage-1 federated invitation by `@localpart:server`.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum FederatedInviteOutcome {
+        AlreadyMember(Id),
+        Sent,
+    }
+
+    /// Verifies and ingests an account-log batch into `engine`.
+    pub fn ingest_account_log(
+        engine: &mut crate::Engine,
+        account: Id,
+        batch: &ObjectBatch,
+    ) -> Result<(), crate::Error> {
+        for stored in &batch.objects {
+            if let Ok(refmd_protocol::sync::AnyObject::AccountRecord(record)) =
+                stored.object.parse()
+            {
+                engine.add_account_record(account, &record)?;
+            }
+        }
+        if engine.account_log(&account).is_none() {
+            return Err(crate::Error::Refused("account log"));
+        }
+        Ok(())
+    }
+
+    /// Looks up an account by email address, verifies its log, and ingests it
+    /// into the local engine.
+    pub async fn lookup_verified_account<T: ApiTransport, E: EngineAccess>(
+        transport: &T,
+        engine: &E,
+        email: &str,
+        workspace: Id,
+    ) -> Result<Option<Id>, WorkflowError<T::Error>> {
+        let path = format!(
+            "/api/accounts?email={}&workspace={}",
+            percent_encode_query_value(email.trim()),
+            encode_id(&workspace),
+        );
+        let Some((account, batch)) = lookup_account_path(transport, &path).await? else {
+            return Ok(None);
+        };
+        engine.with_engine(|eng| ingest_account_log(eng, account, &batch))?;
+        Ok(Some(account))
+    }
+
+    /// Resolves a federated handle (`@localpart:server_name`), verifies its
+    /// `AccountLog` and cryptographically attested `HomeServerRecord`, ingests
+    /// the log, and returns `(account_id, home_server)`.
+    pub async fn lookup_verified_handle<T: ApiTransport, E: EngineAccess>(
+        transport: &T,
+        engine: &E,
+        handle: &str,
+        workspace: Id,
+    ) -> Result<Option<(Id, String)>, WorkflowError<T::Error>> {
+        let parsed = refmd_protocol::federation::FederatedHandle::parse(handle)
+            .ok_or(crate::Error::Refused("invalid handle"))?;
+        let Some((account, home_server, batch)) =
+            lookup_account_by_handle(transport, handle, workspace).await?
+        else {
+            return Ok(None);
+        };
+        if !home_server.eq_ignore_ascii_case(&parsed.server_name) {
+            return Err(crate::Error::Refused("home server mismatch").into());
+        }
+        engine.with_engine(|eng| {
+            ingest_account_log(eng, account, &batch)?;
+            let Some(log) = eng.account_log(&account) else {
+                return Err(crate::Error::Refused("account log"));
+            };
+            if log.account() != account
+                || !log
+                    .home_server()
+                    .is_some_and(|hs| hs.eq_ignore_ascii_case(&parsed.server_name))
+            {
+                return Err(crate::Error::Refused(
+                    "unverified home server in account log",
+                ));
+            }
+            Ok(())
+        })?;
+        Ok(Some((account, parsed.server_name)))
+    }
+
+    /// Resolves a federated handle, builds and signs a Stage-1
+    /// `FederatedInvite`, and sends it to the invitee's homeserver.
+    pub async fn send_federated_handle_invite<T: ApiTransport, E: EngineAccess>(
+        transport: &T,
+        engine: &E,
+        workspace: Id,
+        handle: &refmd_protocol::federation::FederatedHandle,
+        role: Id,
+        now: u64,
+    ) -> Result<FederatedInviteOutcome, WorkflowError<T::Error>> {
+        let handle_str = handle.to_string();
+        let Some((account, home_server)) =
+            lookup_verified_handle(transport, engine, &handle_str, workspace).await?
+        else {
+            return Err(WorkflowError::Invalid("handle not found"));
+        };
+        let raw_invite = engine.with_engine(|eng| {
+            if eng
+                .members(workspace)?
+                .iter()
+                .any(|member| member.account == account)
+            {
+                return Ok(None);
+            }
+            if !eng.workspace(&workspace).is_some_and(|view| view.is_v2()) {
+                return Err(crate::Error::Refused(
+                    "workspace must be upgraded before sending federated invites",
+                ));
+            }
+            let invitee_log = eng
+                .account_log(&account)
+                .ok_or(crate::Error::Refused("account log"))?
+                .clone();
+            let auth_ref = eng.workspace_auth_ref_v2(workspace)?;
+            let preview = eng.workspace_name(workspace).unwrap_or_default();
+            let expires = now.saturating_add(7 * 24 * 60 * 60 * 1000);
+            let invite = eng.create_federated_invite(
+                workspace,
+                account,
+                &invitee_log,
+                Some(&home_server),
+                role,
+                &preview,
+                auth_ref,
+                expires,
+                now,
+            )?;
+            Ok(Some(encode(&invite)))
+        })?;
+        let Some(raw_invite) = raw_invite else {
+            return Ok(FederatedInviteOutcome::AlreadyMember(account));
+        };
+        send_federated_invite(transport, workspace, &home_server, &raw_invite).await?;
+        Ok(FederatedInviteOutcome::Sent)
+    }
+
+    /// Claims a local handle and records the `HomeServerRecord` on a full
+    /// device when it is not yet recorded. Returns `(full_handle, recorded)`.
+    pub async fn claim_handle_and_record<T: ApiTransport, E: EngineAccess>(
+        transport: &T,
+        engine: &E,
+        localpart: &str,
+        now: u64,
+    ) -> Result<(String, bool), WorkflowError<T::Error>> {
+        let full_handle = claim_handle(transport, localpart).await?;
+        let mut recorded = false;
+        if let Some(parsed) = refmd_protocol::federation::FederatedHandle::parse(&full_handle) {
+            recorded = engine.with_engine(|eng| {
+                if eng.is_full_device()?
+                    && eng.home_server()?.as_deref() != Some(parsed.server_name.as_str())
+                {
+                    eng.set_home_server(&parsed.server_name, now)?;
+                    return Ok(true);
+                }
+                Ok(false)
+            })?;
+        }
+        Ok((full_handle, recorded))
+    }
+
+    /// Lists pending Stage-1 federated invitations and decrypts any HPKE
+    /// workspace-name previews locally.
+    pub async fn list_federated_invites_with_previews<T: ApiTransport, E: EngineAccess>(
+        transport: &T,
+        engine: &E,
+    ) -> Result<Vec<FederatedInviteItem>, ApiError<T::Error>> {
+        let mut invites = list_federated_invites(transport).await?;
+        let _ = engine.with_engine(|eng| {
+            for item in &mut invites {
+                if let Ok(raw) = Base64::decode_vec(&item.invite)
+                    && let Ok(parsed) = decode::<refmd_protocol::federation::FederatedInvite>(&raw)
+                {
+                    item.preview_name = eng.open_federated_invite_preview(&parsed);
+                }
+            }
+            Ok(())
+        });
+        Ok(invites)
+    }
+
+    /// Decodes a base64 `FederatedInvite`, signs the Stage-2 `AcceptInvite`
+    /// entry locally, and submits it to the server.
+    pub async fn accept_federated_invite_b64<T: ApiTransport, E: EngineAccess>(
+        transport: &T,
+        engine: &E,
+        invite_id: &str,
+        raw_invite_b64: &str,
+        now: u64,
+    ) -> Result<Id, WorkflowError<T::Error>> {
+        let raw = Base64::decode_vec(raw_invite_b64)
+            .map_err(|_| WorkflowError::Invalid("invalid invite encoding"))?;
+        let parsed: refmd_protocol::federation::FederatedInvite =
+            decode(&raw).map_err(|_| WorkflowError::Invalid("invalid invite payload"))?;
+        let entry_bytes = engine.with_engine(|eng| {
+            let parents = parsed.tbs.signer.authorization.heads.clone();
+            let entry =
+                eng.accept_federated_invite_entry(&parsed, parents.clone(), parents, now)?;
+            Ok(encode(&entry))
+        })?;
+        Ok(accept_federated_invite(transport, invite_id, &entry_bytes).await?)
+    }
+
+    /// Signs, publishes, and audit-logs a document publication.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn publish_document<T: ApiTransport, E: EngineAccess>(
+        transport: &T,
+        engine: &E,
+        workspace: Id,
+        resource: Id,
+        publication: &crate::publication::PublicationDraft,
+        listed: bool,
+        language: Option<&str>,
+        theme: Option<&serde_json::Value>,
+        now: u64,
+    ) -> Result<String, WorkflowError<T::Error>> {
+        let request = engine.with_engine(|eng| {
+            eng.sign_publication(workspace, resource, &publication.markdown, now)
+        })?;
+        let url = publish_signed(
+            transport,
+            &request,
+            &publication.title,
+            &publication.markdown,
+            listed,
+            language,
+            theme,
+        )
+        .await?;
+        engine.with_engine(|eng| {
+            eng.record_audit(
+                workspace,
+                refmd_protocol::content::AuditOperation::Publish,
+                resource,
+                now,
+            )
+        })?;
+        Ok(url)
+    }
+
+    /// Signs, withdraws, and audit-logs a document publication withdrawal.
+    pub async fn withdraw_document<T: ApiTransport, E: EngineAccess>(
+        transport: &T,
+        engine: &E,
+        workspace: Id,
+        resource: Id,
+        now: u64,
+    ) -> Result<(), WorkflowError<T::Error>> {
+        let request = engine.with_engine(|eng| eng.withdraw_request(workspace, resource, now))?;
+        withdraw_signed(transport, &request).await?;
+        engine.with_engine(|eng| {
+            eng.record_audit(
+                workspace,
+                refmd_protocol::content::AuditOperation::Withdraw,
+                resource,
+                now,
+            )
+        })?;
+        Ok(())
+    }
+
+    /// A share link's level and expiry as reported by `POST /api/guests/link`.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct LinkInfo {
+        pub level: crate::ShareLevel,
+        pub expires: Option<u64>,
+    }
+
+    /// Asks for a share link's level and expiry (`POST /api/guests/link`).
+    pub async fn link_info<T: ApiTransport>(
+        transport: &T,
+        workspace: Id,
+        link: Id,
+        access_token: &[u8; 32],
+        format_error: impl Fn(&RawResponse) -> String,
+    ) -> Result<LinkInfo, String>
+    where
+        T::Error: core::fmt::Display,
+    {
+        let body = crate::channel_wire::guest_body(workspace, link, access_token).to_string();
+        let response = transport
+            .request(
+                "POST",
+                "/api/guests/link",
+                Some(("application/json", body.as_bytes())),
+            )
+            .await
+            .map_err(|error| error.to_string())?;
+        if response.status != 200 {
+            return Err(format_error(&response));
+        }
+        let json = response.json().ok_or_else(|| format_error(&response))?;
+        let (level, expires) =
+            crate::channel_wire::parse_link_info(&json).ok_or_else(|| format_error(&response))?;
+        Ok(LinkInfo { level, expires })
+    }
+
+    /// Registers a guest certificate (or renews its token) with a share link.
+    pub async fn register_guest<T: ApiTransport>(
+        transport: &T,
+        workspace: Id,
+        link: Id,
+        access_token: &[u8; 32],
+        certificate: &[u8],
+        renewal: &[u8],
+        format_error: impl Fn(&RawResponse) -> String,
+    ) -> Result<zeroize::Zeroizing<String>, String>
+    where
+        T::Error: core::fmt::Display,
+    {
+        let body = crate::channel_wire::register_guest_body(
+            workspace,
+            link,
+            access_token,
+            certificate,
+            renewal,
+        )
+        .to_string();
+        let response = transport
+            .request(
+                "POST",
+                "/api/guests",
+                Some(("application/json", body.as_bytes())),
+            )
+            .await
+            .map_err(|error| error.to_string())?;
+        if response.status != 200 {
+            return Err(format_error(&response));
+        }
+        response
+            .json()
+            .and_then(|json| {
+                json["token"]
+                    .as_str()
+                    .map(|token| zeroize::Zeroizing::new(token.to_owned()))
+            })
+            .ok_or_else(|| format_error(&response))
+    }
 }
 
 pub use federation_endpoints::*;
