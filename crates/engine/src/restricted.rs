@@ -16,6 +16,10 @@ use refmd_protocol::keys::{
     KeyItem, KeyItemType, ResourceVersion, ScopedKeys, ScopedKeysContext, WorkspaceEpoch,
     deliver_scoped_keys, open_scoped_keys, resource_key_check, workspace_key_check,
 };
+use refmd_protocol::policy::{
+    RestrictedEnrollmentDecision, can_change_restricted_scope, can_deliver_scoped_workspace,
+    can_use_workspace_key_v2, device_works_in_workspace, evaluate_restricted_enrollment,
+};
 use refmd_protocol::sync::{AnyObject, Submission};
 use refmd_protocol::wire::label::signature as label;
 use refmd_protocol::wire::ops::signed;
@@ -107,8 +111,10 @@ impl Engine {
     /// account's workspaces, a restricted device only in those of its scope.
     /// Sessions join no other workspace, whatever the server lists.
     pub fn works_in(&self, workspace: Id) -> bool {
-        self.scope_workspaces()
-            .is_none_or(|scope| scope.contains(&workspace))
+        match self.scope_workspaces() {
+            None => device_works_in_workspace(false, &[], &workspace),
+            Some(scope) => device_works_in_workspace(true, &scope, &workspace),
+        }
     }
 
     /// On a new device: becomes a restricted device once a full device has
@@ -128,17 +134,12 @@ impl Engine {
         else {
             return Ok(false);
         };
-        if !matches!(entry.certificate.kind, DeviceKind::Restricted(_)) {
-            return Ok(false);
-        }
+        let is_active_restricted = matches!(entry.certificate.kind, DeviceKind::Restricted(_));
         let certificate = entry.certificate_hash;
         let stored = secrets::get_fixed::<48>(self.store().connection(), name::DEVICE_CERTIFICATE)?;
-        if stored
+        let matches_stored = stored
             .as_ref()
-            .is_some_and(|stored| **stored == certificate.0)
-        {
-            return Ok(true);
-        }
+            .is_some_and(|stored| **stored == certificate.0);
         // Certified again, with another scope or by a new certification key
         // (key hierarchy, section 2.6): the device adopts its latest
         // certificate if it carries its own keys. It compared codes when it
@@ -147,32 +148,42 @@ impl Engine {
             self.account_log(&account)
                 .is_some_and(|log| log.contains_certificate(&Hash(*stored)))
         });
-        if enrolled {
-            self.check_own_certificate(&entry.certificate, DeviceKind::Restricted(Vec::new()))?;
-            secrets::put(
-                self.store().connection(),
-                name::DEVICE_CERTIFICATE,
-                &certificate.0,
-            )?;
-            return Ok(true);
-        }
-        // The certificate must carry this device's own keys, after this
-        // device revealed its nonce for the answer of a full device of the
-        // account, so that the user compared the emoji.
-        self.check_own_certificate(&entry.certificate, DeviceKind::Restricted(Vec::new()))?;
-        if self.revealed_nonce()?.is_none() {
-            return Err(Error::Refused("certified without a comparison"));
-        }
-        self.store_mut()
-            .transaction(|transaction| -> Result<(), Error> {
-                secrets::put(transaction, name::DEVICE_CERTIFICATE, &certificate.0)?;
-                transaction.execute(
-                    "DELETE FROM secrets WHERE name IN (?1, ?2)",
-                    [secret::REQUEST, secret::REVEAL],
+        let revealed_nonce = self.revealed_nonce()?.is_some();
+        match evaluate_restricted_enrollment(
+            is_active_restricted,
+            matches_stored,
+            enrolled,
+            revealed_nonce,
+        ) {
+            RestrictedEnrollmentDecision::NotApplicable => Ok(false),
+            RestrictedEnrollmentDecision::AlreadyCurrent => Ok(true),
+            RestrictedEnrollmentDecision::AdoptReissued => {
+                self.check_own_certificate(&entry.certificate, DeviceKind::Restricted(Vec::new()))?;
+                secrets::put(
+                    self.store().connection(),
+                    name::DEVICE_CERTIFICATE,
+                    &certificate.0,
                 )?;
-                Ok(())
-            })?;
-        Ok(true)
+                Ok(true)
+            }
+            RestrictedEnrollmentDecision::RefuseMissingComparison => {
+                self.check_own_certificate(&entry.certificate, DeviceKind::Restricted(Vec::new()))?;
+                Err(Error::Refused("certified without a comparison"))
+            }
+            RestrictedEnrollmentDecision::CompleteFirstEnrollment => {
+                self.check_own_certificate(&entry.certificate, DeviceKind::Restricted(Vec::new()))?;
+                self.store_mut()
+                    .transaction(|transaction| -> Result<(), Error> {
+                        secrets::put(transaction, name::DEVICE_CERTIFICATE, &certificate.0)?;
+                        transaction.execute(
+                            "DELETE FROM secrets WHERE name IN (?1, ?2)",
+                            [secret::REQUEST, secret::REVEAL],
+                        )?;
+                        Ok(())
+                    })?;
+                Ok(true)
+            }
+        }
     }
 
     /// Certifies a restricted device of the account again with another
@@ -186,10 +197,11 @@ impl Engine {
         scope: Vec<ScopeEntry>,
         created: Timestamp,
     ) -> Result<(), Error> {
+        let is_full = self.is_full_device()?;
         if scope.is_empty() {
             return Err(Error::Refused("empty scope"));
         }
-        if !self.is_full_device()? {
+        if !is_full {
             return Err(Error::Refused("only a full device certifies devices"));
         }
         let account = self.account()?.ok_or(Error::NoAccount)?;
@@ -200,7 +212,11 @@ impl Engine {
             .ok_or(Error::Refused("no such device"))?
             .certificate
             .clone();
-        if !matches!(current.kind, DeviceKind::Restricted(_)) {
+        if !can_change_restricted_scope(
+            is_full,
+            scope.len(),
+            matches!(current.kind, DeviceKind::Restricted(_)),
+        ) {
             return Err(Error::Refused("not a restricted device"));
         }
         let certification = self.account_secrets()?.certification_key()?;
@@ -403,12 +419,13 @@ impl Engine {
             let scope: Vec<ScopeEntry> = scope
                 .iter()
                 .filter(|entry| {
-                    !self
+                    let workspace_forked = self
                         .is_forked(Scope::Workspace(entry.workspace))
-                        .unwrap_or(true)
-                        && self.permissions(entry.workspace).is_some_and(|perms| {
-                            perms.contains(refmd_protocol::authorization::Permission::Automation)
-                        })
+                        .unwrap_or(true);
+                    let has_automation = self.permissions(entry.workspace).is_some_and(|perms| {
+                        perms.contains(refmd_protocol::authorization::Permission::Automation)
+                    });
+                    can_deliver_scoped_workspace(true, false, workspace_forked, has_automation)
                 })
                 .cloned()
                 .collect();
@@ -777,7 +794,7 @@ impl Engine {
                 let Some(wk) = view.current_state().workspace_keys.get(&item.key_id) else {
                     return Ok(None);
                 };
-                if wk.is_legacy_v1 {
+                if !can_use_workspace_key_v2(false, wk.is_legacy_v1) {
                     return Ok(None);
                 }
                 let Some(node) = view.dag().node(&wk.entry_hash) else {

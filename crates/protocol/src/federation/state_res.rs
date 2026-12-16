@@ -15,6 +15,10 @@ use crate::authorization::{
     authorization_entry_hash,
 };
 use crate::content::Coverage;
+use crate::policy::{
+    PowerTier, can_assign_role_decision, can_change_role_decision, compute_power_tier,
+    lww_slot_allowed, needs_key_replacement_decision, preserves_workspace_owner,
+};
 use crate::wire::label::signature as sig_label;
 use crate::wire::ops::verify_signed;
 use crate::wire::{Hash, Id, KemPublicKey, SignaturePublicKey, Timestamp};
@@ -207,16 +211,6 @@ impl NormalizedOp {
             Self::DeleteWorkspace => 0,
         }
     }
-}
-
-/// Power tier used by the two-pass dynamic State Resolution algorithm.
-/// Never relies on `depth` (immune to shallow-depth anchoring attacks).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-struct PowerTier {
-    /// 4 = Creator-Owner, 3 = Co-Owner, 2 = Sub-Admin, 1 = Regular Member, 0 = None
-    rank: u8,
-    /// For Sub-Admin tier, `popcount(effective_permissions)` (monotonic with Rule 2 inclusion).
-    perm_count: u8,
 }
 
 /// Tracks the writer of a mutable slot for LWW tier protection.
@@ -1063,7 +1057,7 @@ impl AuthorizationDag {
         // member's latest device revocation.
         state.needs_key_replacement =
             if state.active_workspace_keys.len() != 1 {
-                true
+                needs_key_replacement_decision(state.active_workspace_keys.len(), false, false)
             } else {
                 let only_key_id = *state.active_workspace_keys.iter().next().unwrap();
                 let only_entry = state.workspace_keys[&only_key_id].entry_hash;
@@ -1089,7 +1083,11 @@ impl AuthorizationDag {
                             ),
                         }
                     });
-                !(all_removals_dominated && all_revocations_covered)
+                needs_key_replacement_decision(
+                    state.active_workspace_keys.len(),
+                    all_removals_dominated,
+                    all_revocations_covered,
+                )
             };
 
         // Compute maximal active audit keys and universal audit dominance.
@@ -1237,35 +1235,10 @@ impl AuthorizationDag {
             };
         };
         let Some(perms) = state.effective_permissions(&node.author_account, &cert.kind) else {
-            return PowerTier {
-                rank: 0,
-                perm_count: 0,
-            };
+            return compute_power_tier(false, false, false, Permissions::NONE);
         };
         let is_owner = state.is_owner(&node.author_account, &cert.kind);
-        if is_owner && node.author_account == state.creator {
-            PowerTier {
-                rank: 4,
-                perm_count: 16,
-            }
-        } else if is_owner {
-            PowerTier {
-                rank: 3,
-                perm_count: 16,
-            }
-        } else if perms.contains(Permission::ManageMembers)
-            || perms.contains(Permission::ManageRoles)
-        {
-            PowerTier {
-                rank: 2,
-                perm_count: perms.bits().count_ones() as u8,
-            }
-        } else {
-            PowerTier {
-                rank: 1,
-                perm_count: perms.bits().count_ones() as u8,
-            }
-        }
+        compute_power_tier(true, is_owner, node.author_account == state.creator, perms)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1444,13 +1417,9 @@ impl AuthorizationDag {
         let my_ancestors = ancestors.get(&hash);
 
         let lww_allowed = |prev: Option<&SlotWriter>| -> bool {
-            match prev {
-                None => true,
-                Some(w) => {
-                    let causal = my_ancestors.is_some_and(|set| set.contains(&w.entry));
-                    causal || tier >= w.tier
-                }
-            }
+            let causal =
+                prev.is_some_and(|w| my_ancestors.is_some_and(|set| set.contains(&w.entry)));
+            lww_slot_allowed(prev.map(|w| w.tier), tier, causal)
         };
 
         let accepted = match &node.operation {
@@ -1497,10 +1466,11 @@ impl AuthorizationDag {
                         return;
                     };
                     // Rule 6: cannot demote the last owner.
-                    if existing.role == Id::OWNER_ROLE
-                        && *role != Id::OWNER_ROLE
-                        && owner_count(state) <= 1
-                    {
+                    if !preserves_workspace_owner(
+                        existing.role == Id::OWNER_ROLE,
+                        *role == Id::OWNER_ROLE,
+                        owner_count(state),
+                    ) {
                         false
                     } else {
                         let had_audit = role_has_audit(state, existing.role);
@@ -1539,7 +1509,11 @@ impl AuthorizationDag {
                 } else {
                     let target = &state.members[account];
                     // Rule 6: cannot remove the last owner.
-                    if target.role == Id::OWNER_ROLE && owner_count(state) <= 1 {
+                    if !preserves_workspace_owner(
+                        target.role == Id::OWNER_ROLE,
+                        false,
+                        owner_count(state),
+                    ) {
                         false
                     } else {
                         if role_has_audit(state, target.role) {
@@ -1576,11 +1550,10 @@ impl AuthorizationDag {
                 permissions,
                 name,
             } => {
-                if !perms.contains(Permission::ManageRoles) || !lww_allowed(role_writers.get(role))
-                {
+                if !lww_allowed(role_writers.get(role)) {
                     false
                 } else if let Some(&current) = state.roles.get(role) {
-                    if !perms.includes(current.union(*permissions)) {
+                    if !can_change_role_decision(perms, current, *permissions) {
                         false
                     } else {
                         if current.contains(Permission::ViewAudit)
@@ -2594,14 +2567,12 @@ fn can_assign_role(
     perms: Permissions,
     role: Id,
 ) -> bool {
-    if role == Id::OWNER_ROLE {
-        is_owner
-    } else {
-        state
-            .roles
-            .get(&role)
-            .is_some_and(|role_perms| perms.includes(*role_perms))
-    }
+    can_assign_role_decision(
+        is_owner,
+        perms,
+        role == Id::OWNER_ROLE,
+        state.roles.get(&role).copied(),
+    )
 }
 
 fn can_act_on_member(
@@ -2613,14 +2584,12 @@ fn can_act_on_member(
     let Some(member) = state.members.get(&target) else {
         return false;
     };
-    if member.role == Id::OWNER_ROLE {
-        is_owner
-    } else {
-        state
-            .roles
-            .get(&member.role)
-            .is_some_and(|role_perms| perms.includes(*role_perms))
-    }
+    can_assign_role_decision(
+        is_owner,
+        perms,
+        member.role == Id::OWNER_ROLE,
+        state.roles.get(&member.role).copied(),
+    )
 }
 
 fn share_level_permissions(level: ShareLevel) -> Permissions {

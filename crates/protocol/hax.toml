@@ -74,3 +74,48 @@ select-clauses = [
   "+refmd_protocol::federation::s2s::verify_s2s_request",
   "+refmd_protocol::federation::s2s::verify_server_key_rotation",
 ]
+
+# Functional and security-invariant models for Lean 4, checked by tests/lean.rs
+# against the proofs in lean/.
+[scenario.invariants]
+backend = "lean"
+charon-args = [
+  "--exclude", "{impl core::fmt::Debug for _}",
+  "--exclude", "{impl core::hash::Hash for _}",
+  # Wire codec core primitives.
+  "--start-from", "refmd_protocol::wire::codec::prefix_size",
+  "--start-from", "refmd_protocol::wire::codec::Reader::new",
+  "--start-from", "refmd_protocol::wire::codec::Reader::is_empty",
+  "--start-from", "refmd_protocol::wire::codec::Reader::finish",
+  "--start-from", "refmd_protocol::wire::codec::Reader::take",
+  # Permission set algebra & canonical wire validation.
+  "--start-from", "refmd_protocol::authorization::permission::Permissions::from_bits",
+  "--start-from", "refmd_protocol::authorization::permission::Permissions::bits",
+  "--start-from", "refmd_protocol::authorization::permission::Permissions::contains",
+  "--start-from", "refmd_protocol::authorization::permission::Permissions::includes",
+  "--start-from", "refmd_protocol::authorization::permission::Permissions::union",
+  "--start-from", "refmd_protocol::authorization::permission::Permissions::intersection",
+  # Pure security-invariant decision policies (fork/rollback, restricted scope,
+  # v1->v2 upgrade ratchet, key quarantine, DAG state-resolution RBAC/LWW/C5).
+  "--start-from", "refmd_protocol::policy::classify_auth_entry_fork",
+  "--start-from", "refmd_protocol::policy::should_refuse_forked",
+  "--start-from", "refmd_protocol::policy::should_hold_outbox",
+  "--start-from", "refmd_protocol::policy::id_eq",
+  "--start-from", "refmd_protocol::policy::workspace_in_scope",
+  "--start-from", "refmd_protocol::policy::device_works_in_workspace",
+  "--start-from", "refmd_protocol::policy::can_deliver_scoped_workspace",
+  "--start-from", "refmd_protocol::policy::can_change_restricted_scope",
+  "--start-from", "refmd_protocol::policy::evaluate_restricted_enrollment",
+  "--start-from", "refmd_protocol::policy::can_auto_upgrade_workspace",
+  "--start-from", "refmd_protocol::policy::evaluate_v2_write_mode",
+  "--start-from", "refmd_protocol::policy::evaluate_chain_node",
+  "--start-from", "refmd_protocol::policy::finalize_key_chain",
+  "--start-from", "refmd_protocol::policy::can_use_workspace_key_v2",
+  "--start-from", "refmd_protocol::policy::compute_power_tier",
+  "--start-from", "refmd_protocol::policy::power_tier_ge",
+  "--start-from", "refmd_protocol::policy::lww_slot_allowed",
+  "--start-from", "refmd_protocol::policy::can_assign_role_decision",
+  "--start-from", "refmd_protocol::policy::can_change_role_decision",
+  "--start-from", "refmd_protocol::policy::preserves_workspace_owner",
+  "--start-from", "refmd_protocol::policy::needs_key_replacement_decision",
+]

@@ -31,6 +31,11 @@ use refmd_protocol::federation::{
 use refmd_protocol::keys::{
     ResourceVersion, WorkspaceEpoch, crdt_peer, resource_key_check, workspace_key_check,
 };
+use refmd_protocol::policy::{
+    AutoUpgradeInput, ChainFinalDecision, ChainStepOutcome, V2WriteMode, V2WriteModeInput,
+    can_auto_upgrade_workspace, can_use_workspace_key_v2, evaluate_chain_node,
+    evaluate_v2_write_mode, finalize_key_chain,
+};
 use refmd_protocol::suite::kem;
 use refmd_protocol::sync::{AnyObject, Object, ObjectType, Submission};
 use refmd_protocol::wire::label::{aead, signature as sig_label};
@@ -261,7 +266,15 @@ impl Engine {
             return Ok(None);
         }
         for &key_id in &view.current_state().active_workspace_keys {
-            if let Some(key) = self.load_workspace_key_v2(workspace, key_id)? {
+            let is_legacy = view
+                .current_state()
+                .workspace_keys
+                .get(&key_id)
+                .is_none_or(|meta| meta.is_legacy_v1);
+            let is_poisoned = self.is_workspace_key_v2_poisoned(workspace, key_id)?;
+            if can_use_workspace_key_v2(is_poisoned, is_legacy)
+                && let Some(key) = self.load_workspace_key_v2(workspace, key_id)?
+            {
                 return Ok(Some((key_id, key)));
             }
         }
@@ -415,20 +428,19 @@ impl Engine {
         workspace: Id,
         created: Timestamp,
     ) -> Result<bool, Error> {
-        if !self.server_dag_v2()
-            || !self.is_full_device()?
-            || self.has_outbox(Scope::Workspace(workspace))?
-            || self.refuse_if_forked(Some(workspace), None).is_err()
-        {
-            return Ok(false);
-        }
         let Some(view) = self.workspace(&workspace) else {
             return Ok(false);
         };
-        if view.is_v2()
-            || view.current_state().deleted
-            || view.current_state().needs_key_replacement
-        {
+        let eligible = can_auto_upgrade_workspace(AutoUpgradeInput {
+            server_dag_v2: self.server_dag_v2(),
+            is_full_device: self.is_full_device()?,
+            has_outbox: self.has_outbox(Scope::Workspace(workspace))?,
+            is_forked: self.refuse_if_forked(Some(workspace), None).is_err(),
+            is_v2: view.is_v2(),
+            deleted: view.current_state().deleted,
+            needs_key_replacement: view.current_state().needs_key_replacement,
+        });
+        if !eligible {
             return Ok(false);
         }
         let upgraded = self.ensure_workspace_v2(workspace, created)?.is_some();
@@ -452,32 +464,26 @@ impl Engine {
         workspace: Id,
         created: Timestamp,
     ) -> Result<Option<KeyPairV2>, Error> {
-        if let Some(active) = self.active_workspace_key_v2(workspace)? {
-            return Ok(Some(active));
-        }
+        let active = self.active_workspace_key_v2(workspace)?;
         let Some(view) = self.workspace(&workspace) else {
-            return Ok(None);
+            return Ok(active);
         };
-        if view.is_v2() {
-            // Workspace is already in v2 DAG mode, so legacy v1 writes are
-            // permanently forbidden; fail closed when no usable v2 key is held.
-            return Err(Error::NoWorkspace);
-        }
-        if !self.server_dag_v2() || !self.is_full_device()? {
-            return Ok(None);
-        }
-        if view.current_state().deleted {
-            return Err(Error::Refused("workspace deleted"));
-        }
-        let has_write_perm = self.permissions(workspace).is_some_and(|p| {
+        let is_v2 = view.is_v2();
+        let deleted = view.current_state().deleted;
+        let server_dag_v2 = self.server_dag_v2();
+        let is_full_device = self.is_full_device()?;
+        let has_write_permission = self.permissions(workspace).is_some_and(|p| {
             p.contains(Permission::Edit) || p.contains(Permission::ManageWorkspace)
         });
-        if !has_write_perm {
-            return Ok(None);
-        }
         // Defer upgrade if there are pending legacy v1 auth entries in the
         // outbox so ProtocolUpgrade does not attach to a stale v1 tip.
-        let has_pending_v1_auth =
+        let has_pending_v1_auth = if active.is_none()
+            && !is_v2
+            && server_dag_v2
+            && is_full_device
+            && !deleted
+            && has_write_permission
+        {
             outbox::pending(self.store().connection(), Scope::Workspace(workspace))?
                 .iter()
                 .any(|queued| {
@@ -486,9 +492,24 @@ impl Engine {
                         .objects
                         .iter()
                         .any(|o| matches!(o.parse(), Ok(AnyObject::AuthorizationEntry(_))))
-                });
-        if has_pending_v1_auth {
-            return Ok(None);
+                })
+        } else {
+            false
+        };
+        match evaluate_v2_write_mode(V2WriteModeInput {
+            has_active_v2_key: active.is_some(),
+            is_v2,
+            server_dag_v2,
+            is_full_device,
+            deleted,
+            has_write_permission,
+            has_pending_v1_auth,
+        }) {
+            V2WriteMode::UseActiveV2Key => return Ok(active),
+            V2WriteMode::FailClosedNoV2Key => return Err(Error::NoWorkspace),
+            V2WriteMode::RefuseDeleted => return Err(Error::Refused("workspace deleted")),
+            V2WriteMode::StayLegacyV1 => return Ok(None),
+            V2WriteMode::EligibleToUpgrade => {}
         }
         let Some(legacy) = view.legacy_v1_active() else {
             return Ok(None);
@@ -1060,16 +1081,21 @@ impl Engine {
             std::collections::VecDeque::from([(context.workspace_key_id, wk_bytes.clone())]);
         let mut visited: BTreeSet<Hash> = BTreeSet::from([context.workspace_key_id]);
         while let Some((cur_id, cur_key)) = queue.pop_front() {
-            if self.is_workspace_key_v2_poisoned(workspace, cur_id)? {
-                self.mark_workspace_key_v2_poisoned(workspace, context.workspace_key_id)?;
-                for (id, _) in &verified_v2 {
-                    self.mark_workspace_key_v2_poisoned(workspace, *id)?;
+            let already_poisoned = self.is_workspace_key_v2_poisoned(workspace, cur_id)?;
+            let parents_result = if already_poisoned {
+                Err(())
+            } else {
+                self.verify_workspace_key_chains_v2(workspace, cur_id, &cur_key)
+            };
+            match evaluate_chain_node(already_poisoned, parents_result.is_ok()) {
+                ChainStepOutcome::QuarantineDescendants => {
+                    self.mark_workspace_key_v2_poisoned(workspace, context.workspace_key_id)?;
+                    for (id, _) in &verified_v2 {
+                        self.mark_workspace_key_v2_poisoned(workspace, *id)?;
+                    }
+                    return Ok(false);
                 }
-                return Ok(false);
-            }
-            let parents = match self.verify_workspace_key_chains_v2(workspace, cur_id, &cur_key) {
-                Ok(parents) => parents,
-                Err(()) => {
+                ChainStepOutcome::QuarantineCurrentAndDescendants => {
                     self.mark_workspace_key_v2_poisoned(workspace, cur_id)?;
                     self.mark_workspace_key_v2_poisoned(workspace, context.workspace_key_id)?;
                     for (id, _) in &verified_v2 {
@@ -1077,15 +1103,18 @@ impl Engine {
                     }
                     return Ok(false);
                 }
-            };
-            if cur_id != context.workspace_key_id {
-                verified_v2.push((cur_id, cur_key));
-            }
-            for (parent_id, parent_key, legacy_epoch) in parents {
-                if let Some(epoch) = legacy_epoch {
-                    verified_v1.push((epoch, parent_key));
-                } else if visited.insert(parent_id) {
-                    queue.push_back((parent_id, parent_key));
+                ChainStepOutcome::Continue => {
+                    let parents = parents_result.expect("verified when continuing");
+                    if cur_id != context.workspace_key_id {
+                        verified_v2.push((cur_id, cur_key));
+                    }
+                    for (parent_id, parent_key, legacy_epoch) in parents {
+                        if let Some(epoch) = legacy_epoch {
+                            verified_v1.push((epoch, parent_key));
+                        } else if visited.insert(parent_id) {
+                            queue.push_back((parent_id, parent_key));
+                        }
+                    }
                 }
             }
         }
@@ -1294,45 +1323,63 @@ impl Engine {
             let mut visited: BTreeSet<Hash> = BTreeSet::from([item.key_id]);
             let mut poisoned_chain = false;
             while let Some((cur_item, cur_author, cur_key)) = queue.pop_front() {
-                if self.is_resource_key_v2_poisoned(workspace, item.resource, cur_item.key_id)? {
-                    poisoned_chain = true;
-                    break;
-                }
-                let Ok(parents) =
+                let already_poisoned =
+                    self.is_resource_key_v2_poisoned(workspace, item.resource, cur_item.key_id)?;
+                let parents_result = if already_poisoned {
+                    Err(())
+                } else {
                     self.verify_resource_key_chains_v2(workspace, &cur_item, &cur_author, &cur_key)
-                else {
-                    poisoned_chain = true;
-                    self.mark_resource_key_v2_poisoned(workspace, item.resource, cur_item.key_id)?;
-                    if let Some(view) = self.workspace_mut(&workspace) {
-                        view.mark_resource_key_poisoned(&item.resource, cur_item.key_id);
-                    }
-                    break;
                 };
-                if cur_item.key_id != item.key_id {
-                    verified_v2.push((cur_item.key_id, cur_key));
-                }
-                for (parent_id, parent_key, legacy_ver) in parents {
-                    if let Some(ver) = legacy_ver {
-                        verified_v1.push((ver, parent_key));
-                    } else if visited.insert(parent_id) {
-                        if let Some((parent_item, parent_author)) = self
-                            .find_stored_resource_key_item_v2(workspace, item.resource, parent_id)
-                        {
-                            queue.push_back((parent_item, parent_author, parent_key));
-                        } else if self.is_resource_key_v2_poisoned(
+                match evaluate_chain_node(already_poisoned, parents_result.is_ok()) {
+                    ChainStepOutcome::QuarantineDescendants => {
+                        poisoned_chain = true;
+                        break;
+                    }
+                    ChainStepOutcome::QuarantineCurrentAndDescendants => {
+                        poisoned_chain = true;
+                        self.mark_resource_key_v2_poisoned(
                             workspace,
                             item.resource,
-                            parent_id,
-                        )? {
-                            poisoned_chain = true;
-                            break;
-                        } else {
-                            verified_v2.push((parent_id, parent_key));
+                            cur_item.key_id,
+                        )?;
+                        if let Some(view) = self.workspace_mut(&workspace) {
+                            view.mark_resource_key_poisoned(&item.resource, cur_item.key_id);
+                        }
+                        break;
+                    }
+                    ChainStepOutcome::Continue => {
+                        let parents = parents_result.expect("verified when continuing");
+                        if cur_item.key_id != item.key_id {
+                            verified_v2.push((cur_item.key_id, cur_key));
+                        }
+                        for (parent_id, parent_key, legacy_ver) in parents {
+                            if let Some(ver) = legacy_ver {
+                                verified_v1.push((ver, parent_key));
+                            } else if visited.insert(parent_id) {
+                                if let Some((parent_item, parent_author)) = self
+                                    .find_stored_resource_key_item_v2(
+                                        workspace,
+                                        item.resource,
+                                        parent_id,
+                                    )
+                                {
+                                    queue.push_back((parent_item, parent_author, parent_key));
+                                } else if self.is_resource_key_v2_poisoned(
+                                    workspace,
+                                    item.resource,
+                                    parent_id,
+                                )? {
+                                    poisoned_chain = true;
+                                    break;
+                                } else {
+                                    verified_v2.push((parent_id, parent_key));
+                                }
+                            }
                         }
                     }
                 }
             }
-            if poisoned_chain {
+            if finalize_key_chain(poisoned_chain) == ChainFinalDecision::QuarantineAll {
                 self.mark_resource_key_v2_poisoned(workspace, item.resource, item.key_id)?;
                 if let Some(view) = self.workspace_mut(&workspace) {
                     view.mark_resource_key_poisoned(&item.resource, item.key_id);

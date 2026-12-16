@@ -12,6 +12,7 @@ pub mod authorization;
 pub mod content;
 pub mod federation;
 pub mod keys;
+pub mod policy;
 pub mod suite;
 pub mod sync;
 pub mod wire;

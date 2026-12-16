@@ -384,20 +384,43 @@ ProVerif finds the attack the check prevents. Continuous integration translates
 the code and runs every analysis on each change. A translation that hax reports
 as incomplete, or any verdict other than the expected one, fails the check.
 
-The evaluation of account and authorization logs is not translated: it is
-verified by the tests of section 6.1. The analyses represent its results, such
-as the devices whose signatures a state admits and the key checks it records,
-as tables that only honest parties write. The server's record of performed
-requests is unique, as the database ensures, and time is abstract: records
-outlive the window in which a request's creation time is accepted. Opening a
-guest key delivery and
-checking each of its keys against its resource key item are translated
-separately, and the loop that combines them is covered by tests.
+The evaluation of full account and authorization log replay is covered by the
+tests of section 6.1, while the underlying security-invariant decision logic
+(wire codec boundaries, permission bitmask algebra, fork/rollback detection,
+restricted device scope boundaries, one-way v1-to-v2 upgrade ratchet, key-chain
+quarantine, and DAG state-resolution RBAC/LWW/C5 rules) is verified separately
+in Lean 4 through hax's Charon + Aeneas backend (`[scenario.invariants]` in
+`crates/protocol/hax.toml`). The handwritten proofs live in
+`crates/protocol/lean/` and are checked against freshly extracted Rust
+definitions by `crates/protocol/tests/lean.rs`:
 
-The models assume ideal cryptography. They do not cover the implementation of
-the primitives, side channels, the server, or the user interfaces, which rely on
-the testing in section 6.1. In `enrollment.pv` the seven emoji are modelled as
-free of collisions, and enrollment_checks.pv shows symbolically why the
+```
+cargo test -p refmd-protocol --test lean -- --ignored
+```
+
+| Module | Proof file | Machine-checked invariants |
+| --- | --- | --- |
+| Wire codec primitives (`wire/codec.rs`) | `WireCodec.lean` | `prefix_size` totality, exact TLS 1.3 boundaries, and monotonicity; `Reader::finish` rejects any trailing bytes; `Reader::take` never panics on truncated inputs and preserves exact slice lengths |
+| Permission bitmasks (`authorization/permission.rs`) | `Permissions.lean` | `Permissions::from_bits` rejects reserved bit 15 and round-trips canonical 15-bit masks; `includes` forms a partial order; `intersection` bounds restricted device effective permissions by both role and scope; `union` satisfies the RBAC non-escalation equivalence |
+| Fork and rollback policy (`policy.rs`, called by `refmd-engine`) | `ForkPolicy.lean` | `classify_auth_entry_fork` is overflow-free up to `u64::MAX`, ignores idempotent accepted replays, and flags conflicting past entries and divergent immediate successors; `should_refuse_forked` and `should_hold_outbox` fail closed whenever the device's own account or target scope is forked |
+| Restricted device scope (`policy.rs`, called by `refmd-engine`) | `RestrictedScope.lean` | Loop termination and exact byte-wise soundness of `id_eq` and `workspace_in_scope`; empty-scope restricted devices operate in no workspace; scoped key delivery requires a full device, non-forked account and workspace, and `Automation` permission; first enrollment refuses certification without verified emoji comparison |
+| Upgrade ratchet and key quarantine (`policy.rs`, called by `refmd-engine`) | `UpgradeAndQuarantine.lean` | `evaluate_v2_write_mode` never downgrades a v2 workspace to legacy v1 writes (strictly uses an active v2 key or fails closed); `can_auto_upgrade_workspace` enforces every safety precondition; `evaluate_chain_node` and `finalize_key_chain` guarantee atomic all-or-nothing quarantine on any poisoned ancestor |
+| DAG state resolution and RBAC (`policy.rs`, called by `federation/state_res.rs`) | `StateResolution.lean` | `PowerTier` hierarchy and transitivity; LWW slot protection blocks concurrent lower-tier overwrites while permitting causal descendants; RBAC prevents non-owners from assigning the owner role, prevents privilege escalation in role changes, preserves the last workspace owner, and enforces the single-dominating-key C5 predicate |
+
+The Lean 4 test rejects any proof file containing `sorry`, `admit`, custom
+`axiom`, or `implemented_by` declarations, and continuous integration runs both
+the ProVerif and Lean 4 verification suites on every change.
+
+The ProVerif models assume ideal cryptography and represent verified log
+results as tables written only by honest parties. The server's record of
+performed requests is unique, as the database ensures, and time is abstract:
+records outlive the window in which a request's creation time is accepted.
+Opening a guest key delivery and checking each of its keys against its resource
+key item are translated separately, and the loop that combines them is covered
+by tests. Neither ProVerif nor Lean 4 covers cryptographic primitive
+implementations, side channels, SQLite/HTTP I/O, or user interfaces, which rely
+on the testing in section 6.1. In `enrollment.pv` the seven emoji are modelled
+as free of collisions, and `enrollment_checks.pv` shows symbolically why the
 commitment and the secrecy of the account's nonce keep them from being chosen;
 the chance of 2<sup>-42</sup> per request is not quantified. That one request
 is certified once rests on the client rule that a full device certifies a

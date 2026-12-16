@@ -289,10 +289,10 @@ jobs:
         if: failure()
         run: cat "$RUNNER_TEMP/server.log"
 
-  # Formal protocol verification (hax + ProVerif) and Nix flake hygiene.
+  # Formal protocol verification (hax + ProVerif + Lean 4) and Nix flake hygiene.
   protocol-verification:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -302,12 +302,25 @@ jobs:
             extra-substituters = https://hax.cachix.org
             extra-trusted-public-keys = hax.cachix.org-1:Oe3CtQr+8tJqpb+QNErHccOgkoA11sMm4/D4KHxOkY8=
 
-      - name: Verify Nix formatting, flake evaluation, and ProVerif protocol models
+      - name: Cache hax tools, elan toolchains, and Lake build dependencies
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/hax
+            ~/.elan
+            target/hax-lean
+          key: ci-hax-lean-${{ runner.os }}-${{ hashFiles('flake.lock', 'crates/protocol/hax.toml') }}
+          restore-keys: |
+            ci-hax-lean-${{ runner.os }}-${{ hashFiles('flake.lock') }}
+            ci-hax-lean-${{ runner.os }}-
+
+      - name: Verify Nix formatting, flake evaluation, ProVerif models, and Lean 4 proofs
         run: |
           nix flake check --no-build
           nix develop .#verify --command bash -euc '
             nixfmt --check flake.nix nix/*.nix
             cargo test -p refmd-protocol --test proverif --locked -- --ignored
+            cargo test -p refmd-protocol --test lean --locked -- --ignored
           '
 
   # On pull requests, builds the server image and verifies a deployment starts.

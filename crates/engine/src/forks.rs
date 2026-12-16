@@ -25,6 +25,9 @@
 
 use refmd_protocol::account::AccountRecord;
 use refmd_protocol::authorization::{AuthorizationEntry, authorization_entry_hash};
+use refmd_protocol::policy::{
+    AuthEntryFork, classify_auth_entry_fork, should_hold_outbox, should_refuse_forked,
+};
 use refmd_protocol::sync::{AnyObject, Object};
 use refmd_protocol::wire::{AuthorizationRef, Id, encode};
 use rusqlite::{OptionalExtension, params};
@@ -169,18 +172,22 @@ impl Engine {
         workspace: Option<Id>,
         account: Option<Id>,
     ) -> Result<(), Error> {
-        let own = self.account()?.map(Scope::Account);
-        let scopes = [
-            own,
-            workspace.map(Scope::Workspace),
-            account.map(Scope::Account),
-        ];
-        for scope in scopes.into_iter().flatten() {
-            if self.is_forked(scope)? {
-                return Err(Error::Refused(
-                    "the server showed this device a history that others may not see",
-                ));
-            }
+        let own_forked = match self.account()? {
+            Some(own) => self.is_forked(Scope::Account(own))?,
+            None => false,
+        };
+        let workspace_forked = match workspace {
+            Some(ws) => self.is_forked(Scope::Workspace(ws))?,
+            None => false,
+        };
+        let account_forked = match account {
+            Some(acct) => self.is_forked(Scope::Account(acct))?,
+            None => false,
+        };
+        if should_refuse_forked(own_forked, workspace_forked, account_forked) {
+            return Err(Error::Refused(
+                "the server showed this device a history that others may not see",
+            ));
         }
         Ok(())
     }
@@ -221,7 +228,8 @@ impl Engine {
     /// dismissed.
     pub(crate) fn holds(&self, scope: Scope) -> Result<bool, Error> {
         let own = self.account()?.map(Scope::Account);
-        Ok(self.is_forked(scope)? || own.is_some_and(|own| self.is_forked(own).unwrap_or(true)))
+        let own_forked = own.is_some_and(|own| self.is_forked(own).unwrap_or(true));
+        Ok(should_hold_outbox(self.is_forked(scope)?, own_forked))
     }
 
     /// Records a fork once; returns whether it is new.
@@ -282,20 +290,18 @@ fn entry_fork(
     entry: &AuthorizationEntry,
 ) -> Option<Evidence> {
     let sequence = entry.tbs.sequence;
-    if sequence <= current {
-        let reference = AuthorizationRef {
-            sequence,
-            entry: authorization_entry_hash(entry),
-        };
-        // The accepted entry itself, served again, is no fork.
-        return log
-            .state(&reference)
-            .is_err()
-            .then_some(Evidence::SecondEntry { sequence });
+    let matches_accepted = sequence <= current
+        && log
+            .state(&AuthorizationRef {
+                sequence,
+                entry: authorization_entry_hash(entry),
+            })
+            .is_ok();
+    match classify_auth_entry_fork(sequence, current, matches_accepted) {
+        AuthEntryFork::None => None,
+        AuthEntryFork::SecondEntry => Some(Evidence::SecondEntry { sequence }),
+        AuthEntryFork::OtherHistory => Some(Evidence::OtherHistory { sequence }),
     }
-    // The next entry must follow the accepted ones; a later one may only be
-    // waiting for those between.
-    (sequence == current + 1).then_some(Evidence::OtherHistory { sequence })
 }
 
 fn parse_hex_id(hex: &str) -> Option<Id> {

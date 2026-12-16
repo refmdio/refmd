@@ -54,13 +54,14 @@
           '';
         };
 
-        # Formal protocol verification shell (hax + ProVerif).
+        # Formal protocol verification shell (hax + ProVerif + Lean 4 via elan).
         verify = pkgs.mkShell {
           name = "refmd-verify";
           packages =
             basePackages
             ++ [
               pkgs.proverif
+              pkgs.elan
             ]
             ++ lib.optionals (inputs.hax.packages ? ${system}) [
               inputs.hax.packages.${system}.default
@@ -69,6 +70,7 @@
             builtins.removeAttrs baseEnv [ "LD_LIBRARY_PATH" ]
             // {
               REFMD_PROVERIF = "${pkgs.proverif}/bin/proverif";
+              REFMD_LAKE = "${pkgs.elan}/bin/lake";
             }
             // lib.optionalAttrs (inputs.hax.packages ? ${system}) {
               REFMD_HAX = "${inputs.hax.packages.${system}.default}/bin/cargo-hax";

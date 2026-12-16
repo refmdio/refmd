@@ -105,7 +105,7 @@ fn extract(output: &Path) -> Vec<String> {
     });
 
     let status = command(&tool("REFMD_HAX", "cargo-hax"))
-        .args(["hax", "extract"])
+        .args(["hax", "extract", "protocol"])
         .current_dir(&protocol)
         .status()
         .expect("cargo-hax runs; set REFMD_HAX or put cargo-hax on PATH");
@@ -117,6 +117,9 @@ fn extract(output: &Path) -> Vec<String> {
         let scenario = scenario.unwrap();
         let name = scenario.file_name();
         let extracted = scenario.path().join("proverif/extraction");
+        if !extracted.exists() {
+            continue;
+        }
         let target = output.join(&name);
         fs::create_dir_all(&target).unwrap();
         for file in ["lib.pvl", "missingdecl.pvl"] {
