@@ -11,11 +11,9 @@ defmodule Refmd.Sync.ScopeServer do
 
   use GenServer, restart: :transient
 
-  import Ecto.Query
-
   alias Refmd.Protocol
   alias Refmd.Repo
-  alias Refmd.Sync.{Codec, Events, ObjectType}
+  alias Refmd.Sync.{Codec, Events, ObjectType, ScopeStore}
 
   require ObjectType
 
@@ -133,7 +131,7 @@ defmodule Refmd.Sync.ScopeServer do
   defp do_submit(state, submission, principal, origin_server, opts) do
     with {:ok, objects} <- decode(submission),
          :ok <- check_v2_write_gate(state, objects, origin_server),
-         :not_found <- existing_positions(state, objects) do
+         :not_found <- ScopeStore.existing_positions(state, objects) do
       store(state, submission, objects, principal, origin_server, opts)
     else
       {:existing, positions} -> {{:ok, positions}, state}
@@ -177,32 +175,12 @@ defmodule Refmd.Sync.ScopeServer do
     end
   end
 
-  # A resubmission of a stored submission is answered with its positions.
-  defp existing_positions(state, objects) do
-    digests = Enum.map(objects, &Codec.digest/1)
-
-    found =
-      from(o in "objects",
-        where: o.scope_kind == ^to_string(state.kind) and o.scope_id == ^state.id,
-        where: o.digest in ^digests,
-        select: {o.digest, o.position}
-      )
-      |> Repo.all()
-      |> Map.new()
-
-    if map_size(found) == length(digests) and digests != [] do
-      {:existing, Enum.map(digests, &Map.fetch!(found, &1))}
-    else
-      :not_found
-    end
-  end
-
   defp store(state, submission, objects, principal, origin_server, opts, attempts \\ 3) do
     # Everything that needs other processes happens before the transaction,
     # which then only checks that no other node stored objects meanwhile.
     with {:ok, state} <- ensure_view(state),
          {:ok, account_views} <- submission_account_views(state, principal, objects, submission),
-         :ok <- attachments_present(state, objects, origin_server) do
+         :ok <- ScopeStore.attachments_present(state, objects, origin_server) do
       case transaction(state, submission, objects, account_views, principal, origin_server) do
         {:ok, {positions, state, admitted}} ->
           state = track_accounts(state, admitted)
@@ -232,7 +210,7 @@ defmodule Refmd.Sync.ScopeServer do
 
         # Another node stored objects meanwhile, possibly this submission.
         {:error, :stale} when attempts > 1 ->
-          case existing_positions(state, objects) do
+          case ScopeStore.existing_positions(state, objects) do
             {:existing, positions} ->
               {{:ok, positions}, state}
 
@@ -251,7 +229,7 @@ defmodule Refmd.Sync.ScopeServer do
   rescue
     error in Postgrex.Error ->
       # A concurrent identical resubmission is answered with its positions.
-      case unique_violation?(error) and existing_positions(state, objects) do
+      case unique_violation?(error) and ScopeStore.existing_positions(state, objects) do
         {:existing, positions} ->
           {{:ok, positions}, undo(state, objects)}
 
@@ -294,77 +272,6 @@ defmodule Refmd.Sync.ScopeServer do
       else: state
   end
 
-  # An attachment manifest submitted locally is stored only once the server holds
-  # the chunks it names (docs/sync.md, section 12). S2S-originated manifests skip
-  # this local upload check because chunks are fetched on demand from peers.
-  defp attachments_present(%{kind: :workspace, id: workspace}, objects, nil) do
-    objects
-    |> Enum.with_index()
-    |> Enum.find_value(:ok, fn
-      {{ObjectType.attachment_manifest(), bytes}, index} ->
-        case Refmd.Sync.Attachments.check_manifest(workspace, bytes) do
-          :ok -> nil
-          :too_large -> {:error, rejection(:too_large, index, nil)}
-          :pending -> {:error, rejection(:pending, index, nil)}
-        end
-
-      {{ObjectType.attachment_manifest_v2(), bytes}, index} ->
-        case Refmd.Sync.Attachments.check_manifest_v2(workspace, bytes) do
-          :ok -> nil
-          :too_large -> {:error, rejection(:too_large, index, nil)}
-          :pending -> {:error, rejection(:pending, index, nil)}
-        end
-
-      _ ->
-        nil
-    end)
-  end
-
-  # S2S-originated manifests skip local chunk upload presence checks (chunks are
-  # fetched on demand from peers), but still enforce `chunk_count <= max_chunks()`
-  # so a peer cannot inject an unbounded manifest that triggers OOM on download.
-  defp attachments_present(%{kind: :workspace}, objects, origin_server)
-       when is_binary(origin_server) do
-    objects
-    |> Enum.with_index()
-    |> Enum.find_value(:ok, fn
-      {{ObjectType.attachment_manifest(), bytes}, index} ->
-        if Refmd.Sync.Attachments.check_manifest_bounds(bytes) == :too_large,
-          do: {:error, rejection(:too_large, index, nil)}
-
-      {{ObjectType.attachment_manifest_v2(), bytes}, index} ->
-        if Refmd.Sync.Attachments.check_manifest_v2_bounds(bytes) == :too_large,
-          do: {:error, rejection(:too_large, index, nil)}
-
-      _ ->
-        nil
-    end)
-  end
-
-  defp attachments_present(_state, _objects, _origin_server), do: :ok
-
-  defp mark_attachments(%{kind: :workspace, id: workspace}, objects, positions) do
-    for {{type, bytes}, position} <- Enum.zip(objects, positions),
-        type in [ObjectType.attachment_manifest(), ObjectType.attachment_manifest_v2()] do
-      check =
-        if type == ObjectType.attachment_manifest_v2(),
-          do: Protocol.attachment_manifest_v2_check(bytes, []),
-          else: Protocol.attachment_manifest_check(bytes, [])
-
-      case check do
-        {:ok, attachment, _, _, _} ->
-          Refmd.Sync.Attachments.mark_referenced(workspace, attachment, position)
-
-        _ ->
-          :ok
-      end
-    end
-
-    :ok
-  end
-
-  defp mark_attachments(_state, _objects, _positions), do: :ok
-
   # Account views needed to evaluate a workspace submission without mutating
   # `state.view` prior to verification:
   # - When `state.view == nil` (workspace creation), returns the creator's
@@ -376,7 +283,7 @@ defmodule Refmd.Sync.ScopeServer do
     views =
       objects
       |> referenced_accounts(submission)
-      |> existing_account_scopes()
+      |> ScopeStore.existing_account_scopes()
       |> load_account_views()
 
     {:ok, views}
@@ -389,7 +296,7 @@ defmodule Refmd.Sync.ScopeServer do
           objects
           |> referenced_accounts(submission)
           |> Enum.reject(&(&1 == principal))
-          |> existing_account_scopes()
+          |> ScopeStore.existing_account_scopes()
           |> load_account_views()
 
         {:ok, [v | extras]}
@@ -414,7 +321,7 @@ defmodule Refmd.Sync.ScopeServer do
     if missing == [] do
       {:ok, []}
     else
-      {:ok, missing |> existing_account_scopes() |> load_account_views()}
+      {:ok, missing |> ScopeStore.existing_account_scopes() |> load_account_views()}
     end
   end
 
@@ -439,16 +346,6 @@ defmodule Refmd.Sync.ScopeServer do
     ]
   end
 
-  defp existing_account_scopes([]), do: []
-
-  defp existing_account_scopes(account_ids) do
-    from(s in "scopes",
-      where: s.kind == "account" and s.scope_id in ^account_ids and s.last_position > 0,
-      select: s.scope_id
-    )
-    |> Repo.all()
-  end
-
   defp load_account_views(account_ids) do
     Enum.flat_map(account_ids, fn acct ->
       case view(:account, acct) do
@@ -460,8 +357,8 @@ defmodule Refmd.Sync.ScopeServer do
 
   defp transaction(state, submission, objects, creator_views, principal, origin_server) do
     Repo.transaction(fn ->
-      lock(state)
-      last = last_position(state)
+      ScopeStore.lock(state)
+      last = ScopeStore.last_position(state)
       if last != state.position, do: Repo.rollback(:stale)
       added = Enum.sum(for {_type, bytes} <- objects, do: byte_size(bytes))
 
@@ -487,12 +384,12 @@ defmodule Refmd.Sync.ScopeServer do
           # A content header that repeats a stored one with other bytes is a
           # duplicate (docs/sync.md, section 6); checked before inserting, so
           # the view is kept when only content was submitted.
-          if index = duplicate_index(state, objects, admitted),
+          if index = ScopeStore.duplicate_index(state, objects, admitted),
             do:
               Repo.rollback({:rejected, rejection(:duplicate, index, nil), undo(state, objects)})
 
           positions =
-            insert(
+            ScopeStore.insert(
               state,
               objects,
               admitted,
@@ -502,7 +399,7 @@ defmodule Refmd.Sync.ScopeServer do
               origin_server
             )
 
-          mark_attachments(state, objects, positions)
+          ScopeStore.mark_attachments(state, objects, positions)
           {positions, %{state | position: last + length(objects)}, admitted}
 
         {:error, rejection, state} ->
@@ -511,77 +408,8 @@ defmodule Refmd.Sync.ScopeServer do
     end)
   end
 
-  defp duplicate_index(state, objects, admitted) do
-    headers =
-      for {{object, summary}, index} <- Enum.with_index(Enum.zip(objects, admitted)),
-          summary.header_sequence != nil do
-        {index, List.first(summary.resources), summary.signer_certificate,
-         summary.header_sequence, Codec.digest(object)}
-      end
-
-    if headers == [] do
-      nil
-    else
-      resources = Enum.map(headers, &elem(&1, 1))
-      signers = Enum.map(headers, &elem(&1, 2))
-      sequences = Enum.map(headers, &elem(&1, 3))
-
-      stored =
-        from(o in "objects",
-          where: o.scope_kind == ^to_string(state.kind) and o.scope_id == ^state.id,
-          where:
-            fragment(
-              "(?, ?, ?) IN (SELECT * FROM unnest(?::bytea[], ?::bytea[], ?::bigint[]))",
-              o.resource_id,
-              o.signer_certificate,
-              o.header_sequence,
-              type(^resources, {:array, :binary}),
-              type(^signers, {:array, :binary}),
-              type(^sequences, {:array, :integer})
-            ),
-          select: {o.resource_id, o.signer_certificate, o.header_sequence, o.digest}
-        )
-        |> Repo.all()
-        |> Map.new(fn {resource, signer, sequence, digest} ->
-          {{resource, signer, sequence}, digest}
-        end)
-
-      Enum.reduce_while(headers, stored, fn {index, resource, signer, sequence, digest}, seen ->
-        key = {resource, signer, sequence}
-
-        case Map.fetch(seen, key) do
-          {:ok, ^digest} -> {:cont, seen}
-          {:ok, _other} -> {:halt, {:duplicate, index}}
-          :error -> {:cont, Map.put(seen, key, digest)}
-        end
-      end)
-      |> case do
-        {:duplicate, index} -> index
-        _seen -> nil
-      end
-    end
-  end
-
   defp unique_violation?(%Postgrex.Error{postgres: %{code: :unique_violation}}), do: true
   defp unique_violation?(_), do: false
-
-  defp lock(state) do
-    key = "#{state.kind}:#{Base.encode16(state.id)}"
-    Repo.query!("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [key])
-  end
-
-  defp last_position(state) do
-    Repo.query!(
-      """
-      INSERT INTO scopes (kind, scope_id, last_position) VALUES ($1, $2, 0)
-      ON CONFLICT (kind, scope_id) DO UPDATE SET kind = EXCLUDED.kind
-      RETURNING last_position
-      """,
-      [to_string(state.kind), state.id]
-    ).rows
-    |> hd()
-    |> hd()
-  end
 
   # Evaluates a submission against the unified FederatedWorkspaceView, creating
   # the view of a new workspace from either a v1 (16) or v2 (32) creation entry.
@@ -677,53 +505,10 @@ defmodule Refmd.Sync.ScopeServer do
 
   defp refresh_accounts(_state), do: :ok
 
-  defp insert(state, objects, admitted, last, added, creator, origin_server) do
-    now = DateTime.utc_now()
-
-    rows =
-      objects
-      |> Enum.zip(admitted)
-      |> Enum.with_index(1)
-      |> Enum.map(fn {{{type, bytes} = object, summary}, offset} ->
-        %{
-          scope_kind: to_string(state.kind),
-          scope_id: state.id,
-          position: last + offset,
-          object_type: type,
-          bytes: bytes,
-          digest: Codec.digest(object),
-          stored_at: now,
-          resource_ids: summary.resources,
-          resource_id: if(summary.header_sequence, do: List.first(summary.resources)),
-          signer_certificate: summary.signer_certificate,
-          header_sequence: summary.header_sequence,
-          recipient_account: summary.recipient_account,
-          recipient_guest: summary.recipient_guest,
-          link: summary.link,
-          account_ids: summary.accounts,
-          entry_hash: Map.get(summary, :entry_hash),
-          origin_server: origin_server
-        }
-      end)
-
-    Repo.insert_all("objects", rows)
-
-    from(s in "scopes",
-      where: s.kind == ^to_string(state.kind) and s.scope_id == ^state.id,
-      update: [
-        set: [last_position: ^(last + length(objects)), creator: coalesce(s.creator, ^creator)],
-        inc: [bytes: ^added]
-      ]
-    )
-    |> Repo.update_all([])
-
-    Enum.map(rows, & &1.position)
-  end
-
   ## Views
 
   defp ensure_view(state) do
-    last = current_position(state)
+    last = ScopeStore.current_position(state)
     # A view ahead of the database holds objects that were never stored.
     state =
       if state.view == nil or state.position > last or state.library != library(),
@@ -731,15 +516,6 @@ defmodule Refmd.Sync.ScopeServer do
         else: state
 
     catch_up(state, last)
-  end
-
-  defp current_position(state) do
-    from(s in "scopes",
-      where: s.kind == ^to_string(state.kind) and s.scope_id == ^state.id,
-      select: s.last_position
-    )
-    |> Repo.one()
-    |> Kernel.||(0)
   end
 
   # Applies the stored objects after the view's position, rebuilding the view
@@ -756,7 +532,7 @@ defmodule Refmd.Sync.ScopeServer do
         do: state,
         else: %{state | view: Protocol.account_view_new(state.id), position: 0}
 
-    stored(state, [ObjectType.account_record(), ObjectType.recovery_backup()])
+    ScopeStore.stored(state, [ObjectType.account_record(), ObjectType.recovery_backup()])
     |> Enum.reduce_while({:ok, state}, fn {position, type, bytes}, {:ok, state} ->
       case Protocol.account_view_apply(state.view, Codec.encode_submission([{type, bytes}])) do
         {:ok, _} -> {:cont, {:ok, %{state | position: position}}}
@@ -767,35 +543,19 @@ defmodule Refmd.Sync.ScopeServer do
   end
 
   defp catch_up(%{kind: :workspace} = state, last) do
-    objects = stored(state, ObjectType.workspace_state_types())
+    objects = ScopeStore.stored(state, ObjectType.workspace_state_types())
 
     state =
       if state.view == nil do
-        accounts =
-          from(o in "objects",
-            where: o.scope_kind == "workspace" and o.scope_id == ^state.id,
-            select: o.account_ids
-          )
-          |> Repo.all()
-          |> List.flatten()
-          |> MapSet.new()
-
-        %{state | accounts: accounts}
+        %{state | accounts: ScopeStore.workspace_account_ids(state.id)}
       else
         new_accounts =
-          from(o in "objects",
-            where:
-              o.scope_kind == "workspace" and o.scope_id == ^state.id and
-                o.position > ^state.position,
-            select: o.account_ids
-          )
-          |> Repo.all()
-          |> List.flatten()
-          |> MapSet.new()
+          state.id
+          |> ScopeStore.workspace_account_ids(state.position)
           |> MapSet.difference(state.accounts)
 
         if MapSet.size(new_accounts) > 0 do
-          for acct <- existing_account_scopes(MapSet.to_list(new_accounts)) do
+          for acct <- ScopeStore.existing_account_scopes(MapSet.to_list(new_accounts)) do
             with {:ok, account_view} when account_view != nil <- view(:account, acct) do
               Protocol.federated_workspace_view_update_account(state.view, account_view)
             end
@@ -842,16 +602,6 @@ defmodule Refmd.Sync.ScopeServer do
       {:ok, view} -> {:ok, %{state | view: view}}
       error -> error
     end
-  end
-
-  defp stored(state, types) do
-    from(o in "objects",
-      where: o.scope_kind == ^to_string(state.kind) and o.scope_id == ^state.id,
-      where: o.position > ^state.position and o.object_type in ^types,
-      order_by: o.position,
-      select: {o.position, o.object_type, o.bytes}
-    )
-    |> Repo.all()
   end
 
   ## Notifications

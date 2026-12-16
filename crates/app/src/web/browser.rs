@@ -1,0 +1,253 @@
+//! Browser platform helpers, History API `popstate` routing, and drag-and-drop listeners.
+
+use super::*;
+
+/// Whether the browser runs on macOS (or iPadOS), whose shortcuts use the
+/// Command key.
+pub fn on_mac() -> bool {
+    web_sys::window()
+        .map(|window| window.navigator())
+        .and_then(|navigator| {
+            navigator
+                .platform()
+                .ok()
+                .or_else(|| navigator.user_agent().ok())
+        })
+        .is_some_and(|platform| platform.contains("Mac") || platform.contains("iP"))
+}
+
+impl WebShell {
+    pub(super) fn install_popstate(
+        &mut self,
+        workbench: Entity<Workbench<WebBackend<Bridge>>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use wasm_bindgen::JsCast as _;
+        if let Some((old_closure, _)) = self._popstate.take()
+            && let Some(browser) = web_sys::window()
+        {
+            let _ = browser.remove_event_listener_with_callback(
+                "popstate",
+                old_closure.as_ref().unchecked_ref(),
+            );
+        }
+        let Some(browser) = web_sys::window() else {
+            return;
+        };
+        use futures::StreamExt as _;
+        let (tx, mut rx) = futures::channel::mpsc::unbounded::<()>();
+        let closure = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::Event)>::new(
+            move |_: web_sys::Event| {
+                let _ = tx.unbounded_send(());
+            },
+        );
+        if browser
+            .add_event_listener_with_callback("popstate", closure.as_ref().unchecked_ref())
+            .is_err()
+        {
+            return;
+        }
+        let task = cx.spawn_in(window, async move |_, cx| {
+            while rx.next().await.is_some() {
+                let Some(route) =
+                    crate::shared::workbench::AppRoute::from_path(&bridge::current_pathname())
+                else {
+                    continue;
+                };
+                if cx
+                    .update(|window, cx| {
+                        workbench.update(cx, |workbench, cx| {
+                            workbench.navigate_route(route, window, cx);
+                        });
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        self._popstate = Some((closure, task));
+    }
+
+    pub(super) fn install_file_drop(
+        &mut self,
+        workbench: Entity<Workbench<WebBackend<Bridge>>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use futures::StreamExt as _;
+        use std::cell::Cell;
+        use wasm_bindgen::JsCast as _;
+        if let Some((old_enter, old_over, old_leave, old_drop, _)) = self._file_drop.take()
+            && let Some(browser) = web_sys::window()
+        {
+            let _ = browser.remove_event_listener_with_callback(
+                "dragenter",
+                old_enter.as_ref().unchecked_ref(),
+            );
+            let _ = browser
+                .remove_event_listener_with_callback("dragover", old_over.as_ref().unchecked_ref());
+            let _ = browser.remove_event_listener_with_callback(
+                "dragleave",
+                old_leave.as_ref().unchecked_ref(),
+            );
+            let _ = browser
+                .remove_event_listener_with_callback("drop", old_drop.as_ref().unchecked_ref());
+        }
+        self.file_dragging = false;
+        let Some(browser) = web_sys::window() else {
+            return;
+        };
+        let has_files = |event: &web_sys::DragEvent| -> bool {
+            event
+                .data_transfer()
+                .map(|dt| {
+                    dt.types()
+                        .iter()
+                        .any(|t| t.as_string().as_deref() == Some("Files"))
+                })
+                .unwrap_or(false)
+        };
+        let (tx, mut rx) = futures::channel::mpsc::unbounded::<FileDropEvent>();
+        let depth = Rc::new(Cell::new(0i32));
+
+        let tx_enter = tx.clone();
+        let depth_enter = depth.clone();
+        let on_dragenter = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::DragEvent)>::new(
+            move |event: web_sys::DragEvent| {
+                if !has_files(&event) {
+                    return;
+                }
+                event.prevent_default();
+                let next = depth_enter.get().saturating_add(1);
+                depth_enter.set(next);
+                if next == 1 {
+                    let _ = tx_enter.unbounded_send(FileDropEvent::Dragging(true));
+                }
+            },
+        );
+
+        let on_dragover = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::DragEvent)>::new(
+            move |event: web_sys::DragEvent| {
+                if has_files(&event) {
+                    event.prevent_default();
+                    if let Some(dt) = event.data_transfer() {
+                        dt.set_drop_effect("copy");
+                    }
+                }
+            },
+        );
+
+        let tx_leave = tx.clone();
+        let depth_leave = depth.clone();
+        let on_dragleave = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::DragEvent)>::new(
+            move |_event: web_sys::DragEvent| {
+                let current = depth_leave.get();
+                if current <= 1 {
+                    depth_leave.set(0);
+                    if current > 0 {
+                        let _ = tx_leave.unbounded_send(FileDropEvent::Dragging(false));
+                    }
+                } else {
+                    depth_leave.set(current - 1);
+                }
+            },
+        );
+
+        let depth_drop = depth.clone();
+        let on_drop = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::DragEvent)>::new(
+            move |event: web_sys::DragEvent| {
+                depth_drop.set(0);
+                let _ = tx.unbounded_send(FileDropEvent::Dragging(false));
+                let Some(files) = event.data_transfer().and_then(|dt| dt.files()) else {
+                    return;
+                };
+                if files.length() == 0 {
+                    return;
+                }
+                event.prevent_default();
+                let mut list = Vec::with_capacity(files.length() as usize);
+                for i in 0..files.length() {
+                    if let Some(file) = files.get(i) {
+                        list.push(file);
+                    }
+                }
+                let tx = tx.clone();
+                wasm_bindgen_futures::spawn_local(async move {
+                    let mut loaded = Vec::with_capacity(list.len());
+                    for file in list {
+                        let name = file.name();
+                        if let Ok(buf) =
+                            wasm_bindgen_futures::JsFuture::from(file.array_buffer()).await
+                        {
+                            let bytes = js_sys::Uint8Array::new(&buf).to_vec();
+                            loaded.push((name, bytes));
+                        }
+                    }
+                    if !loaded.is_empty() {
+                        let _ = tx.unbounded_send(FileDropEvent::Dropped(loaded));
+                    }
+                });
+            },
+        );
+
+        if browser
+            .add_event_listener_with_callback("dragenter", on_dragenter.as_ref().unchecked_ref())
+            .is_err()
+            || browser
+                .add_event_listener_with_callback("dragover", on_dragover.as_ref().unchecked_ref())
+                .is_err()
+            || browser
+                .add_event_listener_with_callback(
+                    "dragleave",
+                    on_dragleave.as_ref().unchecked_ref(),
+                )
+                .is_err()
+            || browser
+                .add_event_listener_with_callback("drop", on_drop.as_ref().unchecked_ref())
+                .is_err()
+        {
+            return;
+        }
+        let task = cx.spawn_in(window, async move |this, cx| {
+            while let Some(event) = rx.next().await {
+                match event {
+                    FileDropEvent::Dragging(active) => {
+                        let handled_by_plugin = cx
+                            .update(|_, cx| {
+                                workbench.update(cx, |wb, cx| wb.set_file_drop_active(active, cx))
+                            })
+                            .unwrap_or(false);
+                        let show_overlay = active && !handled_by_plugin;
+                        if this
+                            .update(cx, |this, cx| {
+                                if this.file_dragging != show_overlay {
+                                    this.file_dragging = show_overlay;
+                                    cx.notify();
+                                }
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    FileDropEvent::Dropped(files) => {
+                        if cx
+                            .update(|window, cx| {
+                                workbench.update(cx, |workbench, cx| {
+                                    workbench.set_file_drop_active(false, cx);
+                                    workbench.attach_dropped_bytes(files, window, cx);
+                                });
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+        self._file_drop = Some((on_dragenter, on_dragover, on_dragleave, on_drop, task));
+    }
+}

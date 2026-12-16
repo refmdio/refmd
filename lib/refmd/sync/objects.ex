@@ -226,4 +226,112 @@ defmodule Refmd.Sync.Objects do
     )
     |> Repo.all()
   end
+
+  @doc "All authorization entries of `workspace` in position order, with account IDs."
+  def workspace_auth_entries(<<_::128>> = workspace) do
+    from(o in "objects",
+      where:
+        o.scope_kind == "workspace" and o.scope_id == ^workspace and
+          o.object_type in ^ObjectType.authorization_types(),
+      order_by: o.position,
+      select: {o.position, o.stored_at, o.object_type, o.bytes, o.account_ids}
+    )
+    |> Repo.all()
+  end
+
+  @doc "Whether `entry_hash` is already stored in `workspace`."
+  def entry_hash_exists?(<<_::128>> = workspace, entry_hash) when is_binary(entry_hash) do
+    from(o in "objects",
+      where:
+        o.scope_kind == "workspace" and o.scope_id == ^workspace and
+          o.entry_hash == ^entry_hash,
+      select: 1,
+      limit: 1
+    )
+    |> Repo.exists?()
+  end
+
+  @doc """
+  Loads non-deleted authorization and content rows for `workspace` state export,
+  returning `{auth_rows, content_rows}` each bounded to `limit + 1` rows so the
+  caller can detect truncation.
+  """
+  def workspace_export_rows(<<_::128>> = workspace, limit) do
+    auth_types = ObjectType.authorization_types()
+
+    auth_rows =
+      from(o in "objects",
+        where:
+          o.scope_kind == "workspace" and o.scope_id == ^workspace and
+            o.object_type in ^auth_types and is_nil(o.deleted_at),
+        order_by: o.position,
+        limit: ^(limit + 1),
+        select: {o.position, o.object_type, o.bytes}
+      )
+      |> Repo.all()
+
+    content_rows =
+      from(o in "objects",
+        where:
+          o.scope_kind == "workspace" and o.scope_id == ^workspace and
+            o.object_type not in ^auth_types and is_nil(o.deleted_at),
+        order_by: o.position,
+        limit: ^(limit + 1),
+        select: {o.position, o.object_type, o.bytes}
+      )
+      |> Repo.all()
+
+    {auth_rows, content_rows}
+  end
+
+  @doc """
+  Looks up non-deleted workspace objects matching `hashes` (including legacy v1
+  authorization entries whose `entry_hash` column is `NULL`).
+  """
+  def workspace_entries_by_hashes(<<_::128>> = workspace, hashes) when is_list(hashes) do
+    by_hash =
+      from(o in "objects",
+        where:
+          o.scope_kind == "workspace" and o.scope_id == ^workspace and
+            o.entry_hash in ^hashes and is_nil(o.deleted_at),
+        select: {o.entry_hash, o.object_type, o.bytes, o.account_ids}
+      )
+      |> Repo.all()
+      |> Map.new(fn {h, type, bytes, accts} -> {h, {type, bytes, accts}} end)
+
+    if map_size(by_hash) < length(hashes) do
+      v1_rows =
+        from(o in "objects",
+          where:
+            o.scope_kind == "workspace" and o.scope_id == ^workspace and
+              o.object_type == ^ObjectType.authorization_entry() and
+              is_nil(o.entry_hash) and is_nil(o.deleted_at),
+          select: {o.object_type, o.bytes, o.account_ids}
+        )
+        |> Repo.all()
+
+      Enum.reduce(v1_rows, by_hash, fn {type, bytes, accts}, acc ->
+        case Refmd.Protocol.authorization_entry_v1_info(bytes) do
+          {:ok, %{entry_hash: h}} -> Map.put_new(acc, h, {type, bytes, accts})
+          _ -> acc
+        end
+      end)
+    else
+      by_hash
+    end
+  end
+
+  @doc "Non-deleted attachment manifest objects for `workspace`, newest first."
+  def workspace_manifest_objects(<<_::128>> = workspace) do
+    manifest_types = [ObjectType.attachment_manifest(), ObjectType.attachment_manifest_v2()]
+
+    from(o in "objects",
+      where:
+        o.scope_kind == "workspace" and o.scope_id == ^workspace and
+          o.object_type in ^manifest_types and is_nil(o.deleted_at),
+      order_by: [desc: o.position],
+      select: {o.position, o.object_type, o.bytes, o.origin_server}
+    )
+    |> Repo.all()
+  end
 end

@@ -1,0 +1,414 @@
+defmodule Refmd.Federation.Sync.Replication do
+  @moduledoc """
+  Stage-2 join handshake, inbound S2S transaction ingestion, workspace state
+  export, and bounded causal DAG backfill.
+  """
+
+  alias Refmd.Federation.{Accounts, Config, HttpClient}
+  alias Refmd.Federation.Sync.Peers
+  alias Refmd.Protocol
+  alias Refmd.Sync.{Codec, ObjectType, Objects, Scopes}
+
+  require ObjectType
+
+  @max_txn_objects 200
+  @max_join_objects 1_000
+  @max_account_records_items 64
+  @max_backfill_limit 200
+  @max_backfill_bytes 8 * 1024 * 1024
+  @backfill_cooldown_ms 10_000
+  @cooldown_table :refmd_federation_cooldowns
+
+  ## Stage 2 Join (Receiver side & Importer side)
+
+  @spec handle_join(String.t(), binary(), map()) :: {:ok, map()} | {:error, atom() | map()}
+  def handle_join(origin_server, <<_::128>> = workspace, %{
+        "accept_entry" => entry_b64,
+        "account" => account_b64,
+        "account_records" => records_b64
+      })
+      when is_binary(entry_b64) and is_binary(account_b64) and is_list(records_b64) do
+    with {:ok, entry_bytes} <- Base.decode64(entry_b64),
+         {:ok, <<_::128>> = account} <- Base.url_decode64(account_b64, padding: false),
+         false <- Accounts.local_account?(account),
+         {:ok, records} <- Refmd.Federation.Codec.decode_b64_list(records_b64),
+         {:ok,
+          %{
+            workspace: ^workspace,
+            operation: "accept_invite",
+            author_account: ^account,
+            invitee_account: ^account,
+            invitee_home_server: invitee_hs,
+            entry_hash: entry_hash
+          }} <- Protocol.authorization_entry_v2_info(entry_bytes),
+         true <- is_nil(invitee_hs) or String.downcase(invitee_hs) == origin_server,
+         true <- Objects.exists?(:workspace, workspace),
+         false <- Objects.entry_hash_exists?(workspace, entry_hash),
+         :ok <- Accounts.ingest_account_records(account, records, origin_server),
+         :ok <- verify_account_origin(account, origin_server),
+         submission =
+           Codec.encode_submission([{ObjectType.authorization_entry_v2(), entry_bytes}]),
+         {:ok, _positions} <-
+           Scopes.submit_federated(:workspace, workspace, submission, account, origin_server) do
+      _ = Accounts.upsert_remote_account(account, origin_server)
+      Peers.register_peer(workspace, origin_server)
+      export_state(workspace)
+    else
+      {:error, %{reason: reason}} -> {:error, reason}
+      {:error, reason} -> {:error, reason}
+      true -> {:error, :forbidden}
+      false -> {:error, :forbidden}
+      _ -> {:error, :invalid}
+    end
+  end
+
+  def handle_join(_origin, _workspace, _params), do: {:error, :invalid}
+
+  defp verify_account_origin(account, origin_server) do
+    case Scopes.view(:account, account) do
+      {:ok, view} when view != nil ->
+        case Protocol.account_view_home_server(view) do
+          nil -> :ok
+          hs when hs == origin_server -> :ok
+          _ -> {:error, :forbidden}
+        end
+
+      _ ->
+        {:error, :invalid}
+    end
+  end
+
+  @spec import_join_state(binary(), String.t(), map()) :: :ok | {:error, term()}
+  def import_join_state(
+        <<_::128>> = workspace,
+        origin_server,
+        %{
+          "accounts" => accounts_list,
+          "objects" => objects_list,
+          "peers" => peers_list
+        } = payload
+      )
+      when is_list(accounts_list) and is_list(objects_list) and is_list(peers_list) do
+    with :ok <- import_accounts_payload(accounts_list, origin_server, :join),
+         {:ok, decoded_objects} <- decode_typed_objects(objects_list, @max_join_objects * 2),
+         :ok <- apply_imported_objects(workspace, decoded_objects, origin_server, importing: true) do
+      Peers.register_peer(workspace, origin_server)
+
+      Enum.each(peers_list, fn peer ->
+        if is_binary(peer) and peer != Config.server_name() and Config.peer_allowed?(peer) do
+          Peers.register_peer(workspace, peer)
+        end
+      end)
+
+      if Map.get(payload, "truncated") == true do
+        schedule_backfill(workspace, origin_server)
+      end
+
+      :ok
+    end
+  end
+
+  def import_join_state(_workspace, _origin, _payload), do: {:error, :invalid_join_state}
+
+  ## Full-mesh Transaction Receive & Backfill
+
+  @spec receive_transaction(String.t(), String.t(), map()) :: {:ok, map()} | {:error, atom()}
+  def receive_transaction(origin_server, _txn_id, payload) when is_map(payload) do
+    acct_records = Map.get(payload, "account_records", [])
+
+    case Map.get(payload, "workspace") do
+      nil ->
+        with :ok <- import_accounts_payload(acct_records, origin_server, :priority_only) do
+          {:ok, %{accepted: 0, pending: 0}}
+        end
+
+      ws_b64 when is_binary(ws_b64) ->
+        with {:ok, <<_::128>> = workspace} <- Base.url_decode64(ws_b64, padding: false),
+             true <- Peers.authorized_peer?(workspace, origin_server),
+             :ok <- import_accounts_payload(acct_records, origin_server, {:workspace, workspace}),
+             {:ok, objects} <-
+               decode_typed_objects(Map.get(payload, "objects", []), @max_txn_objects) do
+          apply_transaction_objects(workspace, objects, origin_server)
+        else
+          false -> {:error, :forbidden}
+          {:error, reason} -> {:error, reason}
+          _ -> {:error, :invalid}
+        end
+
+      _ ->
+        {:error, :invalid}
+    end
+  end
+
+  def receive_transaction(_origin, _txn_id, _payload), do: {:error, :invalid}
+
+  defp apply_transaction_objects(_workspace, [], _origin), do: {:ok, %{accepted: 0, pending: 0}}
+
+  defp apply_transaction_objects(workspace, objects, origin_server) do
+    {accepted, pending} =
+      objects
+      |> Enum.chunk_every(50)
+      |> Enum.reduce({0, 0}, fn chunk, {acc_ok, acc_pending} ->
+        submission = Codec.encode_submission(chunk)
+
+        case Scopes.submit_federated(:workspace, workspace, submission, nil, origin_server) do
+          {:ok, _positions} ->
+            {acc_ok + length(chunk), acc_pending}
+
+          {:error, _} ->
+            Enum.reduce(chunk, {acc_ok, acc_pending}, fn {type, bytes}, {ok_n, pend_n} ->
+              sub = Codec.encode_submission([{type, bytes}])
+
+              case Scopes.submit_federated(:workspace, workspace, sub, nil, origin_server) do
+                {:ok, _} -> {ok_n + 1, pend_n}
+                {:error, %{reason: :pending}} -> {ok_n, pend_n + 1}
+                {:error, _} -> {ok_n, pend_n}
+              end
+            end)
+        end
+      end)
+
+    if pending > 0 do
+      schedule_backfill(workspace, origin_server)
+    end
+
+    {:ok, %{accepted: accepted, pending: pending}}
+  end
+
+  defp schedule_backfill(workspace, origin_server) do
+    now_ms = Refmd.Clock.now_ms()
+    key = {:backfill, workspace, origin_server}
+
+    case :ets.lookup(@cooldown_table, key) do
+      [{_, until_ms}] when until_ms > now_ms ->
+        :ok
+
+      _ ->
+        Refmd.Federation.State.put_cooldown(key, now_ms + @backfill_cooldown_ms, now_ms)
+
+        Task.Supervisor.start_child(Refmd.Federation.TaskSupervisor, fn ->
+          backfill_from_peer(workspace, origin_server)
+        end)
+
+        :ok
+    end
+  end
+
+  @spec export_state(binary()) :: {:ok, map()} | {:error, :not_found}
+  def export_state(<<_::128>> = workspace) do
+    case Scopes.view(:workspace, workspace) do
+      {:ok, view} when view != nil ->
+        state = Protocol.federated_workspace_view_state(view)
+        heads = Enum.map(state.heads, &Base.encode64/1)
+        peers = Enum.uniq([Config.server_name() | Peers.list_peers(workspace)])
+        principal_ids = Objects.workspace_principals(workspace)
+
+        accounts =
+          Enum.map(principal_ids, fn id ->
+            %{
+              "account" => Base.url_encode64(id, padding: false),
+              "home_server" => account_home_server(id),
+              "records" => Accounts.export_account_records_b64(id)
+            }
+          end)
+
+        {auth_rows, content_rows} = Objects.workspace_export_rows(workspace, @max_join_objects)
+
+        truncated? =
+          length(auth_rows) > @max_join_objects or length(content_rows) > @max_join_objects
+
+        objects =
+          (Enum.take(auth_rows, @max_join_objects) ++ Enum.take(content_rows, @max_join_objects))
+          |> Enum.sort_by(&elem(&1, 0))
+          |> Enum.map(fn {_pos, type, bytes} ->
+            %{"type" => type, "bytes" => Base.encode64(bytes)}
+          end)
+
+        {:ok,
+         %{
+           "workspace" => Base.url_encode64(workspace, padding: false),
+           "is_v2" => state.is_v2,
+           "truncated" => truncated?,
+           "heads" => heads,
+           "peers" => peers,
+           "accounts" => accounts,
+           "objects" => objects
+         }}
+
+      _ ->
+        {:error, :not_found}
+    end
+  end
+
+  @spec export_missing(binary(), [binary()], pos_integer()) :: {:ok, map()} | {:error, :not_found}
+  def export_missing(<<_::128>> = workspace, known_heads, limit) do
+    capped_limit = min(max(limit, 1), @max_backfill_limit)
+
+    case Scopes.view(:workspace, workspace) do
+      {:ok, view} when view != nil ->
+        missing_hashes =
+          Protocol.federated_workspace_view_missing_entries(view, known_heads, capped_limit)
+
+        rows =
+          if missing_hashes == [] do
+            []
+          else
+            by_hash = Objects.workspace_entries_by_hashes(workspace, missing_hashes)
+
+            Enum.reduce_while(missing_hashes, {[], 0, MapSet.new()}, fn hash,
+                                                                        {acc, bytes_so_far,
+                                                                         accts_acc} ->
+              case Map.get(by_hash, hash) do
+                {type, bytes, accts}
+                when bytes_so_far + byte_size(bytes) <= @max_backfill_bytes ->
+                  {:cont,
+                   {[
+                      %{
+                        "type" => type,
+                        "bytes" => Base.encode64(bytes),
+                        "entry_hash" => Base.encode64(hash)
+                      }
+                      | acc
+                    ], bytes_so_far + byte_size(bytes),
+                    MapSet.union(accts_acc, MapSet.new(accts || []))}}
+
+                _ ->
+                  {:halt, {acc, bytes_so_far, accts_acc}}
+              end
+            end)
+          end
+
+        {objects, accts_set} =
+          case rows do
+            [] -> {[], MapSet.new()}
+            {objs, _total, set} -> {Enum.reverse(objs), set}
+          end
+
+        accounts =
+          accts_set
+          |> MapSet.to_list()
+          |> Enum.map(fn id ->
+            %{
+              "account" => Base.url_encode64(id, padding: false),
+              "home_server" => account_home_server(id),
+              "records" => Accounts.export_account_records_b64(id)
+            }
+          end)
+
+        {:ok, %{"objects" => objects, "accounts" => accounts}}
+
+      _ ->
+        {:error, :not_found}
+    end
+  end
+
+  @spec backfill_from_peer(binary(), String.t()) :: :ok | {:error, term()}
+  def backfill_from_peer(<<_::128>> = workspace, peer_server) when is_binary(peer_server) do
+    with {:ok, view} when view != nil <- Scopes.view(:workspace, workspace),
+         state = Protocol.federated_workspace_view_state(view),
+         ws_b64 = Base.url_encode64(workspace, padding: false),
+         path = "/_refmd/federation/v1/workspaces/#{ws_b64}/missing",
+         payload =
+           Jason.encode!(%{
+             "known_heads" => Enum.map(state.heads, &Base.encode64/1),
+             "limit" => @max_backfill_limit
+           }),
+         {:ok, %{status: 200, body: body}} <-
+           HttpClient.signed_request(:post, peer_server, path, payload,
+             deadline_ms: 10_000,
+             body_limit: @max_backfill_bytes
+           ),
+         {:ok, %{"objects" => objs, "accounts" => accts}} <- Jason.decode(body),
+         :ok <- import_accounts_payload(accts, peer_server, {:workspace, workspace}),
+         {:ok, decoded} <- decode_typed_objects(objs, @max_backfill_limit) do
+      apply_imported_objects(workspace, decoded, peer_server, importing: true)
+    else
+      _ -> {:error, :backfill_failed}
+    end
+  end
+
+  ## Account records import (strictly verified — NEVER trusts untrusted JSON home_server)
+
+  defp import_accounts_payload(list, origin_server, context)
+       when is_list(list) and length(list) <= @max_account_records_items do
+    Enum.reduce_while(list, :ok, fn item, :ok ->
+      with %{"account" => acct_b64, "records" => recs_b64} <- item,
+           {:ok, <<_::128>> = account} <- Base.url_decode64(acct_b64, padding: false),
+           {:ok, records} <- Refmd.Federation.Codec.decode_b64_list(recs_b64),
+           :ok <- check_account_import_allowed(account, origin_server, context),
+           :ok <- Accounts.ingest_account_records(account, records, origin_server) do
+        with {:ok, view} when view != nil <- Scopes.view(:account, account),
+             verified_hs when is_binary(verified_hs) <- Protocol.account_view_home_server(view) do
+          _ = Accounts.upsert_remote_account(account, verified_hs)
+        end
+
+        {:cont, :ok}
+      else
+        _ -> {:halt, {:error, :invalid_account_records}}
+      end
+    end)
+  end
+
+  defp import_accounts_payload(_, _, _), do: {:error, :invalid_account_records}
+
+  defp check_account_import_allowed(_account, _origin, :join), do: :ok
+  defp check_account_import_allowed(_account, _origin, {:workspace, _ws}), do: :ok
+
+  defp check_account_import_allowed(account, origin_server, :priority_only) do
+    known_hs =
+      case Scopes.view(:account, account) do
+        {:ok, view} when view != nil -> Protocol.account_view_home_server(view)
+        _ -> nil
+      end
+
+    cached_hs = Accounts.remote_home_server(account)
+
+    if known_hs == origin_server or cached_hs == origin_server do
+      :ok
+    else
+      {:error, :forbidden}
+    end
+  end
+
+  defp decode_typed_objects(list, max_len) when is_list(list) and length(list) <= max_len do
+    Enum.reduce_while(list, {:ok, []}, fn item, {:ok, acc} ->
+      with %{"type" => type, "bytes" => b64} when is_integer(type) and is_binary(b64) <- item,
+           {:ok, bytes} <- Base.decode64(b64) do
+        {:cont, {:ok, [{type, bytes} | acc]}}
+      else
+        _ -> {:halt, {:error, :invalid_objects}}
+      end
+    end)
+    |> case do
+      {:ok, acc} -> {:ok, Enum.reverse(acc)}
+      err -> err
+    end
+  end
+
+  defp decode_typed_objects(_, _), do: {:error, :too_many_objects}
+
+  defp apply_imported_objects(_workspace, [], _origin, _opts), do: :ok
+
+  defp apply_imported_objects(workspace, objects, origin_server, opts) do
+    Enum.reduce_while(objects, :ok, fn {type, bytes}, :ok ->
+      submission = Codec.encode_submission([{type, bytes}])
+
+      case Scopes.submit_federated(:workspace, workspace, submission, nil, origin_server, opts) do
+        {:ok, _} -> {:cont, :ok}
+        {:error, %{reason: :duplicate}} -> {:cont, :ok}
+        {:error, reason} -> {:halt, {:error, reason}}
+      end
+    end)
+  end
+
+  defp account_home_server(account) do
+    case Scopes.view(:account, account) do
+      {:ok, view} when view != nil ->
+        Protocol.account_view_home_server(view) || Accounts.remote_home_server(account) ||
+          Config.server_name()
+
+      _ ->
+        Accounts.remote_home_server(account) || Config.server_name()
+    end
+  end
+end
