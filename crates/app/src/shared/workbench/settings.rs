@@ -649,11 +649,16 @@ impl<B: Hooks> Workbench<B> {
                             crate::shared::layout::PENDING_HANDLE_SETTING,
                             String::new(),
                         ));
+                        let reason = if error.contains("handle_taken") {
+                            tr("federation.handle_taken").to_string()
+                        } else {
+                            error
+                        };
                         notify(
                             window,
                             tr_with(
                                 "sign_in.setup_handle_failed",
-                                &[("handle", &localpart), ("error", &error)],
+                                &[("handle", &localpart), ("error", &reason)],
                             ),
                             cx,
                         );

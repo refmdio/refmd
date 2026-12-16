@@ -55,7 +55,12 @@ impl<B: Manage> AccountPanel<B> {
                     ));
                 }
                 Err(error) => {
-                    this.handle_status = Some((error.into(), true));
+                    let message = if error.contains("handle_taken") {
+                        tr("federation.handle_taken")
+                    } else {
+                        error.into()
+                    };
+                    this.handle_status = Some((message, true));
                 }
             }
             this.refresh(cx);
