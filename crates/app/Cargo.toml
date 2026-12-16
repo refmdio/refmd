@@ -9,7 +9,7 @@ desktop = []
 web = []
 
 [dependencies]
-gpui-kit = { version = "0.13.0", default-features = false, features = ["gpui-fast", "component", "assets", "x11", "syntect"] }
+gpui-kit = { version = "1.0.0", default-features = false, features = ["gpui-fast", "component", "assets", "x11", "syntect"] }
 # The interface shared by both clients (src/shared).
 futures.workspace = true
 # The types of GPUI Kit's completions in its editor (src/shared/suggestions.rs).
@@ -82,14 +82,8 @@ flate2 = "1.1.11"
 tar = "0.4"
 
 [dev-dependencies]
-gpui-kit = { version = "0.13.0", default-features = false, features = ["gpui-fast", "test-support"] }
+gpui-kit = { version = "1.0.0", default-features = false, features = ["gpui-fast", "test-support"] }
 refmd-web-api = { path = "../web-api" }
-
-# Linux: Wayland beside X11 (GPUI Kit's `x11` feature). GPUI Kit has no
-# Wayland feature, so it is enabled on the platform crate it builds on, which
-# Cargo unifies; the backend is chosen at run time (src/lib.rs).
-[target.'cfg(target_os = "linux")'.dependencies]
-gpui-fast-platform = { version = "0.1.20", default-features = false, features = ["wayland"] }
 
 [target.'cfg(target_os = "windows")'.build-dependencies]
 embed-resource = "3.0.12"

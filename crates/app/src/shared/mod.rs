@@ -202,8 +202,9 @@ pub(crate) fn choose_page(window: &mut gpui_kit::Window, label: &str, cx: &mut g
     window.render_frame(cx);
 }
 
-/// Synchronously opens a test window wrapped in `gpui_kit::base::Root`,
-/// matching the pre-0.13 `gpui_kit::open_window` helper behavior in tests.
+/// Synchronously opens a test window wrapped in `gpui_kit::base::Root`.
+/// `gpui_kit::open_window` returns an async `Task` requiring a `'static`
+/// builder, so tests mount `Root` directly on `TestAppContext` windows.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub(crate) fn open_test_window<V: gpui_kit::Render>(
     options: gpui_kit::WindowOptions,

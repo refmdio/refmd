@@ -262,10 +262,10 @@ const HIGH_CONTRAST: &str = r##"{
         "scrollbar.thumb.background": "#000000aa",
         "scrollbar.thumb.hover.background": "#000000",
         "switch.background": "#5c5c5c",
-        "slider.bar.background": "#0030b0",
+        "slider.background": "#0030b0",
         "slider.thumb.background": "#ffffff",
-        "progress_bar.background": "#0030b0",
-        "drag_border": "#0030b0",
+        "progress.bar.background": "#0030b0",
+        "drag.border": "#0030b0",
         "drop_target.background": "#d6deff"
       }
     },
@@ -360,10 +360,10 @@ const HIGH_CONTRAST: &str = r##"{
         "scrollbar.thumb.background": "#ffffffaa",
         "scrollbar.thumb.hover.background": "#ffffff",
         "switch.background": "#8c8c8c",
-        "slider.bar.background": "#ffd400",
+        "slider.background": "#ffd400",
         "slider.thumb.background": "#000000",
-        "progress_bar.background": "#ffd400",
-        "drag_border": "#ffd400",
+        "progress.bar.background": "#ffd400",
+        "drag.border": "#ffd400",
         "drop_target.background": "#3d3300"
       }
     }

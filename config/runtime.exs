@@ -349,9 +349,17 @@ if config_env() == :prod and
   config :refmd, AttestoPhoenix.Config,
     issuer: "https://#{host}",
     audience: "https://#{host}/api",
-    keystore: Attesto.Keystore.StaticAKP,
+    keystore: Attesto.Keystore.Static,
+    access_token_keystore: Attesto.Keystore.StaticAKP,
     post_quantum_signatures: true,
     trusted_proxies: trusted_proxies
+
+  # AttestoPhoenix requires a classical general :keystore even when
+  # openid_provider is false and access tokens use ML-DSA-87 on
+  # :access_token_keystore. RefMD issues only access tokens, so this key is
+  # never used to sign tokens.
+  config :attesto, Attesto.Keystore.Static,
+    signing_pem: X509.PrivateKey.new_ec(:secp384r1) |> X509.PrivateKey.to_pem()
 
   config :attesto, Attesto.Keystore.StaticAKP,
     signing_jwk: JSON.decode!(System.fetch_env!("REFMD_OAUTH_SIGNING_JWK"))

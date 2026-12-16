@@ -49,7 +49,7 @@ defmodule Refmd.MixProject do
     [
       {:rekindle, "~> 0.1.16"},
       {:assent, "~> 0.3"},
-      {:argon2_elixir, "~> 4.1"},
+      {:argon2_elixir, "~> 5.0"},
       {:wax_, "~> 0.7.1"},
       {:attesto_phoenix, "~> 5.0"},
       {:oban, "~> 2.24"},
