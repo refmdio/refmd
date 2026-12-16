@@ -172,6 +172,9 @@ before signing in or creating a workspace:
 ```
 {
   "protocol": 1,
+  "server_name": "app.refmd.io",
+  "capabilities": ["dag_v2", "federation_v1", "presence_v2"],
+  "federation_enabled": true,
   "login_methods": ["password", "email_code", "oidc", "passkey"],
   "registration": "open" | "invite_only",
   "retention": {
@@ -183,6 +186,11 @@ before signing in or creating a workspace:
              "attachment_bytes": 104857600}
 }
 ```
+
+`capabilities` advertises optional protocol features enabled on the server:
+`dag_v2` (DAG-based v2 workspaces and automatic v1→v2 workspace upgrades on
+catch-up), `federation_v1` (decentralized server-to-server sync), and
+`presence_v2` (cross-server ephemeral presence).
 
 ## 3. Stored Objects
 
@@ -786,6 +794,49 @@ its email address to register.
 The server decides which account an address belongs to, as the address's
 login proves to it; it cannot invite anyone, choose a role, or add a member,
 because invitations and entries are signed by members' devices.
+
+### 11.4 Decentralized handles and cross-server invitations
+
+When decentralized server-to-server sync (`federation_v1`) and v2 workspaces
+(`dag_v2`) are enabled on two independent RefMD servers, members of a v2
+workspace can collaborate directly across servers without any central
+directory or relay.
+
+- **Opt-in handles (`@localpart:server_name`).** Email addresses identify users
+  only within a single server. To receive invitations from other RefMD servers,
+  a user optionally registers a server-unique local handle (1–64 lowercase ASCII
+  letters, digits, `.`, `_`, or `-`, starting and ending with a letter or
+  digit, excluding reserved names) either during initial account setup or in
+  **Settings → Devices / Account**:
+  - `GET /api/account/handle` returns the caller's current handle,
+    `server_name`, and `federation_enabled`.
+  - `GET /api/account/handle/available?handle=<localpart>` checks whether a
+    localpart is valid and unused on the caller's server (requires an
+    authenticated session, rate-limited, and permitted before initial account
+    binding so setup screens can give live feedback).
+  - `POST /api/account/handle` with `{"handle": "<localpart>"}` claims or
+    updates the handle (`409` with `{"error": "handle_taken"}` if taken on that
+    server).
+- **Two-stage consent-first invitations.** Entering `@<handle>:<server>` in a
+  v2 workspace's member panel resolves the remote account's signed log over
+  server-to-server HTTPS and sends a signed `FederatedInvite`
+  (`POST /api/federated-invites`) to the invitee's server. The invitee's
+  client lists pending external invitations (`GET /api/federated-invites`) and
+  either accepts (`POST /api/federated-invites/:id/accept`, returning a signed
+  `AcceptInvite` entry) or declines locally
+  (`POST /api/federated-invites/:id/decline`, sending nothing back to the
+  remote server). Only after acceptance does an authorized member's device
+  verify the signature, add the invitee to the workspace DAG, and deliver the
+  encrypted workspace key.
+- **Peer replication and presence.** Participating servers discover each other
+  via `GET /.well-known/refmd/server`, verify ML-DSA-87 server signing keys
+  via `GET /_refmd/key/v1/server`, and replicate encrypted DAG entries,
+  missing-entry backfills, attachment chunks, and ephemeral presence updates
+  over signed `/_refmd/federation/v1/*` requests. Servers never receive
+  plaintext content or workspace keys.
+- **Automatic v1→v2 workspace upgrade.** On servers advertising `dag_v2`,
+  existing single-server v1 workspaces owned by an account are automatically
+  upgraded to v2 DAG workspaces when an authorized full device catches up.
 
 ## 12. Attachments
 

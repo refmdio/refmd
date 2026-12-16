@@ -1,6 +1,6 @@
 # RefMD
 
-**End-to-end encrypted, local-first, real-time collaborative Markdown workspace** — for the web, desktop, command line, and AI agents.
+**End-to-end encrypted, local-first, decentralized collaborative Markdown workspace** — for the web, desktop, command line, and AI agents.
 
 RefMD encrypts both content and metadata on the client using NIST post-quantum cryptography (**ML-KEM-1024**, **ML-DSA-87**, and **AES-256-GCM**) before anything leaves the device. The server only stores and relays ciphertext it cannot read.
 
@@ -10,7 +10,7 @@ RefMD encrypts both content and metadata on the client using NIST post-quantum c
 - **Offline-First & Real-Time Collaboration** — Powered by Loro CRDTs and encrypted SQLite (SQLCipher) locally on both Desktop and Web (OPFS). Edits work offline and merge automatically on reconnect, with encrypted live presence, inline comments, encrypted share links, and optional public page publishing.
 - **Markdown Workspace & Extensibility** — Switch between WYSIWYG, plain Markdown, split view, and read-only view, with an optional WASI-sandboxed Neovim mode. Supports wiki links (`[[Note]]`), embeds, tables, math, and diagrams, and extends through capability-gated WebAssembly plugins and custom themes.
 - **Team Permissions & CLI / MCP** — Role-based access control per workspace, a full-featured `refmd` CLI, and a built-in stdio [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server (`refmd mcp`) that lets you grant AI agents encryption keys only for approved workspaces.
-- **Self-Hostable** — Distributed as a single Cosign-signed container image (`linux/amd64`, `linux/arm64`) with Passkey (WebAuthn), OIDC, GitHub OAuth2, email code, and password authentication, plus optional multi-node Erlang clustering and S3-compatible attachment storage.
+- **Self-Hostable & Decentralized** — Distributed as a single Cosign-signed container image (`linux/amd64`, `linux/arm64`) with Passkey (WebAuthn), OIDC, GitHub OAuth2, email code, and password authentication, plus optional multi-node Erlang clustering and S3-compatible attachment storage. Independent RefMD servers synchronize encrypted workspaces directly with no central server, letting people collaborate across servers using `@handle:server` invitations.
 
 ## Clients
 

@@ -29,10 +29,12 @@ pinned in the lock files of the repository.
   WebAssembly. The server calls it as a library through a Rustler NIF.
 - All server application logic is written in Elixir. The server uses the core
   only to parse and verify the signed structures it stores and relays, and to
-  evaluate authorization logs, so that the server and clients interpret them
-  identically and malformed or unauthorized submissions are rejected early.
-  No security claim depends on these server-side checks, because clients
-  verify everything themselves. The server never decrypts protected content.
+  evaluate authorization logs and DAG state, so that servers and clients
+  interpret them identically and malformed or unauthorized submissions are
+  rejected early. Independent servers can also replicate encrypted workspaces
+  directly over ML-DSA-87 signed HTTP without a central relay. No security
+  claim depends on these server-side checks, because clients verify everything
+  themselves. The server never decrypts protected content.
 
 ## 2. Server
 
@@ -67,7 +69,7 @@ terminates the virtual machine.
 | Area | Technology |
 | --- | --- |
 | Language | Rust, stable toolchain |
-| User interface | GPUI with GPUI Kit, for desktop and web |
+| User interface | GPUI with GPUI Kit 1.0, for desktop and web |
 | Collaborative data types | Loro |
 | Markdown parsing | Custom block/inline parsers (`refmd-markdown`, `markdown` crate, GPUI Kit `TextViewState`); `comrak` is used only on the server NIF for HTML publication rendering |
 | Local storage | SQLite with SQLCipher, on native targets and in the browser (origin private file system, in a dedicated worker) |

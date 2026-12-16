@@ -263,6 +263,29 @@ plugins, so the clients treat what they contain as untrusted:
   when their header shows at most 16,384 pixels in each direction and 50
   million pixels in all frames.
 
+### C12. Decentralized server-to-server authentication and consent — enforced
+
+When decentralized synchronization is enabled across independent servers:
+
+- **Cryptographic server authentication.** Every server-to-server request is
+  signed with the origin server's ML-DSA-87 key (`/_refmd/key/v1/server`),
+  verified against canonical request bindings and a bounded replay nonce cache.
+  Peer servers validate signed DAG entries with the same Rust core as clients
+  and never receive workspace keys or plaintext (C1, C2).
+- **SSRF protection.** Outbound server discovery, key fetches, and replication
+  resolve DNS and refuse loopback, link-local, RFC 1918 / RFC 6598 / ULA, and
+  other non-public IP ranges unless explicitly exempted by
+  `REFMD_FEDERATION_ALLOWED_CIDRS`.
+- **Opt-in handles and enumeration controls.** Accounts have no external handle
+  by default and cannot be queried from other servers until the user explicitly
+  registers one. Live handle availability checks
+  (`GET /api/account/handle/available`) require an authenticated session and
+  are rate-limited per client address.
+- **Two-stage consent.** A remote server cannot silently add a user to a
+  workspace: external invitations remain pending until the invitee's full
+  device explicitly signs an acceptance, and declining stays strictly local
+  with no outbound signal to the inviting server.
+
 ## 4. Not Protected
 
 - **N1. Availability.** A malicious server can delete, withhold, delay, or

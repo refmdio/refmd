@@ -7,7 +7,7 @@ defmodule Refmd.MixProject do
       version: "0.1.0",
       elixir: "~> 1.17",
       description:
-        "End-to-end encrypted, real-time collaborative Markdown workspace with post-quantum cryptography.",
+        "End-to-end encrypted, local-first, decentralized collaborative Markdown workspace with post-quantum cryptography.",
       source_url: "https://github.com/refmdio/refmd",
       homepage_url: "https://refmd.io",
       package: package(),

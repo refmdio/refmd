@@ -1,5 +1,5 @@
 {
-  description = "RefMD — end-to-end encrypted collaborative Markdown workspace";
+  description = "RefMD — end-to-end encrypted, local-first, decentralized collaborative Markdown workspace";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
