@@ -24,6 +24,7 @@ use gpui_kit::component::form::{Field, Form};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use refmd_web_api::{Call, Enrolling, Reply, Start, Status, WorkerMessage};
 
@@ -65,6 +66,8 @@ enum Screen {
         creating: bool,
         recovery_key: SharedString,
         saved: bool,
+        federation_enabled: bool,
+        server_name: SharedString,
     },
     RecoveryKey(SharedString),
     OtherDevice,
@@ -129,10 +132,15 @@ pub struct WebShell {
     plugins: Option<Rc<plugins::WebPlugins>>,
     /// The display name entered when creating a new account.
     display_name: Entity<InputState>,
+    /// The optional federated handle localpart entered when creating a new account.
+    handle: Entity<InputState>,
     /// The default editing mode chosen when creating a new account.
     open_mode: crate::shared::layout::OpenMode,
     /// Open mode to apply once the newly created account's workbench starts.
     pending_open_mode: Option<crate::shared::layout::OpenMode>,
+    /// Federated handle localpart to claim once the newly created account's
+    /// workbench starts and finishes initial sync.
+    pending_handle: Option<String>,
     /// The welcome tutorial document to open once the newly created account's
     /// workbench starts.
     pending_welcome: Option<crate::shared::ItemId>,
@@ -147,6 +155,7 @@ pub struct WebShell {
     /// before the workbench finished mounting.
     pending_workbench_messages: Vec<WorkerMessage>,
     _name_subscription: Subscription,
+    _handle_subscription: Subscription,
     _tasks: Vec<Task<()>>,
     /// The plugins' background tasks, which run while a workbench is open.
     _plugin_tasks: Option<Task<()>>,
@@ -163,6 +172,8 @@ impl WebShell {
         fonts::install(cx);
         bridge::register_service_worker();
         let display_name = cx.new(|cx| InputState::new(window, cx));
+        let handle = cx
+            .new(|cx| InputState::new(window, cx).placeholder(tr("federation.handle_placeholder")));
         let name_subscription = cx.subscribe_in(
             &display_name,
             window,
@@ -183,6 +194,23 @@ impl WebShell {
                 _ => {}
             },
         );
+        let handle_subscription =
+            cx.subscribe_in(&handle, window, |this, _, event, window, cx| match event {
+                InputEvent::PressEnter { .. } => {
+                    if matches!(
+                        this.screen,
+                        Screen::NeedsAccount {
+                            creating: false,
+                            saved: true,
+                            ..
+                        }
+                    ) {
+                        this.create_account(window, cx);
+                    }
+                }
+                InputEvent::Change => cx.notify(),
+                _ => {}
+            });
         let recovery_key_focus = cx.focus_handle().tab_stop(true);
         let mut shell = Self {
             bridge: None,
@@ -195,14 +223,17 @@ impl WebShell {
             fonts_ready: false,
             plugins: None,
             display_name,
+            handle,
             open_mode: crate::shared::layout::OpenMode::Rendered,
             pending_open_mode: None,
+            pending_handle: None,
             pending_welcome: None,
             last_enrollment: None,
             devices_online: None,
             pending_enrollment_prompts: None,
             pending_workbench_messages: Vec::new(),
             _name_subscription: name_subscription,
+            _handle_subscription: handle_subscription,
             _tasks: Vec::new(),
             _plugin_tasks: None,
             _subscriptions: Vec::new(),
@@ -447,14 +478,26 @@ impl WebShell {
                         Screen::SignedOut
                     }
                     Ok(Reply::Started {
-                        start: Start::NeedsAccount { recovery_key },
+                        start:
+                            Start::NeedsAccount {
+                                recovery_key,
+                                federation_enabled,
+                                server_name,
+                            },
                     }) => {
+                        let server_name: SharedString = if server_name.is_empty() {
+                            crate::shared::workbench::server_host(&bridge::origin())
+                        } else {
+                            server_name.into()
+                        };
                         this.display_name
                             .update(cx, |input, cx| input.focus(window, cx));
                         Screen::NeedsAccount {
                             creating: false,
                             recovery_key: recovery_key.into(),
                             saved: false,
+                            federation_enabled,
+                            server_name,
                         }
                     }
                     Ok(Reply::Started {
@@ -604,12 +647,19 @@ impl WebShell {
         let Some(bridge) = self.bridge() else {
             return;
         };
-        let (recovery_key, saved) = match &self.screen {
+        let (recovery_key, saved, federation_enabled, server_name) = match &self.screen {
             Screen::NeedsAccount {
                 creating: false,
                 recovery_key,
                 saved,
-            } => (recovery_key.clone(), *saved),
+                federation_enabled,
+                server_name,
+            } => (
+                recovery_key.clone(),
+                *saved,
+                *federation_enabled,
+                server_name.clone(),
+            ),
             _ => return,
         };
         let display_name = self.display_name.read(cx).value().trim().to_owned();
@@ -617,6 +667,19 @@ impl WebShell {
             window.push_notification(tr("account.name_required").to_string(), cx);
             return;
         }
+        let pending_handle = if federation_enabled {
+            let raw = self.handle.read(cx).value().trim().to_ascii_lowercase();
+            if raw.is_empty() {
+                None
+            } else if crate::shared::panels::members::is_valid_handle_localpart(&raw) {
+                Some(raw)
+            } else {
+                window.push_notification(tr("sign_in.setup_handle_invalid").to_string(), cx);
+                return;
+            }
+        } else {
+            None
+        };
         if !saved {
             window.push_notification(tr("sign_in.recovery_action_hint").to_string(), cx);
             return;
@@ -625,6 +688,8 @@ impl WebShell {
             creating: true,
             recovery_key: recovery_key.clone(),
             saved: true,
+            federation_enabled,
+            server_name: server_name.clone(),
         };
         cx.notify();
         let request = bridge.call(Call::CreateAccount {
@@ -644,6 +709,7 @@ impl WebShell {
                     }) => {
                         this.active_account = Some(account);
                         this.pending_open_mode = Some(this.open_mode);
+                        this.pending_handle = pending_handle;
                         this.pending_welcome = welcome_document
                             .as_deref()
                             .and_then(crate::shared::ItemId::decode);
@@ -655,6 +721,8 @@ impl WebShell {
                             creating: false,
                             recovery_key,
                             saved: true,
+                            federation_enabled,
+                            server_name,
                         };
                         window.push_notification(failure(&error), cx);
                     }
@@ -725,12 +793,16 @@ impl WebShell {
         backend.set_plugins(plugins, renderers, languages);
         let initial_document = self.pending_welcome.take();
         let initial_open_mode = self.pending_open_mode.take();
+        let initial_handle = self.pending_handle.take();
         let initial_route =
             crate::shared::workbench::AppRoute::from_path(&bridge::current_pathname());
         let view = cx.new(|cx| {
             let mut workbench = Workbench::new(backend.clone(), window, cx);
             if let Some(mode) = initial_open_mode {
                 workbench.set_open_mode(mode, cx);
+            }
+            if let Some(handle) = initial_handle {
+                workbench.set_pending_handle(handle, window, cx);
             }
             if let Some(doc) = initial_document {
                 workbench.open_initial_document(doc, window, cx);
@@ -1382,8 +1454,16 @@ impl Render for WebShell {
                 creating,
                 recovery_key,
                 saved,
+                federation_enabled,
+                server_name,
             } => {
                 let empty = self.display_name.read(cx).value().trim().is_empty();
+                let handle_raw = self.handle.read(cx).value().trim().to_ascii_lowercase();
+                let federation_enabled = *federation_enabled;
+                let server_label = server_name.to_string();
+                let handle_invalid = federation_enabled
+                    && !handle_raw.is_empty()
+                    && !crate::shared::panels::members::is_valid_handle_localpart(&handle_raw);
                 let copy_key = recovery_key.to_string();
                 let download_key = recovery_key.to_string();
                 let display_key = recovery_key.clone();
@@ -1403,6 +1483,33 @@ impl Render for WebShell {
                                                 .aria_label(tr("sign_in.setup_name_label")),
                                         ),
                                 )
+                                .when(federation_enabled, |form| {
+                                    let field = Field::new()
+                                        .label(tr("sign_in.setup_handle_label"))
+                                        .description(if handle_raw.is_empty() {
+                                            tr_with(
+                                                "sign_in.setup_handle_hint",
+                                                &[("server", &server_label)],
+                                            )
+                                        } else {
+                                            tr_with(
+                                                "sign_in.setup_handle_preview",
+                                                &[
+                                                    ("handle", &handle_raw),
+                                                    ("server", &server_label),
+                                                ],
+                                            )
+                                        })
+                                        .when(handle_invalid, |field| {
+                                            field.error(tr("sign_in.setup_handle_invalid"))
+                                        })
+                                        .child(
+                                            Input::new(&self.handle)
+                                                .id("setup-handle")
+                                                .aria_label(tr("sign_in.setup_handle_label")),
+                                        );
+                                    form.child(field)
+                                })
                                 .child(
                                     Field::new()
                                         .label(tr("sign_in.setup_mode_label"))
@@ -1515,7 +1622,7 @@ impl Render for WebShell {
                                                 tr("common.done")
                                             })
                                             .loading(creating)
-                                            .disabled(creating || empty || !saved)
+                                            .disabled(creating || empty || !saved || handle_invalid)
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.create_account(window, cx)
                                             })),

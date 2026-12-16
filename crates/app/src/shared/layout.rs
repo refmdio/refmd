@@ -168,6 +168,8 @@ pub enum OpenMode {
 
 /// The device setting that keeps the open mode.
 pub const OPEN_MODE_SETTING: &str = "open_mode";
+/// Federated handle localpart chosen during onboarding and pending server claim.
+pub const PENDING_HANDLE_SETTING: &str = "pending_federated_handle";
 
 impl OpenMode {
     pub const ALL: [OpenMode; 4] = [

@@ -306,6 +306,8 @@ pub struct SignedIn {
     refresh: Arc<RefreshToken>,
     credentials: Arc<Credentials>,
     account: Option<Id>,
+    federation_enabled: bool,
+    server_name: String,
 }
 
 impl SignedIn {
@@ -323,18 +325,36 @@ impl SignedIn {
             move |token| latest.rotated(token),
         ));
         let token = credentials.socket_token().await?;
+        let info = api::server_info(&server).await.ok();
+        let federation_enabled = info.as_ref().is_some_and(|info| info.federation_enabled);
+        let server_name = info
+            .and_then(|info| info.server_name)
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| server.url().host_str().unwrap_or_default().to_owned());
         Ok(Self {
             options,
             server,
             refresh,
             credentials,
             account: token.account,
+            federation_enabled,
+            server_name,
         })
     }
 
     /// The server.
     pub fn server(&self) -> &Server {
         &self.server
+    }
+
+    /// Whether the server advertises federation support.
+    pub fn federation_enabled(&self) -> bool {
+        self.federation_enabled
+    }
+
+    /// The canonical server name advertised by the server (or its host).
+    pub fn server_name(&self) -> &str {
+        &self.server_name
     }
 
     /// The account the server binds the user to, if the user has created

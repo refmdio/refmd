@@ -47,6 +47,8 @@ enum Step {
         signed_in: Rc<RefCell<Option<SignedIn>>>,
         recovery_key: Zeroizing<String>,
         saved: bool,
+        federation_enabled: bool,
+        server_name: String,
     },
     /// The account exists; the recovery key is shown once.
     RecoveryKey {
@@ -60,6 +62,7 @@ pub struct SignInView {
     platform: Platform,
     server: Entity<InputState>,
     display_name: Entity<InputState>,
+    handle: Entity<InputState>,
     open_mode: crate::shared::layout::OpenMode,
     step: Step,
     error: Option<SharedString>,
@@ -96,6 +99,8 @@ impl SignInView {
                 .default_value(value)
         });
         let display_name = cx.new(|cx| InputState::new(window, cx));
+        let handle = cx
+            .new(|cx| InputState::new(window, cx).placeholder(tr("federation.handle_placeholder")));
         let subscription = cx.subscribe_in(&server, window, |this, _, event, window, cx| {
             if let InputEvent::PressEnter { .. } = event {
                 this.begin(window, cx);
@@ -110,11 +115,21 @@ impl SignInView {
                 }
                 _ => {}
             });
+        let handle_subscription =
+            cx.subscribe_in(&handle, window, |this, _, event, _, cx| match event {
+                InputEvent::PressEnter { .. } => this.create_account(cx),
+                InputEvent::Change => {
+                    this.error = None;
+                    cx.notify();
+                }
+                _ => {}
+            });
         server.update(cx, |input, cx| input.focus(window, cx));
         Self {
             platform,
             server,
             display_name,
+            handle,
             open_mode: crate::shared::layout::OpenMode::Rendered,
             step: Step::Server,
             error: None,
@@ -125,7 +140,7 @@ impl SignInView {
             refocus: false,
             preferences: cx.new(super::preferences::PreferencesPanel::for_sign_in),
             _task: None,
-            _subscriptions: vec![subscription, name_subscription],
+            _subscriptions: vec![subscription, name_subscription, handle_subscription],
         }
     }
 
@@ -224,11 +239,15 @@ impl SignInView {
         if signed_in.account().is_none() {
             match refmd_protocol::account::RecoveryKey::generate() {
                 Ok(key) => {
+                    let federation_enabled = signed_in.federation_enabled();
+                    let server_name = signed_in.server_name().to_owned();
                     self.refocus = true;
                     self.step = Step::CreateAccount {
                         signed_in: Rc::new(RefCell::new(Some(signed_in))),
                         recovery_key: key.to_text(),
                         saved: false,
+                        federation_enabled,
+                        server_name,
                     };
                 }
                 Err(error) => {
@@ -329,6 +348,8 @@ impl SignInView {
             signed_in,
             recovery_key,
             saved,
+            federation_enabled,
+            ..
         } = &self.step
         else {
             return;
@@ -339,6 +360,20 @@ impl SignInView {
             cx.notify();
             return;
         }
+        let pending_handle = if *federation_enabled {
+            let raw = self.handle.read(cx).value().trim().to_ascii_lowercase();
+            if raw.is_empty() {
+                None
+            } else if crate::shared::panels::members::is_valid_handle_localpart(&raw) {
+                Some(raw)
+            } else {
+                self.error = Some(tr("sign_in.setup_handle_invalid"));
+                cx.notify();
+                return;
+            }
+        } else {
+            None
+        };
         if !*saved {
             self.error = Some(tr("sign_in.recovery_action_hint"));
             cx.notify();
@@ -372,6 +407,12 @@ impl SignInView {
                         crate::shared::layout::OPEN_MODE_SETTING,
                         Some(self.open_mode.tag().as_bytes()),
                     );
+                    if let Some(handle) = pending_handle.as_deref() {
+                        let _ = engine.set_device_setting(
+                            crate::shared::layout::PENDING_HANDLE_SETTING,
+                            Some(handle.as_bytes()),
+                        );
+                    }
                 }
                 self.busy = false;
                 self.error = None;
@@ -585,11 +626,23 @@ impl SignInView {
             .into_any_element()
     }
 
-    fn render_create(&self, recovery_key: &str, saved: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn render_create(
+        &self,
+        recovery_key: &str,
+        saved: bool,
+        federation_enabled: bool,
+        server_name: &str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let empty = self.display_name.read(cx).value().trim().is_empty();
+        let handle_raw = self.handle.read(cx).value().trim().to_ascii_lowercase();
+        let handle_invalid = federation_enabled
+            && !handle_raw.is_empty()
+            && !crate::shared::panels::members::is_valid_handle_localpart(&handle_raw);
         let copy_key = recovery_key.to_owned();
         let download_key = recovery_key.to_owned();
         let display_key: SharedString = recovery_key.to_owned().into();
+        let server_label = server_name.to_owned();
         v_flex()
             .gap_4()
             .child(heading(tr("sign_in.setup_title")))
@@ -606,6 +659,27 @@ impl SignInView {
                                     .aria_label(tr("sign_in.setup_name_label")),
                             ),
                     )
+                    .when(federation_enabled, |form| {
+                        let field = Field::new()
+                            .label(tr("sign_in.setup_handle_label"))
+                            .description(if handle_raw.is_empty() {
+                                tr_with("sign_in.setup_handle_hint", &[("server", &server_label)])
+                            } else {
+                                tr_with(
+                                    "sign_in.setup_handle_preview",
+                                    &[("handle", &handle_raw), ("server", &server_label)],
+                                )
+                            })
+                            .when(handle_invalid, |field| {
+                                field.error(tr("sign_in.setup_handle_invalid"))
+                            })
+                            .child(
+                                Input::new(&self.handle)
+                                    .id("setup-handle")
+                                    .aria_label(tr("sign_in.setup_handle_label")),
+                            );
+                        form.child(field)
+                    })
                     .child(
                         Field::new()
                             .label(tr("sign_in.setup_mode_label"))
@@ -699,7 +773,7 @@ impl SignInView {
                                 .primary()
                                 .label(tr("common.done"))
                                 .loading(self.busy)
-                                .disabled(self.busy || empty || !saved)
+                                .disabled(self.busy || empty || !saved || handle_invalid)
                                 .on_click(cx.listener(|this, _, _, cx| this.create_account(cx))),
                         ),
                     ),
@@ -849,10 +923,17 @@ impl Render for SignInView {
             Step::CreateAccount {
                 recovery_key,
                 saved,
+                federation_enabled,
+                server_name,
                 ..
             } => {
-                let (key, saved) = (recovery_key.to_string(), *saved);
-                self.render_create(&key, saved, cx)
+                let (key, saved, federation_enabled, server_name) = (
+                    recovery_key.to_string(),
+                    *saved,
+                    *federation_enabled,
+                    server_name.clone(),
+                );
+                self.render_create(&key, saved, federation_enabled, &server_name, cx)
             }
             Step::RecoveryKey { key, stored, .. } => {
                 let (key, stored) = (key.to_string(), *stored);
@@ -891,8 +972,16 @@ impl Render for SignInView {
 
 #[cfg(test)]
 mod tests {
-    use super::{Step, step_announcement};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{AppContext as _, TestAppContext};
+    use zeroize::Zeroizing;
+
+    use super::{Platform, SignInView, Step, step_announcement};
     use crate::i18n::tr;
+    use crate::shared::panels::members::is_valid_handle_localpart;
 
     #[test]
     fn each_step_is_announced_by_its_title_and_hint() {
@@ -903,5 +992,94 @@ mod tests {
         );
         let browser = step_announcement(&Step::Browser { url: String::new() });
         assert!(browser.starts_with(&*tr("sign_in.browser_title")));
+    }
+
+    #[test]
+    fn handle_localpart_validation_matches_federation_rules() {
+        assert!(is_valid_handle_localpart("alice"));
+        assert!(is_valid_handle_localpart("Alice.Smith_01-dev"));
+        assert!(is_valid_handle_localpart("a"));
+        assert!(!is_valid_handle_localpart(""));
+        assert!(!is_valid_handle_localpart("   "));
+        assert!(!is_valid_handle_localpart(".alice"));
+        assert!(!is_valid_handle_localpart("alice."));
+        assert!(!is_valid_handle_localpart("a..b"));
+        assert!(!is_valid_handle_localpart("alice@example.com"));
+        assert!(!is_valid_handle_localpart("admin"));
+        assert!(!is_valid_handle_localpart("refmd"));
+        assert!(!is_valid_handle_localpart(&"a".repeat(65)));
+    }
+
+    #[gpui_kit::test]
+    fn setup_shows_optional_handle_only_when_federation_is_enabled(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let platform = Platform {
+            options: None,
+            default_server: "https://app.refmd.io".into(),
+        };
+        let (handle, view) =
+            crate::shared::open_test_window(Default::default(), cx, |window, cx| {
+                let view = cx.new(|cx| SignInView::new(platform, None, None, window, cx));
+                view.update(cx, |this, cx| {
+                    this.step = Step::CreateAccount {
+                        signed_in: Rc::new(RefCell::new(None)),
+                        recovery_key: Zeroizing::new("ABCD-EFGH-JKMN".into()),
+                        saved: true,
+                        federation_enabled: false,
+                        server_name: "app.refmd.io".into(),
+                    };
+                    cx.notify();
+                });
+                view
+            })
+            .expect("open test window");
+        cx.run_until_parked();
+
+        // Federation disabled: no handle input is rendered.
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("setup-handle").is_none());
+            assert!(window.try_find("setup-display-name").is_some());
+        })
+        .unwrap();
+
+        // Enable federation: optional handle input appears, empty handle stays allowed,
+        // invalid handle disables Done, valid handle re-enables Done.
+        cx.update_window(handle, |_, window, cx| {
+            view.update(cx, |this, cx| {
+                this.step = Step::CreateAccount {
+                    signed_in: Rc::new(RefCell::new(None)),
+                    recovery_key: Zeroizing::new("ABCD-EFGH-JKMN".into()),
+                    saved: true,
+                    federation_enabled: true,
+                    server_name: "app.refmd.io".into(),
+                };
+                this.display_name
+                    .update(cx, |input, cx| input.set_value("Alice", window, cx));
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert!(window.try_find("setup-handle").is_some());
+            assert_eq!(window.find("create-account").disabled(), None);
+
+            // Reserved / invalid handle disables Done.
+            view.update(cx, |this, cx| {
+                this.handle
+                    .update(cx, |input, cx| input.set_value("admin", window, cx));
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert_eq!(window.find("create-account").disabled(), Some(true));
+
+            // Valid handle re-enables Done.
+            view.update(cx, |this, cx| {
+                this.handle
+                    .update(cx, |input, cx| input.set_value("alice", window, cx));
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert_eq!(window.find("create-account").disabled(), None);
+        })
+        .unwrap();
     }
 }

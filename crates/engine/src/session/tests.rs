@@ -33,12 +33,15 @@ fn signed_in(options: SessionOptions, server: Server) -> SignedIn {
         Tokens::from_refresh_token("refresh-1"),
         move |token| latest.rotated(token),
     ));
+    let server_name = server.url().host_str().unwrap_or_default().to_owned();
     SignedIn {
         options,
         server,
         refresh,
         credentials,
         account: None,
+        federation_enabled: false,
+        server_name,
     }
 }
 

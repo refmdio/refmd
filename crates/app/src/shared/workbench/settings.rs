@@ -230,6 +230,24 @@ impl<B: Hooks> Workbench<B> {
                     }
                 },
             );
+            let pending_handle_reply = self
+                .backend
+                .setting(crate::shared::layout::PENDING_HANDLE_SETTING);
+            crate::shared::backend::settle_in(
+                self,
+                window,
+                cx,
+                pending_handle_reply,
+                |this, result, window, cx| {
+                    if let Ok(Some(raw)) = result {
+                        let localpart = raw.trim().to_ascii_lowercase();
+                        if !localpart.is_empty() && this.pending_handle.is_none() {
+                            this.pending_handle = Some(localpart);
+                            this.try_claim_pending_handle(window, cx);
+                        }
+                    }
+                },
+            );
             self.load_appearance_setting(window, cx);
             let language_reply = self.backend.setting("language");
             crate::shared::backend::settle_in(
@@ -550,6 +568,100 @@ impl<B: Hooks> Workbench<B> {
             self.save_features(cx);
             cx.notify();
         }
+    }
+
+    /// Records a federated handle localpart chosen during onboarding and claims
+    /// it once the session is online and the account is bound on the server.
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    pub fn set_pending_handle(
+        &mut self,
+        handle: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let localpart = handle.trim().to_ascii_lowercase();
+        if localpart.is_empty() || self.is_guest() {
+            return;
+        }
+        drop(self.backend.set_setting(
+            crate::shared::layout::PENDING_HANDLE_SETTING,
+            localpart.clone(),
+        ));
+        self.pending_handle = Some(localpart);
+        self.pending_handle_retries = 0;
+        self.try_claim_pending_handle(window, cx);
+    }
+
+    /// Attempts to claim any pending onboarding federated handle when online.
+    pub(crate) fn try_claim_pending_handle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_guest() || self.pending_handle_in_flight {
+            return;
+        }
+        if self.status != crate::shared::Status::Online && !self.backend.connected() {
+            return;
+        }
+        let Some(localpart) = self.pending_handle.clone() else {
+            return;
+        };
+        self.pending_handle_in_flight = true;
+        self.pending_handle_retry_task = None;
+        let reply = self.backend.claim_handle(localpart.clone());
+        crate::shared::backend::settle_in(
+            self,
+            window,
+            cx,
+            reply,
+            move |this, result, window, cx| {
+                this.pending_handle_in_flight = false;
+                match result {
+                    Ok(full_handle) => {
+                        this.pending_handle = None;
+                        this.pending_handle_retries = 0;
+                        drop(this.backend.set_setting(
+                            crate::shared::layout::PENDING_HANDLE_SETTING,
+                            String::new(),
+                        ));
+                        notify(
+                            window,
+                            tr_with("federation.handle_saved", &[("handle", &full_handle)]),
+                            cx,
+                        );
+                    }
+                    Err(error)
+                        if error.contains("account_not_initialized")
+                            && this.pending_handle_retries < 8 =>
+                    {
+                        this.pending_handle_retries += 1;
+                        this.pending_handle_retry_task =
+                            Some(cx.spawn_in(window, async move |this, cx| {
+                                cx.background_executor()
+                                    .timer(std::time::Duration::from_millis(500))
+                                    .await;
+                                let _ = this.update_in(cx, |this, window, cx| {
+                                    this.try_claim_pending_handle(window, cx);
+                                });
+                            }));
+                    }
+                    Err(error) => {
+                        this.pending_handle = None;
+                        this.pending_handle_retries = 0;
+                        drop(this.backend.set_setting(
+                            crate::shared::layout::PENDING_HANDLE_SETTING,
+                            String::new(),
+                        ));
+                        notify(
+                            window,
+                            tr_with(
+                                "sign_in.setup_handle_failed",
+                                &[("handle", &localpart), ("error", &error)],
+                            ),
+                            cx,
+                        );
+                    }
+                }
+                cx.notify();
+            },
+        );
     }
 
     /// Loads the saved Neovim configuration (`init.lua`, Pure Lua plugins, and

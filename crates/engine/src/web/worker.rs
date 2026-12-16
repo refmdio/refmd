@@ -754,7 +754,7 @@ async fn start_session(wait: bool) -> Result<Start, String> {
             // local data is never opened.
             None => match owned_local_account(&token.user).await? {
                 Some(account) => (account, Some(token.user)),
-                None => return needs_account(),
+                None => return needs_account().await,
             },
         },
         Err(TokenError::SignedOut) => return Ok(Start::SignedOut),
@@ -831,7 +831,7 @@ async fn add_this_device() -> Result<Start, String> {
     let (account, user) = match http::socket_token().await {
         Ok(token) => match token.account {
             Some(account) => (account, token.user),
-            None => return needs_account(),
+            None => return needs_account().await,
         },
         Err(TokenError::SignedOut) => return Ok(Start::SignedOut),
         Err(error) => return Err(error.to_string()),
@@ -868,12 +868,20 @@ async fn add_this_device() -> Result<Start, String> {
 
 /// Generates a fresh recovery key to show on the one-screen setup before
 /// creating the account.
-fn needs_account() -> Result<Start, String> {
+async fn needs_account() -> Result<Start, String> {
     let key = refmd_protocol::account::RecoveryKey::generate()
         .map_err(|error| error.to_string())?
         .to_text();
+    let info = http::server_info().await.ok();
+    let federation_enabled = info.as_ref().is_some_and(|info| info.federation_enabled);
+    let server_name = info
+        .and_then(|info| info.server_name)
+        .filter(|name| !name.is_empty())
+        .unwrap_or_default();
     Ok(Start::NeedsAccount {
         recovery_key: key.to_string(),
+        federation_enabled,
+        server_name,
     })
 }
 

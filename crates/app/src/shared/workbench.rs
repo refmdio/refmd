@@ -207,6 +207,11 @@ pub struct Workbench<B: Hooks> {
     /// Monotonic counter incremented on every remote [`BackendEvent::Changed`],
     /// allowing open settings views (e.g. Git sync) to reload synced state live.
     pub(crate) sync_revision: u64,
+    /// Federated handle localpart chosen during onboarding and awaiting server claim.
+    pub(crate) pending_handle: Option<String>,
+    pub(crate) pending_handle_in_flight: bool,
+    pub(crate) pending_handle_retries: u8,
+    pub(crate) pending_handle_retry_task: Option<Task<()>>,
 }
 
 impl<B: Hooks> EventEmitter<WorkbenchEvent> for Workbench<B> {}
@@ -313,6 +318,10 @@ impl<B: Hooks> Workbench<B> {
             pending_plugin_attach: None,
             uploading_attachment: None,
             sync_revision: 0,
+            pending_handle: None,
+            pending_handle_in_flight: false,
+            pending_handle_retries: 0,
+            pending_handle_retry_task: None,
         };
         if workbench.is_guest() {
             workbench.editing.open_mode = super::layout::OpenMode::Rendered;
@@ -966,6 +975,9 @@ impl<B: Hooks> Workbench<B> {
                     cx.emit(WorkbenchEvent::SignInAgain);
                 }
                 self.status = status;
+                if self.status == Status::Online {
+                    self.try_claim_pending_handle(window, cx);
+                }
                 cx.notify();
             }
             BackendEvent::Changed {

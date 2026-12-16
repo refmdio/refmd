@@ -51,15 +51,10 @@ pub fn parse_addresses(text: &str) -> Vec<String> {
     addresses
 }
 
-/// Whether `address` looks like a canonical `@localpart:server` federated handle.
-fn is_federated_handle(address: &str) -> bool {
-    let lower = address.trim().to_ascii_lowercase();
-    let Some(rest) = lower.strip_prefix('@') else {
-        return false;
-    };
-    let Some((localpart, server)) = rest.split_once(':') else {
-        return false;
-    };
+/// Whether `raw` is a valid federated handle localpart (the part between `@`
+/// and `:` in `@localpart:server`).
+pub(crate) fn is_valid_handle_localpart(raw: &str) -> bool {
+    let localpart = raw.trim().to_ascii_lowercase();
     const RESERVED: [&str; 12] = [
         "admin",
         "administrator",
@@ -74,7 +69,7 @@ fn is_federated_handle(address: &str) -> bool {
         "refmd",
         "federation",
     ];
-    let local_ok = !localpart.is_empty()
+    !localpart.is_empty()
         && localpart.len() <= 64
         && localpart
             .bytes()
@@ -88,8 +83,19 @@ fn is_federated_handle(address: &str) -> bool {
             b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-')
         })
         && !localpart.contains("..")
-        && !RESERVED.contains(&localpart);
-    if !local_ok {
+        && !RESERVED.contains(&localpart.as_str())
+}
+
+/// Whether `address` looks like a canonical `@localpart:server` federated handle.
+fn is_federated_handle(address: &str) -> bool {
+    let lower = address.trim().to_ascii_lowercase();
+    let Some(rest) = lower.strip_prefix('@') else {
+        return false;
+    };
+    let Some((localpart, server)) = rest.split_once(':') else {
+        return false;
+    };
+    if !is_valid_handle_localpart(localpart) {
         return false;
     }
     let (host, port_ok) = match server.rsplit_once(':') {
