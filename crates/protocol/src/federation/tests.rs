@@ -1605,3 +1605,54 @@ fn apply_with_accounts_rolls_back_on_rejection_and_retains_on_accept() {
         "unreferenced extra account must be pruned after apply"
     );
 }
+
+#[test]
+fn out_of_scope_restricted_device_has_no_effective_permissions_and_historical_revocation_covered() {
+    use crate::account::ScopeEntry;
+
+    // Build an account that had a full device revoked BEFORE the workspace was created.
+    let mut inner = crate::testing::TestAccount::new();
+    let active_dev = inner.device(DeviceKind::Full);
+    let old_dev = inner.device(DeviceKind::Full);
+    inner.revoke(&old_dev);
+    let owner = TestAccount {
+        account: inner.account,
+        certification: inner.certification.clone_key(),
+        device_signing: active_dev.key,
+        device_certificate: active_dev.certificate,
+        log: inner.log(),
+    };
+
+    // Brand-new workspace created AFTER historical device revocation must NOT
+    // immediately require key replacement.
+    let ws_a = Id([0xA1; 16]);
+    let ws_b = Id([0xB2; 16]);
+    let wk = [0x33; 32];
+    let (create, _) = create_ws_v2(ws_a, &owner, &wk);
+    let accounts = BTreeMap::from([(owner.account, owner.log.clone())]);
+    let view = FederatedWorkspaceView::create_v2(&create, accounts).unwrap();
+    assert!(!view.current_state().needs_key_replacement);
+
+    // Restricted device scoped ONLY to ws_b must have `None` (not `Some(NONE)`)
+    // effective permissions in ws_a.
+    let foreign_restricted = DeviceKind::Restricted(vec![ScopeEntry {
+        workspace: ws_b,
+        resource: None,
+        permissions: Permissions::ALL,
+    }]);
+    assert!(
+        view.current_state()
+            .effective_permissions(&owner.account, &foreign_restricted)
+            .is_none()
+    );
+    let in_scope_restricted = DeviceKind::Restricted(vec![ScopeEntry {
+        workspace: ws_a,
+        resource: None,
+        permissions: Permissions::of(&[Permission::Edit]),
+    }]);
+    assert_eq!(
+        view.current_state()
+            .effective_permissions(&owner.account, &in_scope_restricted),
+        Some(Permissions::of(&[Permission::Edit]))
+    );
+}

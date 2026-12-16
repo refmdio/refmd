@@ -362,16 +362,15 @@ pub struct SenderCounter {
 
 impl SenderCounter {
     /// The largest count of encryptions under one generation.
-    pub const LIMIT: u32 = (1 << 31) - 1;
+    pub const LIMIT: u32 = crate::policy::SENDER_COUNTER_LIMIT;
 
     /// Reserves one encryption and returns the generation to use for it.
     pub fn reserve(&mut self) -> Result<u32, Error> {
-        if self.count >= Self::LIMIT {
-            self.generation = self.generation.checked_add(1).ok_or(Error::InvalidValue)?;
-            self.count = 0;
-        }
-        self.count += 1;
-        Ok(self.generation)
+        let (generation, count) =
+            crate::policy::reserve_counter_batch(Some((self.generation, self.count)), 1)?;
+        self.generation = generation;
+        self.count = count;
+        Ok(generation)
     }
 }
 

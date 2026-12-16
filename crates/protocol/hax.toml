@@ -118,4 +118,26 @@ charon-args = [
   "--start-from", "refmd_protocol::policy::can_change_role_decision",
   "--start-from", "refmd_protocol::policy::preserves_workspace_owner",
   "--start-from", "refmd_protocol::policy::needs_key_replacement_decision",
+  # Tier A pure algorithms: sender counters, directed taint propagation,
+  # strict loopback & handle validators, RFC 9162 Merkle split, canonical
+  # hash ordering, Condorcet-free snapshot dominance, and recovery 280-bit packing.
+  "--start-from", "refmd_protocol::policy::reserve_counter_batch",
+  "--start-from", "refmd_protocol::policy::propagate_taint_pass",
+  "--start-from", "refmd_protocol::policy::compute_tainted_nodes",
+  "--start-from", "refmd_protocol::policy::is_valid_port_bytes",
+  "--start-from", "refmd_protocol::policy::is_valid_ipv4_octet",
+  "--start-from", "refmd_protocol::policy::is_ipv4_loopback_bytes",
+  "--start-from", "refmd_protocol::policy::is_localhost_bytes",
+  "--start-from", "refmd_protocol::policy::is_loopback_host_bytes",
+  "--start-from", "refmd_protocol::policy::merkle_split",
+  "--start-from", "refmd_protocol::policy::hash_lt",
+  "--start-from", "refmd_protocol::policy::is_strictly_sorted_hashes",
+  "--start-from", "refmd_protocol::policy::snapshot_lex_dominates",
+  "--start-from", "refmd_protocol::policy::pack_recovery_five_bits",
+  "--start-from", "refmd_protocol::policy::unpack_recovery_280",
+  "--start-from", "refmd_protocol::policy::is_ascii_lower_alnum",
+  "--start-from", "refmd_protocol::policy::is_valid_handle_localpart_syntax",
+  # Wire codec scalar framing.
+  "--start-from", "refmd_protocol::wire::codec::Writer::u8",
+  "--start-from", "refmd_protocol::wire::codec::Reader::u8",
 ]

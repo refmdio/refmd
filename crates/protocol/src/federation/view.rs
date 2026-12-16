@@ -387,7 +387,9 @@ impl FederatedWorkspaceView {
     }
 
     /// Selects the base snapshot index among v2 `SnapshotV2`s using the
-    /// Condorcet-free lexicographic partial order (`select_base_snapshot_v2`).
+    /// Condorcet-free lexicographic partial order (`select_base_snapshot_v2`),
+    /// after verifying each candidate's signature and Rule 4 eligibility
+    /// (active non-revoked signer still holding `Edit` in the current state).
     pub fn base_snapshot_v2(
         &self,
         resource: &Id,
@@ -398,10 +400,35 @@ impl FederatedWorkspaceView {
         let mut candidates = Vec::new();
         for (index, snap) in snapshots.iter().enumerate() {
             let h = &snap.tbs.header;
-            if h.workspace != self.dag.workspace() || h.resource != *resource {
+            if h.workspace != self.dag.workspace()
+                || h.resource != *resource
+                || snap.tbs.ciphertext.sender_certificate != h.signer.certificate
+            {
                 continue;
             }
             if !current_keys.contains(&h.resource_key_id) {
+                continue;
+            }
+            let Ok(state) = self
+                .dag
+                .resolve_readonly(&h.signer.authorization, &self.directory.accounts)
+            else {
+                continue;
+            };
+            let Ok(resolved) = self.resolve_signer(&h.signer, &state, Some(*resource)) else {
+                continue;
+            };
+            let authorized = match resolved.principal {
+                SignerPrincipal::Member { permissions } => permissions.contains(Permission::Edit),
+                SignerPrincipal::Guest { link, level } => {
+                    matches!(level, ShareLevel::Edit)
+                        && res_dag.is_wrapped_for_link(&h.resource_key_id, &link)
+                }
+            };
+            if !authorized {
+                continue;
+            }
+            if verify_signed(&resolved.signing_key, sig_label::SNAPSHOT_V2, snap).is_err() {
                 continue;
             }
             candidates.push(SnapshotCandidate {
@@ -1183,12 +1210,18 @@ impl FederatedWorkspaceView {
                 .effective_permissions_for(&account, &sender_cert.kind, Some(item.resource))
                 .ok_or(Rejection::Forbidden)?;
             let perms = hist_p.intersection(cur_p);
-            if !perms.contains(Permission::Edit) && !perms.contains(Permission::ManageWorkspace) {
+            let is_full = matches!(sender_cert.kind, DeviceKind::Full);
+            let needs_rotation = self
+                .resource_dags
+                .get(&item.resource)
+                .is_some_and(|dag| dag.needs_new_version(&self.dag, &state, item.resource));
+            let allowed = perms.contains(Permission::Edit)
+                || perms.contains(Permission::ManageWorkspace)
+                || (is_full && needs_rotation);
+            if !allowed {
                 return Err(Rejection::Forbidden);
             }
-            if matches!(sender_cert.kind, DeviceKind::Restricted { .. })
-                && !item.key_parents.is_empty()
-            {
+            if !is_full && !item.key_parents.is_empty() {
                 return Err(Rejection::Forbidden);
             }
             let dag = self.resource_dags.entry(item.resource).or_default();

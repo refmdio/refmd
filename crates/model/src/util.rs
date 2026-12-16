@@ -216,16 +216,62 @@ pub fn is_password_protected_share_url(url: &str) -> bool {
 }
 
 fn is_loopback_host(host: &str) -> bool {
-    let name = if let Some(rest) = host.strip_prefix('[') {
-        rest.split_once(']').map_or("", |(address, _)| address)
-    } else {
-        host.rsplit_once(':').map_or(host, |(name, port)| {
-            if port.bytes().all(|b| b.is_ascii_digit()) {
-                name
-            } else {
-                host
-            }
-        })
+    let bytes = host.as_bytes();
+    if bytes.is_empty()
+        || bytes
+            .iter()
+            .any(|&b| matches!(b, b'@' | b'/' | b'\\' | b'?' | b'#') || b <= b' ')
+    {
+        return false;
+    }
+    let valid_port = |port: &str| {
+        !port.is_empty()
+            && port.len() <= 5
+            && !port.starts_with('0')
+            && port.bytes().all(|b| b.is_ascii_digit())
+            && port.parse::<u16>().is_ok_and(|p| p >= 1)
     };
-    matches!(name, "localhost" | "::1") || name.starts_with("127.") && name.split('.').count() == 4
+    if let Some(rest) = host.strip_prefix("[::1]") {
+        return rest.is_empty() || rest.strip_prefix(':').is_some_and(valid_port);
+    }
+    if host.starts_with('[') {
+        return false;
+    }
+    let mut parts = host.split(':');
+    let name = parts.next().unwrap_or("");
+    if let Some(port) = parts.next()
+        && (parts.next().is_some() || !valid_port(port))
+    {
+        return false;
+    }
+    if name == "localhost" {
+        return true;
+    }
+    let octets: Vec<&str> = name.split('.').collect();
+    octets.len() == 4
+        && octets[0] == "127"
+        && octets.iter().all(|o| {
+            !o.is_empty()
+                && o.len() <= 3
+                && o.bytes().all(|b| b.is_ascii_digit())
+                && o.parse::<u8>().is_ok()
+        })
+}
+
+#[cfg(test)]
+mod loopback_tests {
+    use super::is_loopback_host;
+
+    #[test]
+    fn loopback_host_rejects_userinfo_and_malformed_ipv4() {
+        assert!(is_loopback_host("localhost"));
+        assert!(is_loopback_host("localhost:4000"));
+        assert!(is_loopback_host("127.0.0.1:4000"));
+        assert!(is_loopback_host("[::1]:4000"));
+        assert!(!is_loopback_host("[::1]@evil.com"));
+        assert!(!is_loopback_host("[::1].evil.com"));
+        assert!(!is_loopback_host("127.evil.co.uk"));
+        assert!(!is_loopback_host("127.0.0.256"));
+        assert!(!is_loopback_host("localhost@evil.com"));
+    }
 }

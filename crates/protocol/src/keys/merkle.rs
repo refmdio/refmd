@@ -186,9 +186,5 @@ impl Tree {
 
 /// The largest power of two smaller than `size`, for `size` of at least 2.
 fn split(size: usize) -> usize {
-    let mut split = 1;
-    while split * 2 < size {
-        split *= 2;
-    }
-    split
+    crate::policy::merkle_split(size)
 }

@@ -30,7 +30,7 @@ const U16_MAX: u64 = 0xffff;
 
 /// Canonical strictly-ascending unique list of hashes.
 pub(crate) fn is_canonical_hash_list(hashes: &[Hash]) -> bool {
-    hashes.windows(2).all(|w| w[0] < w[1])
+    crate::policy::is_strictly_sorted_hashes(hashes)
 }
 
 /// A frontier reference to a DAG authorization state (1..=16 canonical sorted

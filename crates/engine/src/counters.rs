@@ -1,7 +1,7 @@
 //! Sender counters and header sequence numbers, persisted before use
 //! (docs/storage.md, section 5).
 
-use refmd_protocol::wire::ops::SenderCounter;
+use refmd_protocol::policy::reserve_counter_batch;
 use rusqlite::{Connection, OptionalExtension, params};
 
 /// Reserves `count` encryptions under the base key named `base` and `label`,
@@ -19,15 +19,11 @@ pub fn reserve(
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()?;
-    let (generation, reserved) = match current {
-        Some((generation, reserved))
-            if u64::from(reserved) + u64::from(count) <= u64::from(SenderCounter::LIMIT) =>
-        {
-            (generation, reserved + count)
-        }
-        Some((generation, _)) => (generation + 1, count),
-        None => (0, count),
-    };
+    let (generation, reserved) = reserve_counter_batch(current, count).map_err(|_| {
+        rusqlite::Error::InvalidParameterName(
+            "sender counter batch exceeds limit or generation".to_owned(),
+        )
+    })?;
     connection.execute(
         "INSERT INTO sender_counters (base, label, generation, reserved) VALUES (?1, ?2, ?3, ?4)
          ON CONFLICT (base, label) DO UPDATE SET generation = excluded.generation, reserved = excluded.reserved",

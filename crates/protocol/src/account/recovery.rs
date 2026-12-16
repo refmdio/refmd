@@ -72,13 +72,14 @@ impl RecoveryKey {
     /// The text shown to the user: 56 Crockford Base32 characters in fourteen
     /// groups of four, the last four encoding a check value.
     pub fn to_text(&self) -> Zeroizing<String> {
-        let mut bits = Zeroizing::new(Vec::with_capacity(36));
-        bits.extend_from_slice(self.0.as_slice());
-        bits.extend_from_slice(&check_value(&self.0));
+        let mut bits = Zeroizing::new([0u8; 35]);
+        bits[..RECOVERY_KEY_LEN].copy_from_slice(self.0.as_slice());
+        bits[RECOVERY_KEY_LEN..].copy_from_slice(&check_value(&self.0));
         // 256 key bits, 4 zero bits, and 20 check bits: 280 bits, 56 characters.
         let mut characters = Zeroizing::new(Vec::with_capacity(56));
         for index in 0..56 {
-            characters.push(ALPHABET[usize::from(five_bits(&bits, index))]);
+            characters
+                .push(ALPHABET[usize::from(crate::policy::pack_recovery_five_bits(&bits, index))]);
         }
         let groups: Vec<&str> = characters
             .chunks(4)
@@ -103,25 +104,17 @@ impl RecoveryKey {
             };
             values.push(value);
         }
-        if values.len() != 56 {
-            return Err(Error::InvalidLength);
-        }
-        // Reassemble 280 bits: 32 key bytes, then 3 bytes of 4 padding bits and
-        // 20 check bits.
-        let mut bits = Zeroizing::new([0u8; 35]);
-        for (index, value) in values.iter().enumerate() {
-            for bit in 0..5 {
-                if value >> (4 - bit) & 1 == 1 {
-                    let position = index * 5 + bit;
-                    bits[position / 8] |= 0x80 >> (position % 8);
-                }
-            }
-        }
+        let arr: Zeroizing<[u8; 56]> = Zeroizing::new(
+            values
+                .as_slice()
+                .try_into()
+                .map_err(|_| Error::InvalidLength)?,
+        );
+        // Reassemble 280 bits: 32 key bytes, then 3 bytes of 4 zero padding bits
+        // and 20 check bits.
+        let bits = Zeroizing::new(crate::policy::unpack_recovery_280(&arr)?);
         let mut key = Zeroizing::new([0; RECOVERY_KEY_LEN]);
         key.copy_from_slice(&bits[..RECOVERY_KEY_LEN]);
-        if bits[32] >> 4 != 0 {
-            return Err(Error::InvalidValue);
-        }
         let check = check_value(&key);
         if bits[32..35] != check {
             return Err(Error::InvalidValue);
@@ -140,16 +133,6 @@ fn check_value(key: &[u8; RECOVERY_KEY_LEN]) -> [u8; 3] {
         (digest[0] << 4) | (digest[1] >> 4),
         (digest[1] << 4) | (digest[2] >> 4),
     ]
-}
-
-fn five_bits(bytes: &[u8], index: usize) -> u8 {
-    let mut value = 0;
-    for bit in 0..5 {
-        let position = index * 5 + bit;
-        let set = bytes[position / 8] >> (7 - position % 8) & 1;
-        value = (value << 1) | set;
-    }
-    value
 }
 
 /// `RecoveryBackupContent`.

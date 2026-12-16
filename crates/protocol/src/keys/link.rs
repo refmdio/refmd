@@ -597,18 +597,7 @@ impl core::fmt::Debug for ShareLinkUrl {
 
 /// Whether `host`, with an optional port, names the loopback interface.
 pub fn is_loopback(host: &str) -> bool {
-    let name = if let Some(rest) = host.strip_prefix('[') {
-        rest.split_once(']').map_or("", |(address, _)| address)
-    } else {
-        host.rsplit_once(':').map_or(host, |(name, port)| {
-            if port.bytes().all(|b| b.is_ascii_digit()) {
-                name
-            } else {
-                host
-            }
-        })
-    };
-    matches!(name, "localhost" | "::1") || name.starts_with("127.") && name.split('.').count() == 4
+    crate::policy::is_loopback_host_bytes(host.as_bytes())
 }
 
 fn decode_fixed<const N: usize>(text: &str) -> Result<[u8; N], Error> {

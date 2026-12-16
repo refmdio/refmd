@@ -18,6 +18,7 @@ use crate::content::Coverage;
 use crate::policy::{
     PowerTier, can_assign_role_decision, can_change_role_decision, compute_power_tier,
     lww_slot_allowed, needs_key_replacement_decision, preserves_workspace_owner,
+    snapshot_lex_dominates,
 };
 use crate::wire::label::signature as sig_label;
 use crate::wire::ops::verify_signed;
@@ -341,16 +342,18 @@ impl ResolvedWorkspaceState {
         match device_kind {
             DeviceKind::Full => Some(role_perms),
             DeviceKind::Restricted(scopes) => {
+                let mut matched_any = false;
                 let mut allowed = Permissions::NONE;
                 for scope in scopes {
                     if scope.workspace == self.workspace
                         && (scope.resource.is_none()
                             || (resource.is_some() && scope.resource == resource))
                     {
+                        matched_any = true;
                         allowed = allowed.union(scope.permissions);
                     }
                 }
-                Some(role_perms.intersection(allowed))
+                matched_any.then_some(role_perms.intersection(allowed))
             }
         }
     }
@@ -816,6 +819,20 @@ impl AuthorizationDag {
         Ok(past)
     }
 
+    /// Resolves `frontier` without mutating the internal LRU cache (reusing any
+    /// already-cached entry).
+    pub(crate) fn resolve_readonly(
+        &self,
+        frontier: &AuthorizationRefV2,
+        accounts: &impl Accounts,
+    ) -> Result<ResolvedWorkspaceState, DagError> {
+        let key = frontier.frontier_hash();
+        if let Some(cached) = self.cache.get(&key) {
+            return Ok(cached.clone());
+        }
+        self.resolve_uncached(frontier, accounts)
+    }
+
     /// Resolves the deterministic workspace state at `frontier` (cached by
     /// `frontier_hash`).
     pub fn resolve(
@@ -969,7 +986,13 @@ impl AuthorizationDag {
             audit_pending: false,
             accepted_entries: BTreeSet::from([self.root]),
             consumed_invites: BTreeSet::new(),
-            rotation_covered_accounts: BTreeMap::new(),
+            // The workspace's root key was minted at `root_node.author_account_sequence`,
+            // so any device of the creator already revoked at or before that sequence
+            // never held this workspace's key.
+            rotation_covered_accounts: BTreeMap::from([(
+                self.root,
+                BTreeMap::from([(root_node.author_account, root_node.author_account_sequence)]),
+            )]),
         };
 
         let mut seniority_counter: u64 = 1;
@@ -1203,9 +1226,15 @@ impl AuthorizationDag {
     ) -> (PowerTier, u8, Reverse<u64>, Reverse<Hash>) {
         let node = &self.nodes[&hash];
         let tier = self.author_power_tier(node, state, accounts);
+        let priority_account = match &node.operation {
+            NormalizedOp::AcceptInvite {
+                inviter_account, ..
+            } => inviter_account,
+            _ => &node.author_account,
+        };
         let seniority = state
             .members
-            .get(&node.author_account)
+            .get(priority_account)
             .map_or(u64::MAX, |m| m.seniority);
         (
             tier,
@@ -1221,24 +1250,34 @@ impl AuthorizationDag {
         state: &ResolvedWorkspaceState,
         accounts: &impl Accounts,
     ) -> PowerTier {
-        let Some(log) = accounts.account_log(&node.author_account) else {
-            return PowerTier {
-                rank: 0,
-                perm_count: 0,
-            };
+        let (account, cert_hash, account_seq) = match &node.operation {
+            NormalizedOp::AcceptInvite {
+                inviter_account,
+                inviter_certificate,
+                inviter_account_sequence,
+                ..
+            } => (
+                inviter_account,
+                inviter_certificate,
+                *inviter_account_sequence,
+            ),
+            _ => (
+                &node.author_account,
+                &node.author_certificate,
+                node.author_account_sequence,
+            ),
         };
-        let Some(cert) = log.certificate_at(&node.author_certificate, node.author_account_sequence)
-        else {
-            return PowerTier {
-                rank: 0,
-                perm_count: 0,
-            };
-        };
-        let Some(perms) = state.effective_permissions(&node.author_account, &cert.kind) else {
+        let Some(log) = accounts.account_log(account) else {
             return compute_power_tier(false, false, false, Permissions::NONE);
         };
-        let is_owner = state.is_owner(&node.author_account, &cert.kind);
-        compute_power_tier(true, is_owner, node.author_account == state.creator, perms)
+        let Some(cert) = log.certificate_at(cert_hash, account_seq) else {
+            return compute_power_tier(false, false, false, Permissions::NONE);
+        };
+        let Some(perms) = state.effective_permissions(account, &cert.kind) else {
+            return compute_power_tier(false, false, false, Permissions::NONE);
+        };
+        let is_owner = state.is_owner(account, &cert.kind);
+        compute_power_tier(true, is_owner, *account == state.creator, perms)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2873,13 +2912,7 @@ fn snapshot_strictly_dominates(
     b: &SnapshotCandidate,
 ) -> bool {
     let a_cov_b = covers_superset(&a.covers, &b.covers);
-    if !a_cov_b {
-        return false;
-    }
     let b_cov_a = covers_superset(&b.covers, &a.covers);
-    if !b_cov_a {
-        return true;
-    }
     let a_auth_b = b
         .authorization
         .heads
@@ -2890,7 +2923,7 @@ fn snapshot_strictly_dominates(
         .heads
         .iter()
         .all(|&h| auth_dag.is_in_frontier_past(h, &b.authorization));
-    a_auth_b && !b_auth_a
+    snapshot_lex_dominates(a_cov_b, b_cov_a, a_auth_b, b_auth_a)
 }
 
 /// Selects the deterministic, order-independent base snapshot among
@@ -2898,7 +2931,7 @@ fn snapshot_strictly_dominates(
 /// 1. Filter to the maximal antichain under the strict dominance partial order
 ///    (no candidate can be superseded unless the successor covers a superset).
 /// 2. Pick the unique maximum over the maximal antichain using a strict total
-///    order `(Reverse(sender_certificate), header_sequence)`.
+///    order `(Reverse(sender_certificate), header_sequence, authorization.heads, Reverse(index))`.
 pub fn select_base_snapshot_v2(
     auth_dag: &AuthorizationDag,
     candidates: &[SnapshotCandidate],
@@ -2923,6 +2956,19 @@ pub fn select_base_snapshot_v2(
         maximal
     };
     pool.into_iter()
-        .max_by_key(|c| (Reverse(c.sender_certificate), c.header_sequence))
+        .max_by(|a, b| {
+            (
+                Reverse(a.sender_certificate),
+                a.header_sequence,
+                &a.authorization.heads,
+                Reverse(a.index),
+            )
+                .cmp(&(
+                    Reverse(b.sender_certificate),
+                    b.header_sequence,
+                    &b.authorization.heads,
+                    Reverse(b.index),
+                ))
+        })
         .map(|c| c.index)
 }

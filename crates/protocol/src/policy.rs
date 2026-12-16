@@ -6,8 +6,10 @@
 //! source of truth whose safety invariants are machine-checked in Lean 4 via
 //! `hax` (`crates/protocol/lean/`).
 
+#![allow(clippy::manual_range_contains)]
+
 use crate::authorization::{Permission, Permissions};
-use crate::wire::Id;
+use crate::wire::{Error, Hash, Id};
 
 // ---------------------------------------------------------------------------
 // Fork & rollback detection (threat model, C4)
@@ -421,6 +423,386 @@ pub fn needs_key_replacement_decision(
     }
 }
 
+// ---------------------------------------------------------------------------
+// Sender counter & AES-GCM generation rollover (wire format, section 3.2)
+// ---------------------------------------------------------------------------
+
+/// Maximum encryptions permitted under a single sender key generation (`2^31 - 1`).
+pub const SENDER_COUNTER_LIMIT: u32 = (1 << 31) - 1;
+
+/// Reserves `count` encryptions against an optional persisted `(generation, reserved)`
+/// pair, returning the updated `(generation, reserved)` state.
+///
+/// Rejects `count == 0`, `count > SENDER_COUNTER_LIMIT`, and generation rollover
+/// past `u32::MAX`.
+pub fn reserve_counter_batch(current: Option<(u32, u32)>, count: u32) -> Result<(u32, u32), Error> {
+    if count == 0 || count > SENDER_COUNTER_LIMIT {
+        return Err(Error::InvalidValue);
+    }
+    match current {
+        Some((generation, reserved)) => {
+            let total = (reserved as u64) + (count as u64);
+            if total <= (SENDER_COUNTER_LIMIT as u64) {
+                Ok((generation, total as u32))
+            } else {
+                let next_gen = generation.checked_add(1).ok_or(Error::InvalidValue)?;
+                Ok((next_gen, count))
+            }
+        }
+        None => Ok((0, count)),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Directed taint propagation for key-chain quarantine (no sibling over-quarantine)
+// ---------------------------------------------------------------------------
+
+/// Performs one reverse-dependency taint propagation pass over directed
+/// `(child, parent)` edges: if `tainted[parent]` is true and both endpoints are
+/// in bounds, marks `tainted[child] = true`. Returns whether any bit changed.
+pub fn propagate_taint_pass(tainted: &mut [bool], edges: &[(usize, usize)]) -> bool {
+    let mut changed = false;
+    let mut i: usize = 0;
+    while i < edges.len() {
+        let (child, parent) = edges[i];
+        if child < tainted.len() && parent < tainted.len() && tainted[parent] && !tainted[child] {
+            tainted[child] = true;
+            changed = true;
+        }
+        i += 1;
+    }
+    changed
+}
+
+/// Computes the exact set of quarantined nodes in a local parent-dependency
+/// graph given `locally_bad[node]` and directed `(child, parent)` edges.
+///
+/// A node is tainted if and only if it is locally bad or has a directed path
+/// through parent edges to a locally bad ancestor. Clean sibling branches are
+/// never tainted.
+pub fn compute_tainted_nodes(locally_bad: &[bool], edges: &[(usize, usize)]) -> Vec<bool> {
+    let n = locally_bad.len();
+    let mut tainted = Vec::with_capacity(n);
+    let mut i: usize = 0;
+    while i < n {
+        tainted.push(locally_bad[i]);
+        i += 1;
+    }
+    let mut round: usize = 0;
+    while round < n {
+        if !propagate_taint_pass(&mut tainted, edges) {
+            break;
+        }
+        round += 1;
+    }
+    tainted
+}
+
+// ---------------------------------------------------------------------------
+// Strict loopback host validator (prevents http:// downgrade / userinfo bypass)
+// ---------------------------------------------------------------------------
+
+/// Validates an ASCII decimal port slice (`1..=5` digits, numeric value `1..=65535`).
+pub fn is_valid_port_bytes(port: &[u8]) -> bool {
+    if port.is_empty() || port.len() > 5 {
+        return false;
+    }
+    if port[0] == b'0' {
+        return false;
+    }
+    let mut value: u32 = 0;
+    let mut i: usize = 0;
+    while i < port.len() {
+        let b = port[i];
+        if b < b'0' || b > b'9' {
+            return false;
+        }
+        value = value * 10 + ((b - b'0') as u32);
+        i += 1;
+    }
+    value >= 1 && value <= 65535
+}
+
+/// Parses one decimal IPv4 octet (`1..=3` ASCII digits, value `0..=255`).
+pub fn is_valid_ipv4_octet(bytes: &[u8], start: usize, end: usize) -> bool {
+    if start >= end || end > bytes.len() || end - start > 3 {
+        return false;
+    }
+    let mut value: u32 = 0;
+    let mut i: usize = start;
+    while i < end {
+        let b = bytes[i];
+        if b < b'0' || b > b'9' {
+            return false;
+        }
+        value = value * 10 + ((b - b'0') as u32);
+        i += 1;
+    }
+    value <= 255
+}
+
+/// Checks whether `bytes` is a strict IPv4 loopback literal `127.<o1>.<o2>.<o3>`
+/// where each octet is 1..=3 ASCII digits with value `0..=255`.
+pub fn is_ipv4_loopback_bytes(bytes: &[u8]) -> bool {
+    if bytes.len() < 7 || bytes.len() > 15 {
+        return false;
+    }
+    if bytes[0] != b'1' || bytes[1] != b'2' || bytes[2] != b'7' || bytes[3] != b'.' {
+        return false;
+    }
+    let mut dot_count: usize = 0;
+    let mut octet_start: usize = 4;
+    let mut i: usize = 4;
+    while i < bytes.len() {
+        if bytes[i] == b'.' {
+            if !is_valid_ipv4_octet(bytes, octet_start, i) {
+                return false;
+            }
+            dot_count += 1;
+            octet_start = i + 1;
+        }
+        i += 1;
+    }
+    dot_count == 2 && is_valid_ipv4_octet(bytes, octet_start, bytes.len())
+}
+
+/// Checks whether `bytes` equals ASCII `"localhost"`.
+pub fn is_localhost_bytes(bytes: &[u8]) -> bool {
+    bytes.len() == 9
+        && bytes[0] == b'l'
+        && bytes[1] == b'o'
+        && bytes[2] == b'c'
+        && bytes[3] == b'a'
+        && bytes[4] == b'l'
+        && bytes[5] == b'h'
+        && bytes[6] == b'o'
+        && bytes[7] == b's'
+        && bytes[8] == b't'
+}
+
+/// Returns whether `bytes` contains any authority/URL separator or control
+/// character (`@`, `/`, `\`, `?`, `#`, or `<= b' '`).
+pub fn has_forbidden_host_byte(bytes: &[u8]) -> bool {
+    let mut k: usize = 0;
+    while k < bytes.len() {
+        let b = bytes[k];
+        if b == b'@' || b == b'/' || b == b'\\' || b == b'?' || b == b'#' || b <= b' ' {
+            return true;
+        }
+        k += 1;
+    }
+    false
+}
+
+/// Scans `bytes` for `:` separators.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ColonScan {
+    None,
+    Single(usize),
+    Multiple,
+}
+
+/// Counts colons in `bytes`, returning `Single(pos)` iff exactly one `:` exists.
+pub fn scan_colons(bytes: &[u8]) -> ColonScan {
+    let mut result = ColonScan::None;
+    let mut i: usize = 0;
+    while i < bytes.len() {
+        if bytes[i] == b':' {
+            match result {
+                ColonScan::None => result = ColonScan::Single(i),
+                ColonScan::Single(_) | ColonScan::Multiple => return ColonScan::Multiple,
+            }
+        }
+        i += 1;
+    }
+    result
+}
+
+/// Checks whether `bytes` is a strict loopback host (with optional `:port`).
+///
+/// Accepts ONLY `localhost`, `127.<0-255>.<0-255>.<0-255>`, or `[::1]`
+/// (optionally followed by `:<1-65535>`). Rejects userinfo (`@`), paths (`/`),
+/// queries (`?`), fragments (`#`), whitespace, and trailing host suffixes.
+pub fn is_loopback_host_bytes(bytes: &[u8]) -> bool {
+    if bytes.is_empty() || has_forbidden_host_byte(bytes) {
+        return false;
+    }
+    if bytes[0] == b'[' {
+        // Must be exactly "[::1]" or "[::1]:<port>".
+        if bytes.len() < 5
+            || bytes[1] != b':'
+            || bytes[2] != b':'
+            || bytes[3] != b'1'
+            || bytes[4] != b']'
+        {
+            return false;
+        }
+        if bytes.len() == 5 {
+            true
+        } else {
+            bytes[5] == b':' && is_valid_port_bytes(&bytes[6..])
+        }
+    } else {
+        match scan_colons(bytes) {
+            ColonScan::Multiple => false,
+            ColonScan::Single(pos) => {
+                is_valid_port_bytes(&bytes[pos + 1..])
+                    && (is_localhost_bytes(&bytes[..pos]) || is_ipv4_loopback_bytes(&bytes[..pos]))
+            }
+            ColonScan::None => is_localhost_bytes(bytes) || is_ipv4_loopback_bytes(bytes),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// RFC 9162 Merkle tree split point
+// ---------------------------------------------------------------------------
+
+/// The largest power of two strictly smaller than `size`, for `size >= 2`
+/// (returns `0` when `size < 2`).
+pub fn merkle_split(size: usize) -> usize {
+    if size < 2 {
+        return 0;
+    }
+    let mut split: usize = 1;
+    while split < size - split {
+        split += split;
+    }
+    split
+}
+
+// ---------------------------------------------------------------------------
+// Canonical strictly-sorted hash list verification
+// ---------------------------------------------------------------------------
+
+/// Lexicographic strict `<` on two 48-byte SHA-384 hashes.
+pub fn hash_lt(a: &Hash, b: &Hash) -> bool {
+    let mut i: usize = 0;
+    while i < 48 {
+        if a.0[i] < b.0[i] {
+            return true;
+        }
+        if a.0[i] > b.0[i] {
+            return false;
+        }
+        i += 1;
+    }
+    false
+}
+
+/// Returns whether `hashes` is strictly ascending with no duplicates.
+pub fn is_strictly_sorted_hashes(hashes: &[Hash]) -> bool {
+    let mut i: usize = 1;
+    while i < hashes.len() {
+        if !hash_lt(&hashes[i - 1], &hashes[i]) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+// ---------------------------------------------------------------------------
+// Condorcet-free lexicographic snapshot dominance predicate
+// ---------------------------------------------------------------------------
+
+/// Strict lexicographic dominance `lex(covers_superset, auth_dominance)` given
+/// the pairwise coverage and authorization preorder outcomes between `a` and `b`.
+pub fn snapshot_lex_dominates(
+    a_cov_b: bool,
+    b_cov_a: bool,
+    a_auth_b: bool,
+    b_auth_a: bool,
+) -> bool {
+    if !a_cov_b {
+        false
+    } else if !b_cov_a {
+        true
+    } else {
+        a_auth_b && !b_auth_a
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Recovery key 280-bit Crockford Base32 bit packing & padding check
+// ---------------------------------------------------------------------------
+
+/// Extracts the `index`-th 5-bit group (`0 <= index < 56`) from a 35-byte
+/// (280-bit) recovery key payload.
+pub fn pack_recovery_five_bits(bytes: &[u8; 35], index: usize) -> u8 {
+    let mut value: u8 = 0;
+    let mut bit: usize = 0;
+    while bit < 5 {
+        let position = index * 5 + bit;
+        let byte_idx = position / 8;
+        let shift = 7 - (position % 8);
+        let set = (bytes[byte_idx] >> shift) & 1;
+        value = (value << 1) | set;
+        bit += 1;
+    }
+    value
+}
+
+/// Reassembles 56 5-bit values into 35 bytes (280 bits), rejecting any value
+/// `>= 32` and rejecting non-zero 4-bit padding in `bits[32] >> 4`.
+pub fn unpack_recovery_280(values: &[u8; 56]) -> Result<[u8; 35], Error> {
+    let mut bits = [0u8; 35];
+    let mut index: usize = 0;
+    while index < 56 {
+        let value = values[index];
+        if value >= 32 {
+            return Err(Error::InvalidValue);
+        }
+        let mut bit: usize = 0;
+        while bit < 5 {
+            if ((value >> (4 - bit)) & 1) == 1 {
+                let position = index * 5 + bit;
+                let byte_idx = position / 8;
+                let mask = 0x80u8 >> (position % 8);
+                bits[byte_idx] |= mask;
+            }
+            bit += 1;
+        }
+        index += 1;
+    }
+    if (bits[32] >> 4) != 0 {
+        return Err(Error::InvalidValue);
+    }
+    Ok(bits)
+}
+
+// ---------------------------------------------------------------------------
+// Federated handle localpart syntax validator
+// ---------------------------------------------------------------------------
+
+/// Whether byte `b` is lowercase ASCII alphanumeric (`a..=z` or `0..=9`).
+pub fn is_ascii_lower_alnum(b: u8) -> bool {
+    (b >= b'a' && b <= b'z') || (b >= b'0' && b <= b'9')
+}
+
+/// Validates the syntax of a federated handle localpart (`3..=32` bytes,
+/// lowercase alphanumeric start/end, allowed `[a-z0-9._-]`, no `".."`).
+pub fn is_valid_handle_localpart_syntax(bytes: &[u8]) -> bool {
+    if bytes.len() < 3 || bytes.len() > 32 {
+        return false;
+    }
+    if !is_ascii_lower_alnum(bytes[0]) || !is_ascii_lower_alnum(bytes[bytes.len() - 1]) {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if !(is_ascii_lower_alnum(b) || b == b'.' || b == b'_' || b == b'-') {
+            return false;
+        }
+        if i > 0 && bytes[i - 1] == b'.' && b == b'.' {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -493,5 +875,100 @@ mod tests {
         );
         assert!(!lww_slot_allowed(Some(owner), sub_admin, false));
         assert!(lww_slot_allowed(Some(owner), sub_admin, true));
+    }
+
+    #[test]
+    fn taint_propagation_never_quarantines_clean_sibling_branches() {
+        // Merge key 0 depends on honest sibling 1 and poisoned branch 2 (which depends on bad 3).
+        let locally_bad = [false, false, false, true];
+        let edges = [(0, 1), (0, 2), (2, 3)];
+        let tainted = compute_tainted_nodes(&locally_bad, &edges);
+        assert_eq!(tainted, vec![true, false, true, true]);
+    }
+
+    #[test]
+    fn loopback_validator_rejects_userinfo_suffix_and_non_numeric_octets() {
+        for ok in [
+            "localhost",
+            "localhost:4000",
+            "127.0.0.1",
+            "127.255.0.1:8080",
+            "[::1]",
+            "[::1]:4000",
+        ] {
+            assert!(is_loopback_host_bytes(ok.as_bytes()), "expected ok: {ok}");
+        }
+        for bad in [
+            "",
+            "[::1]@evil.com",
+            "[::1].evil.com",
+            "[::1]:0",
+            "[::1]:70000",
+            "127.evil.co.uk",
+            "127.0.1@evil.com",
+            "127.0.0.256",
+            "127.0.0.1:0",
+            "localhost@evil.com",
+            "localhost:80:80",
+            "example.com",
+        ] {
+            assert!(
+                !is_loopback_host_bytes(bad.as_bytes()),
+                "expected reject: {bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn counter_batch_enforces_limit_and_overflow() {
+        assert_eq!(reserve_counter_batch(None, 0), Err(Error::InvalidValue));
+        assert_eq!(
+            reserve_counter_batch(None, SENDER_COUNTER_LIMIT + 1),
+            Err(Error::InvalidValue)
+        );
+        assert_eq!(reserve_counter_batch(None, 5), Ok((0, 5)));
+        assert_eq!(
+            reserve_counter_batch(Some((0, SENDER_COUNTER_LIMIT)), 1),
+            Ok((1, 1))
+        );
+        assert_eq!(
+            reserve_counter_batch(Some((u32::MAX, SENDER_COUNTER_LIMIT)), 1),
+            Err(Error::InvalidValue)
+        );
+    }
+
+    #[test]
+    fn recovery_bit_pack_unpack_round_trips_and_rejects_nonzero_padding() {
+        let mut payload = [0u8; 35];
+        for (i, b) in payload.iter_mut().enumerate() {
+            *b = (i as u8).wrapping_mul(37);
+        }
+        payload[32] &= 0x0f; // 4 high padding bits must be zero
+        let mut vals = [0u8; 56];
+        for (i, v) in vals.iter_mut().enumerate() {
+            *v = pack_recovery_five_bits(&payload, i);
+            assert!(*v < 32);
+        }
+        assert_eq!(unpack_recovery_280(&vals), Ok(payload));
+
+        // Flip one of the 4 padding bits -> must reject
+        let mut bad_payload = payload;
+        bad_payload[32] |= 0x10;
+        let mut bad_vals = [0u8; 56];
+        for (i, v) in bad_vals.iter_mut().enumerate() {
+            *v = pack_recovery_five_bits(&bad_payload, i);
+        }
+        assert_eq!(unpack_recovery_280(&bad_vals), Err(Error::InvalidValue));
+    }
+
+    #[test]
+    fn merkle_split_power_of_two_bounds() {
+        assert_eq!(merkle_split(0), 0);
+        assert_eq!(merkle_split(1), 0);
+        for n in 2..=257 {
+            let s = merkle_split(n);
+            assert!(s.is_power_of_two());
+            assert!(s < n && n <= s * 2);
+        }
     }
 }

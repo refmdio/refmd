@@ -118,27 +118,8 @@ pub fn is_valid_server_name(bytes: &[u8]) -> bool {
 /// Validates a canonical lowercase handle localpart (`[a-z0-9._-]`, 3..=32 chars,
 /// alphanumeric start/end, no consecutive dots, not reserved).
 pub fn is_valid_handle_localpart(localpart: &str) -> bool {
-    let bytes = localpart.as_bytes();
-    if bytes.len() < MIN_LOCALPART || bytes.len() > MAX_LOCALPART {
-        return false;
-    }
-    if !(bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit()) {
-        return false;
-    }
-    let last = bytes[bytes.len() - 1];
-    if !(last.is_ascii_lowercase() || last.is_ascii_digit()) {
-        return false;
-    }
-    if localpart.contains("..") {
-        return false;
-    }
-    if !bytes
-        .iter()
-        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(*c, b'.' | b'_' | b'-'))
-    {
-        return false;
-    }
-    !RESERVED_LOCALPARTS.contains(&localpart)
+    crate::policy::is_valid_handle_localpart_syntax(localpart.as_bytes())
+        && !RESERVED_LOCALPARTS.contains(&localpart)
 }
 
 /// A parsed federated user handle: `@localpart:server_name`.

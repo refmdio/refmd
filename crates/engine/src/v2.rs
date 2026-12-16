@@ -33,8 +33,8 @@ use refmd_protocol::keys::{
 };
 use refmd_protocol::policy::{
     AutoUpgradeInput, ChainFinalDecision, ChainStepOutcome, V2WriteMode, V2WriteModeInput,
-    can_auto_upgrade_workspace, can_use_workspace_key_v2, evaluate_chain_node,
-    evaluate_v2_write_mode, finalize_key_chain,
+    can_auto_upgrade_workspace, can_use_workspace_key_v2, compute_tainted_nodes,
+    evaluate_chain_node, evaluate_v2_write_mode, finalize_key_chain,
 };
 use refmd_protocol::suite::kem;
 use refmd_protocol::sync::{AnyObject, Object, ObjectType, Submission};
@@ -1072,15 +1072,20 @@ impl Engine {
         let mut wk_bytes = Zeroizing::new([0u8; 32]);
         wk_bytes.copy_from_slice(wk_sym.as_slice());
 
-        // Verify the ENTIRE transitive parent chain in memory BEFORE storing
-        // ANY key, so a 2-hop poisoned ancestor quarantines both the bad
-        // ancestor and every descendant (including `context.workspace_key_id`).
-        let mut verified_v2: Vec<KeyPairV2> = Vec::new();
+        // Verify the ENTIRE transitive parent graph in memory BEFORE storing
+        // ANY key, propagating taint strictly backwards along `(child, parent)`
+        // edges so a poisoned ancestor quarantines its descendants (including
+        // `context.workspace_key_id`) without ever poisoning clean sibling
+        // branches of a merge key.
+        let mut nodes: Vec<KeyPairV2> = vec![(context.workspace_key_id, wk_bytes.clone())];
+        let mut node_index: std::collections::BTreeMap<Hash, usize> =
+            std::collections::BTreeMap::from([(context.workspace_key_id, 0)]);
+        let mut locally_bad: Vec<bool> = vec![false];
+        let mut edges: Vec<(usize, usize)> = Vec::new();
         let mut verified_v1: Vec<(u64, Zeroizing<[u8; 32]>)> = Vec::new();
-        let mut queue: std::collections::VecDeque<(Hash, Zeroizing<[u8; 32]>)> =
-            std::collections::VecDeque::from([(context.workspace_key_id, wk_bytes.clone())]);
-        let mut visited: BTreeSet<Hash> = BTreeSet::from([context.workspace_key_id]);
-        while let Some((cur_id, cur_key)) = queue.pop_front() {
+        let mut queue: std::collections::VecDeque<usize> = std::collections::VecDeque::from([0]);
+        while let Some(cur_idx) = queue.pop_front() {
+            let (cur_id, cur_key) = (nodes[cur_idx].0, nodes[cur_idx].1.clone());
             let already_poisoned = self.is_workspace_key_v2_poisoned(workspace, cur_id)?;
             let parents_result = if already_poisoned {
                 Err(())
@@ -1088,42 +1093,47 @@ impl Engine {
                 self.verify_workspace_key_chains_v2(workspace, cur_id, &cur_key)
             };
             match evaluate_chain_node(already_poisoned, parents_result.is_ok()) {
-                ChainStepOutcome::QuarantineDescendants => {
-                    self.mark_workspace_key_v2_poisoned(workspace, context.workspace_key_id)?;
-                    for (id, _) in &verified_v2 {
-                        self.mark_workspace_key_v2_poisoned(workspace, *id)?;
-                    }
-                    return Ok(false);
-                }
-                ChainStepOutcome::QuarantineCurrentAndDescendants => {
-                    self.mark_workspace_key_v2_poisoned(workspace, cur_id)?;
-                    self.mark_workspace_key_v2_poisoned(workspace, context.workspace_key_id)?;
-                    for (id, _) in &verified_v2 {
-                        self.mark_workspace_key_v2_poisoned(workspace, *id)?;
-                    }
-                    return Ok(false);
+                ChainStepOutcome::QuarantineDescendants
+                | ChainStepOutcome::QuarantineCurrentAndDescendants => {
+                    locally_bad[cur_idx] = true;
                 }
                 ChainStepOutcome::Continue => {
                     let parents = parents_result.expect("verified when continuing");
-                    if cur_id != context.workspace_key_id {
-                        verified_v2.push((cur_id, cur_key));
-                    }
                     for (parent_id, parent_key, legacy_epoch) in parents {
                         if let Some(epoch) = legacy_epoch {
                             verified_v1.push((epoch, parent_key));
-                        } else if visited.insert(parent_id) {
-                            queue.push_back((parent_id, parent_key));
+                        } else {
+                            let parent_idx = match node_index.get(&parent_id) {
+                                Some(&idx) => idx,
+                                None => {
+                                    let idx = nodes.len();
+                                    nodes.push((parent_id, parent_key));
+                                    locally_bad.push(false);
+                                    node_index.insert(parent_id, idx);
+                                    queue.push_back(idx);
+                                    idx
+                                }
+                            };
+                            edges.push((cur_idx, parent_idx));
                         }
                     }
                 }
             }
         }
+        let tainted = compute_tainted_nodes(&locally_bad, &edges);
+        if finalize_key_chain(tainted[0]) == ChainFinalDecision::QuarantineAll {
+            for (idx, (id, _)) in nodes.iter().enumerate() {
+                if tainted[idx] {
+                    self.mark_workspace_key_v2_poisoned(workspace, *id)?;
+                }
+            }
+            return Ok(false);
+        }
 
         let already_had = self
             .load_workspace_key_v2(workspace, context.workspace_key_id)?
             .is_some();
-        self.store_workspace_key_v2(workspace, context.workspace_key_id, &wk_bytes)?;
-        for (parent_id, parent_key) in verified_v2 {
+        for (parent_id, parent_key) in nodes {
             self.store_workspace_key_v2(workspace, parent_id, &parent_key)?;
         }
         for (epoch, parent_key) in verified_v1 {
@@ -1312,17 +1322,20 @@ impl Engine {
             let mut rk_bytes = Zeroizing::new([0u8; 32]);
             rk_bytes.copy_from_slice(rk_sym.as_slice());
 
-            // Verify the ENTIRE transitive parent chain before storing any key.
-            let mut verified_v2: Vec<KeyPairV2> = Vec::new();
+            // Verify the ENTIRE transitive parent graph before storing any key,
+            // propagating taint strictly backwards along `(child, parent)` edges
+            // so clean sibling branches of a poisoned merge key are never
+            // quarantined.
+            let mut nodes: Vec<KeyPairV2> = vec![(item.key_id, rk_bytes.clone())];
+            let mut node_index: std::collections::BTreeMap<Hash, usize> =
+                std::collections::BTreeMap::from([(item.key_id, 0)]);
+            let mut locally_bad: Vec<bool> = vec![false];
+            let mut edges: Vec<(usize, usize)> = Vec::new();
             let mut verified_v1: Vec<(u64, Zeroizing<[u8; 32]>)> = Vec::new();
-            let mut queue: std::collections::VecDeque<(
-                ResourceKeyItemV2,
-                Hash,
-                Zeroizing<[u8; 32]>,
-            )> = std::collections::VecDeque::from([(item.clone(), author_cert, rk_bytes.clone())]);
-            let mut visited: BTreeSet<Hash> = BTreeSet::from([item.key_id]);
-            let mut poisoned_chain = false;
-            while let Some((cur_item, cur_author, cur_key)) = queue.pop_front() {
+            let mut queue: std::collections::VecDeque<(usize, ResourceKeyItemV2, Hash)> =
+                std::collections::VecDeque::from([(0, item.clone(), author_cert)]);
+            while let Some((cur_idx, cur_item, cur_author)) = queue.pop_front() {
+                let cur_key = nodes[cur_idx].1.clone();
                 let already_poisoned =
                     self.is_resource_key_v2_poisoned(workspace, item.resource, cur_item.key_id)?;
                 let parents_result = if already_poisoned {
@@ -1331,69 +1344,60 @@ impl Engine {
                     self.verify_resource_key_chains_v2(workspace, &cur_item, &cur_author, &cur_key)
                 };
                 match evaluate_chain_node(already_poisoned, parents_result.is_ok()) {
-                    ChainStepOutcome::QuarantineDescendants => {
-                        poisoned_chain = true;
-                        break;
-                    }
-                    ChainStepOutcome::QuarantineCurrentAndDescendants => {
-                        poisoned_chain = true;
-                        self.mark_resource_key_v2_poisoned(
-                            workspace,
-                            item.resource,
-                            cur_item.key_id,
-                        )?;
-                        if let Some(view) = self.workspace_mut(&workspace) {
-                            view.mark_resource_key_poisoned(&item.resource, cur_item.key_id);
-                        }
-                        break;
+                    ChainStepOutcome::QuarantineDescendants
+                    | ChainStepOutcome::QuarantineCurrentAndDescendants => {
+                        locally_bad[cur_idx] = true;
                     }
                     ChainStepOutcome::Continue => {
                         let parents = parents_result.expect("verified when continuing");
-                        if cur_item.key_id != item.key_id {
-                            verified_v2.push((cur_item.key_id, cur_key));
-                        }
                         for (parent_id, parent_key, legacy_ver) in parents {
                             if let Some(ver) = legacy_ver {
                                 verified_v1.push((ver, parent_key));
-                            } else if visited.insert(parent_id) {
-                                if let Some((parent_item, parent_author)) = self
-                                    .find_stored_resource_key_item_v2(
-                                        workspace,
-                                        item.resource,
-                                        parent_id,
-                                    )
-                                {
-                                    queue.push_back((parent_item, parent_author, parent_key));
-                                } else if self.is_resource_key_v2_poisoned(
-                                    workspace,
-                                    item.resource,
-                                    parent_id,
-                                )? {
-                                    poisoned_chain = true;
-                                    break;
-                                } else {
-                                    verified_v2.push((parent_id, parent_key));
-                                }
+                            } else {
+                                let parent_idx = match node_index.get(&parent_id) {
+                                    Some(&idx) => idx,
+                                    None => {
+                                        let idx = nodes.len();
+                                        nodes.push((parent_id, parent_key));
+                                        locally_bad.push(false);
+                                        node_index.insert(parent_id, idx);
+                                        if let Some((parent_item, parent_author)) = self
+                                            .find_stored_resource_key_item_v2(
+                                                workspace,
+                                                item.resource,
+                                                parent_id,
+                                            )
+                                        {
+                                            queue.push_back((idx, parent_item, parent_author));
+                                        } else if self.is_resource_key_v2_poisoned(
+                                            workspace,
+                                            item.resource,
+                                            parent_id,
+                                        )? {
+                                            locally_bad[idx] = true;
+                                        }
+                                        idx
+                                    }
+                                };
+                                edges.push((cur_idx, parent_idx));
                             }
                         }
                     }
                 }
             }
-            if finalize_key_chain(poisoned_chain) == ChainFinalDecision::QuarantineAll {
-                self.mark_resource_key_v2_poisoned(workspace, item.resource, item.key_id)?;
-                if let Some(view) = self.workspace_mut(&workspace) {
-                    view.mark_resource_key_poisoned(&item.resource, item.key_id);
-                }
-                for (id, _) in &verified_v2 {
-                    self.mark_resource_key_v2_poisoned(workspace, item.resource, *id)?;
-                    if let Some(view) = self.workspace_mut(&workspace) {
-                        view.mark_resource_key_poisoned(&item.resource, *id);
+            let tainted = compute_tainted_nodes(&locally_bad, &edges);
+            if finalize_key_chain(tainted[0]) == ChainFinalDecision::QuarantineAll {
+                for (idx, (id, _)) in nodes.iter().enumerate() {
+                    if tainted[idx] {
+                        self.mark_resource_key_v2_poisoned(workspace, item.resource, *id)?;
+                        if let Some(view) = self.workspace_mut(&workspace) {
+                            view.mark_resource_key_poisoned(&item.resource, *id);
+                        }
                     }
                 }
                 continue;
             }
-            self.store_resource_key_v2(workspace, item.resource, item.key_id, &rk_bytes)?;
-            for (parent_id, parent_key) in verified_v2 {
+            for (parent_id, parent_key) in nodes {
                 self.store_resource_key_v2(workspace, item.resource, parent_id, &parent_key)?;
             }
             for (ver, parent_key) in verified_v1 {
