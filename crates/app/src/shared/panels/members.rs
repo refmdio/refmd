@@ -10,7 +10,6 @@ use crate::shared::theme_parts::{
 use std::collections::VecDeque;
 use std::rc::Rc;
 
-use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::component::label::Label;

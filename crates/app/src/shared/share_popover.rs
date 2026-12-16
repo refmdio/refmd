@@ -2,7 +2,6 @@
 //! what is shared, rather than a dialog among the settings. It holds the
 //! client's sharing panel: the links, a new link, and publishing.
 
-use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::v_flex;

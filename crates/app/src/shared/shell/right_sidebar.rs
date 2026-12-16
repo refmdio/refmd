@@ -1,6 +1,5 @@
 //! Right sidebar panels: outline, bookmarks, outgoing links, and mobile view switchers.
 
-use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_flex};

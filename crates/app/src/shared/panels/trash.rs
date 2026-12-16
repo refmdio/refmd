@@ -6,7 +6,6 @@ use crate::shared::theme_parts::alert_part;
 use crate::shared::theme_parts::{Themed as _, panel_chain};
 use std::rc::Rc;
 
-use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::{

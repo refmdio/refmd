@@ -5,7 +5,6 @@
 use std::collections::HashMap;
 use std::hash::{Hash as _, Hasher as _};
 
-use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::*;
 use serde_json::{Value, json};

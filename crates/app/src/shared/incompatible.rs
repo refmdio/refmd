@@ -3,7 +3,6 @@
 //! user removes it from this device, after a protected confirmation, and
 //! adds the device to the account again.
 
-use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};

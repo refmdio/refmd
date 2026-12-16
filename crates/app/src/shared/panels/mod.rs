@@ -64,7 +64,6 @@ pub fn usage_bar(used: u64, limit: Option<u64>, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{ActiveTheme as _, IconName, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;

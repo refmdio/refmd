@@ -6,7 +6,7 @@ use crate::shared::history_diff::{DiffKind, DiffLine, DiffRow, TextDiff, diff_te
 use crate::shared::theme_parts::{Themed as _, panel_chain};
 use std::rc::Rc;
 
-use gpui_kit::base::{StyledExt as _, TestSupportExt as _};
+use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex, v_flex};
@@ -565,6 +565,7 @@ impl<B: History> Render for HistoryPanel<B> {
                                         .xsmall()
                                         .ghost()
                                         .selected(mode == HistoryViewMode::Changes)
+                                        .aria_selected(mode == HistoryViewMode::Changes)
                                         .label(tr("history.mode_changes"))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.set_view_mode(HistoryViewMode::Changes, cx)
@@ -575,6 +576,7 @@ impl<B: History> Render for HistoryPanel<B> {
                                         .xsmall()
                                         .ghost()
                                         .selected(mode == HistoryViewMode::VsCurrent)
+                                        .aria_selected(mode == HistoryViewMode::VsCurrent)
                                         .label(tr("history.mode_current"))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.set_view_mode(HistoryViewMode::VsCurrent, cx)
@@ -585,6 +587,7 @@ impl<B: History> Render for HistoryPanel<B> {
                                         .xsmall()
                                         .ghost()
                                         .selected(mode == HistoryViewMode::Full)
+                                        .aria_selected(mode == HistoryViewMode::Full)
                                         .label(tr("history.mode_full"))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.set_view_mode(HistoryViewMode::Full, cx)

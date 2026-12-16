@@ -600,8 +600,9 @@ mod tests {
             _: &mut gpui_kit::Window,
             _: &mut gpui_kit::Context<Self>,
         ) -> impl gpui_kit::IntoElement {
-            use gpui_kit::base::TestSupportExt as _;
-            use gpui_kit::{InteractiveElement as _, ParentElement as _, Styled as _};
+            use gpui_kit::{
+                InteractiveElement as _, ParentElement as _, Styled as _, TestSupportExt as _,
+            };
             let view =
                 gpui_kit::component::text::TextView::markdown("probe-text", self.text.clone());
             let view = if self.plugin {

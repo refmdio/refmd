@@ -1,7 +1,6 @@
 //! Sign-in methods (password, passkeys, email change, linked providers) for
 //! [`AccountPanel`].
 
-use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::label::Label;

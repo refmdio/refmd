@@ -12,7 +12,6 @@ use std::hash::Hasher as _;
 use std::rc::Rc;
 use std::sync::{Arc, LazyLock, Mutex};
 
-use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::input::{InputState, TextareaState};
 use gpui_kit::component::label::Label;

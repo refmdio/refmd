@@ -1,7 +1,6 @@
 //! This device's preferences: the interface's language, and whether a font
 //! for its script is installed (requirement 2.6).
 
-use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::{ActiveTheme as _, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;

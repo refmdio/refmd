@@ -1126,8 +1126,9 @@ mod tests {
                 _: &mut gpui_kit::Window,
                 _: &mut gpui_kit::Context<Self>,
             ) -> impl gpui_kit::IntoElement {
-                use gpui_kit::base::TestSupportExt as _;
-                use gpui_kit::{InteractiveElement as _, ParentElement as _, Styled as _};
+                use gpui_kit::{
+                    InteractiveElement as _, ParentElement as _, Styled as _, TestSupportExt as _,
+                };
                 gpui_kit::div()
                     .id("probe")
                     .test_support()

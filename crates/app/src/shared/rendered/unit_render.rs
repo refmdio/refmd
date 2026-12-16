@@ -1,6 +1,5 @@
 //! Per-unit rendered block layout for [`RenderedEditor`].
 
-use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;

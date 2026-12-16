@@ -7,7 +7,6 @@
 
 #[cfg(not(target_arch = "wasm32"))]
 use gpui_kit::base::InteractiveElementExt as _;
-use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::InputState;
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
@@ -1040,6 +1039,7 @@ impl<B: Hooks> Workbench<B> {
             .small()
             .icon(icon)
             .selected(selected)
+            .aria_selected(selected)
             .tooltip(label.clone())
             .accessibility_label(label)
             .on_click(cx.listener(move |this, _, window, cx| on_click(this, window, cx)))

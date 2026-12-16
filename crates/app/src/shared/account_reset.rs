@@ -3,7 +3,6 @@
 //! a device waiting to be added, and asks the user to type a word to confirm,
 //! after saying what is lost.
 
-use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;

@@ -5,7 +5,6 @@
 
 use crate::shared::theme_parts::{SafeTone, dialog_part, protected_alert, safe_text};
 use futures::future::LocalBoxFuture;
-use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
@@ -2279,6 +2278,7 @@ impl<B: Hooks> Workbench<B> {
                 .ghost()
                 .small()
                 .selected(open)
+                .aria_expanded(open)
                 .icon(gpui_kit::component::IconName::Settings2)
                 .tooltip(tr("plugins.tools"))
                 .accessibility_label(tr("plugins.tools"))

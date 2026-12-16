@@ -13,7 +13,6 @@ use crate::shared::theme_parts::{
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState};

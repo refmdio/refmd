@@ -1,7 +1,6 @@
 //! Account deletion wizard and blocking shared-workspace resolution for
 //! [`AccountPanel`].
 
-use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::label::Label;

@@ -7,7 +7,6 @@ use crate::shared::theme_parts::{SafeTone, dialog_part, protected_alert, safe_te
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -1382,6 +1381,7 @@ impl Render for ThemeBrowserDialog {
                         Button::new("theme-filter-all")
                             .small()
                             .selected(!self.only_installed)
+                            .aria_selected(!self.only_installed)
                             .label(tr("theme.filter_all"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.only_installed = false;
@@ -1392,6 +1392,7 @@ impl Render for ThemeBrowserDialog {
                         Button::new("theme-filter-installed")
                             .small()
                             .selected(self.only_installed)
+                            .aria_selected(self.only_installed)
                             .label(tr("theme.filter_installed"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.only_installed = true;

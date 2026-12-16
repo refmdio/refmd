@@ -13,7 +13,6 @@ use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 use std::rc::Rc;
 
-use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::input::{
     Enter, IndentInline, InputEvent, InputState, OutdentInline, Paste, Position, Redo,
     TextareaState, Undo,

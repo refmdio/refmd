@@ -4,7 +4,6 @@
 //! readable width. A pane without a document offers to create one or go to
 //! one.
 
-use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::label::Label;

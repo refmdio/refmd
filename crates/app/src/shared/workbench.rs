@@ -7,7 +7,6 @@ use crate::shared::theme_parts::{alert_part, dialog_part};
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::{DialogAction, DialogClose, DialogFooter};
 use gpui_kit::component::input::{Input, InputEvent, InputState};

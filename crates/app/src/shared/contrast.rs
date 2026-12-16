@@ -177,7 +177,7 @@ macro_rules! rule {
     };
 }
 
-/// The pairs the interface draws, with the fills GPUI Kit 0.12 paints them
+/// The pairs the interface draws, with the fills GPUI Kit 1.0 paints them
 /// on (gpui-component's `button.rs`): solid buttons on their `button.*`
 /// fills, normal, hovered, and pressed; outline buttons' text, which is the
 /// role's color, on that color at 10%, 20%, and 40%; ghost buttons on the
@@ -666,7 +666,7 @@ mod tests {
         }
     }
 
-    /// The colors GPUI Kit 0.12 paints buttons with (gpui-component's
+    /// The colors GPUI Kit 1.0 paints buttons with (gpui-component's
     /// `button.rs`), read from the theme as it reads them: fills from the
     /// tokens, text from the colors. For each variant and state, the text
     /// as seen and the fill as seen on `surface`.

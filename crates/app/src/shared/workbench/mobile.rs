@@ -899,6 +899,7 @@ impl<B: Hooks> Workbench<B> {
                                 .h(px(48.))
                                 .p_0()
                                 .selected(tabs_active)
+                                .aria_expanded(tabs_active)
                                 .tooltip(tr("mobile.tabs"))
                                 .accessibility_label(tr_with(
                                     "mobile.tabs_count",
@@ -941,6 +942,7 @@ impl<B: Hooks> Workbench<B> {
                                 px(48.),
                             )
                             .selected(ribbon_active)
+                            .aria_expanded(ribbon_active)
                             .tooltip(tr("shell.ribbon"))
                             .accessibility_label(tr("shell.ribbon"))
                             .on_click(cx.listener(|this, _, _, cx| {

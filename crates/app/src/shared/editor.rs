@@ -10,7 +10,6 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use futures::FutureExt as _;
-use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::input::{
     Editor, EditorState, Enter, GutterStyle, IndentInline, Input, InputEvent, InputState,
     OutdentInline, Paste, Position, TextDecoration, TextDecorationCollection,

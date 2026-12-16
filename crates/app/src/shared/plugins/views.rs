@@ -3,7 +3,6 @@
 //! to the user with `workspace.open` (section 2.4): a document, in the
 //! focused tab, a new one, or a pane to the right, or one of their views.
 
-use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::*;
 
 use super::view::PluginView;

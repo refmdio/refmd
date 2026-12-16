@@ -11,7 +11,6 @@ use crate::shared::theme_parts::{
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::{Sizable as _, WindowExt as _, h_flex, v_flex};

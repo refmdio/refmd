@@ -2,7 +2,6 @@
 
 use std::ops::Range;
 
-use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::text::{RangeHighlight, TextViewState};
 use gpui_kit::component::{ActiveTheme as _, h_flex};
 use gpui_kit::*;
