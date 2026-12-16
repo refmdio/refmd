@@ -51,6 +51,16 @@ pub fn parse_addresses(text: &str) -> Vec<String> {
     addresses
 }
 
+/// Live server-side availability status for a handle typed during setup.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum HandleAvailability {
+    #[default]
+    Idle,
+    Checking(String),
+    Available(String),
+    Taken(String),
+}
+
 /// Whether `raw` is a valid federated handle localpart (the part between `@`
 /// and `:` in `@localpart:server`).
 pub(crate) fn is_valid_handle_localpart(raw: &str) -> bool {

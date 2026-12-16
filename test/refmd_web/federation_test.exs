@@ -477,6 +477,56 @@ defmodule RefmdWeb.FederationTest do
       assert info["full_handle"] == "@bob_1:alpha.test"
     end
 
+    test "handle availability endpoint requires auth, works before account binding, and detects duplicates",
+         %{conn: conn} do
+      u1 = create_bound_user("taken@alpha.test", :crypto.strong_rand_bytes(16))
+      {:ok, _} = Refmd.Federation.Accounts.claim_handle(u1, "alice")
+
+      # Unauthenticated request is rejected.
+      assert build_conn() |> get("/api/account/handle/available?handle=alice") |> response(401)
+
+      # Newly registered user without an account_id yet (during onboarding).
+      {:ok, unbound} = Refmd.Accounts.register_without_password("newbie@alpha.test")
+      assert is_nil(unbound.account_id)
+
+      assert conn
+             |> authed_conn(unbound)
+             |> get("/api/account/handle/available?handle=fresh_name")
+             |> json_response(200) == %{
+               "available" => true,
+               "handle" => "fresh_name",
+               "full_handle" => "@fresh_name:alpha.test"
+             }
+
+      # Case-insensitive duplicate is reported as unavailable.
+      assert build_conn()
+             |> authed_conn(unbound)
+             |> get("/api/account/handle/available?handle=ALICE")
+             |> json_response(200) == %{
+               "available" => false,
+               "handle" => "alice",
+               "full_handle" => "@alice:alpha.test"
+             }
+
+      # Owner checking their own handle sees it as available.
+      assert build_conn()
+             |> authed_conn(u1)
+             |> get("/api/account/handle/available?handle=alice")
+             |> json_response(200)
+             |> Map.fetch!("available") == true
+
+      # Reserved / malformed handles return 400.
+      assert build_conn()
+             |> authed_conn(unbound)
+             |> get("/api/account/handle/available?handle=admin")
+             |> json_response(400)
+
+      assert build_conn()
+             |> authed_conn(unbound)
+             |> get("/api/account/handle/available")
+             |> json_response(400)
+    end
+
     test "outbox delivers signed S2S transaction and deletes row on 200" do
       parent = self()
 

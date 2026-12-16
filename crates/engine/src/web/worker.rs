@@ -438,6 +438,7 @@ fn needs_active_session(call: &Call) -> bool {
         call,
         Call::Start
             | Call::CreateAccount { .. }
+            | Call::CheckHandleAvailable { .. }
             | Call::RemoveLocalData { .. }
             | Call::ResetAccount { .. }
             | Call::ResetEnrolledAccount { .. }
@@ -481,6 +482,12 @@ async fn answer_for_tab(source_tab: Option<&str>, call: Call) -> Result<Reply, S
             recovery_key,
             language,
         } => create_account(display_name, default_workspace, recovery_key, language).await,
+        Call::CheckHandleAvailable { localpart } => {
+            crate::api_client::check_handle_available(&http::WebTransport, &localpart)
+                .await
+                .map(|available| Reply::HandleAvailable { available })
+                .map_err(http::map_web_ui_error)
+        }
         Call::RemoveLocalData { account } => {
             let account = decode_id(&account).ok_or("invalid account")?;
             remove_local_data(account).await.map(|()| Reply::Done)

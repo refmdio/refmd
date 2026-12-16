@@ -61,6 +61,41 @@ defmodule Refmd.Federation.Accounts do
 
   def claim_handle(_user, _localpart), do: {:error, :invalid}
 
+  @doc """
+  Checks whether `raw_localpart` is valid and unused by any other user on this
+  server. Permitted for authenticated users even before their account is bound,
+  so initial setup can give live availability feedback.
+  """
+  @spec check_handle_available(User.t(), String.t()) ::
+          {:ok, %{available: boolean(), handle: String.t(), full_handle: String.t()}}
+          | {:error, :invalid}
+  def check_handle_available(%User{id: user_id}, raw_localpart) when is_binary(raw_localpart) do
+    localpart = raw_localpart |> String.trim() |> String.trim_leading("@") |> String.downcase()
+    server = Config.server_name()
+
+    case Protocol.validate_federated_handle("@#{localpart}:#{server}") do
+      {:ok, canonical_local, canonical_server} ->
+        taken? =
+          Repo.exists?(
+            from(u in User,
+              where: fragment("? = ?::citext", u.handle, ^canonical_local) and u.id != ^user_id
+            )
+          )
+
+        {:ok,
+         %{
+           available: not taken?,
+           handle: canonical_local,
+           full_handle: "@#{canonical_local}:#{canonical_server}"
+         }}
+
+      {:error, :invalid} ->
+        {:error, :invalid}
+    end
+  end
+
+  def check_handle_available(_user, _localpart), do: {:error, :invalid}
+
   @doc "Looks up a confirmed local user by `localpart` (case-insensitive)."
   @spec get_local_user_by_handle(String.t()) :: {:ok, User.t()} | {:error, :not_found}
   def get_local_user_by_handle(localpart) when is_binary(localpart) do

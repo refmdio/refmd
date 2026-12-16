@@ -46,6 +46,7 @@ defmodule RefmdWeb.Plugs.RateLimit do
     {"POST", "/api/guests"} => :guest,
     {"POST", "/api/guests/link"} => :guest,
     {"GET", "/api/accounts"} => :lookup,
+    {"GET", "/api/account/handle/available"} => :account_security,
     {"POST", "/api/account/handle"} => :account_security,
     {"POST", "/api/federated-invites"} => :invitation,
     {"POST", "/api/git-relay/token"} => :git_relay,

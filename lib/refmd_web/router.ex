@@ -204,6 +204,7 @@ defmodule RefmdWeb.Router do
 
     get "/accounts", ApiController, :lookup_account
     get "/account/handle", FederatedInviteController, :show_handle
+    get "/account/handle/available", FederatedInviteController, :handle_available
     post "/account/handle", FederatedInviteController, :claim_handle
     get "/federated-invites", FederatedInviteController, :index
     post "/federated-invites", FederatedInviteController, :create

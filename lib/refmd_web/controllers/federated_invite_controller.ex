@@ -24,6 +24,16 @@ defmodule RefmdWeb.FederatedInviteController do
     })
   end
 
+  @doc "GET /api/account/handle/available?handle=<localpart>"
+  def handle_available(conn, %{"handle" => localpart}) when is_binary(localpart) do
+    case Accounts.check_handle_available(conn.assigns.current_user, localpart) do
+      {:ok, result} -> json(conn, result)
+      {:error, :invalid} -> bad_request(conn)
+    end
+  end
+
+  def handle_available(conn, _params), do: bad_request(conn)
+
   @doc "POST /api/account/handle"
   def claim_handle(conn, %{"handle" => localpart}) when is_binary(localpart) do
     case Accounts.claim_handle(conn.assigns.current_user, localpart) do

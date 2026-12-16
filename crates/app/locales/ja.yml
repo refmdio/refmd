@@ -42,6 +42,8 @@ sign_in.setup_name_hint: "共有ワークスペースやコメントに表示さ
 sign_in.setup_handle_label: "ハンドル（任意）"
 sign_in.setup_handle_hint: "任意です（%{server} 内で他のユーザーと重複しない名前）。設定すると他の RefMD サーバーから @name:%{server} で招待を受け取れます。あとから設定画面で登録・変更もできます。"
 sign_in.setup_handle_preview: "他の RefMD サーバーのユーザーから @%{handle}:%{server} で招待を受け取れます。"
+sign_in.setup_handle_checking: "利用可能か確認しています..."
+sign_in.setup_handle_available: "@%{handle}:%{server} は利用できます。"
 sign_in.setup_handle_invalid: "英小文字・数字・. _ - の 1〜64 文字で入力してください（先頭と末尾は英数字、予約語は不可）。"
 sign_in.setup_handle_failed: "@%{handle} を登録できませんでした（%{error}）。設定画面から別のハンドルを登録できます。"
 sign_in.setup_mode_label: "デフォルトの編集モード"

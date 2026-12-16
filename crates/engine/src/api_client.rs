@@ -521,6 +521,32 @@ mod federation_endpoints {
         get_json(transport, "/api/account/handle", None).await
     }
 
+    /// Checks whether `localpart` is available on the signed-in server via
+    /// `GET /api/account/handle/available?handle=<localpart>`.
+    pub async fn check_handle_available<T: ApiTransport>(
+        transport: &T,
+        localpart: &str,
+    ) -> Result<bool, ApiError<T::Error>> {
+        let path = format!(
+            "/api/account/handle/available?handle={}",
+            percent_encode_query_value(localpart)
+        );
+        let response = send_json(transport, "GET", &path, None).await?;
+        if response.status == 200 {
+            return response
+                .json()
+                .and_then(|j| j["available"].as_bool())
+                .ok_or(ApiError::Server(response.status));
+        }
+        if let Some(code) = response
+            .json()
+            .and_then(|j| j["error"].as_str().map(str::to_owned))
+        {
+            return Err(ApiError::Code(code));
+        }
+        Err(ApiError::Server(response.status))
+    }
+
     /// Claims or updates the current user's handle via `POST /api/account/handle`.
     pub async fn claim_handle<T: ApiTransport>(
         transport: &T,

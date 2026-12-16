@@ -495,6 +495,10 @@ pub enum Call {
     },
     /// Federated handle status for the signed-in account.
     AccountHandle,
+    /// Checks whether a federated handle localpart is available on this server.
+    CheckHandleAvailable {
+        localpart: String,
+    },
     /// Claims or updates the signed-in account's federated handle localpart.
     ClaimHandle {
         localpart: String,
@@ -804,6 +808,9 @@ pub enum Reply {
     },
     AccountHandle {
         info: FederatedHandleInfo,
+    },
+    HandleAvailable {
+        available: bool,
     },
     HandleClaimed {
         full_handle: String,

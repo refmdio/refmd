@@ -21,6 +21,7 @@ use zeroize::Zeroizing;
 use super::Platform;
 use super::backend::now;
 use crate::i18n::{tr, tr_with};
+use crate::shared::panels::members::{HandleAvailability, is_valid_handle_localpart};
 
 /// A session the sign-in produced, for the window to take.
 pub type ReadySession = Rc<RefCell<Option<Session>>>;
@@ -63,6 +64,7 @@ pub struct SignInView {
     server: Entity<InputState>,
     display_name: Entity<InputState>,
     handle: Entity<InputState>,
+    handle_availability: HandleAvailability,
     open_mode: crate::shared::layout::OpenMode,
     step: Step,
     error: Option<SharedString>,
@@ -79,6 +81,7 @@ pub struct SignInView {
     /// The interface's language, which can be chosen before signing in.
     preferences: Entity<super::preferences::PreferencesPanel>,
     _task: Option<Task<()>>,
+    _handle_check: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -120,6 +123,7 @@ impl SignInView {
                 InputEvent::PressEnter { .. } => this.create_account(cx),
                 InputEvent::Change => {
                     this.error = None;
+                    this.schedule_handle_check(cx);
                     cx.notify();
                 }
                 _ => {}
@@ -130,6 +134,7 @@ impl SignInView {
             server,
             display_name,
             handle,
+            handle_availability: HandleAvailability::Idle,
             open_mode: crate::shared::layout::OpenMode::Rendered,
             step: Step::Server,
             error: None,
@@ -140,6 +145,7 @@ impl SignInView {
             refocus: false,
             preferences: cx.new(super::preferences::PreferencesPanel::for_sign_in),
             _task: None,
+            _handle_check: None,
             _subscriptions: vec![subscription, name_subscription, handle_subscription],
         }
     }
@@ -343,6 +349,64 @@ impl SignInView {
         .detach();
     }
 
+    fn schedule_handle_check(&mut self, cx: &mut Context<Self>) {
+        let Step::CreateAccount {
+            signed_in,
+            federation_enabled: true,
+            ..
+        } = &self.step
+        else {
+            self._handle_check = None;
+            self.handle_availability = HandleAvailability::Idle;
+            return;
+        };
+        let raw = self.handle.read(cx).value().trim().to_ascii_lowercase();
+        if raw.is_empty() || !is_valid_handle_localpart(&raw) {
+            self._handle_check = None;
+            self.handle_availability = HandleAvailability::Idle;
+            return;
+        }
+        if matches!(
+            &self.handle_availability,
+            HandleAvailability::Checking(v)
+                | HandleAvailability::Available(v)
+                | HandleAvailability::Taken(v)
+                if v == &raw
+        ) {
+            return;
+        }
+        let check_future = signed_in
+            .borrow()
+            .as_ref()
+            .map(|signed| signed.check_handle_available(raw.clone()));
+        let Some(check_future) = check_future else {
+            self._handle_check = None;
+            self.handle_availability = HandleAvailability::Idle;
+            return;
+        };
+        self.handle_availability = HandleAvailability::Checking(raw.clone());
+        self._handle_check = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(300))
+                .await;
+            let result = cx
+                .background_executor()
+                .spawn(async move { refmd_engine::session::run_blocking(check_future) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.handle.read(cx).value().trim().to_ascii_lowercase() != raw {
+                    return;
+                }
+                this.handle_availability = match result {
+                    Ok(Ok(true)) => HandleAvailability::Available(raw),
+                    Ok(Ok(false)) => HandleAvailability::Taken(raw),
+                    _ => HandleAvailability::Idle,
+                };
+                cx.notify();
+            });
+        }));
+    }
+
     fn create_account(&mut self, cx: &mut Context<Self>) {
         let Step::CreateAccount {
             signed_in,
@@ -364,12 +428,22 @@ impl SignInView {
             let raw = self.handle.read(cx).value().trim().to_ascii_lowercase();
             if raw.is_empty() {
                 None
-            } else if crate::shared::panels::members::is_valid_handle_localpart(&raw) {
-                Some(raw)
-            } else {
+            } else if !is_valid_handle_localpart(&raw) {
                 self.error = Some(tr("sign_in.setup_handle_invalid"));
                 cx.notify();
                 return;
+            } else if matches!(&self.handle_availability, HandleAvailability::Taken(v) if v == &raw)
+            {
+                self.error = Some(tr("federation.handle_taken"));
+                cx.notify();
+                return;
+            } else if matches!(
+                &self.handle_availability,
+                HandleAvailability::Checking(v) if v == &raw
+            ) {
+                return;
+            } else {
+                Some(raw)
             }
         } else {
             None
@@ -636,9 +710,17 @@ impl SignInView {
     ) -> AnyElement {
         let empty = self.display_name.read(cx).value().trim().is_empty();
         let handle_raw = self.handle.read(cx).value().trim().to_ascii_lowercase();
-        let handle_invalid = federation_enabled
+        let handle_invalid =
+            federation_enabled && !handle_raw.is_empty() && !is_valid_handle_localpart(&handle_raw);
+        let handle_checking = federation_enabled
             && !handle_raw.is_empty()
-            && !crate::shared::panels::members::is_valid_handle_localpart(&handle_raw);
+            && matches!(&self.handle_availability, HandleAvailability::Checking(v) if v == &handle_raw);
+        let handle_available = federation_enabled
+            && !handle_raw.is_empty()
+            && matches!(&self.handle_availability, HandleAvailability::Available(v) if v == &handle_raw);
+        let handle_taken = federation_enabled
+            && !handle_raw.is_empty()
+            && matches!(&self.handle_availability, HandleAvailability::Taken(v) if v == &handle_raw);
         let copy_key = recovery_key.to_owned();
         let download_key = recovery_key.to_owned();
         let display_key: SharedString = recovery_key.to_owned().into();
@@ -660,19 +742,32 @@ impl SignInView {
                             ),
                     )
                     .when(federation_enabled, |form| {
+                        let description = if handle_raw.is_empty() {
+                            tr_with("sign_in.setup_handle_hint", &[("server", &server_label)])
+                        } else if handle_checking {
+                            tr("sign_in.setup_handle_checking")
+                        } else if handle_available {
+                            tr_with(
+                                "sign_in.setup_handle_available",
+                                &[("handle", &handle_raw), ("server", &server_label)],
+                            )
+                        } else {
+                            tr_with(
+                                "sign_in.setup_handle_preview",
+                                &[("handle", &handle_raw), ("server", &server_label)],
+                            )
+                        };
+                        let field_error = if handle_invalid {
+                            Some(tr("sign_in.setup_handle_invalid"))
+                        } else if handle_taken {
+                            Some(tr("federation.handle_taken"))
+                        } else {
+                            None
+                        };
                         let field = Field::new()
                             .label(tr("sign_in.setup_handle_label"))
-                            .description(if handle_raw.is_empty() {
-                                tr_with("sign_in.setup_handle_hint", &[("server", &server_label)])
-                            } else {
-                                tr_with(
-                                    "sign_in.setup_handle_preview",
-                                    &[("handle", &handle_raw), ("server", &server_label)],
-                                )
-                            })
-                            .when(handle_invalid, |field| {
-                                field.error(tr("sign_in.setup_handle_invalid"))
-                            })
+                            .description(description)
+                            .when_some(field_error, |field, error| field.error(error))
                             .child(
                                 Input::new(&self.handle)
                                     .id("setup-handle")
@@ -773,7 +868,14 @@ impl SignInView {
                                 .primary()
                                 .label(tr("common.done"))
                                 .loading(self.busy)
-                                .disabled(self.busy || empty || !saved || handle_invalid)
+                                .disabled(
+                                    self.busy
+                                        || empty
+                                        || !saved
+                                        || handle_invalid
+                                        || handle_taken
+                                        || handle_checking,
+                                )
                                 .on_click(cx.listener(|this, _, _, cx| this.create_account(cx))),
                         ),
                     ),
@@ -981,7 +1083,7 @@ mod tests {
 
     use super::{Platform, SignInView, Step, step_announcement};
     use crate::i18n::tr;
-    use crate::shared::panels::members::is_valid_handle_localpart;
+    use crate::shared::panels::members::{HandleAvailability, is_valid_handle_localpart};
 
     #[test]
     fn each_step_is_announced_by_its_title_and_hint() {
@@ -1075,6 +1177,22 @@ mod tests {
             view.update(cx, |this, cx| {
                 this.handle
                     .update(cx, |input, cx| input.set_value("alice", window, cx));
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert_eq!(window.find("create-account").disabled(), None);
+
+            // Taken handle disables Done.
+            view.update(cx, |this, cx| {
+                this.handle_availability = HandleAvailability::Taken("alice".into());
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert_eq!(window.find("create-account").disabled(), Some(true));
+
+            // Available handle re-enables Done.
+            view.update(cx, |this, cx| {
+                this.handle_availability = HandleAvailability::Available("alice".into());
                 cx.notify();
             });
             window.render_frame(cx);

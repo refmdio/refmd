@@ -357,6 +357,16 @@ impl SignedIn {
         &self.server_name
     }
 
+    /// Checks whether `localpart` is available on this server before creating
+    /// the account.
+    pub fn check_handle_available(
+        &self,
+        localpart: String,
+    ) -> impl std::future::Future<Output = Result<bool, SessionError>> + Send + 'static {
+        let credentials = Arc::clone(&self.credentials);
+        async move { api::check_handle_available(credentials, &localpart).await }
+    }
+
     /// The account the server binds the user to, if the user has created
     /// one.
     pub fn account(&self) -> Option<Id> {

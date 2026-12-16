@@ -93,6 +93,42 @@ pub struct Api {
     engine: Arc<Mutex<Engine>>,
 }
 
+struct CredentialsTransport(Arc<Credentials>);
+
+impl ApiTransport for CredentialsTransport {
+    type Error = SessionError;
+
+    async fn request(
+        &self,
+        method: &str,
+        path_and_query: &str,
+        body: Option<(&str, &[u8])>,
+    ) -> Result<RawResponse, SessionError> {
+        let response = self
+            .0
+            .authorized_request(method, path_and_query, body)
+            .await?;
+        if response.status == 401 {
+            return Err(SessionError::Auth(AuthError::SignedOut));
+        }
+        Ok(RawResponse {
+            status: response.status,
+            body: response.body,
+        })
+    }
+}
+
+/// Checks whether a handle localpart is available on the server for a signed-in
+/// user (even before an account is created).
+pub(super) async fn check_handle_available(
+    credentials: Arc<Credentials>,
+    localpart: &str,
+) -> Result<bool, SessionError> {
+    api_client::check_handle_available(&CredentialsTransport(credentials), localpart)
+        .await
+        .map_err(map_session_error)
+}
+
 impl ApiTransport for Api {
     type Error = SessionError;
 

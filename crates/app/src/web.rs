@@ -32,6 +32,7 @@ use bridge::Bridge;
 use enroll::{EnrollEvent, EnrollView};
 
 use crate::i18n::{Language, tr, tr_with};
+use crate::shared::panels::members::{HandleAvailability, is_valid_handle_localpart};
 use crate::shared::theme_parts::{PINNED_MONO, SafeTone, protected_surface, safe_text};
 use crate::shared::workbench::{Workbench, WorkbenchEvent};
 use crate::web_backend::{self, WebBackend};
@@ -134,6 +135,10 @@ pub struct WebShell {
     display_name: Entity<InputState>,
     /// The optional federated handle localpart entered when creating a new account.
     handle: Entity<InputState>,
+    /// Live server-side availability check state for `handle`.
+    handle_availability: HandleAvailability,
+    /// Debounced handle availability check task.
+    _handle_check: Option<Task<()>>,
     /// The default editing mode chosen when creating a new account.
     open_mode: crate::shared::layout::OpenMode,
     /// Open mode to apply once the newly created account's workbench starts.
@@ -208,7 +213,10 @@ impl WebShell {
                         this.create_account(window, cx);
                     }
                 }
-                InputEvent::Change => cx.notify(),
+                InputEvent::Change => {
+                    this.schedule_handle_check(cx);
+                    cx.notify();
+                }
                 _ => {}
             });
         let recovery_key_focus = cx.focus_handle().tab_stop(true);
@@ -224,6 +232,8 @@ impl WebShell {
             plugins: None,
             display_name,
             handle,
+            handle_availability: HandleAvailability::Idle,
+            _handle_check: None,
             open_mode: crate::shared::layout::OpenMode::Rendered,
             pending_open_mode: None,
             pending_handle: None,
@@ -643,6 +653,64 @@ impl WebShell {
         }
     }
 
+    fn schedule_handle_check(&mut self, cx: &mut Context<Self>) {
+        let Screen::NeedsAccount {
+            federation_enabled: true,
+            ..
+        } = &self.screen
+        else {
+            self._handle_check = None;
+            self.handle_availability = HandleAvailability::Idle;
+            return;
+        };
+        let raw = self.handle.read(cx).value().trim().to_ascii_lowercase();
+        if raw.is_empty() || !is_valid_handle_localpart(&raw) {
+            self._handle_check = None;
+            self.handle_availability = HandleAvailability::Idle;
+            return;
+        }
+        if matches!(
+            &self.handle_availability,
+            HandleAvailability::Checking(v)
+                | HandleAvailability::Available(v)
+                | HandleAvailability::Taken(v)
+                if v == &raw
+        ) {
+            return;
+        }
+        let Some(bridge) = self.bridge() else {
+            self._handle_check = None;
+            self.handle_availability = HandleAvailability::Idle;
+            return;
+        };
+        self.handle_availability = HandleAvailability::Checking(raw.clone());
+        self._handle_check = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(300))
+                .await;
+            let result = bridge
+                .call(Call::CheckHandleAvailable {
+                    localpart: raw.clone(),
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.handle.read(cx).value().trim().to_ascii_lowercase() != raw {
+                    return;
+                }
+                this.handle_availability = match result {
+                    Ok(Reply::HandleAvailable { available: true }) => {
+                        HandleAvailability::Available(raw)
+                    }
+                    Ok(Reply::HandleAvailable { available: false }) => {
+                        HandleAvailability::Taken(raw)
+                    }
+                    _ => HandleAvailability::Idle,
+                };
+                cx.notify();
+            });
+        }));
+    }
+
     fn create_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(bridge) = self.bridge() else {
             return;
@@ -671,11 +739,20 @@ impl WebShell {
             let raw = self.handle.read(cx).value().trim().to_ascii_lowercase();
             if raw.is_empty() {
                 None
-            } else if crate::shared::panels::members::is_valid_handle_localpart(&raw) {
-                Some(raw)
-            } else {
+            } else if !is_valid_handle_localpart(&raw) {
                 window.push_notification(tr("sign_in.setup_handle_invalid").to_string(), cx);
                 return;
+            } else if matches!(&self.handle_availability, HandleAvailability::Taken(v) if v == &raw)
+            {
+                window.push_notification(tr("federation.handle_taken").to_string(), cx);
+                return;
+            } else if matches!(
+                &self.handle_availability,
+                HandleAvailability::Checking(v) if v == &raw
+            ) {
+                return;
+            } else {
+                Some(raw)
             }
         } else {
             None
@@ -1463,7 +1540,16 @@ impl Render for WebShell {
                 let server_label = server_name.to_string();
                 let handle_invalid = federation_enabled
                     && !handle_raw.is_empty()
-                    && !crate::shared::panels::members::is_valid_handle_localpart(&handle_raw);
+                    && !is_valid_handle_localpart(&handle_raw);
+                let handle_checking = federation_enabled
+                    && !handle_raw.is_empty()
+                    && matches!(&self.handle_availability, HandleAvailability::Checking(v) if v == &handle_raw);
+                let handle_available = federation_enabled
+                    && !handle_raw.is_empty()
+                    && matches!(&self.handle_availability, HandleAvailability::Available(v) if v == &handle_raw);
+                let handle_taken = federation_enabled
+                    && !handle_raw.is_empty()
+                    && matches!(&self.handle_availability, HandleAvailability::Taken(v) if v == &handle_raw);
                 let copy_key = recovery_key.to_string();
                 let download_key = recovery_key.to_string();
                 let display_key = recovery_key.clone();
@@ -1484,25 +1570,41 @@ impl Render for WebShell {
                                         ),
                                 )
                                 .when(federation_enabled, |form| {
+                                    let description = if handle_raw.is_empty() {
+                                        tr_with(
+                                            "sign_in.setup_handle_hint",
+                                            &[("server", &server_label)],
+                                        )
+                                    } else if handle_checking {
+                                        tr("sign_in.setup_handle_checking")
+                                    } else if handle_available {
+                                        tr_with(
+                                            "sign_in.setup_handle_available",
+                                            &[
+                                                ("handle", &handle_raw),
+                                                ("server", &server_label),
+                                            ],
+                                        )
+                                    } else {
+                                        tr_with(
+                                            "sign_in.setup_handle_preview",
+                                            &[
+                                                ("handle", &handle_raw),
+                                                ("server", &server_label),
+                                            ],
+                                        )
+                                    };
+                                    let field_error = if handle_invalid {
+                                        Some(tr("sign_in.setup_handle_invalid"))
+                                    } else if handle_taken {
+                                        Some(tr("federation.handle_taken"))
+                                    } else {
+                                        None
+                                    };
                                     let field = Field::new()
                                         .label(tr("sign_in.setup_handle_label"))
-                                        .description(if handle_raw.is_empty() {
-                                            tr_with(
-                                                "sign_in.setup_handle_hint",
-                                                &[("server", &server_label)],
-                                            )
-                                        } else {
-                                            tr_with(
-                                                "sign_in.setup_handle_preview",
-                                                &[
-                                                    ("handle", &handle_raw),
-                                                    ("server", &server_label),
-                                                ],
-                                            )
-                                        })
-                                        .when(handle_invalid, |field| {
-                                            field.error(tr("sign_in.setup_handle_invalid"))
-                                        })
+                                        .description(description)
+                                        .when_some(field_error, |field, error| field.error(error))
                                         .child(
                                             Input::new(&self.handle)
                                                 .id("setup-handle")
@@ -1622,7 +1724,14 @@ impl Render for WebShell {
                                                 tr("common.done")
                                             })
                                             .loading(creating)
-                                            .disabled(creating || empty || !saved || handle_invalid)
+                                            .disabled(
+                                                creating
+                                                    || empty
+                                                    || !saved
+                                                    || handle_invalid
+                                                    || handle_taken
+                                                    || handle_checking,
+                                            )
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.create_account(window, cx)
                                             })),
