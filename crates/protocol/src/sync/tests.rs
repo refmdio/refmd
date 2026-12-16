@@ -117,21 +117,6 @@ fn messages_round_trip_and_reject_non_canonical_inputs() {
     };
     assert!(wrong.parse().is_err());
 
-    let request = AccountRecordsRequest {
-        account: Id([4; 16]),
-        from: 9,
-    };
-    assert_eq!(
-        decode::<AccountRecordsRequest>(&encode(&request)).unwrap(),
-        request
-    );
-    let resource = ResourceRequest {
-        resource: Id([5; 16]),
-    };
-    assert_eq!(
-        decode::<ResourceRequest>(&encode(&resource)).unwrap(),
-        resource
-    );
     let page = ResourceObjectsRequest {
         resource: Id([3; 16]),
         after: 3,

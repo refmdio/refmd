@@ -155,22 +155,18 @@ defmodule Refmd.Sync.Attachments do
 
   @doc "Metadata-only chunk-count bound check for S2S-originated v1 manifests."
   @spec check_manifest_bounds(binary()) :: :ok | :too_large
-  def check_manifest_bounds(manifest) do
-    limit = max_chunks()
-
-    case Protocol.attachment_manifest_check(manifest, []) do
-      {:ok, _attachment, _resource, count, _} when count > 0 and count <= limit -> :ok
-      {:ok, _attachment, _resource, _count, _} -> :too_large
-      _ -> :ok
-    end
-  end
+  def check_manifest_bounds(manifest),
+    do: do_check_manifest_bounds(manifest, &Protocol.attachment_manifest_check/2)
 
   @doc "Metadata-only chunk-count bound check for S2S-originated v2 manifests."
   @spec check_manifest_v2_bounds(binary()) :: :ok | :too_large
-  def check_manifest_v2_bounds(manifest) do
+  def check_manifest_v2_bounds(manifest),
+    do: do_check_manifest_bounds(manifest, &Protocol.attachment_manifest_v2_check/2)
+
+  defp do_check_manifest_bounds(manifest, checker) do
     limit = max_chunks()
 
-    case Protocol.attachment_manifest_v2_check(manifest, []) do
+    case checker.(manifest, []) do
       {:ok, _attachment, _resource, count, _} when count > 0 and count <= limit -> :ok
       {:ok, _attachment, _resource, _count, _} -> :too_large
       _ -> :ok
@@ -182,27 +178,19 @@ defmodule Refmd.Sync.Attachments do
   if the server holds `chunk_count` chunks whose hash is the manifest's.
   """
   @spec check_manifest(binary(), binary()) :: :ok | :pending | :too_large
-  def check_manifest(workspace, manifest) do
-    with {:ok, attachment, _resource, count, _} <-
-           Protocol.attachment_manifest_check(manifest, []),
-         :ok <- if(count <= max_chunks(), do: :ok, else: :too_large),
-         {:ok, chunks} <- read_chunks(workspace, attachment, count),
-         {:ok, _, _, _, true} <- Protocol.attachment_manifest_check(manifest, chunks) do
-      :ok
-    else
-      :too_large -> :too_large
-      _ -> :pending
-    end
-  end
+  def check_manifest(workspace, manifest),
+    do: do_check_manifest(workspace, manifest, &Protocol.attachment_manifest_check/2)
 
   @doc "Checks a submitted v2 `AttachmentManifestV2` against the uploaded chunks."
   @spec check_manifest_v2(binary(), binary()) :: :ok | :pending | :too_large
-  def check_manifest_v2(workspace, manifest) do
-    with {:ok, attachment, _resource, count, _} <-
-           Protocol.attachment_manifest_v2_check(manifest, []),
+  def check_manifest_v2(workspace, manifest),
+    do: do_check_manifest(workspace, manifest, &Protocol.attachment_manifest_v2_check/2)
+
+  defp do_check_manifest(workspace, manifest, checker) do
+    with {:ok, attachment, _resource, count, _} <- checker.(manifest, []),
          :ok <- if(count <= max_chunks(), do: :ok, else: :too_large),
          {:ok, chunks} <- read_chunks(workspace, attachment, count),
-         {:ok, _, _, _, true} <- Protocol.attachment_manifest_v2_check(manifest, chunks) do
+         {:ok, _, _, _, true} <- checker.(manifest, chunks) do
       :ok
     else
       :too_large -> :too_large

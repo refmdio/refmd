@@ -10,9 +10,6 @@ use crate::wire::{
 
 use super::is_valid_server_name;
 
-/// Maximum clock skew window accepted for S2S requests: 5 minutes.
-pub const S2S_REQUEST_WINDOW_MS: u64 = 5 * 60 * 1000;
-
 /// Maximum validity horizon for a server key document: 7 days.
 pub const SERVER_KEY_MAX_VALIDITY_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 

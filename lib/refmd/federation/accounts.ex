@@ -18,6 +18,7 @@ defmodule Refmd.Federation.Accounts do
 
   alias Refmd.Accounts.User
   alias Refmd.Federation.{Config, HttpClient}
+  alias Refmd.Federation.Codec, as: FedCodec
   alias Refmd.{Protocol, Repo}
   alias Refmd.Sync.{Codec, ObjectType, Objects, Scopes}
 
@@ -124,6 +125,29 @@ defmodule Refmd.Federation.Accounts do
   def local_account?(_), do: false
 
   @doc """
+  Whether `origin` is permitted to read `account`'s cached `AccountRecord`s:
+  always true for local accounts; for remote accounts only when `origin` shares
+  a federated workspace with `account`.
+  """
+  @spec records_visible_to_peer?(binary(), String.t()) :: boolean()
+  def records_visible_to_peer?(<<_::128>> = account, origin) when is_binary(origin) do
+    if local_account?(account) do
+      true
+    else
+      workspaces =
+        from(p in "workspace_federation_peers",
+          where: p.server_name == ^origin,
+          select: p.workspace
+        )
+        |> Repo.all()
+
+      Enum.any?(workspaces, &Objects.workspace_principal?(&1, account))
+    end
+  end
+
+  def records_visible_to_peer?(_, _), do: false
+
+  @doc """
   Resolves a canonical `@localpart:server_name` handle, either locally or via
   signed S2S request to `server_name`.
   """
@@ -190,7 +214,8 @@ defmodule Refmd.Federation.Accounts do
          when is_binary(account_b64) and is_list(records_b64) <- Jason.decode(body),
          {:ok, <<_::128>> = account} <- Base.url_decode64(account_b64, padding: false),
          false <- local_account?(account),
-         {:ok, decoded_records} <- decode_records_list(records_b64),
+         {:ok, decoded_records} <-
+           FedCodec.decode_b64_list(records_b64, max: @max_export_records, non_empty: true),
          true <- decoded_records != [],
          :ok <- ingest_account_records(account, decoded_records, server_name) do
       # Only record server_name when this remote server itself answered our
@@ -214,40 +239,6 @@ defmodule Refmd.Federation.Accounts do
        }}
     else
       _ -> {:error, :remote_error}
-    end
-  end
-
-  @doc """
-  Fetches newer `AccountRecord`s for `account` from `server_name`, verifies
-  them via `ScopeServer`, and stores them locally.
-  """
-  @spec sync_remote_account(binary(), String.t()) :: :ok | {:error, term()}
-  def sync_remote_account(<<_::128>> = account, server_name) when is_binary(server_name) do
-    if not Config.enabled?() or not Config.peer_allowed?(server_name) do
-      {:error, :forbidden}
-    else
-      from_seq = Objects.account_record_count(account)
-      encoded = Base.url_encode64(account, padding: false)
-      path = "/_refmd/federation/v1/accounts/#{encoded}/records?from=#{from_seq}"
-
-      case HttpClient.signed_request(:get, server_name, path, nil,
-             deadline_ms: 4_000,
-             body_limit: 512 * 1024
-           ) do
-        {:ok, %{status: 200, body: body}} ->
-          with {:ok, %{"records" => records_b64}} when is_list(records_b64) <- Jason.decode(body),
-               {:ok, decoded} <- decode_records_list(records_b64) do
-            ingest_account_records(account, decoded, server_name)
-          else
-            _ -> {:error, :invalid_response}
-          end
-
-        {:ok, %{status: status}} ->
-          {:error, {:http_status, status}}
-
-        {:error, reason} ->
-          {:error, reason}
-      end
     end
   end
 
@@ -362,26 +353,6 @@ defmodule Refmd.Federation.Accounts do
     |> Objects.account_records(from)
     |> Enum.take(@max_export_records)
     |> Enum.map(fn {_pos, _stored, _type, bytes} -> Base.encode64(bytes) end)
-  end
-
-  defp decode_records_list(list) when length(list) > @max_export_records,
-    do: {:error, :too_many_records}
-
-  defp decode_records_list(list) do
-    Enum.reduce_while(list, {:ok, []}, fn item, {:ok, acc} ->
-      if is_binary(item) do
-        case Base.decode64(item) do
-          {:ok, bin} when byte_size(bin) > 0 -> {:cont, {:ok, [bin | acc]}}
-          _ -> {:halt, {:error, :invalid_record}}
-        end
-      else
-        {:halt, {:error, :invalid_record}}
-      end
-    end)
-    |> case do
-      {:ok, acc} -> {:ok, Enum.reverse(acc)}
-      error -> error
-    end
   end
 
   defp check_remote_resolve_rate(nil, _server), do: :ok

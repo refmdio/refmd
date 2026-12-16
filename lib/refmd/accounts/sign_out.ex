@@ -5,11 +5,8 @@ defmodule Refmd.Accounts.SignOut do
   stop receiving data this way (threat model, N18).
   """
 
-  import Ecto.Query
-
   alias Refmd.Accounts
-  alias Refmd.Accounts.{Dbsc, Token}
-  alias Refmd.Repo
+  alias Refmd.Accounts.Tokens
 
   @doc "Whether a credential issued at `issued_ms` predates the user's sign-out."
   @spec revoked?(Refmd.Accounts.User.t(), integer() | nil) :: boolean()
@@ -28,9 +25,7 @@ defmodule Refmd.Accounts.SignOut do
     {:ok, user} = Accounts.sign_out_everywhere(user)
 
     # Stored session tokens and DBSC bindings are revoked as well, so browser sessions end.
-    subject = "user?id=#{user.id}"
-    from(t in Token, where: t.subject == ^subject) |> Repo.delete_all()
-    Dbsc.revoke_all_for_user(user.id)
+    Tokens.revoke_all_for_user(user.id)
 
     topic = user_topic(user.id)
 

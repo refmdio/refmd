@@ -16,13 +16,13 @@ defmodule Refmd.Federation.Presence do
       `HttpClient` semaphore `{:presence_http, 16}` (isolated from durable sync
       and control-plane traffic), and max 3 concurrent in-flight tasks per peer.
   - **Structural echo-loop prevention**: inbound S2S EDUs broadcast via
-    `RefmdWeb.Endpoint.broadcast!/3` directly to joined `ResourceChannel` sockets
-    (`handle_out`), which never invokes `ResourceChannel.handle_in/3` and thus
-    never triggers outbound re-relay.
+    `Phoenix.PubSub` (`{:federated_presence, bytes}`) to joined
+    `ResourceChannel` processes, which push directly to clients (`handle_info`)
+    and never invoke `handle_in/3` or trigger outbound re-relay.
   """
 
   alias Refmd.Federation.{Config, HttpClient, State, Sync}
-  alias RefmdWeb.ScopeStream
+  alias Refmd.Sync.Codec
 
   @max_message 16 * 1024
   # Base64 encoding of 16 KiB is ceil(16384 / 3) * 4 = 21,848 bytes.
@@ -36,8 +36,13 @@ defmodule Refmd.Federation.Presence do
   @outbound_deadline_ms 2_000
   @semaphore_table :refmd_federation_semaphore
 
-  @doc "Maximum raw presence EDU binary payload size in bytes (16 KiB)."
-  def max_message, do: @max_message
+  @doc "PubSub topic for federated presence frames of a workspace resource."
+  @spec topic(binary(), binary()) :: String.t()
+  def topic(<<_::128>> = workspace, <<_::128>> = resource) do
+    "federation:presence:" <>
+      Base.url_encode64(workspace, padding: false) <>
+      ":" <> Base.url_encode64(resource, padding: false)
+  end
 
   @doc """
   Validates and relays an inbound S2S presence EDU (`PUT /_refmd/federation/v1/presence`)
@@ -56,17 +61,17 @@ defmodule Refmd.Federation.Presence do
              is_binary(msg_b64) do
     origin = String.downcase(String.trim(origin_server))
 
-    with {:ok, workspace} <- ScopeStream.decode_id(ws_b64),
-         {:ok, resource} <- ScopeStream.decode_id(res_b64),
+    with {:ok, workspace} <- Codec.decode_id(ws_b64),
+         {:ok, resource} <- Codec.decode_id(res_b64),
          {:ok, bytes} <- decode_message(msg_b64),
          :ok <- check_inbound_rate_limit(origin, workspace),
          true <- authorized_presence_peer?(workspace, origin) do
-      topic =
-        "resource:" <>
-          Base.url_encode64(workspace, padding: false) <>
-          ":" <> Base.url_encode64(resource, padding: false)
+      Phoenix.PubSub.broadcast!(
+        Refmd.PubSub,
+        topic(workspace, resource),
+        {:federated_presence, bytes}
+      )
 
-      RefmdWeb.Endpoint.broadcast!(topic, "presence", {:binary, bytes})
       :ok
     else
       false -> {:error, :forbidden}

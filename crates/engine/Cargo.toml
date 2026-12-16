@@ -81,7 +81,6 @@ js-sys = "0.3.107"
 phoenix-channel-runtime-web = "0.1.2"
 refmd-web-api = { path = "../web-api" }
 rsqlite-vfs = "0.2.0"
-serde = { version = "1.0.229", features = ["derive"] }
 sqlite-wasm-vfs = { version = "0.3.0", features = ["sahpool"] }
 wasm-bindgen = "=0.2.130"
 wasm-bindgen-futures = "0.4.80"

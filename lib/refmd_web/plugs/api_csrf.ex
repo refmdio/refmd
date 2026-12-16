@@ -138,6 +138,34 @@ defmodule RefmdWeb.Plugs.ApiCsrf do
     end
   end
 
+  @doc """
+  Verifies that a browser request's `Sec-Fetch-Site` (and optionally `Origin`)
+  header indicates a same-origin caller.
+
+  Options:
+  - `:allow_none` - accept `Sec-Fetch-Site: none` in addition to `"same-origin"` (default `false`).
+  - `:check_origin` - also validate the `Origin` header when present (default `true`).
+  """
+  @spec verify_same_origin(Plug.Conn.t(), keyword()) :: :ok | {:error, :cross_origin}
+  def verify_same_origin(%Plug.Conn{} = conn, opts \\ []) do
+    allow_none? = Keyword.get(opts, :allow_none, false)
+    check_origin? = Keyword.get(opts, :check_origin, true)
+
+    site_ok? =
+      case get_req_header(conn, "sec-fetch-site") do
+        [] -> true
+        ["same-origin"] -> true
+        ["none"] when allow_none? -> true
+        _ -> false
+      end
+
+    cond do
+      not site_ok? -> {:error, :cross_origin}
+      check_origin? -> check_origin(conn)
+      true -> :ok
+    end
+  end
+
   @doc false
   def same_origin?(raw_origin, %Plug.Conn{} = conn) when is_binary(raw_origin) do
     with %URI{scheme: scheme, host: host, port: port} when is_binary(scheme) and is_binary(host) <-

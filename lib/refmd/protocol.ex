@@ -42,7 +42,6 @@ defmodule Refmd.Protocol do
   @type result :: {:ok, [admitted()]} | {:error, rejection()}
 
   @opaque account_view :: reference()
-  @opaque workspace_view :: reference()
   @opaque federated_workspace_view :: reference()
 
   @doc "Creates the view of an account without records."
@@ -54,30 +53,6 @@ defmodule Refmd.Protocol do
   def account_view_apply(_view, _submission), do: :erlang.nif_error(:nif_not_loaded)
 
   @doc """
-  Creates the view of a workspace from the encoded object of its creation entry
-  and the account views of its principals.
-  """
-  @spec workspace_view_create(binary(), [account_view()]) ::
-          {:ok, workspace_view()} | {:error, rejection()}
-  def workspace_view_create(_entry, _accounts), do: :erlang.nif_error(:nif_not_loaded)
-
-  @doc "Admits an encoded submission to a workspace view and applies it."
-  @spec workspace_view_apply(workspace_view(), binary()) :: result()
-  def workspace_view_apply(_view, _submission), do: :erlang.nif_error(:nif_not_loaded)
-
-  @doc "Copies the verified log of an account view into a workspace view."
-  @spec workspace_view_update_account(workspace_view(), account_view()) :: boolean()
-  def workspace_view_update_account(_view, _account), do: :erlang.nif_error(:nif_not_loaded)
-
-  @doc """
-  The latest authorization state of a workspace view: its sequence number,
-  epoch, deletion, pending key replacement, members as
-  `{account, role, permission_bits}`, and share links.
-  """
-  @spec workspace_view_state(workspace_view()) :: map()
-  def workspace_view_state(_view), do: :erlang.nif_error(:nif_not_loaded)
-
-  @doc """
   Reads an encoded attachment manifest and checks it against the encoded
   chunk ciphertexts in order: `{:ok, attachment, resource, chunk_count,
   complete?}`.
@@ -86,31 +61,9 @@ defmodule Refmd.Protocol do
           {:ok, id(), id(), non_neg_integer(), boolean()} | {:error, rejection()}
   def attachment_manifest_check(_manifest, _chunks), do: :erlang.nif_error(:nif_not_loaded)
 
-  @doc """
-  The base snapshot of a resource among encoded snapshots, as
-  `{index, coverage}` with `coverage` a list of
-  `{sender_certificate, last_sequence}`, or `nil`.
-  """
-  @spec workspace_view_base_snapshot(workspace_view(), id(), [binary()]) ::
-          {non_neg_integer(), [{hash(), non_neg_integer()}]} | nil
-  def workspace_view_base_snapshot(_view, _resource, _snapshots),
-    do: :erlang.nif_error(:nif_not_loaded)
-
   @doc "The coverage of an encoded snapshot, or `nil`."
   @spec snapshot_coverage(binary()) :: [{hash(), non_neg_integer()}] | nil
   def snapshot_coverage(_snapshot), do: :erlang.nif_error(:nif_not_loaded)
-
-  @doc """
-  Evaluates an encoded server request against a workspace view at `now`, in
-  milliseconds since the Unix epoch: `{:ok, account, request_hash}` or
-  `{:error, reason}`, where `reason` is `:forbidden`, `:expired`,
-  `:invalid_signer`, `:pending`, `:invalid`, `:invalid_signature`, `:deleted`,
-  `:conflict`, or `:stale_account_state`.
-  """
-  @spec workspace_view_accept_server_request(workspace_view(), binary(), non_neg_integer()) ::
-          {:ok, id(), hash()} | {:error, atom()}
-  def workspace_view_accept_server_request(_view, _request, _now),
-    do: :erlang.nif_error(:nif_not_loaded)
 
   @doc """
   Checks an encoded enrollment request at `now`, in milliseconds since the
@@ -130,17 +83,6 @@ defmodule Refmd.Protocol do
   @spec guest_renewal_check(binary(), binary(), non_neg_integer()) ::
           {:ok, hash()} | {:error, atom()}
   def guest_renewal_check(_renewal, _certificate, _now), do: :erlang.nif_error(:nif_not_loaded)
-
-  @doc """
-  Evaluates an encoded invitation against a workspace view at `now`, in
-  milliseconds since the Unix epoch: `{:ok, inviter, role, email}`, with the
-  inviting account, the role, and the invited address as the invitation
-  carries it, or `{:error, reason}` as for server requests.
-  """
-  @spec workspace_view_accept_invitation(workspace_view(), binary(), non_neg_integer()) ::
-          {:ok, id(), id(), binary()} | {:error, atom()}
-  def workspace_view_accept_invitation(_view, _invitation, _now),
-    do: :erlang.nif_error(:nif_not_loaded)
 
   @doc "The guest certificate hash of an encoded guest certificate, or `nil`."
   @spec guest_certificate_hash(binary()) :: hash() | nil
@@ -273,10 +215,6 @@ defmodule Refmd.Protocol do
   @doc "Generates an ML-DSA-87 homeserver signing key pair: `{:ok, seed, public_key}`."
   @spec s2s_generate_signing_key() :: {:ok, binary(), binary()} | {:error, :invalid}
   def s2s_generate_signing_key(), do: :erlang.nif_error(:nif_not_loaded)
-
-  @doc "Computes `Hash(\"refmd.v1.s2s-body-hash\", body)`."
-  @spec s2s_body_hash(binary()) :: hash()
-  def s2s_body_hash(_body), do: :erlang.nif_error(:nif_not_loaded)
 
   @doc "Signs an S2S HTTP request with ML-DSA-87."
   @spec s2s_sign_request(

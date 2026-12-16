@@ -22,11 +22,10 @@ defmodule RefmdWeb.Plugs.S2sAuth do
 
   @behaviour Plug
 
-  import Ecto.Query
   import Plug.Conn
 
-  alias Refmd.Federation.{Config, ServerKeyStore}
-  alias Refmd.{Protocol, Repo}
+  alias Refmd.Federation.{Config, ServerKeyStore, State}
+  alias Refmd.Protocol
 
   @clock_skew_ms 5 * 60 * 1000
   @presence_clock_skew_ms 60 * 1000
@@ -51,9 +50,7 @@ defmodule RefmdWeb.Plugs.S2sAuth do
 
   @doc "Clears recorded S2S nonces in DB and ephemeral presence ETS (for tests)."
   def clear_nonces do
-    from(n in "federation_s2s_nonces") |> Repo.delete_all()
-    Refmd.Federation.State.clear_presence_nonces()
-    :ok
+    State.clear_s2s_nonces()
   end
 
   defp presence_request?(%Plug.Conn{
@@ -252,27 +249,19 @@ defmodule RefmdWeb.Plugs.S2sAuth do
   # Ephemeral presence EDUs use bounded supervised ETS for replay protection so
   # high-frequency cursor relays perform zero PostgreSQL writes.
   defp check_not_replayed(origin, nonce, now_ms, true) do
-    if Refmd.Federation.State.presence_nonce_replayed?(origin, nonce, now_ms),
+    if State.presence_nonce_replayed?(origin, nonce, now_ms),
       do: {:error, :replayed},
       else: :ok
   end
 
   defp check_not_replayed(origin, nonce, now_ms, false) do
-    now_dt = DateTime.from_unix!(now_ms, :millisecond)
-
-    exists? =
-      from(n in "federation_s2s_nonces",
-        where: n.origin == ^origin and n.nonce == ^nonce and n.expires_at > ^now_dt,
-        select: 1,
-        limit: 1
-      )
-      |> Repo.exists?()
-
-    if exists?, do: {:error, :replayed}, else: :ok
+    if State.s2s_nonce_replayed?(origin, nonce, now_ms),
+      do: {:error, :replayed},
+      else: :ok
   end
 
   defp record_nonce(origin, nonce, now_ms, true) do
-    Refmd.Federation.State.record_presence_nonce(
+    State.record_presence_nonce(
       origin,
       nonce,
       now_ms + 2 * @presence_clock_skew_ms,
@@ -281,23 +270,7 @@ defmodule RefmdWeb.Plugs.S2sAuth do
   end
 
   defp record_nonce(origin, nonce, now_ms, false) do
-    now_dt = DateTime.from_unix!(now_ms, :millisecond)
-    expires_at = DateTime.from_unix!(now_ms + 2 * @clock_skew_ms, :millisecond)
-
-    %{rows: rows} =
-      Repo.query!(
-        """
-        INSERT INTO federation_s2s_nonces (origin, nonce, expires_at)
-        VALUES ($1, $2, $3)
-        ON CONFLICT (origin, nonce) DO UPDATE
-          SET expires_at = EXCLUDED.expires_at
-          WHERE federation_s2s_nonces.expires_at <= $4
-        RETURNING 1
-        """,
-        [origin, nonce, expires_at, now_dt]
-      )
-
-    if rows == [], do: {:error, :replayed}, else: :ok
+    State.record_s2s_nonce(origin, nonce, now_ms + 2 * @clock_skew_ms, now_ms)
   end
 
   defp unauthorized(conn, reason) do

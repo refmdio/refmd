@@ -1945,12 +1945,18 @@ fn find_single_delim(bytes: &[u8], mut i: usize, to: usize, delim: u8) -> Option
     None
 }
 
-/// Wraps or unwraps `selection` in `source` with `marker` (e.g. `"**"`, `"*"`,
-/// `"~~"`, ``"`"``), returning the new text and the updated selection range.
-pub fn toggle_inline_format(
+/// Wraps or unwraps `selection` in `source` with `prefix` and `suffix` (e.g.
+/// `("**", "**")` or `("[[", "]]")`), returning the new text and the updated
+/// selection range.
+///
+/// Unwraps both when the delimiters sit immediately outside the selection
+/// (`**` + `[word]` + `**`) and when the selection itself includes them
+/// (`[**word**]`).
+pub fn toggle_inline_wrap(
     source: &str,
     selection: Range<usize>,
-    marker: &str,
+    prefix: &str,
+    suffix: &str,
 ) -> (String, Range<usize>) {
     let mut start = selection.start.min(source.len());
     while start > 0 && !source.is_char_boundary(start) {
@@ -1960,45 +1966,57 @@ pub fn toggle_inline_format(
     while end < source.len() && !source.is_char_boundary(end) {
         end += 1;
     }
-    let m = marker.len();
+    let p = prefix.len();
+    let s = suffix.len();
 
-    // Case 1: marker sits immediately outside the selection.
-    if start >= m
-        && end + m <= source.len()
-        && source.is_char_boundary(start - m)
-        && source.is_char_boundary(end + m)
-        && &source[start - m..start] == marker
-        && &source[end..end + m] == marker
+    // Case 1: delimiters sit immediately outside the selection.
+    if start >= p
+        && end + s <= source.len()
+        && source.is_char_boundary(start - p)
+        && source.is_char_boundary(end + s)
+        && &source[start - p..start] == prefix
+        && &source[end..end + s] == suffix
     {
-        let mut out = String::with_capacity(source.len() - 2 * m);
-        out.push_str(&source[..start - m]);
+        let mut out = String::with_capacity(source.len() - p - s);
+        out.push_str(&source[..start - p]);
         out.push_str(&source[start..end]);
-        out.push_str(&source[end + m..]);
-        return (out, (start - m)..(end - m));
+        out.push_str(&source[end + s..]);
+        return (out, (start - p)..(end - p));
     }
 
-    // Case 2: selection itself starts and ends with marker.
-    if end - start >= 2 * m
-        && source.is_char_boundary(start + m)
-        && source.is_char_boundary(end - m)
-        && &source[start..start + m] == marker
-        && &source[end - m..end] == marker
+    // Case 2: selection itself starts with prefix and ends with suffix.
+    if end - start >= p + s
+        && source.is_char_boundary(start + p)
+        && source.is_char_boundary(end - s)
+        && &source[start..start + p] == prefix
+        && &source[end - s..end] == suffix
     {
-        let mut out = String::with_capacity(source.len() - 2 * m);
+        let mut out = String::with_capacity(source.len() - p - s);
         out.push_str(&source[..start]);
-        out.push_str(&source[start + m..end - m]);
+        out.push_str(&source[start + p..end - s]);
         out.push_str(&source[end..]);
-        return (out, start..(end - 2 * m));
+        return (out, start..(end - p - s));
     }
 
     // Case 3: wrap selection (or insert empty pair with caret inside).
-    let mut out = String::with_capacity(source.len() + 2 * m);
+    let mut out = String::with_capacity(source.len() + p + s);
     out.push_str(&source[..start]);
-    out.push_str(marker);
+    out.push_str(prefix);
     out.push_str(&source[start..end]);
-    out.push_str(marker);
+    out.push_str(suffix);
     out.push_str(&source[end..]);
-    (out, (start + m)..(end + m))
+    (out, (start + p)..(end + p))
+}
+
+/// Wraps or unwraps `selection` in `source` with symmetric `marker` (e.g.
+/// `"**"`, `"*"`, `"~~"`, ``"`"``), returning the new text and the updated
+/// selection range.
+pub fn toggle_inline_format(
+    source: &str,
+    selection: Range<usize>,
+    marker: &str,
+) -> (String, Range<usize>) {
+    toggle_inline_wrap(source, selection, marker, marker)
 }
 
 /// Maps a character offset in raw inline Markdown `raw` to the corresponding

@@ -6,7 +6,7 @@ defmodule RefmdWeb.FederationController do
 
   use RefmdWeb, :controller
 
-  alias Refmd.Federation.{Accounts, Config, Invites, Presence, Sync}
+  alias Refmd.Federation.{Accounts, Codec, Config, Invites, Presence, Sync}
   alias Refmd.Protocol
   alias Refmd.Sync.{Attachments, Objects}
 
@@ -39,7 +39,7 @@ defmodule RefmdWeb.FederationController do
 
     with {:ok, <<_::128>> = account} <- Base.url_decode64(encoded, padding: false),
          true <- Objects.exists?(:account, account),
-         true <- account_records_visible_to_peer?(account, origin) do
+         true <- Accounts.records_visible_to_peer?(account, origin) do
       json(conn, %{
         account: encoded,
         records: Accounts.export_account_records_b64(account, from_seq)
@@ -47,24 +47,6 @@ defmodule RefmdWeb.FederationController do
     else
       _ ->
         conn |> put_status(404) |> json(%{error: "not_found"})
-    end
-  end
-
-  defp account_records_visible_to_peer?(account, origin) do
-    if Accounts.local_account?(account) do
-      true
-    else
-      # Non-local cached account logs are only exposed to peers that share a workspace with them.
-      import Ecto.Query
-
-      workspaces =
-        from(p in "workspace_federation_peers",
-          where: p.server_name == ^origin,
-          select: p.workspace
-        )
-        |> Refmd.Repo.all()
-
-      Enum.any?(workspaces, &Objects.workspace_principal?(&1, account))
     end
   end
 
@@ -133,7 +115,7 @@ defmodule RefmdWeb.FederationController do
 
     with {:ok, <<_::128>> = workspace} <- Base.url_decode64(encoded, padding: false),
          true <- Sync.authorized_peer?(workspace, origin),
-         {:ok, known_heads} <- decode_hashes(raw_heads),
+         {:ok, known_heads} <- Codec.decode_b64_list(raw_heads, max: 64, exact_bytes: 48),
          {:ok, payload} <- Sync.export_missing(workspace, known_heads, limit) do
       json(conn, payload)
     else
@@ -228,23 +210,4 @@ defmodule RefmdWeb.FederationController do
   end
 
   defp parse_non_neg_int(_, default), do: default
-
-  defp decode_hashes(list) when is_list(list) and length(list) <= 64 do
-    Enum.reduce_while(list, {:ok, []}, fn item, {:ok, acc} ->
-      if is_binary(item) do
-        case Base.decode64(item) do
-          {:ok, <<_::384>> = h} -> {:cont, {:ok, [h | acc]}}
-          _ -> {:halt, {:error, :invalid}}
-        end
-      else
-        {:halt, {:error, :invalid}}
-      end
-    end)
-    |> case do
-      {:ok, acc} -> {:ok, Enum.reverse(acc)}
-      err -> err
-    end
-  end
-
-  defp decode_hashes(_), do: {:error, :invalid}
 end

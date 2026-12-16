@@ -11,14 +11,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::dag::{
-    AuthorizationEntryV2, AuthorizationRefV2, KeyReplacementReasonV2, OperationV2,
+    AuthorizationEntryV2, AuthorizationRefV2, FederatedInvite, KeyReplacementReasonV2, OperationV2,
     ReplaceWorkspaceKeyV2, ResourcePurgeTombstone, ResourceTrashEvent, SignerV2,
-    authorization_entry_hash_v2,
+    authorization_entry_hash_v2, federated_invite_hash,
 };
 use super::keys::{
     AuditEntryV2, AuditKeyDeliveryV2, ContentHeaderV2, GuestKeyDeliveryV2, GuestProfileV2,
-    LinkKeysV2, MemberProfileV2, NotificationV2, ResourceKeyExcerptV2, ResourceKeysV2,
-    WorkspaceKeyDeliveryV2,
+    LinkKeysV2, MemberProfileV2, NotificationV2, ResourceKeyBatchContentV2, ResourceKeyExcerptV2,
+    ResourceKeyItemV2, ResourceKeysV2, WorkspaceKeyDeliveryV2,
 };
 use super::state_res::{
     AuthorizationDag, DagError, ResolvedWorkspaceState, ResourceKeyDag, ResourceKeyDagError,
@@ -61,6 +61,8 @@ pub struct FederatedWorkspaceView {
     purged_resources: BTreeSet<Id>,
     /// Accepted trash event hashes per resource for causal parent validation.
     trash_events: BTreeMap<Id, BTreeSet<Hash>>,
+    /// Maximal (frontier) trash event hashes per resource.
+    trash_event_heads: BTreeMap<Id, BTreeSet<Hash>>,
 }
 
 /// Resolved signer details for a v2 object.
@@ -101,6 +103,7 @@ impl FederatedWorkspaceView {
             excerpts: false,
             purged_resources: BTreeSet::new(),
             trash_events: BTreeMap::new(),
+            trash_event_heads: BTreeMap::new(),
         })
     }
 
@@ -132,6 +135,7 @@ impl FederatedWorkspaceView {
             excerpts: false,
             purged_resources: BTreeSet::new(),
             trash_events: BTreeMap::new(),
+            trash_event_heads: BTreeMap::new(),
         })
     }
 
@@ -184,15 +188,6 @@ impl FederatedWorkspaceView {
             .range((*resource, 0)..=(*resource, u64::MAX))
             .next_back()
             .map(|(&(_, version), &check)| (version, check))
-    }
-
-    /// Deterministic active workspace `key_id` in the current resolved state.
-    pub fn active_workspace_key_id(&self) -> Option<Hash> {
-        self.current_state
-            .active_workspace_keys
-            .iter()
-            .next()
-            .copied()
     }
 
     /// Maximal (non-superseded, non-poisoned) v2 resource `key_id`s valid for
@@ -256,6 +251,21 @@ impl FederatedWorkspaceView {
     /// Whether `resource` has been permanently purged by a verified tombstone.
     pub fn is_resource_purged(&self, resource: &Id) -> bool {
         self.purged_resources.contains(resource)
+    }
+
+    /// Current causal frontier (maximal accepted hashes, capped at
+    /// `MAX_DAG_PARENTS`) of persistent `ResourceTrashEvent`s for `resource`.
+    pub fn trash_event_heads(&self, resource: &Id) -> Vec<Hash> {
+        self.trash_event_heads
+            .get(resource)
+            .map(|heads| {
+                heads
+                    .iter()
+                    .copied()
+                    .take(super::dag::MAX_DAG_PARENTS)
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     /// The distinct homeserver domains currently participating in this workspace.
@@ -360,14 +370,12 @@ impl FederatedWorkspaceView {
         if !perms.contains(Permission::ManageMembers) {
             return Err(AcceptError::Forbidden);
         }
-        let assignable = if content.role == Id::OWNER_ROLE {
-            is_owner
-        } else {
-            self.current_state
-                .roles
-                .get(&content.role)
-                .is_some_and(|role_perms| perms.includes(*role_perms))
-        };
+        let assignable = crate::policy::can_assign_role_decision(
+            is_owner,
+            perms,
+            content.role == Id::OWNER_ROLE,
+            self.current_state.roles.get(&content.role).copied(),
+        );
         if !assignable {
             return Err(AcceptError::Forbidden);
         }
@@ -377,6 +385,17 @@ impl FederatedWorkspaceView {
             inviter: account,
             role: content.role,
         })
+    }
+
+    /// Verifies a signed `FederatedInvite` against both the inviter's verified
+    /// account log and this workspace's current resolved authorization state.
+    pub fn verify_federated_invite(
+        &self,
+        invite: &FederatedInvite,
+        inviter_log: &AccountLog,
+        now_ts: Timestamp,
+    ) -> Result<Hash, AcceptError> {
+        verify_federated_invite_against_state(invite, &self.current_state, inviter_log, now_ts)
     }
 
     /// Selects the base snapshot index among legacy v1 `Snapshot`s.
@@ -513,22 +532,6 @@ impl FederatedWorkspaceView {
                 self.current_state = resolved;
             }
         }
-    }
-
-    /// Evaluates a submission without mutating the view.
-    pub fn evaluate(
-        &mut self,
-        submission: &Submission,
-    ) -> Result<Vec<Admitted>, (usize, Rejection)> {
-        if !submission.changes_view() && !self.track_sequences {
-            let mut admitted = Vec::with_capacity(submission.objects.len());
-            for (index, object) in submission.objects.iter().enumerate() {
-                admitted.push(self.admit(object).map_err(|r| (index, r))?);
-            }
-            return Ok(admitted);
-        }
-        let mut clone = self.clone();
-        clone.apply(submission)
     }
 
     /// Evaluates and atomically applies a submission. On any rejection the view
@@ -817,6 +820,14 @@ impl FederatedWorkspaceView {
                     .entry(event.tbs.resource)
                     .or_default()
                     .insert(event_hash);
+                let heads = self
+                    .trash_event_heads
+                    .entry(event.tbs.resource)
+                    .or_default();
+                for parent in &event.tbs.parents {
+                    heads.remove(parent);
+                }
+                heads.insert(event_hash);
                 summary.entry_hash = Some(event_hash);
                 summary.resources = vec![event.tbs.resource];
                 summary.signer_certificate = Some(event.tbs.signer.certificate);
@@ -880,24 +891,14 @@ impl FederatedWorkspaceView {
                     .copied()
                     .unwrap_or(Hash::ZERO);
                 for item in &keys.items {
-                    let prev_parent = item
-                        .version
-                        .checked_sub(1)
-                        .and_then(|v| self.legacy_resource_key_checks.get(&(item.resource, v)))
-                        .copied()
-                        .into_iter()
-                        .collect();
-                    let dag = self.resource_dags.entry(item.resource).or_default();
-                    let _ = dag.insert(ResourceKeyNode {
-                        key_id: item.key_check,
-                        workspace_key_id: wk_id,
-                        authorization: auth_heads.clone(),
-                        key_parents: prev_parent,
-                        author_certificate: keys.batch.tbs.signer.certificate,
-                        is_legacy_v1: true,
-                    });
-                    self.legacy_resource_key_checks
-                        .insert((item.resource, item.version), item.key_check);
+                    self.mirror_legacy_resource_key_item(
+                        item.resource,
+                        item.version,
+                        item.key_check,
+                        wk_id,
+                        &auth_heads,
+                        keys.batch.tbs.signer.certificate,
+                    );
                 }
             }
             AnyObject::ResourceKeyExcerpt(excerpt) => {
@@ -910,24 +911,14 @@ impl FederatedWorkspaceView {
                     .copied()
                     .unwrap_or(Hash::ZERO);
                 let item = &excerpt.item;
-                let prev_parent = item
-                    .version
-                    .checked_sub(1)
-                    .and_then(|v| self.legacy_resource_key_checks.get(&(item.resource, v)))
-                    .copied()
-                    .into_iter()
-                    .collect();
-                let dag = self.resource_dags.entry(item.resource).or_default();
-                let _ = dag.insert(ResourceKeyNode {
-                    key_id: item.key_check,
-                    workspace_key_id: wk_id,
-                    authorization: auth_heads,
-                    key_parents: prev_parent,
-                    author_certificate: excerpt.batch.tbs.signer.certificate,
-                    is_legacy_v1: true,
-                });
-                self.legacy_resource_key_checks
-                    .insert((item.resource, item.version), item.key_check);
+                self.mirror_legacy_resource_key_item(
+                    item.resource,
+                    item.version,
+                    item.key_check,
+                    wk_id,
+                    &auth_heads,
+                    excerpt.batch.tbs.signer.certificate,
+                );
             }
             AnyObject::LinkKeys(record) => {
                 for item in &record.tbs.items {
@@ -945,6 +936,55 @@ impl FederatedWorkspaceView {
             _ => {}
         }
         Ok(admitted)
+    }
+
+    fn mirror_legacy_resource_key_item(
+        &mut self,
+        resource: Id,
+        version: u64,
+        key_check: Hash,
+        workspace_key_id: Hash,
+        authorization: &AuthorizationRefV2,
+        author_certificate: Hash,
+    ) {
+        let prev_parent = version
+            .checked_sub(1)
+            .and_then(|v| self.legacy_resource_key_checks.get(&(resource, v)))
+            .copied()
+            .into_iter()
+            .collect();
+        let dag = self.resource_dags.entry(resource).or_default();
+        let _ = dag.insert(ResourceKeyNode {
+            key_id: key_check,
+            workspace_key_id,
+            authorization: authorization.clone(),
+            key_parents: prev_parent,
+            author_certificate,
+            is_legacy_v1: true,
+        });
+        self.legacy_resource_key_checks
+            .insert((resource, version), key_check);
+    }
+
+    fn check_recipient_encryption_generation(
+        &self,
+        recipient_account: &Id,
+        expected_generation: u32,
+    ) -> Result<(), Rejection> {
+        let recipient_log = self
+            .directory
+            .accounts
+            .get(recipient_account)
+            .ok_or(Rejection::Pending)?;
+        // Must use `usable_encryption_key()` so keys are NEVER delivered to a
+        // compromised encryption generation after a full-device revocation.
+        let enc_key = recipient_log
+            .usable_encryption_key()
+            .ok_or(Rejection::Forbidden)?;
+        if enc_key.generation != expected_generation {
+            return Err(Rejection::Invalid);
+        }
+        Ok(())
     }
 
     fn resolve_state(
@@ -1111,19 +1151,10 @@ impl FederatedWorkspaceView {
         {
             return Err(Rejection::Forbidden);
         }
-        let recipient_log = self
-            .directory
-            .accounts
-            .get(&content.context.recipient_account)
-            .ok_or(Rejection::Pending)?;
-        // Must use `usable_encryption_key()` so keys are NEVER delivered to a
-        // compromised encryption generation after a full-device revocation.
-        let enc_key = recipient_log
-            .usable_encryption_key()
-            .ok_or(Rejection::Forbidden)?;
-        if enc_key.generation != content.context.encryption_generation {
-            return Err(Rejection::Invalid);
-        }
+        self.check_recipient_encryption_generation(
+            &content.context.recipient_account,
+            content.context.encryption_generation,
+        )?;
         verify_signed(
             &sender_cert.signing_key,
             sig_label::WORKSPACE_KEY_V2,
@@ -1161,23 +1192,18 @@ impl FederatedWorkspaceView {
         {
             return Err(Rejection::Forbidden);
         }
-        let recipient_log = self
-            .directory
-            .accounts
-            .get(&content.context.recipient_account)
-            .ok_or(Rejection::Pending)?;
-        let enc_key = recipient_log
-            .usable_encryption_key()
-            .ok_or(Rejection::Forbidden)?;
-        if enc_key.generation != content.context.encryption_generation {
-            return Err(Rejection::Invalid);
-        }
+        self.check_recipient_encryption_generation(
+            &content.context.recipient_account,
+            content.context.encryption_generation,
+        )?;
         verify_signed(&sender_cert.signing_key, sig_label::AUDIT_KEY_V2, delivery)
             .map_err(|_| Rejection::Invalid)
     }
 
-    fn admit_resource_keys_v2(&mut self, keys: &ResourceKeysV2) -> Result<(), Rejection> {
-        let batch = &keys.batch.tbs;
+    fn verify_resource_key_batch_header_v2(
+        &mut self,
+        batch: &ResourceKeyBatchContentV2,
+    ) -> Result<(ResolvedWorkspaceState, Id, DeviceCertificate), Rejection> {
         if batch.workspace != self.dag.workspace() {
             return Err(Rejection::Invalid);
         }
@@ -1195,85 +1221,42 @@ impl FederatedWorkspaceView {
         }
         let (account, sender_cert, _) =
             self.verify_member_signer(&batch.signer, &state, false, None)?;
-        keys.verify(&sender_cert.signing_key)
-            .map_err(|_| Rejection::Invalid)?;
-
-        for item in &keys.items {
-            if self.purged_resources.contains(&item.resource) {
-                return Err(Rejection::Forbidden);
-            }
-            let hist_p = state
-                .effective_permissions_for(&account, &sender_cert.kind, Some(item.resource))
-                .ok_or(Rejection::Forbidden)?;
-            let cur_p = self
-                .current_state
-                .effective_permissions_for(&account, &sender_cert.kind, Some(item.resource))
-                .ok_or(Rejection::Forbidden)?;
-            let perms = hist_p.intersection(cur_p);
-            let is_full = matches!(sender_cert.kind, DeviceKind::Full);
-            let needs_rotation = self
-                .resource_dags
-                .get(&item.resource)
-                .is_some_and(|dag| dag.needs_new_version(&self.dag, &state, item.resource));
-            let allowed = perms.contains(Permission::Edit)
-                || perms.contains(Permission::ManageWorkspace)
-                || (is_full && needs_rotation);
-            if !allowed {
-                return Err(Rejection::Forbidden);
-            }
-            if !is_full && !item.key_parents.is_empty() {
-                return Err(Rejection::Forbidden);
-            }
-            let dag = self.resource_dags.entry(item.resource).or_default();
-            dag.insert(ResourceKeyNode {
-                key_id: item.key_id,
-                workspace_key_id: batch.workspace_key_id,
-                authorization: batch.signer.authorization.clone(),
-                key_parents: item.key_parents.clone(),
-                author_certificate: batch.signer.certificate,
-                is_legacy_v1: false,
-            })
-            .map_err(resource_dag_rejection)?;
-        }
-        Ok(())
+        Ok((state, account, sender_cert))
     }
 
-    fn admit_resource_key_excerpt_v2(
+    fn admit_resource_key_item_v2(
         &mut self,
-        excerpt: &ResourceKeyExcerptV2,
+        batch: &ResourceKeyBatchContentV2,
+        state: &ResolvedWorkspaceState,
+        account: Id,
+        sender_cert: &DeviceCertificate,
+        item: &ResourceKeyItemV2,
     ) -> Result<(), Rejection> {
-        let batch = &excerpt.batch.tbs;
-        if batch.workspace != self.dag.workspace() {
-            return Err(Rejection::Invalid);
-        }
-        let item = &excerpt.item;
         if self.purged_resources.contains(&item.resource) {
             return Err(Rejection::Forbidden);
         }
-        let state = self.resolve_state(&batch.signer.authorization)?;
-        let wk = state
-            .workspace_keys
-            .get(&batch.workspace_key_id)
-            .ok_or(Rejection::Pending)?;
-        if wk.is_legacy_v1
-            || !state
-                .active_workspace_keys
-                .contains(&batch.workspace_key_id)
-        {
-            return Err(Rejection::Invalid);
-        }
-        let (_, sender_cert, perms) =
-            self.verify_member_signer(&batch.signer, &state, false, Some(item.resource))?;
-        if !perms.contains(Permission::Edit) && !perms.contains(Permission::ManageWorkspace) {
+        let hist_p = state
+            .effective_permissions_for(&account, &sender_cert.kind, Some(item.resource))
+            .ok_or(Rejection::Forbidden)?;
+        let cur_p = self
+            .current_state
+            .effective_permissions_for(&account, &sender_cert.kind, Some(item.resource))
+            .ok_or(Rejection::Forbidden)?;
+        let perms = hist_p.intersection(cur_p);
+        let is_full = matches!(sender_cert.kind, DeviceKind::Full);
+        let needs_rotation = self
+            .resource_dags
+            .get(&item.resource)
+            .is_some_and(|dag| dag.needs_new_version(&self.dag, state, item.resource));
+        let allowed = perms.contains(Permission::Edit)
+            || perms.contains(Permission::ManageWorkspace)
+            || (is_full && needs_rotation);
+        if !allowed {
             return Err(Rejection::Forbidden);
         }
-        if matches!(sender_cert.kind, DeviceKind::Restricted { .. }) && !item.key_parents.is_empty()
-        {
+        if !is_full && !item.key_parents.is_empty() {
             return Err(Rejection::Forbidden);
         }
-        excerpt
-            .verify(&sender_cert.signing_key)
-            .map_err(|_| Rejection::Invalid)?;
         let dag = self.resource_dags.entry(item.resource).or_default();
         dag.insert(ResourceKeyNode {
             key_id: item.key_id,
@@ -1284,6 +1267,29 @@ impl FederatedWorkspaceView {
             is_legacy_v1: false,
         })
         .map_err(resource_dag_rejection)
+    }
+
+    fn admit_resource_keys_v2(&mut self, keys: &ResourceKeysV2) -> Result<(), Rejection> {
+        let batch = &keys.batch.tbs;
+        let (state, account, sender_cert) = self.verify_resource_key_batch_header_v2(batch)?;
+        keys.verify(&sender_cert.signing_key)
+            .map_err(|_| Rejection::Invalid)?;
+        for item in &keys.items {
+            self.admit_resource_key_item_v2(batch, &state, account, &sender_cert, item)?;
+        }
+        Ok(())
+    }
+
+    fn admit_resource_key_excerpt_v2(
+        &mut self,
+        excerpt: &ResourceKeyExcerptV2,
+    ) -> Result<(), Rejection> {
+        let batch = &excerpt.batch.tbs;
+        let (state, account, sender_cert) = self.verify_resource_key_batch_header_v2(batch)?;
+        excerpt
+            .verify(&sender_cert.signing_key)
+            .map_err(|_| Rejection::Invalid)?;
+        self.admit_resource_key_item_v2(batch, &state, account, &sender_cert, &excerpt.item)
     }
 
     fn admit_link_keys_v2(&mut self, record: &LinkKeysV2) -> Result<(), Rejection> {
@@ -1556,17 +1562,10 @@ impl FederatedWorkspaceView {
         {
             return Err(Rejection::Forbidden);
         }
-        let recipient_log = self
-            .directory
-            .accounts
-            .get(&content.context.recipient_account)
-            .ok_or(Rejection::Pending)?;
-        let enc_key = recipient_log
-            .usable_encryption_key()
-            .ok_or(Rejection::Forbidden)?;
-        if enc_key.generation != content.context.encryption_generation {
-            return Err(Rejection::Invalid);
-        }
+        self.check_recipient_encryption_generation(
+            &content.context.recipient_account,
+            content.context.encryption_generation,
+        )?;
         verify_signed(
             &sender_cert.signing_key,
             sig_label::NOTIFICATION_V2,
@@ -1652,6 +1651,98 @@ impl FederatedWorkspaceView {
         )
         .map_err(|_| Rejection::Invalid)
     }
+}
+
+/// Verifies a signed `FederatedInvite` against the inviter's verified
+/// [`AccountLog`] (requiring an active non-revoked certificate, a valid
+/// expiry window within [`INVITATION_LIFETIME`], restricted-device scope
+/// authorization for `ManageMembers`, and a valid signature). Returns the
+/// canonical `federated_invite_hash` on success.
+pub fn verify_federated_invite(
+    invite: &FederatedInvite,
+    inviter_log: &AccountLog,
+    now_ts: Timestamp,
+) -> Result<Hash, AcceptError> {
+    let content = &invite.tbs;
+    if content.expires <= now_ts || content.expires.saturating_sub(now_ts) > INVITATION_LIFETIME {
+        return Err(AcceptError::Expired);
+    }
+    if inviter_log.account() != content.inviter_account
+        || content.signer.account_sequence > inviter_log.sequence()
+    {
+        return Err(AcceptError::InvalidSigner);
+    }
+    // Must be certified at `account_sequence` AND still active (not revoked).
+    if inviter_log
+        .certificate_at(&content.signer.certificate, content.signer.account_sequence)
+        .is_none()
+    {
+        return Err(AcceptError::InvalidSigner);
+    }
+    let cert = inviter_log
+        .valid_certificate(&content.signer.certificate)
+        .ok_or(AcceptError::InvalidSigner)?;
+    if let DeviceKind::Restricted(scopes) = &cert.kind {
+        let can_manage = scopes.iter().any(|s| {
+            s.workspace == content.workspace
+                && s.resource.is_none()
+                && s.permissions.contains(Permission::ManageMembers)
+        });
+        if !can_manage {
+            return Err(AcceptError::Forbidden);
+        }
+    }
+    verify_signed(&cert.signing_key, sig_label::FEDERATED_INVITE, invite)
+        .map_err(|_| AcceptError::InvalidSignature)?;
+    Ok(federated_invite_hash(invite))
+}
+
+/// Verifies a signed `FederatedInvite` against BOTH the inviter's verified
+/// [`AccountLog`] and a resolved workspace authorization state (confirming
+/// active membership, matching identity fingerprint, `ManageMembers`, and
+/// role-assignment authority via `can_assign_role_decision`). Returns the
+/// canonical `federated_invite_hash` on success.
+pub fn verify_federated_invite_against_state(
+    invite: &FederatedInvite,
+    state: &ResolvedWorkspaceState,
+    inviter_log: &AccountLog,
+    now_ts: Timestamp,
+) -> Result<Hash, AcceptError> {
+    let content = &invite.tbs;
+    if state.deleted {
+        return Err(AcceptError::Deleted);
+    }
+    if state.workspace != content.workspace {
+        return Err(AcceptError::Invalid);
+    }
+    let hash = verify_federated_invite(invite, inviter_log, now_ts)?;
+    let cert = inviter_log
+        .valid_certificate(&content.signer.certificate)
+        .ok_or(AcceptError::InvalidSigner)?;
+    let member = state
+        .members
+        .get(&content.inviter_account)
+        .ok_or(AcceptError::Forbidden)?;
+    if member.fingerprint != inviter_log.fingerprint() {
+        return Err(AcceptError::InvalidSigner);
+    }
+    let perms = state
+        .effective_permissions(&content.inviter_account, &cert.kind)
+        .ok_or(AcceptError::Forbidden)?;
+    let is_owner = state.is_owner(&content.inviter_account, &cert.kind);
+    if !perms.contains(Permission::ManageMembers) {
+        return Err(AcceptError::Forbidden);
+    }
+    let can_assign = crate::policy::can_assign_role_decision(
+        is_owner,
+        perms,
+        content.role == Id::OWNER_ROLE,
+        state.roles.get(&content.role).copied(),
+    );
+    if !can_assign {
+        return Err(AcceptError::Forbidden);
+    }
+    Ok(hash)
 }
 
 fn content_summary_v2(summary: &mut Summary, header: &ContentHeaderV2) {

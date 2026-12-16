@@ -53,6 +53,29 @@ pub struct ForkItem {
     pub evidence: ForkEvidence,
 }
 
+/// A persisted federation security warning (for example, changes received from
+/// a stale branch that predates a member removal or device revocation).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FederationWarningItem {
+    pub workspace: ItemId,
+    pub warning_kind: String,
+    pub detail: String,
+    pub recorded_at: u64,
+}
+
+impl FederationWarningItem {
+    /// A federation warning as the web client's worker reports it.
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub fn from_web(warning: &refmd_model::FederationWarning) -> Option<Self> {
+        Some(Self {
+            workspace: ItemId::decode(&warning.workspace)?,
+            warning_kind: warning.warning_kind.clone(),
+            detail: warning.detail.clone(),
+            recorded_at: warning.recorded_at,
+        })
+    }
+}
+
 impl ForkItem {
     /// A fork as the web client's worker reports it.
     #[cfg(any(target_arch = "wasm32", test))]
@@ -124,11 +147,13 @@ pub fn describe(fork: &ForkItem, names: &BTreeMap<ItemId, SharedString>) -> [Sha
     [place, observed, held]
 }
 
-/// The banner shown over the workbench while forks are not dismissed.
+/// The banner shown over the workbench while forks or federation warnings are
+/// active.
 pub struct ForkBanner<B: Backend> {
     backend: Rc<B>,
     forks: Vec<ForkItem>,
-    /// Workspace names, for saying where a fork is.
+    warnings: Vec<FederationWarningItem>,
+    /// Workspace names, for saying where a fork or warning is.
     names: BTreeMap<ItemId, SharedString>,
 }
 
@@ -137,6 +162,7 @@ impl<B: Backend> ForkBanner<B> {
         let mut banner = Self {
             backend,
             forks: Vec::new(),
+            warnings: Vec::new(),
             names: BTreeMap::new(),
         };
         banner.refresh(cx);
@@ -149,12 +175,19 @@ impl<B: Backend> ForkBanner<B> {
         &self.forks
     }
 
-    /// Reads the forks and workspace names again.
+    /// Reads the forks, federation warnings, and workspace names again.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         let reply = self.backend.forks();
         settle(self, cx, reply, |this, result, cx| {
             if let Ok(forks) = result {
                 this.forks = forks;
+                cx.notify();
+            }
+        });
+        let reply = self.backend.federation_warnings();
+        settle(self, cx, reply, |this, result, cx| {
+            if let Ok(warnings) = result {
+                this.warnings = warnings;
                 cx.notify();
             }
         });
@@ -258,52 +291,191 @@ impl<B: Backend> ForkBanner<B> {
             this.refresh(cx);
         });
     }
+
+    fn review_warnings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.entity().downgrade();
+        let warnings = self.warnings.clone();
+        let names = self.names.clone();
+        window.open_dialog(
+            cx,
+            protected_dialog(move |dialog, _, cx| {
+                let muted = safe_colors(cx).muted_foreground;
+                let items = warnings.iter().enumerate().map(|(index, warning)| {
+                    let place = match names.get(&warning.workspace) {
+                        Some(name) => tr_with("forks.workspace", &[("name", name)]),
+                        None => tr("forks.unknown_workspace"),
+                    };
+                    let detail = if warning.warning_kind == "stale_branch" {
+                        tr("federation_warnings.stale_branch_detail")
+                    } else {
+                        SharedString::from(warning.detail.clone())
+                    };
+                    let this = this.clone();
+                    let ws = warning.workspace;
+                    let kind = warning.warning_kind.clone();
+                    v_flex()
+                        .gap_1()
+                        .child(Label::new(place).font_weight(FontWeight::SEMIBOLD))
+                        .child(Label::new(detail).text_sm().text_color(muted))
+                        .child(
+                            h_flex().justify_end().child(
+                                safe_button(
+                                    Button::new(SharedString::from(format!(
+                                        "federation-warning-dismiss-{index}"
+                                    ))),
+                                    SafeButton::Secondary,
+                                    cx,
+                                )
+                                .small()
+                                .label(tr("federation_warnings.dismiss"))
+                                .on_click(move |_, window, cx| {
+                                    let kind = kind.clone();
+                                    this.update(cx, |banner, cx| {
+                                        banner.dismiss_warning(ws, &kind, window, cx)
+                                    })
+                                    .ok();
+                                }),
+                            ),
+                        )
+                });
+                dialog.title(tr("federation_warnings.dialog_title")).child(
+                    protected_surface(true, cx).child(
+                        v_flex()
+                            .gap_4()
+                            .child(Label::new(tr("federation_warnings.dialog_text")).text_sm())
+                            .children(items),
+                    ),
+                )
+            }),
+        );
+    }
+
+    fn dismiss_warning(
+        &mut self,
+        workspace: ItemId,
+        warning_kind: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.close_dialog(cx);
+        let reply = self
+            .backend
+            .dismiss_federation_warning(workspace, warning_kind);
+        settle_in(self, window, cx, reply, |this, result, window, cx| {
+            if let Err(error) = result {
+                window.push_notification(error, cx);
+            }
+            this.refresh(cx);
+        });
+    }
 }
 
 impl<B: Backend> Render for ForkBanner<B> {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.forks.is_empty() {
+        if self.forks.is_empty() && self.warnings.is_empty() {
             return div().id("forks").into_any_element();
         }
         // A protected part (themes section 8): drawn in colors and a face
         // that themes cannot change, and painted after everything around it,
         // so that no part a theme positions can cover it.
         let colors = safe_colors(cx);
-        let banner = protected_surface(false, cx)
-            .id("forks")
-            .test_support()
-            .w_full()
-            .p_2()
-            .gap_2()
-            .flex()
-            .flex_row()
-            .items_center()
-            .border_1()
-            .border_color(colors.danger)
-            .child(
-                gpui_kit::component::Icon::new(gpui_kit::component::IconName::TriangleAlert)
-                    .text_color(colors.danger),
-            )
-            .child(
-                div()
-                    .id("fork-alert")
-                    .role(Role::Alert)
-                    .flex_1()
-                    .min_w_0()
+        let mut stack = v_flex().id("forks").test_support().w_full();
+        if !self.forks.is_empty() {
+            stack = stack.child(
+                protected_surface(false, cx)
+                    .w_full()
+                    .p_2()
+                    .gap_2()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .border_1()
+                    .border_color(colors.danger)
                     .child(
-                        v_flex()
+                        gpui_kit::component::Icon::new(
+                            gpui_kit::component::IconName::TriangleAlert,
+                        )
+                        .text_color(colors.danger),
+                    )
+                    .child(
+                        div()
+                            .id("fork-alert")
+                            .role(Role::Alert)
+                            .flex_1()
+                            .min_w_0()
                             .child(
-                                safe_text(tr("forks.banner_title"), SafeTone::Danger, cx)
-                                    .font_weight(FontWeight::SEMIBOLD),
-                            )
-                            .child(safe_text(tr("forks.banner_text"), SafeTone::Normal, cx)),
+                                v_flex()
+                                    .child(
+                                        safe_text(tr("forks.banner_title"), SafeTone::Danger, cx)
+                                            .font_weight(FontWeight::SEMIBOLD),
+                                    )
+                                    .child(safe_text(
+                                        tr("forks.banner_text"),
+                                        SafeTone::Normal,
+                                        cx,
+                                    )),
+                            ),
+                    )
+                    .child(
+                        safe_button(Button::new("fork-review"), SafeButton::Primary, cx)
+                            .label(tr("forks.review"))
+                            .on_click(cx.listener(|this, _, window, cx| this.review(window, cx))),
                     ),
-            )
-            .child(
-                safe_button(Button::new("fork-review"), SafeButton::Primary, cx)
-                    .label(tr("forks.review"))
-                    .on_click(cx.listener(|this, _, window, cx| this.review(window, cx))),
             );
-        deferred(banner).with_priority(1).into_any_element()
+        }
+        if !self.warnings.is_empty() {
+            stack = stack.child(
+                protected_surface(false, cx)
+                    .w_full()
+                    .p_2()
+                    .gap_2()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .border_1()
+                    .border_color(colors.warning)
+                    .child(
+                        gpui_kit::component::Icon::new(
+                            gpui_kit::component::IconName::TriangleAlert,
+                        )
+                        .text_color(colors.warning),
+                    )
+                    .child(
+                        div()
+                            .id("federation-warning-alert")
+                            .role(Role::Alert)
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                v_flex()
+                                    .child(
+                                        safe_text(
+                                            tr("federation_warnings.banner_title"),
+                                            SafeTone::Normal,
+                                            cx,
+                                        )
+                                        .font_weight(FontWeight::SEMIBOLD),
+                                    )
+                                    .child(safe_text(
+                                        tr("federation_warnings.banner_text"),
+                                        SafeTone::Muted,
+                                        cx,
+                                    )),
+                            ),
+                    )
+                    .child(
+                        safe_button(
+                            Button::new("federation-warning-review"),
+                            SafeButton::Secondary,
+                            cx,
+                        )
+                        .label(tr("forks.review"))
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.review_warnings(window, cx)),
+                        ),
+                    ),
+            );
+        }
+        deferred(stack).with_priority(1).into_any_element()
     }
 }

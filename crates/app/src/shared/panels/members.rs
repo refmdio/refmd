@@ -63,78 +63,11 @@ pub(crate) enum HandleAvailability {
 
 /// Whether `raw` is a valid federated handle localpart (the part between `@`
 /// and `:` in `@localpart:server`).
-pub(crate) fn is_valid_handle_localpart(raw: &str) -> bool {
-    let localpart = raw.trim().to_ascii_lowercase();
-    const RESERVED: [&str; 12] = [
-        "admin",
-        "administrator",
-        "root",
-        "system",
-        "support",
-        "security",
-        "postmaster",
-        "hostmaster",
-        "abuse",
-        "noreply",
-        "refmd",
-        "federation",
-    ];
-    !localpart.is_empty()
-        && localpart.len() <= 64
-        && localpart
-            .bytes()
-            .next()
-            .is_some_and(|b| b.is_ascii_alphanumeric())
-        && localpart
-            .bytes()
-            .last()
-            .is_some_and(|b| b.is_ascii_alphanumeric())
-        && localpart.bytes().all(|b| {
-            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-')
-        })
-        && !localpart.contains("..")
-        && !RESERVED.contains(&localpart.as_str())
-}
-
-/// Whether `address` looks like a canonical `@localpart:server` federated handle.
-fn is_federated_handle(address: &str) -> bool {
-    let lower = address.trim().to_ascii_lowercase();
-    let Some(rest) = lower.strip_prefix('@') else {
-        return false;
-    };
-    let Some((localpart, server)) = rest.split_once(':') else {
-        return false;
-    };
-    if !is_valid_handle_localpart(localpart) {
-        return false;
-    }
-    let (host, port_ok) = match server.rsplit_once(':') {
-        Some((h, p)) => (h, p.parse::<u16>().is_ok_and(|n| n > 0)),
-        None => (server, true),
-    };
-    if !port_ok || host.is_empty() || host.len() > 253 || host.contains("..") {
-        return false;
-    }
-    let mut count = 0usize;
-    for label in host.split('.') {
-        count += 1;
-        if label.is_empty()
-            || label.len() > 63
-            || label.starts_with('-')
-            || label.ends_with('-')
-            || !label
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-        {
-            return false;
-        }
-    }
-    count >= 2 || host == "localhost"
-}
+pub(crate) use refmd_model::is_valid_handle_localpart_input as is_valid_handle_localpart;
 
 /// Whether `address` looks like an email address or a federated `@user:server` handle.
 fn is_address(address: &str) -> bool {
-    if is_federated_handle(address) {
+    if refmd_model::is_federated_handle(address) {
         return true;
     }
     match address.split_once('@') {

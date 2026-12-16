@@ -133,38 +133,8 @@ impl AccountView {
             }
             AnyObject::ScopedKeysDeliveryV2(delivery) => {
                 let log = self.log.as_ref().ok_or(Rejection::Pending)?;
-                let content = &delivery.tbs;
-                if content.context.account != self.account {
-                    return Err(Rejection::Invalid);
-                }
-                if content.account_sequence > log.sequence() {
-                    return Err(Rejection::Pending);
-                }
-                let sender = log
-                    .valid_certificate(&content.sender_certificate)
-                    .ok_or(Rejection::Forbidden)?;
-                if log
-                    .certificate_at(&content.sender_certificate, content.account_sequence)
-                    .is_none()
-                {
-                    return Err(Rejection::Forbidden);
-                }
-                if !matches!(sender.kind, crate::account::DeviceKind::Full) {
-                    return Err(Rejection::Forbidden);
-                }
-                let recipient = log
-                    .valid_certificate(&content.context.device_certificate)
-                    .ok_or(Rejection::Forbidden)?;
-                if recipient.device != content.context.device {
-                    return Err(Rejection::Invalid);
-                }
-                crate::wire::ops::verify_signed(
-                    &sender.signing_key,
-                    crate::wire::label::signature::SCOPED_KEYS_V2,
-                    delivery,
-                )
-                .map_err(|_| Rejection::Invalid)?;
-                summary.signer_certificate = Some(content.sender_certificate);
+                crate::federation::accept_scoped_keys_delivery_v2(log, delivery)?;
+                summary.signer_certificate = Some(delivery.tbs.sender_certificate);
             }
             _ => return Err(Rejection::Invalid),
         }

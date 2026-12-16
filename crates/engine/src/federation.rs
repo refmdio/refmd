@@ -58,6 +58,11 @@ impl InviteTarget {
     }
 }
 
+/// Warning kind recorded when a v2 workspace receives changes signed against a
+/// stale authorization branch predating a local member removal or device
+/// revocation.
+pub const STALE_BRANCH_WARNING: &str = "stale_branch";
+
 /// A persisted federation warning for a workspace (e.g., eclipse / stale-branch
 /// edits received after a local member removal or device revocation).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -600,7 +605,38 @@ impl Engine {
         Ok(rows)
     }
 
-    /// Clears a federation warning after the workspace converges.
+    /// Lists active federation warnings across all workspaces, newest first.
+    pub fn all_eclipse_warnings(&self) -> Result<Vec<FederationWarning>, Error> {
+        let mut stmt = self.store().connection().prepare(
+            "SELECT workspace, warning_kind, detail, recorded_at FROM federation_warnings
+             ORDER BY recorded_at DESC",
+        )?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, Vec<u8>>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, i64>(3)? as u64,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut warnings = Vec::with_capacity(rows.len());
+        for (ws_bytes, warning_kind, detail, recorded_at) in rows {
+            if let Ok(arr) = <[u8; 16]>::try_from(ws_bytes.as_slice()) {
+                warnings.push(FederationWarning {
+                    workspace: Id(arr),
+                    warning_kind,
+                    detail,
+                    recorded_at,
+                });
+            }
+        }
+        Ok(warnings)
+    }
+
+    /// Clears a federation warning after the workspace converges or the user
+    /// dismisses it.
     pub fn clear_eclipse_warning(
         &mut self,
         workspace: Id,
@@ -610,6 +646,56 @@ impl Engine {
             "DELETE FROM federation_warnings WHERE workspace = ?1 AND warning_kind = ?2",
             params![workspace.0.as_slice(), warning_kind],
         )?;
+        Ok(())
+    }
+
+    /// Checks whether `incoming_frontier` fails to causally include a locally
+    /// accepted `RemoveMember` or `ReplaceWorkspaceKey(DeviceRevoked)` entry
+    /// (A4 eclipse / stale-branch detection) and persists a warning if so.
+    pub(crate) fn check_stale_branch_on_ingest(
+        &mut self,
+        workspace: Id,
+        incoming_frontier: &AuthorizationRefV2,
+        recorded_at: u64,
+        changes: &mut crate::Changes,
+    ) -> Result<(), Error> {
+        let stale = self
+            .workspace_mut(&workspace)
+            .filter(|v| v.is_v2())
+            .and_then(|v| v.is_stale_branch_change(incoming_frontier).ok())
+            .unwrap_or(false);
+        if stale {
+            self.record_eclipse_warning(
+                workspace,
+                STALE_BRANCH_WARNING,
+                "received changes from a branch that predates a member removal or device revocation",
+                recorded_at,
+            )?;
+            changes.workspaces.insert(workspace);
+        }
+        Ok(())
+    }
+
+    /// Clears any persisted stale-branch warning once the workspace's
+    /// authorization DAG converges to a single head and no longer requires key
+    /// replacement.
+    pub(crate) fn clear_stale_branch_if_converged(
+        &mut self,
+        workspace: Id,
+        changes: &mut crate::Changes,
+    ) -> Result<(), Error> {
+        let converged = self.workspace(&workspace).is_some_and(|v| {
+            v.is_v2() && v.dag().all_heads().len() == 1 && !v.current_state().needs_key_replacement
+        });
+        if converged {
+            let deleted = self.store_mut().connection().execute(
+                "DELETE FROM federation_warnings WHERE workspace = ?1 AND warning_kind = ?2",
+                params![workspace.0.as_slice(), STALE_BRANCH_WARNING],
+            )?;
+            if deleted > 0 {
+                changes.workspaces.insert(workspace);
+            }
+        }
         Ok(())
     }
 
@@ -710,5 +796,186 @@ mod tests {
         assert_eq!(warnings[0].warning_kind, "stale_branch");
         engine.clear_eclipse_warning(ws, "stale_branch").unwrap();
         assert!(engine.eclipse_warnings(ws).unwrap().is_empty());
+    }
+
+    #[test]
+    fn v2_trash_restore_and_purge_emit_and_propagate_persistent_events() {
+        use crate::document::KIND_MARKDOWN;
+        use crate::testing::LocalServer;
+
+        let mut server = LocalServer::default();
+        let mut alice =
+            Engine::open(Store::open_in_memory(&DatabaseKey::generate().unwrap()).unwrap())
+                .unwrap();
+        let mut bob =
+            Engine::open(Store::open_in_memory(&DatabaseKey::generate().unwrap()).unwrap())
+                .unwrap();
+
+        alice.set_server_dag_v2(true).unwrap();
+        bob.set_server_dag_v2(true).unwrap();
+        let _ = alice.create_account(1).unwrap();
+        let _ = bob.create_account(1).unwrap();
+        server.sync(&mut alice).unwrap();
+        server.sync(&mut bob).unwrap();
+
+        let bob_acct = bob.account().unwrap().unwrap();
+        for rec in server.account_records(bob_acct) {
+            alice.add_account_record(bob_acct, &rec).unwrap();
+        }
+        let alice_acct = alice.account().unwrap().unwrap();
+        for rec in server.account_records(alice_acct) {
+            bob.add_account_record(alice_acct, &rec).unwrap();
+        }
+
+        let ws = alice.create_workspace("Fed Trash", 2).unwrap();
+        server.sync(&mut alice).unwrap();
+        alice
+            .add_member_by_address(ws, bob_acct, "bob@example.com", Id::OWNER_ROLE, 3)
+            .unwrap();
+        server.sync(&mut alice).unwrap();
+        server.sync(&mut bob).unwrap();
+
+        let doc = alice
+            .create_document(ws, KIND_MARKDOWN, "Notes", None, 4)
+            .unwrap();
+        server.sync(&mut alice).unwrap();
+        server.sync(&mut bob).unwrap();
+        assert!(
+            bob.all_documents(ws)
+                .unwrap()
+                .iter()
+                .any(|d| d.resource == doc)
+        );
+
+        // Trash emits a persistent ResourceTrashEvent(Trash) that syncs to Bob.
+        alice.trash_document(ws, doc, 5).unwrap();
+        server.sync(&mut alice).unwrap();
+        server.sync(&mut bob).unwrap();
+        assert!(
+            !bob.workspace(&ws)
+                .unwrap()
+                .trash_event_heads(&doc)
+                .is_empty()
+        );
+        assert!(
+            bob.trashed_documents(ws)
+                .unwrap()
+                .iter()
+                .any(|d| d.resource == doc)
+        );
+
+        // Restore chains onto the Trash event's causal head.
+        let trash_heads = alice.workspace(&ws).unwrap().trash_event_heads(&doc);
+        alice.restore_document(ws, doc, 6).unwrap();
+        server.sync(&mut alice).unwrap();
+        server.sync(&mut bob).unwrap();
+        let restore_heads = bob.workspace(&ws).unwrap().trash_event_heads(&doc);
+        assert_ne!(restore_heads, trash_heads);
+        assert!(bob.trashed_documents(ws).unwrap().is_empty());
+
+        // Trash again and purge: ResourcePurgeTombstone propagates to Bob and
+        // immediately forgets the purged document locally.
+        alice.trash_document(ws, doc, 7).unwrap();
+        server.sync(&mut alice).unwrap();
+        alice.purge_document(ws, doc).unwrap();
+        server.sync(&mut alice).unwrap();
+        server.sync(&mut bob).unwrap();
+
+        assert!(bob.workspace(&ws).unwrap().is_resource_purged(&doc));
+        assert!(
+            !bob.all_documents(ws)
+                .unwrap()
+                .iter()
+                .any(|d| d.resource == doc),
+            "Bob must forget the document upon ingesting ResourcePurgeTombstone"
+        );
+    }
+
+    #[test]
+    fn v2_stale_branch_change_records_and_clears_eclipse_warning() {
+        use crate::document::KIND_MARKDOWN;
+        use crate::members::Intent;
+        use crate::testing::LocalServer;
+
+        let mut server = LocalServer::default();
+        let mut alice =
+            Engine::open(Store::open_in_memory(&DatabaseKey::generate().unwrap()).unwrap())
+                .unwrap();
+        let mut bob =
+            Engine::open(Store::open_in_memory(&DatabaseKey::generate().unwrap()).unwrap())
+                .unwrap();
+        let mut carol =
+            Engine::open(Store::open_in_memory(&DatabaseKey::generate().unwrap()).unwrap())
+                .unwrap();
+
+        alice.set_server_dag_v2(true).unwrap();
+        bob.set_server_dag_v2(true).unwrap();
+        carol.set_server_dag_v2(true).unwrap();
+        let _ = alice.create_account(1).unwrap();
+        let _ = bob.create_account(1).unwrap();
+        let _ = carol.create_account(1).unwrap();
+        server.sync(&mut alice).unwrap();
+        server.sync(&mut bob).unwrap();
+        server.sync(&mut carol).unwrap();
+
+        let alice_acct = alice.account().unwrap().unwrap();
+        let bob_acct = bob.account().unwrap().unwrap();
+        let carol_acct = carol.account().unwrap().unwrap();
+        for acct in [alice_acct, bob_acct, carol_acct] {
+            for rec in server.account_records(acct) {
+                alice.add_account_record(acct, &rec).unwrap();
+                bob.add_account_record(acct, &rec).unwrap();
+                carol.add_account_record(acct, &rec).unwrap();
+            }
+        }
+
+        let ws = alice.create_workspace("Eclipse Test", 2).unwrap();
+        server.sync(&mut alice).unwrap();
+        alice
+            .add_member_by_address(ws, bob_acct, "bob@example.com", Id::OWNER_ROLE, 3)
+            .unwrap();
+        server.sync(&mut alice).unwrap();
+        alice
+            .add_member_by_address(ws, carol_acct, "carol@example.com", Id::OWNER_ROLE, 4)
+            .unwrap();
+        server.sync(&mut alice).unwrap();
+        let doc = alice
+            .create_document(ws, KIND_MARKDOWN, "Doc", None, 5)
+            .unwrap();
+        server.sync(&mut alice).unwrap();
+        server.sync(&mut bob).unwrap();
+        server.sync(&mut carol).unwrap();
+
+        // Carol edits offline BEFORE learning Bob was removed (stale branch).
+        carol
+            .edit_document(ws, doc, 6, |d| {
+                d.replace_body("offline edit")?;
+                Ok(())
+            })
+            .unwrap();
+
+        // Alice removes Bob (and auto-rotates keys) and syncs with the server.
+        alice
+            .change_members(ws, Intent::RemoveMember { account: bob_acct }, 7)
+            .unwrap();
+        server.sync(&mut alice).unwrap();
+        assert!(alice.eclipse_warnings(ws).unwrap().is_empty());
+
+        // Now Carol reconnects and submits her stale-branch UpdateBatchV2; Alice ingests it.
+        server.sync(&mut carol).unwrap();
+        server.sync(&mut alice).unwrap();
+
+        let warnings = alice.eclipse_warnings(ws).unwrap();
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0].warning_kind, STALE_BRANCH_WARNING);
+        assert_eq!(alice.all_eclipse_warnings().unwrap().len(), 1);
+
+        // Once a new DAG entry converges on the single head (and keys are clean),
+        // the stale-branch warning clears automatically.
+        let mut settings = alice.workspace_settings(ws).unwrap();
+        settings.name = "Eclipse Converged".to_owned();
+        alice.change_workspace_settings(ws, &settings, 10).unwrap();
+        server.sync(&mut alice).unwrap();
+        assert!(alice.eclipse_warnings(ws).unwrap().is_empty());
     }
 }

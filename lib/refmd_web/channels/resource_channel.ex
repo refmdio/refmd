@@ -30,6 +30,7 @@ defmodule RefmdWeb.ResourceChannel do
          true <- entitled?(socket, workspace, resource),
          :ok <- RefmdWeb.ChannelLimits.admit(socket, :joined) do
       Phoenix.PubSub.subscribe(Refmd.PubSub, Scopes.topic(:workspace, workspace))
+      Phoenix.PubSub.subscribe(Refmd.PubSub, Refmd.Federation.Presence.topic(workspace, resource))
 
       socket =
         socket
@@ -75,6 +76,11 @@ defmodule RefmdWeb.ResourceChannel do
   def handle_in(_event, _payload, socket), do: {:noreply, socket}
 
   @impl true
+  def handle_info({:federated_presence, bytes}, socket) do
+    push(socket, "presence", {:binary, bytes})
+    {:noreply, socket}
+  end
+
   def handle_info({:stored, entries}, socket) do
     {workspace, resource} = socket.assigns.presence
     ScopeStream.check_revoked(socket, entries, fn -> entitled?(socket, workspace, resource) end)

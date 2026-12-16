@@ -141,14 +141,11 @@ defmodule RefmdWeb.DbscController do
   end
 
   defp require_same_origin(conn, _opts) do
-    case get_req_header(conn, "sec-fetch-site") do
-      [] ->
+    case RefmdWeb.Plugs.ApiCsrf.verify_same_origin(conn, allow_none: true, check_origin: false) do
+      :ok ->
         conn
 
-      [site] when site in ["same-origin", "none"] ->
-        conn
-
-      _ ->
+      {:error, :cross_origin} ->
         conn
         |> put_resp_header("cache-control", "no-store")
         |> put_status(:forbidden)

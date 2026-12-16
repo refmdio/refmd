@@ -305,6 +305,29 @@ pub(super) async fn answer(call: Call, tab_changes: &mut TabChanges) -> Result<R
             tab_changes.account();
             Ok(reply)
         }
+        Call::FederationWarnings => with_engine(|engine| {
+            Ok(engine
+                .all_eclipse_warnings()?
+                .into_iter()
+                .map(|w| refmd_web_api::FederationWarning {
+                    workspace: encode_id(&w.workspace),
+                    warning_kind: w.warning_kind,
+                    detail: w.detail,
+                    recorded_at: w.recorded_at,
+                })
+                .collect())
+        })
+        .map(|warnings| Reply::FederationWarnings { warnings }),
+        Call::DismissFederationWarning {
+            workspace,
+            warning_kind,
+        } => {
+            let ws_key = workspace.clone();
+            let ws_id = id(&workspace)?;
+            let reply = change(|engine| engine.clear_eclipse_warning(ws_id, &warning_kind))?;
+            tab_changes.workspace(ws_key);
+            Ok(reply)
+        }
         Call::TrashedDocuments { workspace } => {
             let workspace = id(&workspace)?;
             with_engine(|engine| engine.trashed_documents(workspace)).map(documents)

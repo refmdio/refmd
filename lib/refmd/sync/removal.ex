@@ -18,6 +18,8 @@ defmodule Refmd.Sync.Removal do
   alias Refmd.Repo
   alias Refmd.Sync.{Codec, ObjectType, Objects, Scopes}
 
+  require ObjectType
+
   @doc """
   The removal of `account` from `workspace` after position `cursor`, as
   `{entries, accounts}`: an encoded `ObjectBatch` of the entries, and the
@@ -77,7 +79,8 @@ defmodule Refmd.Sync.Removal do
          accounts
        ) do
     case Objects.apply_workspace_object(view, type, bytes, accounts) do
-      {:ok, next_view} when type in [16, 32] ->
+      {:ok, next_view}
+      when type in [ObjectType.authorization_entry(), ObjectType.authorization_entry_v2()] ->
         after_apply(
           {next_view, member?, tail},
           account,

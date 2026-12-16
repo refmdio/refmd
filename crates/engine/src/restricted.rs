@@ -629,16 +629,8 @@ impl Engine {
                     let Some(log) = self.account_log(&account) else {
                         continue;
                     };
-                    if delivery.tbs.account_sequence > log.sequence() {
-                        continue;
-                    }
-                    let Some(sender) = log
-                        .certificate_at(
-                            &delivery.tbs.sender_certificate,
-                            delivery.tbs.account_sequence,
-                        )
-                        .filter(|cert| matches!(cert.kind, DeviceKind::Full))
-                        .cloned()
+                    let Ok(sender) =
+                        refmd_protocol::federation::accept_scoped_keys_delivery_v2(log, delivery)
                     else {
                         continue;
                     };

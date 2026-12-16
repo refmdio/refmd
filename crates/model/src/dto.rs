@@ -415,12 +415,12 @@ pub enum Start {
     /// browser.
     OtherDevice,
     /// The session is open. Unless `enrolled`, this browser waits to be
-    /// added to the account ([`WorkerMessage::Enrollment`]).
+    /// added to the account (signaled by the worker's `Enrollment` message).
     Open { account: String, enrolled: bool },
     /// Another tab of this browser has the store open.
     OpenElsewhere,
     /// This browser's data of the account was written by an incompatible
-    /// version of RefMD; [`Call::RemoveLocalData`] removes it.
+    /// version of RefMD; the worker's `RemoveLocalData` call removes it.
     Incompatible { account: String },
 }
 
@@ -485,6 +485,17 @@ pub enum ForkEvidence {
     OtherHistory,
     ConflictingObject,
     SecondRecord,
+}
+
+/// A persisted federation security warning for a workspace (for example,
+/// stale-branch / eclipse edits predating a member removal or device
+/// revocation).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FederationWarning {
+    pub workspace: String,
+    pub warning_kind: String,
+    pub detail: String,
+    pub recorded_at: u64,
 }
 
 /// A search result.

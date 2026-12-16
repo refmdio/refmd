@@ -24,6 +24,7 @@ pub struct PublicationDraft {
 }
 
 /// A publication ready to send.
+#[cfg(test)]
 pub struct Publication {
     pub title: String,
     pub markdown: String,

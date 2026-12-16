@@ -11,9 +11,7 @@
 
 use std::collections::BTreeSet;
 
-use refmd_protocol::authorization::{
-    Permission, Permissions, PrivateSettings, RoleDefinition, WorkspaceSettings,
-};
+use refmd_protocol::authorization::{Permission, Permissions, PrivateSettings};
 use refmd_protocol::content::Coverage;
 use refmd_protocol::federation::{
     AuthorizationEntryContentV2, AuthorizationEntryV2, AuthorizationRefV2, ContentHeaderV2,
@@ -2008,8 +2006,7 @@ impl Engine {
             _ => None,
         };
         let pending_role = match intent {
-            crate::members::Intent::ChangeRole { role }
-            | crate::members::Intent::DefineRole { role } => {
+            crate::members::Intent::ChangeRole { role } => {
                 Some((role, self.pending_role_raw(workspace, role)?))
             }
             _ => None,
@@ -2642,10 +2639,6 @@ impl Engine {
         Ok(())
     }
 }
-
-/// Suppresses unused import warnings for shared re-exports used across v1/v2 callers.
-#[allow(dead_code)]
-fn _keep_types(_: Option<(Permission, RoleDefinition, WorkspaceSettings)>) {}
 
 #[cfg(test)]
 mod tests {

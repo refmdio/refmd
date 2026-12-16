@@ -238,6 +238,28 @@ impl<T: Transport> Backend for WebBackend<T> {
         })
     }
 
+    fn federation_warnings(&self) -> Reply<Vec<crate::shared::forks::FederationWarningItem>> {
+        if self.is_guest() {
+            return Box::pin(futures::future::ready(Ok(Vec::new())));
+        }
+        self.ask(Call::FederationWarnings, |answer| match answer {
+            Answer::FederationWarnings { warnings } => Some(
+                warnings
+                    .iter()
+                    .filter_map(crate::shared::forks::FederationWarningItem::from_web)
+                    .collect(),
+            ),
+            _ => None,
+        })
+    }
+
+    fn dismiss_federation_warning(&self, workspace: ItemId, warning_kind: &str) -> Reply<()> {
+        self.done(Call::DismissFederationWarning {
+            workspace: workspace.encode(),
+            warning_kind: warning_kind.to_owned(),
+        })
+    }
+
     fn trash(&self, workspace: ItemId, resource: ItemId) -> Reply<()> {
         self.done(Call::TrashDocument {
             workspace: workspace.encode(),

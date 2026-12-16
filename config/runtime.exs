@@ -220,79 +220,18 @@ if config_env() == :prod and
   #   is set, loopback and RFC 1918 / RFC 6598 / RFC 4193 private networks are
   #   trusted (never arbitrary public IPs).
   # - When neither is set, no proxy headers are trusted (fail-closed).
-  loopback_cidrs = ["127.0.0.0/8", "::1/128"]
-
-  private_cidrs = [
-    "127.0.0.0/8",
-    "::1/128",
-    "10.0.0.0/8",
-    "172.16.0.0/12",
-    "192.168.0.0/16",
-    "100.64.0.0/10",
-    "fc00::/7"
-  ]
-
-  expand_proxy_entry = fn entry ->
-    case String.downcase(entry) do
-      "loopback" ->
-        loopback_cidrs
-
-      "private" ->
-        private_cidrs
-
-      _ ->
-        if String.contains?(entry, "/") do
-          [entry]
-        else
-          cleaned = entry |> String.trim_leading("[") |> String.trim_trailing("]")
-
-          case :inet.parse_strict_address(String.to_charlist(cleaned)) do
-            {:ok, {0, 0, 0, 0, 0, 0xFFFF, high, low}} ->
-              ipv4 =
-                {Bitwise.bsr(high, 8), Bitwise.band(high, 0xFF), Bitwise.bsr(low, 8),
-                 Bitwise.band(low, 0xFF)}
-
-              ["#{:inet.ntoa(ipv4)}/32"]
-
-            {:ok, {_a, _b, _c, _d} = ipv4} ->
-              ["#{:inet.ntoa(ipv4)}/32"]
-
-            {:ok, ipv6} ->
-              ["#{:inet.ntoa(ipv6)}/128"]
-
-            {:error, _} ->
-              raise ArgumentError, "invalid REFMD_TRUSTED_PROXIES entry #{inspect(entry)}"
-          end
-        end
-    end
-  end
-
   behind_proxy? = System.get_env("REFMD_BEHIND_PROXY") in ~w(true 1)
 
   trusted_proxies =
     case System.get_env("REFMD_TRUSTED_PROXIES") do
       raw when is_binary(raw) and raw != "" ->
-        cidrs =
-          raw
-          |> String.split(",", trim: true)
-          |> Enum.map(&String.trim/1)
-          |> Enum.reject(&(&1 == ""))
-          |> Enum.flat_map(expand_proxy_entry)
-          |> Enum.uniq()
-
-        # Validate every CIDR at boot (fail-fast rather than 500 per request).
-        if Code.ensure_loaded?(Attesto.IPAddress) do
-          _ = Attesto.IPAddress.parse_cidrs!(cidrs)
-        end
-
-        cidrs
+        RefmdWeb.Plugs.TrustedProxy.parse_env(raw)
 
       _ ->
-        if behind_proxy?, do: private_cidrs, else: []
+        if behind_proxy?, do: RefmdWeb.Plugs.TrustedProxy.private_cidrs(), else: []
     end
 
   config :refmd, :trusted_proxies, trusted_proxies
-  config :refmd, :behind_proxy, trusted_proxies != []
 
   # The OAuth authorization server signs access tokens with an ML-DSA-87 key,
   # given as an RFC 9964 private AKP JWK (see `mix refmd.gen.oauth_key`).

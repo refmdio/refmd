@@ -577,6 +577,7 @@ impl Engine {
     /// positions still move the scope's cursor, so that they are not
     /// delivered again, and the device setting `skipped-objects` counts them.
     /// Returns the changes and how many objects were skipped.
+    #[cfg(test)]
     pub fn ingest_bytes(&mut self, scope: Scope, bytes: &[u8]) -> Result<(Changes, usize), Error> {
         let (batch, skipped) = decode_batch(bytes)?;
         self.ingest_decoded_batch(scope, &batch, &skipped)
@@ -644,6 +645,15 @@ impl Engine {
             .retain(|(in_workspace, _), _| *in_workspace != workspace);
         self.snapshot_candidates
             .retain(|(in_workspace, _)| *in_workspace != workspace);
+    }
+
+    /// Evicts a purged document from any active batch write-back buffer and
+    /// pending snapshot-candidate set so it cannot be resurrected on batch commit.
+    pub(crate) fn evict_document_batch_state(&mut self, workspace: Id, resource: Id) {
+        if let Some(batch) = self.batch_documents.as_mut() {
+            batch.remove(&(workspace, resource));
+        }
+        self.snapshot_candidates.remove(&(workspace, resource));
     }
 
     /// Stores and evaluates objects of one resource of a workspace that the
@@ -995,7 +1005,18 @@ impl Engine {
             Ok(AnyObject::AuthorizationEntry(_)) => {
                 changes.workspaces.insert(workspace);
             }
-            Ok(AnyObject::AuthorizationEntryV2(_)) => {
+            Ok(AnyObject::AuthorizationEntryV2(entry)) => {
+                let entry_hash = refmd_protocol::federation::authorization_entry_hash_v2(&entry);
+                let frontier = refmd_protocol::federation::AuthorizationRefV2 {
+                    heads: vec![entry_hash],
+                };
+                self.check_stale_branch_on_ingest(
+                    workspace,
+                    &frontier,
+                    entry.tbs.created,
+                    changes,
+                )?;
+                self.clear_stale_branch_if_converged(workspace, changes)?;
                 changes.workspaces.insert(workspace);
             }
             Ok(AnyObject::CommentEvent(event)) => {
@@ -1004,6 +1025,12 @@ impl Engine {
                     .insert((workspace, event.tbs.header.resource));
             }
             Ok(AnyObject::CommentEventV2(event)) => {
+                self.check_stale_branch_on_ingest(
+                    workspace,
+                    &event.tbs.header.signer.authorization,
+                    0,
+                    changes,
+                )?;
                 changes
                     .documents
                     .insert((workspace, event.tbs.header.resource));
@@ -1036,6 +1063,12 @@ impl Engine {
                 }
             }
             Ok(AnyObject::ResourceKeysV2(keys)) => {
+                self.check_stale_branch_on_ingest(
+                    workspace,
+                    &keys.batch.tbs.signer.authorization,
+                    0,
+                    changes,
+                )?;
                 if self
                     .load_workspace_key_v2(workspace, keys.batch.tbs.workspace_key_id)?
                     .is_none()
@@ -1068,6 +1101,12 @@ impl Engine {
             }
             Ok(AnyObject::UpdateBatchV2(batch)) => {
                 let resource = batch.tbs.header.resource;
+                self.check_stale_branch_on_ingest(
+                    workspace,
+                    &batch.tbs.header.signer.authorization,
+                    0,
+                    changes,
+                )?;
                 self.snapshot_candidates.insert((workspace, resource));
                 match self.receive_update_batch_v2(workspace, &batch)? {
                     Read::Imported => {
@@ -1089,6 +1128,12 @@ impl Engine {
             }
             Ok(AnyObject::SnapshotV2(snapshot)) => {
                 let resource = snapshot.tbs.header.resource;
+                self.check_stale_branch_on_ingest(
+                    workspace,
+                    &snapshot.tbs.header.signer.authorization,
+                    0,
+                    changes,
+                )?;
                 match self.receive_snapshot_v2(workspace, &snapshot)? {
                     Read::Imported => {
                         changes.documents.insert((workspace, resource));
@@ -1097,7 +1142,21 @@ impl Engine {
                     Read::NeedsKey => return Ok(Unread::NeedsKey),
                 }
             }
-            Ok(AnyObject::ResourceTrashEvent(_) | AnyObject::ResourcePurgeTombstone(_)) => {
+            Ok(AnyObject::ResourceTrashEvent(event)) => {
+                self.check_stale_branch_on_ingest(
+                    workspace,
+                    &event.tbs.signer.authorization,
+                    event.tbs.created,
+                    changes,
+                )?;
+                changes.documents.insert((workspace, event.tbs.resource));
+                changes.workspaces.insert(workspace);
+            }
+            Ok(AnyObject::ResourcePurgeTombstone(tombstone)) => {
+                self.forget_document(workspace, tombstone.tbs.resource)?;
+                changes
+                    .documents
+                    .insert((workspace, tombstone.tbs.resource));
                 changes.workspaces.insert(workspace);
             }
             _ => {}

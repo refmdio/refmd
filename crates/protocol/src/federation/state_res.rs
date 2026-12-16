@@ -819,7 +819,7 @@ impl AuthorizationDag {
         Ok(past)
     }
 
-    /// Resolves `frontier` without mutating the internal LRU cache (reusing any
+    /// Resolves `frontier` without mutating the internal cache (reusing any
     /// already-cached entry).
     pub(crate) fn resolve_readonly(
         &self,
@@ -1060,18 +1060,8 @@ impl AuthorizationDag {
         );
 
         // Compute maximal active workspace keys (antichain over key_parents / entry ancestry).
-        let mut superseded_wk = BTreeSet::new();
-        for key in state.workspace_keys.values() {
-            for p in &key.key_parents {
-                superseded_wk.insert(*p);
-            }
-        }
-        state.active_workspace_keys = state
-            .workspace_keys
-            .keys()
-            .copied()
-            .filter(|id| !superseded_wk.contains(id))
-            .collect();
+        state.active_workspace_keys =
+            maximal_key_ids(&state.workspace_keys, |key| &key.key_parents);
 
         // Universal single-dominating-key invariant (C5):
         // needs_key_replacement == false IFF |active_workspace_keys| == 1 AND
@@ -1114,18 +1104,7 @@ impl AuthorizationDag {
             };
 
         // Compute maximal active audit keys and universal audit dominance.
-        let mut superseded_ak = BTreeSet::new();
-        for key in state.audit_keys.values() {
-            for p in &key.key_parents {
-                superseded_ak.insert(*p);
-            }
-        }
-        state.active_audit_keys = state
-            .audit_keys
-            .keys()
-            .copied()
-            .filter(|id| !superseded_ak.contains(id))
-            .collect();
+        state.active_audit_keys = maximal_key_ids(&state.audit_keys, |key| &key.key_parents);
         state.audit_pending = if state.active_audit_keys.is_empty() {
             false
         } else if state.active_audit_keys.len() > 1 {
@@ -1391,22 +1370,12 @@ impl AuthorizationDag {
             if !can_assign_role(state, inviter_owner, inviter_perms, *role) {
                 return;
             }
-            let inviter_tier = if inviter_owner && *inviter_account == state.creator {
-                PowerTier {
-                    rank: 4,
-                    perm_count: 16,
-                }
-            } else if inviter_owner {
-                PowerTier {
-                    rank: 3,
-                    perm_count: 16,
-                }
-            } else {
-                PowerTier {
-                    rank: 2,
-                    perm_count: inviter_perms.bits().count_ones() as u8,
-                }
-            };
+            let inviter_tier = compute_power_tier(
+                true,
+                inviter_owner,
+                *inviter_account == state.creator,
+                inviter_perms,
+            );
             let seniority = *seniority_counter;
             *seniority_counter += 1;
             state.members.insert(
@@ -1640,7 +1609,7 @@ impl AuthorizationDag {
                 access_token,
                 invitee_name,
             } => {
-                let needed = share_level_permissions(*level);
+                let needed = crate::authorization::required_for_level(*level);
                 if !perms.includes(needed) || state.links.contains_key(link) {
                     false
                 } else {
@@ -1717,22 +1686,17 @@ impl AuthorizationDag {
                 if !full_device || state.workspace_keys.contains_key(key_id) {
                     false
                 } else {
+                    let active_wk_ids =
+                        maximal_key_ids(&state.workspace_keys, |wk| &wk.key_parents);
                     // For legacy v1 entries (linear epoch chain), automatically
                     // link `key_parents` to all currently maximal legacy keys so
                     // v1 epochs supersede their predecessor cleanly.
                     let effective_key_parents: Vec<Hash> =
                         if *is_legacy_key && key_parents.is_empty() {
-                            let mut sup = BTreeSet::new();
-                            for wk in state.workspace_keys.values() {
-                                for p in &wk.key_parents {
-                                    sup.insert(*p);
-                                }
-                            }
-                            state
-                                .workspace_keys
-                                .values()
-                                .filter(|wk| wk.is_legacy_v1 && !sup.contains(&wk.key_id))
-                                .map(|wk| wk.key_id)
+                            active_wk_ids
+                                .iter()
+                                .copied()
+                                .filter(|id| state.workspace_keys[id].is_legacy_v1)
                                 .collect()
                         } else {
                             key_parents.clone()
@@ -1756,18 +1720,9 @@ impl AuthorizationDag {
                             .is_some_and(|log| c.sequence <= log.sequence())
                     });
 
-                    // Compute currently maximal workspace keys to check whether
-                    // removals are already dominated or v2 already exists.
-                    let current_sup: BTreeSet<Hash> = state
-                        .workspace_keys
-                        .values()
-                        .flat_map(|wk| wk.key_parents.iter().copied())
-                        .collect();
-                    let current_active_entries: Vec<Hash> = state
-                        .workspace_keys
-                        .values()
-                        .filter(|wk| !current_sup.contains(&wk.key_id))
-                        .map(|wk| wk.entry_hash)
+                    let current_active_entries: Vec<Hash> = active_wk_ids
+                        .iter()
+                        .map(|id| state.workspace_keys[id].entry_hash)
                         .collect();
 
                     let reason_ok = match reason {
@@ -1811,11 +1766,10 @@ impl AuthorizationDag {
                             // chaining all active legacy v1 key(s).
                             let has_native_v2 =
                                 state.workspace_keys.values().any(|wk| !wk.is_legacy_v1);
-                            let active_legacy: BTreeSet<Hash> = state
-                                .workspace_keys
-                                .values()
-                                .filter(|wk| wk.is_legacy_v1 && !current_sup.contains(&wk.key_id))
-                                .map(|wk| wk.key_id)
+                            let active_legacy: BTreeSet<Hash> = active_wk_ids
+                                .iter()
+                                .copied()
+                                .filter(|id| state.workspace_keys[id].is_legacy_v1)
                                 .collect();
                             let provided: BTreeSet<Hash> =
                                 effective_key_parents.iter().copied().collect();
@@ -1891,16 +1845,8 @@ impl AuthorizationDag {
                 let effective_parents: Vec<Hash> =
                     if matches!(node.origin, NodeOrigin::LegacyV1 { .. }) && key_parents.is_empty()
                     {
-                        let sup: BTreeSet<Hash> = state
-                            .audit_keys
-                            .values()
-                            .flat_map(|ak| ak.key_parents.iter().copied())
-                            .collect();
-                        state
-                            .audit_keys
-                            .keys()
-                            .copied()
-                            .filter(|id| !sup.contains(id))
+                        maximal_key_ids(&state.audit_keys, |ak| &ak.key_parents)
+                            .into_iter()
                             .collect()
                     } else {
                         key_parents.clone()
@@ -2117,6 +2063,9 @@ impl AuthorizationDag {
         {
             return Err(DagError::WrongWorkspace);
         }
+        crate::authorization::check_senders(content)
+            .map_err(|_| DagError::InvalidMetadataSender)?;
+
         let log = accounts
             .account_log(&content.author_account)
             .ok_or(DagError::UnknownAccount(content.author_account))?;
@@ -2631,14 +2580,15 @@ fn can_act_on_member(
     )
 }
 
-fn share_level_permissions(level: ShareLevel) -> Permissions {
-    match level {
-        ShareLevel::View => Permissions::of(&[Permission::Share]),
-        ShareLevel::Comment => Permissions::of(&[Permission::Share, Permission::Comment]),
-        ShareLevel::Edit => {
-            Permissions::of(&[Permission::Share, Permission::Comment, Permission::Edit])
-        }
-    }
+fn maximal_key_ids<V>(keys: &BTreeMap<Hash, V>, parents: impl Fn(&V) -> &[Hash]) -> BTreeSet<Hash> {
+    let superseded: BTreeSet<Hash> = keys
+        .values()
+        .flat_map(|value| parents(value).iter().copied())
+        .collect();
+    keys.keys()
+        .copied()
+        .filter(|id| !superseded.contains(id))
+        .collect()
 }
 
 // ---- Resource Key DAG & Monotonic Base Snapshot Selection ----

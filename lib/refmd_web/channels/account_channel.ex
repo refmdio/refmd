@@ -40,11 +40,7 @@ defmodule RefmdWeb.AccountChannel do
         if Map.has_key?(params, "full"), do: send(self(), {:track, params["full"] == true})
       end
 
-      dag_v2? =
-        case Map.get(params, "capabilities") do
-          list when is_list(list) -> "dag_v2" in list
-          _ -> false
-        end
+      dag_v2? = ScopeStream.client_dag_v2?(params)
 
       socket =
         socket

@@ -86,6 +86,15 @@ pub trait Backend: 'static {
     fn dismiss_fork(&self, _scope: super::forks::ForkScope) -> Reply<()> {
         unsupported()
     }
+    /// Active federation security warnings (such as stale-branch / eclipse
+    /// changes detected after a member removal or device revocation).
+    fn federation_warnings(&self) -> Reply<Vec<super::forks::FederationWarningItem>> {
+        Box::pin(futures::future::ready(Ok(Vec::new())))
+    }
+    /// Dismisses a federation security warning for a workspace.
+    fn dismiss_federation_warning(&self, _workspace: ItemId, _warning_kind: &str) -> Reply<()> {
+        unsupported()
+    }
 
     /// What the backend reports while the interface is open; taken once.
     fn take_events(&self) -> Option<LocalBoxStream<'static, BackendEvent>>;

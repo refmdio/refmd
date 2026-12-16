@@ -1876,7 +1876,8 @@ fn apply_format_to_input<T: TextInput + Focusable>(
 }
 
 /// Wraps the selection (or inserts an empty pair with the caret inside), and
-/// unwraps when the selection is already bounded by `prefix` / `suffix`.
+/// unwraps when the selection is already bounded by `prefix` / `suffix` either
+/// inside or immediately outside the selection.
 fn toggle_wrap_selection<T: TextInput>(
     input: &Entity<T>,
     prefix: &str,
@@ -1888,37 +1889,15 @@ fn toggle_wrap_selection<T: TextInput>(
         let state = input.read(cx);
         (state.value().to_string(), state.selected_range())
     };
-    let start = range.start.min(text.len());
-    let end = range.end.min(text.len());
-    if !text.is_char_boundary(start) || !text.is_char_boundary(end) {
-        return;
-    }
-    let selected = &text[start..end];
-    if !selected.is_empty()
-        && selected.starts_with(prefix)
-        && selected.ends_with(suffix)
-        && selected.len() >= prefix.len() + suffix.len()
-    {
-        let inner = &selected[prefix.len()..selected.len() - suffix.len()];
-        let new_end = start + inner.len();
+    let (next, next_sel) =
+        crate::shared::rendered_markdown::toggle_inline_wrap(&text, range, prefix, suffix);
+    if let Some((start, removed, inserted)) = refmd_model::splice(&text, &next) {
         input.update(cx, |input, cx| {
-            input.set_selected_range(start..end, cx);
-            input.replace(inner.to_owned().into(), window, cx);
-            input.set_selected_range(start..new_end, cx);
+            input.set_selected_range(start..(start + removed), cx);
+            input.replace(inserted.to_owned().into(), window, cx);
+            input.set_selected_range(next_sel, cx);
         });
-        return;
     }
-    let replacement = format!("{prefix}{selected}{suffix}");
-    let new_caret = if selected.is_empty() {
-        start + prefix.len()
-    } else {
-        start + replacement.len()
-    };
-    input.update(cx, |input, cx| {
-        input.set_selected_range(start..end, cx);
-        input.replace(replacement.into(), window, cx);
-        input.set_selected_range(new_caret..new_caret, cx);
-    });
 }
 
 /// Cycles the current line's Markdown heading prefix (`# ` → `## ` → … →

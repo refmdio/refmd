@@ -67,33 +67,6 @@ defmodule RefmdWeb.OAuth do
     end
   end
 
-  @doc "The user identifier of a valid access token with the `refmd` scope."
-  @spec verify_access_token(String.t()) :: {:ok, String.t()} | :error
-  def verify_access_token(token) do
-    case verify_access_token_user(token) do
-      {:ok, %{id: user_id}} -> {:ok, user_id}
-      :error -> :error
-    end
-  end
-
-  defp verify_access_token_user(token) when is_binary(token) do
-    # Production access tokens are signed with ML-DSA-87 (RFC 9964), which the
-    # verifier accepts only when post-quantum signatures are permitted.
-    config =
-      :refmd
-      |> Config.from_otp_app()
-      |> Config.to_attesto_config(post_quantum_signatures: true)
-
-    with {:ok, claims} <- Attesto.Token.verify(config, token),
-         {:ok, user} <- resolve_user_from_claims(claims) do
-      {:ok, user}
-    else
-      _ -> :error
-    end
-  end
-
-  defp verify_access_token_user(_token), do: :error
-
   defp resolve_user_from_claims(claims) when is_map(claims) do
     with true <- "refmd" in String.split(claims["scope"] || ""),
          {:ok, user_id} <- Refmd.AuthZ.PrincipalStore.user_id(claims["sub"]),

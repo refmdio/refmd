@@ -2,11 +2,13 @@
 //! (sync, section 8.4; key hierarchy, section 5.5).
 
 use refmd_protocol::authorization::Permission;
+use refmd_protocol::federation::TrashAction;
+use refmd_protocol::sync::{AnyObject, Submission};
 use refmd_protocol::wire::{Id, Timestamp};
 use rusqlite::params;
 
 use crate::document::KIND_FOLDER;
-use crate::{DocumentSummary, Engine, Error};
+use crate::{DocumentSummary, Engine, Error, Scope, outbox};
 
 /// A request about a resource that the server must receive on the workspace
 /// channel: `trash`, `restore`, or `purge`.
@@ -112,6 +114,7 @@ impl Engine {
             resource,
             created,
         )?;
+        self.queue_v2_trash_event(workspace, resource, TrashAction::Trash, created)?;
         self.queue_request(workspace, "trash", resource)
     }
 
@@ -133,6 +136,7 @@ impl Engine {
             resource,
             created,
         )?;
+        self.queue_v2_trash_event(workspace, resource, TrashAction::Restore, created)?;
         self.queue_request(workspace, "restore", resource)
     }
 
@@ -164,9 +168,61 @@ impl Engine {
             }
         }
         for document in descendants.iter().rev() {
+            self.queue_v2_purge_tombstone(workspace, document.resource, created)?;
             self.queue_request(workspace, "purge", document.resource)?;
         }
+        self.queue_v2_purge_tombstone(workspace, resource, created)?;
         self.queue_request(workspace, "purge", resource)
+    }
+
+    fn queue_v2_trash_event(
+        &mut self,
+        workspace: Id,
+        resource: Id,
+        action: TrashAction,
+        created: Timestamp,
+    ) -> Result<(), Error> {
+        let Some(parents) = self
+            .workspace(&workspace)
+            .filter(|v| v.is_v2())
+            .map(|v| v.trash_event_heads(&resource))
+        else {
+            return Ok(());
+        };
+        let auth_ref = self.workspace_auth_ref_v2(workspace)?;
+        let event =
+            self.create_trash_event(workspace, resource, action, parents, auth_ref, created)?;
+        outbox::queue(
+            self.store().connection(),
+            Scope::Workspace(workspace),
+            &Submission {
+                objects: vec![AnyObject::ResourceTrashEvent(event).to_object()],
+            },
+            created,
+        )?;
+        Ok(())
+    }
+
+    fn queue_v2_purge_tombstone(
+        &mut self,
+        workspace: Id,
+        resource: Id,
+        created: Timestamp,
+    ) -> Result<(), Error> {
+        if !self.workspace(&workspace).is_some_and(|v| v.is_v2()) {
+            return Ok(());
+        }
+        let auth_ref = self.workspace_auth_ref_v2(workspace)?;
+        let tombstone = self.create_purge_tombstone(workspace, resource, auth_ref, created)?;
+        outbox::queue(
+            self.store().connection(),
+            Scope::Workspace(workspace),
+            &Submission {
+                objects: vec![AnyObject::ResourcePurgeTombstone(tombstone).to_object()],
+            },
+            created,
+        )?;
+        Ok(())
     }
 
     /// The resources beneath a folder, as this device knows them, nearest
@@ -211,6 +267,9 @@ impl Engine {
                 .into_iter()
                 .map(|document| document.resource),
         );
+        for &r in &resources {
+            self.evict_document_batch_state(workspace, r);
+        }
         let connection = self.store().connection();
         for resource in resources {
             crate::document::forget(connection, workspace, resource)?;

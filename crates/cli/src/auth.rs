@@ -546,20 +546,14 @@ pub(crate) fn account_handle(context: &Context, set: Option<&str>) -> Result<Rep
         let full = run_blocking(api.claim_handle(localpart))
             .map_err(|e| CliError::failure(e.to_string()))?
             .map_err(|e| CliError::failure(e.to_string()))?;
-        if let Some((_, server_name)) = full.split_once(':') {
-            // Emit signed `HomeServerRecord` in the user's AccountLog when on a full device.
-            let set_result = online.lock()?.set_home_server(server_name, now());
-            match set_result {
-                Ok(()) => {
-                    online.session().changed();
-                    warnings.extend(online.sync()?);
-                }
-                Err(error) => {
-                    warnings.push(format!(
-                        "handle claimed on server, but signed HomeServerRecord was not written ({error}); run from a full device to publish your home server in your AccountLog"
-                    ));
-                }
-            }
+        if !online.lock()?.is_full_device()? {
+            warnings.push(
+                "handle claimed on server, but signed HomeServerRecord was not written; run from a full device to publish your home server in your AccountLog"
+                    .to_owned(),
+            );
+        } else {
+            online.session().changed();
+            warnings.extend(online.sync()?);
         }
         let mut report = Report::new(
             format!("Handle set to {full}"),
@@ -658,88 +652,63 @@ pub(crate) fn workspace_invite(
     };
     let api = online.session().api();
 
-    match target {
-        refmd_engine::InviteTarget::Email(email) => {
-            let outcome = run_blocking(api.invite(&email, workspace, role_id))
-                .map_err(|e| CliError::failure(e.to_string()))?
-                .map_err(|e| CliError::failure(e.to_string()))?;
-            match outcome {
-                refmd_engine::session::api::Invited::Account(account) => {
-                    online.lock()?.change_members(
-                        workspace,
-                        refmd_engine::Intent::AddMember {
-                            account,
-                            role: role_id,
-                        },
-                        now(),
-                    )?;
-                    online.session().changed();
-                    warnings.extend(online.sync()?);
-                    let mut report = Report::new(
-                        format!(
-                            "Added {email} (@{}) as {resolved_role_name}",
-                            encode_id(&account)
-                        ),
-                        json!({ "target": email, "account": encode_id(&account), "role": resolved_role_name, "status": "added" }),
-                    );
-                    report.warnings = warnings;
-                    Ok(report)
-                }
-                refmd_engine::session::api::Invited::Pending => {
-                    let mut report = Report::new(
-                        format!("Invited {email} as {resolved_role_name} (pending sign-up)"),
-                        json!({ "target": email, "role": resolved_role_name, "status": "pending" }),
-                    );
-                    report.warnings = warnings;
-                    Ok(report)
-                }
-            }
-        }
+    let (canonical, is_federated, home_server) = match target {
+        refmd_engine::InviteTarget::Email(email) => (email, false, None),
         refmd_engine::InviteTarget::FederatedHandle(handle) => {
-            let canonical = handle.to_canonical();
-            let resolved = run_blocking(api.lookup_handle(&canonical, workspace))
-                .map_err(|e| CliError::failure(e.to_string()))?
-                .map_err(|e| CliError::failure(e.to_string()))?
-                .ok_or_else(|| CliError::not_found(format!("handle {canonical} not found")))?;
-            let (invitee_account, home_server) = resolved;
-            let raw_invite = {
-                let engine = online.lock()?;
-                let invitee_log = engine
-                    .account_log(&invitee_account)
-                    .ok_or_else(|| CliError::failure("missing verified invitee account log"))?;
-                let ws_name = engine.workspace_name(workspace).unwrap_or_default();
-                let auth_ref = engine.workspace_auth_ref_v2(workspace)?;
-                let created = now();
-                let expires = created + 7 * 24 * 60 * 60 * 1000;
-                let invite = engine.create_federated_invite(
-                    workspace,
-                    invitee_account,
-                    invitee_log,
-                    Some(&home_server),
-                    role_id,
-                    &ws_name,
-                    auth_ref,
-                    expires,
-                    created,
-                )?;
-                refmd_protocol::wire::encode(&invite)
-            };
-            run_blocking(api.send_federated_invite(workspace, &home_server, &raw_invite))
-                .map_err(|e| CliError::failure(e.to_string()))?
-                .map_err(|e| CliError::failure(e.to_string()))?;
+            let hs = handle.server_name.clone();
+            (handle.to_canonical(), true, Some(hs))
+        }
+    };
+
+    let outcome = run_blocking(api.invite(&canonical, workspace, role_id))
+        .map_err(|e| CliError::failure(e.to_string()))?
+        .map_err(|e| CliError::failure(e.to_string()))?;
+    match outcome {
+        refmd_engine::session::api::Invited::Account(account) => {
+            if is_federated {
+                let mut report = Report::new(
+                    format!("{canonical} (@{}) is already a member", encode_id(&account)),
+                    json!({ "target": canonical, "account": encode_id(&account), "role": resolved_role_name, "status": "already_member" }),
+                );
+                report.warnings = warnings;
+                return Ok(report);
+            }
+            online.lock()?.add_member_by_address(
+                workspace,
+                account,
+                canonical.trim(),
+                role_id,
+                now(),
+            )?;
+            online.session().changed();
+            warnings.extend(online.sync()?);
             let mut report = Report::new(
                 format!(
-                    "Sent federated invitation to {canonical} (@{}) as {resolved_role_name}",
-                    encode_id(&invitee_account)
+                    "Added {canonical} (@{}) as {resolved_role_name}",
+                    encode_id(&account)
                 ),
-                json!({
-                    "target": canonical,
-                    "account": encode_id(&invitee_account),
-                    "home_server": home_server,
-                    "role": resolved_role_name,
-                    "status": "invited"
-                }),
+                json!({ "target": canonical, "account": encode_id(&account), "role": resolved_role_name, "status": "added" }),
             );
+            report.warnings = warnings;
+            Ok(report)
+        }
+        refmd_engine::session::api::Invited::Pending => {
+            let mut report = if let Some(hs) = home_server {
+                Report::new(
+                    format!("Sent federated invitation to {canonical} as {resolved_role_name}"),
+                    json!({
+                        "target": canonical,
+                        "home_server": hs,
+                        "role": resolved_role_name,
+                        "status": "invited"
+                    }),
+                )
+            } else {
+                Report::new(
+                    format!("Invited {canonical} as {resolved_role_name} (pending sign-up)"),
+                    json!({ "target": canonical, "role": resolved_role_name, "status": "pending" }),
+                )
+            };
             report.warnings = warnings;
             Ok(report)
         }

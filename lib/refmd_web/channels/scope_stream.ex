@@ -269,10 +269,33 @@ defmodule RefmdWeb.ScopeStream do
   end
 
   @doc "Decodes a base64url identifier of a topic."
-  def decode_id(encoded) do
-    case Base.url_decode64(encoded, padding: false) do
-      {:ok, <<_::128>> = id} -> {:ok, id}
-      _ -> :error
+  def decode_id(encoded), do: Codec.decode_id(encoded)
+
+  @doc "Whether a channel join payload advertises the `dag_v2` capability."
+  def client_dag_v2?(params) do
+    case Map.get(params, "capabilities") do
+      list when is_list(list) -> "dag_v2" in list
+      _ -> false
+    end
+  end
+
+  @doc """
+  Prevents v1-only clients from joining a v2 DAG workspace and corrupting their
+  local cursor via lossy decoding.
+  """
+  def check_v2_capability(workspace, params) do
+    dag_v2? = client_dag_v2?(params)
+
+    case Scopes.view(:workspace, workspace) do
+      {:ok, view} when view != nil ->
+        if Refmd.Protocol.federated_workspace_view_state(view).is_v2 and not dag_v2? do
+          {:error, :upgrade_required}
+        else
+          :ok
+        end
+
+      _ ->
+        :ok
     end
   end
 

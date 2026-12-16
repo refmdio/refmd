@@ -9,16 +9,16 @@
 
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 
-use refmd_protocol::authorization::WorkspaceState;
+use refmd_protocol::content::{AttachmentChunks, Coverage};
 use refmd_protocol::federation::{
     FederatedHandle, FederatedInvite, FederatedWorkspaceView, OldServerVerifyKey,
     ResolvedWorkspaceState, S2sRequestToSign, ServerKeyDocument, ServerKeyDocumentContent,
-    ServerVerifyKey, federated_invite_hash, is_valid_server_name,
-    s2s_body_hash as proto_s2s_body_hash, sign_s2s_request, verify_s2s_request,
+    ServerVerifyKey, is_valid_server_name, s2s_body_hash as proto_s2s_body_hash, sign_s2s_request,
+    verify_federated_invite, verify_federated_invite_against_state, verify_s2s_request,
 };
 use refmd_protocol::suite::{SignatureSuite, signature};
-use refmd_protocol::sync::{AccountView, Admitted, Object, Rejection, Submission, WorkspaceView};
-use refmd_protocol::wire::{self, Hash, Id, Signature, SignaturePublicKey};
+use refmd_protocol::sync::{AccountView, Admitted, Object, Rejection, Submission};
+use refmd_protocol::wire::{self, AeadCiphertext, Hash, Id, Signature, SignaturePublicKey};
 
 use rustler::{Binary, Encoder, Env, NifResult, OwnedBinary, Resource, ResourceArc, Term};
 
@@ -36,8 +36,6 @@ mod atoms {
         existing,
         accounts,
         object_type,
-        sequence,
-        epoch,
         deleted,
         members,
         links,
@@ -126,40 +124,6 @@ impl AccountViewResource {
     }
 }
 
-/// A workspace view shared with Elixir, with its latest authorization state
-/// published for readers that must not wait for the view.
-pub struct WorkspaceViewResource {
-    view: Mutex<WorkspaceView>,
-    state: Mutex<Arc<WorkspaceState>>,
-}
-
-impl WorkspaceViewResource {
-    fn new(view: WorkspaceView) -> Self {
-        let state = Mutex::new(Arc::new(view.log().current().clone()));
-        Self {
-            view: Mutex::new(view),
-            state,
-        }
-    }
-
-    fn lock(&self) -> std::sync::MutexGuard<'_, WorkspaceView> {
-        self.view.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    /// Publishes the view's latest state if an entry changed it.
-    fn publish(&self, view: &WorkspaceView) {
-        let current = view.log().current();
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if state.sequence() != current.sequence() || state.last_hash() != current.last_hash() {
-            *state = Arc::new(current.clone());
-        }
-    }
-
-    fn state(&self) -> Arc<WorkspaceState> {
-        Arc::clone(&self.state.lock().unwrap_or_else(|e| e.into_inner()))
-    }
-}
-
 struct FederatedSnapshot {
     is_v2: bool,
     state: ResolvedWorkspaceState,
@@ -209,9 +173,6 @@ impl FederatedWorkspaceViewResource {
 
 #[rustler::resource_impl]
 impl Resource for AccountViewResource {}
-
-#[rustler::resource_impl]
-impl Resource for WorkspaceViewResource {}
 
 #[rustler::resource_impl]
 impl Resource for FederatedWorkspaceViewResource {}
@@ -358,180 +319,6 @@ fn account_view_apply<'a>(
     submission_result(env, result)
 }
 
-/// Creates a workspace view from the encoded `Object` of its creation entry and
-/// the account views of its principals.
-#[rustler::nif(schedule = "DirtyCpu")]
-fn workspace_view_create<'a>(
-    env: Env<'a>,
-    entry: Binary,
-    accounts: Vec<ResourceArc<AccountViewResource>>,
-) -> NifResult<Term<'a>> {
-    let Ok(object) = wire::decode::<Object>(entry.as_slice()) else {
-        return Ok(invalid(env));
-    };
-    let Ok(refmd_protocol::sync::AnyObject::AuthorizationEntry(entry)) = object.parse() else {
-        return Ok(invalid(env));
-    };
-    let logs = accounts
-        .iter()
-        .filter_map(|view| view.lock().log().cloned())
-        .map(|log| (log.account(), log))
-        .collect();
-    match WorkspaceView::create(&entry, logs).map(WorkspaceView::without_sequence_tracking) {
-        Ok(view) => Ok((
-            atoms::ok(),
-            ResourceArc::new(WorkspaceViewResource::new(view)),
-        )
-            .encode(env)),
-        Err(rejection) => {
-            let reason = rustler::Atom::from_str(env, rejection.reason())?;
-            Ok((
-                atoms::error(),
-                (reason, 0usize, rustler::types::atom::nil()),
-            )
-                .encode(env))
-        }
-    }
-}
-
-/// Admits an encoded `Submission` to a workspace view and applies it.
-#[rustler::nif(schedule = "DirtyCpu")]
-fn workspace_view_apply<'a>(
-    env: Env<'a>,
-    view: ResourceArc<WorkspaceViewResource>,
-    bytes: Binary,
-) -> NifResult<Term<'a>> {
-    let Ok(submission) = submission(&bytes) else {
-        return Ok(invalid(env));
-    };
-    let result = {
-        let mut locked = view.lock();
-        let result = locked.apply(&submission);
-        if result.is_ok() {
-            view.publish(&locked);
-        }
-        result
-    };
-    submission_result(env, result)
-}
-
-/// Copies the verified log of an account view into a workspace view. It waits
-/// for both views, so it runs on a dirty scheduler.
-#[rustler::nif(schedule = "DirtyCpu")]
-fn workspace_view_update_account(
-    view: ResourceArc<WorkspaceViewResource>,
-    account: ResourceArc<AccountViewResource>,
-) -> bool {
-    let Some(log) = account.lock().log().cloned() else {
-        return false;
-    };
-    view.lock().update_account(log);
-    true
-}
-
-/// The latest authorization state of a workspace view, for access control, as
-/// last published by the view.
-#[rustler::nif]
-fn workspace_view_state<'a>(
-    env: Env<'a>,
-    view: ResourceArc<WorkspaceViewResource>,
-) -> NifResult<Term<'a>> {
-    let state = view.state();
-    let state = &*state;
-    let members: Vec<Term<'a>> = state
-        .members()
-        .iter()
-        .map(|(account, member)| {
-            let permissions = state.role_permissions(member.role).bits();
-            (
-                binary(env, &account.0),
-                binary(env, &member.role.0),
-                permissions,
-            )
-                .encode(env)
-        })
-        .collect();
-    let links: Vec<Term<'a>> = state
-        .links()
-        .iter()
-        .map(|(link, value)| {
-            let level = match value.level {
-                refmd_protocol::authorization::ShareLevel::View => atoms::view(),
-                refmd_protocol::authorization::ShareLevel::Comment => atoms::comment(),
-                refmd_protocol::authorization::ShareLevel::Edit => atoms::edit(),
-            };
-            let keys = [
-                atoms::link().encode(env),
-                atoms::resource().encode(env),
-                atoms::level().encode(env),
-                atoms::revoked().encode(env),
-                atoms::expires().encode(env),
-                atoms::guest_limit().encode(env),
-                atoms::access_token().encode(env),
-            ];
-            let values = [
-                binary(env, &link.0),
-                binary(env, &value.resource.0),
-                level.encode(env),
-                value.revoked().encode(env),
-                value.expires.encode(env),
-                value.guest_limit.encode(env),
-                binary(env, &value.access_token.0),
-            ];
-            Term::map_from_term_arrays(env, &keys, &values)
-        })
-        .collect::<NifResult<Vec<_>>>()?;
-    let keys = [
-        atoms::sequence().encode(env),
-        atoms::epoch().encode(env),
-        atoms::deleted().encode(env),
-        atoms::needs_key_replacement().encode(env),
-        atoms::members().encode(env),
-        atoms::links().encode(env),
-        atoms::trash_retention_days().encode(env),
-        atoms::history_retention_days().encode(env),
-    ];
-    let values = [
-        state.sequence().encode(env),
-        state.epoch().encode(env),
-        state.is_deleted().encode(env),
-        state.needs_key_replacement().encode(env),
-        members.encode(env),
-        links.encode(env),
-        state.settings().trash_retention_days.encode(env),
-        state.settings().history_retention_days.encode(env),
-    ];
-    Term::map_from_term_arrays(env, &keys, &values)
-}
-
-/// Evaluates an encoded `ServerRequest` against a workspace view at the
-/// server's time `now` in milliseconds: `{:ok, account, request_hash}`, or
-/// `{:error, reason}` with the reason in snake case, such as `forbidden`,
-/// `expired`, `invalid_signer`, `pending`, or `invalid`.
-#[rustler::nif(schedule = "DirtyCpu")]
-fn workspace_view_accept_server_request<'a>(
-    env: Env<'a>,
-    view: ResourceArc<WorkspaceViewResource>,
-    bytes: Binary,
-    now: u64,
-) -> NifResult<Term<'a>> {
-    let Ok(request) = wire::decode::<refmd_protocol::sync::ServerRequest>(bytes.as_slice()) else {
-        return Ok((atoms::error(), atoms::invalid()).encode(env));
-    };
-    let view = view.lock();
-    let context = refmd_protocol::acceptance::Context::new(view.log(), view.directory());
-    match context.accept_server_request(&request, now) {
-        Ok(account) => {
-            let hash = refmd_protocol::sync::server_request_hash(&request);
-            Ok((atoms::ok(), binary(env, &account.0), binary(env, &hash.0)).encode(env))
-        }
-        Err(error) => {
-            let reason = rustler::Atom::from_str(env, error.reason())?;
-            Ok((atoms::error(), reason).encode(env))
-        }
-    }
-}
-
 /// Checks an encoded `EnrollmentRequest` at the server's time `now` in
 /// milliseconds: its creation time is within five minutes of `now` and its
 /// description is not too long. Returns `{:ok, request_hash}` or
@@ -572,89 +359,31 @@ fn guest_renewal_check<'a>(
     }
 }
 
-#[rustler::nif(schedule = "DirtyCpu")]
-fn workspace_view_accept_invitation<'a>(
-    env: Env<'a>,
-    view: ResourceArc<WorkspaceViewResource>,
-    bytes: Binary,
-    now: u64,
-) -> NifResult<Term<'a>> {
-    let Ok(invitation) = wire::decode::<refmd_protocol::sync::Invitation>(bytes.as_slice()) else {
-        return Ok((atoms::error(), atoms::invalid()).encode(env));
-    };
-    let Ok(email) = std::str::from_utf8(&invitation.tbs.email) else {
-        return Ok((atoms::error(), atoms::invalid()).encode(env));
-    };
-    let view = view.lock();
-    let context = refmd_protocol::acceptance::Context::new(view.log(), view.directory());
-    match context.accept_invitation(&invitation, email, now) {
-        Ok(grant) => Ok((
-            atoms::ok(),
-            binary(env, &grant.inviter.0),
-            binary(env, &grant.role.0),
-            binary(env, email.as_bytes()),
-        )
-            .encode(env)),
-        Err(error) => {
-            let reason = rustler::Atom::from_str(env, error.reason())?;
-            Ok((atoms::error(), reason).encode(env))
-        }
-    }
+fn encode_coverage<'a>(env: Env<'a>, covers: &[Coverage]) -> Vec<(Term<'a>, u64)> {
+    covers
+        .iter()
+        .map(|c| (binary(env, &c.sender_certificate.0), c.last_sequence))
+        .collect()
 }
 
-/// The base snapshot of a resource among encoded `Snapshot`s: its index and
-/// its coverage as `{sender_certificate, last_sequence}` pairs, or `nil`.
-#[rustler::nif(schedule = "DirtyCpu")]
-fn workspace_view_base_snapshot<'a>(
-    env: Env<'a>,
-    view: ResourceArc<WorkspaceViewResource>,
-    resource: Binary,
-    snapshots: Vec<Binary>,
-) -> NifResult<Term<'a>> {
-    let resource = id(&resource)?;
-    let decoded: Vec<refmd_protocol::content::Snapshot> = snapshots
+fn check_attachment_chunks(
+    chunks: &[Binary],
+    matches: impl FnOnce(&AttachmentChunks) -> bool,
+) -> bool {
+    let decoded: Result<Vec<AeadCiphertext>, _> = chunks
         .iter()
-        .filter_map(|snapshot| wire::decode(snapshot.as_slice()).ok())
+        .map(|chunk| wire::decode(chunk.as_slice()))
         .collect();
-    if decoded.len() != snapshots.len() {
-        return Ok(rustler::types::atom::nil().encode(env));
-    }
-    let view = view.lock();
-    match view.base_snapshot(&resource, &decoded) {
-        Some(index) => {
-            let coverage: Vec<(Term<'a>, u64)> = decoded[index]
-                .tbs
-                .covers
-                .iter()
-                .map(|coverage| {
-                    (
-                        binary(env, &coverage.sender_certificate.0),
-                        coverage.last_sequence,
-                    )
-                })
-                .collect();
-            Ok((index, coverage).encode(env))
-        }
-        None => Ok(rustler::types::atom::nil().encode(env)),
-    }
+    decoded
+        .map(|chunks| matches(&AttachmentChunks { chunks }))
+        .unwrap_or(false)
 }
 
 /// The coverage of an encoded `Snapshot`, or `nil`.
 #[rustler::nif]
 fn snapshot_coverage<'a>(env: Env<'a>, snapshot: Binary) -> Term<'a> {
     match wire::decode::<refmd_protocol::content::Snapshot>(snapshot.as_slice()) {
-        Ok(snapshot) => snapshot
-            .tbs
-            .covers
-            .iter()
-            .map(|coverage| {
-                (
-                    binary(env, &coverage.sender_certificate.0),
-                    coverage.last_sequence,
-                )
-            })
-            .collect::<Vec<_>>()
-            .encode(env),
+        Ok(snapshot) => encode_coverage(env, &snapshot.tbs.covers).encode(env),
         Err(_) => rustler::types::atom::nil().encode(env),
     }
 }
@@ -681,21 +410,13 @@ fn attachment_manifest_check<'a>(
     manifest: Binary,
     chunks: Vec<Binary>,
 ) -> NifResult<Term<'a>> {
-    use refmd_protocol::content::{AttachmentChunks, AttachmentManifest};
-    use refmd_protocol::wire::AeadCiphertext;
+    use refmd_protocol::content::AttachmentManifest;
 
     let Ok(manifest) = wire::decode::<AttachmentManifest>(manifest.as_slice()) else {
         return Ok(invalid(env));
     };
     let content = &manifest.tbs;
-    let decoded: Result<Vec<AeadCiphertext>, _> = chunks
-        .iter()
-        .map(|chunk| wire::decode(chunk.as_slice()))
-        .collect();
-    let complete = match decoded {
-        Ok(chunks) => content.matches_chunks(&AttachmentChunks { chunks }),
-        Err(_) => false,
-    };
+    let complete = check_attachment_chunks(&chunks, |c| content.matches_chunks(c));
     Ok((
         atoms::ok(),
         binary(env, &content.attachment.0),
@@ -708,8 +429,8 @@ fn attachment_manifest_check<'a>(
 
 /// The kind and sequence number of an encoded account record:
 /// `{kind, sequence}` with `kind` one of `:authority`, `:device_certificate`,
-/// `:device_revocation`, `:account_encryption_key`, or `:recovery_key`, or
-/// `nil` if it does not decode.
+/// `:device_revocation`, `:account_encryption_key`, `:recovery_key`, or
+/// `:home_server`, or `nil` if it does not decode.
 #[rustler::nif]
 fn account_record_kind<'a>(env: Env<'a>, record: Binary) -> Term<'a> {
     use refmd_protocol::account::{AccountRecord, AccountRecordBody};
@@ -1080,13 +801,11 @@ fn federated_workspace_view_base_snapshot<'a>(
         }
         if let Some(sub_idx) = view.base_snapshot_v2(&resource, &v2_snaps) {
             let orig_idx = v2_indices[sub_idx];
-            let coverage: Vec<(Term<'a>, u64)> = v2_snaps[sub_idx]
-                .tbs
-                .covers
-                .iter()
-                .map(|c| (binary(env, &c.sender_certificate.0), c.last_sequence))
-                .collect();
-            return Ok((orig_idx, coverage).encode(env));
+            return Ok((
+                orig_idx,
+                encode_coverage(env, &v2_snaps[sub_idx].tbs.covers),
+            )
+                .encode(env));
         }
         // Fall through to legacy v1 snapshots if this resource has not yet been
         // edited in v2 after a workspace protocol upgrade.
@@ -1105,13 +824,11 @@ fn federated_workspace_view_base_snapshot<'a>(
     match view.base_snapshot_v1(&resource, &v1_snaps) {
         Some(sub_idx) => {
             let orig_idx = v1_indices[sub_idx];
-            let coverage: Vec<(Term<'a>, u64)> = v1_snaps[sub_idx]
-                .tbs
-                .covers
-                .iter()
-                .map(|c| (binary(env, &c.sender_certificate.0), c.last_sequence))
-                .collect();
-            Ok((orig_idx, coverage).encode(env))
+            Ok((
+                orig_idx,
+                encode_coverage(env, &v1_snaps[sub_idx].tbs.covers),
+            )
+                .encode(env))
         }
         None => Ok(rustler::types::atom::nil().encode(env)),
     }
@@ -1121,13 +838,7 @@ fn federated_workspace_view_base_snapshot<'a>(
 #[rustler::nif]
 fn snapshot_coverage_v2<'a>(env: Env<'a>, snapshot: Binary) -> Term<'a> {
     match wire::decode::<refmd_protocol::federation::SnapshotV2>(snapshot.as_slice()) {
-        Ok(snapshot) => snapshot
-            .tbs
-            .covers
-            .iter()
-            .map(|c| (binary(env, &c.sender_certificate.0), c.last_sequence))
-            .collect::<Vec<_>>()
-            .encode(env),
+        Ok(snapshot) => encode_coverage(env, &snapshot.tbs.covers).encode(env),
         Err(_) => rustler::types::atom::nil().encode(env),
     }
 }
@@ -1139,22 +850,13 @@ fn attachment_manifest_v2_check<'a>(
     manifest: Binary,
     chunks: Vec<Binary>,
 ) -> NifResult<Term<'a>> {
-    use refmd_protocol::content::AttachmentChunks;
     use refmd_protocol::federation::AttachmentManifestV2;
-    use refmd_protocol::wire::AeadCiphertext;
 
     let Ok(manifest) = wire::decode::<AttachmentManifestV2>(manifest.as_slice()) else {
         return Ok(invalid(env));
     };
     let content = &manifest.tbs;
-    let decoded: Result<Vec<AeadCiphertext>, _> = chunks
-        .iter()
-        .map(|chunk| wire::decode(chunk.as_slice()))
-        .collect();
-    let complete = match decoded {
-        Ok(chunks) => content.matches_chunks(&AttachmentChunks { chunks }),
-        Err(_) => false,
-    };
+    let complete = check_attachment_chunks(&chunks, |c| content.matches_chunks(c));
     Ok((
         atoms::ok(),
         binary(env, &content.attachment.0),
@@ -1235,7 +937,10 @@ fn authorization_entry_v2_info<'a>(env: Env<'a>, bytes: Binary) -> NifResult<Ter
                 Some(hs) => binary(env, hs),
                 None => rustler::types::atom::nil().encode(env),
             },
-            binary(env, &federated_invite_hash(&accept.invite).0),
+            binary(
+                env,
+                &refmd_protocol::federation::federated_invite_hash(&accept.invite).0,
+            ),
         ),
         _ => (
             rustler::types::atom::nil().encode(env),
@@ -1398,12 +1103,6 @@ fn s2s_generate_signing_key<'a>(env: Env<'a>) -> Term<'a> {
         Ok(Ok((seed, pk))) => (atoms::ok(), binary(env, &seed), binary(env, &pk)).encode(env),
         _ => (atoms::error(), atoms::invalid()).encode(env),
     }
-}
-
-/// Computes `Hash("refmd.v1.s2s-body-hash", body)` (48 bytes).
-#[rustler::nif]
-fn s2s_body_hash<'a>(env: Env<'a>, body: Binary) -> Term<'a> {
-    binary(env, &proto_s2s_body_hash(body.as_slice()).0)
 }
 
 /// Signs an S2S HTTP request with ML-DSA-87 (`ctx = "refmd.v1.s2s-request"`).
@@ -1660,65 +1359,12 @@ fn validate_server_name(raw: Binary) -> bool {
     is_valid_server_name(raw.as_slice())
 }
 
-/// Verifies a signed `FederatedInvite` against the inviter's account view
-/// (requiring an active non-revoked certificate and checking restricted device
-/// scopes for `Permission::ManageMembers` on `content.workspace`).
-#[rustler::nif(schedule = "DirtyCpu")]
-fn federated_invite_verify<'a>(
+fn encode_federated_invite_map<'a>(
     env: Env<'a>,
-    invite_bytes: Binary,
-    inviter_account: ResourceArc<AccountViewResource>,
-    now_ts: u64,
+    invite: &FederatedInvite,
+    hash: Hash,
 ) -> NifResult<Term<'a>> {
-    let Ok(invite) = wire::decode::<FederatedInvite>(invite_bytes.as_slice()) else {
-        return Ok((atoms::error(), atoms::invalid()).encode(env));
-    };
     let content = &invite.tbs;
-    const MAX_FEDERATED_INVITE_TTL_MS: u64 = 30 * 24 * 60 * 60 * 1000;
-    if content.expires <= now_ts
-        || content.expires.saturating_sub(now_ts) > MAX_FEDERATED_INVITE_TTL_MS
-    {
-        return Ok((atoms::error(), atoms::invalid()).encode(env));
-    }
-    let locked = inviter_account.lock();
-    let Some(log) = locked.log() else {
-        return Ok((atoms::error(), atoms::invalid()).encode(env));
-    };
-    if log.account() != content.inviter_account || content.signer.account_sequence > log.sequence()
-    {
-        return Ok((atoms::error(), atoms::invalid()).encode(env));
-    }
-    // Must be certified at `account_sequence` AND still active (not revoked).
-    if log
-        .certificate_at(&content.signer.certificate, content.signer.account_sequence)
-        .is_none()
-    {
-        return Ok((atoms::error(), atoms::invalid()).encode(env));
-    }
-    let Some(cert) = log.valid_certificate(&content.signer.certificate) else {
-        return Ok((atoms::error(), atoms::invalid()).encode(env));
-    };
-    if let refmd_protocol::account::DeviceKind::Restricted(scopes) = &cert.kind {
-        let can_manage = scopes.iter().any(|s| {
-            s.workspace == content.workspace
-                && s.resource.is_none()
-                && s.permissions
-                    .contains(refmd_protocol::authorization::Permission::ManageMembers)
-        });
-        if !can_manage {
-            return Ok((atoms::error(), atoms::invalid()).encode(env));
-        }
-    }
-    if refmd_protocol::wire::ops::verify_signed(
-        &cert.signing_key,
-        refmd_protocol::wire::label::signature::FEDERATED_INVITE,
-        &invite,
-    )
-    .is_err()
-    {
-        return Ok((atoms::error(), atoms::invalid()).encode(env));
-    }
-    let hash = federated_invite_hash(&invite);
     let keys = [
         atoms::workspace().encode(env),
         atoms::invite_id().encode(env),
@@ -1743,9 +1389,29 @@ fn federated_invite_verify<'a>(
     Ok((atoms::ok(), map).encode(env))
 }
 
+/// Verifies a signed `FederatedInvite` against the inviter's account view.
+#[rustler::nif(schedule = "DirtyCpu")]
+fn federated_invite_verify<'a>(
+    env: Env<'a>,
+    invite_bytes: Binary,
+    inviter_account: ResourceArc<AccountViewResource>,
+    now_ts: u64,
+) -> NifResult<Term<'a>> {
+    let Ok(invite) = wire::decode::<FederatedInvite>(invite_bytes.as_slice()) else {
+        return Ok((atoms::error(), atoms::invalid()).encode(env));
+    };
+    let locked = inviter_account.lock();
+    let Some(log) = locked.log() else {
+        return Ok((atoms::error(), atoms::invalid()).encode(env));
+    };
+    match verify_federated_invite(&invite, log, now_ts) {
+        Ok(hash) => encode_federated_invite_map(env, &invite, hash),
+        Err(_) => Ok((atoms::error(), atoms::invalid()).encode(env)),
+    }
+}
+
 /// Verifies a signed `FederatedInvite` on the inviter's homeserver against BOTH
-/// the inviter's account log AND the workspace's resolved authorization state
-/// (confirming membership, `ManageMembers`, and permission to assign `role`).
+/// the inviter's account log AND the workspace's resolved authorization state.
 #[rustler::nif(schedule = "DirtyCpu")]
 fn federated_workspace_view_verify_invite<'a>(
     env: Env<'a>,
@@ -1757,88 +1423,15 @@ fn federated_workspace_view_verify_invite<'a>(
     let Ok(invite) = wire::decode::<FederatedInvite>(invite_bytes.as_slice()) else {
         return Ok((atoms::error(), atoms::invalid()).encode(env));
     };
-    let content = &invite.tbs;
-    const MAX_FEDERATED_INVITE_TTL_MS: u64 = 30 * 24 * 60 * 60 * 1000;
-    if content.expires <= now_ts
-        || content.expires.saturating_sub(now_ts) > MAX_FEDERATED_INVITE_TTL_MS
-    {
-        return Ok((atoms::error(), atoms::invalid()).encode(env));
-    }
     let snap = view.snapshot();
-    let state = &snap.state;
-    if state.deleted || state.workspace != content.workspace {
-        return Ok((atoms::error(), atoms::invalid()).encode(env));
-    }
     let locked = inviter_account.lock();
     let Some(log) = locked.log() else {
         return Ok((atoms::error(), atoms::invalid()).encode(env));
     };
-    if log.account() != content.inviter_account
-        || content.signer.account_sequence > log.sequence()
-        || log
-            .certificate_at(&content.signer.certificate, content.signer.account_sequence)
-            .is_none()
-    {
-        return Ok((atoms::error(), atoms::invalid()).encode(env));
+    match verify_federated_invite_against_state(&invite, &snap.state, log, now_ts) {
+        Ok(hash) => encode_federated_invite_map(env, &invite, hash),
+        Err(_) => Ok((atoms::error(), atoms::invalid()).encode(env)),
     }
-    let Some(cert) = log.valid_certificate(&content.signer.certificate) else {
-        return Ok((atoms::error(), atoms::invalid()).encode(env));
-    };
-    let Some(member) = state.members.get(&content.inviter_account) else {
-        return Ok((atoms::error(), atoms::invalid()).encode(env));
-    };
-    if member.fingerprint != log.fingerprint() {
-        return Ok((atoms::error(), atoms::invalid()).encode(env));
-    }
-    let Some(perms) = state.effective_permissions(&content.inviter_account, &cert.kind) else {
-        return Ok((atoms::error(), atoms::invalid()).encode(env));
-    };
-    let is_owner = state.is_owner(&content.inviter_account, &cert.kind);
-    if !perms.contains(refmd_protocol::authorization::Permission::ManageMembers) {
-        return Ok((atoms::error(), atoms::invalid()).encode(env));
-    }
-    let can_assign = if content.role == Id::OWNER_ROLE {
-        is_owner
-    } else if let Some(&target_perms) = state.roles.get(&content.role) {
-        perms.includes(target_perms)
-    } else {
-        false
-    };
-    if !can_assign {
-        return Ok((atoms::error(), atoms::invalid()).encode(env));
-    }
-    if refmd_protocol::wire::ops::verify_signed(
-        &cert.signing_key,
-        refmd_protocol::wire::label::signature::FEDERATED_INVITE,
-        &invite,
-    )
-    .is_err()
-    {
-        return Ok((atoms::error(), atoms::invalid()).encode(env));
-    }
-    let hash = federated_invite_hash(&invite);
-    let keys = [
-        atoms::workspace().encode(env),
-        atoms::invite_id().encode(env),
-        atoms::inviter_account().encode(env),
-        atoms::invitee_account().encode(env),
-        atoms::invitee_fingerprint().encode(env),
-        atoms::role().encode(env),
-        atoms::expires().encode(env),
-        atoms::invite_hash().encode(env),
-    ];
-    let values = [
-        binary(env, &content.workspace.0),
-        binary(env, &content.invite_id.0),
-        binary(env, &content.inviter_account.0),
-        binary(env, &content.invitee_account.0),
-        binary(env, &content.invitee_fingerprint.0),
-        binary(env, &content.role.0),
-        content.expires.encode(env),
-        binary(env, &hash.0),
-    ];
-    let map = Term::map_from_term_arrays(env, &keys, &values)?;
-    Ok((atoms::ok(), map).encode(env))
 }
 
 /// Extracts up to 64 account IDs (in encounter order) referenced by
@@ -1847,88 +1440,15 @@ fn federated_workspace_view_verify_invite<'a>(
 /// the batch.
 #[rustler::nif(schedule = "DirtyCpu")]
 fn submission_referenced_accounts<'a>(env: Env<'a>, bytes: Binary) -> NifResult<Vec<Term<'a>>> {
-    use refmd_protocol::sync::ObjectType;
-
     const MAX_REFERENCED_ACCOUNTS: usize = 64;
     let Ok(sub) = submission(&bytes) else {
         return Ok(Vec::new());
     };
-    let mut seen = std::collections::BTreeSet::new();
-    let mut ordered = Vec::new();
-    fn record_account(id: Id, seen: &mut std::collections::BTreeSet<Id>, ordered: &mut Vec<Id>) {
-        if ordered.len() < MAX_REFERENCED_ACCOUNTS && seen.insert(id) {
-            ordered.push(id);
-        }
-    }
-    for object in &sub.objects {
-        if ordered.len() >= MAX_REFERENCED_ACCOUNTS {
-            break;
-        }
-        if !matches!(
-            object.object_type,
-            ObjectType::AuthorizationEntry
-                | ObjectType::WorkspaceKeyDelivery
-                | ObjectType::AuditKeyDelivery
-                | ObjectType::AuthorizationEntryV2
-                | ObjectType::WorkspaceKeyDeliveryV2
-                | ObjectType::AuditKeyDeliveryV2
-        ) {
-            continue;
-        }
-        let Ok(parsed) = object.parse() else {
-            continue;
-        };
-        match parsed {
-            refmd_protocol::sync::AnyObject::AuthorizationEntryV2(entry) => {
-                record_account(entry.tbs.author_account, &mut seen, &mut ordered);
-                match &entry.tbs.operation {
-                    refmd_protocol::federation::OperationV2::AddMember(op) => {
-                        record_account(op.account, &mut seen, &mut ordered)
-                    }
-                    refmd_protocol::federation::OperationV2::AcceptInvite(op) => {
-                        record_account(op.invite.tbs.inviter_account, &mut seen, &mut ordered);
-                        record_account(op.acceptance.tbs.invitee_account, &mut seen, &mut ordered);
-                    }
-                    refmd_protocol::federation::OperationV2::ChangeMemberRole(op) => {
-                        record_account(op.account, &mut seen, &mut ordered)
-                    }
-                    refmd_protocol::federation::OperationV2::RemoveMember(op) => {
-                        record_account(op.account, &mut seen, &mut ordered)
-                    }
-                    _ => {}
-                }
-            }
-            refmd_protocol::sync::AnyObject::WorkspaceKeyDeliveryV2(d) => {
-                record_account(d.tbs.context.recipient_account, &mut seen, &mut ordered);
-            }
-            refmd_protocol::sync::AnyObject::AuditKeyDeliveryV2(d) => {
-                record_account(d.tbs.context.recipient_account, &mut seen, &mut ordered);
-            }
-            refmd_protocol::sync::AnyObject::AuthorizationEntry(entry) => {
-                record_account(entry.tbs.author_account, &mut seen, &mut ordered);
-                match &entry.tbs.operation {
-                    refmd_protocol::authorization::Operation::AddMember(op) => {
-                        record_account(op.account, &mut seen, &mut ordered)
-                    }
-                    refmd_protocol::authorization::Operation::ChangeMemberRole(op) => {
-                        record_account(op.account, &mut seen, &mut ordered)
-                    }
-                    refmd_protocol::authorization::Operation::RemoveMember(op) => {
-                        record_account(op.account, &mut seen, &mut ordered)
-                    }
-                    _ => {}
-                }
-            }
-            refmd_protocol::sync::AnyObject::WorkspaceKeyDelivery(d) => {
-                record_account(d.tbs.context.recipient_account, &mut seen, &mut ordered);
-            }
-            refmd_protocol::sync::AnyObject::AuditKeyDelivery(d) => {
-                record_account(d.tbs.context.recipient_account, &mut seen, &mut ordered);
-            }
-            _ => {}
-        }
-    }
-    Ok(ordered.into_iter().map(|id| binary(env, &id.0)).collect())
+    Ok(sub
+        .referenced_accounts(MAX_REFERENCED_ACCOUNTS)
+        .into_iter()
+        .map(|id| binary(env, &id.0))
+        .collect())
 }
 
 rustler::init!("Elixir.Refmd.Protocol");

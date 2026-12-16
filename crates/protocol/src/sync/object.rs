@@ -230,6 +230,118 @@ pub struct Submission {
     pub objects: Vec<Object>,
 }
 
+impl Submission {
+    /// Extracts up to `limit` distinct account IDs (in encounter order)
+    /// referenced by authorization or key-delivery objects inside this
+    /// submission so a server can preload verified account logs before
+    /// evaluating the batch.
+    pub fn referenced_accounts(&self, limit: usize) -> Vec<Id> {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut ordered = Vec::new();
+        fn record(
+            id: Id,
+            limit: usize,
+            seen: &mut std::collections::BTreeSet<Id>,
+            ordered: &mut Vec<Id>,
+        ) {
+            if ordered.len() < limit && seen.insert(id) {
+                ordered.push(id);
+            }
+        }
+        for object in &self.objects {
+            if ordered.len() >= limit {
+                break;
+            }
+            if !matches!(
+                object.object_type,
+                ObjectType::AuthorizationEntry
+                    | ObjectType::WorkspaceKeyDelivery
+                    | ObjectType::AuditKeyDelivery
+                    | ObjectType::AuthorizationEntryV2
+                    | ObjectType::WorkspaceKeyDeliveryV2
+                    | ObjectType::AuditKeyDeliveryV2
+            ) {
+                continue;
+            }
+            let Ok(parsed) = object.parse() else {
+                continue;
+            };
+            match parsed {
+                AnyObject::AuthorizationEntryV2(entry) => {
+                    record(entry.tbs.author_account, limit, &mut seen, &mut ordered);
+                    match &entry.tbs.operation {
+                        crate::federation::OperationV2::AddMember(op) => {
+                            record(op.account, limit, &mut seen, &mut ordered)
+                        }
+                        crate::federation::OperationV2::AcceptInvite(op) => {
+                            record(
+                                op.invite.tbs.inviter_account,
+                                limit,
+                                &mut seen,
+                                &mut ordered,
+                            );
+                            record(
+                                op.acceptance.tbs.invitee_account,
+                                limit,
+                                &mut seen,
+                                &mut ordered,
+                            );
+                        }
+                        crate::federation::OperationV2::ChangeMemberRole(op) => {
+                            record(op.account, limit, &mut seen, &mut ordered)
+                        }
+                        crate::federation::OperationV2::RemoveMember(op) => {
+                            record(op.account, limit, &mut seen, &mut ordered)
+                        }
+                        _ => {}
+                    }
+                }
+                AnyObject::WorkspaceKeyDeliveryV2(d) => record(
+                    d.tbs.context.recipient_account,
+                    limit,
+                    &mut seen,
+                    &mut ordered,
+                ),
+                AnyObject::AuditKeyDeliveryV2(d) => record(
+                    d.tbs.context.recipient_account,
+                    limit,
+                    &mut seen,
+                    &mut ordered,
+                ),
+                AnyObject::AuthorizationEntry(entry) => {
+                    record(entry.tbs.author_account, limit, &mut seen, &mut ordered);
+                    match &entry.tbs.operation {
+                        crate::authorization::Operation::AddMember(op) => {
+                            record(op.account, limit, &mut seen, &mut ordered)
+                        }
+                        crate::authorization::Operation::ChangeMemberRole(op) => {
+                            record(op.account, limit, &mut seen, &mut ordered)
+                        }
+                        crate::authorization::Operation::RemoveMember(op) => {
+                            record(op.account, limit, &mut seen, &mut ordered)
+                        }
+                        _ => {}
+                    }
+                }
+                AnyObject::WorkspaceKeyDelivery(d) => record(
+                    d.tbs.context.recipient_account,
+                    limit,
+                    &mut seen,
+                    &mut ordered,
+                ),
+                AnyObject::AuditKeyDelivery(d) => record(
+                    d.tbs.context.recipient_account,
+                    limit,
+                    &mut seen,
+                    &mut ordered,
+                ),
+                _ => {}
+            }
+        }
+        ordered
+    }
+}
+
 /// `ObjectBatch`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ObjectBatch {
@@ -242,20 +354,6 @@ pub struct ObjectBatch {
 pub struct AccountSecretsTransfer {
     pub context: AccountSecretsContext,
     pub sealed: HpkeCiphertext,
-}
-
-/// `AccountRecordsRequest`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct AccountRecordsRequest {
-    pub account: Id,
-    /// The sequence number of the first record requested.
-    pub from: u64,
-}
-
-/// `ResourceRequest`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ResourceRequest {
-    pub resource: Id,
 }
 
 /// `ResourceObjectsRequest`: the retained objects of a resource after a
@@ -394,36 +492,6 @@ impl Decode for AccountSecretsTransfer {
         Ok(Self {
             context: AccountSecretsContext::decode(reader)?,
             sealed: HpkeCiphertext::decode(reader)?,
-        })
-    }
-}
-
-impl Encode for AccountRecordsRequest {
-    fn encode(&self, writer: &mut Writer) {
-        self.account.encode(writer);
-        writer.u64(self.from);
-    }
-}
-
-impl Decode for AccountRecordsRequest {
-    fn decode(reader: &mut Reader<'_>) -> Result<Self, Error> {
-        Ok(Self {
-            account: Id::decode(reader)?,
-            from: reader.u64()?,
-        })
-    }
-}
-
-impl Encode for ResourceRequest {
-    fn encode(&self, writer: &mut Writer) {
-        self.resource.encode(writer);
-    }
-}
-
-impl Decode for ResourceRequest {
-    fn decode(reader: &mut Reader<'_>) -> Result<Self, Error> {
-        Ok(Self {
-            resource: Id::decode(reader)?,
         })
     }
 }

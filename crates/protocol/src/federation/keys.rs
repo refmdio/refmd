@@ -309,9 +309,8 @@ pub fn build_resource_key_item_v2(
         workspace_key_id,
         resource_key_id: key_id,
     };
-    let wrapped = encrypt_v2(
+    let wrapped = wrap_resource_key_v2(
         workspace_key,
-        aead::RESOURCE_KEY_V2,
         &wrap_ctx,
         key,
         author_certificate,
@@ -330,18 +329,13 @@ pub fn build_resource_key_item_v2(
             new_key_id: key_id,
             parent_key_id: *parent_id,
         };
-        let ct = encrypt_v2(
+        previous_keys.push(chain_resource_key_v2(
             key,
-            aead::RESOURCE_KEY_CHAIN_V2,
             &chain_ctx,
-            *parent_key,
+            parent_key,
             author_certificate,
             chain_generation,
-        )?;
-        previous_keys.push(ChainedKey {
-            key_id: *parent_id,
-            ciphertext: ct,
-        });
+        )?);
     }
 
     Ok(ResourceKeyItemV2 {
@@ -422,20 +416,7 @@ impl ResourceKeysV2 {
             if !seen.insert(item.resource) {
                 return Err(Error::InvalidValue);
             }
-            if item.wrapped.sender_certificate != sender {
-                return Err(Error::InvalidValue);
-            }
-            if item.key_parents.len() != item.previous_keys.len()
-                || item.key_parents.len() > MAX_CHAINED_KEYS
-                || !is_canonical_hash_list(&item.key_parents)
-            {
-                return Err(Error::InvalidValue);
-            }
-            for (parent, chained) in item.key_parents.iter().zip(item.previous_keys.iter()) {
-                if *parent != chained.key_id || chained.ciphertext.sender_certificate != sender {
-                    return Err(Error::InvalidValue);
-                }
-            }
+            item.check_structure(sender)?;
         }
         if items_root_v2(&self.items)? != content.items {
             return Err(Error::InvalidValue);
@@ -451,19 +432,10 @@ impl ResourceKeysV2 {
 
     /// Produces a Merkle excerpt for item at `index`.
     pub fn excerpt(&self, index: usize) -> Result<ResourceKeyExcerptV2, Error> {
-        let item = self.items.get(index).ok_or(Error::InvalidValue)?.clone();
-        let leaves: Vec<Hash> = self
-            .items
-            .iter()
-            .map(|entry| RESOURCE_KEY_TREE_V2.leaf(entry))
-            .collect();
-        let path = RESOURCE_KEY_TREE_V2.path(&leaves, index);
-        Ok(ResourceKeyExcerptV2 {
-            batch: self.batch.clone(),
-            index: u32::try_from(index).map_err(|_| Error::InvalidLength)?,
-            item,
-            path,
-        })
+        self.excerpts([index])?
+            .into_iter()
+            .next()
+            .ok_or(Error::InvalidValue)
     }
 
     /// Produces Merkle excerpts for all `indices`, hashing leaves and building
@@ -500,27 +472,7 @@ impl ResourceKeyExcerptV2 {
     /// inclusion proof.
     pub fn verify(&self, sender_signing_key: &SignaturePublicKey) -> Result<(), Error> {
         let content = &self.batch.tbs;
-        if self.item.wrapped.sender_certificate != content.signer.certificate {
-            return Err(Error::InvalidValue);
-        }
-        if self.item.key_parents.len() != self.item.previous_keys.len()
-            || self.item.key_parents.len() > MAX_CHAINED_KEYS
-            || !is_canonical_hash_list(&self.item.key_parents)
-        {
-            return Err(Error::InvalidValue);
-        }
-        for (parent, chained) in self
-            .item
-            .key_parents
-            .iter()
-            .zip(self.item.previous_keys.iter())
-        {
-            if *parent != chained.key_id
-                || chained.ciphertext.sender_certificate != content.signer.certificate
-            {
-                return Err(Error::InvalidValue);
-            }
-        }
+        self.item.check_structure(content.signer.certificate)?;
         if !verify_excerpt_path_v2(
             &content.items,
             &self.item,
@@ -535,6 +487,25 @@ impl ResourceKeyExcerptV2 {
 }
 
 impl ResourceKeyItemV2 {
+    /// Validates structural invariants shared by full batches and Merkle excerpts.
+    pub fn check_structure(&self, sender: Hash) -> Result<(), Error> {
+        if self.wrapped.sender_certificate != sender {
+            return Err(Error::InvalidValue);
+        }
+        if self.key_parents.len() != self.previous_keys.len()
+            || self.key_parents.len() > MAX_CHAINED_KEYS
+            || !is_canonical_hash_list(&self.key_parents)
+        {
+            return Err(Error::InvalidValue);
+        }
+        for (parent, chained) in self.key_parents.iter().zip(self.previous_keys.iter()) {
+            if *parent != chained.key_id || chained.ciphertext.sender_certificate != sender {
+                return Err(Error::InvalidValue);
+            }
+        }
+        Ok(())
+    }
+
     /// Unwraps this resource key under `workspace_key` and verifies it matches
     /// the committed `resource_key_id`.
     pub fn unwrap_key(
@@ -635,25 +606,6 @@ pub fn chain_resource_key_v2(
     })
 }
 
-/// Recovers a parent workspace key from a v2 `ChainedKey` and verifies both
-/// the sender certificate and the recovered key's committed `workspace_key_id`.
-pub fn unchain_workspace_key_v2_verified(
-    new_key: &[u8; 32],
-    context: &WorkspaceKeyChainContextV2,
-    chained: &ChainedKey,
-    expected_sender_certificate: &Hash,
-    parent_id_context: &WorkspaceKeyIdContext,
-) -> Result<SymmetricKey, Error> {
-    if chained.ciphertext.sender_certificate != *expected_sender_certificate {
-        return Err(Error::InvalidValue);
-    }
-    let parent_key = unchain_workspace_key_v2(new_key, context, chained)?;
-    if workspace_key_id(parent_id_context, &parent_key) != context.parent_key_id {
-        return Err(Error::InvalidValue);
-    }
-    Ok(parent_key)
-}
-
 /// Recovers a parent resource key from a `ChainedKey` under
 /// `refmd.v2.resource-key-chain`.
 pub fn unchain_resource_key_v2(
@@ -670,25 +622,6 @@ pub fn unchain_resource_key_v2(
         context,
         &chained.ciphertext,
     )?)
-}
-
-/// Recovers a parent resource key from a `ChainedKey` and verifies both the
-/// sender certificate and the recovered key's committed `resource_key_id`.
-pub fn unchain_resource_key_v2_verified(
-    new_key: &[u8; 32],
-    context: &ResourceKeyChainContextV2,
-    chained: &ChainedKey,
-    expected_sender_certificate: &Hash,
-    parent_id_context: &ResourceKeyIdContext,
-) -> Result<SymmetricKey, Error> {
-    if chained.ciphertext.sender_certificate != *expected_sender_certificate {
-        return Err(Error::InvalidValue);
-    }
-    let parent_key = unchain_resource_key_v2(new_key, context, chained)?;
-    if resource_key_id(parent_id_context, &parent_key) != context.parent_key_id {
-        return Err(Error::InvalidValue);
-    }
-    Ok(parent_key)
 }
 
 // ---- Share Links & Guests (v2, AAD binds `link: Id`) ----
@@ -733,8 +666,12 @@ pub fn wrap_link_keys_v2(
     if keys.is_empty() {
         return Err(Error::InvalidLength);
     }
+    let mut seen = std::collections::BTreeSet::new();
     let mut items = Vec::with_capacity(keys.len());
     for (resource, key_id, key) in keys {
+        if !seen.insert((*resource, *key_id)) {
+            return Err(Error::InvalidValue);
+        }
         let ctx = LinkKeyWrapContextV2 {
             workspace,
             link,
@@ -1062,6 +999,43 @@ pub fn open_scoped_keys_v2(
     } else {
         Err(Error::InvalidValue)
     }
+}
+
+/// Verifies a `ScopedKeysDeliveryV2` against the account log (full active
+/// sender certificate at `account_sequence`, active recipient device matching
+/// `context.device`, and valid `SCOPED_KEYS_V2` signature).
+pub fn accept_scoped_keys_delivery_v2<'a>(
+    log: &'a crate::account::AccountLog,
+    delivery: &ScopedKeysDeliveryV2,
+) -> Result<&'a crate::account::DeviceCertificate, crate::sync::Rejection> {
+    let content = &delivery.tbs;
+    if content.context.account != log.account() {
+        return Err(crate::sync::Rejection::Invalid);
+    }
+    if content.account_sequence > log.sequence() {
+        return Err(crate::sync::Rejection::Pending);
+    }
+    let sender = log
+        .valid_certificate(&content.sender_certificate)
+        .ok_or(crate::sync::Rejection::Forbidden)?;
+    if log
+        .certificate_at(&content.sender_certificate, content.account_sequence)
+        .is_none()
+    {
+        return Err(crate::sync::Rejection::Forbidden);
+    }
+    if !matches!(sender.kind, crate::account::DeviceKind::Full) {
+        return Err(crate::sync::Rejection::Forbidden);
+    }
+    let recipient = log
+        .valid_certificate(&content.context.device_certificate)
+        .ok_or(crate::sync::Rejection::Forbidden)?;
+    if recipient.device != content.context.device {
+        return Err(crate::sync::Rejection::Invalid);
+    }
+    verify_signed(&sender.signing_key, label::SCOPED_KEYS_V2, delivery)
+        .map_err(|_| crate::sync::Rejection::Invalid)?;
+    Ok(sender)
 }
 
 // ---- Audit Key Delivery & Audit Entry (v2, content-addressed `audit_key_id`) ----
@@ -1588,6 +1562,9 @@ pub fn seal_notification_v2(
     recipient: &KemPublicKey,
     sender_key: &signature::SigningKey,
 ) -> Result<NotificationV2, Error> {
+    if body.excerpt.len() > crate::content::NOTIFICATION_EXCERPT {
+        return Err(Error::InvalidLength);
+    }
     let sealed = seal(
         &recipient.0,
         hpke_label::NOTIFICATION_V2,

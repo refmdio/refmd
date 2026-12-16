@@ -12,7 +12,7 @@ defmodule RefmdWeb.LinkChannel do
   use Phoenix.Channel
 
   alias Refmd.Protocol
-  alias Refmd.Sync.{Guests, ObjectType, Scopes}
+  alias Refmd.Sync.{Guests, ObjectType}
   alias RefmdWeb.{PrincipalLogs, ScopeStream}
 
   require ObjectType
@@ -26,11 +26,11 @@ defmodule RefmdWeb.LinkChannel do
          {:ok, link} <- ScopeStream.decode_id(link64),
          true <- workspace == guest.workspace and link == guest.link,
          true <- Guests.link_active?(workspace, link),
-         :ok <- check_client_capabilities(workspace, params),
+         :ok <- ScopeStream.check_v2_capability(workspace, params),
          :ok <- RefmdWeb.ChannelLimits.admit(socket, :joined) do
       socket =
         socket
-        |> assign(:dag_v2, client_dag_v2?(params))
+        |> assign(:dag_v2, ScopeStream.client_dag_v2?(params))
         |> assign(:coverage, coverage(workspace, link))
         |> ScopeStream.start(
           :workspace,
@@ -45,29 +45,6 @@ defmodule RefmdWeb.LinkChannel do
     else
       {:error, :upgrade_required} -> {:error, %{reason: "upgrade_required"}}
       _ -> {:error, %{reason: "forbidden"}}
-    end
-  end
-
-  defp check_client_capabilities(workspace, params) do
-    dag_v2? = client_dag_v2?(params)
-
-    case Scopes.view(:workspace, workspace) do
-      {:ok, view} when view != nil ->
-        if Protocol.federated_workspace_view_state(view).is_v2 and not dag_v2? do
-          {:error, :upgrade_required}
-        else
-          :ok
-        end
-
-      _ ->
-        :ok
-    end
-  end
-
-  defp client_dag_v2?(params) do
-    case Map.get(params, "capabilities") do
-      list when is_list(list) -> "dag_v2" in list
-      _ -> false
     end
   end
 

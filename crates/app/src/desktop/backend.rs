@@ -548,6 +548,32 @@ pub(crate) mod shared_backend {
             answer(result.map_err(|error| describe(&error)))
         }
 
+        fn federation_warnings(&self) -> Reply<Vec<crate::shared::forks::FederationWarningItem>> {
+            use crate::shared::forks::FederationWarningItem;
+            let result = self
+                .engine()
+                .all_eclipse_warnings()
+                .map_err(|error| describe(&error));
+            answer(result.map(|warnings| {
+                warnings
+                    .into_iter()
+                    .map(|w| FederationWarningItem {
+                        workspace: w.workspace.into(),
+                        warning_kind: w.warning_kind,
+                        detail: w.detail,
+                        recorded_at: w.recorded_at,
+                    })
+                    .collect()
+            }))
+        }
+
+        fn dismiss_federation_warning(&self, workspace: ItemId, warning_kind: &str) -> Reply<()> {
+            let result = self
+                .engine()
+                .clear_eclipse_warning(workspace.into(), warning_kind);
+            answer(result.map_err(|error| describe(&error)))
+        }
+
         fn take_events(&self) -> Option<futures::stream::LocalBoxStream<'static, BackendEvent>> {
             let events = self.take_session_events()?;
             let connected = self.connected.clone();

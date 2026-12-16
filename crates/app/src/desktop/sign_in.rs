@@ -1100,7 +1100,10 @@ mod tests {
     fn handle_localpart_validation_matches_federation_rules() {
         assert!(is_valid_handle_localpart("alice"));
         assert!(is_valid_handle_localpart("Alice.Smith_01-dev"));
-        assert!(is_valid_handle_localpart("a"));
+        assert!(is_valid_handle_localpart("abc"));
+        assert!(is_valid_handle_localpart(&"a".repeat(32)));
+        assert!(!is_valid_handle_localpart("a"));
+        assert!(!is_valid_handle_localpart("ab"));
         assert!(!is_valid_handle_localpart(""));
         assert!(!is_valid_handle_localpart("   "));
         assert!(!is_valid_handle_localpart(".alice"));
@@ -1109,7 +1112,10 @@ mod tests {
         assert!(!is_valid_handle_localpart("alice@example.com"));
         assert!(!is_valid_handle_localpart("admin"));
         assert!(!is_valid_handle_localpart("refmd"));
-        assert!(!is_valid_handle_localpart(&"a".repeat(65)));
+        assert!(!is_valid_handle_localpart("webmaster"));
+        assert!(!is_valid_handle_localpart("no-reply"));
+        assert!(!is_valid_handle_localpart("server"));
+        assert!(!is_valid_handle_localpart(&"a".repeat(33)));
     }
 
     #[gpui_kit::test]

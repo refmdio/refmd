@@ -46,12 +46,13 @@ defmodule Refmd.Sync.Retention do
   end
 
   @doc "Schedules asynchronous cleanup of a deleted workspace's storage and dependents."
-  def schedule_deleted_workspace_cleanup(workspace) when is_binary(workspace) do
+  def schedule_deleted_workspace_cleanup(workspace, schedule_in \\ 0)
+      when is_binary(workspace) and is_integer(schedule_in) and schedule_in >= 0 do
     %{
       "action" => "cleanup_deleted_workspace",
       "workspace" => Base.url_encode64(workspace, padding: false)
     }
-    |> new()
+    |> new(schedule_in: schedule_in)
     |> Oban.insert()
 
     :ok

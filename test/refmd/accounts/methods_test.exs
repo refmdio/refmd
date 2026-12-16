@@ -107,13 +107,15 @@ defmodule Refmd.Accounts.MethodsTest do
         }
 
         {:ok, %{access_token: token}} = Attesto.Token.mint(config, principal)
-        assert {:ok, user_id} = RefmdWeb.OAuth.verify_access_token(token)
-        assert user_id == user.id
+        assert {:ok, claims} = Attesto.Token.verify(config, token)
+        assert claims["sub"] == principal.sub
+        assert "refmd" in String.split(claims["scope"] || "")
 
         {:ok, %{access_token: other}} =
           Attesto.Token.mint(config, %{principal | scopes: ["offline_access"]})
 
-        assert :error = RefmdWeb.OAuth.verify_access_token(other)
+        assert {:ok, other_claims} = Attesto.Token.verify(config, other)
+        refute "refmd" in String.split(other_claims["scope"] || "")
       after
         Application.put_env(:refmd, AttestoPhoenix.Config, previous)
 

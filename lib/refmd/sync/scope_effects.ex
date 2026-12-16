@@ -9,7 +9,7 @@ defmodule Refmd.Sync.ScopeEffects do
 
   alias Refmd.Federation.{Outbox, Sync}
   alias Refmd.Protocol
-  alias Refmd.Sync.{Events, ObjectType, Quotas}
+  alias Refmd.Sync.{Events, ObjectType, Quotas, Retention}
 
   require ObjectType
 
@@ -55,15 +55,7 @@ defmodule Refmd.Sync.ScopeEffects do
     pre_peers =
       if Enum.any?(admitted, &(&1.object_type in auth_types)) do
         peers_before = Sync.list_peers(workspace)
-
-        affected =
-          admitted
-          |> Enum.filter(&(&1.object_type in auth_types))
-          |> Enum.flat_map(& &1.accounts)
-          |> Enum.uniq()
-
-        Sync.reconcile_peers_and_leave(workspace, view, affected, opts)
-        Refmd.Federation.State.invalidate_cached_peers(workspace)
+        Sync.reconcile_peers_and_leave(workspace, view, opts)
         peers_before
       else
         []
@@ -95,18 +87,7 @@ defmodule Refmd.Sync.ScopeEffects do
         # concurrent higher-tier RemoveMember reversing DeleteWorkspace cannot
         # destroy data.
         schedule_in = if view_state.is_v2, do: 24 * 60 * 60, else: 0
-
-        %{
-          "action" => "cleanup_deleted_workspace",
-          "workspace" => Base.url_encode64(workspace, padding: false)
-        }
-        |> Oban.Job.new(
-          worker: "Refmd.Sync.Retention",
-          queue: :maintenance,
-          max_attempts: 3,
-          schedule_in: schedule_in
-        )
-        |> Oban.insert()
+        Retention.schedule_deleted_workspace_cleanup(workspace, schedule_in)
       end
     end
   end

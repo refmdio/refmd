@@ -77,18 +77,6 @@ defmodule RefmdWeb.Plugs.TrustedProxy do
     end
   end
 
-  @doc "Returns true when the real socket peer address matches the configured trusted proxies."
-  @spec trusted_peer?(Plug.Conn.t()) :: boolean()
-  def trusted_peer?(%Plug.Conn{} = conn) do
-    case {socket_peer_ip(conn), parsed_trusted_cidrs()} do
-      {ip, [_ | _] = cidrs} when is_tuple(ip) ->
-        Attesto.IPAddress.in_any_cidr?(ip, cidrs)
-
-      _ ->
-        false
-    end
-  end
-
   @impl true
   def init(opts), do: opts
 

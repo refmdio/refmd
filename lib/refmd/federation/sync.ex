@@ -126,13 +126,8 @@ defmodule Refmd.Federation.Sync do
   members before hard-deleting workspace objects) under `TaskSupervisor` so
   `ScopeServer` never terminates itself synchronously.
   """
-  @spec reconcile_peers_and_leave(binary(), term(), [binary()], keyword()) :: :ok
-  def reconcile_peers_and_leave(
-        <<_::128>> = workspace,
-        view,
-        _recently_affected \\ [],
-        opts \\ []
-      )
+  @spec reconcile_peers_and_leave(binary(), term(), keyword()) :: :ok
+  def reconcile_peers_and_leave(<<_::128>> = workspace, view, opts \\ [])
       when view != nil do
     state = Protocol.federated_workspace_view_state(view)
     member_ids = Enum.map(state.members, &elem(&1, 0))
@@ -343,7 +338,7 @@ defmodule Refmd.Federation.Sync do
     with {:ok, entry_bytes} <- Base.decode64(entry_b64),
          {:ok, <<_::128>> = account} <- Base.url_decode64(account_b64, padding: false),
          false <- Accounts.local_account?(account),
-         {:ok, records} <- decode_b64_list(records_b64),
+         {:ok, records} <- Refmd.Federation.Codec.decode_b64_list(records_b64),
          {:ok,
           %{
             workspace: ^workspace,
@@ -872,7 +867,7 @@ defmodule Refmd.Federation.Sync do
     Enum.reduce_while(list, :ok, fn item, :ok ->
       with %{"account" => acct_b64, "records" => recs_b64} <- item,
            {:ok, <<_::128>> = account} <- Base.url_decode64(acct_b64, padding: false),
-           {:ok, records} <- decode_b64_list(recs_b64),
+           {:ok, records} <- Refmd.Federation.Codec.decode_b64_list(recs_b64),
            :ok <- check_account_import_allowed(account, origin_server, context),
            :ok <- Accounts.ingest_account_records(account, records, origin_server) do
         # Derive home_server EXCLUSIVELY from the cryptographically verified AccountLog.
@@ -941,25 +936,6 @@ defmodule Refmd.Federation.Sync do
       end
     end)
   end
-
-  defp decode_b64_list(list) when is_list(list) and length(list) <= 256 do
-    Enum.reduce_while(list, {:ok, []}, fn item, {:ok, acc} ->
-      if is_binary(item) do
-        case Base.decode64(item) do
-          {:ok, bin} -> {:cont, {:ok, [bin | acc]}}
-          :error -> {:halt, {:error, :invalid}}
-        end
-      else
-        {:halt, {:error, :invalid}}
-      end
-    end)
-    |> case do
-      {:ok, acc} -> {:ok, Enum.reverse(acc)}
-      err -> err
-    end
-  end
-
-  defp decode_b64_list(_), do: {:error, :invalid}
 
   defp account_home_server(account) do
     case Scopes.view(:account, account) do

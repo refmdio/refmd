@@ -23,10 +23,6 @@ defmodule Refmd.Accounts.Dbsc do
   @allowed_algs ~w(ES384 ES256 RS256)
   @private_jwk_fields ~w(d p q dp dq qi oth k priv)
 
-  @doc "Short-lived DBSC cookie lifetime in seconds (10 minutes)."
-  @spec cookie_max_age() :: pos_integer()
-  def cookie_max_age, do: @cookie_max_age
-
   @doc "DBSC short-lived cookie name (`__Host-` prefixed when HTTPS cookies are enabled)."
   @spec cookie_name() :: String.t()
   def cookie_name do

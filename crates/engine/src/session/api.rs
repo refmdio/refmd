@@ -60,16 +60,6 @@ pub struct PublicationState {
     pub listed: bool,
 }
 
-impl PublicationState {
-    /// Reads `{"url", "listed"}`.
-    pub fn from_json(json: &serde_json::Value) -> Option<Self> {
-        Some(Self {
-            url: json["url"].as_str()?.to_owned(),
-            listed: json["listed"].as_bool().unwrap_or(false),
-        })
-    }
-}
-
 fn map_session_error(error: ApiError<SessionError>) -> SessionError {
     match error {
         ApiError::Transport(err) => err,

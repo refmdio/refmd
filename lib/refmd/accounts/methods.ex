@@ -6,14 +6,13 @@ defmodule Refmd.Accounts.Methods do
 
   import Ecto.Query
 
-  alias Refmd.Accounts.{Config, Passkey, User, UserIdentity}
+  alias Refmd.Accounts.{Config, Passkeys, User, UserIdentity}
   alias Refmd.Repo
 
   defdelegate enabled(), to: Config
   defdelegate enabled?(method), to: Config
   defdelegate registration(), to: Config
   defdelegate oidc_config(), to: Config
-  defdelegate github_config(), to: Config
   defdelegate oidc_provider(), to: Config
 
   @doc "The external OAuth/OIDC strategies linked to `user` (e.g. `[\"github\", \"oidc\"]`)."
@@ -37,7 +36,7 @@ defmodule Refmd.Accounts.Methods do
           User.t(),
           :password | {:passkey, String.t()} | {:identity, String.t()}
         ) :: :ok | {:error, :last_method}
-  def can_remove_method?(%User{id: user_id, hashed_password: hashed} = user, removing) do
+  def can_remove_method?(%User{hashed_password: hashed} = user, removing) do
     enabled_set = MapSet.new(Config.enabled())
 
     password_count =
@@ -49,7 +48,7 @@ defmodule Refmd.Accounts.Methods do
 
     passkey_count =
       if MapSet.member?(enabled_set, :passkey) do
-        total = Repo.aggregate(from(p in Passkey, where: p.user_id == ^user_id), :count)
+        total = Passkeys.count_for_user(user)
         if match?({:passkey, _}, removing), do: max(total - 1, 0), else: total
       else
         0

@@ -80,32 +80,9 @@ defmodule RefmdWeb.GitRelayController do
   end
 
   defp check_browser_origin(conn) do
-    with :ok <- check_sec_fetch_site(conn),
-         :ok <- check_origin_header(conn) do
-      :ok
-    end
-  end
-
-  defp check_sec_fetch_site(conn) do
-    case get_req_header(conn, "sec-fetch-site") do
-      [] -> :ok
-      ["same-origin"] -> :ok
-      _ -> {:error, :cross_origin_forbidden}
-    end
-  end
-
-  defp check_origin_header(conn) do
-    case get_req_header(conn, "origin") do
-      [] ->
-        :ok
-
-      [origin] ->
-        if RefmdWeb.Plugs.ApiCsrf.same_origin?(origin, conn),
-          do: :ok,
-          else: {:error, :cross_origin_forbidden}
-
-      _ ->
-        {:error, :cross_origin_forbidden}
+    case RefmdWeb.Plugs.ApiCsrf.verify_same_origin(conn) do
+      :ok -> :ok
+      {:error, :cross_origin} -> {:error, :cross_origin_forbidden}
     end
   end
 

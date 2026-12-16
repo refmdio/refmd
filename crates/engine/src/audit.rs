@@ -166,10 +166,6 @@ fn key_digest(key: &KemPublicKey) -> Vec<u8> {
     sha384(&[&encode(key)])[..16].to_vec()
 }
 
-fn ensure_tables(connection: &Connection) -> rusqlite::Result<()> {
-    connection.execute_batch(crate::store::schema::AUDIT_TABLES_SQL)
-}
-
 /// The accepted objects of a type in a workspace, in log order.
 fn workspace_objects(
     connection: &Connection,
@@ -250,7 +246,6 @@ impl Engine {
             return Ok(false);
         };
         let connection = self.store().connection();
-        ensure_tables(connection)?;
         if !self.check_rename_window(connection, workspace, resource, operation, created)? {
             return Ok(false);
         }
@@ -300,7 +295,6 @@ impl Engine {
             return Ok(false);
         };
         let connection = self.store().connection();
-        ensure_tables(connection)?;
         if !self.check_rename_window(connection, workspace, resource, operation, created)? {
             return Ok(false);
         }
@@ -367,7 +361,6 @@ impl Engine {
     /// delivers the current seed to members holding `view_audit` who lack
     /// it. Returns whether anything was queued to send.
     pub fn maintain_audit(&mut self, workspace: Id, created: Timestamp) -> Result<bool, Error> {
-        ensure_tables(self.store().connection())?;
         self.receive_audit_keys(workspace)?;
         if !self.can_view_audit(workspace) {
             return Ok(false);
@@ -406,7 +399,6 @@ impl Engine {
         if !self.can_view_audit(workspace) {
             return Err(Error::Refused("permission"));
         }
-        ensure_tables(self.store().connection())?;
         self.remember_titles(workspace)?;
         let view = self.workspace(&workspace).ok_or(Error::NoWorkspace)?;
         let connection = self.store().connection();
@@ -1264,7 +1256,6 @@ impl Engine {
     /// names resources after they are purged.
     fn remember_titles(&self, workspace: Id) -> Result<(), Error> {
         let connection = self.store().connection();
-        ensure_tables(connection)?;
         for document in self.all_documents(workspace)? {
             connection.execute(
                 "INSERT INTO audit_titles (workspace, resource, title) VALUES (?1, ?2, ?3)

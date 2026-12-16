@@ -210,4 +210,20 @@ defmodule Refmd.Sync.Objects do
 
     Enum.map(rows, &Map.put(&1, :bytes, Map.fetch!(bytes_by_id, &1.id)))
   end
+
+  @doc "Distinct workspace IDs whose authorization entries reference `account`."
+  @spec account_workspaces(binary()) :: [binary()]
+  def account_workspaces(<<_::128>> = account) do
+    auth_types = ObjectType.authorization_types()
+
+    from(o in "objects",
+      where:
+        o.scope_kind == "workspace" and
+          o.object_type in ^auth_types and
+          fragment("? = ANY(?)", ^account, o.account_ids),
+      distinct: true,
+      select: o.scope_id
+    )
+    |> Repo.all()
+  end
 end

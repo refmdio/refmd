@@ -13,6 +13,10 @@ defmodule Refmd.Federation.State do
 
   use GenServer
 
+  import Ecto.Query
+
+  alias Refmd.Repo
+
   @tables [
     :refmd_federation_keys,
     :refmd_federation_well_known,
@@ -164,6 +168,51 @@ defmodule Refmd.Federation.State do
     end
 
     :ok
+  end
+
+  @doc "Checks whether a persistent S2S request nonce has already been used."
+  @spec s2s_nonce_replayed?(String.t(), binary(), integer()) :: boolean()
+  def s2s_nonce_replayed?(origin, nonce, now_ms) do
+    now_dt = DateTime.from_unix!(now_ms, :millisecond)
+
+    from(n in "federation_s2s_nonces",
+      where: n.origin == ^origin and n.nonce == ^nonce and n.expires_at > ^now_dt,
+      select: 1,
+      limit: 1
+    )
+    |> Repo.exists?()
+  end
+
+  @doc """
+  Atomically records a persistent S2S request nonce in PostgreSQL so replay
+  protection holds across replicas and restarts.
+  """
+  @spec record_s2s_nonce(String.t(), binary(), integer(), integer()) :: :ok | {:error, :replayed}
+  def record_s2s_nonce(origin, nonce, expires_at_ms, now_ms) do
+    now_dt = DateTime.from_unix!(now_ms, :millisecond)
+    expires_at = DateTime.from_unix!(expires_at_ms, :millisecond)
+
+    %{rows: rows} =
+      Repo.query!(
+        """
+        INSERT INTO federation_s2s_nonces (origin, nonce, expires_at)
+        VALUES ($1, $2, $3)
+        ON CONFLICT (origin, nonce) DO UPDATE
+          SET expires_at = EXCLUDED.expires_at
+          WHERE federation_s2s_nonces.expires_at <= $4
+        RETURNING 1
+        """,
+        [origin, nonce, expires_at, now_dt]
+      )
+
+    if rows == [], do: {:error, :replayed}, else: :ok
+  end
+
+  @doc "Clears both persistent S2S nonces and ephemeral presence nonces (for tests)."
+  @spec clear_s2s_nonces() :: :ok
+  def clear_s2s_nonces do
+    from(n in "federation_s2s_nonces") |> Repo.delete_all()
+    clear_presence_nonces()
   end
 
   @doc "Returns the current monotonic peer-cache invalidation generation."

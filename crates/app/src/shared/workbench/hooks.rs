@@ -184,7 +184,6 @@ pub trait Hooks:
         false
     }
 
-    /// Shows new text in a view from [`Hooks::markdown_view`].
     /// Updates the relative-path attachment map for a view from [`Hooks::markdown_view`].
     fn set_markdown_attachments(
         _view: &AnyView,

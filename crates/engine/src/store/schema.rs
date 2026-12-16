@@ -199,7 +199,7 @@ CREATE TABLE opened_notifications (
 ";
 
 /// Audit bookkeeping tables (single source of truth shared with `forget.rs`).
-pub(crate) const AUDIT_TABLES_SQL: &str = "
+const AUDIT_TABLES_SQL: &str = "
 CREATE TABLE IF NOT EXISTS audit_titles (
     workspace BLOB NOT NULL,
     resource BLOB NOT NULL,

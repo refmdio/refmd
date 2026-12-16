@@ -6,8 +6,7 @@ defmodule RefmdWeb.WorkspaceChannel do
 
   use Phoenix.Channel
 
-  alias Refmd.Protocol
-  alias Refmd.Sync.{Codec, Memberships, ObjectType, Objects, Scopes, Trash}
+  alias Refmd.Sync.{Codec, Memberships, ObjectType, Objects, Trash}
   alias RefmdWeb.{PrincipalLogs, ScopeStream}
 
   require ObjectType
@@ -26,7 +25,7 @@ defmodule RefmdWeb.WorkspaceChannel do
          :ok <- check_client_capabilities(workspace, kind, params),
          :ok <- RefmdWeb.ChannelLimits.admit(socket, kind) do
       visible? = &visible?(&1, account)
-      dag_v2? = client_dag_v2?(params)
+      dag_v2? = ScopeStream.client_dag_v2?(params)
 
       socket =
         socket
@@ -53,28 +52,8 @@ defmodule RefmdWeb.WorkspaceChannel do
   # local cursor via `ObjectBatch::decode_lossy`.
   defp check_client_capabilities(_workspace, :creating, _params), do: :ok
 
-  defp check_client_capabilities(workspace, :joined, params) do
-    dag_v2? = client_dag_v2?(params)
-
-    case Scopes.view(:workspace, workspace) do
-      {:ok, view} when view != nil ->
-        if Protocol.federated_workspace_view_state(view).is_v2 and not dag_v2? do
-          {:error, :upgrade_required}
-        else
-          :ok
-        end
-
-      _ ->
-        :ok
-    end
-  end
-
-  defp client_dag_v2?(params) do
-    case Map.get(params, "capabilities") do
-      list when is_list(list) -> "dag_v2" in list
-      _ -> false
-    end
-  end
+  defp check_client_capabilities(workspace, :joined, params),
+    do: ScopeStream.check_v2_capability(workspace, params)
 
   # A device of a former member learns the entries up to the one that
   # removed its account, from its cursor, if its account was a member there

@@ -89,16 +89,7 @@ defmodule Refmd.Federation.Outbox do
     if Config.enabled?() do
       self_server = Config.server_name()
 
-      workspaces =
-        from(o in "objects",
-          where:
-            o.scope_kind == "workspace" and
-              o.object_type in [16, 32] and
-              fragment("? = ANY(?)", ^account, o.account_ids),
-          distinct: true,
-          select: o.scope_id
-        )
-        |> Repo.all()
+      workspaces = Refmd.Sync.Objects.account_workspaces(account)
 
       peers =
         if workspaces == [] do

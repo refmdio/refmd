@@ -1656,3 +1656,271 @@ fn out_of_scope_restricted_device_has_no_effective_permissions_and_historical_re
         Some(Permissions::of(&[Permission::Edit]))
     );
 }
+
+#[test]
+fn notification_v2_rejects_oversized_excerpt_and_link_keys_v2_rejects_duplicates() {
+    let owner = TestAccount::new(11);
+    let ws = Id([0x61; 16]);
+    let res = Id([0x62; 16]);
+    let link = Id([0x63; 16]);
+    let recipient_pk = crate::testing::kem_public();
+    let signer = SignerV2 {
+        certificate: owner.device_certificate,
+        account_sequence: owner.log.sequence(),
+        authorization: AuthorizationRefV2 {
+            heads: vec![Hash([0x11; 48])],
+        },
+    };
+
+    let oversized = crate::content::NotificationBody {
+        kind: crate::content::NotificationType::Mention,
+        workspace: ws,
+        resource: res,
+        comment: None,
+        excerpt: vec![b'x'; crate::content::NOTIFICATION_EXCERPT + 1],
+        created: 100,
+    };
+    let err = seal_notification_v2(
+        NotificationContextV2 {
+            workspace: ws,
+            recipient_account: owner.account,
+            encryption_generation: 0,
+            signer: signer.clone(),
+        },
+        &oversized,
+        &recipient_pk,
+        &owner.device_signing,
+    )
+    .unwrap_err();
+    assert_eq!(err, crate::wire::Error::InvalidLength);
+
+    let rk = [0x44; 32];
+    let rk_id = resource_key_id(
+        &ResourceKeyIdContext {
+            workspace: ws,
+            resource: res,
+            workspace_key_id: Hash([0x22; 48]),
+            key_parents: vec![],
+            author_certificate: owner.device_certificate,
+        },
+        &rk,
+    );
+    let lk = [0x55; 32];
+    let dup_err = wrap_link_keys_v2(
+        ws,
+        link,
+        &lk,
+        &[(res, rk_id, &rk), (res, rk_id, &rk)],
+        signer,
+        &owner.device_signing,
+        0,
+    )
+    .unwrap_err();
+    assert_eq!(dup_err, crate::wire::Error::InvalidValue);
+}
+
+#[test]
+fn resource_key_excerpt_v2_admits_viewer_rotation_when_resource_needs_new_version() {
+    use crate::sync::{AnyObject, Submission};
+
+    let owner = TestAccount::new(12);
+    let viewer = TestAccount::new(13);
+    let removed = TestAccount::new(14);
+    let ws = Id([0x71; 16]);
+    let res = Id([0x72; 16]);
+    let wk1 = [0x21; 32];
+    let wk2 = [0x22; 32];
+    let rk1 = [0x31; 32];
+    let rk2 = [0x32; 32];
+
+    let (create, wk1_id) = create_ws_v2(ws, &owner, &wk1);
+    let h0 = authorization_entry_hash_v2(&create);
+
+    // Define a Viewer role (no Edit / no ManageWorkspace) and add both `viewer` and `removed`.
+    let viewer_salt = [0x01; 16];
+    let viewer_role = derive_role_id(ws, owner.account, owner.device_certificate, viewer_salt);
+    let role_name = dummy_meta_v2(wk1_id, &wk1, owner.device_certificate);
+    let define_viewer = sign_v2(
+        ws,
+        vec![h0],
+        vec![h0],
+        10,
+        &owner,
+        OperationV2::DefineRole(RoleDefinitionV2 {
+            role: viewer_role,
+            salt: viewer_salt,
+            permissions: Permissions::NONE,
+            name: role_name,
+        }),
+    );
+    let h1 = authorization_entry_hash_v2(&define_viewer);
+
+    let add_viewer = sign_v2(
+        ws,
+        vec![h1],
+        vec![h1],
+        11,
+        &owner,
+        OperationV2::AddMember(AddMemberV2 {
+            account: viewer.account,
+            identity_fingerprint: viewer.log.fingerprint(),
+            role: viewer_role,
+            home_server: None,
+            address: None,
+        }),
+    );
+    let h2 = authorization_entry_hash_v2(&add_viewer);
+
+    let add_removed = sign_v2(
+        ws,
+        vec![h2],
+        vec![h2],
+        12,
+        &owner,
+        OperationV2::AddMember(AddMemberV2 {
+            account: removed.account,
+            identity_fingerprint: removed.log.fingerprint(),
+            role: viewer_role,
+            home_server: None,
+            address: None,
+        }),
+    );
+    let h3 = authorization_entry_hash_v2(&add_removed);
+
+    let accounts = BTreeMap::from([
+        (owner.account, owner.log.clone()),
+        (viewer.account, viewer.log.clone()),
+        (removed.account, removed.log.clone()),
+    ]);
+    let mut view = FederatedWorkspaceView::create_v2(&create, accounts)
+        .unwrap()
+        .for_guest();
+    view.apply(&Submission {
+        objects: vec![
+            AnyObject::AuthorizationEntryV2(define_viewer).to_object(),
+            AnyObject::AuthorizationEntryV2(add_viewer).to_object(),
+            AnyObject::AuthorizationEntryV2(add_removed).to_object(),
+        ],
+    })
+    .unwrap();
+
+    // Owner creates initial resource key `rk1` under `wk1`.
+    let rk1_item = build_resource_key_item_v2(
+        ws,
+        res,
+        wk1_id,
+        &wk1,
+        &rk1,
+        &[],
+        &owner.device_certificate,
+        0,
+        0,
+    )
+    .unwrap();
+    let rk1_id = rk1_item.key_id;
+    let rk1_batch = ResourceKeysV2::sign(
+        ws,
+        wk1_id,
+        SignerV2 {
+            certificate: owner.device_certificate,
+            account_sequence: owner.log.sequence(),
+            authorization: AuthorizationRefV2 { heads: vec![h3] },
+        },
+        vec![rk1_item],
+        &owner.device_signing,
+    )
+    .unwrap();
+    view.apply(&Submission {
+        objects: vec![AnyObject::ResourceKeysV2(rk1_batch).to_object()],
+    })
+    .unwrap();
+
+    // Owner removes `removed` and rotates the workspace key to `wk2`.
+    let remove_entry = sign_v2(
+        ws,
+        vec![h3],
+        vec![h3],
+        13,
+        &owner,
+        OperationV2::RemoveMember(RemoveMember {
+            account: removed.account,
+        }),
+    );
+    let h4 = authorization_entry_hash_v2(&remove_entry);
+
+    let wk2_id = workspace_key_id(
+        &WorkspaceKeyIdContext {
+            workspace: ws,
+            auth_parents: vec![h4],
+            key_parents: vec![wk1_id],
+            author_certificate: owner.device_certificate,
+        },
+        &wk2,
+    );
+    let chained_wk1 = chain_workspace_key_v2(
+        &wk2,
+        &WorkspaceKeyChainContextV2 {
+            workspace: ws,
+            new_key_id: wk2_id,
+            parent_key_id: wk1_id,
+        },
+        &wk1,
+        &owner.device_certificate,
+        0,
+    )
+    .unwrap();
+    let rotate_wk = sign_v2(
+        ws,
+        vec![h4],
+        vec![h4],
+        14,
+        &owner,
+        OperationV2::ReplaceWorkspaceKey(ReplaceWorkspaceKeyV2 {
+            reason: KeyReplacementReasonV2::MemberRemoved,
+            key_id: wk2_id,
+            key_parents: vec![wk1_id],
+            previous_keys: vec![chained_wk1],
+            covered_accounts: vec![],
+        }),
+    );
+    let h5 = authorization_entry_hash_v2(&rotate_wk);
+    view.apply(&Submission {
+        objects: vec![
+            AnyObject::AuthorizationEntryV2(remove_entry).to_object(),
+            AnyObject::AuthorizationEntryV2(rotate_wk).to_object(),
+        ],
+    })
+    .unwrap();
+
+    // Now the full-device Viewer (without Edit/ManageWorkspace) rotates `res`
+    // because `needs_new_version` is true, and submits a `ResourceKeyExcerptV2`.
+    let rk2_item = build_resource_key_item_v2(
+        ws,
+        res,
+        wk2_id,
+        &wk2,
+        &rk2,
+        &[(rk1_id, &rk1)],
+        &viewer.device_certificate,
+        0,
+        0,
+    )
+    .unwrap();
+    let rk2_batch = ResourceKeysV2::sign(
+        ws,
+        wk2_id,
+        SignerV2 {
+            certificate: viewer.device_certificate,
+            account_sequence: viewer.log.sequence(),
+            authorization: AuthorizationRefV2 { heads: vec![h5] },
+        },
+        vec![rk2_item],
+        &viewer.device_signing,
+    )
+    .unwrap();
+    let excerpt = rk2_batch.excerpt(0).unwrap();
+    view.apply(&Submission {
+        objects: vec![AnyObject::ResourceKeyExcerptV2(excerpt).to_object()],
+    })
+    .expect("excerpt admission must allow full-device viewer rotation just like ResourceKeysV2");
+}

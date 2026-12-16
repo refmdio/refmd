@@ -126,7 +126,7 @@ defmodule Refmd.Federation.Invites do
     with {:ok, raw_invite} <- Base.decode64(invite_b64),
          {:ok, <<_::128>> = inviter_account} <- Base.url_decode64(inviter_b64, padding: false),
          false <- Accounts.local_account?(inviter_account),
-         {:ok, records} <- decode_b64_list(records_b64),
+         {:ok, records} <- Refmd.Federation.Codec.decode_b64_list(records_b64),
          {:ok, temp_inviter_view} <- build_temp_account_view(inviter_account, records),
          :ok <- check_origin_matches_home_server(temp_inviter_view, origin_server),
          {:ok, verified} <-
@@ -224,41 +224,38 @@ defmodule Refmd.Federation.Invites do
 
   defp store_received_invite(inviter_server, verified, raw_invite) do
     now = DateTime.utc_now()
+    expires_at = DateTime.from_unix!(verified.expires, :millisecond)
+    id = Ecto.UUID.bingenerate()
 
-    with :ok <- check_pending_caps(verified.invitee_account, inviter_server) do
-      expires_at = DateTime.from_unix!(verified.expires, :millisecond)
-      id = Ecto.UUID.bingenerate()
+    Repo.insert_all(
+      "federated_invites",
+      [
+        %{
+          id: id,
+          invite_hash: verified.invite_hash,
+          workspace: verified.workspace,
+          invitee_account: verified.invitee_account,
+          inviter_account: verified.inviter_account,
+          inviter_server: inviter_server,
+          role: verified.role,
+          raw_invite: raw_invite,
+          expires_at: expires_at,
+          status: "pending",
+          inserted_at: now,
+          updated_at: now
+        }
+      ],
+      on_conflict: :nothing,
+      conflict_target: [:invite_hash]
+    )
 
-      Repo.insert_all(
-        "federated_invites",
-        [
-          %{
-            id: id,
-            invite_hash: verified.invite_hash,
-            workspace: verified.workspace,
-            invitee_account: verified.invitee_account,
-            inviter_account: verified.inviter_account,
-            inviter_server: inviter_server,
-            role: verified.role,
-            raw_invite: raw_invite,
-            expires_at: expires_at,
-            status: "pending",
-            inserted_at: now,
-            updated_at: now
-          }
-        ],
-        on_conflict: :nothing,
-        conflict_target: [:invite_hash]
-      )
+    Phoenix.PubSub.broadcast(
+      Refmd.PubSub,
+      topic(verified.invitee_account),
+      {:federated_invite_received, verified.workspace}
+    )
 
-      Phoenix.PubSub.broadcast(
-        Refmd.PubSub,
-        topic(verified.invitee_account),
-        {:federated_invite_received, verified.workspace}
-      )
-
-      {:ok, Map.put(verified, :id, Ecto.UUID.cast!(id))}
-    end
+    {:ok, Map.put(verified, :id, Ecto.UUID.cast!(id))}
   end
 
   @doc "Lists unexpired pending federated invites addressed to `account`."
@@ -390,25 +387,6 @@ defmodule Refmd.Federation.Invites do
 
       {:error, reason} ->
         {:error, reason}
-    end
-  end
-
-  defp decode_b64_list(list) when length(list) > 256, do: {:error, :too_many}
-
-  defp decode_b64_list(list) do
-    Enum.reduce_while(list, {:ok, []}, fn item, {:ok, acc} ->
-      if is_binary(item) do
-        case Base.decode64(item) do
-          {:ok, bin} -> {:cont, {:ok, [bin | acc]}}
-          :error -> {:halt, {:error, :invalid}}
-        end
-      else
-        {:halt, {:error, :invalid}}
-      end
-    end)
-    |> case do
-      {:ok, acc} -> {:ok, Enum.reverse(acc)}
-      err -> err
     end
   end
 end

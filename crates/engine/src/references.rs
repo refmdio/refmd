@@ -150,12 +150,6 @@ pub(crate) fn search_tags_in(
 }
 
 impl Engine {
-    /// The documents with a tag, for a search that starts with `#`; `None`
-    /// for other searches.
-    pub fn search_tags(&self, query: &str) -> Result<Option<Vec<SearchHit>>, Error> {
-        search_tags_in(self.store().connection(), query)
-    }
-
     /// The tags used in a workspace, with how many documents carry each, by
     /// name; for suggesting tags.
     pub fn workspace_tags(&self, workspace: Id) -> Result<Vec<(String, usize)>, Error> {

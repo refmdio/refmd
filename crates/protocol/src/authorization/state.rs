@@ -10,7 +10,7 @@ use super::permission::{Permission, Permissions};
 use crate::account::{AccountLog, DeviceCertificate, DeviceKind};
 use crate::wire::label::signature as label;
 use crate::wire::ops::verify_signed;
-use crate::wire::{self, Hash, Id, KemPublicKey, SignaturePublicKey, Timestamp};
+use crate::wire::{Hash, Id, KemPublicKey, SignaturePublicKey, Timestamp};
 
 /// Account logs that the evaluating client has verified.
 pub trait Accounts {
@@ -684,7 +684,7 @@ pub fn required_for_level(level: ShareLevel) -> Permissions {
 
 /// The sender of every ciphertext inside an entry is its author (wire format,
 /// section 9).
-fn check_senders(content: &AuthorizationEntryContent) -> Result<(), EntryError> {
+pub(crate) fn check_senders(content: &AuthorizationEntryContent) -> Result<(), EntryError> {
     let author = content.author_certificate;
     let metadata = |metadata: &EncryptedMetadata| metadata.ciphertext.sender_certificate == author;
     let valid = match &content.operation {
@@ -731,10 +731,4 @@ fn verify_author<'a>(
         certificate,
         log,
     })
-}
-
-impl From<wire::Error> for EntryError {
-    fn from(_: wire::Error) -> Self {
-        Self::InvalidSignature
-    }
 }

@@ -584,4 +584,153 @@ mod unknown_objects {
             Err(Error::Store(StoreError::Incompatible))
         ));
     }
+
+    #[test]
+    fn model_validators_and_permissions_match_protocol() {
+        use refmd_protocol::authorization::{Permission as ProtoPerm, Permissions};
+        use refmd_protocol::federation::{
+            FederatedHandle, is_valid_handle_localpart as proto_localpart,
+            is_valid_server_name as proto_server,
+        };
+
+        let model_perms = [
+            (refmd_model::Permission::Edit, ProtoPerm::Edit),
+            (refmd_model::Permission::Delete, ProtoPerm::Delete),
+            (refmd_model::Permission::Purge, ProtoPerm::Purge),
+            (refmd_model::Permission::Comment, ProtoPerm::Comment),
+            (
+                refmd_model::Permission::ManageComments,
+                ProtoPerm::ManageComments,
+            ),
+            (refmd_model::Permission::Share, ProtoPerm::Share),
+            (
+                refmd_model::Permission::ManageSharing,
+                ProtoPerm::ManageSharing,
+            ),
+            (refmd_model::Permission::Publish, ProtoPerm::Publish),
+            (refmd_model::Permission::ViewAudit, ProtoPerm::ViewAudit),
+            (
+                refmd_model::Permission::ManageMembers,
+                ProtoPerm::ManageMembers,
+            ),
+            (refmd_model::Permission::ManageRoles, ProtoPerm::ManageRoles),
+            (
+                refmd_model::Permission::ManageWorkspace,
+                ProtoPerm::ManageWorkspace,
+            ),
+            (refmd_model::Permission::Automation, ProtoPerm::Automation),
+            (
+                refmd_model::Permission::PersonalPlugins,
+                ProtoPerm::PersonalPlugins,
+            ),
+            (refmd_model::Permission::Export, ProtoPerm::Export),
+        ];
+        assert_eq!(model_perms.len(), ProtoPerm::ALL.len());
+        for (m, p) in model_perms {
+            assert_eq!(m.bit(), Permissions::of(&[p]).bits());
+        }
+
+        let localparts = [
+            "",
+            "a",
+            "ab",
+            "abc",
+            "alice",
+            "alice.smith_01-dev",
+            "Alice",
+            ".alice",
+            "alice.",
+            "a..b",
+            "admin",
+            "administrator",
+            "root",
+            "system",
+            "postmaster",
+            "hostmaster",
+            "webmaster",
+            "security",
+            "abuse",
+            "support",
+            "noreply",
+            "no-reply",
+            "refmd",
+            "federation",
+            "server",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        ];
+        for lp in localparts {
+            assert_eq!(
+                refmd_model::is_valid_handle_localpart(lp),
+                proto_localpart(lp),
+                "localpart parity mismatch for {lp:?}"
+            );
+        }
+
+        let servers = [
+            "",
+            "localhost",
+            "localhost:4000",
+            "example.com",
+            "Example.com",
+            "example.com:443",
+            "example.com:80",
+            "example.com:8448",
+            "example.com:0443",
+            "example.com:1023",
+            "example.com:1024",
+            "example.com:65535",
+            "example.com:65536",
+            "127.0.0.1",
+            "[::1]",
+            "a.123",
+            "-bad.example.com",
+            "bad-.example.com",
+            "sub.example.co.jp:8448",
+        ];
+        for srv in servers {
+            assert_eq!(
+                refmd_model::is_valid_server_name(srv.as_bytes()),
+                proto_server(srv.as_bytes()),
+                "server name parity mismatch for {srv:?}"
+            );
+        }
+
+        let handles = [
+            "@alice:example.com",
+            "@Alice:Example.COM:8448",
+            "@a:example.com",
+            "@alice:localhost",
+            "@alice:example.com:80",
+            "@admin:example.com",
+            "@server:example.com",
+            "@alice:127.0.0.1",
+            "alice@example.com",
+            "@alice",
+        ];
+        for h in handles {
+            assert_eq!(
+                refmd_model::is_federated_handle(h),
+                FederatedHandle::parse(h).is_some(),
+                "handle parity mismatch for {h:?}"
+            );
+        }
+
+        let share_urls = [
+            "https://app.refmd.io/s/abc#pwd=deadbeef",
+            "http://localhost:4000/s/abc#pwd=deadbeef",
+            "http://127.0.0.1:4000/s/abc#pwd=deadbeef",
+            "http://[::1]:4000/s/abc#pwd=deadbeef",
+            "http://evil.com/s/abc#pwd=deadbeef",
+            "http://localhost@evil.com/s/abc#pwd=deadbeef",
+            "https://app.refmd.io/s/abc#key",
+        ];
+        for u in share_urls {
+            assert_eq!(
+                refmd_model::is_password_protected_share_url(u),
+                refmd_protocol::keys::ShareLinkUrl::is_password_protected(u),
+                "share url parity mismatch for {u:?}"
+            );
+        }
+    }
 }

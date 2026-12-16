@@ -69,4 +69,15 @@ defmodule Refmd.Sync.Codec do
   @doc "The digest by which the server recognizes a resubmitted object."
   @spec digest(object()) :: binary()
   def digest(object), do: :crypto.hash(:sha384, encode_object(object))
+
+  @doc "Decodes a 16-byte unpadded base64url identifier."
+  @spec decode_id(term()) :: {:ok, <<_::128>>} | :error
+  def decode_id(encoded) when is_binary(encoded) do
+    case Base.url_decode64(encoded, padding: false) do
+      {:ok, <<_::128>> = id} -> {:ok, id}
+      _ -> :error
+    end
+  end
+
+  def decode_id(_), do: :error
 end

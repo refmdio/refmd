@@ -1534,7 +1534,6 @@ impl<B: Hooks> Workbench<B> {
     }
 
     #[cfg(test)]
-    #[cfg(test)]
     pub fn close_active_tab_for_test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_active_tab(window, cx);
     }

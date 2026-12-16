@@ -122,6 +122,14 @@ pub enum Call {
     DismissFork {
         scope: ForkScope,
     },
+    /// Active federation warnings across workspaces, answered with
+    /// [`Reply::FederationWarnings`].
+    FederationWarnings,
+    /// Dismisses a persisted federation warning for a workspace.
+    DismissFederationWarning {
+        workspace: String,
+        warning_kind: String,
+    },
     /// A document's tags, answered with [`Reply::Tags`].
     DocumentTags {
         workspace: String,
@@ -735,6 +743,9 @@ pub enum Reply {
     Done,
     Forks {
         forks: Vec<Fork>,
+    },
+    FederationWarnings {
+        warnings: Vec<FederationWarning>,
     },
     Members {
         members: Vec<Member>,

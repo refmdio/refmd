@@ -106,7 +106,7 @@ defmodule Refmd.Federation.Config do
   defp cfg, do: Application.get_env(:refmd, Refmd.Federation, [])
 
   defp endpoint_host do
-    case RefmdWeb.Endpoint.config(:url) do
+    case Keyword.get(Application.get_env(:refmd, RefmdWeb.Endpoint, []), :url) do
       opts when is_list(opts) ->
         case Keyword.get(opts, :host) do
           host when is_binary(host) and host != "" -> String.downcase(host)
@@ -119,7 +119,7 @@ defmodule Refmd.Federation.Config do
   end
 
   defp default_delegate_server do
-    url = RefmdWeb.Endpoint.config(:url) || []
+    url = Keyword.get(Application.get_env(:refmd, RefmdWeb.Endpoint, []), :url) || []
     host = Keyword.get(url, :host) || server_name()
     port = Keyword.get(url, :port, 443)
     "#{String.downcase(host)}:#{port}"

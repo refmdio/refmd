@@ -49,8 +49,7 @@ defmodule RefmdWeb.Plugs.RateLimit do
     {"GET", "/api/account/handle/available"} => :account_security,
     {"POST", "/api/account/handle"} => :account_security,
     {"POST", "/api/federated-invites"} => :invitation,
-    {"POST", "/api/git-relay/token"} => :git_relay,
-    {"GET", "/_refmd/federation/v1/accounts/resolve"} => :s2s_lookup
+    {"POST", "/api/git-relay/token"} => :git_relay
   }
 
   # {scale in milliseconds, limit} per address, and per email address.

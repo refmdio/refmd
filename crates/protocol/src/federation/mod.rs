@@ -23,12 +23,6 @@ pub use view::*;
 /// Maximum length of a canonical server name (`host` or `host:port`), in bytes.
 pub const MAX_SERVER_NAME: usize = 255;
 
-/// Maximum length of a federated handle localpart (`@localpart:server_name`).
-pub const MAX_LOCALPART: usize = 32;
-
-/// Minimum length of a federated handle localpart.
-pub const MIN_LOCALPART: usize = 3;
-
 /// Reserved localparts that cannot be claimed as user handles.
 const RESERVED_LOCALPARTS: &[&str] = &[
     "admin",
@@ -52,7 +46,8 @@ const RESERVED_LOCALPARTS: &[&str] = &[
 /// `example.com:8448`).
 ///
 /// Rejects uppercase ASCII, IP literals (IPv4/IPv6), leading/trailing dots,
-/// empty labels, whitespace, userinfo, paths, and port 0 or > 65535.
+/// empty labels, whitespace, userinfo, paths, and any port other than `443` or
+/// `1024..=65535`.
 pub fn is_valid_server_name(bytes: &[u8]) -> bool {
     if bytes.is_empty() || bytes.len() > MAX_SERVER_NAME {
         return false;
@@ -60,7 +55,7 @@ pub fn is_valid_server_name(bytes: &[u8]) -> bool {
     let Ok(text) = core::str::from_utf8(bytes) else {
         return false;
     };
-    let (host, port) = match text.split_once(':') {
+    let host = match text.split_once(':') {
         Some((h, p)) => {
             if p.contains(':') || p.is_empty() || p.len() > 5 || p.starts_with('0') {
                 return false;
@@ -74,11 +69,10 @@ pub fn is_valid_server_name(bytes: &[u8]) -> bool {
             if port_num != 443 && port_num < 1024 {
                 return false;
             }
-            (h, Some(port_num))
+            h
         }
-        None => (text, None),
+        None => text,
     };
-    let _ = port;
     if host.is_empty() || host.len() > 253 || host.starts_with('.') || host.ends_with('.') {
         return false;
     }
