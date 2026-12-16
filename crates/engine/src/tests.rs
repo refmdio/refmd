@@ -42,7 +42,8 @@ fn creating_an_account_queues_records_the_server_admits() {
 mod engine {
     use std::collections::BTreeMap;
 
-    use refmd_protocol::sync::{AccountView, ObjectBatch, StoredObject, Submission, WorkspaceView};
+    use refmd_protocol::federation::FederatedWorkspaceView;
+    use refmd_protocol::sync::{AccountView, ObjectBatch, StoredObject, Submission};
 
     use crate::store::{DatabaseKey, Store};
     use crate::{Engine, Scope, outbox};
@@ -88,12 +89,12 @@ mod engine {
             outbox::pending(engine.store().connection(), Scope::Workspace(workspace)).unwrap();
         let submission = &queued[0].submission;
         let accounts = BTreeMap::from([(created.account, account_view.log().unwrap().clone())]);
-        let refmd_protocol::sync::AnyObject::AuthorizationEntry(entry) =
+        let refmd_protocol::sync::AnyObject::AuthorizationEntryV2(entry) =
             submission.objects[0].parse().unwrap()
         else {
             panic!("creation entry")
         };
-        let mut server = WorkspaceView::create(&entry, accounts)
+        let mut server = FederatedWorkspaceView::create_v2(&entry, accounts)
             .unwrap()
             .without_sequence_tracking();
         server
@@ -107,31 +108,32 @@ mod engine {
             .unwrap();
         let view = engine.workspace(&workspace).unwrap();
         assert!(view.current_state().members.contains_key(&created.account));
-        assert!(engine.workspace_key(workspace, 0).unwrap().is_some());
+        let active_key_id = *view
+            .current_state()
+            .active_workspace_keys
+            .iter()
+            .next()
+            .unwrap();
+        assert!(
+            engine
+                .load_workspace_key(workspace, active_key_id)
+                .unwrap()
+                .is_some()
+        );
         drop(engine);
 
         let engine = Engine::open(Store::open(&path, &key).unwrap()).unwrap();
         assert_eq!(engine.account_log(&created.account).unwrap().sequence(), 3);
-        assert_eq!(
-            engine
-                .workspace(&workspace)
-                .unwrap()
-                .frozen_legacy_v1()
-                .unwrap()
-                .log()
-                .current()
-                .sequence(),
-            0
-        );
+        assert!(engine.workspace(&workspace).unwrap().is_v2());
+        assert_eq!(engine.workspace(&workspace).unwrap().dag().len(), 1);
     }
 }
 
 mod collaboration {
     use std::collections::BTreeMap;
 
-    use refmd_protocol::sync::{
-        AccountView, AnyObject, ObjectBatch, StoredObject, Submission, WorkspaceView,
-    };
+    use refmd_protocol::federation::FederatedWorkspaceView;
+    use refmd_protocol::sync::{AccountView, AnyObject, ObjectBatch, StoredObject, Submission};
     use refmd_protocol::wire::Id;
 
     use crate::store::{DatabaseKey, Store};
@@ -142,7 +144,7 @@ mod collaboration {
     #[derive(Default)]
     struct Server {
         accounts: BTreeMap<Id, AccountView>,
-        workspaces: BTreeMap<Id, (WorkspaceView, Vec<StoredObject>)>,
+        workspaces: BTreeMap<Id, (FederatedWorkspaceView, Vec<StoredObject>)>,
     }
 
     impl Server {
@@ -157,7 +159,7 @@ mod collaboration {
                 }
                 Scope::Workspace(workspace) => {
                     if !self.workspaces.contains_key(&workspace) {
-                        let AnyObject::AuthorizationEntry(entry) =
+                        let AnyObject::AuthorizationEntryV2(entry) =
                             submission.objects[0].parse().unwrap()
                         else {
                             panic!()
@@ -167,7 +169,7 @@ mod collaboration {
                             .iter()
                             .map(|(id, view)| (*id, view.log().unwrap().clone()))
                             .collect();
-                        let view = WorkspaceView::create(&entry, logs)
+                        let view = FederatedWorkspaceView::create_v2(&entry, logs)
                             .unwrap()
                             .without_sequence_tracking();
                         self.workspaces.insert(workspace, (view, Vec::new()));
@@ -291,7 +293,19 @@ mod collaboration {
             }
         }
         server.catch_up(&mut bob, workspace);
-        assert!(bob.workspace_key(workspace, 0).unwrap().is_some());
+        let active_key_id = *bob
+            .workspace(&workspace)
+            .unwrap()
+            .current_state()
+            .active_workspace_keys
+            .iter()
+            .next()
+            .unwrap();
+        assert!(
+            bob.load_workspace_key(workspace, active_key_id)
+                .unwrap()
+                .is_some()
+        );
         assert_eq!(bob.document_text(workspace, document).unwrap(), "Hello");
 
         bob.edit_document(workspace, document, 6, |document| {

@@ -7,8 +7,7 @@
 
 use refmd_protocol::acceptance::Context;
 use refmd_protocol::content::{
-    AttachmentChunks, AttachmentManifest, ContentHeader, SealedAttachment, open_attachment,
-    seal_attachment,
+    AttachmentChunks, AttachmentManifest, SealedAttachment, open_attachment,
 };
 use refmd_protocol::federation::{
     AttachmentManifestV2, ContentHeaderV2, FederatedWorkspaceView, SealedAttachmentV2, SignerV2,
@@ -22,7 +21,7 @@ use refmd_protocol::wire::{
 use rusqlite::{OptionalExtension, params};
 use zeroize::Zeroizing;
 
-use crate::federation::load_resource_key_v2_in;
+use crate::federation::load_resource_key_in;
 use crate::{Engine, Error, Scope, counters, document, outbox};
 
 /// Either a legacy v1 or a v2 attachment manifest.
@@ -111,9 +110,9 @@ impl Engine {
         if data.len() > self.max_attachment_bytes() {
             return Err(Error::Refused("too_large"));
         }
-        if let Some((rk_id, rk)) = self.reusable_resource_key_v2(workspace, resource)? {
-            let (keys, signer) = self.content_signer_v2(workspace)?;
-            return seal_and_store_attachment_v2(
+        if let Some((rk_id, rk)) = self.reusable_resource_key(workspace, resource)? {
+            let (keys, signer) = self.content_signer(workspace)?;
+            return seal_and_store_attachment(
                 self.store_mut(),
                 workspace,
                 resource,
@@ -125,42 +124,17 @@ impl Engine {
                 created,
             );
         }
-        if let Some((wk_id, wk)) = self.ensure_workspace_v2(workspace, created)? {
-            let (rk_id, rk) =
-                self.ensure_resource_key_v2(workspace, resource, wk_id, &wk, created)?;
-            let (keys, signer) = self.content_signer_v2(workspace)?;
-            return seal_and_store_attachment_v2(
-                self.store_mut(),
-                workspace,
-                resource,
-                rk_id,
-                &rk,
-                signer,
-                &keys.signing,
-                data,
-                created,
-            );
-        }
-        let (keys, signer) = self.content_signer_pub(workspace)?;
-        let version = match self
-            .workspace(&workspace)
-            .and_then(|view| view.legacy_v1_active())
-            .and_then(|legacy| legacy.resource_keys(&resource))
-            .and_then(|versions| versions.current_at(signer.authorization.sequence))
-        {
-            Some(current) => current.version,
-            None => self
-                .latest_local_key_version(workspace, resource)?
-                .ok_or(Error::NoWorkspace)?,
-        };
-        let key = document::resource_key(self.store().connection(), workspace, resource, version)?
-            .ok_or(Error::NoWorkspace)?;
+        let (wk_id, wk) = self
+            .active_workspace_key(workspace)?
+            .ok_or(Error::Refused("workspace migration required"))?;
+        let (rk_id, rk) = self.ensure_resource_key(workspace, resource, wk_id, &wk, created)?;
+        let (keys, signer) = self.content_signer(workspace)?;
         seal_and_store_attachment(
             self.store_mut(),
             workspace,
             resource,
-            version,
-            &key,
+            rk_id,
+            &rk,
             signer,
             &keys.signing,
             data,
@@ -240,6 +214,21 @@ impl Engine {
     /// The chunks that wait to be uploaded, oldest attachment first.
     pub fn pending_chunks(&self) -> Result<Vec<PendingChunk>, Error> {
         pending_chunks_in(self.store().connection())
+    }
+
+    /// Whether `workspace` still has any unuploaded attachment chunks or
+    /// pending attachment manifests awaiting chunk upload completion.
+    pub(crate) fn has_pending_chunks_for_workspace(&self, workspace: Id) -> Result<bool, Error> {
+        let pending: i64 = self.store().connection().query_row(
+            "SELECT EXISTS(
+                 SELECT 1 FROM attachment_uploads WHERE workspace = ?1
+                 UNION ALL
+                 SELECT 1 FROM attachment_chunks WHERE workspace = ?1 AND uploaded = 0
+             )",
+            params![workspace.0.to_vec()],
+            |row| row.get(0),
+        )?;
+        Ok(pending != 0)
     }
 
     /// Records that the server stored a chunk; once every chunk of an
@@ -398,7 +387,7 @@ impl Engine {
 
     /// The manifest of an attachment and its signer's key: accepted from the
     /// server, or this device's own, uploaded or not.
-    fn manifest(
+    pub(crate) fn manifest(
         &self,
         workspace: Id,
         attachment: Id,
@@ -417,7 +406,7 @@ impl Engine {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn seal_and_store_attachment_v2(
+pub(crate) fn seal_and_store_attachment(
     store: &mut crate::store::Store,
     workspace: Id,
     resource: Id,
@@ -429,6 +418,34 @@ pub(crate) fn seal_and_store_attachment_v2(
     created: Timestamp,
 ) -> Result<Id, Error> {
     let attachment = Id::random()?;
+    seal_and_store_attachment_with_id(
+        store,
+        workspace,
+        resource,
+        attachment,
+        resource_key_id,
+        key,
+        signer,
+        signing,
+        data,
+        created,
+    )?;
+    Ok(attachment)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn seal_and_store_attachment_with_id(
+    store: &mut crate::store::Store,
+    workspace: Id,
+    resource: Id,
+    attachment: Id,
+    resource_key_id: Hash,
+    key: &[u8; 32],
+    signer: SignerV2,
+    signing: &refmd_protocol::suite::signature::SigningKey,
+    data: &[u8],
+    created: Timestamp,
+) -> Result<(), Error> {
     let count = data
         .len()
         .div_ceil(refmd_protocol::content::CHUNK_SIZE)
@@ -476,67 +493,7 @@ pub(crate) fn seal_and_store_attachment_v2(
             ],
         )?;
         Ok(())
-    })?;
-    Ok(attachment)
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn seal_and_store_attachment(
-    store: &mut crate::store::Store,
-    workspace: Id,
-    resource: Id,
-    version: u64,
-    key: &[u8; 32],
-    signer: refmd_protocol::wire::Signer,
-    signing: &refmd_protocol::suite::signature::SigningKey,
-    data: &[u8],
-    created: Timestamp,
-) -> Result<Id, Error> {
-    let attachment = Id::random()?;
-    let count = data
-        .len()
-        .div_ceil(refmd_protocol::content::CHUNK_SIZE)
-        .max(1) as u32;
-    store.transaction(|transaction| -> Result<(), Error> {
-        let sequence = counters::next_header_sequence(transaction, &workspace.0, &resource.0)?;
-        let mut base = b"attachment".to_vec();
-        base.extend_from_slice(&workspace.0);
-        base.extend_from_slice(&resource.0);
-        base.extend_from_slice(&version.to_be_bytes());
-        let generation =
-            counters::reserve(transaction, &base, aead::ATTACHMENT_CHUNK.as_str(), count)?;
-        let header = ContentHeader {
-            workspace,
-            resource,
-            key_version: version,
-            signer,
-            sequence,
-        };
-        let sealed = seal_attachment(header, attachment, data, key, generation, signing)?;
-        for (index, chunk) in sealed.chunks.chunks.iter().enumerate() {
-            store_chunk(
-                transaction,
-                workspace,
-                attachment,
-                index as u32,
-                chunk,
-                false,
-                created,
-            )?;
-        }
-        transaction.execute(
-            "INSERT INTO attachment_uploads (workspace, attachment, manifest, created_at)
-             VALUES (?1, ?2, ?3, ?4)",
-            params![
-                workspace.0.to_vec(),
-                attachment.0.to_vec(),
-                encode(&sealed.manifest),
-                created as i64
-            ],
-        )?;
-        Ok(())
-    })?;
-    Ok(attachment)
+    })
 }
 
 pub(crate) fn pending_chunks_in(
@@ -723,7 +680,7 @@ pub(crate) fn open_attachment_data(
         }
         AnyAttachmentManifest::V2(manifest) => {
             let header = &manifest.tbs.header;
-            let key = load_resource_key_v2_in(
+            let key = load_resource_key_in(
                 connection,
                 workspace,
                 header.resource,

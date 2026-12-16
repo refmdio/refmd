@@ -79,7 +79,8 @@ fn a_change_whose_place_was_taken_is_built_again() {
     server.sync(&mut carol).unwrap();
     assert!(carol.permissions(workspace).is_some());
 
-    // Both admins add someone on the same last entry.
+    // Both admins add someone concurrently on the same DAG heads: both are
+    // admitted without linear conflict and merge via state resolution.
     let editor = role(&alice, workspace, "Editor");
     let bob_log = alice.account_log(&b).unwrap().clone();
     alice.add_member(workspace, &bob_log, editor, 4).unwrap();
@@ -91,22 +92,8 @@ fn a_change_whose_place_was_taken_is_built_again() {
     server
         .flush(&mut carol, Scope::Workspace(workspace))
         .unwrap();
-    assert!(
-        carol.has_outbox(Scope::Workspace(workspace)).unwrap(),
-        "conflict"
-    );
-
-    // Before catching up, nothing is stale yet.
-    assert!(carol.rebuild_stale(workspace, 5).unwrap().is_empty());
-    server
-        .catch_up(&mut carol, Scope::Workspace(workspace))
-        .unwrap();
-    assert_eq!(
-        carol.rebuild_stale(workspace, 5).unwrap(),
-        vec![Rebuilt::Rebuilt]
-    );
-    server.sync(&mut carol).unwrap();
     assert!(!carol.has_outbox(Scope::Workspace(workspace)).unwrap());
+    server.sync(&mut carol).unwrap();
     server.sync(&mut alice).unwrap();
     let mut expected = vec![a, b, c, d];
     expected.sort();
@@ -163,17 +150,34 @@ fn removing_a_member_replaces_the_keys_it_held() {
     server.sync(&mut bob).unwrap();
     assert_eq!(bob.document_text(workspace, document).unwrap(), "before");
 
+    let initial_ws_key = *alice
+        .workspace(&workspace)
+        .unwrap()
+        .current_state()
+        .active_workspace_keys
+        .iter()
+        .next()
+        .unwrap();
+    let initial_res_keys = alice
+        .workspace(&workspace)
+        .unwrap()
+        .active_resource_key_ids(&document);
+
     alice
         .change_members(workspace, Intent::RemoveMember { account: b }, 4)
         .unwrap();
     server.sync(&mut alice).unwrap();
     assert!(!members(&alice, workspace).contains(&b));
     let view = alice.workspace(&workspace).unwrap();
-    let legacy = view.frozen_legacy_v1().unwrap();
-    assert_eq!(legacy.log().current().epoch(), 1);
+    let new_ws_key = *view
+        .current_state()
+        .active_workspace_keys
+        .iter()
+        .next()
+        .unwrap();
+    assert_ne!(new_ws_key, initial_ws_key);
     assert!(!view.current_state().needs_key_replacement);
-    let versions = legacy.resource_keys(&document).unwrap();
-    assert_eq!(versions.versions.iter().map(|v| v.version).max(), Some(1));
+    assert_ne!(view.active_resource_key_ids(&document), initial_res_keys);
 
     // Edits continue under the new key, which the removed member lacks;
     // its device deleted what it held of the workspace (storage, section 7).
@@ -182,20 +186,32 @@ fn removing_a_member_replaces_the_keys_it_held() {
         .unwrap();
     server.sync(&mut alice).unwrap();
     let _ = server.catch_up(&mut bob, Scope::Workspace(workspace));
-    assert_eq!(bob.workspace_key(workspace, 1).unwrap_or(None), None);
-    assert_eq!(bob.workspace_key(workspace, 0).unwrap_or(None), None);
+    assert_eq!(
+        bob.load_workspace_key(workspace, new_ws_key)
+            .unwrap_or(None),
+        None
+    );
+    assert_eq!(
+        bob.load_workspace_key(workspace, initial_ws_key)
+            .unwrap_or(None),
+        None
+    );
     assert!(
         bob.document_text(workspace, document)
             .unwrap_or_default()
             .is_empty()
     );
 
-    // A member added later recovers the earlier epoch from the chain.
+    // A member added later recovers the earlier workspace key from the chain.
     let eve_log = alice.account_log(&e).unwrap().clone();
     alice.add_member(workspace, &eve_log, editor, 6).unwrap();
     server.sync(&mut alice).unwrap();
     server.sync(&mut eve).unwrap();
-    assert!(eve.workspace_key(workspace, 0).unwrap().is_some());
+    assert!(
+        eve.load_workspace_key(workspace, initial_ws_key)
+            .unwrap()
+            .is_some()
+    );
     assert_eq!(eve.workspace_name(workspace).as_deref(), Some("Team"));
     assert_eq!(role(&eve, workspace, "Editor"), editor);
     assert_eq!(eve.document_text(workspace, document).unwrap(), "after");
@@ -402,16 +418,11 @@ fn two_devices_adding_one_invited_account_add_it_once() {
     }
     let scope = Scope::Workspace(workspace);
     server.flush(&mut alice, scope).unwrap();
-    server.flush(&mut carol, scope).unwrap();
-    assert!(carol.has_outbox(scope).unwrap(), "conflict");
-    // Carol's device catches up: its addition is not needed any more, and it
-    // sends nothing.
+    // Carol's device catches up before flushing: its addition is not needed
+    // any more, and rebuild_stale drops it.
     server.catch_up(&mut carol, scope).unwrap();
     let rebuilt = carol.rebuild_stale(workspace, 21).unwrap();
-    assert!(
-        matches!(rebuilt.as_slice(), [Rebuilt::Dropped(_)]),
-        "{rebuilt:?}"
-    );
+    assert_eq!(rebuilt, vec![Rebuilt::NoLongerNeeded]);
     assert!(!carol.has_outbox(scope).unwrap());
     server.sync(&mut carol).unwrap();
     server.sync(&mut alice).unwrap();
@@ -469,36 +480,33 @@ fn a_remaining_member_replaces_the_keys_after_a_member_leaves() {
     server.sync(&mut alice).unwrap();
     server.sync(&mut bob).unwrap();
 
+    let initial_ws_key = *alice
+        .workspace(&workspace)
+        .unwrap()
+        .current_state()
+        .active_workspace_keys
+        .iter()
+        .next()
+        .unwrap();
+
     // Bob leaves without replacing keys he would then know.
     bob.change_members(workspace, Intent::RemoveMember { account: b }, 4)
         .unwrap();
     server.sync(&mut bob).unwrap();
     server.sync(&mut alice).unwrap();
-    let state = alice
-        .workspace(&workspace)
-        .unwrap()
-        .frozen_legacy_v1()
-        .unwrap()
-        .log()
-        .current()
-        .clone();
-    assert!(state.needs_key_replacement());
+    let state = alice.workspace(&workspace).unwrap().current_state();
+    assert!(state.needs_key_replacement);
     assert!(alice.replace_pending_keys(workspace, 5).unwrap());
     assert!(
         !alice.replace_pending_keys(workspace, 5).unwrap(),
         "queued once"
     );
     server.sync(&mut alice).unwrap();
-    let state = alice
-        .workspace(&workspace)
-        .unwrap()
-        .frozen_legacy_v1()
-        .unwrap()
-        .log()
-        .current();
-    assert!(!state.needs_key_replacement());
-    assert_eq!(state.epoch(), 1);
-    assert_eq!(bob.workspace_key(workspace, 1).unwrap(), None);
+    let state = alice.workspace(&workspace).unwrap().current_state();
+    assert!(!state.needs_key_replacement);
+    let new_ws_key = *state.active_workspace_keys.iter().next().unwrap();
+    assert_ne!(new_ws_key, initial_ws_key);
+    assert_eq!(bob.load_workspace_key(workspace, new_ws_key).unwrap(), None);
 }
 
 /// Search on the device of a member who was removed finds nothing of the

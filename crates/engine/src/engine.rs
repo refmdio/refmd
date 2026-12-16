@@ -4,26 +4,28 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use refmd_protocol::account::{AccountLog, AccountRecord};
-use refmd_protocol::authorization::{
-    AuthorizationEntry, AuthorizationEntryContent, CreateWorkspace, EncryptedMetadata, Operation,
-    Permission, Permissions, PrivateSettings, RoleDefinition, WorkspaceSettings,
-    authorization_entry_hash,
+use refmd_protocol::authorization::{EncryptedMetadata, Permission, Permissions, PrivateSettings};
+use refmd_protocol::federation::{
+    AuthorizationEntryContentV2, AuthorizationRefV2, ContentHeaderV2, CreateWorkspaceV2,
+    FederatedWorkspaceView, OperationV2, ResourceKeysV2, RoleDefinitionV2, SignerV2,
+    WorkspaceKeyContextV2, WorkspaceKeyIdContext, WorkspaceSettingsV2, authorization_entry_hash_v2,
+    build_resource_key_item_v2, deliver_workspace_key_v2, derive_role_id, seal_update_batch_v2,
+    workspace_key_id,
 };
-use refmd_protocol::federation::{FederatedWorkspaceView, OperationV2};
-use refmd_protocol::keys::{
-    WorkspaceEpoch, WorkspaceKeyContext, deliver_workspace_key, open_workspace_key, random_key,
-    workspace_key_check, workspace_metadata_key,
-};
+use refmd_protocol::keys::{WorkspaceEpoch, crdt_peer, open_workspace_key, workspace_metadata_key};
 use refmd_protocol::sync::{AnyObject, ObjectBatch, Rejection, Submission};
-use refmd_protocol::wire::label::{aead, signature as label};
-use refmd_protocol::wire::ops::{encrypt, signed};
+use refmd_protocol::wire::label::{aead, signature as sig_label};
+use refmd_protocol::wire::ops::signed;
 use refmd_protocol::wire::{AuthorizationRef, Hash, Id, Signer, Timestamp, decode, encode};
 use rusqlite::{Connection, params};
 
 use crate::account::{self, DeviceKeys};
 use crate::secrets::{self, name};
 use crate::store::Store;
-use crate::{Error, Scope, counters, outbox};
+use zeroize::Zeroizing;
+
+use crate::federation::{random_key, random_salt, resource_wrap_base};
+use crate::{Error, Scope, counters, document, outbox};
 
 /// The acceptance status of a stored object.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -415,139 +417,168 @@ impl Engine {
         Ok((keys, Hash(*certificate), account, log))
     }
 
-    /// Creates a workspace named `workspace_name` with this account as its
-    /// owner, and queues its creation entry with the delivery of its first
-    /// key to this account's other devices.
+    /// Creates a native v2 workspace (`AuthorizationEntryV2::CreateWorkspace` +
+    /// `WorkspaceKeyDeliveryV2`) and stores its key in `workspace_keys_v2`.
     pub fn create_workspace(
         &mut self,
         workspace_name: &str,
         created: Timestamp,
     ) -> Result<Id, Error> {
-        if self.server_dag_v2() {
-            return self.create_workspace_v2(workspace_name, created);
-        }
         let retention = self.retention();
+        let workspace = Id::random()?;
+        let default_roles = [
+            (Id::OWNER_ROLE, "Admin".to_owned(), Permissions::ALL),
+            (
+                Id::OWNER_ROLE,
+                "Editor".to_owned(),
+                Permissions::of(&[
+                    Permission::Edit,
+                    Permission::Delete,
+                    Permission::Comment,
+                    Permission::Share,
+                    Permission::Export,
+                ]),
+            ),
+            (Id::OWNER_ROLE, "Viewer".to_owned(), Permissions::NONE),
+        ];
+        let private = PrivateSettings {
+            name: workspace_name.as_bytes().to_vec(),
+            recommended_plugins: Vec::new(),
+        };
+        self.create_workspace_with_details(
+            workspace,
+            &private,
+            retention.trash_days.default,
+            retention.history_days.default,
+            &default_roles,
+            created,
+        )?;
+        Ok(workspace)
+    }
+
+    /// Creates a native v2 workspace with explicit identifier, settings, and
+    /// role definitions. Returns `(root_entry_hash, workspace_key_id,
+    /// workspace_key, old_role_id -> new_role_id)`.
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn create_workspace_with_details(
+        &mut self,
+        workspace: Id,
+        private: &PrivateSettings,
+        trash_retention_days: u32,
+        history_retention_days: u32,
+        role_defs: &[(Id, String, Permissions)],
+        created: Timestamp,
+    ) -> Result<(Hash, Hash, Zeroizing<[u8; 32]>, BTreeMap<Id, Id>), Error> {
         let (device, certificate, account, log) = self.identity()?;
         let encryption = log.usable_encryption_key().ok_or(Error::NoAccount)?.clone();
         let fingerprint = log.fingerprint();
         let account_sequence = log.sequence();
-        let workspace = Id::random()?;
-        let key = random_key()?;
-        let epoch = WorkspaceEpoch {
+        let wk = random_key()?;
+        let key_ctx = WorkspaceKeyIdContext {
             workspace,
-            epoch: 0,
+            auth_parents: Vec::new(),
+            key_parents: Vec::new(),
+            author_certificate: certificate,
         };
-        let metadata_key = workspace_metadata_key(key.as_slice(), &epoch)?;
+        let key_id = workspace_key_id(&key_ctx, &wk);
 
-        let submission = self
-            .store
-            .transaction(|transaction| -> Result<Submission, Error> {
-                let mut metadata = |plaintext: &[u8]| -> Result<EncryptedMetadata, Error> {
-                    let generation = counters::reserve(
+        let (entry_hash, role_map) = self.store_mut().transaction(
+            |transaction| -> Result<(Hash, BTreeMap<Id, Id>), Error> {
+                let mut roles = Vec::with_capacity(role_defs.len());
+                let mut role_map = BTreeMap::new();
+                for (old_role_id, name, permissions) in role_defs {
+                    let salt = random_salt()?;
+                    let role = derive_role_id(workspace, account, certificate, salt);
+                    let enc_name = Self::seal_workspace_metadata(
                         transaction,
-                        &metadata_base(workspace, 0),
-                        aead::WORKSPACE_METADATA.as_str(),
-                        1,
-                    )?;
-                    let ciphertext = encrypt(
-                        metadata_key.as_slice(),
-                        aead::WORKSPACE_METADATA,
-                        &epoch,
-                        plaintext,
+                        workspace,
+                        key_id,
+                        &wk,
                         &certificate,
-                        generation,
+                        name.as_bytes(),
                     )?;
-                    Ok(EncryptedMetadata {
-                        epoch: 0,
-                        ciphertext,
-                    })
-                };
-                let role = |name: &str,
-                            permissions: Permissions,
-                            metadata: &mut dyn FnMut(&[u8]) -> Result<EncryptedMetadata, Error>|
-                 -> Result<RoleDefinition, Error> {
-                    Ok(RoleDefinition {
-                        role: Id::random()?,
-                        permissions,
-                        name: metadata(name.as_bytes())?,
-                    })
-                };
-                let roles = vec![
-                    role("Admin", Permissions::ALL, &mut metadata)?,
-                    role(
-                        "Editor",
-                        Permissions::of(&[
-                            Permission::Edit,
-                            Permission::Delete,
-                            Permission::Comment,
-                            Permission::Share,
-                            Permission::Export,
-                        ]),
-                        &mut metadata,
-                    )?,
-                    role("Viewer", Permissions::NONE, &mut metadata)?,
-                ];
-                let private_settings = metadata(&encode(&PrivateSettings {
-                    name: workspace_name.as_bytes().to_vec(),
-                    recommended_plugins: Vec::new(),
-                }))?;
-                let content = AuthorizationEntryContent {
+                    roles.push(RoleDefinitionV2 {
+                        role,
+                        salt,
+                        name: enc_name,
+                        permissions: *permissions,
+                    });
+                    if *old_role_id != Id::OWNER_ROLE {
+                        role_map.insert(*old_role_id, role);
+                    }
+                }
+                let private_settings = Self::seal_workspace_metadata(
+                    transaction,
                     workspace,
-                    sequence: 0,
-                    previous: Hash::ZERO,
-                    created,
+                    key_id,
+                    &wk,
+                    &certificate,
+                    &encode(private),
+                )?;
+                let entry_content = AuthorizationEntryContentV2 {
+                    workspace,
+                    parents: Vec::new(),
+                    auth_parents: Vec::new(),
                     author_account: account,
-                    author_certificate: certificate,
                     author_account_sequence: account_sequence,
-                    operation: Operation::CreateWorkspace(CreateWorkspace {
+                    author_certificate: certificate,
+                    created,
+                    operation: OperationV2::CreateWorkspace(CreateWorkspaceV2 {
                         owner_fingerprint: fingerprint,
                         roles,
-                        settings: WorkspaceSettings {
-                            trash_retention_days: retention.trash_days.default,
-                            history_retention_days: retention.history_days.default,
+                        settings: WorkspaceSettingsV2 {
+                            trash_retention_days,
+                            history_retention_days,
                             private_settings,
                         },
-                        key_check: workspace_key_check(&epoch, &key),
+                        key_id,
                     }),
                 };
-                let entry: AuthorizationEntry =
-                    signed(&device.signing, label::AUTHORIZATION_ENTRY, content)?;
-                let signer = Signer {
-                    certificate,
-                    account_sequence,
-                    authorization: AuthorizationRef {
-                        sequence: 0,
-                        entry: authorization_entry_hash(&entry),
+                let entry = signed(
+                    &device.signing,
+                    sig_label::AUTHORIZATION_ENTRY_V2,
+                    entry_content,
+                )?;
+                let entry_hash = authorization_entry_hash_v2(&entry);
+                let delivery = deliver_workspace_key_v2(
+                    WorkspaceKeyContextV2 {
+                        workspace,
+                        workspace_key_id: key_id,
+                        recipient_account: account,
+                        encryption_generation: encryption.generation,
                     },
-                };
-                let context = WorkspaceKeyContext {
-                    workspace,
-                    epoch: 0,
-                    recipient_account: account,
-                    encryption_generation: encryption.generation,
-                };
-                let delivery =
-                    deliver_workspace_key(context, &key, &encryption.key, signer, &device.signing)?;
-                transaction.execute(
-                    "INSERT INTO workspace_keys (workspace, epoch, key) VALUES (?1, 0, ?2)",
-                    params![workspace.0.to_vec(), key.to_vec()],
+                    &wk,
+                    &encryption.key,
+                    SignerV2 {
+                        authorization: AuthorizationRefV2 {
+                            heads: vec![entry_hash],
+                        },
+                        account_sequence,
+                        certificate,
+                    },
+                    &device.signing,
                 )?;
                 let submission = Submission {
                     objects: vec![
-                        AnyObject::AuthorizationEntry(entry).to_object(),
-                        AnyObject::WorkspaceKeyDelivery(delivery).to_object(),
+                        AnyObject::AuthorizationEntryV2(entry).to_object(),
+                        AnyObject::WorkspaceKeyDeliveryV2(delivery).to_object(),
                     ],
                 };
+                transaction.execute(
+                    "INSERT OR IGNORE INTO workspace_keys_v2 (workspace, key_id, key, poisoned)
+                 VALUES (?1, ?2, ?3, 0)",
+                    params![workspace.0.as_slice(), key_id.0.as_slice(), wk.as_slice()],
+                )?;
                 outbox::queue(
                     transaction,
                     Scope::Workspace(workspace),
                     &submission,
                     created,
                 )?;
-                Ok(submission)
-            })?;
-        let _ = submission;
-        Ok(workspace)
+                Ok((entry_hash, role_map))
+            },
+        )?;
+        Ok((entry_hash, key_id, wk, role_map))
     }
 
     /// Stores and evaluates the objects of a batch received from the server
@@ -619,7 +650,7 @@ impl Engine {
     /// wrapping newly added documents for shared folders, and audit-key upkeep.
     pub fn maintain_workspace(&mut self, workspace: Id, created: Timestamp) -> Result<(), Error> {
         self.replace_pending_keys(workspace, created)?;
-        self.deliver_missing_workspace_keys_v2(workspace, created)?;
+        self.deliver_missing_workspace_keys(workspace, created)?;
         self.send_share_notifications(workspace, created)?;
         self.publish_display_name(workspace, created)?;
         self.wrap_uncovered(workspace, created)?;
@@ -929,13 +960,18 @@ impl Engine {
             // of another would give this scope another workspace's state.
             None => match object.parse() {
                 Ok(AnyObject::AuthorizationEntry(entry))
-                    if matches!(entry.tbs.operation, Operation::CreateWorkspace(_))
-                        && entry.tbs.workspace != workspace =>
+                    if matches!(
+                        entry.tbs.operation,
+                        refmd_protocol::authorization::Operation::CreateWorkspace(_)
+                    ) && entry.tbs.workspace != workspace =>
                 {
                     Err(Rejection::Invalid)
                 }
                 Ok(AnyObject::AuthorizationEntry(entry))
-                    if matches!(entry.tbs.operation, Operation::CreateWorkspace(_)) =>
+                    if matches!(
+                        entry.tbs.operation,
+                        refmd_protocol::authorization::Operation::CreateWorkspace(_)
+                    ) =>
                 {
                     FederatedWorkspaceView::create_legacy_v1(&entry, self.accounts.clone()).map(
                         |view| {
@@ -1036,7 +1072,7 @@ impl Engine {
                     .insert((workspace, event.tbs.header.resource));
             }
             Ok(AnyObject::WorkspaceKeyDelivery(delivery)) => {
-                let received = self.receive_workspace_key(workspace, &delivery)?;
+                let received = self.receive_legacy_workspace_key(workspace, &delivery)?;
                 if received {
                     changes.workspaces.insert(workspace);
                     // Keys and changes that arrived before the key are read
@@ -1045,7 +1081,7 @@ impl Engine {
                 }
             }
             Ok(AnyObject::WorkspaceKeyDeliveryV2(delivery)) => {
-                let received = self.receive_workspace_key_v2(workspace, &delivery)?;
+                let received = self.receive_workspace_key(workspace, &delivery)?;
                 if received {
                     changes.workspaces.insert(workspace);
                     self.reread_with_new_key(workspace, changes)?;
@@ -1058,7 +1094,7 @@ impl Engine {
                 {
                     return Ok(Unread::NeedsKey);
                 }
-                for resource in self.receive_resource_keys(workspace, &keys)? {
+                for resource in self.receive_legacy_resource_keys(workspace, &keys)? {
                     changes.documents.insert((workspace, resource));
                 }
             }
@@ -1070,12 +1106,12 @@ impl Engine {
                     changes,
                 )?;
                 if self
-                    .load_workspace_key_v2(workspace, keys.batch.tbs.workspace_key_id)?
+                    .load_workspace_key(workspace, keys.batch.tbs.workspace_key_id)?
                     .is_none()
                 {
                     return Ok(Unread::NeedsKey);
                 }
-                let recovered = self.receive_resource_keys_v2(workspace, &keys)?;
+                let recovered = self.receive_resource_keys(workspace, &keys)?;
                 for resource in &recovered {
                     changes.documents.insert((workspace, *resource));
                 }
@@ -1091,7 +1127,7 @@ impl Engine {
                     changes.documents.insert((workspace, resource));
                     return Ok(Unread::No);
                 }
-                match self.receive_update_batch(workspace, &batch)? {
+                match self.receive_legacy_update_batch(workspace, &batch)? {
                     Read::Imported => {
                         changes.documents.insert((workspace, resource));
                     }
@@ -1108,7 +1144,7 @@ impl Engine {
                     changes,
                 )?;
                 self.snapshot_candidates.insert((workspace, resource));
-                match self.receive_update_batch_v2(workspace, &batch)? {
+                match self.receive_update_batch(workspace, &batch)? {
                     Read::Imported => {
                         changes.documents.insert((workspace, resource));
                     }
@@ -1118,7 +1154,7 @@ impl Engine {
             }
             Ok(AnyObject::Snapshot(snapshot)) => {
                 let resource = snapshot.tbs.header.resource;
-                match self.receive_snapshot(workspace, &snapshot)? {
+                match self.receive_legacy_snapshot(workspace, &snapshot)? {
                     Read::Imported => {
                         changes.documents.insert((workspace, resource));
                     }
@@ -1134,7 +1170,7 @@ impl Engine {
                     0,
                     changes,
                 )?;
-                match self.receive_snapshot_v2(workspace, &snapshot)? {
+                match self.receive_snapshot(workspace, &snapshot)? {
                     Read::Imported => {
                         changes.documents.insert((workspace, resource));
                     }
@@ -1166,7 +1202,7 @@ impl Engine {
 
     /// Opens a workspace key delivered to this account and stores the key
     /// if it matches the key check of its epoch.
-    pub(crate) fn receive_workspace_key(
+    pub(crate) fn receive_legacy_workspace_key(
         &mut self,
         workspace: Id,
         delivery: &refmd_protocol::keys::WorkspaceKeyDelivery,
@@ -1250,15 +1286,6 @@ impl Engine {
 }
 
 impl Engine {
-    /// This device's keys and signer in the latest verified state of a
-    /// workspace.
-    pub(crate) fn content_signer_pub(
-        &self,
-        workspace: Id,
-    ) -> Result<(crate::account::DeviceKeys, Signer), Error> {
-        self.content_signer(workspace)
-    }
-
     /// This device's keys and `Signer` for protocol-shared signed requests
     /// (`ServerRequest`, `Invitation`) on both legacy v1 and v2 workspaces.
     pub(crate) fn request_signer(
@@ -1281,9 +1308,7 @@ impl Engine {
                         .unwrap_or(Hash::ZERO),
                 }
             }
-        } else if let Some(auth_ref) = self.pending_workspace_auth_ref(workspace)? {
-            auth_ref
-        } else if let Some(head) = self.pending_v2_auth_head(workspace)? {
+        } else if let Some(head) = self.pending_auth_head(workspace)? {
             AuthorizationRef {
                 sequence: 0,
                 entry: head,
@@ -1299,48 +1324,6 @@ impl Engine {
         Ok((keys, signer))
     }
 
-    /// This device's signer in the latest verified state of a workspace, or in
-    /// the queued creation entry of a workspace created locally and not yet
-    /// synced to the server.
-    fn content_signer(&self, workspace: Id) -> Result<(crate::account::DeviceKeys, Signer), Error> {
-        let (keys, certificate, _account, log) = self.identity()?;
-        let authorization = match self
-            .workspaces
-            .get(&workspace)
-            .and_then(|view| view.legacy_v1_active())
-        {
-            Some(legacy) => legacy.log().current_ref(),
-            None => self
-                .pending_workspace_auth_ref(workspace)?
-                .ok_or(Error::NoWorkspace)?,
-        };
-        let signer = Signer {
-            certificate,
-            account_sequence: log.sequence(),
-            authorization,
-        };
-        Ok((keys, signer))
-    }
-
-    /// The genesis authorization reference of a workspace waiting in the local
-    /// outbox before the server has confirmed its creation.
-    fn pending_workspace_auth_ref(&self, workspace: Id) -> Result<Option<AuthorizationRef>, Error> {
-        for queued in outbox::pending(self.store.connection(), Scope::Workspace(workspace))? {
-            for object in &queued.submission.objects {
-                if let Ok(AnyObject::AuthorizationEntry(entry)) = object.parse()
-                    && entry.tbs.sequence == 0
-                    && matches!(entry.tbs.operation, Operation::CreateWorkspace(_))
-                {
-                    return Ok(Some(AuthorizationRef {
-                        sequence: 0,
-                        entry: authorization_entry_hash(&entry),
-                    }));
-                }
-            }
-        }
-        Ok(None)
-    }
-
     /// Creates a document or folder in a workspace and returns its resource.
     pub fn create_document(
         &mut self,
@@ -1350,37 +1333,88 @@ impl Engine {
         parent: Option<Id>,
         created: Timestamp,
     ) -> Result<Id, Error> {
-        let resource = if let Some((wk_id, wk)) = self.ensure_workspace_v2(workspace, created)? {
-            self.create_document_v2(workspace, wk_id, &wk, title, kind, parent, created)?
-        } else {
-            let (keys, signer) = self.content_signer(workspace)?;
-            let epoch = self
-                .workspaces
-                .get(&workspace)
-                .and_then(|view| view.legacy_v1_active())
-                .map_or(0, |legacy| legacy.log().current().epoch());
-            let workspace_key = self
-                .workspace_key(workspace, epoch)?
-                .ok_or(Error::NoWorkspace)?;
-            let content_signer = crate::document::ContentSigner {
-                signer,
-                signing: &keys.signing,
-            };
-            self.store.transaction(|transaction| -> Result<Id, Error> {
-                let (resource, _) = crate::document::create(
+        let (wk_id, wk) = self
+            .active_workspace_key(workspace)?
+            .ok_or(Error::Refused("workspace migration required"))?;
+        let (device, signer) = self.content_signer(workspace)?;
+        let resource = Id::random()?;
+        let new_rk = random_key()?;
+        self.store_mut()
+            .transaction(|transaction| -> Result<(), Error> {
+                let wrap_gen = counters::reserve(
                     transaction,
+                    &resource_wrap_base(workspace, wk_id),
+                    aead::RESOURCE_KEY_V2.as_str(),
+                    1,
+                )?;
+                let item = build_resource_key_item_v2(
                     workspace,
-                    epoch,
-                    &workspace_key,
-                    &content_signer,
-                    title,
-                    kind,
-                    parent,
+                    resource,
+                    wk_id,
+                    &wk,
+                    &new_rk,
+                    &[],
+                    &signer.certificate,
+                    wrap_gen,
+                    0,
+                )?;
+                let rk_id = item.key_id;
+                let keys_batch = ResourceKeysV2::sign(
+                    workspace,
+                    wk_id,
+                    signer.clone(),
+                    vec![item],
+                    &device.signing,
+                )?;
+
+                let mut doc = document::Document::new(crdt_peer(resource, &signer.certificate))?;
+                doc.set_title(title)?;
+                doc.set_meta("type", kind)?;
+                if let Some(parent) = parent {
+                    doc.set_meta("parent", parent.0.to_vec())?;
+                }
+                let updates = doc.take_update()?.expect("initial metadata");
+                let sequence =
+                    counters::next_header_sequence(transaction, &workspace.0, &resource.0)?;
+                let mut base = b"update-v2:".to_vec();
+                base.extend_from_slice(&workspace.0);
+                base.extend_from_slice(&resource.0);
+                base.extend_from_slice(&rk_id.0);
+                let generation =
+                    counters::reserve(transaction, &base, aead::UPDATE_BATCH_V2.as_str(), 1)?;
+                let header = ContentHeaderV2 {
+                    workspace,
+                    resource,
+                    resource_key_id: rk_id,
+                    signer: signer.clone(),
+                    sequence,
+                };
+                let batch =
+                    seal_update_batch_v2(header, &updates, &new_rk, &device.signing, generation)?;
+                transaction.execute(
+                "INSERT OR IGNORE INTO resource_keys_v2 (workspace, resource, key_id, key, poisoned)
+                 VALUES (?1, ?2, ?3, ?4, 0)",
+                params![
+                    workspace.0.as_slice(),
+                    resource.0.as_slice(),
+                    rk_id.0.as_slice(),
+                    new_rk.as_slice()
+                ],
+            )?;
+                document::save(transaction, workspace, resource, &mut doc)?;
+                outbox::queue(
+                    transaction,
+                    Scope::Workspace(workspace),
+                    &Submission {
+                        objects: vec![
+                            AnyObject::ResourceKeysV2(keys_batch).to_object(),
+                            AnyObject::UpdateBatchV2(batch).to_object(),
+                        ],
+                    },
                     created,
                 )?;
-                Ok(resource)
-            })?
-        };
+                Ok(())
+            })?;
         if parent.is_some() {
             self.wrap_for_covering_links(workspace, resource, created)?;
         }
@@ -1408,8 +1442,8 @@ impl Engine {
         let Some(update) = document.take_update()? else {
             return Ok(());
         };
-        if let Some((rk_id, rk)) = self.reusable_resource_key_v2(workspace, resource)? {
-            return self.commit_document_v2_with_key(
+        if let Some((rk_id, rk)) = self.reusable_resource_key(workspace, resource)? {
+            return self.commit_document_with_key(
                 workspace,
                 resource,
                 rk_id,
@@ -1419,60 +1453,18 @@ impl Engine {
                 &update,
             );
         }
-        if let Some((wk_id, wk)) = self.ensure_workspace_v2(workspace, created)? {
-            return self.commit_document_v2_updates(
-                workspace,
-                resource,
-                wk_id,
-                &wk,
-                created,
-                &mut document,
-                &update,
-            );
-        }
-        let (keys, signer) = self.content_signer(workspace)?;
-        // A resource this device created is usable before the server has
-        // returned its key batch.
-        let current = match self
-            .workspaces
-            .get(&workspace)
-            .and_then(|view| view.legacy_v1_active())
-            .and_then(|legacy| legacy.resource_keys(&resource))
-        {
-            Some(versions) => {
-                versions
-                    .current_at(signer.authorization.sequence)
-                    .ok_or(Error::NoWorkspace)?
-                    .version
-            }
-            None => self
-                .latest_local_key_version(workspace, resource)?
-                .ok_or(Error::NoWorkspace)?,
-        };
-        let key =
-            crate::document::resource_key(self.store.connection(), workspace, resource, current)?
-                .ok_or(Error::NoWorkspace)?;
-        let content_signer = crate::document::ContentSigner {
-            signer,
-            signing: &keys.signing,
-        };
-        self.store.transaction(|transaction| -> Result<(), Error> {
-            let target = crate::document::KeyedResource {
-                workspace,
-                resource,
-                version: current,
-                key,
-            };
-            crate::document::commit_update(
-                transaction,
-                &target,
-                &mut document,
-                &update,
-                &content_signer,
-                created,
-            )?;
-            Ok(())
-        })
+        let (wk_id, wk) = self
+            .active_workspace_key(workspace)?
+            .ok_or(Error::Refused("workspace migration required"))?;
+        self.commit_document_updates(
+            workspace,
+            resource,
+            wk_id,
+            &wk,
+            created,
+            &mut document,
+            &update,
+        )
     }
 
     /// Replaces the body of a document with `text`, queuing only the span
@@ -1524,7 +1516,7 @@ impl Engine {
 
     /// Unwraps the resource keys of an admitted batch with the workspace keys
     /// this device holds.
-    pub(crate) fn receive_resource_keys(
+    pub(crate) fn receive_legacy_resource_keys(
         &mut self,
         workspace: Id,
         keys: &refmd_protocol::keys::ResourceKeys,
@@ -1551,7 +1543,7 @@ impl Engine {
 
     /// Imports an admitted update batch of another sender. While a batch of
     /// objects is taken in, the document is kept to be stored at its end.
-    pub(crate) fn receive_update_batch(
+    pub(crate) fn receive_legacy_update_batch(
         &mut self,
         workspace: Id,
         batch: &refmd_protocol::content::UpdateBatch,
@@ -1683,7 +1675,7 @@ impl Engine {
     }
 
     /// Decrypts workspace metadata with the metadata key of its epoch.
-    pub(crate) fn decrypt_workspace_metadata(
+    pub(crate) fn decrypt_legacy_workspace_metadata(
         &self,
         workspace: Id,
         metadata: &EncryptedMetadata,
@@ -1730,14 +1722,6 @@ fn object_resource(object: &refmd_protocol::sync::Object) -> Option<Id> {
         AnyObject::ResourcePurgeTombstone(tombstone) => Some(tombstone.tbs.resource),
         _ => None,
     }
-}
-
-/// The name of the workspace metadata key of an epoch for sender counters.
-pub(crate) fn metadata_base(workspace: Id, epoch: u64) -> Vec<u8> {
-    let mut base = b"workspace-metadata:".to_vec();
-    base.extend_from_slice(&workspace.0);
-    base.extend_from_slice(&epoch.to_be_bytes());
-    base
 }
 
 fn store_record(connection: &Connection, record: &AccountRecord) -> rusqlite::Result<()> {

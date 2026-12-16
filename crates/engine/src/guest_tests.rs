@@ -24,14 +24,8 @@ fn join(server: &mut LocalServer, member: &Engine, workspace: Id, link: Id) -> G
         .unwrap();
     let parsed = ShareLinkUrl::parse(&url).unwrap();
     let secret = LinkSecret::new(parsed.workspace, parsed.link, *parsed.secret);
-    let state = member
-        .workspace(&workspace)
-        .unwrap()
-        .frozen_legacy_v1()
-        .unwrap()
-        .log()
-        .current();
-    let shared = &state.links()[&link];
+    let state = member.workspace(&workspace).unwrap().current_state();
+    let shared = &state.links[&link];
     let guest = GuestEngine::create(store(), &secret, shared.level, shared.expires).unwrap();
     let certificate: GuestCertificate = decode(&guest.certificate_bytes()).unwrap();
     assert!(server.submit(
@@ -499,8 +493,8 @@ fn link_is_not_treated_as_revoked_mid_catch_up() {
     let split = full
         .objects
         .iter()
-        .position(|stored| stored.object.object_type.value() == 21)
-        .expect("LinkKeys object")
+        .position(|stored| stored.object.object_type.value() == 37)
+        .expect("LinkKeysV2 object")
         .saturating_sub(1);
     assert!(split > 0, "first page must contain earlier entries");
 

@@ -7,18 +7,15 @@
 //! not merged the same edits yet. Presence messages are not signed: the
 //! sender they name is not authenticated (threat model, N14).
 
-use std::collections::BTreeMap;
-
 use refmd_protocol::acceptance::accept_presence;
-use refmd_protocol::content::{PresenceContext, PresenceMessage, open_presence, seal_presence};
+use refmd_protocol::content::{PresenceMessage, open_presence};
+use refmd_protocol::federation::{
+    PresenceContextV2, PresenceMessageV2, open_presence_v2, seal_presence_v2,
+};
 use refmd_protocol::wire::label::aead;
 use refmd_protocol::wire::{Decode, Encode, Hash, Id, Reader, Writer, decode, encode};
-use rusqlite::Connection;
 
 use crate::{Engine, Error, counters, document};
-
-/// How many encryptions are reserved at once under one presence key.
-const RESERVE: u32 = 256;
 
 /// `PresenceState`: what a presence message carries.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -108,25 +105,10 @@ pub enum Sender {
     Guest { name: Option<String> },
 }
 
-/// The encryptions reserved for presence messages, per presence key.
+/// Per-session presence counter state (kept as a lightweight handle for callers
+/// of [`Engine::seal_presence`]).
 #[derive(Default)]
-pub struct Generations {
-    reserved: BTreeMap<Vec<u8>, (u32, u32)>,
-}
-
-impl Generations {
-    pub(crate) fn next(&mut self, connection: &Connection, base: Vec<u8>) -> Result<u32, Error> {
-        if let Some((generation, left)) = self.reserved.get_mut(&base)
-            && *left > 0
-        {
-            *left -= 1;
-            return Ok(*generation);
-        }
-        let generation = counters::reserve(connection, &base, aead::PRESENCE.as_str(), RESERVE)?;
-        self.reserved.insert(base, (generation, RESERVE - 1));
-        Ok(generation)
-    }
-}
+pub struct Generations {}
 
 impl Engine {
     /// Seals this device's selection in a document, given as character
@@ -157,73 +139,69 @@ impl Engine {
     ) -> Result<Vec<u8>, Error> {
         let (anchor, head) = selection;
         let view = self.workspace(&workspace).ok_or(Error::NoWorkspace)?;
+        if !view.is_v2() {
+            return Err(Error::Refused("workspace migration required"));
+        }
+        let _ = generations;
         let (_, certificate, _, _) = self.identity()?;
         let name = match display_name.map(str::trim).filter(|n| !n.is_empty()) {
             Some(override_name) => presence_name(Some(override_name.to_owned())),
             None => presence_name(self.own_display_name()?),
         };
         let connection = self.store().connection();
-        if view.is_v2() {
-            let rk_id = view
-                .active_resource_key_ids(&resource)
-                .into_iter()
-                .next()
-                .ok_or(Error::Refused("no key for the document"))?;
-            let rk = self
-                .load_resource_key_v2(workspace, resource, rk_id)?
-                .ok_or(Error::Refused("no key for the document"))?;
-            let text = document::load(connection, workspace, resource, &certificate)?;
-            let state = PresenceState {
-                sent,
-                anchor: text.cursor_at(anchor).unwrap_or_default(),
-                head: text.cursor_at(head).unwrap_or_default(),
-                name,
-            };
-            return self.seal_presence_v2_bytes(
+        let rk_id = view
+            .active_resource_key_ids(&resource)
+            .into_iter()
+            .next()
+            .ok_or(Error::Refused("no key for the document"))?;
+        let rk = self
+            .load_resource_key(workspace, resource, rk_id)?
+            .ok_or(Error::Refused("no key for the document"))?;
+        let text = document::load(connection, workspace, resource, &certificate)?;
+        let state = PresenceState {
+            sent,
+            anchor: text.cursor_at(anchor).unwrap_or_default(),
+            head: text.cursor_at(head).unwrap_or_default(),
+            name,
+        };
+        let mut base = b"presence-v2:".to_vec();
+        base.extend_from_slice(&workspace.0);
+        base.extend_from_slice(&resource.0);
+        base.extend_from_slice(&rk_id.0);
+        let generation = counters::reserve(connection, &base, aead::PRESENCE_V2.as_str(), 1)?;
+        let msg = seal_presence_v2(
+            PresenceContextV2 {
                 workspace,
                 resource,
-                rk_id,
-                &rk,
-                &certificate,
-                &encode(&state),
-            );
-        }
-        let legacy = view
-            .frozen_legacy_v1()
-            .ok_or(Error::Refused("no key for the document"))?;
-        let latest = legacy.log().current();
-        let version = legacy
-            .resource_keys(&resource)
-            .and_then(|keys| keys.current_at(latest.sequence()))
-            .ok_or(Error::Refused("no key for the document"))?
-            .version;
-        let key = document::resource_key(connection, workspace, resource, version)?
-            .ok_or(Error::Refused("no key for the document"))?;
-        seal_presence_message(
-            connection,
-            workspace,
-            resource,
-            version,
-            &key,
+                resource_key_id: rk_id,
+            },
+            &encode(&state),
+            &rk,
             &certificate,
-            (anchor, head),
-            sent,
-            name,
-            generations,
-        )
+            generation,
+        )?;
+        Ok(encode(&msg))
     }
 
-    /// Opens an encoded `PresenceMessage` (or `PresenceMessageV2`) from another
-    /// device about a document.
+    /// Opens an encoded presence message from another device about a document.
     pub fn open_presence(&self, workspace: Id, resource: Id, bytes: &[u8]) -> Result<Peer, Error> {
         let view = self.workspace(&workspace).ok_or(Error::NoWorkspace)?;
         let (_, own, _, _) = self.identity()?;
         let (device, state, anchor, head) = if view.is_v2() {
-            let Some((device, plaintext)) =
-                self.try_open_presence_v2(workspace, resource, bytes)?
-            else {
+            let msg: PresenceMessageV2 = decode(bytes).map_err(|_| Error::Refused("presence"))?;
+            if msg.context.workspace != workspace
+                || msg.context.resource != resource
+                || !view
+                    .active_resource_key_ids(&resource)
+                    .contains(&msg.context.resource_key_id)
+            {
                 return Err(Error::Refused("presence"));
-            };
+            }
+            let rk = self
+                .load_resource_key(workspace, resource, msg.context.resource_key_id)?
+                .ok_or(Error::Refused("presence"))?;
+            let plaintext = open_presence_v2(&msg, &rk)?;
+            let device = msg.ciphertext.sender_certificate;
             if device == own {
                 return Err(Error::Refused("own presence"));
             }
@@ -273,41 +251,6 @@ impl Engine {
             sent: state.sent,
         })
     }
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn seal_presence_message(
-    connection: &rusqlite::Connection,
-    workspace: Id,
-    resource: Id,
-    version: u64,
-    key: &[u8; 32],
-    certificate: &Hash,
-    selection: (usize, usize),
-    sent: u64,
-    name: Vec<u8>,
-    generations: &mut Generations,
-) -> Result<Vec<u8>, Error> {
-    let (anchor, head) = selection;
-    let text = document::load(connection, workspace, resource, certificate)?;
-    let state = PresenceState {
-        sent,
-        anchor: text.cursor_at(anchor).unwrap_or_default(),
-        head: text.cursor_at(head).unwrap_or_default(),
-        name,
-    };
-    let mut base = b"presence".to_vec();
-    base.extend_from_slice(&workspace.0);
-    base.extend_from_slice(&resource.0);
-    base.extend_from_slice(&version.to_be_bytes());
-    let generation = generations.next(connection, base)?;
-    let context = PresenceContext {
-        workspace,
-        resource,
-        key_version: version,
-    };
-    let message = seal_presence(context, key, &encode(&state), certificate, generation)?;
-    Ok(encode(&message))
 }
 
 pub(crate) fn open_presence_message(
@@ -400,7 +343,7 @@ impl Engine {
                     if profile.tbs.signer.certificate != *certificate {
                         continue;
                     }
-                    let Ok(Some(key)) = crate::federation::load_resource_key_v2_in(
+                    let Ok(Some(key)) = crate::federation::load_resource_key_in(
                         connection,
                         workspace,
                         profile.tbs.resource,

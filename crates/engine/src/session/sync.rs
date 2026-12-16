@@ -140,7 +140,6 @@ async fn connection(context: &Context) -> Result<Exit, SessionError> {
     if let Ok(info) = super::api::server_info(&context.server).await {
         let engine = context.engine()?;
         engine.set_retention(&info.retention)?;
-        engine.set_server_dag_v2(info.dag_v2)?;
         if let Some(bytes) = info.attachment_bytes {
             engine.set_max_attachment_bytes(bytes)?;
         }
@@ -546,6 +545,17 @@ impl SyncHost for NativeHost<'_> {
     ) -> Result<(), SessionError> {
         self.api()
             .upload_chunk(workspace, attachment, index, bytes)
+            .await
+    }
+
+    async fn download_chunk(
+        &self,
+        workspace: Id,
+        attachment: Id,
+        index: u32,
+    ) -> Result<Vec<u8>, SessionError> {
+        self.api()
+            .download_chunk(workspace, attachment, index)
             .await
     }
 }

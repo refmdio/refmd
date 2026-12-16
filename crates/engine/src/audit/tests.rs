@@ -50,15 +50,19 @@ fn reported(items: &[AuditItem]) -> Vec<(AuditOperation, Option<String>)> {
         .collect()
 }
 
-/// The audit key deliveries the server stored for a recipient and generation.
-fn deliveries(server: &LocalServer, alice: &mut Engine, workspace: Id) -> Vec<(Id, u32)> {
+/// The audit key deliveries the server stored for a recipient and key ID.
+fn deliveries(
+    server: &LocalServer,
+    alice: &mut Engine,
+    workspace: Id,
+) -> Vec<(Id, refmd_protocol::wire::Hash)> {
     // A fresh engine of the owner sees every stored object through ingest;
     // deliveries are read from what the owner's engine stored.
     server.catch_up(alice, Scope::Workspace(workspace)).unwrap();
     let mut statement = alice
         .store()
         .connection()
-        .prepare("SELECT object FROM objects WHERE scope_id = ?1 AND object_type = 18")
+        .prepare("SELECT object FROM objects WHERE scope_id = ?1 AND object_type = 34")
         .unwrap();
     statement
         .query_map([workspace.0.to_vec()], |row| row.get::<_, Vec<u8>>(0))
@@ -67,9 +71,9 @@ fn deliveries(server: &LocalServer, alice: &mut Engine, workspace: Id) -> Vec<(I
             let object: refmd_protocol::sync::Object =
                 refmd_protocol::wire::decode(&bytes.unwrap()).unwrap();
             match object.parse().unwrap() {
-                AnyObject::AuditKeyDelivery(delivery) => (
+                AnyObject::AuditKeyDeliveryV2(delivery) => (
                     delivery.tbs.context.recipient_account,
-                    delivery.tbs.context.audit_generation,
+                    delivery.tbs.context.audit_key_id,
                 ),
                 _ => unreachable!(),
             }
@@ -94,14 +98,8 @@ fn holders_of_view_audit_read_what_members_did() {
         "recorded once while queued"
     );
     server.sync(&mut alice).unwrap();
-    let state = alice
-        .workspace(&workspace)
-        .unwrap()
-        .frozen_legacy_v1()
-        .unwrap()
-        .log()
-        .current();
-    assert_eq!(state.audit_key().map(|(generation, _)| generation), Some(0));
+    let state = alice.workspace(&workspace).unwrap().current_state();
+    assert_eq!(state.active_audit_keys.len(), 1);
 
     // Creating a document writes an entry about it.
     let plan = alice
@@ -212,8 +210,16 @@ fn losing_view_audit_replaces_the_key_for_the_remaining_holders_only() {
     server.sync(&mut alice).unwrap();
     settle(&mut server, &mut [&mut alice, &mut bob], workspace, 5);
     assert!(bob.audit_log(workspace).is_ok());
+    let first_key = *alice
+        .workspace(&workspace)
+        .unwrap()
+        .current_state()
+        .active_audit_keys
+        .iter()
+        .next()
+        .unwrap();
     assert!(
-        deliveries(&server, &mut alice, workspace).contains(&(b, 0)),
+        deliveries(&server, &mut alice, workspace).contains(&(b, first_key)),
         "bob received the first key"
     );
 
@@ -235,11 +241,8 @@ fn losing_view_audit_replaces_the_key_for_the_remaining_holders_only() {
         alice
             .workspace(&workspace)
             .unwrap()
-            .frozen_legacy_v1()
-            .unwrap()
-            .log()
-            .current()
-            .audit_key_pending()
+            .current_state()
+            .audit_pending
     );
     // Nothing is written while the key is pending.
     assert!(
@@ -248,17 +251,13 @@ fn losing_view_audit_replaces_the_key_for_the_remaining_holders_only() {
             .unwrap()
     );
     settle(&mut server, &mut [&mut alice, &mut bob], workspace, 7);
-    let state = alice
-        .workspace(&workspace)
-        .unwrap()
-        .frozen_legacy_v1()
-        .unwrap()
-        .log()
-        .current();
-    assert_eq!(state.audit_key().map(|(generation, _)| generation), Some(1));
-    assert!(!state.audit_key_pending());
+    let state = alice.workspace(&workspace).unwrap().current_state();
+    assert_eq!(state.active_audit_keys.len(), 1);
+    let second_key = *state.active_audit_keys.iter().next().unwrap();
+    assert_ne!(second_key, first_key);
+    assert!(!state.audit_pending);
     let delivered = deliveries(&server, &mut alice, workspace);
-    assert!(!delivered.contains(&(b, 1)), "{delivered:?}");
+    assert!(!delivered.contains(&(b, second_key)), "{delivered:?}");
     assert!(!bob.can_view_audit(workspace));
 
     // Bob's new entries are written under the new key, which he cannot
@@ -294,21 +293,21 @@ fn a_key_whose_place_another_holder_took_is_dropped() {
     assert!(alice.maintain_audit(workspace, 4).unwrap());
     assert!(bob.maintain_audit(workspace, 4).unwrap());
     server.sync(&mut alice).unwrap();
-    server.sync(&mut bob).unwrap();
+    // Before Bob flushes his queued key, he catches up and sees Alice's key:
+    // rebuild_stale drops his redundant queued key.
+    server
+        .catch_up(&mut bob, Scope::Workspace(workspace))
+        .unwrap();
     assert_eq!(
-        outbox::pending(bob.store().connection(), Scope::Workspace(workspace))
-            .unwrap()
-            .len(),
-        1,
-        "refused for its place"
+        bob.rebuild_stale(workspace, 5).unwrap(),
+        vec![crate::members::Rebuilt::NoLongerNeeded]
     );
-    // After catching up, Bob drops his key and takes Alice's.
-    settle(&mut server, &mut [&mut alice, &mut bob], workspace, 5);
     assert!(
         outbox::pending(bob.store().connection(), Scope::Workspace(workspace))
             .unwrap()
             .is_empty()
     );
+    settle(&mut server, &mut [&mut alice, &mut bob], workspace, 5);
     alice
         .create_document(workspace, "Note", KIND_MARKDOWN, None, 6)
         .unwrap();

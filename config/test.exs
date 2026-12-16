@@ -64,5 +64,4 @@ config :refmd, Refmd.Federation,
   allowlist: [],
   denylist: [],
   allowed_cidrs: [],
-  allow_loopback: true,
-  v2_writes_enabled: true
+  allow_loopback: true

@@ -300,7 +300,7 @@ fn a_device_offline_when_removed_deletes_the_workspace_when_it_connects() {
     assert!(entries.objects.iter().all(|stored| stored.position > cursor
         && matches!(
             stored.object.parse(),
-            Ok(refmd_protocol::sync::AnyObject::AuthorizationEntry(_))
+            Ok(refmd_protocol::sync::AnyObject::AuthorizationEntryV2(_))
         )));
     assert!(accounts.iter().any(|(account, _)| *account == c));
     // Nothing for a device that was not a member at its cursor, or for

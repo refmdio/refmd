@@ -48,6 +48,13 @@ fn removing_a_full_device_replaces_the_account_and_workspace_keys() {
         desktop.revoke_device(lost_id, None, 5),
         Err(Error::Refused(_))
     ));
+    let before_keys = desktop
+        .workspace(&workspace)
+        .unwrap()
+        .current_state()
+        .active_workspace_keys
+        .clone();
+    assert_eq!(before_keys.len(), 1);
     desktop
         .revoke_device(lost_id, Some(&created.recovery_key), 5)
         .unwrap();
@@ -64,15 +71,15 @@ fn removing_a_full_device_replaces_the_account_and_workspace_keys() {
         .find(|device| device.device == lost_id)
         .unwrap();
     assert!(removed.revoked);
-    let state = desktop
+    let after_keys = desktop
         .workspace(&workspace)
         .unwrap()
-        .frozen_legacy_v1()
-        .unwrap()
-        .log()
-        .current()
+        .current_state()
+        .active_workspace_keys
         .clone();
-    assert_eq!(state.epoch(), 1);
+    assert_eq!(after_keys.len(), 1);
+    assert_ne!(after_keys, before_keys);
+    let new_key_id = *after_keys.iter().next().unwrap();
 
     // Edits after the removal use keys the removed device never receives.
     desktop
@@ -81,7 +88,12 @@ fn removing_a_full_device_replaces_the_account_and_workspace_keys() {
     server.sync(&mut desktop).unwrap();
     server.sync(&mut laptop).unwrap();
     assert!(laptop.receive_rotated_secrets().unwrap());
-    assert!(laptop.workspace_key(workspace, 1).unwrap().is_some());
+    assert!(
+        laptop
+            .load_workspace_key(workspace, new_key_id)
+            .unwrap()
+            .is_some()
+    );
     server.sync(&mut laptop).unwrap();
     assert_eq!(laptop.document_text(workspace, document).unwrap(), "after");
     laptop.create_workspace("Laptop", 7).unwrap();
@@ -90,6 +102,9 @@ fn removing_a_full_device_replaces_the_account_and_workspace_keys() {
 
     server.sync(&mut lost).unwrap();
     assert!(!lost.receive_rotated_secrets().unwrap());
-    assert_eq!(lost.workspace_key(workspace, 1).unwrap(), None);
+    assert_eq!(
+        lost.load_workspace_key(workspace, new_key_id).unwrap(),
+        None
+    );
     assert_eq!(lost.document_text(workspace, document).unwrap(), "before");
 }

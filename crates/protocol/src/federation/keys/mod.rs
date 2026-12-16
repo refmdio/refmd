@@ -862,14 +862,8 @@ pub fn accept_scoped_keys_delivery_v2<'a>(
         return Err(crate::sync::Rejection::Pending);
     }
     let sender = log
-        .valid_certificate(&content.sender_certificate)
-        .ok_or(crate::sync::Rejection::Forbidden)?;
-    if log
         .certificate_at(&content.sender_certificate, content.account_sequence)
-        .is_none()
-    {
-        return Err(crate::sync::Rejection::Forbidden);
-    }
+        .ok_or(crate::sync::Rejection::Forbidden)?;
     if !matches!(sender.kind, crate::account::DeviceKind::Full) {
         return Err(crate::sync::Rejection::Forbidden);
     }

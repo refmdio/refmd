@@ -20,15 +20,12 @@ use refmd_protocol::federation::{
 };
 use refmd_protocol::keys::{
     DerivedKey, GuestCertificate, GuestCertificateContent, LinkId, LinkSecrets, crdt_peer,
-    derived_key, guest_certificate_hash, guest_profile, open_guest_keys, open_guest_profile,
-    resource_key_check,
+    derived_key, guest_certificate_hash, open_guest_keys, open_guest_profile, resource_key_check,
 };
 use refmd_protocol::suite::{KemSuite, SignatureSuite, kem, signature};
 use refmd_protocol::sync::{AnyObject, Object, ObjectBatch, ObjectType, Submission};
 use refmd_protocol::wire::label::aead;
-use refmd_protocol::wire::{
-    Hash, Id, KemPublicKey, SignaturePublicKey, Signer, Timestamp, decode, encode,
-};
+use refmd_protocol::wire::{Hash, Id, KemPublicKey, SignaturePublicKey, Timestamp, decode, encode};
 use rusqlite::{OptionalExtension, params};
 use zeroize::Zeroizing;
 
@@ -458,7 +455,7 @@ impl GuestEngine {
             }
             // A change that does not open is set aside; later ones are still
             // read.
-            Ok(AnyObject::UpdateBatch(batch)) => match self.import(&batch) {
+            Ok(AnyObject::UpdateBatch(batch)) => match self.import_legacy(&batch) {
                 Ok(true) => {
                     changes
                         .documents
@@ -467,7 +464,7 @@ impl GuestEngine {
                 Ok(false) => {}
                 Err(_) => return Ok(Status::Rejected),
             },
-            Ok(AnyObject::UpdateBatchV2(batch)) => match self.import_v2(&batch) {
+            Ok(AnyObject::UpdateBatchV2(batch)) => match self.import(&batch) {
                 Ok(true) => {
                     changes
                         .documents
@@ -476,7 +473,7 @@ impl GuestEngine {
                 Ok(false) => {}
                 Err(_) => return Ok(Status::Rejected),
             },
-            Ok(AnyObject::Snapshot(snapshot)) => match self.import_snapshot(&snapshot) {
+            Ok(AnyObject::Snapshot(snapshot)) => match self.import_legacy_snapshot(&snapshot) {
                 Ok(true) => {
                     changes
                         .documents
@@ -485,7 +482,7 @@ impl GuestEngine {
                 Ok(false) => {}
                 Err(_) => return Ok(Status::Rejected),
             },
-            Ok(AnyObject::SnapshotV2(snapshot)) => match self.import_snapshot_v2(&snapshot) {
+            Ok(AnyObject::SnapshotV2(snapshot)) => match self.import_snapshot(&snapshot) {
                 Ok(true) => {
                     changes
                         .documents
@@ -501,7 +498,7 @@ impl GuestEngine {
 
     /// Imports an accepted update batch of another signer, if the key of its
     /// version is held.
-    fn import(&self, batch: &refmd_protocol::content::UpdateBatch) -> Result<bool, Error> {
+    fn import_legacy(&self, batch: &refmd_protocol::content::UpdateBatch) -> Result<bool, Error> {
         let header = &batch.tbs.header;
         if header.signer.certificate == self.certificate_hash {
             return Ok(false);
@@ -533,13 +530,13 @@ impl GuestEngine {
         document::import(connection, &mut document, batch, &signing_key, &key)
     }
 
-    fn import_v2(&self, batch: &refmd_protocol::federation::UpdateBatchV2) -> Result<bool, Error> {
+    fn import(&self, batch: &refmd_protocol::federation::UpdateBatchV2) -> Result<bool, Error> {
         let header = &batch.tbs.header;
         if header.signer.certificate == self.certificate_hash {
             return Ok(false);
         }
         let connection = self.store.connection();
-        let Some(key) = crate::federation::load_resource_key_v2_in(
+        let Some(key) = crate::federation::load_resource_key_in(
             connection,
             self.workspace,
             header.resource,
@@ -571,7 +568,10 @@ impl GuestEngine {
         Ok(changed)
     }
 
-    fn import_snapshot(&self, snapshot: &refmd_protocol::content::Snapshot) -> Result<bool, Error> {
+    fn import_legacy_snapshot(
+        &self,
+        snapshot: &refmd_protocol::content::Snapshot,
+    ) -> Result<bool, Error> {
         let header = &snapshot.tbs.header;
         if header.signer.certificate == self.certificate_hash {
             return Ok(false);
@@ -608,7 +608,7 @@ impl GuestEngine {
         Ok(changed)
     }
 
-    fn import_snapshot_v2(
+    fn import_snapshot(
         &self,
         snapshot: &refmd_protocol::federation::SnapshotV2,
     ) -> Result<bool, Error> {
@@ -617,7 +617,7 @@ impl GuestEngine {
             return Ok(false);
         }
         let connection = self.store.connection();
-        let Some(key) = crate::federation::load_resource_key_v2_in(
+        let Some(key) = crate::federation::load_resource_key_in(
             connection,
             self.workspace,
             header.resource,
@@ -738,7 +738,7 @@ impl GuestEngine {
                             key_id: Hash,
                             key: &[u8; 32]|
              -> Result<(), Error> {
-                if crate::federation::load_resource_key_v2_in(
+                if crate::federation::load_resource_key_in(
                     connection,
                     self.workspace,
                     resource,
@@ -746,7 +746,7 @@ impl GuestEngine {
                 )?
                 .is_none()
                 {
-                    crate::federation::store_resource_key_v2_in(
+                    crate::federation::store_resource_key_in(
                         connection,
                         self.workspace,
                         resource,
@@ -850,7 +850,7 @@ impl GuestEngine {
                         if item.previous_keys.is_empty() {
                             continue;
                         }
-                        let Some(child_key) = crate::federation::load_resource_key_v2_in(
+                        let Some(child_key) = crate::federation::load_resource_key_in(
                             connection,
                             self.workspace,
                             item.resource,
@@ -912,7 +912,7 @@ impl GuestEngine {
                                     progress = true;
                                 }
                             } else {
-                                if crate::federation::load_resource_key_v2_in(
+                                if crate::federation::load_resource_key_in(
                                     connection,
                                     self.workspace,
                                     item.resource,
@@ -1079,7 +1079,7 @@ impl GuestEngine {
                                 let key = match key_cache_v2.get(&header.resource_key_id) {
                                     Some(cached) => cached.clone(),
                                     None => {
-                                        let loaded = crate::federation::load_resource_key_v2_in(
+                                        let loaded = crate::federation::load_resource_key_in(
                                             transaction,
                                             workspace,
                                             header.resource,
@@ -1115,7 +1115,7 @@ impl GuestEngine {
                                 let key = match key_cache_v2.get(&header.resource_key_id) {
                                     Some(cached) => cached.clone(),
                                     None => {
-                                        let loaded = crate::federation::load_resource_key_v2_in(
+                                        let loaded = crate::federation::load_resource_key_in(
                                             transaction,
                                             workspace,
                                             header.resource,
@@ -1353,22 +1353,8 @@ impl GuestEngine {
         .to_string())
     }
 
-    /// This guest's legacy v1 signer in the latest verified state.
-    fn signer(&self) -> Result<Signer, Error> {
-        let legacy = self
-            .view
-            .as_ref()
-            .and_then(|v| v.legacy_v1_active())
-            .ok_or(Error::NoWorkspace)?;
-        Ok(Signer {
-            certificate: self.certificate_hash,
-            account_sequence: 0,
-            authorization: legacy.log().current_ref(),
-        })
-    }
-
     /// This guest's v2 signer in the latest verified state.
-    fn signer_v2(&self) -> Result<SignerV2, Error> {
+    fn signer(&self) -> Result<SignerV2, Error> {
         let view = self.view.as_ref().ok_or(Error::NoWorkspace)?;
         Ok(SignerV2 {
             certificate: self.certificate_hash,
@@ -1377,31 +1363,13 @@ impl GuestEngine {
         })
     }
 
-    /// The current legacy v1 key version of a resource and its key.
-    fn current_key(&self, resource: Id, sequence: u64) -> Result<(u64, [u8; 32]), Error> {
-        let legacy = self
-            .view
-            .as_ref()
-            .and_then(|v| v.frozen_legacy_v1())
-            .ok_or(Error::NoWorkspace)?;
-        let version = legacy
-            .resource_keys(&resource)
-            .and_then(|versions| versions.current_at(sequence))
-            .ok_or(Error::NoWorkspace)?
-            .version;
-        let key =
-            document::resource_key(self.store.connection(), self.workspace, resource, version)?
-                .ok_or(Error::NoWorkspace)?;
-        Ok((version, key))
-    }
-
     /// The current v2 resource key wrapped for this guest's link.
-    fn current_key_v2(&self, resource: Id) -> Result<(Hash, Zeroizing<[u8; 32]>), Error> {
+    fn current_key(&self, resource: Id) -> Result<(Hash, Zeroizing<[u8; 32]>), Error> {
         let view = self.view.as_ref().ok_or(Error::NoWorkspace)?;
         let dag = view.resource_keys_v2(&resource).ok_or(Error::NoWorkspace)?;
         for rk_id in view.active_resource_key_ids(&resource) {
             if dag.is_wrapped_for_link(&rk_id, &self.link)
-                && let Some(key) = crate::federation::load_resource_key_v2_in(
+                && let Some(key) = crate::federation::load_resource_key_in(
                     self.store.connection(),
                     self.workspace,
                     resource,
@@ -1430,67 +1398,42 @@ impl GuestEngine {
         if self.revoked() {
             return Err(Error::Refused("the link is revoked"));
         }
-        if self.view.as_ref().is_some_and(|v| v.is_v2()) {
-            let signer = self.signer_v2()?;
-            let (rk_id, key) = self.current_key_v2(resource)?;
-            let workspace = self.workspace;
-            let certificate = self.certificate_hash;
-            let signing = &self.signing;
-            return self.store.transaction(|transaction| -> Result<(), Error> {
-                let mut document = document::load(transaction, workspace, resource, &certificate)?;
-                edit(&document)?;
-                let Some(update) = document.take_update()? else {
-                    return Ok(());
-                };
-                let sequence =
-                    counters::next_header_sequence(transaction, &workspace.0, &resource.0)?;
-                let mut base = b"update-batch-v2:".to_vec();
-                base.extend_from_slice(&workspace.0);
-                base.extend_from_slice(&resource.0);
-                base.extend_from_slice(&rk_id.0);
-                let generation =
-                    counters::reserve(transaction, &base, aead::UPDATE_BATCH_V2.as_str(), 1)?;
-                let header = ContentHeaderV2 {
-                    workspace,
-                    resource,
-                    resource_key_id: rk_id,
-                    signer,
-                    sequence,
-                };
-                let batch = seal_update_batch_v2(header, &update, &key, signing, generation)?;
-                document::save(transaction, workspace, resource, &mut document)?;
-                outbox::queue(
-                    transaction,
-                    Scope::Workspace(workspace),
-                    &Submission {
-                        objects: vec![AnyObject::UpdateBatchV2(batch).to_object()],
-                    },
-                    created,
-                )?;
-                Ok(())
-            });
+        if !self.view.as_ref().is_some_and(|v| v.is_v2()) {
+            return Err(Error::Refused("workspace migration required"));
         }
         let signer = self.signer()?;
-        let (version, key) = self.current_key(resource, signer.authorization.sequence)?;
-        let content_signer = document::ContentSigner {
-            signer,
-            signing: &self.signing,
-        };
+        let (rk_id, key) = self.current_key(resource)?;
         let workspace = self.workspace;
         let certificate = self.certificate_hash;
+        let signing = &self.signing;
         self.store.transaction(|transaction| -> Result<(), Error> {
             let mut document = document::load(transaction, workspace, resource, &certificate)?;
             edit(&document)?;
-            document::commit(
+            let Some(update) = document.take_update()? else {
+                return Ok(());
+            };
+            let sequence = counters::next_header_sequence(transaction, &workspace.0, &resource.0)?;
+            let mut base = b"update-batch-v2:".to_vec();
+            base.extend_from_slice(&workspace.0);
+            base.extend_from_slice(&resource.0);
+            base.extend_from_slice(&rk_id.0);
+            let generation =
+                counters::reserve(transaction, &base, aead::UPDATE_BATCH_V2.as_str(), 1)?;
+            let header = ContentHeaderV2 {
+                workspace,
+                resource,
+                resource_key_id: rk_id,
+                signer,
+                sequence,
+            };
+            let batch = seal_update_batch_v2(header, &update, &key, signing, generation)?;
+            document::save(transaction, workspace, resource, &mut document)?;
+            outbox::queue(
                 transaction,
-                &document::KeyedResource {
-                    workspace,
-                    resource,
-                    version,
-                    key,
+                Scope::Workspace(workspace),
+                &Submission {
+                    objects: vec![AnyObject::UpdateBatchV2(batch).to_object()],
                 },
-                &mut document,
-                &content_signer,
                 created,
             )?;
             Ok(())
@@ -1536,51 +1479,24 @@ impl GuestEngine {
         created: Timestamp,
     ) -> Result<(), Error> {
         let resource = self.shared_resource().ok_or(Error::NoWorkspace)?;
-        if self.view.as_ref().is_some_and(|v| v.is_v2()) {
-            let signer = self.signer_v2()?;
-            let (rk_id, key) = self.current_key_v2(resource)?;
-            let connection = self.store.connection();
-            let mut base = b"guest-profile-v2:".to_vec();
-            base.extend_from_slice(&self.certificate_hash.0);
-            base.extend_from_slice(&rk_id.0);
-            let generation =
-                counters::reserve(connection, &base, aead::GUEST_DISPLAY_NAME_V2.as_str(), 1)?;
-            let profile = seal_guest_profile_v2(
-                self.workspace,
-                resource,
-                rk_id,
-                signer,
-                display_name,
-                &key,
-                generation,
-                &self.signing,
-            )?;
-            outbox::queue(
-                connection,
-                Scope::Workspace(self.workspace),
-                &Submission {
-                    objects: vec![AnyObject::GuestProfileV2(profile).to_object()],
-                },
-                created,
-            )?;
-            secrets::put(connection, name::DISPLAY_NAME, display_name.as_bytes())?;
-            return Ok(());
+        if !self.view.as_ref().is_some_and(|v| v.is_v2()) {
+            return Err(Error::Refused("workspace migration required"));
         }
-        let sequence = self.signer()?.authorization.sequence;
-        let (version, key) = self.current_key(resource, sequence)?;
-        let resource_version = document::version(self.workspace, resource, version);
-        let metadata_key = derived_key(&key, DerivedKey::Metadata, &resource_version)?;
+        let signer = self.signer()?;
+        let (rk_id, key) = self.current_key(resource)?;
         let connection = self.store.connection();
-        let mut base = b"guest-profile".to_vec();
+        let mut base = b"guest-profile-v2:".to_vec();
         base.extend_from_slice(&self.certificate_hash.0);
-        base.extend_from_slice(&version.to_be_bytes());
+        base.extend_from_slice(&rk_id.0);
         let generation =
-            counters::reserve(connection, &base, aead::GUEST_DISPLAY_NAME.as_str(), 1)?;
-        let profile = guest_profile(
-            &self.certificate,
-            &resource_version,
-            &metadata_key,
+            counters::reserve(connection, &base, aead::GUEST_DISPLAY_NAME_V2.as_str(), 1)?;
+        let profile = seal_guest_profile_v2(
+            self.workspace,
+            resource,
+            rk_id,
+            signer,
             display_name,
+            &key,
             generation,
             &self.signing,
         )?;
@@ -1588,7 +1504,7 @@ impl GuestEngine {
             connection,
             Scope::Workspace(self.workspace),
             &Submission {
-                objects: vec![AnyObject::GuestProfile(profile).to_object()],
+                objects: vec![AnyObject::GuestProfileV2(profile).to_object()],
             },
             created,
         )?;
@@ -1656,7 +1572,7 @@ impl GuestEngine {
                     else {
                         continue;
                     };
-                    let Some(key) = crate::federation::load_resource_key_v2_in(
+                    let Some(key) = crate::federation::load_resource_key_in(
                         self.store.connection(),
                         self.workspace,
                         profile.tbs.resource,

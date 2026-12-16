@@ -472,10 +472,17 @@ impl LocalServer {
                         }
                         Ok(AnyObject::AuthorizationEntryV2(entry)) => {
                             named.push(entry.tbs.author_account);
-                            if let refmd_protocol::federation::OperationV2::RemoveMember(r) =
-                                &entry.tbs.operation
-                            {
-                                named.push(r.account);
+                            match &entry.tbs.operation {
+                                refmd_protocol::federation::OperationV2::AddMember(a) => {
+                                    named.push(a.account);
+                                }
+                                refmd_protocol::federation::OperationV2::ChangeMemberRole(c) => {
+                                    named.push(c.account);
+                                }
+                                refmd_protocol::federation::OperationV2::RemoveMember(r) => {
+                                    named.push(r.account);
+                                }
+                                _ => {}
                             }
                         }
                         _ => {}

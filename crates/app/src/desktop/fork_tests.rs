@@ -8,36 +8,43 @@ use gpui_kit::test::TestWindowExt;
 use gpui_kit::{AppContext as _, TestAppContext};
 use refmd_engine::store::{DatabaseKey, Store};
 use refmd_engine::testing::LocalServer;
-use refmd_engine::{Engine, Intent, Scope, outbox};
-use refmd_protocol::authorization::KeyReplacementReason::Manual;
+use refmd_engine::{Engine, Scope, outbox};
 use refmd_protocol::sync::{ObjectBatch, StoredObject};
 
 use super::backend::Backend;
 use super::tests::{init, window_options};
 use super::workbench::Workbench;
 
-/// An engine that detected a fork of its workspace: the server served a
-/// second entry at a sequence number the engine had accepted.
+/// An engine that detected a fork of its account log: the server served a
+/// second record at a sequence number the engine had accepted.
 fn forked() -> (Arc<Mutex<Engine>>, Rc<RefCell<LocalServer>>, Scope) {
     let mut engine =
         Engine::open(Store::open_in_memory(&DatabaseKey::generate().unwrap()).unwrap()).unwrap();
-    engine.create_account(1).unwrap();
+    let created = engine.create_account(1).unwrap();
+    let account = created.account;
     let mut server = LocalServer::default();
     server.sync(&mut engine).unwrap();
-    let workspace = engine.create_workspace("Notes", 2).unwrap();
+    engine.create_workspace("Notes", 2).unwrap();
     server.sync(&mut engine).unwrap();
-    let scope = Scope::Workspace(workspace);
-    let replace = Intent::ReplaceKeys { reason: Manual };
-    let mut entries = Vec::new();
-    for created in [10, 11] {
-        engine.change_members(workspace, replace, created).unwrap();
-        let queued = outbox::pending(engine.store().connection(), scope)
+    let scope = Scope::Account(account);
+
+    // Two devices restore on the same account sequence number, producing two
+    // distinct valid records at the same sequence number.
+    let mut submissions = Vec::new();
+    for ts in [3, 4] {
+        let mut dev =
+            Engine::open(Store::open_in_memory(&DatabaseKey::generate().unwrap()).unwrap())
+                .unwrap();
+        dev.prepare_device(account).unwrap();
+        server.sync(&mut dev).unwrap();
+        dev.restore_with_recovery_key(&created.recovery_key, ts)
+            .unwrap();
+        let queued = outbox::pending(dev.store().connection(), scope)
             .unwrap()
             .remove(0);
-        outbox::remove(engine.store().connection(), queued.id).unwrap();
-        entries.push(queued.submission);
+        submissions.push(queued.submission);
     }
-    assert!(server.submit(scope, &entries[0]));
+    assert!(server.submit(scope, &submissions[0]));
     server.sync(&mut engine).unwrap();
     let changes = engine
         .ingest(
@@ -46,7 +53,7 @@ fn forked() -> (Arc<Mutex<Engine>>, Rc<RefCell<LocalServer>>, Scope) {
                 objects: vec![StoredObject {
                     position: 90,
                     stored: 20,
-                    object: entries[1].objects[0].clone(),
+                    object: submissions[1].objects[0].clone(),
                 }],
                 caught_up: true,
             },

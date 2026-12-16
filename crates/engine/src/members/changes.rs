@@ -1,83 +1,37 @@
 //! Role definitions and membership / key-rotation changes in v2 workspaces.
 
-use super::*;
+use std::collections::BTreeSet;
+
+use refmd_protocol::authorization::Permission;
+use refmd_protocol::federation::{
+    AuthorizationEntryContentV2, AuthorizationEntryV2, AuthorizationRefV2, KeyReplacementReasonV2,
+    OperationV2, ReplaceWorkspaceKeyV2, ResourceKeysV2, RoleDefinitionV2, SignerV2,
+    WorkspaceKeyChainContextV2, WorkspaceKeyContextV2, WorkspaceKeyIdContext, WorkspaceSettingsV2,
+    authorization_entry_hash_v2, build_resource_key_item_v2, chain_workspace_key_v2,
+    deliver_workspace_key_v2, workspace_key_id,
+};
+use refmd_protocol::sync::{AnyObject, Object, Submission};
+use refmd_protocol::wire::label::{aead, signature as sig_label};
+use refmd_protocol::wire::ops::signed;
+use refmd_protocol::wire::{Hash, Id, Timestamp, encode};
+use rusqlite::params;
+use zeroize::Zeroizing;
+
+use crate::federation::{
+    KeyPair, key_chain_base, link_wrap_base, metadata_base, random_key, resource_wrap_base,
+};
+use crate::{Engine, Error, Scope, counters, document, outbox};
+
+type ResourceKeyHeads = Vec<(Id, Vec<KeyPair>)>;
 
 impl Engine {
-    /// Defines a new custom role in a v2 workspace with a hash-derived role ID.
-    pub(crate) fn define_role_v2(
-        &mut self,
-        workspace: Id,
-        name: &str,
-        permissions: Permissions,
-        created: Timestamp,
-    ) -> Result<Id, Error> {
-        let (device, certificate, account, log) = self.identity()?;
-        let account_sequence = log.sequence();
-        let (wk_id, wk) = self
-            .active_workspace_key_v2(workspace)?
-            .ok_or(Error::NoWorkspace)?;
-        let view = self
-            .workspace(&workspace)
-            .ok_or(Error::NoWorkspace)?
-            .clone();
-        let parents = view.dag().current_heads().heads;
-        let salt = random_salt()?;
-        let role = derive_role_id(workspace, account, certificate, salt);
-        let submission =
-            self.store_mut()
-                .transaction(|transaction| -> Result<Submission, Error> {
-                    let enc_name = Self::seal_workspace_metadata_v2(
-                        transaction,
-                        workspace,
-                        wk_id,
-                        &wk,
-                        &certificate,
-                        name.as_bytes(),
-                    )?;
-                    let entry: AuthorizationEntryV2 = signed(
-                        &device.signing,
-                        sig_label::AUTHORIZATION_ENTRY_V2,
-                        AuthorizationEntryContentV2 {
-                            workspace,
-                            parents: parents.clone(),
-                            auth_parents: parents.clone(),
-                            created,
-                            author_account: account,
-                            author_certificate: certificate,
-                            author_account_sequence: account_sequence,
-                            operation: OperationV2::DefineRole(RoleDefinitionV2 {
-                                role,
-                                salt,
-                                permissions,
-                                name: enc_name,
-                            }),
-                        },
-                    )?;
-                    let submission = Submission {
-                        objects: vec![AnyObject::AuthorizationEntryV2(entry).to_object()],
-                    };
-                    if let Err((_, rejection)) = view.clone().apply(&submission) {
-                        return Err(Error::Refused(rejection.reason()));
-                    }
-                    outbox::queue(
-                        transaction,
-                        Scope::Workspace(workspace),
-                        &submission,
-                        created,
-                    )?;
-                    Ok(submission)
-                })?;
-        let _ = submission;
-        Ok(role)
-    }
-
     /// Determines the exact `KeyReplacementReasonV2` required by DAG state
     /// resolution for a workspace whose `needs_key_replacement` flag is set:
     /// - `MemberRemoved` if any accepted removal is not causally dominated by
     ///   all active workspace keys;
     /// - `DeviceRevoked` if any active member has an uncovered device revocation;
     /// - `Manual` otherwise (e.g., merging concurrent active workspace keys).
-    pub(crate) fn pending_key_replacement_reason_v2(
+    pub(crate) fn pending_key_replacement_reason(
         &self,
         view: &refmd_protocol::federation::FederatedWorkspaceView,
     ) -> KeyReplacementReasonV2 {
@@ -124,34 +78,47 @@ impl Engine {
     /// Queues a v2 DAG authorization change (member management, key rotation,
     /// settings, roles, link revocation, workspace deletion) with local
     /// verification against the workspace view.
-    pub(crate) fn change_members_v2(
+    /// Queues a change of the authorization DAG, after checking that the
+    /// latest verified state permits it.
+    pub fn change_members(
         &mut self,
         workspace: Id,
         intent: crate::members::Intent,
         created: Timestamp,
     ) -> Result<(), Error> {
+        if matches!(intent, crate::members::Intent::DeleteWorkspace) {
+            return self.delete_workspace(workspace, created);
+        }
+        if !self.workspace(&workspace).is_some_and(|v| v.is_v2()) {
+            return Err(Error::Refused("workspace migration required"));
+        }
         use refmd_protocol::authorization::{
             ChangeMemberRole, ChangeShareLink, DeleteRole, KeyReplacementReason, RemoveMember,
             RevokeShareLink,
         };
         use refmd_protocol::federation::{AddMemberV2, CoveredAccountSequence};
 
+        // While the server may be showing this device a history others do
+        // not see, it delivers no keys and adds no members (forks.rs).
+        let added_for_fork = match intent {
+            crate::members::Intent::AddMember { account, .. } => Some(account),
+            _ => None,
+        };
+        self.refuse_if_forked(Some(workspace), added_for_fork)?;
         let (device, certificate, account, log) = self.identity()?;
         let account_sequence = log.sequence();
-        let view = self
+        let mut view = self
             .workspace(&workspace)
             .ok_or(Error::NoWorkspace)?
             .clone();
-        let state = view.current_state();
-        let (wk_id, wk) = self
-            .active_workspace_key_v2(workspace)?
-            .ok_or(Error::NoWorkspace)?;
-
         let mut member_logs: std::collections::BTreeMap<Id, refmd_protocol::account::AccountLog> =
             view.directory().accounts.clone();
-        for &m in state.members.keys() {
-            if !member_logs.contains_key(&m)
-                && let Some(l) = self.account_log(&m)
+        for &m in view.current_state().members.keys() {
+            self.refuse_if_forked(None, Some(m))?;
+            if let Some(l) = self.account_log(&m)
+                && member_logs
+                    .get(&m)
+                    .is_none_or(|cur| l.sequence() > cur.sequence())
             {
                 member_logs.insert(m, l.clone());
             }
@@ -159,11 +126,23 @@ impl Engine {
         if let crate::members::Intent::AddMember {
             account: target, ..
         } = intent
-            && !member_logs.contains_key(&target)
             && let Some(l) = self.account_log(&target)
+            && member_logs
+                .get(&target)
+                .is_none_or(|cur| l.sequence() > cur.sequence())
         {
             member_logs.insert(target, l.clone());
         }
+        for l in member_logs.values() {
+            view.update_account(l.clone());
+        }
+        for queued in outbox::pending(self.store().connection(), Scope::Workspace(workspace))? {
+            let _ = view.apply(&queued.submission);
+        }
+        let state = view.current_state().clone();
+        let (wk_id, wk) = self
+            .active_workspace_key(workspace)?
+            .ok_or(Error::NoWorkspace)?;
         let member_log = |member: &Id| -> Result<refmd_protocol::account::AccountLog, Error> {
             member_logs.get(member).cloned().ok_or(Error::NoAccount)
         };
@@ -171,7 +150,7 @@ impl Engine {
         let mut members: BTreeSet<Id> = state.members.keys().copied().collect();
         let mut replace = state
             .needs_key_replacement
-            .then(|| self.pending_key_replacement_reason_v2(&view));
+            .then(|| self.pending_key_replacement_reason(&view));
         let mut added: Option<Id> = None;
 
         // Pre-load pending metadata for settings/role changes before starting transaction.
@@ -205,15 +184,16 @@ impl Engine {
                     .filter(|res| !view.is_resource_purged(res))
                     .collect();
                 let mut existing_keys: Vec<(Id, Hash, Zeroizing<[u8; 32]>)> = Vec::new();
-                let mut upgrade_parents: Vec<(Id, Vec<KeyPairV2>)> = Vec::new();
+                let mut upgrade_parents: Vec<(Id, Vec<KeyPair>)> = Vec::new();
                 for &res in &subtree {
                     let dag = view.resource_keys_v2(&res);
                     let active_ids = view.active_resource_key_ids(&res);
-                    let needs_rot = dag.is_none_or(|d| d.needs_new_version(view.dag(), state, res));
+                    let needs_rot =
+                        dag.is_none_or(|d| d.needs_new_version(view.dag(), &state, res));
                     let mut reusable = None;
                     if !needs_rot {
                         for &rk_id in &active_ids {
-                            if let Some(rk) = self.load_resource_key_v2(workspace, res, rk_id)? {
+                            if let Some(rk) = self.load_resource_key(workspace, res, rk_id)? {
                                 reusable = Some((rk_id, rk));
                                 break;
                             }
@@ -222,7 +202,7 @@ impl Engine {
                     if let Some((rk_id, rk)) = reusable {
                         existing_keys.push((res, rk_id, rk));
                     } else if can_rotate_resources {
-                        let mut parents_vec: Vec<KeyPairV2> = Vec::new();
+                        let mut parents_vec: Vec<KeyPair> = Vec::new();
                         for &rk_id in &active_ids {
                             if dag
                                 .and_then(|d| d.node(&rk_id))
@@ -230,7 +210,7 @@ impl Engine {
                             {
                                 continue;
                             }
-                            if let Some(rk) = self.load_resource_key_v2(workspace, res, rk_id)? {
+                            if let Some(rk) = self.load_resource_key(workspace, res, rk_id)? {
                                 parents_vec.push((rk_id, rk));
                             }
                         }
@@ -258,15 +238,15 @@ impl Engine {
 
         // Snapshot all active keys + parent keys for rotation before entering transaction.
         let active_key_ids: Vec<Hash> = state.active_workspace_keys.iter().copied().collect();
-        let mut active_keys_material: Vec<KeyPairV2> = Vec::new();
+        let mut active_keys_material: Vec<KeyPair> = Vec::new();
         for &kid in &active_key_ids {
-            if let Some(k) = self.load_workspace_key_v2(workspace, kid)? {
+            if let Some(k) = self.load_workspace_key(workspace, kid)? {
                 active_keys_material.push((kid, k));
             }
         }
         // Snapshot active v2 resource keys to re-wrap on workspace key rotation
         // or share-link revocation, skipping permanently purged resources.
-        let mut v2_resource_heads: ResourceKeyHeadsV2 = Vec::new();
+        let mut v2_resource_heads: ResourceKeyHeads = Vec::new();
         if can_rotate_resources {
             let mut stmt = self.store().connection().prepare(
                 "SELECT DISTINCT resource FROM resource_keys_v2 WHERE workspace = ?1 AND poisoned = 0",
@@ -284,7 +264,7 @@ impl Engine {
                 }
                 let mut parents = Vec::new();
                 for rk_id in view.active_resource_key_ids(&res) {
-                    if let Some(rk) = self.load_resource_key_v2(workspace, res, rk_id)? {
+                    if let Some(rk) = self.load_resource_key(workspace, res, rk_id)? {
                         parents.push((rk_id, rk));
                     }
                 }
@@ -316,7 +296,7 @@ impl Engine {
                             .map(|addr| {
                                 let generation = counters::reserve(
                                     transaction,
-                                    &metadata_base_v2(workspace, wk_id),
+                                    &metadata_base(workspace, wk_id),
                                     aead::MEMBER_ADDRESS_V2.as_str(),
                                     1,
                                 )?;
@@ -376,7 +356,7 @@ impl Engine {
                         let (trash, history, private) = pending_settings
                             .as_ref()
                             .ok_or(Error::Refused("no settings change"))?;
-                        let private_settings = Self::seal_workspace_metadata_v2(
+                        let private_settings = Self::seal_workspace_metadata(
                             transaction,
                             workspace,
                             wk_id,
@@ -408,7 +388,7 @@ impl Engine {
                         let (_, (permissions, name_bytes)) = pending_role
                             .as_ref()
                             .ok_or(Error::Refused("no role change"))?;
-                        let enc_name = Self::seal_workspace_metadata_v2(
+                        let enc_name = Self::seal_workspace_metadata(
                             transaction,
                             workspace,
                             wk_id,
@@ -461,7 +441,7 @@ impl Engine {
                             .invitee_name
                             .as_ref()
                             .map(|name| {
-                                Self::seal_workspace_metadata_v2(
+                                Self::seal_workspace_metadata(
                                     transaction,
                                     workspace,
                                     wk_id,
@@ -529,11 +509,11 @@ impl Engine {
                     if !key_parents.is_empty() {
                         let base_gen = counters::reserve(
                             transaction,
-                            &key_chain_base_v2(workspace, new_key_id),
+                            &key_chain_base(workspace, new_key_id),
                             aead::KEY_CHAIN_V2.as_str(),
                             key_parents.len() as u32,
                         )?;
-                        for parent_id in &key_parents {
+                        for (idx, parent_id) in key_parents.iter().enumerate() {
                             let (_, parent_key) = active_keys_material
                                 .iter()
                                 .find(|(id, _)| id == parent_id)
@@ -547,7 +527,7 @@ impl Engine {
                                 },
                                 parent_key,
                                 &certificate,
-                                base_gen,
+                                base_gen + idx as u32,
                             )?;
                             previous_keys.push(chained);
                         }
@@ -649,12 +629,12 @@ impl Engine {
                 {
                     let wrap_base_gen = counters::reserve(
                         transaction,
-                        &resource_wrap_base_v2(workspace, wrap_wk_id),
+                        &resource_wrap_base(workspace, wrap_wk_id),
                         aead::RESOURCE_KEY_V2.as_str(),
                         target_resources.len() as u32,
                     )?;
                     let mut items = Vec::with_capacity(target_resources.len());
-                    for (res, res_parents) in &target_resources {
+                    for (idx, (res, res_parents)) in target_resources.iter().enumerate() {
                         let new_rk = random_key()?;
                         let parents_refs: Vec<(Hash, &[u8; 32])> =
                             res_parents.iter().map(|(h, k)| (*h, &**k)).collect();
@@ -666,7 +646,7 @@ impl Engine {
                             &new_rk,
                             &parents_refs,
                             &certificate,
-                            wrap_base_gen,
+                            wrap_base_gen + idx as u32,
                             0,
                         )?;
                         new_rk_rows.push((*res, item.key_id, new_rk));
@@ -686,7 +666,7 @@ impl Engine {
                     &create_link_data
                 {
                     let mut keys_to_wrap: Vec<(Id, Hash, Zeroizing<[u8; 32]>)> = Vec::new();
-                    let mut need_mint: Vec<&(Id, Vec<KeyPairV2>)> = Vec::new();
+                    let mut need_mint: Vec<&(Id, Vec<KeyPair>)> = Vec::new();
                     for &res in subtree {
                         if let Some((_, rk_id, rk)) = new_rk_rows.iter().find(|(r, _, _)| *r == res)
                         {
@@ -703,12 +683,12 @@ impl Engine {
                     if !need_mint.is_empty() {
                         let wrap_base_gen = counters::reserve(
                             transaction,
-                            &resource_wrap_base_v2(workspace, delivery_wk_id),
+                            &resource_wrap_base(workspace, delivery_wk_id),
                             aead::RESOURCE_KEY_V2.as_str(),
                             need_mint.len() as u32,
                         )?;
                         let mut mint_items = Vec::with_capacity(need_mint.len());
-                        for (res, res_parents) in &need_mint {
+                        for (idx, (res, res_parents)) in need_mint.iter().enumerate() {
                             let new_rk = random_key()?;
                             let parents_refs: Vec<(Hash, &[u8; 32])> =
                                 res_parents.iter().map(|(h, k)| (*h, &**k)).collect();
@@ -720,7 +700,7 @@ impl Engine {
                                 &new_rk,
                                 &parents_refs,
                                 &certificate,
-                                wrap_base_gen,
+                                wrap_base_gen + idx as u32,
                                 0,
                             )?;
                             let rk_id = item.key_id;
@@ -747,7 +727,7 @@ impl Engine {
                         )?;
                         let generation = counters::reserve(
                             transaction,
-                            &link_wrap_base_v2(workspace, *link),
+                            &link_wrap_base(workspace, *link),
                             aead::LINK_KEY_V2.as_str(),
                             keys_to_wrap.len().max(1) as u32,
                         )?;

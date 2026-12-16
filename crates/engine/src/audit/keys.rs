@@ -5,7 +5,7 @@ use super::*;
 impl Engine {
     /// The seed of the audit key pair of a generation held by this device,
     /// if it generates the key recorded for that generation.
-    pub(super) fn audit_key_pair(
+    pub(super) fn legacy_audit_key_pair(
         &self,
         workspace: Id,
         generation: u32,
@@ -19,8 +19,10 @@ impl Engine {
         else {
             return Ok(None);
         };
-        let Some(seed) =
-            secrets::get(self.store().connection(), &seed_name(workspace, generation))?
+        let Some(seed) = secrets::get(
+            self.store().connection(),
+            &legacy_seed_name(workspace, generation),
+        )?
         else {
             return Ok(None);
         };
@@ -30,7 +32,7 @@ impl Engine {
         Ok((pair.encapsulation_key() == recorded.0).then_some(pair))
     }
 
-    pub(super) fn audit_key_pair_v2(
+    pub(super) fn audit_key_pair(
         &self,
         workspace: Id,
         key_id: Hash,
@@ -41,7 +43,7 @@ impl Engine {
         let Some(recorded) = view.current_state().audit_keys.get(&key_id) else {
             return Ok(None);
         };
-        let Some(seed) = secrets::get(self.store().connection(), &seed_name_v2(workspace, key_id))?
+        let Some(seed) = secrets::get(self.store().connection(), &seed_name(workspace, key_id))?
         else {
             return Ok(None);
         };
@@ -79,7 +81,7 @@ impl Engine {
                     || context.recipient_account != account
                     || context.encryption_generation != encryption_generation
                     || self
-                        .audit_key_pair(workspace, context.audit_generation)?
+                        .legacy_audit_key_pair(workspace, context.audit_generation)?
                         .is_some()
                 {
                     continue;
@@ -104,7 +106,7 @@ impl Engine {
                 };
                 secrets::put(
                     connection,
-                    &seed_name(workspace, context.audit_generation),
+                    &legacy_seed_name(workspace, context.audit_generation),
                     pair.seed(),
                 )?;
                 received = true;
@@ -119,7 +121,7 @@ impl Engine {
                 || context.recipient_account != account
                 || context.encryption_generation != encryption_generation
                 || self
-                    .audit_key_pair_v2(workspace, context.audit_key_id)?
+                    .audit_key_pair(workspace, context.audit_key_id)?
                     .is_some()
             {
                 continue;
@@ -141,7 +143,7 @@ impl Engine {
             };
             secrets::put(
                 connection,
-                &seed_name_v2(workspace, context.audit_key_id),
+                &seed_name(workspace, context.audit_key_id),
                 pair.seed(),
             )?;
             received = true;
@@ -149,7 +151,7 @@ impl Engine {
         Ok(received)
     }
 
-    pub(super) fn queued_audit_key_v2(&self, workspace: Id) -> Result<bool, Error> {
+    pub(super) fn queued_audit_key(&self, workspace: Id) -> Result<bool, Error> {
         let connection = self.store().connection();
         for item in outbox::pending(connection, Scope::Workspace(workspace))? {
             if let Some(Ok(AnyObject::AuthorizationEntryV2(entry))) =
@@ -162,11 +164,7 @@ impl Engine {
         Ok(false)
     }
 
-    pub(super) fn record_audit_key_v2(
-        &self,
-        workspace: Id,
-        created: Timestamp,
-    ) -> Result<(), Error> {
+    pub(super) fn record_audit_key(&self, workspace: Id, created: Timestamp) -> Result<(), Error> {
         let (device, certificate, account, log) = self.identity()?;
         let account_sequence = log.sequence();
         let view = self.workspace(&workspace).ok_or(Error::NoWorkspace)?;
@@ -212,8 +210,8 @@ impl Engine {
         };
         let mut objects = vec![AnyObject::AuthorizationEntryV2(entry).to_object()];
         let mut delivered = Vec::new();
-        for recipient in holders_v2(state) {
-            let Some(delivery) = self.audit_delivery_v2(
+        for recipient in holders(state) {
+            let Some(delivery) = self.audit_delivery(
                 workspace,
                 key_id,
                 recipient,
@@ -228,7 +226,7 @@ impl Engine {
             objects.push(AnyObject::AuditKeyDeliveryV2(delivery).to_object());
         }
         let connection = self.store().connection();
-        secrets::put(connection, &seed_name_v2(workspace, key_id), pair.seed())?;
+        secrets::put(connection, &seed_name(workspace, key_id), pair.seed())?;
         outbox::queue(
             connection,
             Scope::Workspace(workspace),
@@ -247,7 +245,7 @@ impl Engine {
         Ok(())
     }
 
-    pub(super) fn deliver_audit_key_to_holders_v2(
+    pub(super) fn deliver_audit_key_to_holders(
         &self,
         workspace: Id,
         created: Timestamp,
@@ -264,10 +262,10 @@ impl Engine {
             return Ok(false);
         };
         let key = recorded.key.clone();
-        let Some(pair) = self.audit_key_pair_v2(workspace, key_id)? else {
+        let Some(pair) = self.audit_key_pair(workspace, key_id)? else {
             return Ok(false);
         };
-        let (keys, signer) = self.content_signer_v2(workspace)?;
+        let (keys, signer) = self.content_signer(workspace)?;
         let connection = self.store().connection();
         let own = workspace_objects(connection, workspace, AUDIT_KEY_DELIVERY_V2)?
             .into_iter()
@@ -282,7 +280,7 @@ impl Engine {
             .collect::<BTreeSet<u32>>();
         let mut objects = Vec::new();
         let mut delivered = Vec::new();
-        for recipient in holders_v2(state) {
+        for recipient in holders(state) {
             let Some(current) = view
                 .directory()
                 .accounts
@@ -301,7 +299,7 @@ impl Engine {
             if known {
                 continue;
             }
-            if let Some(delivery) = self.audit_delivery_v2(
+            if let Some(delivery) = self.audit_delivery(
                 workspace,
                 key_id,
                 recipient,
@@ -334,7 +332,7 @@ impl Engine {
         Ok(true)
     }
 
-    fn audit_delivery_v2(
+    fn audit_delivery(
         &self,
         workspace: Id,
         audit_key_id: Hash,
@@ -357,245 +355,6 @@ impl Engine {
             AuditKeyContextV2 {
                 workspace,
                 audit_key_id,
-                recipient_account: recipient,
-                encryption_generation: key.generation,
-            },
-            seed,
-            &key.key,
-            signer,
-            signing,
-        )?))
-    }
-
-    /// Whether this device queued an audit key that may still take its
-    /// place in the log. A queued key whose place another entry took is
-    /// dropped, to be recorded again if still needed.
-    pub(super) fn queued_audit_key(&self, workspace: Id) -> Result<bool, Error> {
-        let Some(legacy) = self
-            .workspace(&workspace)
-            .and_then(|view| view.legacy_v1_active())
-        else {
-            return Ok(false);
-        };
-        let head = legacy.log().current().sequence();
-        let connection = self.store().connection();
-        let mut queued = false;
-        for item in outbox::pending(connection, Scope::Workspace(workspace))? {
-            let Some(Ok(AnyObject::AuthorizationEntry(entry))) =
-                item.submission.objects.first().map(|object| object.parse())
-            else {
-                continue;
-            };
-            if !matches!(entry.tbs.operation, Operation::SetAuditKey(_)) {
-                continue;
-            }
-            if entry.tbs.sequence > head {
-                queued = true;
-            } else {
-                outbox::remove(connection, item.id)?;
-            }
-        }
-        Ok(queued)
-    }
-
-    /// Records a new audit key pair in the authorization log, with the
-    /// delivery of its seed to every member holding `view_audit`.
-    pub(super) fn record_audit_key(&self, workspace: Id, created: Timestamp) -> Result<(), Error> {
-        let (device, certificate, account, log) = self.identity()?;
-        let account_sequence = log.sequence();
-        let view = self.workspace(&workspace).ok_or(Error::NoWorkspace)?;
-        let legacy = view
-            .legacy_v1_active()
-            .ok_or(Error::Refused("legacy v1 only"))?;
-        let state = legacy.log().current();
-        let generation = match state.audit_key() {
-            None => 0,
-            Some((generation, _)) => generation
-                .checked_add(1)
-                .ok_or(Error::Refused("audit key generations"))?,
-        };
-        let pair = kem::DecapsulationKey::generate(SUITE)?;
-        let key = KemPublicKey(pair.encapsulation_key());
-        let sequence = state.sequence() + 1;
-        let entry: AuthorizationEntry = signed(
-            &device.signing,
-            label::AUTHORIZATION_ENTRY,
-            AuthorizationEntryContent {
-                workspace,
-                sequence,
-                previous: state.last_hash(),
-                created,
-                author_account: account,
-                author_certificate: certificate,
-                author_account_sequence: account_sequence,
-                operation: Operation::SetAuditKey(SetAuditKey {
-                    generation,
-                    key: key.clone(),
-                }),
-            },
-        )?;
-        let signer = Signer {
-            certificate,
-            account_sequence,
-            authorization: AuthorizationRef {
-                sequence,
-                entry: authorization_entry_hash(&entry),
-            },
-        };
-        let mut objects = vec![AnyObject::AuthorizationEntry(entry).to_object()];
-        let mut delivered = Vec::new();
-        for recipient in holders(state) {
-            let Some(delivery) = self.audit_delivery(
-                workspace,
-                generation,
-                recipient,
-                pair.seed(),
-                signer,
-                &device.signing,
-            )?
-            else {
-                continue;
-            };
-            delivered.push((recipient, delivery.tbs.context.encryption_generation));
-            objects.push(AnyObject::AuditKeyDelivery(delivery).to_object());
-        }
-        let connection = self.store().connection();
-        secrets::put(connection, &seed_name(workspace, generation), pair.seed())?;
-        outbox::queue(
-            connection,
-            Scope::Workspace(workspace),
-            &Submission { objects },
-            created,
-        )?;
-        for (recipient, encryption_generation) in delivered {
-            note_delivery(
-                connection,
-                workspace,
-                &key,
-                recipient,
-                encryption_generation,
-            )?;
-        }
-        Ok(())
-    }
-
-    /// Delivers the current audit key's seed to members holding
-    /// `view_audit` to whom this device has not delivered it: members granted
-    /// it later, and members whose account encryption key was replaced.
-    pub(super) fn deliver_audit_key_to_holders(
-        &self,
-        workspace: Id,
-        created: Timestamp,
-    ) -> Result<bool, Error> {
-        let Some(account) = self.account()? else {
-            return Ok(false);
-        };
-        let view = self.workspace(&workspace).ok_or(Error::NoWorkspace)?;
-        let Some(legacy) = view.legacy_v1_active() else {
-            return Ok(false);
-        };
-        let state = legacy.log().current();
-        let Some((generation, key)) = state.audit_key() else {
-            return Ok(false);
-        };
-        let key = key.clone();
-        let Some(pair) = self.audit_key_pair(workspace, generation)? else {
-            return Ok(false);
-        };
-        let (keys, signer) = self.content_signer_pub(workspace)?;
-        let connection = self.store().connection();
-        // Deliveries to this account are visible to it; others are known
-        // only by those this device made.
-        let own = workspace_objects(connection, workspace, AUDIT_KEY_DELIVERY)?
-            .into_iter()
-            .filter_map(|object| match object.parse() {
-                Ok(AnyObject::AuditKeyDelivery(delivery)) => Some(delivery.tbs.context),
-                _ => None,
-            })
-            .filter(|context| {
-                context.recipient_account == account && context.audit_generation == generation
-            })
-            .map(|context| context.encryption_generation)
-            .collect::<BTreeSet<u32>>();
-        let mut objects = Vec::new();
-        let mut delivered = Vec::new();
-        for recipient in holders(state) {
-            let Some(current) = view
-                .directory()
-                .accounts
-                .get(&recipient)
-                .or_else(|| self.account_log(&recipient))
-                .and_then(|log| log.usable_encryption_key())
-                .map(|key| key.generation)
-            else {
-                continue;
-            };
-            let known = if recipient == account {
-                own.contains(&current)
-            } else {
-                delivered_before(connection, workspace, &key, recipient, current)?
-            };
-            if known {
-                continue;
-            }
-            if let Some(delivery) = self.audit_delivery(
-                workspace,
-                generation,
-                recipient,
-                pair.seed(),
-                signer,
-                &keys.signing,
-            )? {
-                delivered.push((recipient, delivery.tbs.context.encryption_generation));
-                objects.push(AnyObject::AuditKeyDelivery(delivery).to_object());
-            }
-        }
-        if objects.is_empty() {
-            return Ok(false);
-        }
-        outbox::queue(
-            connection,
-            Scope::Workspace(workspace),
-            &Submission { objects },
-            created,
-        )?;
-        for (recipient, encryption_generation) in delivered {
-            note_delivery(
-                connection,
-                workspace,
-                &key,
-                recipient,
-                encryption_generation,
-            )?;
-        }
-        Ok(true)
-    }
-
-    /// The delivery of an audit key seed to a member's current account
-    /// encryption key, if the member has one.
-    fn audit_delivery(
-        &self,
-        workspace: Id,
-        generation: u32,
-        recipient: Id,
-        seed: &[u8; kem::SEED_LEN],
-        signer: Signer,
-        signing: &refmd_protocol::suite::signature::SigningKey,
-    ) -> Result<Option<AuditKeyDelivery>, Error> {
-        let view = self.workspace(&workspace).ok_or(Error::NoWorkspace)?;
-        let Some(key) = view
-            .directory()
-            .accounts
-            .get(&recipient)
-            .or_else(|| self.account_log(&recipient))
-            .and_then(|log| log.usable_encryption_key())
-        else {
-            return Ok(None);
-        };
-        Ok(Some(deliver_audit_key(
-            AuditKeyContext {
-                workspace,
-                audit_generation: generation,
                 recipient_account: recipient,
                 encryption_generation: key.generation,
             },
@@ -654,7 +413,7 @@ impl Engine {
     }
 }
 
-fn holders_v2(state: &ResolvedWorkspaceState) -> Vec<Id> {
+fn holders(state: &ResolvedWorkspaceState) -> Vec<Id> {
     state
         .members
         .iter()

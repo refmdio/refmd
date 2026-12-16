@@ -99,12 +99,6 @@ if config_env() != :test do
       val -> val in ~w(true 1 on)
     end
 
-  v2_writes_enabled =
-    case System.get_env("REFMD_V2_WRITES_ENABLED") do
-      nil -> config_env() != :prod
-      val -> val in ~w(true 1 on)
-    end
-
   federation_allowed_cidrs = parse_server_list.("REFMD_FEDERATION_ALLOWED_CIDRS")
 
   if federation_allowed_cidrs != [] and Code.ensure_loaded?(Attesto.IPAddress) do
@@ -120,8 +114,7 @@ if config_env() != :test do
     allowed_cidrs: federation_allowed_cidrs,
     key_encryption_secret: System.get_env("REFMD_SERVER_KEY_ENCRYPTION_SECRET"),
     allow_loopback:
-      config_env() != :prod and System.get_env("REFMD_FEDERATION_ALLOW_LOOPBACK") in ~w(true 1 on),
-    v2_writes_enabled: v2_writes_enabled
+      config_env() != :prod and System.get_env("REFMD_FEDERATION_ALLOW_LOOPBACK") in ~w(true 1 on)
 end
 
 config :refmd, RefmdWeb.Endpoint, http: [port: String.to_integer(System.get_env("PORT", "4000"))]

@@ -72,6 +72,12 @@ pub(crate) trait SyncHost {
         index: u32,
         bytes: &[u8],
     ) -> Result<(), Self::Error>;
+    async fn download_chunk(
+        &self,
+        workspace: Id,
+        attachment: Id,
+        index: u32,
+    ) -> Result<Vec<u8>, Self::Error>;
 }
 
 /// On a full device: answers new requests to join the account at once, and
@@ -222,6 +228,7 @@ pub(crate) async fn flush_all<H: SyncHost>(
             }
         }
     }
+    finish_pending_legacy_migrations(host, joined).await?;
     Ok(())
 }
 
@@ -322,6 +329,7 @@ pub(crate) async fn handle<H: SyncHost>(
                 if host.with_engine(|engine| engine.has_outbox(scope))? {
                     flush_scope(host, joined, scope).await?;
                 }
+                finish_pending_legacy_migrations(host, joined).await?;
             }
             // New keys, or a restricted device another device certified.
             if host.with_engine(|engine| engine.deliver_scoped_keys(host.now()))? {
@@ -336,11 +344,8 @@ pub(crate) async fn handle<H: SyncHost>(
             if let Scope::Workspace(workspace) = scope {
                 let changes = refresh_principals(host, joined, workspace).await?;
                 host.emit_changed(changes);
-                if host.with_engine(|engine| {
-                    engine.upgrade_workspace_if_ready(workspace, host.now())
-                })? {
-                    flush_scope(host, joined, scope).await?;
-                }
+                migrate_workspace_if_needed(host, joined, workspace).await?;
+                finish_pending_legacy_migrations(host, joined).await?;
             } else {
                 enrollment_prompts(host, joined).await?;
                 if host.with_engine(|engine| engine.backfill_synced_preferences())? {
@@ -563,4 +568,82 @@ async fn refresh_principals<H: SyncHost>(
     }
     changes.extend(host.with_engine(|engine| engine.retry_pending(workspace))?);
     Ok(changes)
+}
+
+/// Prefetches any missing documents and attachment chunks of a legacy
+/// workspace, then starts Phase 1 of its pure-v2 rebuild migration and flushes
+/// the newly created pure-v2 workspace.
+async fn migrate_workspace_if_needed<H: SyncHost>(
+    host: &H,
+    joined: &mut BTreeMap<Scope, H::Channel>,
+    workspace: Id,
+) -> Result<(), H::Error> {
+    if !host.with_engine(|engine| engine.needs_legacy_migration(workspace))? {
+        return Ok(());
+    }
+    let already_started = host.with_engine(|engine| {
+        Ok(engine
+            .pending_legacy_migrations()?
+            .into_iter()
+            .any(|(old_ws, _)| old_ws == workspace))
+    })?;
+    if !already_started {
+        let missing_docs =
+            host.with_engine(|engine| engine.missing_migration_documents(workspace))?;
+        if !missing_docs.is_empty() {
+            let Some(channel) = joined.get(&Scope::Workspace(workspace)) else {
+                return Ok(());
+            };
+            for resource in missing_docs {
+                if host.fetch_resource(channel, resource).await.is_err() {
+                    return Ok(());
+                }
+            }
+        }
+        let missing_chunks =
+            host.with_engine(|engine| engine.missing_migration_attachments(workspace))?;
+        for (attachment, index) in missing_chunks {
+            let Ok(bytes) = host.download_chunk(workspace, attachment, index).await else {
+                return Ok(());
+            };
+            host.with_engine(|engine| {
+                engine.store_downloaded_chunk(workspace, attachment, index, &bytes, host.now())
+            })?;
+        }
+    }
+    let Some(new_ws) =
+        host.with_engine(|engine| engine.start_legacy_migration(workspace, host.now()))?
+    else {
+        return Ok(());
+    };
+    join_workspace(host, joined, new_ws).await;
+    flush_all(host, joined).await?;
+    host.emit_changed(Changes {
+        workspaces: BTreeSet::from([new_ws]),
+        ..Changes::default()
+    });
+    Ok(())
+}
+
+/// Completes Phase 2 for any in-progress pure-v2 rebuild migration whose new
+/// workspace has finished syncing and uploading all chunks: deletes the old
+/// workspace and flushes its deletion entry.
+async fn finish_pending_legacy_migrations<H: SyncHost>(
+    host: &H,
+    joined: &mut BTreeMap<Scope, H::Channel>,
+) -> Result<(), H::Error> {
+    let pending = host.with_engine(|engine| engine.pending_legacy_migrations())?;
+    for (old_ws, _new_ws) in pending {
+        if host
+            .with_engine(|engine| engine.finish_legacy_migration_if_synced(old_ws, host.now()))?
+        {
+            join_workspace(host, joined, old_ws).await;
+            flush_scope(host, joined, Scope::Workspace(old_ws)).await?;
+            host.emit_changed(Changes {
+                workspaces: BTreeSet::from([old_ws]),
+                ..Changes::default()
+            });
+        }
+    }
+    Ok(())
 }

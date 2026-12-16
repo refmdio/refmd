@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use refmd_protocol::authorization::{Operation, PrivateSettings};
 use refmd_protocol::sync::{AnyObject, Object};
 use refmd_protocol::wire::{Id, decode};
-use rusqlite::{OptionalExtension, params};
+use rusqlite::params;
 
 use crate::engine::{Changes, Status};
 use crate::{Engine, Error, Scope, account, outbox};
@@ -157,7 +157,7 @@ impl Engine {
                         {
                             if let Operation::CreateWorkspace(creation) = &entry.tbs.operation {
                                 let name = self
-                                    .decrypt_workspace_metadata(
+                                    .decrypt_legacy_workspace_metadata(
                                         workspace,
                                         &creation.settings.private_settings,
                                     )
@@ -175,7 +175,7 @@ impl Engine {
                             ) = &entry.tbs.operation
                             {
                                 let name = self
-                                    .decrypt_workspace_metadata_v2(
+                                    .decrypt_workspace_metadata(
                                         workspace,
                                         &creation.settings.private_settings,
                                     )
@@ -200,7 +200,7 @@ impl Engine {
         String::from_utf8(self.private_settings(workspace)?.name).ok()
     }
 
-    fn private_settings(&self, workspace: Id) -> Option<PrivateSettings> {
+    pub(crate) fn private_settings(&self, workspace: Id) -> Option<PrivateSettings> {
         let view = self.workspace(&workspace)?;
         let metadata = &view.current_state().private_settings;
         let plaintext = self.decrypt_resolved_metadata(workspace, metadata).ok()?;
@@ -469,25 +469,6 @@ impl Engine {
             }
         }
         Ok(objects)
-    }
-
-    /// The highest key version of a resource held on this device.
-    pub(crate) fn latest_local_key_version(
-        &self,
-        workspace: Id,
-        resource: Id,
-    ) -> Result<Option<u64>, Error> {
-        Ok(self
-            .store()
-            .connection()
-            .query_row(
-                "SELECT max(version) FROM resource_keys WHERE workspace = ?1 AND resource = ?2",
-                params![workspace.0.to_vec(), resource.0.to_vec()],
-                |row| row.get::<_, Option<i64>>(0),
-            )
-            .optional()?
-            .flatten()
-            .map(|version| version as u64))
     }
 }
 

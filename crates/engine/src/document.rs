@@ -2,19 +2,22 @@
 //! local edits as update batches, and importing the batches of others.
 
 use loro::{ExportMode, LoroDoc, LoroText, LoroValue, VersionVector};
-use refmd_protocol::content::{
-    ContentHeader, Coverage, Snapshot, UpdateBatch, open_snapshot, open_update_batch,
-    seal_snapshot, seal_update_batch,
+use refmd_protocol::content::{Snapshot, UpdateBatch, open_snapshot, open_update_batch};
+use refmd_protocol::federation::{
+    ContentHeaderV2, ResourceKeyIdContext, ResourceKeysV2, UpdateBatchV2,
+    build_resource_key_item_v2, open_update_batch_v2, seal_update_batch_v2,
 };
-use refmd_protocol::keys::{
-    NewResourceKey, NewResourceKeys, ResourceVersion, crdt_peer, random_key,
-};
+use refmd_protocol::keys::{ResourceVersion, crdt_peer};
 use refmd_protocol::sync::{AnyObject, Submission};
+use refmd_protocol::wire::Timestamp;
 use refmd_protocol::wire::label::aead;
-use refmd_protocol::wire::{Hash, Id, Signer, Timestamp};
+use refmd_protocol::wire::{Hash, Id};
 use rusqlite::{Connection, OptionalExtension, params};
+use zeroize::Zeroizing;
 
-use crate::{Error, Scope, counters, outbox};
+use crate::engine::Read;
+use crate::federation::{KeyPair, random_key, resource_chain_base, resource_wrap_base};
+use crate::{Engine, Error, Scope, counters, document, outbox};
 
 /// The collaborative state of a resource: its metadata and its body.
 pub struct Document {
@@ -205,6 +208,20 @@ impl Document {
         }
     }
 
+    /// All plugin data stored in this resource, keyed by plugin identifier.
+    pub fn all_plugin_data(&self) -> std::collections::BTreeMap<String, String> {
+        let mut out = std::collections::BTreeMap::new();
+        let map = self.doc.get_map(PLUGINS);
+        if let Ok(entries) = map.get_deep_value().into_map() {
+            for (key, value) in entries.iter() {
+                if let LoroValue::String(text) = value {
+                    out.insert(key.clone(), text.to_string());
+                }
+            }
+        }
+        out
+    }
+
     /// Replaces the data a plugin keeps in this resource, or removes it.
     pub fn set_plugin_data(&self, plugin: &str, value: Option<&str>) -> Result<(), Error> {
         let map = self.doc.get_map(PLUGINS);
@@ -392,6 +409,16 @@ impl Document {
         out
     }
 
+    /// Registers an exact relative attachment path (`attachments/<name>`) ->
+    /// `attachment` mapping (used when preserving attachment paths across
+    /// workspace rebuild migration).
+    pub(crate) fn set_attachment_entry(&self, key: &str, attachment: Id) -> Result<(), Error> {
+        self.doc
+            .get_map(ATTACHMENTS)
+            .insert(key, attachment.0.to_vec())
+            .map_err(|_| Error::Internal("attachment map"))
+    }
+
     /// Registers `attachment` under a unique `./attachments/<filename>` path
     /// derived from `preferred_name`, returning the Markdown relative path
     /// (`./attachments/<unique>`).
@@ -507,169 +534,6 @@ impl Document {
     }
 }
 
-/// A version of a resource with its key.
-pub(crate) struct KeyedResource {
-    pub workspace: Id,
-    pub resource: Id,
-    pub version: u64,
-    pub key: [u8; 32],
-}
-
-/// The signer of this device in a workspace's latest verified state.
-pub(crate) struct ContentSigner<'a> {
-    pub signer: Signer,
-    pub signing: &'a refmd_protocol::suite::signature::SigningKey,
-}
-
-/// Creates a resource with an empty body: its first key version wrapped under
-/// the current workspace key, and its initial metadata as the first update
-/// batch, queued together.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn create(
-    connection: &Connection,
-    workspace: Id,
-    epoch: u64,
-    workspace_key: &[u8; 32],
-    signer: &ContentSigner<'_>,
-    title: &str,
-    kind: &str,
-    parent: Option<Id>,
-    created: Timestamp,
-) -> Result<(Id, Document), Error> {
-    let resource = Id::random()?;
-    let key = random_key()?;
-    let wrap_generation = counters::reserve(
-        connection,
-        &key_base(b"workspace", workspace, epoch),
-        aead::RESOURCE_KEY.as_str(),
-        1,
-    )?;
-    let keys = NewResourceKeys {
-        workspace,
-        epoch,
-        workspace_key,
-        signer: signer.signer,
-        keys: vec![NewResourceKey {
-            resource,
-            version: 0,
-            key: &key,
-            previous: None,
-        }],
-        wrap_generation,
-        chain_generation: 0,
-    }
-    .sign(signer.signing)?;
-    store_resource_key(connection, workspace, resource, 0, &key)?;
-
-    let mut document = Document::new(crdt_peer(resource, &signer.signer.certificate))?;
-    document.set_title(title)?;
-    document.set_meta("type", kind)?;
-    if let Some(parent) = parent {
-        document.set_meta("parent", parent.0.to_vec())?;
-    }
-    let update = document.take_update()?.expect("initial metadata");
-    let batch = seal(
-        connection,
-        &KeyedResource {
-            workspace,
-            resource,
-            version: 0,
-            key: *key,
-        },
-        signer,
-        &update,
-    )?;
-    let submission = Submission {
-        objects: vec![
-            AnyObject::ResourceKeys(keys).to_object(),
-            AnyObject::UpdateBatch(batch).to_object(),
-        ],
-    };
-    outbox::queue(
-        connection,
-        Scope::Workspace(workspace),
-        &submission,
-        created,
-    )?;
-    save(connection, workspace, resource, &mut document)?;
-    Ok((resource, document))
-}
-
-/// Encrypts and signs an update of a resource with this device's next header
-/// sequence number.
-fn seal(
-    connection: &Connection,
-    target: &KeyedResource,
-    signer: &ContentSigner<'_>,
-    update: &[u8],
-) -> Result<UpdateBatch, Error> {
-    let KeyedResource {
-        workspace,
-        resource,
-        version,
-        ref key,
-    } = *target;
-    let sequence = counters::next_header_sequence(connection, &workspace.0, &resource.0)?;
-    let generation = counters::reserve(
-        connection,
-        &content_base(workspace, resource, version),
-        aead::UPDATE_BATCH.as_str(),
-        1,
-    )?;
-    let header = ContentHeader {
-        workspace,
-        resource,
-        key_version: version,
-        signer: signer.signer,
-        sequence,
-    };
-    Ok(seal_update_batch(
-        header,
-        key,
-        update,
-        generation,
-        signer.signing,
-    )?)
-}
-
-/// Queues the changes made to a document since its last batch.
-pub(crate) fn commit(
-    connection: &Connection,
-    target: &KeyedResource,
-    document: &mut Document,
-    signer: &ContentSigner<'_>,
-    created: Timestamp,
-) -> Result<bool, Error> {
-    let Some(update) = document.take_update()? else {
-        return Ok(false);
-    };
-    commit_update(connection, target, document, &update, signer, created)?;
-    Ok(true)
-}
-
-/// Queues a pre-extracted CRDT update batch and saves `document`.
-pub(crate) fn commit_update(
-    connection: &Connection,
-    target: &KeyedResource,
-    document: &mut Document,
-    update: &[u8],
-    signer: &ContentSigner<'_>,
-    created: Timestamp,
-) -> Result<(), Error> {
-    let (workspace, resource) = (target.workspace, target.resource);
-    let batch = seal(connection, target, signer, update)?;
-    outbox::queue(
-        connection,
-        Scope::Workspace(workspace),
-        &Submission {
-            objects: vec![AnyObject::UpdateBatch(batch).to_object()],
-        },
-        created,
-    )?;
-    save(connection, workspace, resource, document)?;
-    Ok(())
-}
-
 /// Imports an accepted update batch of another sender.
 pub(crate) fn import(
     connection: &Connection,
@@ -722,45 +586,6 @@ pub(crate) fn import_snapshot_unsaved(
     let state =
         refmd_protocol::wire::ops::replay_verified(|| open_snapshot(snapshot, signing_key, key))?;
     document.import_state(&state)
-}
-
-/// Encrypts and signs the state of a document as a snapshot covering
-/// `covers`, with this device's next header sequence number.
-pub(crate) fn seal_state(
-    connection: &Connection,
-    target: &KeyedResource,
-    signer: &ContentSigner<'_>,
-    covers: Vec<Coverage>,
-    document: &Document,
-) -> Result<Snapshot, Error> {
-    let KeyedResource {
-        workspace,
-        resource,
-        version,
-        ref key,
-    } = *target;
-    let sequence = counters::next_header_sequence(connection, &workspace.0, &resource.0)?;
-    let generation = counters::reserve(
-        connection,
-        &content_base(workspace, resource, version),
-        aead::SNAPSHOT.as_str(),
-        1,
-    )?;
-    let header = ContentHeader {
-        workspace,
-        resource,
-        key_version: version,
-        signer: signer.signer,
-        sequence,
-    };
-    Ok(seal_snapshot(
-        header,
-        covers,
-        key,
-        &document.snapshot()?,
-        generation,
-        signer.signing,
-    )?)
 }
 
 /// Loads the document of a resource, or a new empty one.
@@ -1123,21 +948,6 @@ pub(crate) fn resource_key(
     Ok(key.and_then(|key| key.try_into().ok()))
 }
 
-pub(crate) fn key_base(kind: &[u8], workspace: Id, version: u64) -> Vec<u8> {
-    let mut base = kind.to_vec();
-    base.extend_from_slice(&workspace.0);
-    base.extend_from_slice(&version.to_be_bytes());
-    base
-}
-
-fn content_base(workspace: Id, resource: Id, version: u64) -> Vec<u8> {
-    let mut base = b"content".to_vec();
-    base.extend_from_slice(&workspace.0);
-    base.extend_from_slice(&resource.0);
-    base.extend_from_slice(&version.to_be_bytes());
-    base
-}
-
 /// The search hits for `query`, as (workspace, resource, title).
 pub fn search(connection: &Connection, query: &str) -> rusqlite::Result<Vec<(Id, Id, String)>> {
     let mut statement = connection
@@ -1166,6 +976,336 @@ pub fn version(workspace: Id, resource: Id, version: u64) -> ResourceVersion {
         workspace,
         resource,
         version,
+    }
+}
+
+impl Engine {
+    /// Returns the active v2 `(resource_key_id, key)` for `resource`, creating
+    /// a chained v2 `ResourceKeysV2` batch when:
+    /// - a legacy v1 resource is edited for the first time in an upgraded v2
+    ///   workspace, OR
+    /// - `ResourceKeyDag::needs_new_version` indicates forward-secrecy rotation
+    ///   is required (after link revocation, member removal, or device revocation).
+    ///
+    /// Fails closed if existing active parent keys are not held locally so this
+    /// device never forges an unchained root key.
+    pub(crate) fn ensure_resource_key(
+        &mut self,
+        workspace: Id,
+        resource: Id,
+        wk_id: Hash,
+        wk: &[u8; 32],
+        created: Timestamp,
+    ) -> Result<KeyPair, Error> {
+        let needs_rotation = self.workspace(&workspace).is_some_and(|view| {
+            view.resource_keys_v2(&resource).is_some_and(|dag| {
+                dag.needs_new_version(view.dag(), view.current_state(), resource)
+            })
+        });
+
+        // 1. Check for a locally queued ResourceKeysV2 in outbox for the current `wk_id` first.
+        let mut queued_rk = None;
+        for queued in outbox::pending(self.store().connection(), Scope::Workspace(workspace))? {
+            for object in &queued.submission.objects {
+                if let Ok(AnyObject::ResourceKeysV2(batch)) = object.parse()
+                    && batch.batch.tbs.workspace_key_id == wk_id
+                {
+                    for item in &batch.items {
+                        if item.resource == resource {
+                            queued_rk = Some(item.key_id);
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(rk_id) = queued_rk
+            && let Some(key) = self.load_resource_key(workspace, resource, rk_id)?
+        {
+            return Ok((rk_id, key));
+        }
+
+        // 2. Reuse an active non-poisoned v2 key ONLY if forward-secrecy rotation
+        //    is not required.
+        if !needs_rotation && let Some(view) = self.workspace(&workspace) {
+            for rk_id in view.active_resource_key_ids(&resource) {
+                if let Some(key) = self.load_resource_key(workspace, resource, rk_id)? {
+                    return Ok((rk_id, key));
+                }
+            }
+        }
+
+        // 3. Mint a fresh v2 resource key chaining ALL active parent keys (v2
+        //    and/or legacy v1). Fail closed if any active parent key is missing!
+        let (device, signer) = self.content_signer(workspace)?;
+        let mut owned_parents: Vec<KeyPair> = Vec::new();
+        if let Some(view) = self.workspace(&workspace) {
+            let active_v2_ids = view.active_resource_key_ids(&resource);
+            for &rk_id in &active_v2_ids {
+                if view
+                    .resource_keys_v2(&resource)
+                    .and_then(|dag| dag.node(&rk_id))
+                    .is_some_and(|node| node.is_legacy_v1)
+                {
+                    continue;
+                }
+                let Some(key) = self.load_resource_key(workspace, resource, rk_id)? else {
+                    return Err(Error::NoWorkspace);
+                };
+                owned_parents.push((rk_id, key));
+            }
+            if let Some((ver, check)) = view.latest_legacy_resource_key_check(&resource) {
+                let legacy_is_active = active_v2_ids.contains(&check);
+                if legacy_is_active && !owned_parents.iter().any(|(h, _)| *h == check) {
+                    let Some(old_k) = document::resource_key(
+                        self.store().connection(),
+                        workspace,
+                        resource,
+                        ver,
+                    )?
+                    else {
+                        return Err(Error::NoWorkspace);
+                    };
+                    owned_parents.push((check, Zeroizing::new(old_k)));
+                }
+            }
+            // Never forge an empty-parent root for a resource that already has keys.
+            if owned_parents.is_empty() && view.resource_keys_v2(&resource).is_some() {
+                return Err(Error::NoWorkspace);
+            }
+        }
+        let new_rk = random_key()?;
+        let new_rk_id = self
+            .store_mut()
+            .transaction(|transaction| -> Result<Hash, Error> {
+                let wrap_gen = counters::reserve(
+                    transaction,
+                    &resource_wrap_base(workspace, wk_id),
+                    aead::RESOURCE_KEY_V2.as_str(),
+                    1,
+                )?;
+                let parents_vec: Vec<(Hash, &[u8; 32])> =
+                    owned_parents.iter().map(|(h, k)| (*h, &**k)).collect();
+                let chain_gen = if parents_vec.is_empty() {
+                    0
+                } else {
+                    let mut sorted_parents: Vec<Hash> =
+                        parents_vec.iter().map(|(h, _)| *h).collect();
+                    sorted_parents.sort();
+                    let temp_id = refmd_protocol::federation::resource_key_id(
+                        &ResourceKeyIdContext {
+                            workspace,
+                            resource,
+                            workspace_key_id: wk_id,
+                            key_parents: sorted_parents,
+                            author_certificate: signer.certificate,
+                        },
+                        &new_rk,
+                    );
+                    counters::reserve(
+                        transaction,
+                        &resource_chain_base(workspace, resource, temp_id),
+                        aead::RESOURCE_KEY_CHAIN_V2.as_str(),
+                        parents_vec.len() as u32,
+                    )?
+                };
+                let item = build_resource_key_item_v2(
+                    workspace,
+                    resource,
+                    wk_id,
+                    wk,
+                    &new_rk,
+                    &parents_vec,
+                    &signer.certificate,
+                    wrap_gen,
+                    chain_gen,
+                )?;
+                let rk_id = item.key_id;
+                let batch = ResourceKeysV2::sign(
+                    workspace,
+                    wk_id,
+                    signer.clone(),
+                    vec![item],
+                    &device.signing,
+                )?;
+                transaction.execute(
+                "INSERT OR IGNORE INTO resource_keys_v2 (workspace, resource, key_id, key, poisoned)
+                 VALUES (?1, ?2, ?3, ?4, 0)",
+                params![
+                    workspace.0.as_slice(),
+                    resource.0.as_slice(),
+                    rk_id.0.as_slice(),
+                    new_rk.as_slice()
+                ],
+            )?;
+                outbox::queue(
+                    transaction,
+                    Scope::Workspace(workspace),
+                    &Submission {
+                        objects: vec![AnyObject::ResourceKeysV2(batch).to_object()],
+                    },
+                    created,
+                )?;
+                Ok(rk_id)
+            })?;
+        Ok((new_rk_id, new_rk))
+    }
+
+    /// Returns an existing active non-poisoned native v2 resource key for
+    /// `resource` when it can be reused directly without needing a workspace
+    /// key (e.g., for resource-scoped restricted devices or when no rotation is
+    /// required).
+    pub(crate) fn reusable_resource_key(
+        &self,
+        workspace: Id,
+        resource: Id,
+    ) -> Result<Option<KeyPair>, Error> {
+        let mut queued_rk = None;
+        for queued in outbox::pending(self.store().connection(), Scope::Workspace(workspace))? {
+            for object in &queued.submission.objects {
+                if let Ok(AnyObject::ResourceKeysV2(batch)) = object.parse() {
+                    for item in &batch.items {
+                        if item.resource == resource {
+                            queued_rk = Some(item.key_id);
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(rk_id) = queued_rk
+            && let Some(key) = self.load_resource_key(workspace, resource, rk_id)?
+        {
+            return Ok(Some((rk_id, key)));
+        }
+        let Some(view) = self.workspace(&workspace) else {
+            return Ok(None);
+        };
+        if !view.is_v2() {
+            return Ok(None);
+        }
+        let needs_rotation = view
+            .resource_keys_v2(&resource)
+            .is_some_and(|dag| dag.needs_new_version(view.dag(), view.current_state(), resource));
+        if needs_rotation {
+            return Ok(None);
+        }
+        for rk_id in view.active_resource_key_ids(&resource) {
+            if view
+                .resource_keys_v2(&resource)
+                .and_then(|dag| dag.node(&rk_id))
+                .is_some_and(|node| node.is_legacy_v1)
+            {
+                continue;
+            }
+            if let Some(key) = self.load_resource_key(workspace, resource, rk_id)? {
+                return Ok(Some((rk_id, key)));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Commits a pre-extracted CRDT update to a v2 workspace using an explicit
+    /// `(rk_id, rk)` pair (allowing resource-scoped restricted devices to edit
+    /// without holding a workspace key).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn commit_document_with_key(
+        &mut self,
+        workspace: Id,
+        resource: Id,
+        rk_id: Hash,
+        rk: &[u8; 32],
+        created: Timestamp,
+        doc: &mut document::Document,
+        updates: &[u8],
+    ) -> Result<(), Error> {
+        let (device, signer) = self.content_signer(workspace)?;
+        self.store_mut()
+            .transaction(|transaction| -> Result<(), Error> {
+                let sequence =
+                    counters::next_header_sequence(transaction, &workspace.0, &resource.0)?;
+                let mut base = b"update-v2:".to_vec();
+                base.extend_from_slice(&workspace.0);
+                base.extend_from_slice(&resource.0);
+                base.extend_from_slice(&rk_id.0);
+                let generation =
+                    counters::reserve(transaction, &base, aead::UPDATE_BATCH_V2.as_str(), 1)?;
+                let header = ContentHeaderV2 {
+                    workspace,
+                    resource,
+                    resource_key_id: rk_id,
+                    signer: signer.clone(),
+                    sequence,
+                };
+                let batch = seal_update_batch_v2(header, updates, rk, &device.signing, generation)?;
+                document::save(transaction, workspace, resource, doc)?;
+                outbox::queue(
+                    transaction,
+                    Scope::Workspace(workspace),
+                    &Submission {
+                        objects: vec![AnyObject::UpdateBatchV2(batch).to_object()],
+                    },
+                    created,
+                )?;
+                Ok(())
+            })
+    }
+
+    /// Commits a pre-extracted CRDT update to a v2 workspace (lazily upgrading
+    /// or rotating the resource key via `ensure_resource_key` only after a
+    /// non-empty update is confirmed, then emitting `UpdateBatchV2`).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn commit_document_updates(
+        &mut self,
+        workspace: Id,
+        resource: Id,
+        wk_id: Hash,
+        wk: &[u8; 32],
+        created: Timestamp,
+        doc: &mut document::Document,
+        updates: &[u8],
+    ) -> Result<(), Error> {
+        let (rk_id, rk) = self.ensure_resource_key(workspace, resource, wk_id, wk, created)?;
+        self.commit_document_with_key(workspace, resource, rk_id, &rk, created, doc, updates)
+    }
+
+    /// Imports an admitted v2 `UpdateBatchV2` from another sender.
+    pub(crate) fn receive_update_batch(
+        &mut self,
+        workspace: Id,
+        batch: &UpdateBatchV2,
+    ) -> Result<Read, Error> {
+        let header = &batch.tbs.header;
+        let Some(own_certificate) = self.own_certificate()? else {
+            return Ok(Read::NeedsKey);
+        };
+        if header.signer.certificate == own_certificate {
+            return Ok(Read::Unchanged);
+        }
+        let Some(key) =
+            self.load_resource_key(workspace, header.resource, header.resource_key_id)?
+        else {
+            return Ok(Read::NeedsKey);
+        };
+        let Some(signing_key) = self
+            .workspace(&workspace)
+            .and_then(|v| v.signer_public_key_v2(&header.signer))
+        else {
+            return Ok(Read::NeedsKey);
+        };
+        let plaintext = open_update_batch_v2(batch, &signing_key, &key)?;
+        let peer = crdt_peer(header.resource, &header.signer.certificate);
+        let mut doc = self.take_document(workspace, header.resource, &own_certificate)?;
+        let imported = doc.import_from(&plaintext, peer);
+        self.put_document(
+            workspace,
+            header.resource,
+            doc,
+            matches!(imported, Ok(true)),
+        )?;
+        Ok(if imported? {
+            Read::Imported
+        } else {
+            Read::Unchanged
+        })
     }
 }
 

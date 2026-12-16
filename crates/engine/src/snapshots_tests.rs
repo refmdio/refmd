@@ -36,12 +36,12 @@ fn snapshots(
     engine: &Engine,
     workspace: Id,
     resource: Id,
-) -> Vec<refmd_protocol::content::Snapshot> {
+) -> Vec<refmd_protocol::federation::SnapshotV2> {
     let mut statement = engine
         .store()
         .connection()
         .prepare(
-            "SELECT object FROM objects WHERE scope_id = ?1 AND resource = ?2 AND object_type = 26",
+            "SELECT object FROM objects WHERE scope_id = ?1 AND resource = ?2 AND object_type = 41",
         )
         .unwrap();
     statement
@@ -55,7 +55,7 @@ fn snapshots(
                 .parse()
                 .unwrap()
             {
-                AnyObject::Snapshot(snapshot) => snapshot,
+                AnyObject::SnapshotV2(snapshot) => snapshot,
                 _ => unreachable!(),
             }
         })
@@ -95,7 +95,7 @@ fn editors_write_snapshots_and_new_members_start_from_them() {
     server.sync(&mut alice).unwrap();
     let written = snapshots(&alice, workspace, document);
     assert_eq!(written.len(), 1, "one snapshot");
-    let (_, signer) = alice.content_signer_pub(workspace).unwrap();
+    let (_, signer) = alice.content_signer(workspace).unwrap();
     assert_eq!(written[0].tbs.covers.len(), 1);
     assert_eq!(
         written[0].tbs.covers[0].sender_certificate,
@@ -134,8 +134,8 @@ fn editors_write_snapshots_and_new_members_start_from_them() {
             .all(|(_, status, unread)| *status == 1 && *unread == 0),
         "{stored:?}"
     );
-    assert_eq!(stored.iter().filter(|(kind, ..)| *kind == 25).count(), 5);
-    assert_eq!(stored.iter().filter(|(kind, ..)| *kind == 26).count(), 1);
+    assert_eq!(stored.iter().filter(|(kind, ..)| *kind == 40).count(), 5);
+    assert_eq!(stored.iter().filter(|(kind, ..)| *kind == 41).count(), 1);
     // He does not write a snapshot of what one already covers.
     server.sync(&mut bob).unwrap();
     assert_eq!(snapshots(&bob, workspace, document).len(), 1);

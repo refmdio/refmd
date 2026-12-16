@@ -1022,12 +1022,10 @@ fn invites_changes_roles_and_removes_members(cx: &mut TestAppContext) {
             .unwrap()
             .workspace(&workspace)
             .unwrap()
-            .frozen_legacy_v1()
-            .unwrap()
-            .log()
-            .current()
-            .epoch(),
-        1
+            .current_state()
+            .workspace_keys
+            .len(),
+        2
     );
 
     // After an account reset, the address belongs to another account: it is

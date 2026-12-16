@@ -8,30 +8,22 @@ use crate::store::{DatabaseKey, Store};
 use crate::testing::LocalServer;
 use crate::{Engine, Id};
 
-fn version(engine: &Engine, workspace: Id, resource: Id) -> u64 {
+fn active_key_ids(
+    engine: &Engine,
+    workspace: Id,
+    resource: Id,
+) -> std::collections::BTreeSet<refmd_protocol::wire::Hash> {
     engine
         .workspace(&workspace)
         .unwrap()
-        .frozen_legacy_v1()
-        .unwrap()
-        .resource_keys(&resource)
-        .unwrap()
-        .versions
-        .iter()
-        .map(|version| version.version)
-        .max()
-        .unwrap()
+        .active_resource_key_ids(&resource)
 }
 
 fn wrapped(engine: &Engine, workspace: Id, resource: Id, link: Id) -> bool {
-    let versions = engine
-        .workspace(&workspace)
-        .unwrap()
-        .frozen_legacy_v1()
-        .unwrap()
-        .resource_keys(&resource)
-        .unwrap();
-    versions.is_wrapped_for(link, version(engine, workspace, resource))
+    let view = engine.workspace(&workspace).unwrap();
+    let dag = view.resource_keys_v2(&resource).unwrap();
+    let active = view.active_resource_key_ids(&resource);
+    !active.is_empty() && active.iter().all(|id| dag.is_wrapped_for_link(id, &link))
 }
 
 #[test]
@@ -99,13 +91,13 @@ fn links_wrap_what_they_cover_and_revocation_replaces_keys() {
 
     // Moving a document out of the shared folder replaces its key, which the
     // link no longer receives; moving one in wraps it.
-    let before = version(&alice, workspace, plan);
+    let before = active_key_ids(&alice, workspace, plan);
     alice.move_document(workspace, plan, None, 6).unwrap();
     alice
         .move_document(workspace, private, Some(shared), 6)
         .unwrap();
     server.sync(&mut alice).unwrap();
-    assert_eq!(version(&alice, workspace, plan), before + 1);
+    assert_ne!(active_key_ids(&alice, workspace, plan), before);
     assert!(!wrapped(&alice, workspace, plan, link));
     assert!(wrapped(&alice, workspace, private, link));
     alice
@@ -118,28 +110,16 @@ fn links_wrap_what_they_cover_and_revocation_replaces_keys() {
     );
 
     // Revoking the link replaces the keys it covered.
-    let covered = version(&alice, workspace, notes);
+    let covered = active_key_ids(&alice, workspace, notes);
     alice.revoke_share_link(workspace, link, 8).unwrap();
     server.sync(&mut alice).unwrap();
     assert!(alice.share_links(workspace).unwrap().is_empty());
-    assert_eq!(version(&alice, workspace, notes), covered + 1);
-    let state = alice
-        .workspace(&workspace)
-        .unwrap()
-        .frozen_legacy_v1()
-        .unwrap()
-        .log()
-        .current()
-        .clone();
-    let versions = alice
-        .workspace(&workspace)
-        .unwrap()
-        .frozen_legacy_v1()
-        .unwrap()
-        .resource_keys(&notes)
-        .unwrap()
-        .clone();
-    assert!(!versions.needs_new_version(&state));
+    assert_ne!(active_key_ids(&alice, workspace, notes), covered);
+    let view = alice.workspace(&workspace).unwrap();
+    let active = view.active_resource_key_ids(&notes);
+    let dag = view.resource_keys_v2(&notes).unwrap();
+    assert!(!active.is_empty());
+    assert!(active.iter().all(|id| !dag.is_wrapped_for_link(id, &link)));
     alice
         .set_document_text(workspace, notes, "still editable", 9)
         .unwrap();
@@ -294,16 +274,13 @@ fn links_limit_their_guests_and_invitations_name_their_guest() {
         assert_eq!(invitation.level, ShareLevel::Comment);
     }
     // The name is encrypted in what the server stores.
-    let state = alice
-        .workspace(&workspace)
-        .unwrap()
-        .frozen_legacy_v1()
-        .unwrap()
-        .log()
-        .current()
-        .clone();
-    let stored = state.links().get(&invitation).unwrap();
-    let name = stored.invitee_name.as_ref().unwrap();
+    let state = alice.workspace(&workspace).unwrap().current_state();
+    let stored = state.links.get(&invitation).unwrap();
+    let refmd_protocol::federation::ResolvedMetadata::V2(name) =
+        stored.invitee_name.as_ref().unwrap()
+    else {
+        panic!("expected v2 encrypted invitee name");
+    };
     assert!(
         !name
             .ciphertext

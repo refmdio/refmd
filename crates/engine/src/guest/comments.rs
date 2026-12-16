@@ -132,7 +132,7 @@ impl GuestEngine {
             }
             AnyCommentEvent::V2(event) => {
                 let header = &event.tbs.header;
-                let Some(key) = crate::federation::load_resource_key_v2_in(
+                let Some(key) = crate::federation::load_resource_key_in(
                     connection,
                     self.workspace,
                     resource,
@@ -317,32 +317,17 @@ impl GuestEngine {
         if !self.can_comment() {
             return Err(Error::Refused("the link does not allow comments"));
         }
-        if self.view.as_ref().is_some_and(|v| v.is_v2()) {
-            let signer = self.signer_v2()?;
-            let (rk_id, key) = self.current_key_v2(resource)?;
-            return crate::comments::queue_comment_event_v2(
-                &mut self.store,
-                self.view.as_ref(),
-                self.workspace,
-                resource,
-                rk_id,
-                &key,
-                signer,
-                &self.signing,
-                kind,
-                comment,
-                body,
-                created,
-            );
+        if !self.view.as_ref().is_some_and(|v| v.is_v2()) {
+            return Err(Error::Refused("workspace migration required"));
         }
         let signer = self.signer()?;
-        let (version, key) = self.current_key(resource, signer.authorization.sequence)?;
+        let (rk_id, key) = self.current_key(resource)?;
         crate::comments::queue_comment_event(
             &mut self.store,
-            self.view.as_ref().and_then(|v| v.legacy_v1_active()),
+            self.view.as_ref(),
             self.workspace,
             resource,
-            version,
+            rk_id,
             &key,
             signer,
             &self.signing,

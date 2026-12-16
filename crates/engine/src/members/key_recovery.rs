@@ -1,71 +1,16 @@
-//! Workspace and resource key rotation, epoch chain recovery, and re-reading
-//! previously unreadable objects once keys arrive (key hierarchy, section 5).
+//! Read-only key recovery and unread-object replay when new workspace or
+//! resource keys arrive.
 
 use refmd_protocol::authorization::Operation;
-use refmd_protocol::keys::{
-    NewResourceKey, NewResourceKeys, WorkspaceEpoch, random_key, workspace_key_check,
-};
+use refmd_protocol::keys::{WorkspaceEpoch, workspace_key_check};
 use refmd_protocol::sync::AnyObject;
-use refmd_protocol::wire::label::aead;
-use refmd_protocol::wire::{Id, Signer};
+use refmd_protocol::wire::Id;
 use rusqlite::params;
 use zeroize::Zeroizing;
 
-use super::KeyedVersion;
-use crate::{Engine, Error, counters, document};
+use crate::{Engine, Error};
 
 impl Engine {
-    /// A batch with a new version of each of `current`'s keys, wrapped under
-    /// the workspace key of `epoch`.
-    pub(crate) fn new_key_versions(
-        &self,
-        workspace: Id,
-        current: &[KeyedVersion],
-        epoch: u64,
-        workspace_key: &[u8; 32],
-        signer: Signer,
-        device: &crate::account::DeviceKeys,
-    ) -> Result<Option<(refmd_protocol::sync::Object, Vec<KeyedVersion>)>, Error> {
-        if current.is_empty() {
-            return Ok(None);
-        }
-        let mut fresh = Vec::new();
-        for (resource, version, old) in current {
-            fresh.push((*resource, version + 1, random_key()?, old.clone()));
-        }
-        let wrap_generation = counters::reserve(
-            self.store().connection(),
-            &document::key_base(b"workspace", workspace, epoch),
-            aead::RESOURCE_KEY.as_str(),
-            fresh.len() as u32,
-        )?;
-        let batch = NewResourceKeys {
-            workspace,
-            epoch,
-            workspace_key,
-            signer,
-            keys: fresh
-                .iter()
-                .map(|(resource, version, key, old)| NewResourceKey {
-                    resource: *resource,
-                    version: *version,
-                    key,
-                    previous: Some(old),
-                })
-                .collect(),
-            wrap_generation,
-            chain_generation: 0,
-        }
-        .sign(&device.signing)?;
-        Ok(Some((
-            AnyObject::ResourceKeys(batch).to_object(),
-            fresh
-                .into_iter()
-                .map(|(resource, version, key, _)| (resource, version, Zeroizing::new(*key)))
-                .collect(),
-        )))
-    }
-
     /// Reads again the accepted resource key batches and updates of a
     /// workspace after a new workspace key arrived, for those that arrived
     /// before it.
@@ -74,9 +19,6 @@ impl Engine {
         workspace: Id,
         changes: &mut crate::Changes,
     ) -> Result<(), Error> {
-        // Only what could not be read for lack of a key is read again: key
-        // batches of epochs whose key was missing, and update batches of
-        // resource versions whose key was missing.
         let mut objects = Vec::new();
         {
             let mut statement = self.store().connection().prepare(
@@ -119,25 +61,25 @@ impl Engine {
                         {
                             continue;
                         }
-                        for resource in engine.receive_resource_keys(workspace, &keys)? {
+                        for resource in engine.receive_legacy_resource_keys(workspace, &keys)? {
                             changes.documents.insert((workspace, resource));
                         }
                         crate::engine::Unread::No
                     }
                     Ok(AnyObject::ResourceKeysV2(keys)) => {
                         if engine
-                            .load_workspace_key_v2(workspace, keys.batch.tbs.workspace_key_id)?
+                            .load_workspace_key(workspace, keys.batch.tbs.workspace_key_id)?
                             .is_none()
                         {
                             continue;
                         }
-                        for resource in engine.receive_resource_keys_v2(workspace, &keys)? {
+                        for resource in engine.receive_resource_keys(workspace, &keys)? {
                             changes.documents.insert((workspace, resource));
                         }
                         crate::engine::Unread::No
                     }
                     Ok(AnyObject::Snapshot(snapshot)) => {
-                        match engine.receive_snapshot(workspace, &snapshot) {
+                        match engine.receive_legacy_snapshot(workspace, &snapshot) {
                             Ok(crate::engine::Read::NeedsKey) => continue,
                             Ok(crate::engine::Read::Imported) => {
                                 changes
@@ -151,7 +93,7 @@ impl Engine {
                         }
                     }
                     Ok(AnyObject::SnapshotV2(snapshot)) => {
-                        match engine.receive_snapshot_v2(workspace, &snapshot) {
+                        match engine.receive_snapshot(workspace, &snapshot) {
                             Ok(crate::engine::Read::NeedsKey) => continue,
                             Ok(crate::engine::Read::Imported) => {
                                 changes
@@ -165,7 +107,7 @@ impl Engine {
                         }
                     }
                     Ok(AnyObject::UpdateBatch(batch)) => {
-                        match engine.receive_update_batch(workspace, &batch) {
+                        match engine.receive_legacy_update_batch(workspace, &batch) {
                             Ok(crate::engine::Read::NeedsKey) => continue,
                             Ok(crate::engine::Read::Imported) => {
                                 changes
@@ -179,7 +121,7 @@ impl Engine {
                         }
                     }
                     Ok(AnyObject::UpdateBatchV2(batch)) => {
-                        match engine.receive_update_batch_v2(workspace, &batch) {
+                        match engine.receive_update_batch(workspace, &batch) {
                             Ok(crate::engine::Read::NeedsKey) => continue,
                             Ok(crate::engine::Read::Imported) => {
                                 changes
@@ -246,10 +188,10 @@ impl Engine {
         }
         let mut received = false;
         for delivery in deliveries_v1 {
-            received |= self.receive_workspace_key(workspace, &delivery)?;
+            received |= self.receive_legacy_workspace_key(workspace, &delivery)?;
         }
         for delivery in deliveries_v2 {
-            received |= self.receive_workspace_key_v2(workspace, &delivery)?;
+            received |= self.receive_workspace_key(workspace, &delivery)?;
         }
         if received {
             changes.workspaces.insert(workspace);
@@ -258,9 +200,8 @@ impl Engine {
         Ok(())
     }
 
-    /// Recovers the keys of the epochs before `epoch` from the chain that each
-    /// key replacement carries (key hierarchy, section 5.1), so that a member
-    /// added after a replacement reads what earlier epochs protect.
+    /// Recovers the keys of legacy v1 epochs before `epoch` from the chain that
+    /// each key replacement carries (read-only historical decryption).
     pub(crate) fn recover_earlier_epochs(
         &self,
         workspace: Id,
@@ -327,41 +268,5 @@ impl Engine {
             epoch -= 1;
         }
         Ok(())
-    }
-
-    /// The latest version of every resource key of a workspace held on this
-    /// device: the verified version, or for a resource whose keys the server
-    /// has not returned yet, the version created here.
-    pub(crate) fn resource_key_heads(&self, workspace: Id) -> Result<Vec<KeyedVersion>, Error> {
-        let view = self.workspace(&workspace).ok_or(Error::NoWorkspace)?;
-        let mut statement = self.store().connection().prepare(
-            "SELECT resource, max(version) FROM resource_keys WHERE workspace = ?1 GROUP BY resource",
-        )?;
-        let rows = statement.query_map(params![workspace.0.to_vec()], |row| {
-            Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, i64>(1)?))
-        })?;
-        let mut heads = Vec::new();
-        for row in rows {
-            let (resource, local) = row?;
-            let Ok(resource) = resource.try_into().map(Id) else {
-                continue;
-            };
-            let version = match view
-                .frozen_legacy_v1()
-                .and_then(|legacy| legacy.resource_keys(&resource))
-            {
-                Some(versions) => match versions.versions.iter().map(|v| v.version).max() {
-                    Some(version) => version,
-                    None => continue,
-                },
-                None => local as u64,
-            };
-            if let Some(key) =
-                document::resource_key(self.store().connection(), workspace, resource, version)?
-            {
-                heads.push((resource, version, Zeroizing::new(key)));
-            }
-        }
-        Ok(heads)
     }
 }

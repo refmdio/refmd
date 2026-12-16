@@ -1,6 +1,6 @@
 //! Tests of taking in objects from the server.
 
-use refmd_protocol::content::{ContentHeader, seal_update_batch};
+use refmd_protocol::federation::{ContentHeaderV2, seal_update_batch_v2};
 use refmd_protocol::keys::random_key;
 use refmd_protocol::sync::{AnyObject, ObjectBatch, StoredObject, Submission};
 use rusqlite::params;
@@ -73,21 +73,28 @@ fn an_unreadable_update_is_recorded_and_the_rest_is_taken_in() {
 
     // Alice's device signs a batch whose ciphertext no key opens: the server
     // stores it, as its signature and permissions are valid.
-    let (keys, signer) = alice.content_signer_pub(workspace).unwrap();
+    let (keys, signer) = alice.content_signer(workspace).unwrap();
+    let key_id = *alice
+        .workspace(&workspace)
+        .unwrap()
+        .active_resource_key_ids(&document)
+        .iter()
+        .next()
+        .unwrap();
     let connection = alice.store().connection();
-    let header = ContentHeader {
+    let header = ContentHeaderV2 {
         workspace,
         resource: document,
-        key_version: 0,
+        resource_key_id: key_id,
         signer,
         sequence: counters::next_header_sequence(connection, &workspace.0, &document.0).unwrap(),
     };
     let poison =
-        seal_update_batch(header, &random_key().unwrap(), b"junk", 0, &keys.signing).unwrap();
+        seal_update_batch_v2(header, b"junk", &random_key().unwrap(), &keys.signing, 0).unwrap();
     assert!(server.submit(
         Scope::Workspace(workspace),
         &Submission {
-            objects: vec![AnyObject::UpdateBatch(poison).to_object()],
+            objects: vec![AnyObject::UpdateBatchV2(poison).to_object()],
         },
     ));
     alice
@@ -101,7 +108,7 @@ fn an_unreadable_update_is_recorded_and_the_rest_is_taken_in() {
         bob.document_text(workspace, document).unwrap(),
         "Hello world"
     );
-    let batches = row(&bob, workspace, 25);
+    let batches = row(&bob, workspace, 40);
     assert!(
         batches.contains(&(1, Some("unreadable".into()), 2)),
         "{batches:?}"
@@ -115,21 +122,28 @@ fn an_unreadable_update_is_recorded_and_the_rest_is_taken_in() {
 fn invalid_objects_are_rejected_for_good() {
     let (_server, alice, mut bob, workspace, document) = shared();
     // A batch that claims Alice's device but carries Bob's signature.
-    let (_, signer) = alice.content_signer_pub(workspace).unwrap();
-    let (bob_keys, _) = bob.content_signer_pub(workspace).unwrap();
-    let header = ContentHeader {
+    let (_, signer) = alice.content_signer(workspace).unwrap();
+    let (bob_keys, _) = bob.content_signer(workspace).unwrap();
+    let key_id = *alice
+        .workspace(&workspace)
+        .unwrap()
+        .active_resource_key_ids(&document)
+        .iter()
+        .next()
+        .unwrap();
+    let header = ContentHeaderV2 {
         workspace,
         resource: document,
-        key_version: 0,
+        resource_key_id: key_id,
         signer,
         sequence: 99,
     };
-    let forged = seal_update_batch(
+    let forged = seal_update_batch_v2(
         header,
-        &random_key().unwrap(),
         b"junk",
-        0,
+        &random_key().unwrap(),
         &bob_keys.signing,
+        0,
     )
     .unwrap();
     let position = bob.cursor(Scope::Workspace(workspace)).unwrap() + 1;
@@ -139,13 +153,13 @@ fn invalid_objects_are_rejected_for_good() {
             objects: vec![StoredObject {
                 position,
                 stored: 5,
-                object: AnyObject::UpdateBatch(forged).to_object(),
+                object: AnyObject::UpdateBatchV2(forged).to_object(),
             }],
             caught_up: true,
         },
     )
     .unwrap();
-    let batches = row(&bob, workspace, 25);
+    let batches = row(&bob, workspace, 40);
     assert_eq!(batches.last(), Some(&(2, Some("invalid".into()), 0)));
     // It is not evaluated again.
     assert!(bob.retry_pending(workspace).unwrap().is_empty());

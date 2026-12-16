@@ -116,7 +116,7 @@ fn attachments_upload_in_chunks_before_their_manifest_and_download_on_demand() {
 
 #[test]
 fn a_manifest_naming_too_many_chunks_is_refused() {
-    use refmd_protocol::content::AttachmentManifest;
+    use refmd_protocol::sync::{AnyObject, Object};
     use refmd_protocol::wire::{decode, encode};
     use rusqlite::params;
 
@@ -140,12 +140,16 @@ fn a_manifest_naming_too_many_chunks_is_refused() {
             |row| row.get(0),
         )
         .unwrap();
-    let mut manifest: AttachmentManifest = decode(&stored).unwrap();
+    let object: Object = decode(&stored).unwrap();
+    let AnyObject::AttachmentManifestV2(mut manifest) = object.parse().unwrap() else {
+        panic!("expected v2 attachment manifest");
+    };
     manifest.tbs.chunk_count = 1_000_000;
+    let tampered = AnyObject::AttachmentManifestV2(manifest).to_object();
     connection
         .execute(
             "UPDATE attachment_uploads SET manifest = ?1 WHERE attachment = ?2",
-            params![encode(&manifest), attachment.0.to_vec()],
+            params![encode(&tampered), attachment.0.to_vec()],
         )
         .unwrap();
     assert!(matches!(

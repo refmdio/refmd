@@ -7,14 +7,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use refmd_protocol::acceptance::covers;
 use refmd_protocol::authorization::Permission;
 use refmd_protocol::content::{Coverage, Snapshot, UpdateBatch};
+use refmd_protocol::federation::{ContentHeaderV2, SnapshotV2, open_snapshot_v2, seal_snapshot_v2};
 use refmd_protocol::keys::crdt_peer;
 use refmd_protocol::sync::{AnyObject, Object, ObjectType, Submission};
+use refmd_protocol::wire::label::aead;
 use refmd_protocol::wire::{Hash, Id, Timestamp, decode};
 use rusqlite::{OptionalExtension, params};
 
-use crate::document::{self, ContentSigner, KeyedResource};
 use crate::engine::{Read, Unread};
-use crate::{Engine, Error, Scope, outbox};
+use crate::{Engine, Error, Scope, counters, document, outbox};
 
 /// A snapshot is written once this many update batches, or this many bytes
 /// of them, accumulated since the last snapshot; each device waits for up to
@@ -107,9 +108,50 @@ impl Engine {
     }
 
     /// Takes in an accepted snapshot of another sender: its state is merged
+    /// into the document.
+    pub(crate) fn receive_snapshot(
+        &mut self,
+        workspace: Id,
+        snapshot: &SnapshotV2,
+    ) -> Result<Read, Error> {
+        let header = &snapshot.tbs.header;
+        let Some(own_certificate) = self.own_certificate()? else {
+            return Ok(Read::NeedsKey);
+        };
+        if header.signer.certificate == own_certificate {
+            return Ok(Read::Unchanged);
+        }
+        let Some(key) =
+            self.load_resource_key(workspace, header.resource, header.resource_key_id)?
+        else {
+            return Ok(Read::NeedsKey);
+        };
+        let Some(signing_key) = self
+            .workspace(&workspace)
+            .and_then(|v| v.signer_public_key_v2(&header.signer))
+        else {
+            return Ok(Read::NeedsKey);
+        };
+        let plaintext = open_snapshot_v2(snapshot, &signing_key, &key)?;
+        let mut doc = self.take_document(workspace, header.resource, &own_certificate)?;
+        let imported = doc.import_state(&plaintext);
+        self.put_document(
+            workspace,
+            header.resource,
+            doc,
+            matches!(imported, Ok(true)),
+        )?;
+        Ok(if imported? {
+            Read::Imported
+        } else {
+            Read::Unchanged
+        })
+    }
+
+    /// Takes in a legacy snapshot of another sender: its state is merged
     /// into the document, and the update batches set aside for it are read
     /// unless it covers them.
-    pub(crate) fn receive_snapshot(
+    pub(crate) fn receive_legacy_snapshot(
         &mut self,
         workspace: Id,
         snapshot: &Snapshot,
@@ -181,7 +223,7 @@ impl Engine {
         position: u64,
         batch: &UpdateBatch,
     ) -> Result<(), Error> {
-        let unread = match self.receive_update_batch(workspace, batch) {
+        let unread = match self.receive_legacy_update_batch(workspace, batch) {
             Ok(Read::NeedsKey) => Unread::NeedsKey,
             Ok(_) => Unread::No,
             Err(Error::Store(error)) => return Err(Error::Store(error)),
@@ -278,50 +320,55 @@ impl Engine {
         let Some(covers) = self.coverage(workspace, resource, &own_certificate)? else {
             return Ok(false);
         };
-        if self.workspace(&workspace).is_some_and(|v| v.is_v2()) {
-            return self.queue_snapshot_v2(workspace, resource, covers, created);
-        }
-        let (keys, signer) = self.content_signer_pub(workspace)?;
-        let version = match self
-            .workspace(&workspace)
-            .and_then(|view| view.legacy_v1_active())
-            .and_then(|legacy| legacy.resource_keys(&resource))
-        {
-            Some(versions) => match versions.current_at(signer.authorization.sequence) {
-                Some(current) => current.version,
-                None => return Ok(false),
-            },
-            None => return Ok(false),
-        };
-        let connection = self.store().connection();
-        let Some(resource_key) = document::resource_key(connection, workspace, resource, version)?
-        else {
+        let Some(view) = self.workspace(&workspace) else {
             return Ok(false);
         };
-        let document = document::load(connection, workspace, resource, &own_certificate)?;
-        let snapshot = document::seal_state(
-            connection,
-            &KeyedResource {
-                workspace,
-                resource,
-                version,
-                key: resource_key,
-            },
-            &ContentSigner {
-                signer,
-                signing: &keys.signing,
-            },
-            covers,
-            &document,
+        if !view.is_v2() {
+            return Ok(false);
+        }
+        let Some(rk_id) = view.active_resource_key_ids(&resource).into_iter().next() else {
+            return Ok(false);
+        };
+        let Some(rk) = self.load_resource_key(workspace, resource, rk_id)? else {
+            return Ok(false);
+        };
+        let (device, signer) = self.content_signer(workspace)?;
+        let doc = document::load(
+            self.store().connection(),
+            workspace,
+            resource,
+            &signer.certificate,
         )?;
-        outbox::queue(
-            connection,
-            Scope::Workspace(workspace),
-            &Submission {
-                objects: vec![AnyObject::Snapshot(snapshot).to_object()],
-            },
-            created,
-        )?;
+        let state = doc.snapshot()?;
+        self.store_mut()
+            .transaction(|transaction| -> Result<(), Error> {
+                let sequence =
+                    counters::next_header_sequence(transaction, &workspace.0, &resource.0)?;
+                let mut base = b"snapshot-v2:".to_vec();
+                base.extend_from_slice(&workspace.0);
+                base.extend_from_slice(&resource.0);
+                base.extend_from_slice(&rk_id.0);
+                let generation =
+                    counters::reserve(transaction, &base, aead::SNAPSHOT_V2.as_str(), 1)?;
+                let header = ContentHeaderV2 {
+                    workspace,
+                    resource,
+                    resource_key_id: rk_id,
+                    signer: signer.clone(),
+                    sequence,
+                };
+                let snap =
+                    seal_snapshot_v2(header, covers, &state, &rk, &device.signing, generation)?;
+                outbox::queue(
+                    transaction,
+                    Scope::Workspace(workspace),
+                    &Submission {
+                        objects: vec![AnyObject::SnapshotV2(snap).to_object()],
+                    },
+                    created,
+                )?;
+                Ok(())
+            })?;
         Ok(true)
     }
 

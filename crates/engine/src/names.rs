@@ -4,9 +4,7 @@
 //! of the interface shows for a member.
 
 use refmd_protocol::authorization::{AuthorizationEntry, EncryptedMetadata, Operation};
-use refmd_protocol::content::{
-    MEMBER_NAME, MemberNameContext, MemberProfile, MemberProfileContent,
-};
+use refmd_protocol::content::{MEMBER_NAME, MemberNameContext, MemberProfile};
 use refmd_protocol::federation::{
     EncryptedMetadataV2, MemberProfileContentV2, MemberProfileV2, OperationV2,
     open_member_metadata_v2, seal_member_metadata_v2,
@@ -14,7 +12,7 @@ use refmd_protocol::federation::{
 use refmd_protocol::keys::{WorkspaceEpoch, workspace_metadata_key};
 use refmd_protocol::sync::{AnyObject, Object, Submission};
 use refmd_protocol::wire::label::{AeadLabel, aead, signature as sig_label};
-use refmd_protocol::wire::ops::{decrypt, encrypt, signed};
+use refmd_protocol::wire::ops::{decrypt, signed};
 use refmd_protocol::wire::{Id, Timestamp, decode};
 use rusqlite::params;
 
@@ -61,52 +59,7 @@ fn bounded(name: &str) -> &str {
 }
 
 impl Engine {
-    /// Encrypts `text` about `account` under the metadata key of the current
-    /// epoch of `workspace`.
-    pub(crate) fn seal_member_metadata(
-        &self,
-        workspace: Id,
-        account: Id,
-        label: AeadLabel,
-        text: &str,
-    ) -> Result<EncryptedMetadata, Error> {
-        let (_, certificate, _, _) = self.identity()?;
-        let epoch = self
-            .workspace(&workspace)
-            .ok_or(Error::NoWorkspace)?
-            .legacy_v1_active()
-            .ok_or(Error::Refused("legacy v1 only"))?
-            .log()
-            .current()
-            .epoch();
-        let key = self
-            .workspace_key(workspace, epoch)?
-            .ok_or(Error::NoWorkspace)?;
-        let context = MemberNameContext {
-            epoch: WorkspaceEpoch { workspace, epoch },
-            account,
-        };
-        let metadata_key = workspace_metadata_key(&key, &context.epoch)?;
-        let generation = crate::counters::reserve(
-            self.store().connection(),
-            &crate::engine::metadata_base(workspace, epoch),
-            label.as_str(),
-            1,
-        )?;
-        Ok(EncryptedMetadata {
-            epoch,
-            ciphertext: encrypt(
-                metadata_key.as_slice(),
-                label,
-                &context,
-                bounded(text).as_bytes(),
-                &certificate,
-                generation,
-            )?,
-        })
-    }
-
-    fn open_member_metadata(
+    fn open_legacy_member_metadata(
         &self,
         workspace: Id,
         account: Id,
@@ -134,7 +87,7 @@ impl Engine {
             .filter(|text| !text.trim().is_empty())
     }
 
-    pub(crate) fn seal_member_metadata_v2(
+    pub(crate) fn seal_member_metadata(
         &self,
         workspace: Id,
         account: Id,
@@ -143,11 +96,11 @@ impl Engine {
     ) -> Result<EncryptedMetadataV2, Error> {
         let (_, certificate, _, _) = self.identity()?;
         let (wk_id, wk) = self
-            .active_workspace_key_v2(workspace)?
+            .active_workspace_key(workspace)?
             .ok_or(Error::NoWorkspace)?;
         let generation = crate::counters::reserve(
             self.store().connection(),
-            &crate::v2::metadata_base_v2(workspace, wk_id),
+            &crate::federation::metadata_base(workspace, wk_id),
             label.as_str(),
             1,
         )?;
@@ -163,7 +116,7 @@ impl Engine {
         )?)
     }
 
-    fn open_member_metadata_v2(
+    fn open_member_metadata(
         &self,
         workspace: Id,
         account: Id,
@@ -171,7 +124,7 @@ impl Engine {
         metadata: &EncryptedMetadataV2,
     ) -> Option<String> {
         let wk = self
-            .load_workspace_key_v2(workspace, metadata.workspace_key_id)
+            .load_workspace_key(workspace, metadata.workspace_key_id)
             .ok()??;
         let plaintext = open_member_metadata_v2(workspace, account, label, metadata, &wk).ok()?;
         String::from_utf8(plaintext.to_vec())
@@ -226,7 +179,12 @@ impl Engine {
                 continue;
             };
             let Some(address) = added.address.as_ref().and_then(|address| {
-                self.open_member_metadata(workspace, added.account, aead::MEMBER_ADDRESS, address)
+                self.open_legacy_member_metadata(
+                    workspace,
+                    added.account,
+                    aead::MEMBER_ADDRESS,
+                    address,
+                )
             }) else {
                 continue;
             };
@@ -248,7 +206,7 @@ impl Engine {
                 continue;
             };
             let Some(address) = added.address.as_ref().and_then(|address| {
-                self.open_member_metadata_v2(
+                self.open_member_metadata(
                     workspace,
                     added.account,
                     aead::MEMBER_ADDRESS_V2,
@@ -319,13 +277,13 @@ impl Engine {
             .into_iter()
             .filter_map(|(account, (_, workspace, profile))| {
                 let name = match profile {
-                    AnyMemberProfile::V1(profile) => self.open_member_metadata(
+                    AnyMemberProfile::V1(profile) => self.open_legacy_member_metadata(
                         workspace,
                         account,
                         aead::MEMBER_NAME,
                         &profile.tbs.name,
                     )?,
-                    AnyMemberProfile::V2(profile) => self.open_member_metadata_v2(
+                    AnyMemberProfile::V2(profile) => self.open_member_metadata(
                         workspace,
                         account,
                         aead::MEMBER_NAME_V2,
@@ -441,37 +399,23 @@ impl Engine {
         let Some(view) = self.workspace(&workspace) else {
             return Ok(false);
         };
-        if !view.current_state().members.contains_key(&account) {
+        if !view.is_v2() || !view.current_state().members.contains_key(&account) {
             return Ok(false);
         }
-        let object = if view.is_v2() {
-            let (keys, signer) = self.content_signer_v2(workspace)?;
-            let name =
-                self.seal_member_metadata_v2(workspace, account, aead::MEMBER_NAME_V2, &name)?;
-            let profile: MemberProfileV2 = signed(
-                &keys.signing,
-                sig_label::MEMBER_PROFILE_V2,
-                MemberProfileContentV2 {
-                    workspace,
-                    account,
-                    revision,
-                    signer,
-                    name,
-                },
-            )?;
-            AnyObject::MemberProfileV2(profile).to_object()
-        } else {
-            let (keys, signer) = self.content_signer_pub(workspace)?;
-            let name = self.seal_member_metadata(workspace, account, aead::MEMBER_NAME, &name)?;
-            let profile = MemberProfileContent {
+        let (keys, signer) = self.content_signer(workspace)?;
+        let name = self.seal_member_metadata(workspace, account, aead::MEMBER_NAME_V2, &name)?;
+        let profile: MemberProfileV2 = signed(
+            &keys.signing,
+            sig_label::MEMBER_PROFILE_V2,
+            MemberProfileContentV2 {
                 workspace,
-                signer,
+                account,
                 revision,
+                signer,
                 name,
-            }
-            .sign(&keys.signing)?;
-            AnyObject::MemberProfile(profile).to_object()
-        };
+            },
+        )?;
+        let object = AnyObject::MemberProfileV2(profile).to_object();
         outbox::queue(
             self.store().connection(),
             Scope::Workspace(workspace),

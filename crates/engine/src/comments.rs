@@ -8,10 +8,7 @@
 use std::collections::BTreeMap;
 
 use refmd_protocol::acceptance::{Context, Principal};
-use refmd_protocol::content::{
-    CommentBody, CommentEvent, CommentEventType, ContentHeader, open_comment_event,
-    seal_comment_event,
-};
+use refmd_protocol::content::{CommentBody, CommentEvent, CommentEventType, open_comment_event};
 use refmd_protocol::federation::{
     CommentEventV2, ContentHeaderV2, FederatedWorkspaceView, SignerV2, open_comment_event_v2,
     seal_comment_event_v2,
@@ -21,7 +18,7 @@ use refmd_protocol::wire::label::aead;
 use refmd_protocol::wire::{Hash, Id, SignaturePublicKey, Timestamp, decode};
 use rusqlite::params;
 
-use crate::federation::load_resource_key_v2_in;
+use crate::federation::load_resource_key_in;
 use crate::{Engine, Error, Scope, counters, document, outbox};
 
 type KeyMaterialV2 = zeroize::Zeroizing<[u8; 32]>;
@@ -160,7 +157,7 @@ impl Engine {
             }
             AnyCommentEvent::V2(event) => {
                 let header = &event.tbs.header;
-                let Some(key) = load_resource_key_v2_in(
+                let Some(key) = load_resource_key_in(
                     self.store().connection(),
                     workspace,
                     resource,
@@ -357,66 +354,28 @@ impl Engine {
         body: Option<&CommentBody>,
         created: Timestamp,
     ) -> Result<(), Error> {
-        let is_v2 = self.workspace(&workspace).is_some_and(|view| view.is_v2());
-        let v2_wk = if is_v2 {
-            self.active_workspace_key_v2(workspace)?
-        } else {
-            self.ensure_workspace_v2(workspace, created)?
+        // Prefer an existing active v2 resource key so comment-only members
+        // (who lack `Edit` permission to mint `ResourceKeysV2`) can comment;
+        // fall back to `ensure_resource_key` when rotation or key creation
+        // is needed.
+        let (rk_id, rk) = match self.active_resource_key_for_comment(workspace, resource)? {
+            Some(pair) => pair,
+            None => {
+                let (wk_id, wk) = self
+                    .active_workspace_key(workspace)?
+                    .ok_or(Error::Refused("workspace migration required"))?;
+                self.ensure_resource_key(workspace, resource, wk_id, &wk, created)?
+            }
         };
-        if is_v2 || v2_wk.is_some() {
-            // Prefer an existing active v2 resource key so comment-only members
-            // (who lack `Edit` permission to mint `ResourceKeysV2`) can comment;
-            // fall back to `ensure_resource_key_v2` when rotation or lazy
-            // first-v2-key creation is needed.
-            let (rk_id, rk) = match self.active_v2_resource_key_for_comment(workspace, resource)? {
-                Some(pair) => pair,
-                None => {
-                    let (wk_id, wk) = v2_wk.ok_or(Error::NoWorkspace)?;
-                    self.ensure_resource_key_v2(workspace, resource, wk_id, &wk, created)?
-                }
-            };
-            let (keys, signer) = self.content_signer_v2(workspace)?;
-            let view = self.workspace(&workspace).cloned();
-            return queue_comment_event_v2(
-                self.store_mut(),
-                view.as_ref(),
-                workspace,
-                resource,
-                rk_id,
-                &rk,
-                signer,
-                &keys.signing,
-                kind,
-                comment,
-                body,
-                created,
-            );
-        }
-        let (keys, signer) = self.content_signer_pub(workspace)?;
-        let version = match self
-            .workspace(&workspace)
-            .and_then(|view| view.legacy_v1_active())
-            .and_then(|legacy| legacy.resource_keys(&resource))
-            .and_then(|versions| versions.current_at(signer.authorization.sequence))
-        {
-            Some(current) => current.version,
-            None => self
-                .latest_local_key_version(workspace, resource)?
-                .ok_or(Error::NoWorkspace)?,
-        };
-        let key = document::resource_key(self.store().connection(), workspace, resource, version)?
-            .ok_or(Error::NoWorkspace)?;
-        let legacy = self
-            .workspace(&workspace)
-            .and_then(|view| view.legacy_v1_active())
-            .cloned();
+        let (keys, signer) = self.content_signer(workspace)?;
+        let view = self.workspace(&workspace).cloned();
         queue_comment_event(
             self.store_mut(),
-            legacy.as_ref(),
+            view.as_ref(),
             workspace,
             resource,
-            version,
-            &key,
+            rk_id,
+            &rk,
             signer,
             &keys.signing,
             kind,
@@ -426,7 +385,7 @@ impl Engine {
         )
     }
 
-    fn active_v2_resource_key_for_comment(
+    fn active_resource_key_for_comment(
         &self,
         workspace: Id,
         resource: Id,
@@ -438,7 +397,7 @@ impl Engine {
                     for item in &batch.items {
                         if item.resource == resource
                             && let Some(key) =
-                                self.load_resource_key_v2(workspace, resource, item.key_id)?
+                                self.load_resource_key(workspace, resource, item.key_id)?
                         {
                             return Ok(Some((item.key_id, key)));
                         }
@@ -467,7 +426,7 @@ impl Engine {
             {
                 continue;
             }
-            if let Some(key) = self.load_resource_key_v2(workspace, resource, rk_id)? {
+            if let Some(key) = self.load_resource_key(workspace, resource, rk_id)? {
                 return Ok(Some((rk_id, key)));
             }
         }
@@ -476,7 +435,7 @@ impl Engine {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn queue_comment_event_v2(
+pub(crate) fn queue_comment_event(
     store: &mut crate::store::Store,
     view: Option<&FederatedWorkspaceView>,
     workspace: Id,
@@ -516,65 +475,6 @@ pub(crate) fn queue_comment_event_v2(
         )?;
         Ok(submission)
     })?;
-    if let Some(view) = view
-        && let Err((_, rejection)) = view.clone().apply(&submission)
-        && rejection.reason() != "pending"
-    {
-        let queued = outbox::pending(store.connection(), Scope::Workspace(workspace))?;
-        if let Some(item) = queued
-            .iter()
-            .rev()
-            .find(|item| item.submission == submission)
-        {
-            outbox::remove(store.connection(), item.id)?;
-        }
-        return Err(Error::Refused(rejection.reason()));
-    }
-    Ok(())
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn queue_comment_event(
-    store: &mut crate::store::Store,
-    view: Option<&refmd_protocol::sync::WorkspaceView>,
-    workspace: Id,
-    resource: Id,
-    version: u64,
-    key: &[u8; 32],
-    signer: refmd_protocol::wire::Signer,
-    signing: &refmd_protocol::suite::signature::SigningKey,
-    kind: CommentEventType,
-    comment: Id,
-    body: Option<&CommentBody>,
-    created: Timestamp,
-) -> Result<(), Error> {
-    let submission = store.transaction(|transaction| -> Result<Submission, Error> {
-        let sequence = counters::next_header_sequence(transaction, &workspace.0, &resource.0)?;
-        let mut base = b"comment".to_vec();
-        base.extend_from_slice(&workspace.0);
-        base.extend_from_slice(&resource.0);
-        base.extend_from_slice(&version.to_be_bytes());
-        let generation = counters::reserve(transaction, &base, aead::COMMENT_EVENT.as_str(), 1)?;
-        let header = ContentHeader {
-            workspace,
-            resource,
-            key_version: version,
-            signer,
-            sequence,
-        };
-        let event = seal_comment_event(header, kind, comment, body, key, generation, signing)?;
-        let submission = Submission {
-            objects: vec![AnyObject::CommentEvent(event).to_object()],
-        };
-        outbox::queue(
-            transaction,
-            Scope::Workspace(workspace),
-            &submission,
-            created,
-        )?;
-        Ok(submission)
-    })?;
-    // The view checks authorship and permissions as other clients will.
     if let Some(view) = view
         && let Err((_, rejection)) = view.clone().apply(&submission)
         && rejection.reason() != "pending"

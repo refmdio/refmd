@@ -114,7 +114,7 @@ impl Engine {
             resource,
             created,
         )?;
-        self.queue_v2_trash_event(workspace, resource, TrashAction::Trash, created)?;
+        self.queue_trash_event(workspace, resource, TrashAction::Trash, created)?;
         self.queue_request(workspace, "trash", resource)
     }
 
@@ -136,7 +136,7 @@ impl Engine {
             resource,
             created,
         )?;
-        self.queue_v2_trash_event(workspace, resource, TrashAction::Restore, created)?;
+        self.queue_trash_event(workspace, resource, TrashAction::Restore, created)?;
         self.queue_request(workspace, "restore", resource)
     }
 
@@ -168,14 +168,14 @@ impl Engine {
             }
         }
         for document in descendants.iter().rev() {
-            self.queue_v2_purge_tombstone(workspace, document.resource, created)?;
+            self.queue_purge_tombstone(workspace, document.resource, created)?;
             self.queue_request(workspace, "purge", document.resource)?;
         }
-        self.queue_v2_purge_tombstone(workspace, resource, created)?;
+        self.queue_purge_tombstone(workspace, resource, created)?;
         self.queue_request(workspace, "purge", resource)
     }
 
-    fn queue_v2_trash_event(
+    fn queue_trash_event(
         &mut self,
         workspace: Id,
         resource: Id,
@@ -189,7 +189,7 @@ impl Engine {
         else {
             return Ok(());
         };
-        let auth_ref = self.workspace_auth_ref_v2(workspace)?;
+        let auth_ref = self.workspace_auth_ref(workspace)?;
         let event =
             self.create_trash_event(workspace, resource, action, parents, auth_ref, created)?;
         outbox::queue(
@@ -203,7 +203,7 @@ impl Engine {
         Ok(())
     }
 
-    fn queue_v2_purge_tombstone(
+    fn queue_purge_tombstone(
         &mut self,
         workspace: Id,
         resource: Id,
@@ -212,7 +212,7 @@ impl Engine {
         if !self.workspace(&workspace).is_some_and(|v| v.is_v2()) {
             return Ok(());
         }
-        let auth_ref = self.workspace_auth_ref_v2(workspace)?;
+        let auth_ref = self.workspace_auth_ref(workspace)?;
         let tombstone = self.create_purge_tombstone(workspace, resource, auth_ref, created)?;
         outbox::queue(
             self.store().connection(),

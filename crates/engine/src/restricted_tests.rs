@@ -69,7 +69,18 @@ fn a_restricted_device_reads_and_edits_only_its_scope() {
     let mut changes = Changes::default();
     assert!(bot.receive_scoped_keys(&mut changes).unwrap());
     assert_eq!(bot.document_text(notes, plan).unwrap(), "Goals");
-    assert_eq!(bot.workspace_key(private, 0).unwrap(), None);
+    let private_key_id = *alice
+        .workspace(&private)
+        .unwrap()
+        .current_state()
+        .active_workspace_keys
+        .iter()
+        .next()
+        .unwrap();
+    assert_eq!(
+        bot.load_workspace_key(private, private_key_id).unwrap(),
+        None
+    );
     assert_ne!(
         bot.document_text(private, diary).unwrap_or_default(),
         "Secret"
@@ -107,7 +118,19 @@ fn a_restricted_device_reads_and_edits_only_its_scope() {
     server.sync(&mut bot).unwrap();
     bot.receive_scoped_keys(&mut Changes::default()).unwrap();
     server.sync(&mut bot).unwrap();
-    assert!(bot.workspace_key(notes, 1).unwrap().is_some());
+    let new_notes_key_id = *alice
+        .workspace(&notes)
+        .unwrap()
+        .current_state()
+        .active_workspace_keys
+        .iter()
+        .next()
+        .unwrap();
+    assert!(
+        bot.load_workspace_key(notes, new_notes_key_id)
+            .unwrap()
+            .is_some()
+    );
     assert_eq!(bot.document_text(notes, plan).unwrap(), "Goals: ship 1.0");
 }
 
@@ -192,35 +215,30 @@ fn removing_a_restricted_device_replaces_the_keys_it_held() {
     ];
     let bot = enroll_restricted(&mut server, &mut alice, account, scope);
     let device = bot.device_keys_only().unwrap().device;
-    let epoch = |engine: &Engine, workspace| {
+    let ws_keys = |engine: &Engine, workspace| {
         engine
             .workspace(&workspace)
             .unwrap()
-            .frozen_legacy_v1()
-            .unwrap()
-            .log()
-            .current()
-            .epoch()
+            .current_state()
+            .active_workspace_keys
+            .clone()
     };
-    let version = |engine: &Engine, resource| {
+    let res_keys = |engine: &Engine, resource| {
         engine
-            .resource_key_heads(private)
+            .workspace(&private)
             .unwrap()
-            .into_iter()
-            .find(|(head, _, _)| *head == resource)
-            .map(|(_, version, _)| version)
-            .unwrap()
+            .active_resource_key_ids(&resource)
     };
-    let (notes_epoch, private_epoch) = (epoch(&alice, notes), epoch(&alice, private));
-    let (diary_version, other_version) = (version(&alice, diary), version(&alice, other));
+    let (notes_keys, private_keys) = (ws_keys(&alice, notes), ws_keys(&alice, private));
+    let (diary_keys, other_keys) = (res_keys(&alice, diary), res_keys(&alice, other));
 
     alice.revoke_device(device, None, 200).unwrap();
     server.sync(&mut alice).unwrap();
     assert!(alice.scopes_with_outbox().unwrap().is_empty(), "accepted");
-    assert_eq!(epoch(&alice, notes), notes_epoch + 1);
-    assert_eq!(epoch(&alice, private), private_epoch, "not scoped whole");
-    assert!(version(&alice, diary) > diary_version);
-    assert_eq!(version(&alice, other), other_version);
+    assert_ne!(ws_keys(&alice, notes), notes_keys);
+    assert_eq!(ws_keys(&alice, private), private_keys, "not scoped whole");
+    assert_ne!(res_keys(&alice, diary), diary_keys);
+    assert_eq!(res_keys(&alice, other), other_keys);
     // Nothing is delivered to the removed device.
     assert!(!alice.deliver_scoped_keys(201).unwrap());
 }
@@ -409,19 +427,44 @@ fn deliveries_follow_the_restricted_device_s_latest_certificate() {
     // The laptop removes a full device, which certifies the remaining
     // devices again; the laptop delivers everything again, the replaced
     // workspace key and the one before it.
+    let initial_key_id = *laptop
+        .workspace(&notes)
+        .unwrap()
+        .current_state()
+        .active_workspace_keys
+        .iter()
+        .next()
+        .unwrap();
     laptop
         .revoke_device(lost_id, Some(&created.recovery_key), 300)
         .unwrap();
     server.sync(&mut laptop).unwrap();
     server.sync(&mut laptop).unwrap();
+    let replaced_key_id = *laptop
+        .workspace(&notes)
+        .unwrap()
+        .current_state()
+        .active_workspace_keys
+        .iter()
+        .next()
+        .unwrap();
+    assert_ne!(replaced_key_id, initial_key_id);
     assert!(laptop.deliver_scoped_keys(301).unwrap());
     server.sync(&mut laptop).unwrap();
     for _ in 0..2 {
         server.sync(&mut bot).unwrap();
         bot.receive_scoped_keys(&mut Changes::default()).unwrap();
     }
-    assert!(bot.workspace_key(notes, 0).unwrap().is_some());
-    assert!(bot.workspace_key(notes, 1).unwrap().is_some());
+    assert!(
+        bot.load_workspace_key(notes, initial_key_id)
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        bot.load_workspace_key(notes, replaced_key_id)
+            .unwrap()
+            .is_some()
+    );
 }
 
 #[test]
@@ -466,12 +509,10 @@ fn a_restricted_device_added_after_key_replacements_reads_earlier_documents() {
         alice
             .workspace(&notes)
             .unwrap()
-            .frozen_legacy_v1()
-            .unwrap()
-            .log()
-            .current()
-            .epoch()
-            >= 2
+            .current_state()
+            .workspace_keys
+            .len()
+            >= 3
     );
 
     // A device given the whole workspace, and one given only the document.

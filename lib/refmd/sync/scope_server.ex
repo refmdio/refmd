@@ -130,7 +130,6 @@ defmodule Refmd.Sync.ScopeServer do
 
   defp do_submit(state, submission, principal, origin_server, opts) do
     with {:ok, objects} <- decode(submission),
-         :ok <- check_v2_write_gate(state, objects, origin_server),
          :not_found <- ScopeStore.existing_positions(state, objects) do
       store(state, submission, objects, principal, origin_server, opts)
     else
@@ -138,34 +137,6 @@ defmodule Refmd.Sync.ScopeServer do
       {:error, _} = error -> {error, state}
     end
   end
-
-  defp check_v2_write_gate(%{kind: :workspace}, objects, nil) do
-    if Refmd.Federation.Config.v2_writes_enabled?() do
-      :ok
-    else
-      v2_types = ObjectType.v2_workspace_types()
-
-      case Enum.find_index(objects, fn {type, _} -> type in v2_types end) do
-        nil -> :ok
-        index -> {:error, rejection(:forbidden, index, nil)}
-      end
-    end
-  end
-
-  defp check_v2_write_gate(%{kind: :account}, objects, nil) do
-    if Refmd.Federation.Config.v2_writes_enabled?() do
-      :ok
-    else
-      case Enum.find_index(objects, fn {type, _} ->
-             type == ObjectType.scoped_keys_delivery_v2()
-           end) do
-        nil -> :ok
-        index -> {:error, rejection(:forbidden, index, nil)}
-      end
-    end
-  end
-
-  defp check_v2_write_gate(_state, _objects, _origin_server), do: :ok
 
   defp decode(submission) do
     case Codec.decode_submission(submission) do

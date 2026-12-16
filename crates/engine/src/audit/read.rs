@@ -217,14 +217,16 @@ impl Engine {
                     continue;
                 };
                 let generation = entry.tbs.context.audit_generation;
-                let pair = pairs
-                    .entry(generation)
-                    .or_insert_with(|| self.audit_key_pair(workspace, generation).ok().flatten());
+                let pair = pairs.entry(generation).or_insert_with(|| {
+                    self.legacy_audit_key_pair(workspace, generation)
+                        .ok()
+                        .flatten()
+                });
                 let Some(pair) = pair else {
                     log.unreadable += 1;
                     continue;
                 };
-                let Some(item) = open_entry(&context, &entry, pair) else {
+                let Some(item) = open_legacy_entry(&context, &entry, pair) else {
                     log.unreadable += 1;
                     continue;
                 };
@@ -240,12 +242,12 @@ impl Engine {
                 let key_id = entry.tbs.context.audit_key_id;
                 let pair = pairs_v2
                     .entry(key_id)
-                    .or_insert_with(|| self.audit_key_pair_v2(workspace, key_id).ok().flatten());
+                    .or_insert_with(|| self.audit_key_pair(workspace, key_id).ok().flatten());
                 let Some(pair) = pair else {
                     log.unreadable += 1;
                     continue;
                 };
-                let Some(item) = open_entry_v2(view, &entry, pair) else {
+                let Some(item) = open_entry(view, &entry, pair) else {
                     log.unreadable += 1;
                     continue;
                 };
@@ -363,7 +365,7 @@ impl Engine {
 
 /// Opens an audit entry and checks its operation against the signer's
 /// permissions in the state it refers to.
-fn open_entry(
+fn open_legacy_entry(
     context: &Context<'_, refmd_protocol::acceptance::Verified>,
     entry: &AuditEntry,
     pair: &kem::DecapsulationKey,
@@ -388,7 +390,7 @@ fn open_entry(
     })
 }
 
-fn open_entry_v2(
+fn open_entry(
     view: &FederatedWorkspaceView,
     entry: &AuditEntryV2,
     pair: &kem::DecapsulationKey,

@@ -143,8 +143,9 @@ impl AuthorizationDag {
         }
 
         // If any parent is a legacy v1 entry, enforce the one-way upgrade
-        // boundary: ONLY `ReplaceWorkspaceKeyV2(ProtocolUpgrade)` attaching to
-        // the latest known legacy v1 sequence may bridge v1 -> v2.
+        // boundary: ONLY `ReplaceWorkspaceKeyV2(ProtocolUpgrade)` or
+        // `DeleteWorkspace` attaching to the latest known legacy v1 sequence
+        // may bridge v1 -> v2.
         let has_legacy_parent = entry.tbs.parents.iter().any(|p| {
             matches!(
                 self.nodes.get(p).map(|n| n.origin),
@@ -152,18 +153,20 @@ impl AuthorizationDag {
             )
         });
         if has_legacy_parent {
-            let is_upgrade = matches!(
+            let is_legacy_bridge = matches!(
                 &entry.tbs.operation,
                 OperationV2::ReplaceWorkspaceKey(ReplaceWorkspaceKeyV2 {
                     reason: KeyReplacementReasonV2::ProtocolUpgrade,
                     ..
-                })
+                }) | OperationV2::DeleteWorkspace
             );
             let latest_legacy = self
                 .legacy_sequences
                 .last_key_value()
                 .map(|(s, h)| (*s, *h));
-            if !is_upgrade || latest_legacy.is_none_or(|(_, tip)| entry.tbs.parents != vec![tip]) {
+            if !is_legacy_bridge
+                || latest_legacy.is_none_or(|(_, tip)| entry.tbs.parents != vec![tip])
+            {
                 return Err(DagError::DowngradeRejected);
             }
         }
@@ -209,6 +212,14 @@ impl AuthorizationDag {
         self.nodes
             .values()
             .any(|n| matches!(n.origin, NodeOrigin::NativeV2))
+    }
+
+    /// Whether the DAG contains any frozen legacy v1 entry (including a legacy
+    /// v1 workspace root beneath later v2 entries).
+    pub fn has_legacy_v1_entries(&self) -> bool {
+        self.nodes
+            .values()
+            .any(|n| matches!(n.origin, NodeOrigin::LegacyV1 { .. }))
     }
 
     /// Clears the cached frontier resolutions (MUST be called whenever any

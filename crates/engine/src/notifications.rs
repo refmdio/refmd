@@ -8,9 +8,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use refmd_protocol::acceptance::{Context, OpenedComment, Principal, Verified};
 use refmd_protocol::account::AccountRecordBody;
 use refmd_protocol::content::{
-    CommentBody, CommentEvent, CommentEventType, NotificationBody, NotificationContext,
-    NotificationType, notification_excerpt, notification_hash, open_comment_event,
-    open_notification, seal_notification,
+    CommentBody, CommentEvent, CommentEventType, NotificationBody, NotificationType,
+    notification_excerpt, notification_hash, open_comment_event, open_notification,
 };
 use refmd_protocol::federation::{
     FederatedWorkspaceView, NotificationV2, notification_hash_v2, open_comment_event_v2,
@@ -21,7 +20,7 @@ use refmd_protocol::sync::{AnyObject, Object, Submission};
 use refmd_protocol::wire::{Hash, Id, Timestamp, decode, encode};
 use rusqlite::{OptionalExtension, params};
 
-use crate::federation::load_resource_key_v2_in;
+use crate::federation::load_resource_key_in;
 use crate::secrets::{self, name};
 use crate::{Engine, Error, Scope, outbox};
 
@@ -162,7 +161,9 @@ impl Engine {
     ) -> Result<(), Error> {
         let workspace = body.workspace;
         let view = self.workspace(&workspace).ok_or(Error::NoWorkspace)?;
-        let is_v2 = view.is_v2();
+        if !view.is_v2() {
+            return Err(Error::Refused("workspace migration required"));
+        }
         let key = view
             .directory()
             .accounts
@@ -170,35 +171,19 @@ impl Engine {
             .and_then(|log| log.usable_encryption_key())
             .cloned()
             .ok_or(Error::Refused("unknown recipient"))?;
-        let object = if is_v2 {
-            let (keys, signer) = self.content_signer_v2(workspace)?;
-            let notification = refmd_protocol::federation::seal_notification_v2(
-                refmd_protocol::federation::NotificationContextV2 {
-                    workspace,
-                    recipient_account: recipient,
-                    encryption_generation: key.generation,
-                    signer,
-                },
-                body,
-                &key.key,
-                &keys.signing,
-            )?;
-            AnyObject::NotificationV2(notification).to_object()
-        } else {
-            let (keys, signer) = self.content_signer_pub(workspace)?;
-            let notification = seal_notification(
-                NotificationContext {
-                    workspace,
-                    recipient_account: recipient,
-                    encryption_generation: key.generation,
-                    signer,
-                },
-                body,
-                &key.key,
-                &keys.signing,
-            )?;
-            AnyObject::Notification(notification).to_object()
-        };
+        let (keys, signer) = self.content_signer(workspace)?;
+        let notification = refmd_protocol::federation::seal_notification_v2(
+            refmd_protocol::federation::NotificationContextV2 {
+                workspace,
+                recipient_account: recipient,
+                encryption_generation: key.generation,
+                signer,
+            },
+            body,
+            &key.key,
+            &keys.signing,
+        )?;
+        let object = AnyObject::NotificationV2(notification).to_object();
         outbox::queue(
             self.store().connection(),
             Scope::Workspace(workspace),
@@ -693,8 +678,12 @@ impl Engine {
                             if *count >= MAX_PER_SENDER {
                                 continue;
                             }
-                            let post =
-                                self.comment_post(&checking, workspace, body.resource, comment)?;
+                            let post = self.legacy_comment_post(
+                                &checking,
+                                workspace,
+                                body.resource,
+                                comment,
+                            )?;
                             if post.is_none() {
                                 *count += 1;
                             }
@@ -748,7 +737,7 @@ impl Engine {
                     {
                         continue;
                     }
-                    if !self.verify_notification_body_v2(
+                    if !self.verify_notification_body(
                         view,
                         &notification,
                         &body,
@@ -781,7 +770,7 @@ impl Engine {
 
     /// The `post` event of `comment` in `resource`, opened, if this device has
     /// accepted it (key hierarchy, section 6.7).
-    fn comment_post(
+    fn legacy_comment_post(
         &self,
         checking: &Context<'_, Verified>,
         workspace: Id,
@@ -827,7 +816,7 @@ impl Engine {
         Ok(None)
     }
 
-    fn verify_notification_body_v2(
+    fn verify_notification_body(
         &self,
         view: &FederatedWorkspaceView,
         notification: &NotificationV2,
@@ -877,7 +866,7 @@ impl Engine {
                 if *count >= MAX_PER_SENDER {
                     return Ok(false);
                 }
-                let post = self.comment_post_v2(view, workspace, body.resource, comment)?;
+                let post = self.comment_post(view, workspace, body.resource, comment)?;
                 let Some((event_author, comment_body)) = post else {
                     *count += 1;
                     return Ok(false);
@@ -890,7 +879,7 @@ impl Engine {
         }
     }
 
-    fn comment_post_v2(
+    fn comment_post(
         &self,
         view: &FederatedWorkspaceView,
         workspace: Id,
@@ -922,7 +911,7 @@ impl Engine {
             }
             let header = &event.tbs.header;
             let Some(key) =
-                load_resource_key_v2_in(connection, workspace, resource, header.resource_key_id)?
+                load_resource_key_in(connection, workspace, resource, header.resource_key_id)?
             else {
                 continue;
             };

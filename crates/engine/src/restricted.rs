@@ -13,8 +13,8 @@ use refmd_protocol::federation::{
     deliver_scoped_keys_v2, open_scoped_keys_v2, resource_key_id, workspace_key_id,
 };
 use refmd_protocol::keys::{
-    KeyItem, KeyItemType, ResourceVersion, ScopedKeys, ScopedKeysContext, WorkspaceEpoch,
-    deliver_scoped_keys, open_scoped_keys, resource_key_check, workspace_key_check,
+    KeyItem, KeyItemType, ResourceVersion, ScopedKeysContext, WorkspaceEpoch, open_scoped_keys,
+    resource_key_check, workspace_key_check,
 };
 use refmd_protocol::policy::{
     RestrictedEnrollmentDecision, can_change_restricted_scope, can_deliver_scoped_workspace,
@@ -35,42 +35,17 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// What this device delivered to a restricted device's certificate.
-/// Deliveries must name the recipient's valid certificate, so a device
-/// certified again, with another scope or by a full device's revocation,
-/// is delivered everything again under its new certificate.
 fn delivered_setting(device: Id, certificate: Hash) -> String {
-    format!("scoped-keys.{}.{}", hex(&device.0), hex(&certificate.0))
-}
-
-/// The prefix of the records of deliveries to a device, for any of its
-/// certificates.
-fn delivered_prefix(device: Id) -> String {
-    format!("scoped-keys.{}.", hex(&device.0))
-}
-
-fn delivered_setting_v2(device: Id, certificate: Hash) -> String {
     format!("scoped-keys-v2.{}.{}", hex(&device.0), hex(&certificate.0))
 }
 
-fn delivered_prefix_v2(device: Id) -> String {
+fn delivered_prefix(device: Id) -> String {
     format!("scoped-keys-v2.{}.", hex(&device.0))
 }
 
-/// A key item's identity, without the key.
-type ItemName = (u8, Id, u64);
-
 type ItemNameV2 = (u8, Id, Option<Id>, Hash);
 
-fn item_name(item: &KeyItem) -> ItemName {
-    let kind = match item.kind {
-        KeyItemType::WorkspaceKey => 1,
-        KeyItemType::ResourceKey => 2,
-    };
-    (kind, item.id, item.version)
-}
-
-fn item_name_v2(item: &KeyItemV2) -> ItemNameV2 {
+fn item_name(item: &KeyItemV2) -> ItemNameV2 {
     let kind = match item.kind {
         KeyItemType::WorkspaceKey => 1,
         KeyItemType::ResourceKey => 2,
@@ -246,74 +221,8 @@ impl Engine {
         Ok(())
     }
 
-    /// The keys within a restricted device's scope that this device holds.
-    fn keys_in_scope(&self, scope: &[ScopeEntry]) -> Result<Vec<KeyItem>, Error> {
-        let connection = self.store().connection();
-        let mut items = Vec::new();
-        for entry in scope {
-            match entry.resource {
-                None => {
-                    let mut statement = connection
-                        .prepare("SELECT epoch, key FROM workspace_keys WHERE workspace = ?1")?;
-                    let rows = statement.query_map(params![entry.workspace.0.to_vec()], |row| {
-                        Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?))
-                    })?;
-                    for row in rows {
-                        let (epoch, key) = row?;
-                        if let Ok(key) = <[u8; 32]>::try_from(key.as_slice()) {
-                            items.push(KeyItem {
-                                kind: KeyItemType::WorkspaceKey,
-                                id: entry.workspace,
-                                version: epoch as u64,
-                                key: Zeroizing::new(key),
-                            });
-                        }
-                    }
-                }
-                Some(resource) => {
-                    // The resource and what this device knows beneath it.
-                    let documents = self.all_documents(entry.workspace)?;
-                    let mut covered = vec![resource];
-                    let mut index = 0;
-                    while index < covered.len() {
-                        let parent = covered[index];
-                        for document in &documents {
-                            if document.parent == Some(parent)
-                                && !covered.contains(&document.resource)
-                            {
-                                covered.push(document.resource);
-                            }
-                        }
-                        index += 1;
-                    }
-                    let mut statement = connection.prepare(
-                        "SELECT version, key FROM resource_keys WHERE workspace = ?1 AND resource = ?2",
-                    )?;
-                    for resource in covered {
-                        let rows = statement.query_map(
-                            params![entry.workspace.0.to_vec(), resource.0.to_vec()],
-                            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?)),
-                        )?;
-                        for row in rows {
-                            let (version, key) = row?;
-                            if let Ok(key) = <[u8; 32]>::try_from(key.as_slice()) {
-                                items.push(KeyItem {
-                                    kind: KeyItemType::ResourceKey,
-                                    id: resource,
-                                    version: version as u64,
-                                    key: Zeroizing::new(key),
-                                });
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        Ok(items)
-    }
-
     /// The v2 keys within a restricted device's scope that this device holds.
-    fn keys_in_scope_v2(&self, scope: &[ScopeEntry]) -> Result<Vec<KeyItemV2>, Error> {
+    fn keys_in_scope(&self, scope: &[ScopeEntry]) -> Result<Vec<KeyItemV2>, Error> {
         let connection = self.store().connection();
         let mut items = Vec::new();
         for entry in scope {
@@ -397,23 +306,6 @@ impl Engine {
             let DeviceKind::Restricted(scope) = &recipient.kind else {
                 continue;
             };
-            let setting = delivered_setting(recipient.device, recipient_certificate);
-            let mut delivered: BTreeSet<ItemName> = self
-                .device_setting(&setting)?
-                .map(|bytes| {
-                    let (chunks, _) = bytes.as_chunks::<25>();
-                    chunks
-                        .iter()
-                        .map(|chunk| {
-                            let mut id = [0; 16];
-                            id.copy_from_slice(&chunk[1..17]);
-                            let mut version = [0; 8];
-                            version.copy_from_slice(&chunk[17..25]);
-                            (chunk[0], Id(id), u64::from_be_bytes(version))
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
             // Nothing of a forked workspace is delivered (forks.rs), nor of a
             // workspace where this account's role does not permit automation.
             let scope: Vec<ScopeEntry> = scope
@@ -429,58 +321,9 @@ impl Engine {
                 })
                 .cloned()
                 .collect();
-            let items: Vec<KeyItem> = self
-                .keys_in_scope(&scope)?
-                .into_iter()
-                .filter(|item| !delivered.contains(&item_name(item)))
-                .collect();
-            if !items.is_empty() {
-                let context = ScopedKeysContext {
-                    account,
-                    device: recipient.device,
-                    device_certificate: recipient_certificate,
-                };
-                for item in &items {
-                    delivered.insert(item_name(item));
-                }
-                let delivery = deliver_scoped_keys(
-                    context,
-                    &ScopedKeys { items },
-                    &recipient.encryption_key,
-                    certificate,
-                    log.sequence(),
-                    &keys.signing,
-                )?;
-                let mut bytes = Vec::with_capacity(delivered.len() * 25);
-                for (kind, id, version) in &delivered {
-                    bytes.push(*kind);
-                    bytes.extend_from_slice(&id.0);
-                    bytes.extend_from_slice(&version.to_be_bytes());
-                }
-                self.store_mut()
-                    .transaction(|transaction| -> Result<(), Error> {
-                        outbox::queue(
-                            transaction,
-                            Scope::Account(account),
-                            &Submission {
-                                objects: vec![AnyObject::ScopedKeysDelivery(delivery).to_object()],
-                            },
-                            created,
-                        )?;
-                        Ok(())
-                    })?;
-                self.set_device_setting(&setting, Some(&bytes))?;
-                // Records of the device's earlier certificates are no longer
-                // used.
-                self.store().connection().execute(
-                    "DELETE FROM settings WHERE name LIKE ?1 || '%' AND name != ?2",
-                    [delivered_prefix(recipient.device), setting.clone()],
-                )?;
-                queued = true;
-            }
 
-            // Also deliver v2 workspace/resource keys within scope.
-            let setting_v2 = delivered_setting_v2(recipient.device, recipient_certificate);
+            // Deliver v2 workspace/resource keys within scope.
+            let setting_v2 = delivered_setting(recipient.device, recipient_certificate);
             let mut delivered_v2: BTreeSet<ItemNameV2> = self
                 .device_setting(&setting_v2)?
                 .map(|bytes| {
@@ -505,9 +348,9 @@ impl Engine {
                 })
                 .unwrap_or_default();
             let items_v2: Vec<KeyItemV2> = self
-                .keys_in_scope_v2(&scope)?
+                .keys_in_scope(&scope)?
                 .into_iter()
-                .filter(|item| !delivered_v2.contains(&item_name_v2(item)))
+                .filter(|item| !delivered_v2.contains(&item_name(item)))
                 .collect();
             if !items_v2.is_empty() {
                 let context_v2 = ScopedKeysContextV2 {
@@ -516,7 +359,7 @@ impl Engine {
                     device_certificate: recipient_certificate,
                 };
                 for item in &items_v2 {
-                    delivered_v2.insert(item_name_v2(item));
+                    delivered_v2.insert(item_name(item));
                 }
                 let delivery_v2 = deliver_scoped_keys_v2(
                     context_v2,
@@ -559,7 +402,7 @@ impl Engine {
                 self.set_device_setting(&setting_v2, Some(&bytes))?;
                 self.store().connection().execute(
                     "DELETE FROM settings WHERE name LIKE ?1 || '%' AND name != ?2",
-                    [delivered_prefix_v2(recipient.device), setting_v2.clone()],
+                    [delivered_prefix(recipient.device), setting_v2.clone()],
                 )?;
                 queued = true;
             }
@@ -617,7 +460,7 @@ impl Engine {
                         continue;
                     };
                     for item in scoped.items {
-                        if let Some(workspace) = self.store_scoped_key(&item)? {
+                        if let Some(workspace) = self.store_legacy_scoped_key(&item)? {
                             received_in.insert(workspace);
                         }
                     }
@@ -643,7 +486,7 @@ impl Engine {
                         continue;
                     };
                     for item in scoped.items {
-                        if let Some(workspace) = self.store_scoped_key_v2(&item)? {
+                        if let Some(workspace) = self.store_scoped_key(&item)? {
                             received_in.insert(workspace);
                         }
                     }
@@ -703,7 +546,7 @@ impl Engine {
         Ok(())
     }
 
-    fn store_scoped_key(&self, item: &KeyItem) -> Result<Option<Id>, Error> {
+    fn store_legacy_scoped_key(&self, item: &KeyItem) -> Result<Option<Id>, Error> {
         let connection = self.store().connection();
         match item.kind {
             KeyItemType::WorkspaceKey => {
@@ -769,7 +612,7 @@ impl Engine {
         }
     }
 
-    fn store_scoped_key_v2(&self, item: &KeyItemV2) -> Result<Option<Id>, Error> {
+    fn store_scoped_key(&self, item: &KeyItemV2) -> Result<Option<Id>, Error> {
         let workspace = item.workspace;
         let Some(view) = self.workspace(&workspace) else {
             return Ok(None);
@@ -835,7 +678,7 @@ impl Engine {
                 if resource_key_id(&id_ctx, &item.key) != item.key_id {
                     return Ok(None);
                 }
-                if crate::federation::load_resource_key_v2_in(
+                if crate::federation::load_resource_key_in(
                     connection,
                     workspace,
                     resource,
@@ -845,7 +688,7 @@ impl Engine {
                 {
                     return Ok(None);
                 }
-                crate::federation::store_resource_key_v2_in(
+                crate::federation::store_resource_key_in(
                     connection,
                     workspace,
                     resource,

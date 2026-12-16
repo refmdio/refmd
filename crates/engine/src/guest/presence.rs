@@ -19,55 +19,37 @@ impl GuestEngine {
         generations: &mut crate::presence::Generations,
     ) -> Result<Vec<u8>, Error> {
         let view = self.view.as_ref().ok_or(Error::NoWorkspace)?;
-        let name = crate::presence::presence_name(self.display_name()?);
-        if view.is_v2() {
-            let (rk_id, key) = self.current_key_v2(resource)?;
-            let connection = self.store.connection();
-            let text =
-                document::load(connection, self.workspace, resource, &self.certificate_hash)?;
-            let state = crate::presence::PresenceState {
-                sent,
-                anchor: text.cursor_at(anchor).unwrap_or_default(),
-                head: text.cursor_at(head).unwrap_or_default(),
-                name,
-            };
-            let mut base = b"presence-v2:".to_vec();
-            base.extend_from_slice(&self.workspace.0);
-            base.extend_from_slice(&resource.0);
-            base.extend_from_slice(&rk_id.0);
-            let generation = counters::reserve(connection, &base, aead::PRESENCE_V2.as_str(), 1)?;
-            let msg = seal_presence_v2(
-                PresenceContextV2 {
-                    workspace: self.workspace,
-                    resource,
-                    resource_key_id: rk_id,
-                },
-                &encode(&state),
-                &key,
-                &self.certificate_hash,
-                generation,
-            )?;
-            return Ok(encode(&msg));
+        if !view.is_v2() {
+            return Err(Error::Refused("workspace migration required"));
         }
-        let sequence = view
-            .frozen_legacy_v1()
-            .ok_or(Error::NoWorkspace)?
-            .log()
-            .current()
-            .sequence();
-        let (version, key) = self.current_key(resource, sequence)?;
-        crate::presence::seal_presence_message(
-            self.store.connection(),
-            self.workspace,
-            resource,
-            version,
+        let _ = generations;
+        let name = crate::presence::presence_name(self.display_name()?);
+        let (rk_id, key) = self.current_key(resource)?;
+        let connection = self.store.connection();
+        let text = document::load(connection, self.workspace, resource, &self.certificate_hash)?;
+        let state = crate::presence::PresenceState {
+            sent,
+            anchor: text.cursor_at(anchor).unwrap_or_default(),
+            head: text.cursor_at(head).unwrap_or_default(),
+            name,
+        };
+        let mut base = b"presence-v2:".to_vec();
+        base.extend_from_slice(&self.workspace.0);
+        base.extend_from_slice(&resource.0);
+        base.extend_from_slice(&rk_id.0);
+        let generation = counters::reserve(connection, &base, aead::PRESENCE_V2.as_str(), 1)?;
+        let msg = seal_presence_v2(
+            PresenceContextV2 {
+                workspace: self.workspace,
+                resource,
+                resource_key_id: rk_id,
+            },
+            &encode(&state),
             &key,
             &self.certificate_hash,
-            (anchor, head),
-            sent,
-            name,
-            generations,
-        )
+            generation,
+        )?;
+        Ok(encode(&msg))
     }
 
     /// Opens an encoded `PresenceMessage` or `PresenceMessageV2` from another
@@ -89,7 +71,7 @@ impl GuestEngine {
             {
                 return Err(Error::Refused("presence"));
             }
-            let key = crate::federation::load_resource_key_v2_in(
+            let key = crate::federation::load_resource_key_in(
                 self.store.connection(),
                 self.workspace,
                 resource,

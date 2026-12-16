@@ -17,13 +17,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use refmd_protocol::acceptance::{Context, Principal};
 use refmd_protocol::account::{AccountRecord, AccountRecordBody};
-use refmd_protocol::authorization::{
-    AuthorizationEntry, AuthorizationEntryContent, KeyReplacementReason, Operation, Permission,
-    SetAuditKey, WorkspaceState, authorization_entry_hash,
-};
-use refmd_protocol::content::{
-    AuditContext, AuditEntry, AuditOperation, AuditRecord, open_audit_entry, seal_audit_entry,
-};
+use refmd_protocol::authorization::{KeyReplacementReason, Operation, Permission};
+use refmd_protocol::content::{AuditEntry, AuditOperation, AuditRecord, open_audit_entry};
 use refmd_protocol::federation::{
     AuditContextV2, AuditEntryV2, AuditKeyContextV2, AuditKeyDeliveryV2, AuditKeyIdContext,
     AuthorizationEntryContentV2, AuthorizationEntryV2, AuthorizationRefV2, FederatedWorkspaceView,
@@ -31,15 +26,13 @@ use refmd_protocol::federation::{
     audit_key_id, authorization_entry_hash_v2, deliver_audit_key_v2, open_audit_entry_v2,
     open_audit_key_v2, seal_audit_entry_v2,
 };
-use refmd_protocol::keys::{AuditKeyContext, AuditKeyDelivery, deliver_audit_key, open_audit_key};
+use refmd_protocol::keys::open_audit_key;
 use refmd_protocol::suite::hash::sha384;
 use refmd_protocol::suite::{KemSuite, kem};
 use refmd_protocol::sync::{AnyObject, Object, Submission};
 use refmd_protocol::wire::label::signature as label;
 use refmd_protocol::wire::ops::signed;
-use refmd_protocol::wire::{
-    AuthorizationRef, Hash, Id, KemPublicKey, Signer, Timestamp, decode, encode,
-};
+use refmd_protocol::wire::{Hash, Id, KemPublicKey, Timestamp, decode, encode};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::engine::Status;
@@ -145,7 +138,7 @@ pub struct AuditLog {
 }
 
 /// The name of the secret holding the seed of an audit key pair.
-fn seed_name(workspace: Id, generation: u32) -> String {
+fn legacy_seed_name(workspace: Id, generation: u32) -> String {
     let hex: String = workspace
         .0
         .iter()
@@ -154,7 +147,7 @@ fn seed_name(workspace: Id, generation: u32) -> String {
     format!("audit.{hex}.{generation}")
 }
 
-fn seed_name_v2(workspace: Id, key_id: Hash) -> String {
+fn seed_name(workspace: Id, key_id: Hash) -> String {
     let ws: String = workspace.0.iter().map(|b| format!("{b:02x}")).collect();
     let kid: String = key_id.0[..16].iter().map(|b| format!("{b:02x}")).collect();
     format!("audit_v2.{ws}.{kid}")
@@ -190,20 +183,6 @@ fn workspace_objects(
     Ok(objects)
 }
 
-/// The accounts holding `view_audit` in a state.
-fn holders(state: &WorkspaceState) -> Vec<Id> {
-    state
-        .members()
-        .keys()
-        .filter(|account| {
-            state
-                .member_permissions(account)
-                .is_some_and(|permissions| permissions.contains(Permission::ViewAudit))
-        })
-        .copied()
-        .collect()
-}
-
 mod keys;
 mod read;
 #[cfg(test)]
@@ -237,58 +216,9 @@ impl Engine {
         let Some(view) = self.workspace(&workspace) else {
             return Ok(false);
         };
-        if view.is_v2() {
-            return self.record_audit_v2(workspace, view, operation, resource, created);
-        }
-        let Some(legacy) = view.legacy_v1_active() else {
-            return Ok(false);
-        };
-        let state = legacy.log().current();
-        if state.audit_key_pending() {
+        if !view.is_v2() {
             return Ok(false);
         }
-        let Some((generation, key)) = state.audit_key() else {
-            return Ok(false);
-        };
-        let connection = self.store().connection();
-        if !self.check_rename_window(connection, workspace, resource, operation, created)? {
-            return Ok(false);
-        }
-        self.remember_title(workspace, resource)?;
-        let (keys, signer) = self.content_signer_pub(workspace)?;
-        let entry = seal_audit_entry(
-            AuditContext {
-                workspace,
-                audit_generation: generation,
-                signer,
-            },
-            &AuditRecord {
-                operation,
-                resource,
-                time: created,
-            },
-            key,
-            &keys.signing,
-        )?;
-        outbox::queue(
-            self.store().connection(),
-            Scope::Workspace(workspace),
-            &Submission {
-                objects: vec![AnyObject::AuditEntry(entry).to_object()],
-            },
-            created,
-        )?;
-        Ok(true)
-    }
-
-    fn record_audit_v2(
-        &self,
-        workspace: Id,
-        view: &FederatedWorkspaceView,
-        operation: AuditOperation,
-        resource: Id,
-        created: Timestamp,
-    ) -> Result<bool, Error> {
         let state = view.current_state();
         if state.audit_pending {
             return Ok(false);
@@ -304,7 +234,7 @@ impl Engine {
             return Ok(false);
         }
         self.remember_title(workspace, resource)?;
-        let (keys, signer) = self.content_signer_v2(workspace)?;
+        let (keys, signer) = self.content_signer(workspace)?;
         let entry = seal_audit_entry_v2(
             AuditContextV2 {
                 workspace,
@@ -373,25 +303,14 @@ impl Engine {
         let Some(view) = self.workspace(&workspace) else {
             return Ok(false);
         };
-        if view.is_v2() {
-            if self.queued_audit_key_v2(workspace)? {
-                return Ok(false);
-            }
-            let state = view.current_state();
-            if state.active_audit_keys.is_empty() || state.audit_pending {
-                self.record_audit_key_v2(workspace, created)?;
-                return Ok(true);
-            }
-            return self.deliver_audit_key_to_holders_v2(workspace, created);
+        if !view.is_v2() {
+            return Ok(false);
         }
         if self.queued_audit_key(workspace)? {
             return Ok(false);
         }
-        let Some(legacy) = view.legacy_v1_active() else {
-            return Ok(false);
-        };
-        let state = legacy.log().current();
-        if state.audit_key().is_none() || state.audit_key_pending() {
+        let state = view.current_state();
+        if state.active_audit_keys.is_empty() || state.audit_pending {
             self.record_audit_key(workspace, created)?;
             return Ok(true);
         }

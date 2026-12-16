@@ -12,12 +12,6 @@ defmodule Refmd.Federation.Config do
     Keyword.get(cfg(), :enabled, false) == true
   end
 
-  @doc "Whether local v2 DAG writes are enabled (supports two-stage v1->v2 rollout)."
-  @spec v2_writes_enabled?() :: boolean()
-  def v2_writes_enabled? do
-    Keyword.get(cfg(), :v2_writes_enabled, false) == true
-  end
-
   @doc "The canonical logical server name of this homeserver (e.g. `refmd.io`)."
   @spec server_name() :: String.t()
   def server_name do
@@ -69,17 +63,10 @@ defmodule Refmd.Federation.Config do
   @doc "Protocol capabilities advertised to clients on `GET /api/server`."
   @spec capabilities() :: [String.t()]
   def capabilities do
-    base =
-      if v2_writes_enabled?() do
-        ["dag_v2"]
-      else
-        ["dag_v2_read"]
-      end
-
     if enabled?() do
-      base ++ ["federation_v1", "presence_v2"]
+      ["dag_v2", "federation_v1", "presence_v2"]
     else
-      base
+      ["dag_v2"]
     end
   end
 

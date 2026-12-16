@@ -1,14 +1,11 @@
 //! Workspace settings: the name and the retention periods, which the
 //! server bounds (sync, section 2.2).
 
-use refmd_protocol::authorization::{EncryptedMetadata, PrivateSettings, WorkspaceSettings};
-use refmd_protocol::keys::{WorkspaceEpoch, workspace_metadata_key};
-use refmd_protocol::wire::label::aead;
-use refmd_protocol::wire::ops::encrypt;
+use refmd_protocol::authorization::PrivateSettings;
 use refmd_protocol::wire::{Id, Timestamp, decode, encode};
 use rusqlite::params;
 
-use crate::{Engine, Error, Intent, counters};
+use crate::{Engine, Error, Intent};
 
 /// The range of a retention period in days, and its default.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -249,60 +246,6 @@ impl Engine {
         let history = u32::from_be_bytes(stored[4..8].try_into().expect("four bytes"));
         let private = decode::<PrivateSettings>(&stored[8..])?;
         Ok((trash, history, private))
-    }
-
-    /// The settings operation of the change this device stored, encrypted
-    /// for the latest epoch.
-    pub(crate) fn settings_operation(&self, workspace: Id) -> Result<WorkspaceSettings, Error> {
-        let (trash, history, private) = self.pending_settings_raw(workspace)?;
-        Ok(WorkspaceSettings {
-            trash_retention_days: trash,
-            history_retention_days: history,
-            private_settings: self.encrypt_workspace_metadata(workspace, &encode(&private))?,
-        })
-    }
-
-    /// Encrypts workspace metadata under the metadata key of the latest
-    /// epoch, as this device.
-    pub(crate) fn encrypt_workspace_metadata(
-        &self,
-        workspace: Id,
-        plaintext: &[u8],
-    ) -> Result<EncryptedMetadata, Error> {
-        let (_, certificate, _, _) = self.identity()?;
-        let epoch = self
-            .workspace(&workspace)
-            .ok_or(Error::NoWorkspace)?
-            .legacy_v1_active()
-            .ok_or(Error::Refused("legacy v1 only"))?
-            .log()
-            .current()
-            .epoch();
-        let key = self
-            .workspace_key(workspace, epoch)?
-            .ok_or(Error::NoWorkspace)?;
-        let context = WorkspaceEpoch { workspace, epoch };
-        let metadata_key = workspace_metadata_key(&key, &context)?;
-        let mut base = b"workspace-metadata:".to_vec();
-        base.extend_from_slice(&workspace.0);
-        base.extend_from_slice(&epoch.to_be_bytes());
-        let generation = counters::reserve(
-            self.store().connection(),
-            &base,
-            aead::WORKSPACE_METADATA.as_str(),
-            1,
-        )?;
-        Ok(EncryptedMetadata {
-            epoch,
-            ciphertext: encrypt(
-                metadata_key.as_slice(),
-                aead::WORKSPACE_METADATA,
-                &context,
-                plaintext,
-                &certificate,
-                generation,
-            )?,
-        })
     }
 }
 

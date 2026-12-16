@@ -22,6 +22,7 @@ pub mod guest;
 mod history;
 mod invitations;
 pub mod keystore;
+mod legacy_migration;
 mod links;
 pub mod members;
 mod names;
@@ -50,7 +51,6 @@ mod sync_driver;
 pub mod testing;
 pub mod transfer;
 mod tree;
-mod v2;
 #[cfg(any(target_arch = "wasm32", test))]
 pub mod web;
 

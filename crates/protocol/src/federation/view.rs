@@ -169,6 +169,12 @@ impl FederatedWorkspaceView {
         self.dag.has_v2_entries()
     }
 
+    /// Whether this workspace still contains any legacy v1 authorization
+    /// entries (either pure legacy v1 or upgraded-in-place v1+v2).
+    pub fn has_legacy_v1_entries(&self) -> bool {
+        self.dag.has_legacy_v1_entries()
+    }
+
     /// Read-only access to the frozen legacy v1 view (if this workspace began
     /// in v1). Remains available after `ProtocolUpgrade` strictly for verifying
     /// and reading historical pre-upgrade v1 objects; new v1 writes are always
@@ -618,12 +624,13 @@ impl FederatedWorkspaceView {
         // While still in legacy v1 mode:
         // - v1 objects are validated through the frozen v1 shim and mirrored into the DAG.
         // - ONLY `AuthorizationEntryV2(ReplaceWorkspaceKeyV2 { reason: ProtocolUpgrade })`
-        //   may cross the one-way upgrade ratchet; all other v2 objects are rejected.
+        //   or `AuthorizationEntryV2(DeleteWorkspace)` may cross the one-way
+        //   ratchet; all other v2 objects are rejected.
         if !self.is_v2() {
             if !object.object_type.is_v2() {
                 return self.admit_legacy_v1(object, &parsed);
             }
-            let is_upgrade = matches!(
+            let is_legacy_bridge = matches!(
                 &parsed,
                 AnyObject::AuthorizationEntryV2(entry)
                     if matches!(
@@ -631,10 +638,10 @@ impl FederatedWorkspaceView {
                         OperationV2::ReplaceWorkspaceKey(ReplaceWorkspaceKeyV2 {
                             reason: KeyReplacementReasonV2::ProtocolUpgrade,
                             ..
-                        })
+                        }) | OperationV2::DeleteWorkspace
                     )
             );
-            if !is_upgrade {
+            if !is_legacy_bridge {
                 return Err(Rejection::Invalid);
             }
         }
@@ -1042,18 +1049,16 @@ impl FederatedWorkspaceView {
                 if signer.account_sequence < min_seq {
                     return Err(Rejection::Forbidden);
                 }
-                // Device MUST be certified at `signer.account_sequence` AND still
-                // active (not revoked) in the latest AccountLog.
-                if log
+                // Device MUST have been valid at `signer.account_sequence`.
+                // Historical objects authored before a device was later
+                // re-certified (certification key rotation) or revoked remain
+                // admissible when replaying history, while post-revocation
+                // entries are blocked by causal `account_sequence` monotonicity
+                // (`min_seq`) and rotated keys.
+                let cert = log
                     .certificate_at(&signer.certificate, signer.account_sequence)
-                    .is_none()
-                {
-                    return Err(Rejection::Forbidden);
-                }
-                let active_cert = log
-                    .valid_certificate(&signer.certificate)
                     .ok_or(Rejection::Forbidden)?;
-                matched = Some((*member_id, active_cert.clone()));
+                matched = Some((*member_id, cert.clone()));
                 break;
             }
         }
@@ -1319,6 +1324,7 @@ impl FederatedWorkspaceView {
         }
         verify_signed(&sender_cert.signing_key, sig_label::LINK_KEY_V2, record)
             .map_err(|_| Rejection::Invalid)?;
+        let mut to_wrap = Vec::new();
         for item in &content.items {
             let hist_p = state
                 .effective_permissions_for(&account, &sender_cert.kind, Some(item.resource))
@@ -1331,11 +1337,21 @@ impl FederatedWorkspaceView {
             if !perms.contains(Permission::Share) && !perms.contains(Permission::ManageSharing) {
                 return Err(Rejection::Forbidden);
             }
-            let dag = self.resource_dags.entry(item.resource).or_default();
-            if !dag.contains_valid(&item.resource_key_id) {
-                return Err(Rejection::Pending);
+            match self.resource_dags.get(&item.resource) {
+                Some(dag) if dag.contains_valid(&item.resource_key_id) => {
+                    to_wrap.push((item.resource, item.resource_key_id));
+                }
+                None if self.excerpts => {}
+                _ => return Err(Rejection::Pending),
             }
-            dag.record_link_wrap(item.resource_key_id, content.link);
+        }
+        if to_wrap.is_empty() {
+            return Err(Rejection::Pending);
+        }
+        for (resource, key_id) in to_wrap {
+            if let Some(dag) = self.resource_dags.get_mut(&resource) {
+                dag.record_link_wrap(key_id, content.link);
+            }
         }
         Ok(())
     }

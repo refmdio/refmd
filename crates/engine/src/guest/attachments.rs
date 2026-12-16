@@ -54,28 +54,16 @@ impl GuestEngine {
             return Err(Error::Refused("too_large"));
         }
         let workspace = self.workspace;
-        if self.view.as_ref().is_some_and(|v| v.is_v2()) {
-            let signer = self.signer_v2()?;
-            let (rk_id, key) = self.current_key_v2(resource)?;
-            return crate::attachments::seal_and_store_attachment_v2(
-                &mut self.store,
-                workspace,
-                resource,
-                rk_id,
-                &key,
-                signer,
-                &self.signing,
-                data,
-                created,
-            );
+        if !self.view.as_ref().is_some_and(|v| v.is_v2()) {
+            return Err(Error::Refused("workspace migration required"));
         }
         let signer = self.signer()?;
-        let (version, key) = self.current_key(resource, signer.authorization.sequence)?;
+        let (rk_id, key) = self.current_key(resource)?;
         crate::attachments::seal_and_store_attachment(
             &mut self.store,
             workspace,
             resource,
-            version,
+            rk_id,
             &key,
             signer,
             &self.signing,
