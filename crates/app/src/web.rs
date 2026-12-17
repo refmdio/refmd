@@ -124,6 +124,8 @@ pub struct WebShell {
     fonts_ready: bool,
     /// The plugins of the page, started with the first workbench.
     plugins: Option<Rc<plugins::WebPlugins>>,
+    /// Active plugin block renderers shared with the current workbench.
+    renderers: Option<std::sync::Arc<plugins::WebRenderers>>,
     /// The display name entered when creating a new account.
     display_name: Entity<InputState>,
     /// The optional federated handle localpart entered when creating a new account.
@@ -159,6 +161,7 @@ pub struct WebShell {
     _plugin_tasks: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
     _popstate: Option<PopstateHandler>,
+    _storage_sync: Option<PopstateHandler>,
     _file_drop: Option<FileDropHandler>,
     /// True while the user is dragging files from the OS over the browser tab.
     file_dragging: bool,
@@ -223,6 +226,7 @@ impl WebShell {
             persistence_requested: false,
             fonts_ready: false,
             plugins: None,
+            renderers: None,
             display_name,
             handle,
             handle_availability: HandleAvailability::Idle,
@@ -241,6 +245,7 @@ impl WebShell {
             _plugin_tasks: None,
             _subscriptions: Vec::new(),
             _popstate: None,
+            _storage_sync: None,
             _file_drop: None,
             file_dragging: false,
         };
@@ -562,9 +567,41 @@ impl WebShell {
         self._subscriptions.clear();
         self._plugin_tasks = None;
         self.plugins = None;
+        self.renderers = None;
+        if let Some((old_closure, _)) = self._storage_sync.take()
+            && let Some(browser) = web_sys::window()
+        {
+            use wasm_bindgen::JsCast as _;
+            let _ = browser.remove_event_listener_with_callback(
+                "storage",
+                old_closure.as_ref().unchecked_ref(),
+            );
+        }
         crate::web_backend::set_rendered_languages(Vec::new());
         crate::shared::workbench::clear_session_globals(window, cx);
         account
+    }
+
+    pub(super) fn reload_plugins_into(
+        &mut self,
+        workbench: &Entity<Workbench<Backend>>,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(bridge), Some(plugins), Some(renderers)) =
+            (self.bridge(), self.plugins.clone(), self.renderers.clone())
+        else {
+            return;
+        };
+        let loaded = plugins.reload_state(bridge);
+        let workbench = workbench.downgrade();
+        self._tasks.push(cx.spawn(async move |_, cx| {
+            loaded.await;
+            renderers.follow(&plugins);
+            crate::web_backend::set_rendered_languages(renderers.languages());
+            let _ = workbench.update(cx, |workbench, cx| {
+                workbench.plugin_state_restored(cx);
+            });
+        }));
     }
 
     /// Starts over with a new account for the signed-in user, who lost every
@@ -842,6 +879,7 @@ impl WebShell {
             }));
         }
         let renderers = plugins::WebRenderers::start(&plugins, cx);
+        self.renderers = Some(renderers.clone());
         // Background tasks run while the workbench is open.
         self._plugin_tasks = Some(plugins.run_tasks(cx));
         let loaded_plugins = bridge.map(|bridge| {
@@ -863,6 +901,7 @@ impl WebShell {
         let initial_handle = self.pending_handle.take();
         let initial_route =
             crate::shared::workbench::AppRoute::from_path(&bridge::current_pathname());
+        let shared_capture = bridge::take_shared_capture();
         let view = cx.new(|cx| {
             let mut workbench = Workbench::new(backend.clone(), window, cx);
             if let Some(mode) = initial_open_mode {
@@ -871,7 +910,9 @@ impl WebShell {
             if let Some(handle) = initial_handle {
                 workbench.set_pending_handle(handle, window, cx);
             }
-            if let Some(doc) = initial_document {
+            if let Some((title, body)) = shared_capture {
+                workbench.open_shared_capture(title, body, window, cx);
+            } else if let Some(doc) = initial_document {
                 workbench.open_initial_document(doc, window, cx);
             } else if let Some(route) = initial_route {
                 workbench.set_initial_route(route, window, cx);
@@ -908,6 +949,7 @@ impl WebShell {
             });
         self._subscriptions = vec![subscription];
         self.install_popstate(view.clone(), window, cx);
+        self.install_storage_sync(view.clone(), window, cx);
         self.install_file_drop(view.clone(), window, cx);
         self.screen = Screen::Workbench(view, backend.clone());
         if let Some(prompts) = self.pending_enrollment_prompts.take() {
@@ -949,6 +991,7 @@ impl WebShell {
             .get_or_insert_with(plugins::WebPlugins::new)
             .clone();
         let renderers = plugins::WebRenderers::start(&plugins, cx);
+        self.renderers = Some(renderers.clone());
         let languages = renderers.languages();
         backend.set_plugins(plugins, renderers, languages);
         let view = cx.new(|cx| {
@@ -1156,8 +1199,19 @@ impl WebShell {
             return;
         }
         // The shared workbench shows the rest, signing in again included.
-        if let Screen::Workbench(_, backend) = &self.screen {
+        if let Screen::Workbench(view, backend) = &self.screen {
+            let reload_plugins = matches!(
+                &message,
+                WorkerMessage::Changed {
+                    account_messages: true,
+                    ..
+                }
+            );
+            let view = view.clone();
             backend.report(message);
+            if reload_plugins {
+                self.reload_plugins_into(&view, cx);
+            }
         }
     }
 }

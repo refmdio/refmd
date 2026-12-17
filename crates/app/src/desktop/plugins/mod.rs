@@ -129,6 +129,24 @@ impl std::ops::Deref for PluginManager {
     }
 }
 
+/// Disk cache directory for compiled Wasmtime plugin modules on desktop.
+pub(crate) fn wasmtime_cache_dir() -> Option<std::path::PathBuf> {
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(std::path::PathBuf::from)?;
+    #[cfg(target_os = "windows")]
+    let base = std::env::var_os("LOCALAPPDATA")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| home.join(".cache"));
+    #[cfg(not(target_os = "windows"))]
+    let base = std::env::var_os("XDG_CACHE_HOME")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| home.join(".cache"));
+    let dir = base.join("refmd").join("wasmtime-plugins");
+    std::fs::create_dir_all(&dir).ok()?;
+    Some(dir)
+}
+
 impl PluginManager {
     /// Reads the installed plugins: the official ones this build has, and
     /// those installed from files.
@@ -244,7 +262,8 @@ impl PluginManager {
         if let Some(runtime) = self.runtime.borrow().as_ref() {
             return Ok(runtime.clone());
         }
-        let runtime = Arc::new(Runtime::new()?);
+        let cache = wasmtime_cache_dir();
+        let runtime = Arc::new(Runtime::with_cache(cache.as_deref()).or_else(|_| Runtime::new())?);
         *self.runtime.borrow_mut() = Some(runtime.clone());
         Ok(runtime)
     }

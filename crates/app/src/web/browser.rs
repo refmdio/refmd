@@ -70,6 +70,76 @@ impl WebShell {
         self._popstate = Some((closure, task));
     }
 
+    /// Listens to cross-tab `localStorage` changes so theme, language,
+    /// temporary notes, and plugin state changes made in one browser tab apply
+    /// live in all other open tabs.
+    pub(super) fn install_storage_sync(
+        &mut self,
+        workbench: Entity<Workbench<WebBackend<Bridge>>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use futures::StreamExt as _;
+        use wasm_bindgen::JsCast as _;
+        if let Some((old_closure, _)) = self._storage_sync.take()
+            && let Some(browser) = web_sys::window()
+        {
+            let _ = browser.remove_event_listener_with_callback(
+                "storage",
+                old_closure.as_ref().unchecked_ref(),
+            );
+        }
+        let Some(browser) = web_sys::window() else {
+            return;
+        };
+        let (tx, mut rx) = futures::channel::mpsc::unbounded::<String>();
+        let closure = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::Event)>::new(
+            move |event: web_sys::Event| {
+                if let Ok(key) =
+                    js_sys::Reflect::get(&event, &wasm_bindgen::JsValue::from_str("key"))
+                    && let Some(key) = key.as_string()
+                {
+                    let _ = tx.unbounded_send(key);
+                }
+            },
+        );
+        if browser
+            .add_event_listener_with_callback("storage", closure.as_ref().unchecked_ref())
+            .is_err()
+        {
+            return;
+        }
+        let task = cx.spawn_in(window, async move |this, cx| {
+            while let Some(key) = rx.next().await {
+                if this
+                    .update_in(cx, |this, window, cx| {
+                        if key == "refmd.language" {
+                            let before = crate::i18n::current();
+                            apply_language();
+                            let after = crate::i18n::current();
+                            if after != before {
+                                fonts::interface_language_changed(after, cx);
+                                cx.refresh_windows();
+                            }
+                        } else if key == "refmd.sync.scratch" {
+                            workbench.update(cx, |wb, cx| wb.reload_scratch(cx));
+                        } else if key == plugins::PLUGIN_SYNC_KEY {
+                            this.reload_plugins_into(&workbench, cx);
+                        } else if let Some(account) = this.active_account.clone()
+                            && key.starts_with(&format!("refmd.appearance.{account}."))
+                        {
+                            appearance::activate_account(&account, window, cx);
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        self._storage_sync = Some((closure, task));
+    }
+
     pub(super) fn install_file_drop(
         &mut self,
         workbench: Entity<Workbench<WebBackend<Bridge>>>,

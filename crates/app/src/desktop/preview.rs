@@ -132,9 +132,15 @@ impl Renderers {
                                 Some((plugin_id, module_bytes)) => {
                                     let rt = match &runtime {
                                         Some(rt) => Ok(rt.clone()),
-                                        None => Runtime::new().map(Arc::new).inspect(|rt| {
-                                            runtime = Some(rt.clone());
-                                        }),
+                                        None => {
+                                            let cache = super::plugins::wasmtime_cache_dir();
+                                            Runtime::with_cache(cache.as_deref())
+                                                .or_else(|_| Runtime::new())
+                                                .map(Arc::new)
+                                                .inspect(|rt| {
+                                                    runtime = Some(rt.clone());
+                                                })
+                                        }
                                     };
                                     match rt {
                                         Ok(rt) => render_with_plugin(

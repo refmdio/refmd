@@ -71,30 +71,159 @@ struct WebStore {
 }
 
 impl WebStore {
-    fn send(&self, call: refmd_web_api::Call) {
+    fn send(&self, call: refmd_web_api::Call, notify_tabs: bool) {
         if let Some(bridge) = self.bridge.borrow().clone() {
             let reply = bridge.call(call);
             wasm_bindgen_futures::spawn_local(async move {
-                if let Err(error) = reply.await {
-                    web_sys::console::warn_1(&format!("couldn't keep a plugin: {error}").into());
+                match reply.await {
+                    Ok(_) if notify_tabs => notify_other_tabs_plugin_changed(),
+                    Ok(_) => {}
+                    Err(error) => {
+                        web_sys::console::warn_1(
+                            &format!("couldn't keep a plugin: {error}").into(),
+                        );
+                    }
                 }
             });
         }
     }
 }
 
+/// Local-storage key touched whenever plugin state is persisted so other
+/// open browser tabs immediately reload plugin state from the engine worker.
+pub(super) const PLUGIN_SYNC_KEY: &str = "refmd.sync.plugins";
+
+fn notify_other_tabs_plugin_changed() {
+    if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
+        let _ = storage.set_item(PLUGIN_SYNC_KEY, &js_sys::Date::now().to_string());
+    }
+}
+
+fn task_last_run_key(plugin: &str, task: &str) -> String {
+    format!("refmd.plugin_task_run.{plugin}.{task}")
+}
+
+fn task_recently_ran_in_any_tab(plugin: &str, task: &str, interval_ms: f64, now_ms: f64) -> bool {
+    let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) else {
+        return false;
+    };
+    let Ok(Some(raw)) = storage.get_item(&task_last_run_key(plugin, task)) else {
+        return false;
+    };
+    let Ok(last_ms) = raw.parse::<f64>() else {
+        return false;
+    };
+    now_ms >= last_ms && (now_ms - last_ms) < interval_ms * 0.9
+}
+
+fn record_task_ran(plugin: &str, task: &str, now_ms: f64) {
+    if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
+        let _ = storage.set_item(&task_last_run_key(plugin, task), &now_ms.to_string());
+    }
+}
+
+fn clear_task_run_timestamps() {
+    let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) else {
+        return;
+    };
+    let len = storage.length().unwrap_or(0);
+    let mut keys = Vec::new();
+    for i in 0..len {
+        if let Ok(Some(k)) = storage.key(i)
+            && k.starts_with("refmd.plugin_task_run.")
+        {
+            keys.push(k);
+        }
+    }
+    for k in keys {
+        let _ = storage.remove_item(&k);
+    }
+}
+
+/// Runs `work` exclusively across all tabs of this origin using the Web Locks
+/// API (`navigator.locks.request(name, { ifAvailable: true }, ...)`) when
+/// available; if another tab already holds the lock, skips `work`.
+///
+/// The JS callback cleans itself up inside a shared `Rc<RefCell<Option<Closure>>>`
+/// so cancelling the Rust future (e.g. on sign-out) never drops a Closure while
+/// LockManager still holds a reference to it.
+async fn run_under_web_lock<F>(name: &str, work: F)
+where
+    F: std::future::Future<Output = ()> + 'static,
+{
+    let locks = web_sys::window()
+        .and_then(|w| Reflect::get(&w.navigator(), &JsValue::from_str("locks")).ok())
+        .filter(|v| !v.is_undefined() && !v.is_null());
+    let Some(locks) = locks else {
+        work.await;
+        return;
+    };
+    let Ok(request_fn) = Reflect::get(&locks, &JsValue::from_str("request"))
+        .and_then(|v| v.dyn_into::<js_sys::Function>())
+    else {
+        work.await;
+        return;
+    };
+    let options = Object::new();
+    let _ = Reflect::set(
+        &options,
+        &JsValue::from_str("ifAvailable"),
+        &JsValue::from_bool(true),
+    );
+    type LockCallbackSlot = Rc<RefCell<Option<Closure<dyn FnMut(JsValue) -> JsValue>>>>;
+    let work_cell = Rc::new(RefCell::new(Some(work)));
+    let cb_work = work_cell.clone();
+    let holder: LockCallbackSlot = Rc::new(RefCell::new(None));
+    let holder_for_cb = holder.clone();
+    let callback = Closure::<dyn FnMut(JsValue) -> JsValue>::new(move |lock: JsValue| -> JsValue {
+        // Defer dropping this Closure until after returning to JS.
+        let self_drop = holder_for_cb.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            let _ = self_drop.borrow_mut().take();
+        });
+        if lock.is_null() || lock.is_undefined() {
+            return JsValue::UNDEFINED;
+        }
+        if let Some(fut) = cb_work.borrow_mut().take() {
+            wasm_bindgen_futures::future_to_promise(async move {
+                fut.await;
+                Ok(JsValue::UNDEFINED)
+            })
+            .into()
+        } else {
+            JsValue::UNDEFINED
+        }
+    });
+    let js_fn: JsValue = callback.as_ref().clone();
+    *holder.borrow_mut() = Some(callback);
+    let promise = request_fn.call3(&locks, &JsValue::from_str(name), &options.into(), &js_fn);
+    if let Ok(p) = promise
+        && let Ok(p) = p.dyn_into::<js_sys::Promise>()
+    {
+        let _ = wasm_bindgen_futures::JsFuture::from(p).await;
+    } else {
+        let _ = holder.borrow_mut().take();
+    }
+}
+
 impl PluginStore for WebStore {
     fn write(&self, name: &str, value: Option<&[u8]>) {
-        self.send(refmd_web_api::Call::SetPluginSetting {
-            name: name.to_owned(),
-            value: value.map(refmd_web_api::encode_bytes),
-        });
+        self.send(
+            refmd_web_api::Call::SetPluginSetting {
+                name: name.to_owned(),
+                value: value.map(refmd_web_api::encode_bytes),
+            },
+            true,
+        );
     }
 
     fn delete_secrets(&self, plugin: &str) {
-        self.send(refmd_web_api::Call::DeletePluginSecrets {
-            plugin: plugin.to_owned(),
-        });
+        self.send(
+            refmd_web_api::Call::DeletePluginSecrets {
+                plugin: plugin.to_owned(),
+            },
+            true,
+        );
     }
 
     fn stop(&self, plugin: &str) {
@@ -227,6 +356,16 @@ impl WebPlugins {
         bridge: Rc<super::bridge::Bridge>,
     ) -> LocalBoxFuture<'static, ()> {
         *self.bridge.borrow_mut() = Some(bridge.clone());
+        clear_task_run_timestamps();
+        self.reload_state(bridge)
+    }
+
+    /// Re-reads persisted plugin records and modules from the engine worker so
+    /// changes made in another browser tab or synced device take effect live.
+    pub fn reload_state(
+        self: &Rc<Self>,
+        bridge: Rc<super::bridge::Bridge>,
+    ) -> LocalBoxFuture<'static, ()> {
         // Send `Call::PluginState` eagerly before the caller spawns the future
         // so it reaches the engine worker ahead of workbench startup queries.
         let request = bridge.call(refmd_web_api::Call::PluginState);
@@ -256,6 +395,8 @@ impl WebPlugins {
 
     /// Runs the background tasks of enabled plugins at their intervals for
     /// as long as the returned task is kept, within the CPU time of a task.
+    /// Coordinated across open tabs via the Web Locks API and shared last-run
+    /// timestamps so multiple tabs do not duplicate background task runs.
     pub fn run_tasks(self: &Rc<Self>, cx: &mut App) -> gpui_kit::Task<()> {
         let this = Rc::downgrade(self);
         cx.spawn(async move |cx| {
@@ -268,23 +409,49 @@ impl WebPlugins {
                 let Some(plugins) = this.upgrade() else {
                     return;
                 };
-                let now = std::time::Duration::from_millis((js_sys::Date::now() - start) as u64);
-                for (plugin, task) in schedule.due(now, &plugins.registry.tasks()) {
-                    let limit = crate::shared::plugins::manager::TASK_LIMIT.as_millis() as f64;
-                    // A task that fails is tried again at its next interval.
-                    let _ = plugins
-                        .send(
-                            &plugin,
-                            "task.run",
-                            json!({ "task": task }),
-                            Vec::new(),
-                            limit,
-                        )
-                        .await;
-                    // Its changes reach the interface through the engine
-                    // worker's reports.
-                    plugins.wrote.set(false);
+                let now_epoch = js_sys::Date::now();
+                let now = std::time::Duration::from_millis((now_epoch - start) as u64);
+                let configured = plugins.registry.tasks();
+                let due = schedule.due(now, &configured);
+                if due.is_empty() {
+                    continue;
                 }
+                let intervals: HashMap<(String, String), f64> = configured
+                    .into_iter()
+                    .map(|(p, t, d)| ((p, t), d.as_millis() as f64))
+                    .collect();
+                let plugins_for_lock = plugins.clone();
+                run_under_web_lock("refmd-plugin-tasks", async move {
+                    let limit = crate::shared::plugins::manager::TASK_LIMIT.as_millis() as f64;
+                    for (plugin, task) in due {
+                        let interval_ms = intervals
+                            .get(&(plugin.clone(), task.clone()))
+                            .copied()
+                            .unwrap_or(60_000.0);
+                        let now_ms = js_sys::Date::now();
+                        if task_recently_ran_in_any_tab(&plugin, &task, interval_ms, now_ms) {
+                            continue;
+                        }
+                        // A task that fails is tried again at its next interval.
+                        if plugins_for_lock
+                            .send(
+                                &plugin,
+                                "task.run",
+                                json!({ "task": task }),
+                                Vec::new(),
+                                limit,
+                            )
+                            .await
+                            .is_ok()
+                        {
+                            record_task_ran(&plugin, &task, js_sys::Date::now());
+                        }
+                        // Its changes reach the interface through the engine
+                        // worker's reports.
+                        plugins_for_lock.wrote.set(false);
+                    }
+                })
+                .await;
             }
         })
     }

@@ -195,7 +195,7 @@ impl<B: Hooks> Workbench<B> {
             })
             .map(|(&(_, workspace, resource), open)| {
                 let text = open.editor.read(cx).body().read(cx).value().to_string();
-                let tags = Vec::new();
+                let tags = crate::shared::tags::extract_markdown_tags(&text);
                 ((workspace, resource), text, tags)
             })
             .collect();

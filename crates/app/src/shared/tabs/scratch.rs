@@ -44,7 +44,35 @@ impl<B: Hooks> Workbench<B> {
             crate::shared::scratch::SETTING,
             self.editing.scratch.to_json(),
         );
-        crate::shared::backend::settle(self, cx, reply, |_, _, _| {});
+        crate::shared::backend::settle(self, cx, reply, |_, result, _| {
+            #[cfg(target_arch = "wasm32")]
+            if result.is_ok()
+                && let Some(storage) =
+                    web_sys::window().and_then(|w| w.local_storage().ok().flatten())
+            {
+                let _ = storage.set_item("refmd.sync.scratch", &now_millis().to_string());
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            let _ = result;
+        });
+    }
+
+    /// Reloads device-local temporary notes from storage (e.g. when another
+    /// browser tab updates them) without clobbering a pending local save.
+    #[cfg(target_arch = "wasm32")]
+    pub fn reload_scratch(&mut self, cx: &mut Context<Self>) {
+        if self.is_guest() || self.editing.save_scratch.is_some() {
+            return;
+        }
+        let reply = self.backend.setting(crate::shared::scratch::SETTING);
+        crate::shared::backend::settle(self, cx, reply, |this, result, cx| {
+            if let Ok(Some(text)) = result {
+                let loaded = crate::shared::scratch::ScratchStore::from_json(&text, now_millis());
+                this.editing.scratch.merge_loaded(loaded);
+                this.editing.scratch_loaded = true;
+                cx.notify();
+            }
+        });
     }
 
     /// Looks up a temporary note by its ID.
@@ -58,6 +86,32 @@ impl<B: Hooks> Workbench<B> {
         if !self.features.temporary_notes || self.is_guest() {
             return;
         }
+        self.open_temporary_note_with(String::new(), String::new(), window, cx);
+    }
+
+    /// Opens a pre-populated temporary note (e.g. from PWA `share_target`)
+    /// that can be edited immediately or saved into a workspace.
+    #[cfg(target_arch = "wasm32")]
+    pub fn open_shared_capture(
+        &mut self,
+        title: String,
+        body: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_guest() {
+            return;
+        }
+        self.open_temporary_note_with(title, body, window, cx);
+    }
+
+    fn open_temporary_note_with(
+        &mut self,
+        title: String,
+        body: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.save_editor(cx);
         let focused = self.editing.layout.focused;
         if let Some(leader) = self.editing.layout.leader_of(focused) {
@@ -65,7 +119,10 @@ impl<B: Hooks> Workbench<B> {
         }
         let now = now_millis();
         let id = next_scratch_id(now);
-        self.editing.scratch.insert(ScratchNote::new(id, now));
+        let mut note = ScratchNote::new(id, now);
+        note.title = title.clone();
+        note.body = body;
+        self.editing.scratch.insert(note);
         self.persist_scratch_now(cx);
 
         let open_mode = match self.editing.open_mode {
@@ -76,7 +133,7 @@ impl<B: Hooks> Workbench<B> {
             OpenMode::View => Mode::Rendered,
             mode => mode.mode(),
         };
-        let mut tab = Tab::new(SCRATCH_WORKSPACE, id, "");
+        let mut tab = Tab::new(SCRATCH_WORKSPACE, id, title);
         tab.mode = initial_mode;
         self.editing.layout.open(tab);
         if open_mode == OpenMode::Split {

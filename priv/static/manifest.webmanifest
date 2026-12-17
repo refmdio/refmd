@@ -9,6 +9,16 @@
   "launch_handler": {
     "client_mode": "navigate-existing"
   },
+  "share_target": {
+    "action": "/_share-target",
+    "method": "POST",
+    "enctype": "application/x-www-form-urlencoded",
+    "params": {
+      "title": "share_title",
+      "text": "share_text",
+      "url": "share_url"
+    }
+  },
   "background_color": "#1f2937",
   "theme_color": "#1f2937",
   "icons": [

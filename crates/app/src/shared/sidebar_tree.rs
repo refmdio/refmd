@@ -11,8 +11,9 @@
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu};
+use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu};
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -516,7 +517,37 @@ impl RenderOnce for KeyboardTree {
                                                 .text_color(theme.muted_foreground)
                                                 .child(detail),
                                         )
-                                    }),
+                                    })
+                                    .when_some(
+                                        (touch && !editing).then(|| self.menu.clone()).flatten(),
+                                        |this, row_menu| {
+                                            this.child(
+                                                div()
+                                                    .flex_none()
+                                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                        cx.stop_propagation()
+                                                    })
+                                                    .child(
+                                                        Button::new(ElementId::NamedInteger(
+                                                            "tree-row-menu".into(),
+                                                            index as u64,
+                                                        ))
+                                                        .ghost()
+                                                        .rounded_full()
+                                                        .w(px(32.))
+                                                        .h(px(32.))
+                                                        .p_0()
+                                                        .icon(IconName::EllipsisVertical)
+                                                        .accessibility_label(crate::i18n::tr(
+                                                            "tabs.document_menu",
+                                                        ))
+                                                        .dropdown_menu(move |menu, window, cx| {
+                                                            row_menu(id, menu, window, cx)
+                                                        }),
+                                                    ),
+                                            )
+                                        },
+                                    ),
                             )
                             // Dragged into a pane it opens there; onto a
                             // folder it moves into it.

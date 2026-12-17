@@ -96,6 +96,114 @@ pub(super) enum MarkdownFormat {
 }
 
 impl<B: Hooks> Workbench<B> {
+    /// Compact status strip shown beneath the mobile top bar whenever the
+    /// client is not online (connecting / offline / signed out / revoked) or
+    /// actively uploading encrypted attachments.
+    fn render_mobile_status_strip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let theme = cx.theme().clone();
+        let uploading = self.uploading_attachment.as_ref().map(|u| {
+            if u.total > 1 {
+                tr_with(
+                    "attach.uploading",
+                    &[
+                        ("name", u.name.as_str()),
+                        ("current", &u.current.to_string()),
+                        ("total", &u.total.to_string()),
+                    ],
+                )
+            } else {
+                tr_with("attach.uploading_single", &[("name", u.name.as_str())])
+            }
+        });
+        let status_info: Option<(SharedString, Hsla, Hsla)> = match &self.status {
+            Status::Online => None,
+            Status::Connecting => {
+                Some((tr("status.connecting"), theme.muted, theme.muted_foreground))
+            }
+            Status::Offline(_) => Some((
+                tr("status.offline"),
+                theme.warning.opacity(0.16),
+                theme.warning_foreground,
+            )),
+            Status::SignedOut | Status::Revoked => Some((
+                tr("status.signed_out"),
+                theme.danger.opacity(0.14),
+                theme.danger,
+            )),
+        };
+        if uploading.is_none() && status_info.is_none() {
+            return None;
+        }
+        let mut strip = v_flex().w_full().flex_none();
+        if let Some((label, bg, fg)) = status_info {
+            strip = strip.child(
+                h_flex()
+                    .id("mobile-status-banner")
+                    .test_support()
+                    .w_full()
+                    .px_3()
+                    .py_1()
+                    .gap_2()
+                    .items_center()
+                    .justify_between()
+                    .bg(bg)
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .child(
+                        h_flex()
+                            .gap_1p5()
+                            .items_center()
+                            .text_xs()
+                            .text_color(fg)
+                            .child(
+                                Icon::new(if matches!(self.status, Status::Offline(_)) {
+                                    IconName::TriangleAlert
+                                } else {
+                                    IconName::CircleAlert
+                                })
+                                .size(px(13.)),
+                            )
+                            .child(label),
+                    )
+                    .when(matches!(self.status, Status::SignedOut), |this| {
+                        this.child(
+                            Button::new("mobile-sign-in-again")
+                                .ghost()
+                                .xsmall()
+                                .label(tr("status.signed_out"))
+                                .on_click(cx.listener(|_, _, _, cx| {
+                                    cx.emit(WorkbenchEvent::SignInAgain);
+                                })),
+                        )
+                    }),
+            );
+        }
+        if let Some(upload_label) = uploading {
+            strip = strip.child(
+                h_flex()
+                    .id("mobile-uploading-banner")
+                    .test_support()
+                    .w_full()
+                    .px_3()
+                    .py_1()
+                    .gap_2()
+                    .items_center()
+                    .bg(theme.muted)
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .text_xs()
+                    .text_color(theme.foreground)
+                    .child(
+                        gpui_kit::component::spinner::Spinner::new()
+                            .xsmall()
+                            .color(theme.primary),
+                    )
+                    .child(div().flex_1().min_w_0().truncate().child(upload_label)),
+            );
+        }
+        Some(strip.into_any_element())
+    }
+
     /// Renders the complete narrow (mobile) workbench layout.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn render_mobile_shell(
@@ -437,6 +545,7 @@ impl<B: Hooks> Workbench<B> {
                 window,
                 cx,
             ))
+            .children(self.render_mobile_status_strip(cx))
             .child(
                 div()
                     .id("mobile-content-stage")

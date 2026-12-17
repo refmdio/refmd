@@ -632,6 +632,51 @@ pub async fn request_persistence() -> Option<bool> {
         .as_bool()
 }
 
+/// Extracts PWA Web Share Target parameters handed off locally by the Service
+/// Worker inside the URL fragment (`#refmd_share=share_title=...`) — never
+/// sent over the network — and clears the fragment so reloading does not
+/// re-create the note.
+pub fn take_shared_capture() -> Option<(String, String)> {
+    let window = web_sys::window()?;
+    let hash = window.location().hash().ok()?;
+    let encoded = hash.strip_prefix("#refmd_share=")?;
+    if encoded.is_empty() {
+        return None;
+    }
+    let mut title = None;
+    let mut text = None;
+    let mut url = None;
+    for (k, v) in url::form_urlencoded::parse(encoded.as_bytes()) {
+        let trimmed = v.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        match k.as_ref() {
+            "share_title" => title = Some(trimmed.to_owned()),
+            "share_text" => text = Some(trimmed.to_owned()),
+            "share_url" => url = Some(trimmed.to_owned()),
+            _ => {}
+        }
+    }
+    if title.is_none() && text.is_none() && url.is_none() {
+        return None;
+    }
+    if let Ok(history) = window.history() {
+        let path = current_pathname();
+        let _ = history.replace_state_with_url(&JsValue::NULL, "", Some(&path));
+    }
+    let mut parts = Vec::new();
+    if let Some(t) = text {
+        parts.push(t);
+    }
+    if let Some(u) = url
+        && !parts.iter().any(|p| p.contains(&u))
+    {
+        parts.push(u);
+    }
+    Some((title.unwrap_or_default(), parts.join("\n\n")))
+}
+
 /// Returns the browser's current URL pathname (defaulting to `"/"`).
 pub fn current_pathname() -> String {
     web_sys::window()
