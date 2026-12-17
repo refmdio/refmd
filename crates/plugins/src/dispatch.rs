@@ -312,6 +312,10 @@ impl Dispatcher {
                 text("content")?;
                 services.engine(method, &params)
             }
+            "attachment.delete" => {
+                text("attachment")?;
+                services.engine(method, &params)
+            }
             // Its own documents in the workspace given, without the grant,
             // which the engine checks.
             "document.delete" => {

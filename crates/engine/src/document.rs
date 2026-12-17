@@ -450,6 +450,25 @@ impl Document {
         Ok(format!("./{key}"))
     }
 
+    /// Removes all relative-path mappings in this document that point to
+    /// `attachment`, returning the removed map keys.
+    pub fn remove_attachment_by_id(&self, attachment: Id) -> Result<Vec<String>, Error> {
+        let keys: Vec<String> = self
+            .attachments()
+            .into_iter()
+            .filter_map(|(k, id)| (id == attachment).then_some(k))
+            .collect();
+        if keys.is_empty() {
+            return Ok(Vec::new());
+        }
+        let map = self.doc.get_map(ATTACHMENTS);
+        for key in &keys {
+            map.delete(key)
+                .map_err(|_| Error::Internal("attachment map"))?;
+        }
+        Ok(keys)
+    }
+
     /// The changes made on this device since the last batch, if any.
     pub(crate) fn take_update(&mut self) -> Result<Option<Vec<u8>>, Error> {
         self.doc.commit();

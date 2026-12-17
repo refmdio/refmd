@@ -211,6 +211,98 @@ impl Engine {
         Ok(items)
     }
 
+    /// Detaches `attachment` from `resource`'s collaborative attachment map and
+    /// removes its locally cached chunks when no document in `workspace`
+    /// references it anymore. Returns `true` if the attachment was detached.
+    pub fn delete_attachment(
+        &mut self,
+        workspace: Id,
+        resource: Id,
+        attachment: Id,
+        created: Timestamp,
+    ) -> Result<bool, Error> {
+        let mut removed_keys = Vec::new();
+        self.edit_document(workspace, resource, created, |doc| {
+            removed_keys = doc.remove_attachment_by_id(attachment)?;
+            Ok(())
+        })?;
+        if removed_keys.is_empty() {
+            return Ok(false);
+        }
+        if !self.is_attachment_referenced(workspace, attachment)? {
+            let conn = self.store().connection();
+            conn.execute(
+                "DELETE FROM attachment_chunks WHERE workspace = ?1 AND attachment = ?2",
+                params![workspace.0.to_vec(), attachment.0.to_vec()],
+            )?;
+            conn.execute(
+                "DELETE FROM attachment_uploads WHERE workspace = ?1 AND attachment = ?2",
+                params![workspace.0.to_vec(), attachment.0.to_vec()],
+            )?;
+        }
+        Ok(true)
+    }
+
+    /// Garbage-collects locally cached uploaded attachment chunks in `workspace`
+    /// that are no longer referenced by any active or trashed document, returning
+    /// the number of cached ciphertext bytes reclaimed.
+    pub fn gc_attachment_cache(&mut self, workspace: Id) -> Result<u64, Error> {
+        let referenced = self.referenced_attachments(workspace)?;
+        let conn = self.store().connection();
+        let mut stmt = conn.prepare(
+            "SELECT attachment, SUM(length(ciphertext))
+             FROM attachment_chunks
+             WHERE workspace = ?1 AND uploaded = 1
+             GROUP BY attachment",
+        )?;
+        let rows = stmt.query_map(params![workspace.0.to_vec()], |row| {
+            Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, i64>(1)?))
+        })?;
+        let mut unreferenced: Vec<(Vec<u8>, u64)> = Vec::new();
+        for row in rows {
+            let (raw_id, bytes) = row?;
+            let is_ref = <[u8; 16]>::try_from(raw_id.as_slice())
+                .ok()
+                .is_some_and(|arr| referenced.contains(&Id(arr)));
+            if !is_ref {
+                unreferenced.push((raw_id, bytes.max(0) as u64));
+            }
+        }
+        drop(stmt);
+        let mut reclaimed = 0u64;
+        for (raw_id, bytes) in unreferenced {
+            conn.execute(
+                "DELETE FROM attachment_chunks WHERE workspace = ?1 AND attachment = ?2 AND uploaded = 1",
+                params![workspace.0.to_vec(), raw_id],
+            )?;
+            reclaimed = reclaimed.saturating_add(bytes);
+        }
+        Ok(reclaimed)
+    }
+
+    fn is_attachment_referenced(&self, workspace: Id, attachment: Id) -> Result<bool, Error> {
+        Ok(self
+            .referenced_attachments(workspace)?
+            .contains(&attachment))
+    }
+
+    fn referenced_attachments(
+        &self,
+        workspace: Id,
+    ) -> Result<std::collections::BTreeSet<Id>, Error> {
+        let mut referenced = std::collections::BTreeSet::new();
+        let mut docs = self.documents(workspace)?;
+        docs.extend(self.trashed_documents(workspace)?);
+        for doc in docs {
+            if doc.kind == crate::document::KIND_FOLDER {
+                continue;
+            }
+            let map = self.document_attachments(workspace, doc.resource)?;
+            referenced.extend(map.into_values());
+        }
+        Ok(referenced)
+    }
+
     /// The chunks that wait to be uploaded, oldest attachment first.
     pub fn pending_chunks(&self) -> Result<Vec<PendingChunk>, Error> {
         pending_chunks_in(self.store().connection())

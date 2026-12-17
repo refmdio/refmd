@@ -20,8 +20,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use base64ct::{Base64UrlUnpadded, Encoding};
 use refmd_protocol::wire::{Id, Timestamp};
+use serde::{Deserialize, Serialize};
 
 use crate::document::{KIND_FOLDER, KIND_MARKDOWN};
+use crate::plugins::DataPlace;
 use crate::queries::DocumentSummary;
 use crate::{Engine, Error};
 
@@ -37,6 +39,40 @@ use markdown::{
 
 /// The directory an export writes attachments to.
 pub const ATTACHMENTS: &str = "attachments";
+
+/// Metadata manifest emitted by [`Engine::export_backup`] and automatically
+/// restored by [`Engine::import_tree`] when present.
+pub const BACKUP_MANIFEST: &str = "refmd-backup.json";
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct BackupManifest {
+    version: u32,
+    #[serde(default)]
+    documents: Vec<BackupDocument>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct BackupDocument {
+    path: String,
+    title: String,
+    kind: String,
+    #[serde(default)]
+    tags: Vec<String>,
+    #[serde(default)]
+    comments: Vec<BackupThread>,
+    #[serde(default)]
+    plugin_data: BTreeMap<String, String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct BackupThread {
+    #[serde(default)]
+    resolved: bool,
+    #[serde(default)]
+    range: Option<(usize, usize)>,
+    #[serde(default)]
+    messages: Vec<String>,
+}
 
 /// A file of a tree: its path within the tree, by segments, and its bytes.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -331,6 +367,20 @@ impl Engine {
         };
         let mut paths = source.paths();
         paths.sort();
+        let backup_manifest: Option<BackupManifest> = paths
+            .iter()
+            .find(|p| p.len() == 1 && p[0] == BACKUP_MANIFEST)
+            .and_then(|p| source.read(p).ok())
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+        let backup_by_path: BTreeMap<String, BackupDocument> = backup_manifest
+            .as_ref()
+            .map(|m| {
+                m.documents
+                    .iter()
+                    .map(|doc| (doc.path.to_lowercase(), doc.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
         let (notes, others): (Vec<_>, Vec<_>) = paths
             .into_iter()
             .filter(|path| !path.is_empty())
@@ -495,12 +545,110 @@ impl Engine {
                 created,
             )?;
             self.set_document_text(workspace, resource, &text, created)?;
-            if !tags.is_empty() {
-                self.set_document_tags(workspace, resource, &tags, created)?;
+            let mut merged_tags = tags;
+            if let Some(meta) = backup_by_path.get(&key(&path)) {
+                for tag in &meta.tags {
+                    if !merged_tags.contains(tag) {
+                        merged_tags.push(tag.clone());
+                    }
+                }
+            }
+            if !merged_tags.is_empty() {
+                self.set_document_tags(workspace, resource, &merged_tags, created)?;
+            }
+            if let Some(meta) = backup_by_path.get(&key(&path)) {
+                self.restore_backup_metadata(workspace, resource, meta, created)?;
             }
             summary
                 .documents
                 .push(stem(path.last().expect("not empty")).to_owned());
+        }
+        // Restore non-Markdown plugin documents referenced by `refmd-backup.json`.
+        for path in &others {
+            if path.len() == 1 && path[0] == BACKUP_MANIFEST {
+                embedded.insert(key(path));
+                continue;
+            }
+            let Some(meta) = backup_by_path.get(&key(path)) else {
+                continue;
+            };
+            if meta.kind == KIND_MARKDOWN || meta.kind == KIND_FOLDER {
+                continue;
+            }
+            let bytes = match source.read(path) {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    summary.skipped.push((display(path), error));
+                    continue;
+                }
+            };
+            let Ok(text) = String::from_utf8(bytes) else {
+                summary
+                    .skipped
+                    .push((display(path), "not UTF-8 text".into()));
+                continue;
+            };
+            let directory = path[..path.len() - 1].to_vec();
+            let Some(folder) = self.import_folders(
+                workspace,
+                &directory,
+                &mut folders,
+                &mut existing_items,
+                &mut summary,
+                created,
+            )?
+            else {
+                summary.skipped.push((
+                    display(path),
+                    "a document has the title of a folder on its path".into(),
+                ));
+                continue;
+            };
+            let title = meta.title.trim().to_owned();
+            let kind = meta.kind.trim().to_owned();
+            if title.is_empty() || kind.is_empty() || kind == KIND_MARKDOWN || kind == KIND_FOLDER {
+                summary.skipped.push((
+                    display(path),
+                    "invalid backup metadata (empty title or unsupported kind)".into(),
+                ));
+                continue;
+            }
+            let existing = existing_items.get(&(folder, title.clone())).cloned();
+            let resource = match existing {
+                Some((_, existing_kind)) if existing_kind == KIND_FOLDER => {
+                    summary
+                        .skipped
+                        .push((display(path), format!("a folder is titled {title}")));
+                    continue;
+                }
+                Some((_, existing_kind)) if existing_kind != kind => {
+                    summary.skipped.push((
+                        display(path),
+                        format!("existing document has a different kind ({existing_kind})"),
+                    ));
+                    continue;
+                }
+                Some(_) if !overwrite => {
+                    embedded.insert(key(path));
+                    summary
+                        .skipped
+                        .push((display(path), "a document with this title exists".into()));
+                    continue;
+                }
+                Some((id, _)) => id,
+                None => {
+                    let id = self.create_document(workspace, &title, &kind, folder, created)?;
+                    existing_items.insert((folder, title.clone()), (id, kind.clone()));
+                    id
+                }
+            };
+            self.set_document_text(workspace, resource, &text, created)?;
+            if !meta.tags.is_empty() {
+                self.set_document_tags(workspace, resource, &meta.tags, created)?;
+            }
+            self.restore_backup_metadata(workspace, resource, meta, created)?;
+            embedded.insert(key(path));
+            summary.documents.push(title);
         }
         for path in others {
             if !embedded.contains(&key(&path)) {
@@ -510,6 +658,76 @@ impl Engine {
             }
         }
         Ok(summary)
+    }
+
+    fn restore_backup_metadata(
+        &mut self,
+        workspace: Id,
+        resource: Id,
+        meta: &BackupDocument,
+        created: Timestamp,
+    ) -> Result<(), Error> {
+        for (plugin, value) in &meta.plugin_data {
+            self.set_plugin_data(
+                workspace,
+                DataPlace::Document(resource),
+                plugin,
+                Some(value.as_str()),
+                created,
+            )?;
+        }
+        let existing_threads: Vec<Vec<String>> = self
+            .comments(workspace, resource)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|t| {
+                t.comments
+                    .into_iter()
+                    .filter(|c| !c.deleted)
+                    .map(|c| c.text)
+                    .collect()
+            })
+            .collect();
+        for thread in &meta.comments {
+            let non_empty: Vec<String> = thread
+                .messages
+                .iter()
+                .filter(|b| !b.trim().is_empty())
+                .cloned()
+                .collect();
+            if non_empty.is_empty() || existing_threads.contains(&non_empty) {
+                continue;
+            }
+            let mut thread_id = None;
+            for (idx, body) in non_empty.iter().enumerate() {
+                let range = if idx == 0 {
+                    thread.range.map(|(s, e)| s..e)
+                } else {
+                    None
+                };
+                match self.post_comment(workspace, resource, thread_id, range, body, created) {
+                    Ok(comment_id) => {
+                        if thread_id.is_none() {
+                            thread_id = Some(comment_id);
+                        }
+                    }
+                    Err(_) if idx == 0 && thread.range.is_some() => {
+                        if let Ok(comment_id) =
+                            self.post_comment(workspace, resource, None, None, body, created)
+                        {
+                            thread_id = Some(comment_id);
+                        }
+                    }
+                    Err(_) => {}
+                }
+            }
+            if thread.resolved
+                && let Some(tid) = thread_id
+            {
+                let _ = self.resolve_thread(workspace, resource, tid, true, created);
+            }
+        }
+        Ok(())
     }
 
     /// The folder for a directory of an import, creating the folders on the
@@ -734,6 +952,23 @@ impl Engine {
     /// Exports a workspace's documents as Markdown files: those beneath the
     /// folder `root`, a single document `root`, or the whole workspace.
     pub fn export_tree(&self, workspace: Id, root: Option<Id>) -> Result<Export, Error> {
+        self.export_tree_inner(workspace, root, false)
+    }
+
+    /// Exports a full-fidelity backup of `workspace` (or `root`), including
+    /// non-Markdown plugin document types, attachments, and a `refmd-backup.json`
+    /// manifest preserving CRDT tags, comments, and per-document plugin data so
+    /// [`Self::import_tree`] can restore them cleanly.
+    pub fn export_backup(&self, workspace: Id, root: Option<Id>) -> Result<Export, Error> {
+        self.export_tree_inner(workspace, root, true)
+    }
+
+    fn export_tree_inner(
+        &self,
+        workspace: Id,
+        root: Option<Id>,
+        full_backup: bool,
+    ) -> Result<Export, Error> {
         let allowed = self.permissions(workspace).is_some_and(|permissions| {
             permissions.contains(refmd_protocol::authorization::Permission::Export)
         });
@@ -754,6 +989,7 @@ impl Engine {
                     &mut used_at_root,
                     &mut paths,
                     &mut export,
+                    full_backup,
                 );
             }
             _ => {
@@ -765,6 +1001,7 @@ impl Engine {
                         &mut used_at_root,
                         &mut paths,
                         &mut export,
+                        full_backup,
                     );
                 }
             }
@@ -772,14 +1009,20 @@ impl Engine {
         let mut emitted_attachments: BTreeSet<Vec<String>> = BTreeSet::new();
         let mut attachment_files = Vec::new();
         let mut missing = 0;
+        let mut manifest_docs = Vec::new();
+        let certificate = if full_backup {
+            self.own_certificate()?
+        } else {
+            None
+        };
 
         let kinds: BTreeMap<Id, &DocumentSummary> =
             documents.iter().map(|item| (item.resource, item)).collect();
         for (resource, path) in &paths {
-            if kinds
-                .get(resource)
-                .is_some_and(|item| item.kind == KIND_FOLDER)
-            {
+            let Some(summary_item) = kinds.get(resource).copied() else {
+                continue;
+            };
+            if summary_item.kind == KIND_FOLDER {
                 continue;
             }
             let directory = &path[..path.len() - 1];
@@ -807,32 +1050,66 @@ impl Engine {
                     }
                 }
             }
-            let converted = rewrite_links(&text, |link| {
-                let Link::Markdown {
-                    image,
-                    text,
-                    url,
-                    rest,
-                } = link
-                else {
-                    return None;
-                };
-                let bang = if image { "!" } else { "" };
-                let (_, target) = item_reference(url).filter(|(linked, _)| *linked == workspace)?;
-                let fragment = url.split_once('#').map(|(_, fragment)| fragment);
-                Some(match paths.get(&target) {
-                    Some(target_path) => {
-                        let mut relative = relative_path(directory, target_path);
-                        if let Some(fragment) = fragment {
-                            relative.push('#');
-                            relative.push_str(fragment);
+            let converted = if summary_item.kind == KIND_MARKDOWN {
+                rewrite_links(&text, |link| {
+                    let Link::Markdown {
+                        image,
+                        text,
+                        url,
+                        rest,
+                    } = link
+                    else {
+                        return None;
+                    };
+                    let bang = if image { "!" } else { "" };
+                    let (_, target) =
+                        item_reference(url).filter(|(linked, _)| *linked == workspace)?;
+                    let fragment = url.split_once('#').map(|(_, fragment)| fragment);
+                    Some(match paths.get(&target) {
+                        Some(target_path) => {
+                            let mut relative = relative_path(directory, target_path);
+                            if let Some(fragment) = fragment {
+                                relative.push('#');
+                                relative.push_str(fragment);
+                            }
+                            format!("{bang}[{text}]({relative}{rest})")
                         }
-                        format!("{bang}[{text}]({relative}{rest})")
-                    }
-                    // A document outside the export keeps its text.
-                    None => text.to_owned(),
+                        // A document outside the export keeps its text.
+                        None => text.to_owned(),
+                    })
                 })
-            });
+            } else {
+                text
+            };
+            if full_backup {
+                let tags = self.document_tags(workspace, *resource).unwrap_or_default();
+                let comments = self
+                    .comments(workspace, *resource)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|thread| BackupThread {
+                        resolved: thread.resolved,
+                        range: thread.range.map(|r| (r.start, r.end)),
+                        messages: thread.comments.into_iter().map(|c| c.text).collect(),
+                    })
+                    .collect();
+                let plugin_data = certificate
+                    .as_ref()
+                    .and_then(|cert| {
+                        crate::document::load(self.store().connection(), workspace, *resource, cert)
+                            .ok()
+                    })
+                    .map(|doc| doc.all_plugin_data())
+                    .unwrap_or_default();
+                manifest_docs.push(BackupDocument {
+                    path: display(path),
+                    title: summary_item.title.clone(),
+                    kind: summary_item.kind.clone(),
+                    tags,
+                    comments,
+                    plugin_data,
+                });
+            }
             export.files.push(TreeFile {
                 path: path.clone(),
                 bytes: converted.into_bytes(),
@@ -841,6 +1118,19 @@ impl Engine {
         export.files.sort_by(|a, b| a.path.cmp(&b.path));
         attachment_files.sort_by(|a, b| a.path.cmp(&b.path));
         export.files.extend(attachment_files);
+        if full_backup {
+            manifest_docs.sort_by(|a, b| a.path.cmp(&b.path));
+            let manifest = BackupManifest {
+                version: 1,
+                documents: manifest_docs,
+            };
+            if let Ok(bytes) = serde_json::to_vec_pretty(&manifest) {
+                export.files.push(TreeFile {
+                    path: vec![BACKUP_MANIFEST.to_owned()],
+                    bytes,
+                });
+            }
+        }
         export.missing_attachments = missing;
         Ok(export)
     }
@@ -892,6 +1182,7 @@ fn layout(
     used: &mut BTreeSet<String>,
     paths: &mut BTreeMap<Id, Vec<String>>,
     export: &mut Export,
+    full_backup: bool,
 ) {
     let mut path = directory.to_vec();
     if item.kind == KIND_FOLDER {
@@ -899,10 +1190,28 @@ fn layout(
         paths.insert(item.resource, path.clone());
         let mut inner = BTreeSet::new();
         for child in sorted_children(documents, Some(item.resource)) {
-            layout(documents, &child, &path, &mut inner, paths, export);
+            layout(
+                documents,
+                &child,
+                &path,
+                &mut inner,
+                paths,
+                export,
+                full_backup,
+            );
         }
     } else if item.kind == KIND_MARKDOWN {
         path.push(unique_file(file_name(&item.title), "md", used));
+        paths.insert(item.resource, path);
+    } else if full_backup {
+        let suffix = item
+            .kind
+            .rsplit('.')
+            .next()
+            .filter(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric()))
+            .unwrap_or("plugin");
+        let ext = format!("{suffix}.json");
+        path.push(unique_file(file_name(&item.title), &ext, used));
         paths.insert(item.resource, path);
     } else {
         export.skipped.push(item.title.clone());

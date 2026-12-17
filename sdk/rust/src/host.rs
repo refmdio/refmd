@@ -479,6 +479,11 @@ pub fn attachment_create(request: &CreateAttachment) -> Result<CreatedAttachment
     call("attachment.create", request)
 }
 
+pub fn attachment_delete(attachment: &str) -> Result<bool, Error> {
+    let value: Value = call("attachment.delete", &json!({ "attachment": attachment }))?;
+    Ok(value["deleted"].as_bool().unwrap_or(false))
+}
+
 pub fn data_get<T: DeserializeOwned>(place: &DataPlace) -> Result<Option<T>, Error> {
     let value: Value = call("data.get", &json!({ "place": place }))?;
     if value.is_null() {

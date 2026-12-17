@@ -253,3 +253,64 @@ fn the_cache_evicts_the_least_recently_opened_attachments_first() {
     // Evicted chunks are missing again, to be downloaded when opened.
     assert_eq!(alice.missing_chunks(workspace, first).unwrap(), vec![0]);
 }
+
+#[test]
+fn delete_attachment_and_gc_reclaim_unreferenced_chunks() {
+    let mut server = LocalServer::default();
+    let mut alice = engine();
+    alice.create_account(1).unwrap();
+    server.sync(&mut alice).unwrap();
+    let workspace = alice.create_workspace("Notes", 2).unwrap();
+    server.sync(&mut alice).unwrap();
+    let plan = alice
+        .create_document(workspace, "Plan", KIND_MARKDOWN, None, 3)
+        .unwrap();
+    let (att_a, _) = alice
+        .add_named_attachment(workspace, plan, "a.bin", &[5u8; 4096], 4)
+        .unwrap();
+    let (att_b, _) = alice
+        .add_named_attachment(workspace, plan, "b.bin", &[6u8; 4096], 5)
+        .unwrap();
+    let orphan = alice
+        .add_attachment(workspace, plan, &[7u8; 4096], 6)
+        .unwrap();
+    upload(&mut alice, &mut server, workspace, 7);
+
+    // Unregistered attachment `orphan` is reclaimed by GC while referenced `att_a` and `att_b` stay.
+    let reclaimed = alice.gc_attachment_cache(workspace).unwrap();
+    assert!(
+        reclaimed >= 4096,
+        "expected reclaimed >= 4096, got {reclaimed}"
+    );
+    assert_eq!(
+        alice
+            .attachment_status(workspace, orphan)
+            .unwrap()
+            .unwrap()
+            .held,
+        0
+    );
+    assert_eq!(
+        alice
+            .attachment_status(workspace, att_a)
+            .unwrap()
+            .unwrap()
+            .held,
+        1
+    );
+
+    // Deleting `att_a` removes it from the document map and purges its local cache.
+    assert!(alice.delete_attachment(workspace, plan, att_a, 8).unwrap());
+    assert!(!alice.delete_attachment(workspace, plan, att_a, 9).unwrap());
+    let remaining = alice.document_attachments(workspace, plan).unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining.get("attachments/b.bin"), Some(&att_b));
+    assert_eq!(
+        alice
+            .attachment_status(workspace, att_a)
+            .unwrap()
+            .unwrap()
+            .held,
+        0
+    );
+}

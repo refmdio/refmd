@@ -496,6 +496,9 @@ impl Engine {
             "attachments.list" => self.plugin_attachments(scope, text(params, "document")?),
             "attachment.get" => self.plugin_attachment_get(scope, text(params, "attachment")?),
             "attachment.create" => self.plugin_attachment_create(scope, params, created),
+            "attachment.delete" => {
+                self.plugin_attachment_delete(scope, text(params, "attachment")?, created)
+            }
             "workspace.open" => self.plugin_open(scope, params),
             "data.get" => {
                 let (workspace, place) = self.plugin_place(scope, &params["place"])?;
@@ -1119,6 +1122,24 @@ impl Engine {
             "attachment": attachment_id(workspace, resource, attachment),
             "link": link,
         })))
+    }
+
+    /// Detaches an attachment from a writable document and clears any
+    /// unreferenced local cache entries for it.
+    fn plugin_attachment_delete(
+        &mut self,
+        scope: &PluginScope,
+        id: &str,
+        created: Timestamp,
+    ) -> Result<HostAnswer, HostError> {
+        let (doc, wanted) = parse_attachment(id)?;
+        let (workspace, resource) = self.writable(scope, &doc)?;
+        let deleted = self.delete_attachment(workspace, resource, wanted, created)?;
+        Ok(if deleted {
+            HostAnswer::written(json!({ "deleted": true }))
+        } else {
+            HostAnswer::read(json!({ "deleted": false }))
+        })
     }
 
     /// Opens a document the plugin may read, or one of its views: where and

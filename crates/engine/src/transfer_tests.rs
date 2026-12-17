@@ -351,3 +351,120 @@ fn imports_zip_archive_with_links_and_blocks_zip_slip() {
         "{note_text}"
     );
 }
+
+#[test]
+fn full_backup_round_trips_plugin_docs_tags_comments_and_plugin_data() {
+    let (mut engine, workspace) = engine_with_workspace();
+    let note = engine
+        .create_document(workspace, "Spec", crate::document::KIND_MARKDOWN, None, 3)
+        .unwrap();
+    engine
+        .set_document_text(workspace, note, "Hello world\n", 4)
+        .unwrap();
+    engine
+        .set_document_tags(workspace, note, &["alpha".into(), "beta".into()], 5)
+        .unwrap();
+    let thread = engine
+        .post_comment(workspace, note, None, Some(0..5), "Check greeting", 6)
+        .unwrap();
+    engine
+        .post_comment(workspace, note, Some(thread), None, "Looks good", 7)
+        .unwrap();
+    engine
+        .resolve_thread(workspace, note, thread, true, 8)
+        .unwrap();
+    engine
+        .set_plugin_data(
+            workspace,
+            crate::plugins::DataPlace::Document(note),
+            "org.example.meta",
+            Some(r#"{"pinned":true}"#),
+            9,
+        )
+        .unwrap();
+
+    let board = engine
+        .create_document(workspace, "Roadmap", "org.refmd.canvas.board", None, 10)
+        .unwrap();
+    engine
+        .set_plugin_data(
+            workspace,
+            crate::plugins::DataPlace::Document(board),
+            "org.refmd.canvas",
+            Some(r#"{"nodes":[{"id":"n1"}]}"#),
+            11,
+        )
+        .unwrap();
+
+    let backup = engine.export_backup(workspace, None).unwrap();
+    assert!(backup.skipped.is_empty(), "skipped: {:?}", backup.skipped);
+    assert!(
+        backup
+            .files
+            .iter()
+            .any(|f| f.path == vec!["refmd-backup.json"])
+    );
+    assert!(
+        backup
+            .files
+            .iter()
+            .any(|f| f.path == vec!["Roadmap.board.json"])
+    );
+
+    let (mut restored, ws2) = engine_with_workspace();
+    let summary = restored
+        .import_tree(
+            ws2,
+            None,
+            &mut MemoryTree {
+                files: backup.files,
+            },
+            false,
+            20,
+        )
+        .unwrap();
+    assert!(summary.skipped.is_empty(), "skipped: {:?}", summary.skipped);
+
+    let restored_spec = find(&restored, ws2, "Spec");
+    assert_eq!(
+        restored.document_tags(ws2, restored_spec).unwrap(),
+        vec!["alpha", "beta"]
+    );
+    let threads = restored.comments(ws2, restored_spec).unwrap();
+    assert_eq!(threads.len(), 1);
+    assert!(threads[0].resolved);
+    assert_eq!(threads[0].comments.len(), 2);
+    assert_eq!(threads[0].comments[0].text, "Check greeting");
+    assert_eq!(threads[0].comments[1].text, "Looks good");
+    assert_eq!(
+        restored
+            .plugin_data(
+                ws2,
+                crate::plugins::DataPlace::Document(restored_spec),
+                "org.example.meta"
+            )
+            .unwrap()
+            .as_deref(),
+        Some(r#"{"pinned":true}"#)
+    );
+
+    let restored_board = find(&restored, ws2, "Roadmap");
+    let board_summary = restored
+        .documents(ws2)
+        .unwrap()
+        .into_iter()
+        .find(|d| d.resource == restored_board)
+        .unwrap();
+    assert_eq!(board_summary.kind, "org.refmd.canvas.board");
+    assert_eq!(
+        restored
+            .plugin_data(
+                ws2,
+                crate::plugins::DataPlace::Document(restored_board),
+                "org.refmd.canvas"
+            )
+            .unwrap()
+            .as_deref(),
+        Some(r#"{"nodes":[{"id":"n1"}]}"#)
+    );
+}

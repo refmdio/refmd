@@ -144,6 +144,10 @@ pub(super) async fn handle(call: Call, tab_changes: &mut TabChanges) -> Result<R
     }
 }
 
+fn split_plugin_doc_id(doc: &str) -> Option<(&str, &str)> {
+    doc.split_once('.').or_else(|| doc.split_once('/'))
+}
+
 fn record_plugin_host_changes(
     method: &str,
     params: &serde_json::Value,
@@ -156,17 +160,29 @@ fn record_plugin_host_changes(
         .get("document")
         .or_else(|| params.get("folder"))
         .and_then(serde_json::Value::as_str)
-        && let Some((ws, res)) = doc.split_once('/')
+        && let Some((ws, res)) = split_plugin_doc_id(doc)
     {
         tab_changes.document(ws, res);
         recorded = true;
+    }
+    if method == "attachment.delete"
+        && let Some(att) = params.get("attachment").and_then(serde_json::Value::as_str)
+    {
+        let mut parts = att.split('.');
+        if let (Some(ws), Some(res), Some(_)) = (parts.next(), parts.next(), parts.next()) {
+            tab_changes.document(ws, res);
+            recorded = true;
+        }
     }
     if let Some(ws) = params.get("workspace").and_then(serde_json::Value::as_str) {
         tab_changes.workspace(ws);
         recorded = true;
     }
-    if let Some(doc) = result.get("id").and_then(serde_json::Value::as_str)
-        && let Some((ws, res)) = doc.split_once('/')
+    if let Some(doc) = result
+        .get("document")
+        .or_else(|| result.get("id"))
+        .and_then(serde_json::Value::as_str)
+        && let Some((ws, res)) = split_plugin_doc_id(doc)
     {
         tab_changes.document(ws, res);
         recorded = true;
@@ -180,8 +196,11 @@ fn record_plugin_host_changes(
         } else if let Some(ws) = place.get("workspace").and_then(serde_json::Value::as_str) {
             tab_changes.workspace(ws);
             recorded = true;
-        } else if let Some(doc) = place.get("document").and_then(serde_json::Value::as_str)
-            && let Some((ws, res)) = doc.split_once('/')
+        } else if let Some(doc) = place
+            .get("document")
+            .or_else(|| place.get("type_document"))
+            .and_then(serde_json::Value::as_str)
+            && let Some((ws, res)) = split_plugin_doc_id(doc)
         {
             tab_changes.document(ws, res);
             recorded = true;

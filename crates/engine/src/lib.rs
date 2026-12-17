@@ -54,6 +54,7 @@ mod tree;
 #[cfg(any(target_arch = "wasm32", test))]
 pub mod web;
 
+pub use attachments::MAX_ATTACHMENT;
 pub use comments::{Comment, CommentThread};
 pub use engine::{Changes, Engine};
 pub use enrollment::{
