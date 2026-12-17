@@ -2,7 +2,7 @@
 
 use rusqlite::params;
 
-use super::{COMPACT_UPDATES, KIND_MARKDOWN};
+use super::{COMPACT_UPDATES, KIND_FOLDER, KIND_MARKDOWN};
 use crate::store::{DatabaseKey, Store};
 use crate::testing::LocalServer;
 use crate::{Engine, Id};
@@ -126,4 +126,87 @@ fn searches_answer_from_the_index_while_documents_wait() {
     assert!(!engine.index_in_background().unwrap());
     assert_eq!(engine.index_pending_count().unwrap(), 0);
     assert_eq!(engine.search("zanzibar").unwrap().len(), 40);
+}
+
+#[test]
+fn search_supports_fzf_extended_syntax_paths_tags_and_fuzzy_bodies() {
+    let mut server = LocalServer::default();
+    let mut engine =
+        Engine::open(Store::open_in_memory(&DatabaseKey::generate().unwrap()).unwrap()).unwrap();
+    engine.create_account(1).unwrap();
+    server.sync(&mut engine).unwrap();
+    let workspace = engine.create_workspace("Work", 2).unwrap();
+    server.sync(&mut engine).unwrap();
+
+    let folder = engine
+        .create_document(workspace, "Architecture", KIND_FOLDER, None, 3)
+        .unwrap();
+    let sync_doc = engine
+        .create_document(workspace, "Sync Protocol", KIND_MARKDOWN, Some(folder), 3)
+        .unwrap();
+    engine
+        .set_document_text(
+            workspace,
+            sync_doc,
+            "end-to-end encrypted zanzibar design",
+            3,
+        )
+        .unwrap();
+    engine
+        .set_document_tags(workspace, sync_doc, &["core".into(), "spec".into()], 3)
+        .unwrap();
+
+    let draft_doc = engine
+        .create_document(workspace, "Sync Draft", KIND_MARKDOWN, Some(folder), 3)
+        .unwrap();
+    engine
+        .set_document_text(workspace, draft_doc, "temporary draft notes", 3)
+        .unwrap();
+    engine
+        .set_document_tags(workspace, draft_doc, &["core".into(), "draft".into()], 3)
+        .unwrap();
+
+    let retro_doc = engine
+        .create_document(workspace, "Q4 Retrospective", KIND_MARKDOWN, None, 3)
+        .unwrap();
+    engine
+        .set_document_text(workspace, retro_doc, "milestones and metrics", 3)
+        .unwrap();
+
+    let titles = |q: &str| -> Vec<String> {
+        engine
+            .search(q)
+            .unwrap()
+            .into_iter()
+            .map(|h| h.title)
+            .collect()
+    };
+
+    // Fuzzy subsequence on title ranks word-boundary initials ("Sync Protocol")
+    // ahead of mid-word matches ("Q4 Retrospective"), and unique subsequences
+    // narrow to the exact document:
+    assert_eq!(titles("sp")[0], "Sync Protocol");
+    assert_eq!(titles("syp"), vec!["Sync Protocol"]);
+
+    // Negation `!` excludes matching titles/bodies:
+    assert_eq!(titles("sync !draft"), vec!["Sync Protocol"]);
+
+    // Prefix `^` and suffix `$`:
+    assert_eq!(titles("^q4"), vec!["Q4 Retrospective"]);
+    assert_eq!(titles("protocol$"), vec!["Sync Protocol"]);
+
+    // OR operator `|`:
+    let or_hits = titles("retrospective | protocol");
+    assert_eq!(or_hits.len(), 2);
+    assert!(or_hits.contains(&"Sync Protocol".to_owned()));
+    assert!(or_hits.contains(&"Q4 Retrospective".to_owned()));
+
+    // Combining folder path + body term:
+    assert_eq!(titles("arch zanzibar"), vec!["Sync Protocol"]);
+
+    // Combining `#tag` + `!#tag` + fuzzy terms:
+    assert_eq!(titles("#core !#draft sync"), vec!["Sync Protocol"]);
+
+    // Fuzzy subsequence inside body text on small vaults:
+    assert_eq!(titles("znbr"), vec!["Sync Protocol"]);
 }

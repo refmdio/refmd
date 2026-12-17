@@ -54,7 +54,22 @@ pub fn bind_keys(cx: &mut App) {
     let quit = "cmd-q";
     #[cfg(not(target_os = "macos"))]
     let quit = "ctrl-q";
-    cx.bind_keys([KeyBinding::new(quit, Quit, None)]);
+    let command_context = Some("Command");
+    cx.bind_keys([
+        KeyBinding::new(quit, Quit, None),
+        KeyBinding::new(
+            "ctrl-n",
+            gpui_kit::base::actions::SelectDown,
+            command_context,
+        ),
+        KeyBinding::new("ctrl-p", gpui_kit::base::actions::SelectUp, command_context),
+        KeyBinding::new(
+            "ctrl-j",
+            gpui_kit::base::actions::SelectDown,
+            command_context,
+        ),
+        KeyBinding::new("ctrl-k", gpui_kit::base::actions::SelectUp, command_context),
+    ]);
     cx.on_action(|_: &Quit, cx| cx.quit());
 }
 

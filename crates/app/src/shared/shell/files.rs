@@ -13,7 +13,7 @@ use crate::shared::model::ItemId;
 use crate::shared::sidebar_tree::KeyboardTree;
 use crate::shared::text::display_title;
 use crate::shared::theme_parts::{Themed as _, chain};
-use crate::shared::workbench::{Hooks, Workbench, list_row, workspace_display_name};
+use crate::shared::workbench::{Hooks, Workbench, workspace_display_name};
 use gpui_kit::assets::IconName as Lucide;
 
 impl<B: Hooks> Workbench<B> {
@@ -665,28 +665,58 @@ impl<B: Hooks> Workbench<B> {
                                 .child(text),
                         )
                     })
-                    .children(
+                    .children({
+                        let non_tag_query: Vec<&str> = query
+                            .split_whitespace()
+                            .filter(|t| !t.starts_with('#') && !t.starts_with("!#"))
+                            .collect();
+                        let parsed = refmd_model::fuzzy::Query::parse_case_insensitive(
+                            &non_tag_query.join(" "),
+                        );
+                        let muted = cx.theme().muted_foreground;
                         self.results
                             .iter()
                             .enumerate()
-                            .map(|(index, (hit, workspace))| {
+                            .map(move |(index, (hit, workspace))| {
                                 let hit = hit.clone();
                                 let this = this.clone();
                                 let title = display_title(&hit.title);
-                                list_row(
-                                    ("search-result", index),
-                                    None,
-                                    title,
-                                    Some(workspace.clone()),
-                                    cx,
-                                )
-                                .when(narrow, |row| row.min_h(px(44.)).text_size(px(15.)))
-                                .on_click(move |_, window, cx| {
-                                    this.update(cx, |this, cx| this.open_hit(&hit, window, cx))
-                                        .ok();
-                                })
-                            }),
-                    ),
+                                let positions = parsed
+                                    .match_text(&title)
+                                    .map(|m| m.positions)
+                                    .unwrap_or_default();
+                                let name: SharedString = format!("{title}, {workspace}").into();
+                                Button::new(("search-result", index))
+                                    .ghost()
+                                    .w_full()
+                                    .accessibility_label(name)
+                                    .child(
+                                        h_flex()
+                                            .w_full()
+                                            .min_w_0()
+                                            .gap_2()
+                                            .items_center()
+                                            .child(div().flex_1().min_w_0().truncate().child(
+                                                crate::shared::quick_open::highlighted_text(
+                                                    title, &positions, cx,
+                                                ),
+                                            ))
+                                            .child(
+                                                div()
+                                                    .flex_none()
+                                                    .text_xs()
+                                                    .text_color(muted)
+                                                    .child(workspace.clone()),
+                                            ),
+                                    )
+                                    .when(narrow, |row| row.min_h(px(44.)).text_size(px(15.)))
+                                    .on_click(move |_, window, cx| {
+                                        this.update(cx, |this, cx| this.open_hit(&hit, window, cx))
+                                            .ok();
+                                    })
+                            })
+                            .collect::<Vec<_>>()
+                    }),
             )
             .into_any_element()
     }

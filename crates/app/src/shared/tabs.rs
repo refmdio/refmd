@@ -1657,8 +1657,9 @@ enum Entry<B: Hooks> {
 /// What a client's command does.
 type ClientRun<B> = Rc<dyn Fn(&mut Workbench<B>, &mut Window, &mut Context<Workbench<B>>)>;
 
-/// A palette entry with its title, as found for a query: score, order.
-type Scored<'a, B> = (i32, usize, &'a (SharedString, Entry<B>));
+/// A palette entry with its title, as found for a query: score, matched byte
+/// positions, original order, and entry.
+type Scored<'a, B> = (i32, Vec<usize>, usize, &'a (SharedString, Entry<B>));
 
 impl<B: Hooks> Clone for Entry<B> {
     fn clone(&self) -> Self {

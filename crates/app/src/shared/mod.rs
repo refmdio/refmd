@@ -50,6 +50,7 @@ pub mod presence;
 pub mod preview;
 pub mod properties;
 pub mod publish;
+pub mod quick_open;
 pub mod rendered;
 pub mod rendered_markdown;
 pub mod scratch;

@@ -481,80 +481,355 @@ pub(crate) fn index_pending_count_in(connection: &rusqlite::Connection) -> Resul
     )
 }
 
-/// Searches documents in `connection` using FTS5 trigram, `#tag`, or short
-/// title lookup, restricted to visible (non-trashed) documents inside
-/// `allowed_workspaces`. Shared by [`Engine`] and [`crate::guest::GuestEngine`].
+/// Maximum search results returned per query.
+const SEARCH_RESULT_LIMIT: usize = 200;
+/// Maximum FTS5 candidate rows scored per query.
+const FTS_CANDIDATE_LIMIT: usize = 256;
+/// Maximum indexed document count for falling back to a full fuzzy body scan
+/// when FTS5 trigram lookup finds no exact substring hits.
+const SMALL_VAULT_FUZZY_BODY_LIMIT: i64 = 250;
+
+/// Searches documents in `connection` using `fzf`-style extended fuzzy queries,
+/// `#tag` / `!#tag` filters, and FTS5 trigram body indexing, restricted to
+/// visible (non-trashed) documents inside `allowed_workspaces`. Shared by
+/// [`Engine`] and [`crate::guest::GuestEngine`].
 pub(crate) fn search_in(
     connection: &rusqlite::Connection,
     query: &str,
     allowed_workspaces: &BTreeSet<Id>,
 ) -> Result<Vec<SearchHit>, Error> {
     crate::document::index_pending(connection, Some(SEARCH_INDEX_STEP))?;
-    let hits = if let Some(hits) = crate::references::search_tags_in(connection, query)? {
-        hits
-    } else if query.chars().count() < 3 {
-        search_titles_in(connection, query)?
-    } else {
-        crate::document::search(connection, query)?
-            .into_iter()
-            .map(|(workspace, resource, title)| SearchHit {
-                workspace,
-                resource,
-                title,
-            })
-            .collect()
-    };
-    let mut visible = std::collections::BTreeMap::new();
-    Ok(hits
-        .into_iter()
-        .filter(|hit| allowed_workspaces.contains(&hit.workspace))
-        .filter(|hit| {
-            visible
-                .entry(hit.workspace)
-                .or_insert_with(|| {
-                    visible_documents_in(connection, hit.workspace)
-                        .unwrap_or_default()
-                        .into_iter()
-                        .map(|document| document.resource)
-                        .collect::<BTreeSet<Id>>()
-                })
-                .contains(&hit.resource)
-        })
-        .collect())
-}
-
-fn search_titles_in(
-    connection: &rusqlite::Connection,
-    query: &str,
-) -> Result<Vec<SearchHit>, Error> {
-    if query.is_empty() {
+    if query.trim().is_empty() || allowed_workspaces.is_empty() {
         return Ok(Vec::new());
     }
+
+    // Separate `#tag` / `!#tag` filters from the remaining `fzf` extended query.
+    let mut positive_tags = Vec::new();
+    let mut negated_tags = Vec::new();
+    let mut fuzzy_tokens = Vec::new();
+    for token in query.split_whitespace() {
+        if let Some(raw_tag) = token.strip_prefix('#') {
+            let Some(normalized) = crate::transfer::markdown::normalize_tag(raw_tag) else {
+                return Ok(Vec::new());
+            };
+            positive_tags.push(normalized);
+        } else if let Some(raw_tag) = token.strip_prefix("!#") {
+            if let Some(normalized) = crate::transfer::markdown::normalize_tag(raw_tag) {
+                negated_tags.push(normalized);
+            }
+        } else {
+            fuzzy_tokens.push(token);
+        }
+    }
+    let fuzzy_raw = fuzzy_tokens.join(" ");
+    let fzf_query = refmd_model::fuzzy::Query::parse_case_insensitive(&fuzzy_raw);
+
+    if positive_tags.is_empty() && negated_tags.is_empty() && fzf_query.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    // Load visible documents across allowed workspaces and build folder paths.
+    let mut visible_docs: std::collections::BTreeMap<(Id, Id), VisibleDoc> =
+        std::collections::BTreeMap::new();
+    for &workspace in allowed_workspaces {
+        let docs = visible_documents_in(connection, workspace)?;
+        let parents: std::collections::HashMap<Id, (String, Option<Id>)> = docs
+            .iter()
+            .map(|d| (d.resource, (d.title.clone(), d.parent)))
+            .collect();
+        for doc in docs {
+            let path = folder_path(doc.parent, &parents);
+            visible_docs.insert(
+                (workspace, doc.resource),
+                VisibleDoc {
+                    title: doc.title,
+                    path,
+                },
+            );
+        }
+    }
+
+    // Apply `#tag` and `!#tag` filters.
+    for tag in &positive_tags {
+        let tagged = crate::references::tagged_documents_in(connection, tag)?;
+        visible_docs.retain(|key, _| tagged.contains(key));
+        if visible_docs.is_empty() {
+            return Ok(Vec::new());
+        }
+    }
+    for tag in &negated_tags {
+        let tagged = crate::references::tagged_documents_in(connection, tag)?;
+        visible_docs.retain(|key, _| !tagged.contains(key));
+        if visible_docs.is_empty() {
+            return Ok(Vec::new());
+        }
+    }
+
+    // Pure `#tag` / `!#tag` query: return matching visible documents by title.
+    if fzf_query.is_empty() {
+        let mut hits: Vec<SearchHit> = visible_docs
+            .into_iter()
+            .map(|((workspace, resource), doc)| SearchHit {
+                workspace,
+                resource,
+                title: doc.title,
+            })
+            .collect();
+        hits.sort_by(|a, b| {
+            a.title
+                .cmp(&b.title)
+                .then(a.workspace.cmp(&b.workspace))
+                .then(a.resource.cmp(&b.resource))
+        });
+        hits.truncate(SEARCH_RESULT_LIMIT);
+        return Ok(hits);
+    }
+
+    // Retrieve indexed (tags, body) candidates from FTS5 when any positive term
+    // has >= 3 chars (matching SQLite FTS5 trigram minimum length).
+    let mut indexed_bodies: std::collections::BTreeMap<(Id, Id), (String, String)> =
+        std::collections::BTreeMap::new();
+    let has_trigram_positive = fzf_query.clauses.iter().any(|clause| {
+        clause
+            .alternatives
+            .iter()
+            .any(|term| !term.negated && term.pattern.chars().count() >= 3)
+    });
+
+    if let Some(fts_expr) = build_fts_match_expr(&fzf_query, true) {
+        for (workspace, resource, tags, body) in query_fts_candidates(connection, &fts_expr)? {
+            if visible_docs.contains_key(&(workspace, resource)) {
+                indexed_bodies.insert((workspace, resource), (tags, body));
+            }
+        }
+        // When a multi-clause query combines a folder-path term with a body
+        // term (e.g. `work roadmap`), strict FTS5 `AND` misses because folder
+        // paths live in `documents`, not `search`. Broaden to `OR` when `AND`
+        // yields no candidates, then let `fzf::Query` enforce the full AND.
+        if indexed_bodies.is_empty()
+            && let Some(or_expr) = build_fts_match_expr(&fzf_query, false)
+            && or_expr != fts_expr
+        {
+            for (workspace, resource, tags, body) in query_fts_candidates(connection, &or_expr)? {
+                if visible_docs.contains_key(&(workspace, resource)) {
+                    indexed_bodies.insert((workspace, resource), (tags, body));
+                }
+            }
+        }
+    }
+
+    // For small vaults, if a >= 3-char fuzzy query found no exact FTS5 trigram
+    // hits (e.g. subsequence like `znbr` for `zanzibar`), scan indexed rows in
+    // `search` (respecting incremental indexing) so fuzzy body search works too.
+    if indexed_bodies.is_empty() && has_trigram_positive {
+        let total_indexed: i64 =
+            connection.query_row("SELECT count(*) FROM search", [], |row| row.get(0))?;
+        if total_indexed <= SMALL_VAULT_FUZZY_BODY_LIMIT {
+            for (workspace, resource, tags, body) in scan_indexed_search(connection)? {
+                if visible_docs.contains_key(&(workspace, resource)) {
+                    indexed_bodies.insert((workspace, resource), (tags, body));
+                }
+            }
+        }
+    }
+
+    let has_negation = fzf_query.has_negation();
+    let mut scored: Vec<(i32, SearchHit)> = Vec::new();
+
+    for (&(workspace, resource), doc) in &visible_docs {
+        if let Some((tags, body)) = indexed_bodies.get(&(workspace, resource)) {
+            if let Some(m) = fzf_query.match_fields(&[
+                (&doc.title, 48),
+                (&doc.path, 20),
+                (tags.as_str(), 12),
+                (body.as_str(), 0),
+            ]) {
+                scored.push((
+                    m.score,
+                    SearchHit {
+                        workspace,
+                        resource,
+                        title: doc.title.clone(),
+                    },
+                ));
+            }
+        } else if let Some(m) = fzf_query.match_fields(&[(&doc.title, 48), (&doc.path, 20)]) {
+            // If the query contains `!exclude` negation, verify the document's
+            // indexed body/tags (if indexed) do not violate the exclusion.
+            if has_negation {
+                let (tags, body) = load_indexed_text(connection, workspace, resource)?;
+                let Some(full) = fzf_query.match_fields(&[
+                    (&doc.title, 48),
+                    (&doc.path, 20),
+                    (tags.as_str(), 12),
+                    (body.as_str(), 0),
+                ]) else {
+                    continue;
+                };
+                scored.push((
+                    full.score,
+                    SearchHit {
+                        workspace,
+                        resource,
+                        title: doc.title.clone(),
+                    },
+                ));
+            } else {
+                scored.push((
+                    m.score,
+                    SearchHit {
+                        workspace,
+                        resource,
+                        title: doc.title.clone(),
+                    },
+                ));
+            }
+        }
+    }
+
+    scored.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| a.1.title.to_lowercase().cmp(&b.1.title.to_lowercase()))
+            .then_with(|| a.1.workspace.cmp(&b.1.workspace))
+            .then_with(|| a.1.resource.cmp(&b.1.resource))
+    });
+    scored.truncate(SEARCH_RESULT_LIMIT);
+    Ok(scored.into_iter().map(|(_, hit)| hit).collect())
+}
+
+struct VisibleDoc {
+    title: String,
+    path: String,
+}
+
+fn folder_path(
+    mut parent: Option<Id>,
+    parents: &std::collections::HashMap<Id, (String, Option<Id>)>,
+) -> String {
+    let mut parts = Vec::new();
+    while let Some((title, next)) = parent.and_then(|id| parents.get(&id)) {
+        if !title.is_empty() {
+            parts.push(title.as_str());
+        }
+        parent = *next;
+        if parts.len() > 32 {
+            break;
+        }
+    }
+    parts.reverse();
+    parts.join(" / ")
+}
+
+/// Builds a SQLite FTS5 trigram `MATCH` expression from positive clauses whose
+/// alternatives all have at least 3 characters.
+fn build_fts_match_expr(query: &refmd_model::fuzzy::Query, join_and: bool) -> Option<String> {
+    let mut clause_exprs = Vec::new();
+    for clause in &query.clauses {
+        if clause.alternatives.iter().any(|t| t.negated) {
+            // Negation is evaluated accurately by `fzf::Query` in Rust.
+            continue;
+        }
+        let mut alt_exprs = Vec::new();
+        let mut all_trigram = true;
+        for term in &clause.alternatives {
+            if term.pattern.chars().count() < 3 {
+                all_trigram = false;
+                break;
+            }
+            let escaped = term.pattern.replace('"', "\"\"");
+            alt_exprs.push(format!("\"{escaped}\""));
+        }
+        if all_trigram && !alt_exprs.is_empty() {
+            if alt_exprs.len() == 1 {
+                clause_exprs.push(alt_exprs.pop().unwrap());
+            } else {
+                clause_exprs.push(format!("({})", alt_exprs.join(" OR ")));
+            }
+        }
+    }
+    if clause_exprs.is_empty() {
+        None
+    } else if join_and {
+        Some(clause_exprs.join(" AND "))
+    } else {
+        Some(clause_exprs.join(" OR "))
+    }
+}
+
+fn query_fts_candidates(
+    connection: &rusqlite::Connection,
+    fts_expr: &str,
+) -> Result<Vec<(Id, Id, String, String)>, Error> {
     let mut statement = connection.prepare(
-        "SELECT workspace, resource, title FROM documents
-         WHERE trashed_at IS NULL AND kind != 'plugin-data'
-         AND instr(lower(title), lower(?1)) > 0
-         ORDER BY title COLLATE NOCASE LIMIT 50",
+        "SELECT workspace, resource, tags, body FROM search WHERE search MATCH ?1 LIMIT ?2",
     )?;
-    let rows = statement.query_map([query], |row| {
+    let rows = statement.query_map(params![fts_expr, FTS_CANDIDATE_LIMIT as i64], |row| {
         Ok((
             row.get::<_, Vec<u8>>(0)?,
             row.get::<_, Vec<u8>>(1)?,
             row.get::<_, String>(2)?,
+            row.get::<_, String>(3)?,
         ))
     })?;
-    let mut hits = Vec::new();
+    let mut out = Vec::new();
     for row in rows {
-        let (workspace, resource, title) = row?;
+        let (workspace, resource, tags, body) = row?;
         if let (Ok(workspace), Ok(resource)) = (workspace.try_into(), resource.try_into()) {
-            hits.push(SearchHit {
-                workspace: Id(workspace),
-                resource: Id(resource),
-                title,
-            });
+            out.push((Id(workspace), Id(resource), tags, body));
         }
     }
-    Ok(hits)
+    Ok(out)
+}
+
+fn scan_indexed_search(
+    connection: &rusqlite::Connection,
+) -> Result<Vec<(Id, Id, String, String)>, Error> {
+    let mut statement =
+        connection.prepare("SELECT workspace, resource, tags, body FROM search LIMIT ?1")?;
+    let rows = statement.query_map(params![SMALL_VAULT_FUZZY_BODY_LIMIT], |row| {
+        Ok((
+            row.get::<_, Vec<u8>>(0)?,
+            row.get::<_, Vec<u8>>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, String>(3)?,
+        ))
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (workspace, resource, tags, body) = row?;
+        if let (Ok(workspace), Ok(resource)) = (workspace.try_into(), resource.try_into()) {
+            out.push((Id(workspace), Id(resource), tags, body));
+        }
+    }
+    Ok(out)
+}
+
+fn load_indexed_text(
+    connection: &rusqlite::Connection,
+    workspace: Id,
+    resource: Id,
+) -> Result<(String, String), Error> {
+    use rusqlite::OptionalExtension as _;
+    let rowid: Option<i64> = connection
+        .query_row(
+            "SELECT search_rowid FROM documents WHERE workspace = ?1 AND resource = ?2",
+            params![workspace.0.to_vec(), resource.0.to_vec()],
+            |row| row.get(0),
+        )
+        .optional()?
+        .flatten();
+    let Some(rowid) = rowid else {
+        return Ok((String::new(), String::new()));
+    };
+    let text = connection
+        .query_row(
+            "SELECT tags, body FROM search WHERE rowid = ?1",
+            params![rowid],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+        )
+        .optional()?
+        .unwrap_or_default();
+    Ok(text)
 }
 
 /// Extracts account identifiers referenced by authorization entries whose logs

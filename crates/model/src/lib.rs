@@ -4,6 +4,7 @@
 //! or Web Worker RPC framing.
 
 pub mod dto;
+pub mod fuzzy;
 pub mod theme_package;
 pub mod util;
 

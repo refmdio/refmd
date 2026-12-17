@@ -4,7 +4,6 @@ use std::rc::Rc;
 
 use gpui_kit::component::command::{Command as Palette, CommandItem, CommandState};
 use gpui_kit::component::kbd::Kbd;
-use gpui_kit::component::label::Label;
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -17,6 +16,9 @@ use crate::i18n::tr;
 use crate::shared::commands::{self, Command, Keymap};
 use crate::shared::layout::{Axis, Mode};
 use crate::shared::model::ItemId;
+use crate::shared::quick_open::{
+    QuickOpenView, highlighted_detail, highlighted_text, match_count_footer,
+};
 use crate::shared::shortcuts::ShortcutsView;
 use crate::shared::theme_parts::{Themed as _, chain, dialog_part};
 use crate::shared::workbench::{Hooks, Workbench};
@@ -289,7 +291,7 @@ impl<B: Hooks> Workbench<B> {
     pub fn show_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let previous = window.focused(cx);
         let state = cx.new(|cx| CommandState::new(window, cx));
-        state.update(cx, |state, cx| state.focus(window, cx));
+        let initial_focus = std::cell::Cell::new(true);
         let this = cx.entity().downgrade();
         // The workbench's commands, then those of plugins (docs/plugins.md,
         // section 5), matched by their titles in the interface's language.
@@ -310,39 +312,47 @@ impl<B: Hooks> Workbench<B> {
             .collect();
         window.open_dialog(
             cx,
-            dialog_part(move |dialog, _, cx| {
+            dialog_part(move |dialog, window, cx| {
+                if initial_focus.replace(false) {
+                    state.update(cx, |state, cx| state.focus(window, cx));
+                }
                 let query = state.read(cx).query(cx).to_string();
+                let parsed = refmd_model::fuzzy::Query::parse_case_insensitive(&query);
+                let total_entries = entries.len();
                 let mut scored: Vec<Scored<'_, B>> = entries
                     .iter()
                     .enumerate()
                     .filter_map(|(order, entry)| {
-                        commands::fuzzy_match(&query, &entry.0)
-                            .map(|(score, _)| (score, order, entry))
+                        parsed
+                            .match_text(&entry.0)
+                            .map(|m| (m.score, m.positions, order, entry))
                     })
                     .collect();
-                scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
-                let found: Vec<(SharedString, Entry<B>)> = scored
+                scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.2.cmp(&b.2)));
+                let found_count = scored.len();
+                let found: Vec<(SharedString, Entry<B>, Vec<usize>)> = scored
                     .into_iter()
-                    .map(|(_, _, entry)| entry.clone())
+                    .map(|(_, positions, _, entry)| (entry.0.clone(), entry.1.clone(), positions))
                     .collect();
                 let keymap = this
                     .upgrade()
                     .map(|this| this.read(cx).editing.keymap.clone())
                     .unwrap_or_default();
-                let items = found.iter().map(|(title, entry)| {
+                let items = found.iter().map(|(title, entry, positions)| {
                     let title = title.clone();
+                    let positions = positions.clone();
                     let keystroke = match entry {
                         Entry::Command(command) => keymap
                             .shortcut(*command)
                             .and_then(|shortcut| commands::keystroke(&shortcut)),
                         Entry::Plugin(_) | Entry::Client(_) => None,
                     };
-                    CommandItem::new().label(title.clone()).child(move |_, _| {
+                    CommandItem::new().label(title.clone()).child(move |_, cx| {
                         h_flex()
                             .w_full()
                             .justify_between()
                             .gap_4()
-                            .child(Label::new(title.clone()))
+                            .child(highlighted_text(title.clone(), &positions, cx))
                             .when_some(keystroke.clone(), |row, keystroke| {
                                 row.child(Kbd::new(keystroke))
                             })
@@ -351,7 +361,9 @@ impl<B: Hooks> Workbench<B> {
                 let confirm_this = this.clone();
                 let cancel_this = this.clone();
                 let (previous, cancel_previous) = (previous.clone(), previous.clone());
-                let confirmed = found.clone();
+                let confirmed: Vec<Entry<B>> =
+                    found.iter().map(|(_, entry, _)| entry.clone()).collect();
+                let syntax_hint = tr("quick_open.syntax_hint");
                 dialog
                     .title(tr("tabs.commands"))
                     .w(cx.theme().font_size * crate::shared::panes::READABLE)
@@ -364,9 +376,17 @@ impl<B: Hooks> Workbench<B> {
                             .placeholder(tr("tabs.type_command"))
                             .filterable(false)
                             .items(items)
+                            .footer(move |_, _, cx| {
+                                match_count_footer(
+                                    found_count,
+                                    total_entries,
+                                    Some(syntax_hint.clone()),
+                                    cx,
+                                )
+                            })
                             .on_query(|_, window, _| window.refresh())
                             .on_confirm(move |path, window, cx| {
-                                let Some((_, entry)) = confirmed.get(path.row).cloned() else {
+                                let Some(entry) = confirmed.get(path.row).cloned() else {
                                     return;
                                 };
                                 window.close_dialog(cx);
@@ -425,39 +445,65 @@ impl<B: Hooks> Workbench<B> {
     ) {
         let previous = window.focused(cx);
         let state = cx.new(|cx| CommandState::new(window, cx));
-        state.update(cx, |state, cx| state.focus(window, cx));
+        let initial_focus = std::cell::Cell::new(true);
         let this = cx.entity().downgrade();
         window.open_dialog(
             cx,
-            dialog_part(move |dialog, _, cx| {
+            dialog_part(move |dialog, window, cx| {
+                if initial_focus.replace(false) {
+                    state.update(cx, |state, cx| state.focus(window, cx));
+                }
                 let query = state.read(cx).query(cx).to_string();
-                let mut found: Vec<(i32, usize, &(SharedString, SharedString, V))> = entries
+                let parsed = refmd_model::fuzzy::Query::parse_case_insensitive(&query);
+                let total_entries = entries.len();
+                let mut found: Vec<(
+                    i32,
+                    Vec<usize>,
+                    Vec<usize>,
+                    usize,
+                    &(SharedString, SharedString, V),
+                )> = entries
                     .iter()
                     .enumerate()
                     .filter_map(|(order, entry)| {
-                        commands::fuzzy_match(&query, &entry.0)
-                            .map(|(score, _)| (score, order, entry))
+                        parsed
+                            .match_fields(&[(entry.0.as_ref(), 24), (entry.1.as_ref(), 0)])
+                            .map(|m| {
+                                (
+                                    m.score,
+                                    m.field_positions[0].clone(),
+                                    m.field_positions[1].clone(),
+                                    order,
+                                    entry,
+                                )
+                            })
                     })
                     .collect();
-                found.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
-                let chosen: Vec<V> = found.iter().map(|(_, _, entry)| entry.2.clone()).collect();
-                let items = found.iter().map(|(_, _, (name, detail, _))| {
-                    let (name, detail) = (name.clone(), detail.clone());
-                    CommandItem::new().label(name.clone()).child(move |_, cx| {
-                        h_flex()
-                            .w_full()
-                            .justify_between()
-                            .gap_4()
-                            .child(Label::new(name.clone()))
-                            .child(
-                                Label::new(detail.clone())
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground),
-                            )
-                    })
-                });
+                found.sort_by(|a, b| b.0.cmp(&a.0).then(a.3.cmp(&b.3)));
+                let found_count = found.len();
+                let chosen: Vec<V> = found
+                    .iter()
+                    .map(|(_, _, _, _, entry)| entry.2.clone())
+                    .collect();
+                let items = found
+                    .iter()
+                    .map(|(_, name_pos, detail_pos, _, (name, detail, _))| {
+                        let (name, detail) = (name.clone(), detail.clone());
+                        let (name_pos, detail_pos) = (name_pos.clone(), detail_pos.clone());
+                        CommandItem::new().label(name.clone()).child(move |_, cx| {
+                            h_flex()
+                                .w_full()
+                                .justify_between()
+                                .gap_4()
+                                .child(highlighted_text(name.clone(), &name_pos, cx))
+                                .when(!detail.is_empty(), |row| {
+                                    row.child(highlighted_detail(detail.clone(), &detail_pos, cx))
+                                })
+                        })
+                    });
                 let (choose, this, cancel_this) = (choose.clone(), this.clone(), this.clone());
                 let (previous, cancel_previous) = (previous.clone(), previous.clone());
+                let syntax_hint = tr("quick_open.syntax_hint");
                 dialog
                     .title(title.clone())
                     .w(cx.theme().font_size * crate::shared::panes::READABLE)
@@ -468,6 +514,14 @@ impl<B: Hooks> Workbench<B> {
                             .placeholder(placeholder.clone())
                             .filterable(false)
                             .items(items)
+                            .footer(move |_, _, cx| {
+                                match_count_footer(
+                                    found_count,
+                                    total_entries,
+                                    Some(syntax_hint.clone()),
+                                    cx,
+                                )
+                            })
                             .on_query(|_, window, _| window.refresh())
                             .on_confirm(move |path, window, cx| {
                                 let Some(item) = chosen.get(path.row).cloned() else {
@@ -548,52 +602,33 @@ impl<B: Hooks> Workbench<B> {
         }
     }
 
-    /// Opens a document or folder of the selected workspace by typing part
-    /// of its name.
+    /// Opens the `fzf --preview`-style document finder for the active workspace
+    /// (plus engine body/`#tag` search across workspaces).
     pub fn go_to_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let titles: std::collections::HashMap<ItemId, (String, Option<ItemId>)> = self
-            .documents
-            .iter()
-            .map(|document| (document.resource, (document.title.clone(), document.parent)))
-            .collect();
-        let path = |mut parent: Option<ItemId>| {
-            let mut parts = Vec::new();
-            while let Some((title, next)) = parent.and_then(|id| titles.get(&id)) {
-                parts.push(crate::shared::text::display_title(title));
-                parent = *next;
-                if parts.len() > 32 {
-                    break;
-                }
-            }
-            parts.reverse();
-            parts.join(" / ")
-        };
-        let entries = self
-            .documents
-            .iter()
-            .map(|document| {
-                (
-                    SharedString::from(crate::shared::text::display_title(&document.title)),
-                    SharedString::from(path(document.parent)),
-                    document.resource,
-                )
-            })
-            .collect();
-        self.show_picker(
-            tr("command.go_to_document"),
-            tr("tabs.type_document"),
-            entries,
-            Rc::new(|this, resource, window, cx| {
-                this.open_document(resource, window, cx);
-                // The text of the document it opened, ready for typing.
-                if let Some(editor) = this.editor().cloned() {
-                    editor.update(cx, |editor, cx| {
-                        editor.body().update(cx, |body, cx| body.focus(window, cx))
-                    });
-                }
-            }),
-            window,
+        let previous = window.focused(cx);
+        let workbench_entity = cx.entity().downgrade();
+        let view = cx.new(|cx| QuickOpenView::new(self, workbench_entity, previous, window, cx));
+        let initial_focus = std::cell::Cell::new(true);
+        window.open_dialog(
             cx,
+            dialog_part(move |dialog, window, cx| {
+                if initial_focus.replace(false) {
+                    view.update(cx, |view, cx| view.focus(window, cx));
+                }
+                let viewport_w = window.viewport_size().width;
+                let width = if viewport_w >= px(720.) {
+                    (viewport_w - px(48.)).min(px(880.))
+                } else {
+                    (viewport_w - px(32.)).min(px(560.))
+                };
+                dialog
+                    .title(tr("command.go_to_document"))
+                    .w(width)
+                    .margin_top(px(96.))
+                    .close_button(false)
+                    .themed(&chain(&["window", "dialog"]), cx)
+                    .child(view.clone())
+            }),
         );
     }
 

@@ -856,3 +856,125 @@ fn rendered_editing_shows_text_that_arrives_after_it_opens(cx: &mut TestAppConte
         assert_eq!(rendered.units().len(), 3);
     });
 }
+
+#[gpui_kit::test]
+fn quick_open_supports_fzf_syntax_ctrl_navigation_and_live_preview(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+        crate::bind_keys(cx);
+    });
+    let (backend, _events) = Fake::new();
+    let workspace = ItemId([1; 16]);
+    let doc_draft = ItemId([2; 16]);
+    let doc_protocol = ItemId([3; 16]);
+    let doc_retro = ItemId([4; 16]);
+    {
+        let mut state = backend.state.borrow_mut();
+        state.workspaces.push(WorkspaceItem {
+            workspace,
+            name: Some("Engineering".into()),
+            pending: false,
+            can_edit: true,
+            personal: true,
+            permissions: u16::MAX,
+            owned_by_other: false,
+            owner_name: None,
+        });
+        state.documents.insert(
+            workspace,
+            vec![
+                DocumentItem {
+                    resource: doc_draft,
+                    title: "Sync Draft".into(),
+                    kind: "markdown".into(),
+                    parent: None,
+                    trashed: None,
+                },
+                DocumentItem {
+                    resource: doc_protocol,
+                    title: "Sync Protocol".into(),
+                    kind: "markdown".into(),
+                    parent: None,
+                    trashed: None,
+                },
+                DocumentItem {
+                    resource: doc_retro,
+                    title: "Q4 Retrospective".into(),
+                    kind: "markdown".into(),
+                    parent: None,
+                    trashed: None,
+                },
+            ],
+        );
+        state
+            .texts
+            .insert((workspace, doc_draft), "Scratch draft text".into());
+        state.texts.insert(
+            (workspace, doc_protocol),
+            "# Sync Protocol\n\nEnd-to-end encrypted state sync.".into(),
+        );
+        state
+            .texts
+            .insert((workspace, doc_retro), "Quarterly milestones".into());
+    }
+    let (handle, workbench) = {
+        let backend = backend.clone();
+        crate::shared::open_test_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| Workbench::new(backend, window, cx))
+        })
+        .expect("open test window")
+    };
+    cx.run_until_parked();
+
+    // Open Quick Open (`fzf --preview` modal): both the modal and preview pane appear.
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |wb, cx| wb.go_to_document(window, cx));
+        window.render_frame(cx);
+        assert!(window.find("quick-open-modal").visible());
+        assert!(window.find("quick-open-preview").visible());
+
+        // Navigate with fzf keys (`ctrl-n`, `ctrl-p`, `ctrl-j`, `ctrl-k`) and
+        // filter with extended syntax (`sync !draft`) before confirming.
+        window.press("ctrl-n", cx);
+        window.render_frame(cx);
+        window.press("ctrl-p", cx);
+        window.render_frame(cx);
+        window.press("ctrl-j", cx);
+        window.render_frame(cx);
+        window.press("ctrl-k", cx);
+        window.render_frame(cx);
+
+        window.input("sync !draft", cx);
+        window.render_frame(cx);
+        window.press("enter", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    // Confirming opened `Sync Protocol` (excluding `Sync Draft`) and dismissed the modal.
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("quick-open-modal").is_none());
+        let active = workbench
+            .read(cx)
+            .active_tab()
+            .map(|tab| tab.editor.read(cx).resource());
+        assert_eq!(active, Some(doc_protocol));
+
+        // Opening Quick Open again and pressing Escape dismisses without changing the tab.
+        workbench.update(cx, |wb, cx| wb.go_to_document(window, cx));
+        window.render_frame(cx);
+        assert!(window.find("quick-open-modal").visible());
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("quick-open-modal").is_none());
+        let still_active = workbench
+            .read(cx)
+            .active_tab()
+            .map(|tab| tab.editor.read(cx).resource());
+        assert_eq!(still_active, Some(doc_protocol));
+    })
+    .unwrap();
+}

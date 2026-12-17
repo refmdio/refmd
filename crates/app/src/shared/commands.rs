@@ -510,47 +510,13 @@ impl Keymap {
     }
 }
 
-/// How well `query` matches `text`: the characters of the query in order,
-/// ignoring case, scored higher when they are consecutive or start words.
-/// Returns the score and the byte offsets of the matched characters.
+/// How well `query` matches `text` using `fzf`-style extended syntax and
+/// Smith-Waterman fuzzy alignment. Returns the score and the UTF-8 byte offsets
+/// of the matched characters.
 pub fn fuzzy_match(query: &str, text: &str) -> Option<(i32, Vec<usize>)> {
-    let query: Vec<char> = query
-        .chars()
-        .filter(|c| !c.is_whitespace())
-        .flat_map(char::to_lowercase)
-        .collect();
-    if query.is_empty() {
-        return Some((0, Vec::new()));
-    }
-    let mut score = 0;
-    let mut positions = Vec::with_capacity(query.len());
-    let mut wanted = 0;
-    let mut previous: Option<char> = None;
-    let mut last_match: Option<usize> = None;
-    for (index, (offset, character)) in text.char_indices().enumerate() {
-        if wanted == query.len() {
-            break;
-        }
-        let lower = character.to_lowercase().next().unwrap_or(character);
-        if lower == query[wanted] {
-            let word_start = previous.is_none_or(|p| !p.is_alphanumeric());
-            score += 1;
-            if word_start {
-                score += 8;
-            }
-            if last_match == Some(index.wrapping_sub(1)) {
-                score += 5;
-            }
-            if positions.is_empty() {
-                score -= (index as i32).min(10);
-            }
-            positions.push(offset);
-            last_match = Some(index);
-            wanted += 1;
-        }
-        previous = Some(character);
-    }
-    (wanted == query.len()).then_some((score, positions))
+    refmd_model::fuzzy::Query::parse_case_insensitive(query)
+        .match_text(text)
+        .map(|m| (m.score, m.positions))
 }
 
 /// The commands that match a query, best first.
