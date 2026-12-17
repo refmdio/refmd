@@ -243,6 +243,13 @@ pub trait PluginHost {
     /// The installed plugins, turned on or not.
     fn installed(&self) -> Vec<PluginInfo>;
 
+    /// Whether persisted device plugin records and grants have finished
+    /// loading. Asynchronous hosts (such as the web client) return `false`
+    /// until restored so startup UI does not flash false permission prompts.
+    fn is_loaded(&self) -> bool {
+        true
+    }
+
     /// Sends a request to a plugin that is turned on, giving it the
     /// documents it may use for this request.
     fn request(

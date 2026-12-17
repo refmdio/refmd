@@ -556,6 +556,10 @@ impl crate::shared::plugins::PluginHost for PluginManager {
         self.registry
             .grant_capabilities(plugin, workspace, capabilities)
     }
+
+    fn is_loaded(&self) -> bool {
+        self.registry.is_loaded()
+    }
 }
 
 /// How often a pending reply or notification is looked for. Plugins run on

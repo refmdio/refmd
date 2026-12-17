@@ -171,7 +171,7 @@ impl WebPlugins {
             bridge: bridge.clone(),
             running: running.clone(),
         };
-        let registry = Registry::load(Box::new(store), official, HashMap::new(), |_| None);
+        let registry = Registry::load_deferred(Box::new(store), official);
         Rc::new_cyclic(|this| Self {
             this: this.clone(),
             registry,
@@ -227,11 +227,12 @@ impl WebPlugins {
         bridge: Rc<super::bridge::Bridge>,
     ) -> LocalBoxFuture<'static, ()> {
         *self.bridge.borrow_mut() = Some(bridge.clone());
+        // Send `Call::PluginState` eagerly before the caller spawns the future
+        // so it reaches the engine worker ahead of workbench startup queries.
+        let request = bridge.call(refmd_web_api::Call::PluginState);
         let this = self.clone();
         Box::pin(async move {
-            let Ok(refmd_web_api::Reply::PluginState { records, modules }) =
-                bridge.call(refmd_web_api::Call::PluginState).await
-            else {
+            let Ok(refmd_web_api::Reply::PluginState { records, modules }) = request.await else {
                 return;
             };
             let records = Registry::parse_records(
@@ -513,6 +514,10 @@ impl WebPlugins {
 impl PluginHost for WebPlugins {
     fn installed(&self) -> Vec<PluginInfo> {
         self.registry.infos()
+    }
+
+    fn is_loaded(&self) -> bool {
+        self.registry.is_loaded()
     }
 
     fn request(

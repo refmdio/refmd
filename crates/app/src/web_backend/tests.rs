@@ -2151,3 +2151,243 @@ fn account_messages_syncs_appearance_open_mode_keymap_language_and_nvim_live(
         "disabling synced settings must not echo back Call::SetSetting"
     );
 }
+
+#[gpui_kit::test]
+fn deferred_plugin_state_hides_grants_prompt_until_restored(cx: &mut gpui_kit::TestAppContext) {
+    use crate::shared::plugins::manager::{Official, PluginStore, Record, Registry};
+    use crate::shared::plugins::{PluginHost, PluginInfo, PluginReply};
+    use crate::shared::preview::{BlockRenderer, Rendered};
+    use crate::shared::workbench::Workbench;
+    use refmd_plugins::capability::{Capability, Grants};
+    use refmd_plugins::manifest::Manifest;
+    use std::collections::HashMap;
+    use std::sync::Arc;
+
+    struct NoStore;
+    impl PluginStore for NoStore {
+        fn write(&self, _: &str, _: Option<&[u8]>) {}
+        fn delete_secrets(&self, _: &str) {}
+        fn stop(&self, _: &str) {}
+    }
+
+    struct NoRenderer;
+    impl BlockRenderer for NoRenderer {
+        fn renders(&self, _: &str) -> bool {
+            false
+        }
+        fn get(&self, _: &str, _: &str, _: &str) -> Rendered {
+            Rendered::Failed("unused".into())
+        }
+        fn generation(&self) -> u64 {
+            0
+        }
+        fn busy(&self) -> bool {
+            false
+        }
+    }
+
+    struct DeferredHost(Registry);
+    impl PluginHost for DeferredHost {
+        fn installed(&self) -> Vec<PluginInfo> {
+            self.0.infos()
+        }
+        fn is_loaded(&self) -> bool {
+            self.0.is_loaded()
+        }
+        fn request(
+            &self,
+            _: &str,
+            _: &str,
+            _: serde_json::Value,
+            _: Vec<String>,
+            _: &gpui_kit::App,
+        ) -> PluginReply {
+            Box::pin(futures::future::ready(Err(
+                refmd_plugins::PluginError::failed("unused"),
+            )))
+        }
+        fn take_wrote(&self) -> bool {
+            false
+        }
+        fn set_active_workspace(
+            &self,
+            workspace: Option<String>,
+            plugins: std::collections::BTreeMap<String, bool>,
+            _: bool,
+        ) {
+            self.0.set_active_workspace(workspace, plugins);
+        }
+        fn grant_capabilities(
+            &self,
+            plugin: &str,
+            workspace: Option<&str>,
+            capabilities: &[Capability],
+        ) -> Result<(), String> {
+            self.0.grant_capabilities(plugin, workspace, capabilities)
+        }
+    }
+
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::shared::appearance::Appearance::init(
+            Rc::new(crate::shared::appearance::NoStorage),
+            false,
+            cx,
+        );
+    });
+    let ws = ItemId([7; 16]);
+    let ws_id = ws.encode();
+    let worker = Rc::new(Memory(RefCell::new(Worker {
+        workspaces: vec![Workspace {
+            id: ws_id.clone(),
+            name: Some("Notes".into()),
+            pending: false,
+            can_edit: true,
+            personal: true,
+            permissions: refmd_model::Permission::bits_of(&refmd_model::Permission::ALL),
+            owned_by_other: false,
+            owner_name: None,
+        }],
+        ..Worker::default()
+    })));
+    let backend = Rc::new(WebBackend::new(
+        worker,
+        "https://refmd.example",
+        Status::Online,
+    ));
+    let bases = Manifest::from_json(
+        br#"{
+            "id": "org.refmd.bases",
+            "name": "Bases",
+            "version": "1.0.0",
+            "publisher": "RefMD",
+            "format": 1,
+            "scope": "both",
+            "capabilities": ["documents:read", "documents:write"]
+        }"#,
+    )
+    .unwrap();
+    let canvas = Manifest::from_json(
+        br#"{
+            "id": "org.refmd.canvas",
+            "name": "Canvas",
+            "version": "1.0.0",
+            "publisher": "RefMD",
+            "format": 1,
+            "scope": "both",
+            "capabilities": ["documents:read"]
+        }"#,
+    )
+    .unwrap();
+    let journal = Manifest::from_json(
+        br#"{
+            "id": "org.refmd.journal",
+            "name": "Journal",
+            "version": "1.0.0",
+            "publisher": "RefMD",
+            "format": 1,
+            "scope": "both",
+            "capabilities": []
+        }"#,
+    )
+    .unwrap();
+    let slides = Manifest::from_json(
+        br#"{
+            "id": "org.refmd.slides",
+            "name": "Slides",
+            "version": "1.0.0",
+            "publisher": "RefMD",
+            "format": 1,
+            "scope": "both",
+            "capabilities": []
+        }"#,
+    )
+    .unwrap();
+    let host = Rc::new(DeferredHost(Registry::load_deferred(
+        Box::new(NoStore),
+        vec![
+            Official {
+                manifest: bases,
+                hash: "aa".into(),
+                module: None,
+                enabled: false,
+            },
+            Official {
+                manifest: canvas,
+                hash: "bb".into(),
+                module: None,
+                enabled: false,
+            },
+            Official {
+                manifest: journal,
+                hash: "cc".into(),
+                module: None,
+                enabled: false,
+            },
+            Official {
+                manifest: slides,
+                hash: "dd".into(),
+                module: None,
+                enabled: false,
+            },
+        ],
+    )));
+    backend.set_plugins(host.clone(), Arc::new(NoRenderer), Vec::new());
+
+    let (handle, workbench) = {
+        let backend = Rc::clone(&backend);
+        crate::shared::open_test_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| Workbench::new(backend, window, cx))
+        })
+        .expect("open test window")
+    };
+    cx.run_until_parked();
+
+    // While `PluginState` has not restored yet, no permission banner or inline
+    // grant prompt is shown.
+    cx.read(|cx| {
+        let wb = workbench.read(cx);
+        assert!(wb.pending_workspace_plugin_grants().is_empty());
+        assert!(wb.pending_grants_for("org.refmd.bases").is_none());
+        assert!(wb.pending_grants_for("org.refmd.canvas").is_none());
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("banner-review-plugin-grants").is_none());
+    })
+    .unwrap();
+
+    // Once persisted grants restore (Bases already granted, Canvas not), only
+    // Canvas appears as pending and Bases stays silent.
+    let mut bases_record = Record::default();
+    bases_record.workspace_grants.insert(
+        ws_id,
+        Grants([Capability::ReadDocuments, Capability::WriteDocuments].into()),
+    );
+    host.0.restore(
+        HashMap::from([("org.refmd.bases".to_owned(), bases_record)]),
+        |_| None,
+    );
+    cx.update_window(handle, |_, _, cx| {
+        workbench.update(cx, |wb, cx| wb.plugin_state_restored(cx));
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    cx.read(|cx| {
+        let wb = workbench.read(cx);
+        let pending: Vec<String> = wb
+            .pending_workspace_plugin_grants()
+            .into_iter()
+            .map(|info| info.id)
+            .collect();
+        assert_eq!(pending, vec!["org.refmd.canvas".to_owned()]);
+        assert!(wb.pending_grants_for("org.refmd.bases").is_none());
+        assert!(wb.pending_grants_for("org.refmd.canvas").is_some());
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("banner-review-plugin-grants").is_some());
+    })
+    .unwrap();
+}

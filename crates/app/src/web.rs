@@ -844,21 +844,18 @@ impl WebShell {
         let renderers = plugins::WebRenderers::start(&plugins, cx);
         // Background tasks run while the workbench is open.
         self._plugin_tasks = Some(plugins.run_tasks(cx));
-        if let Some(bridge) = bridge {
-            // The plugins this browser recorded take effect once read.
+        let loaded_plugins = bridge.map(|bridge| {
+            // Queue `Call::PluginState` before `Workbench::new` issues
+            // workspace queries; persisted grants and plugin views refresh as
+            // soon as it resolves.
             let loaded = plugins.set_bridge(bridge.clone());
-            let (followed, renderers_now) = (plugins.clone(), renderers.clone());
-            wasm_bindgen_futures::spawn_local(async move {
-                loaded.await;
-                renderers_now.follow(&followed);
-                crate::web_backend::set_rendered_languages(renderers_now.languages());
-            });
             backend.set_plugin_admin(Rc::new(plugins::WebAdmin {
                 plugins: plugins.clone(),
                 renderers: renderers.clone(),
                 bridge,
             }));
-        }
+            (loaded, plugins.clone(), renderers.clone())
+        });
         let languages = renderers.languages();
         backend.set_plugins(plugins, renderers, languages);
         let initial_document = self.pending_welcome.take();
@@ -881,6 +878,17 @@ impl WebShell {
             }
             workbench
         });
+        if let Some((loaded, followed, renderers_now)) = loaded_plugins {
+            let workbench = view.downgrade();
+            self._tasks.push(cx.spawn(async move |_, cx| {
+                loaded.await;
+                renderers_now.follow(&followed);
+                crate::web_backend::set_rendered_languages(renderers_now.languages());
+                let _ = workbench.update(cx, |workbench, cx| {
+                    workbench.plugin_state_restored(cx);
+                });
+            }));
+        }
         let subscription =
             cx.subscribe_in(&view, window, |this, _, event, window, cx| match event {
                 WorkbenchEvent::SignedOut => this.sign_out(window, cx),

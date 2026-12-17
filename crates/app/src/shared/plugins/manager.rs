@@ -5,7 +5,7 @@
 //! modules are kept and the running instances are stopped when what they
 //! were started with changes; each runs plugins its own way.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::Duration;
@@ -239,17 +239,15 @@ pub struct Registry {
     /// (`plugin_id -> enabled`). Listed entries override personal scope
     /// (`Workspace > Personal`).
     workspace_plugins: RefCell<BTreeMap<String, bool>>,
+    /// Whether persisted device plugin records have finished loading into this
+    /// registry. Asynchronous clients (such as the web client) start with
+    /// `false` until [`Self::restore`] runs so startup UI does not flash false
+    /// missing-permission prompts and early writes cannot clobber saved grants.
+    loaded: Cell<bool>,
 }
 
 impl Registry {
-    /// The plugins of a device: the client's official ones, and those its
-    /// records name whose modules `module` reads.
-    pub fn load(
-        store: Box<dyn PluginStore>,
-        official: Vec<Official>,
-        records: HashMap<String, Record>,
-        module: impl Fn(&str) -> Option<Vec<u8>>,
-    ) -> Self {
+    fn from_official(store: Box<dyn PluginStore>, official: Vec<Official>) -> Self {
         let plugins = official
             .into_iter()
             .map(|official| {
@@ -267,14 +265,41 @@ impl Registry {
                 }
             })
             .collect();
-        let registry = Self {
+        Self {
             store,
             plugins: RefCell::new(plugins),
             active_workspace: RefCell::new(None),
             workspace_plugins: RefCell::new(super::WorkspacePlugins::default().plugins),
-        };
+            loaded: Cell::new(false),
+        }
+    }
+
+    /// The plugins of a device: the client's official ones, and those its
+    /// records name whose modules `module` reads.
+    #[cfg(any(not(target_arch = "wasm32"), test))]
+    pub fn load(
+        store: Box<dyn PluginStore>,
+        official: Vec<Official>,
+        records: HashMap<String, Record>,
+        module: impl Fn(&str) -> Option<Vec<u8>>,
+    ) -> Self {
+        let registry = Self::from_official(store, official);
         registry.restore(records, module);
         registry
+    }
+
+    /// Creates a registry with only the client's official plugins while
+    /// persisted device records are still loading asynchronously (as on Web).
+    /// Until [`Self::restore`] completes, [`Self::is_loaded`] is `false` and
+    /// writes are suppressed so unloaded defaults cannot overwrite saved state.
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub fn load_deferred(store: Box<dyn PluginStore>, official: Vec<Official>) -> Self {
+        Self::from_official(store, official)
+    }
+
+    /// Whether persisted device plugin records have been loaded.
+    pub fn is_loaded(&self) -> bool {
+        self.loaded.get()
     }
 
     /// Applies the records of a device read after the registry was made,
@@ -325,6 +350,7 @@ impl Registry {
                 module: Some(Arc::new(bytes)),
             });
         }
+        self.loaded.set(true);
     }
 
     /// The records of a device, as its setting holds them.
@@ -335,6 +361,9 @@ impl Registry {
     }
 
     fn save(&self) {
+        if !self.loaded.get() {
+            return;
+        }
         let records: HashMap<String, Record> = self
             .plugins
             .borrow()
@@ -1326,6 +1355,93 @@ mod tests {
         assert_eq!(
             bases_b.missing_capabilities(),
             vec![Capability::ReadDocuments, Capability::WriteDocuments]
+        );
+    }
+
+    #[test]
+    fn deferred_registry_suppresses_saves_until_restored() {
+        let memory = Memory::default();
+        let bases_manifest = Manifest::from_json(
+            br#"{
+                "id": "org.refmd.bases",
+                "name": "Bases",
+                "version": "1.0.0",
+                "publisher": "RefMD",
+                "format": 1,
+                "scope": "both",
+                "capabilities": ["documents:read", "documents:write"]
+            }"#,
+        )
+        .unwrap();
+        let registry = Registry::load_deferred(
+            Box::new(memory.clone()),
+            vec![Official {
+                manifest: bases_manifest,
+                hash: "aa".into(),
+                module: None,
+                enabled: false,
+            }],
+        );
+        assert!(!registry.is_loaded());
+
+        let active = [("org.refmd.bases".to_owned(), true)]
+            .into_iter()
+            .collect::<std::collections::BTreeMap<_, _>>();
+        registry.set_active_workspace(Some("WS_A".into()), active.clone());
+
+        // Early writes before `restore` must not persist empty defaults over
+        // saved device records.
+        registry.keep_settings("org.refmd.bases", serde_json::json!({"view": "list"}));
+        assert!(memory.0.borrow().0.is_empty());
+
+        // Restoring persisted device records marks the registry loaded and
+        // preserves workspace grants.
+        let mut persisted = Record::default();
+        persisted.workspace_grants.insert(
+            "WS_A".into(),
+            refmd_plugins::capability::Grants(
+                [Capability::ReadDocuments, Capability::WriteDocuments].into(),
+            ),
+        );
+        registry.restore(
+            HashMap::from([("org.refmd.bases".to_owned(), persisted)]),
+            |_| None,
+        );
+        assert!(registry.is_loaded());
+        assert!(
+            registry
+                .effective_access("org.refmd.bases")
+                .grants
+                .allows(&Capability::ReadDocuments)
+        );
+        assert!(
+            registry
+                .effective_access("org.refmd.bases")
+                .grants
+                .allows(&Capability::WriteDocuments)
+        );
+
+        // Once loaded, subsequent grants persist cleanly alongside restored ones.
+        registry.set_active_workspace(Some("WS_B".into()), active);
+        registry
+            .grant_capabilities(
+                "org.refmd.bases",
+                Some("WS_B"),
+                &[Capability::ReadDocuments],
+            )
+            .unwrap();
+        let saved = Registry::parse_records(memory.0.borrow().0.get(SETTING).map(Vec::as_slice));
+        assert!(
+            saved["org.refmd.bases"]
+                .workspace_grants
+                .get("WS_A")
+                .is_some_and(|grants| grants.allows(&Capability::WriteDocuments))
+        );
+        assert!(
+            saved["org.refmd.bases"]
+                .workspace_grants
+                .get("WS_B")
+                .is_some_and(|grants| grants.allows(&Capability::ReadDocuments))
         );
     }
 }

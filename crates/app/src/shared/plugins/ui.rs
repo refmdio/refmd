@@ -801,6 +801,9 @@ impl<B: Hooks> Workbench<B> {
         let Some(host) = self.plugin_host() else {
             return Vec::new();
         };
+        if !host.is_loaded() {
+            return Vec::new();
+        }
         let installed: std::collections::BTreeSet<String> =
             host.installed().into_iter().map(|info| info.id).collect();
         let config = self.shared_plugins_for(workspace);
@@ -845,6 +848,9 @@ impl<B: Hooks> Workbench<B> {
         let Some(host) = self.plugin_host() else {
             return Vec::new();
         };
+        if !host.is_loaded() {
+            return Vec::new();
+        }
         let config = self.shared_plugins_for(workspace);
         host.installed()
             .into_iter()
@@ -875,6 +881,9 @@ impl<B: Hooks> Workbench<B> {
         }
         let workspace = self.workspace?;
         let host = self.plugin_host()?;
+        if !host.is_loaded() {
+            return None;
+        }
         let info = host
             .installed()
             .into_iter()
@@ -933,6 +942,21 @@ impl<B: Hooks> Workbench<B> {
             if view.read(cx).plugin() == plugin_id {
                 view.update(cx, |view, cx| view.reopen(cx));
             }
+        }
+        cx.notify();
+    }
+
+    /// Refreshes workspace plugin state, open plugin views, and permission
+    /// prompts once an asynchronous plugin host finishes restoring persisted
+    /// device records and grants (such as on web startup).
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub fn plugin_state_restored(&mut self, cx: &mut Context<Self>) {
+        self.apply_active_workspace_plugins(cx);
+        for view in self.all_plugin_views() {
+            view.update(cx, |view, cx| view.reopen(cx));
+        }
+        if let Some(ws) = self.workspace {
+            self.sync_open_workspace_plugins_panel(ws, cx);
         }
         cx.notify();
     }
