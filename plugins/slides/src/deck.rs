@@ -9,8 +9,8 @@
 /// Parsed presentation deck.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Deck {
-    pub theme: String,
-    pub size: String,
+    pub theme: Option<String>,
+    pub size: Option<String>,
     pub slides: Vec<Slide>,
 }
 
@@ -32,17 +32,21 @@ pub struct Slide {
     pub header: String,
     /// Effective footer text for this slide.
     pub footer: String,
-    /// Whether the page number is shown on this slide.
-    pub paginate: bool,
+    /// Explicit paginate directive (`None` = inherit plugin default setting).
+    pub paginate: Option<bool>,
     /// Effective slide classes (e.g. `lead`, `invert`).
     pub classes: Vec<String>,
+    /// Optional Marp background image (`![bg](url)` / `![bg left](url)` / `![bg right](url)`).
+    pub bg_image: Option<String>,
+    /// Background placement: `"cover"`, `"left"`, `"right"`, or `"contain"`.
+    pub bg_position: String,
 }
 
 #[derive(Clone, Debug, Default)]
 struct Directives {
-    theme: String,
-    size: String,
-    paginate: bool,
+    theme: Option<String>,
+    size: Option<String>,
+    paginate: Option<bool>,
     header: String,
     footer: String,
     classes: Vec<String>,
@@ -50,14 +54,7 @@ struct Directives {
 
 /// Parses `source` into a [`Deck`].
 pub fn parse(source: &str) -> Deck {
-    let mut global = Directives {
-        theme: "default".to_owned(),
-        size: "16:9".to_owned(),
-        paginate: true,
-        header: String::new(),
-        footer: String::new(),
-        classes: Vec::new(),
-    };
+    let mut global = Directives::default();
 
     let (body_start, front_matter) = split_front_matter(source);
     if let Some(fm) = front_matter {
@@ -75,6 +72,7 @@ pub fn parse(source: &str) -> Deck {
 
         extract_comments_and_directives(raw, &mut global, &mut local, &mut body_lines, &mut notes);
 
+        let (body_lines, bg_image, bg_position) = extract_bg_directives(body_lines);
         let body = body_lines.join("\n").trim().to_owned();
         let summary = summarize_slide(&body, idx + 1);
 
@@ -89,6 +87,8 @@ pub fn parse(source: &str) -> Deck {
             footer: local.footer,
             paginate: local.paginate,
             classes: local.classes,
+            bg_image,
+            bg_position,
         });
     }
 
@@ -104,12 +104,14 @@ pub fn parse(source: &str) -> Deck {
             footer: global.footer.clone(),
             paginate: global.paginate,
             classes: global.classes.clone(),
+            bg_image: None,
+            bg_position: "cover".to_owned(),
         });
     }
 
     Deck {
-        theme: normalize_theme(&global.theme),
-        size: normalize_size(&global.size),
+        theme: global.theme.as_deref().map(normalize_theme),
+        size: global.size.as_deref().map(normalize_size),
         slides,
     }
 }
@@ -151,11 +153,11 @@ fn apply_front_matter(fm: &str, directives: &mut Directives) {
 
 fn apply_directive(key: &str, val: &str, directives: &mut Directives) {
     match key {
-        "theme" => directives.theme = normalize_theme(val),
-        "size" => directives.size = normalize_size(val),
+        "theme" => directives.theme = Some(normalize_theme(val)),
+        "size" => directives.size = Some(normalize_size(val)),
         "paginate" => {
             if let Some(b) = parse_bool(val) {
-                directives.paginate = b;
+                directives.paginate = Some(b);
             }
         }
         "header" => directives.header = val.to_owned(),
@@ -231,29 +233,126 @@ fn extract_comments_and_directives(
     body_lines: &mut Vec<String>,
     notes: &mut Vec<String>,
 ) {
-    let mut rest = raw;
-    let mut cleaned = String::with_capacity(raw.len());
+    let mut in_fence: Option<char> = None;
+    let mut in_comment = false;
+    let mut comment_buf = String::new();
 
-    while let Some(open) = rest.find("<!--") {
-        cleaned.push_str(&rest[..open]);
-        let after_open = &rest[open + 4..];
-        if let Some(close) = after_open.find("-->") {
-            let comment = after_open[..close].trim();
-            if !try_parse_directives(comment, global, local) && !comment.is_empty() {
-                notes.push(comment.to_owned());
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if let Some(fence_ch) = in_fence {
+            if trimmed.starts_with(fence_ch)
+                && trimmed.chars().take_while(|&c| c == fence_ch).count() >= 3
+            {
+                in_fence = None;
             }
-            rest = &after_open[close + 3..];
-        } else {
-            cleaned.push_str(&rest[open..]);
-            rest = "";
-            break;
+            body_lines.push(line.to_owned());
+            continue;
+        }
+        if !in_comment && (trimmed.starts_with("```") || trimmed.starts_with("~~~")) {
+            in_fence = Some(trimmed.chars().next().unwrap_or('`'));
+            body_lines.push(line.to_owned());
+            continue;
+        }
+
+        let mut rest = line;
+        let mut out_line = String::with_capacity(line.len());
+        let mut stripped_any = false;
+
+        loop {
+            if in_comment {
+                if let Some(close) = rest.find("-->") {
+                    if !comment_buf.is_empty() {
+                        comment_buf.push('\n');
+                    }
+                    comment_buf.push_str(&rest[..close]);
+                    let comment = comment_buf.trim();
+                    if !try_parse_directives(comment, global, local) && !comment.is_empty() {
+                        notes.push(comment.to_owned());
+                    }
+                    comment_buf.clear();
+                    in_comment = false;
+                    stripped_any = true;
+                    rest = &rest[close + 3..];
+                } else {
+                    if !comment_buf.is_empty() {
+                        comment_buf.push('\n');
+                    }
+                    comment_buf.push_str(rest);
+                    stripped_any = true;
+                    break;
+                }
+            } else if let Some(open) = rest.find("<!--") {
+                out_line.push_str(&rest[..open]);
+                rest = &rest[open + 4..];
+                in_comment = true;
+                stripped_any = true;
+            } else {
+                out_line.push_str(rest);
+                break;
+            }
+        }
+
+        if !stripped_any || !out_line.trim().is_empty() {
+            body_lines.push(out_line);
         }
     }
-    cleaned.push_str(rest);
+}
 
-    for line in cleaned.lines() {
-        body_lines.push(line.to_owned());
+/// Extracts Marp background image syntax `![bg ...](url)` from non-fenced
+/// lines of a slide, returning remaining lines plus `(bg_image, bg_position)`.
+fn extract_bg_directives(lines: Vec<String>) -> (Vec<String>, Option<String>, String) {
+    let mut out = Vec::with_capacity(lines.len());
+    let mut bg_image = None;
+    let mut bg_position = "cover".to_owned();
+    let mut in_fence: Option<char> = None;
+
+    for line in lines {
+        let trimmed = line.trim();
+        if let Some(fence_ch) = in_fence {
+            if trimmed.starts_with(fence_ch)
+                && trimmed.chars().take_while(|&c| c == fence_ch).count() >= 3
+            {
+                in_fence = None;
+            }
+            out.push(line);
+            continue;
+        }
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            in_fence = Some(trimmed.chars().next().unwrap_or('`'));
+            out.push(line);
+            continue;
+        }
+        if let Some((pos, url)) = parse_marp_bg_line(trimmed) {
+            bg_image = Some(url);
+            bg_position = pos;
+            continue;
+        }
+        out.push(line);
     }
+    (out, bg_image, bg_position)
+}
+
+fn parse_marp_bg_line(trimmed: &str) -> Option<(String, String)> {
+    let rest = trimmed.strip_prefix("![")?;
+    let (alt, url_part) = rest.split_once("](")?;
+    let url = url_part.strip_suffix(')')?.trim();
+    if url.is_empty() {
+        return None;
+    }
+    let tokens: Vec<&str> = alt.split_whitespace().collect();
+    if !tokens.first().is_some_and(|t| t.eq_ignore_ascii_case("bg")) {
+        return None;
+    }
+    let mut position = "cover";
+    for token in &tokens[1..] {
+        match token.to_ascii_lowercase().as_str() {
+            "left" => position = "left",
+            "right" => position = "right",
+            "contain" | "fit" => position = "contain",
+            _ => {}
+        }
+    }
+    Some((position.to_owned(), url.to_owned()))
 }
 
 fn try_parse_directives(comment: &str, global: &mut Directives, local: &mut Directives) -> bool {
@@ -377,7 +476,7 @@ not_a_separator: true
 ";
 
         let deck = parse(md);
-        assert_eq!(deck.theme, "gaia");
+        assert_eq!(deck.theme.as_deref(), Some("gaia"));
         assert_eq!(deck.slides.len(), 3);
         assert_eq!(deck.slides[0].footer, "RefMD Deck");
 
@@ -385,14 +484,45 @@ not_a_separator: true
         assert!(deck.slides[0].classes.contains(&"lead".to_owned()));
         assert_eq!(deck.slides[0].notes, "Speaker note: smile and say hello");
         assert_eq!(deck.slides[0].summary, "Welcome to RefMD");
-        assert!(deck.slides[0].paginate);
+        assert_eq!(deck.slides[0].paginate, Some(true));
 
         assert_eq!(deck.slides[1].summary, "Code Slide");
         assert!(deck.slides[1].body.contains("not_a_separator: true"));
         assert!(deck.slides[1].classes.is_empty());
 
         assert_eq!(deck.slides[2].summary, "Final Slide");
-        assert!(!deck.slides[2].paginate);
+        assert_eq!(deck.slides[2].paginate, Some(false));
+    }
+
+    #[test]
+    fn preserves_html_comments_inside_code_blocks_and_parses_bg_images() {
+        let md = "\
+---
+slides: true
+theme: default
+paginate: false
+---
+
+![bg right](https://example.com/hero.png)
+
+# HTML Example
+
+```html
+<!-- keep me in code -->
+<div>hello</div>
+```
+";
+        let deck = parse(md);
+        assert_eq!(deck.theme.as_deref(), Some("default"));
+        assert_eq!(deck.slides.len(), 1);
+        assert_eq!(deck.slides[0].paginate, Some(false));
+        assert_eq!(
+            deck.slides[0].bg_image.as_deref(),
+            Some("https://example.com/hero.png")
+        );
+        assert_eq!(deck.slides[0].bg_position, "right");
+        assert!(deck.slides[0].body.contains("<!-- keep me in code -->"));
+        assert!(deck.slides[0].notes.is_empty());
     }
 
     #[test]

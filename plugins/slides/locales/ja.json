@@ -16,6 +16,11 @@
   "default_size": "既定の比率",
   "default_paginate": "ページ番号を既定で表示",
   "default_follow": "エディタのカーソル追従を既定で有効",
+  "present": "プレゼン",
+  "exit_present": "全画面終了",
+  "timer_start": "タイマー開始",
+  "timer_reset": "タイマーリセット",
+  "export.slides_html": "スライドデッキ (HTML / PDF印刷)",
   "on": "オン",
   "off": "オフ"
 }

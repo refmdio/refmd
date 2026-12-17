@@ -16,6 +16,11 @@
   "default_size": "Default aspect ratio",
   "default_paginate": "Show page numbers by default",
   "default_follow": "Follow editor cursor by default",
+  "present": "Present",
+  "exit_present": "Exit fullscreen",
+  "timer_start": "Start timer",
+  "timer_reset": "Reset timer",
+  "export.slides_html": "Slide deck (HTML / Print to PDF)",
   "on": "On",
   "off": "Off"
 }

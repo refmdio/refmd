@@ -7,6 +7,7 @@ pub mod deck;
 
 use std::collections::HashMap;
 
+use base64ct::{Base64, Encoding as _};
 use refmd_plugin_sdk::{Error, Plugin};
 use serde_json::{Value, json};
 
@@ -29,23 +30,35 @@ refmd_plugin_sdk::style!(include_str!("../style.css"));
 refmd_plugin_sdk::plugin!(crate::SlidesPlugin);
 
 struct ViewState {
+    document: Option<String>,
+    view_id: String,
     text: String,
     deck: Option<Deck>,
+    resolved_bg: HashMap<String, Option<String>>,
     current: usize,
     overview: bool,
     show_notes: bool,
     follow_cursor: bool,
+    fullscreen: bool,
+    timer_start_ms: Option<u64>,
+    timer_elapsed_sec: u64,
 }
 
 impl Default for ViewState {
     fn default() -> Self {
         Self {
+            document: None,
+            view_id: "slides".to_owned(),
             text: String::new(),
             deck: None,
+            resolved_bg: HashMap::new(),
             current: 0,
             overview: false,
             show_notes: false,
             follow_cursor: true,
+            fullscreen: false,
+            timer_start_ms: None,
+            timer_elapsed_sec: 0,
         }
     }
 }
@@ -60,7 +73,21 @@ impl ViewState {
                 self.current = max_idx;
             }
             self.deck = Some(parsed);
+            self.resolved_bg.clear();
         }
+    }
+
+    fn resolve_bg(&mut self, raw: Option<&str>) -> Option<String> {
+        let raw = raw?.trim();
+        if raw.is_empty() {
+            return None;
+        }
+        if let Some(cached) = self.resolved_bg.get(raw) {
+            return cached.clone();
+        }
+        let resolved = resolve_bg_image(self.document.as_deref(), raw);
+        self.resolved_bg.insert(raw.to_owned(), resolved.clone());
+        resolved
     }
 
     fn sync_selection(&mut self, selection: &Value) {
@@ -79,7 +106,19 @@ impl ViewState {
         self.deck.as_ref().map_or(0, |d| d.slides.len())
     }
 
-    fn render(&self, defaults: &SlidesSettings) -> Value {
+    fn timer_label(&self) -> String {
+        let elapsed = if let Some(start) = self.timer_start_ms {
+            let now = refmd_plugin_sdk::host::time_now().unwrap_or(start);
+            self.timer_elapsed_sec + now.saturating_sub(start) / 1000
+        } else {
+            self.timer_elapsed_sec
+        };
+        format!("{:02}:{:02}", elapsed / 60, elapsed % 60)
+    }
+
+    fn render(&mut self, defaults: &SlidesSettings) -> Value {
+        let timer_running = self.timer_start_ms.is_some();
+        let timer_label = self.timer_label();
         let Some(deck) = &self.deck else {
             return json!({
                 "template": "slides",
@@ -90,10 +129,15 @@ impl ViewState {
                     "overview": false,
                     "show_notes": false,
                     "follow_cursor": self.follow_cursor,
+                    "fullscreen": self.fullscreen,
+                    "timer_running": timer_running,
+                    "timer_label": timer_label,
                     "has_notes": false,
                     "deck_theme": defaults.default_theme,
                     "slide_class": format!("slide-card theme-{}", defaults.default_theme),
                     "body": "",
+                    "bg_image": null,
+                    "bg_position": "cover",
                     "header": "",
                     "footer": "",
                     "paginate": false,
@@ -106,19 +150,14 @@ impl ViewState {
 
         let total = deck.slides.len();
         let idx = self.current.min(total.saturating_sub(1));
+        let raw_bg = deck.slides[idx].bg_image.clone();
+        let bg_image = self.resolve_bg(raw_bg.as_deref());
+        let deck = self.deck.as_ref().expect("checked above");
         let slide = &deck.slides[idx];
 
-        let effective_theme = if deck.theme == "default" {
-            &defaults.default_theme
-        } else {
-            &deck.theme
-        };
-        let effective_size = if deck.size == "16:9" {
-            &defaults.default_size
-        } else {
-            &deck.size
-        };
-        let effective_paginate = slide.paginate || defaults.default_paginate;
+        let effective_theme = deck.theme.as_deref().unwrap_or(&defaults.default_theme);
+        let effective_size = deck.size.as_deref().unwrap_or(&defaults.default_size);
+        let effective_paginate = slide.paginate.unwrap_or(defaults.default_paginate);
 
         let mut classes = vec![
             "slide-card".to_owned(),
@@ -161,10 +200,15 @@ impl ViewState {
                 "overview": self.overview,
                 "show_notes": self.show_notes,
                 "follow_cursor": self.follow_cursor,
+                "fullscreen": self.fullscreen,
+                "timer_running": timer_running,
+                "timer_label": timer_label,
                 "has_notes": !slide.notes.is_empty(),
                 "deck_theme": effective_theme,
                 "slide_class": classes.join(" "),
                 "body": slide.body,
+                "bg_image": bg_image,
+                "bg_position": slide.bg_position,
                 "header": slide.header,
                 "footer": slide.footer,
                 "paginate": effective_paginate,
@@ -309,6 +353,32 @@ impl SlidesPlugin {
             ("toggle-follow", "click") => {
                 state.follow_cursor = !state.follow_cursor;
             }
+            ("toggle-timer", "click") => {
+                let now = refmd_plugin_sdk::host::time_now().unwrap_or(0);
+                if let Some(start) = state.timer_start_ms.take() {
+                    state.timer_elapsed_sec += now.saturating_sub(start) / 1000;
+                } else {
+                    state.timer_start_ms = Some(now);
+                }
+            }
+            ("reset-timer", "click") => {
+                state.timer_elapsed_sec = 0;
+                state.timer_start_ms = None;
+            }
+            ("present", "click") => {
+                if !state.fullscreen {
+                    let _ = refmd_plugin_sdk::host::workspace_open(
+                        &refmd_plugin_sdk::host::OpenTarget {
+                            document: state.document.clone(),
+                            view: Some(state.view_id.clone()),
+                            place: Some("fullscreen".to_owned()),
+                            ..Default::default()
+                        },
+                    );
+                } else {
+                    state.fullscreen = false;
+                }
+            }
             (t, "click") if t.starts_with("jump-") => {
                 if let Ok(idx) = t["jump-".len()..].parse::<usize>()
                     && idx < total
@@ -345,6 +415,20 @@ impl SlidesPlugin {
                     "g" | "G" => {
                         state.overview = !state.overview;
                     }
+                    "f" | "F" => {
+                        if !state.fullscreen {
+                            let _ = refmd_plugin_sdk::host::workspace_open(
+                                &refmd_plugin_sdk::host::OpenTarget {
+                                    document: state.document.clone(),
+                                    view: Some(state.view_id.clone()),
+                                    place: Some("fullscreen".to_owned()),
+                                    ..Default::default()
+                                },
+                            );
+                        } else {
+                            state.fullscreen = false;
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -377,11 +461,44 @@ impl Plugin for SlidesPlugin {
                     follow_cursor: default_follow,
                     ..ViewState::default()
                 });
+                if let Some(doc) = params["document"].as_str() {
+                    state.document = Some(doc.to_owned());
+                }
+                if let Some(view_id) = params["view"].as_str() {
+                    state.view_id = view_id.to_owned();
+                }
+                if params["place"].as_str() == Some("fullscreen") {
+                    state.fullscreen = true;
+                }
                 if let Some(text) = params["text"].as_str() {
                     state.set_text(text.to_owned());
                 }
                 state.sync_selection(&params["selection"]);
                 Ok(state.render(&self.settings))
+            }
+            "process.export" => {
+                let title = params["title"].as_str().unwrap_or("slides").trim();
+                let text = params["text"].as_str().unwrap_or_default();
+                let document = params["document"].as_str();
+                let html = export_deck_html(title, text, document, &self.settings);
+                let safe: String = if title.is_empty() {
+                    "slides".to_owned()
+                } else {
+                    title
+                        .chars()
+                        .map(|c| {
+                            if c.is_alphanumeric() || matches!(c, '-' | '_' | ' ') {
+                                c
+                            } else {
+                                '_'
+                            }
+                        })
+                        .collect()
+                };
+                Ok(json!({
+                    "name": format!("{safe}.html"),
+                    "content": Base64::encode_string(html.as_bytes()),
+                }))
             }
             "view.text" => {
                 let state = self.views.entry(key).or_default();
@@ -403,6 +520,130 @@ impl Plugin for SlidesPlugin {
             _ => Err(Error::new("not_found", method)),
         }
     }
+}
+
+fn escape_html(raw: &str) -> String {
+    raw.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+        .replace('\\', "&#92;")
+        .replace('(', "&#40;")
+        .replace(')', "&#41;")
+}
+
+/// Resolves a slide background image reference without making any external
+/// network requests (preserving E2EE privacy). Only inline `data:image/...`
+/// URIs and document-local `./attachments/...` paths are accepted.
+fn resolve_bg_image(document: Option<&str>, raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.starts_with("data:image/") {
+        if trimmed
+            .chars()
+            .any(|c| c.is_whitespace() || matches!(c, '\'' | '"' | '(' | ')' | '\\' | '<' | '>'))
+        {
+            return None;
+        }
+        return Some(trimmed.to_owned());
+    }
+    let rel = trimmed
+        .strip_prefix("./attachments/")
+        .or_else(|| trimmed.strip_prefix("attachments/"))
+        .map(|s| s.split(['#', '?']).next().unwrap_or(s))
+        .filter(|s| !s.is_empty())?;
+    let doc = document?;
+    let list = refmd_plugin_sdk::host::attachments_list(doc).ok()?;
+    let info = list
+        .into_iter()
+        .find(|a| a.name == rel || a.name.rsplit('/').next().is_some_and(|base| base == rel))?;
+    let content = refmd_plugin_sdk::host::attachment_get(&info.attachment).ok()?;
+    if content.content.is_empty() {
+        return None;
+    }
+    let mime = if content.media_type.starts_with("image/")
+        && !content.media_type.chars().any(|c| {
+            c.is_whitespace() || matches!(c, '\'' | '"' | '(' | ')' | '\\' | '<' | '>' | ';')
+        }) {
+        content.media_type
+    } else {
+        "image/png".to_owned()
+    };
+    let uri = format!("data:{mime};base64,{}", content.content);
+    if uri
+        .chars()
+        .any(|c| c.is_whitespace() || matches!(c, '\'' | '"' | '(' | ')' | '\\' | '<' | '>'))
+    {
+        return None;
+    }
+    Some(uri)
+}
+
+fn export_deck_html(
+    title: &str,
+    text: &str,
+    document: Option<&str>,
+    defaults: &SlidesSettings,
+) -> String {
+    let deck = deck::parse(text);
+    let theme = deck.theme.as_deref().unwrap_or(&defaults.default_theme);
+    let size = deck.size.as_deref().unwrap_or(&defaults.default_size);
+    let total = deck.slides.len();
+    let (bg, fg) = if theme == "dark" {
+        ("#111318", "#f4f4f5")
+    } else if theme == "gaia" {
+        ("#faf6ee", "#1f2328")
+    } else {
+        ("#ffffff", "#18181b")
+    };
+    let ratio = if size == "4:3" { "4 / 3" } else { "16 / 9" };
+    let mut sections = String::new();
+    for slide in &deck.slides {
+        let paginate = slide.paginate.unwrap_or(defaults.default_paginate);
+        let bg_style = slide
+            .bg_image
+            .as_deref()
+            .and_then(|u| resolve_bg_image(document, u))
+            .map(|u| {
+                format!(
+                    " style=\"background-image:url('{}');background-size:{};background-position:center;background-repeat:no-repeat;\"",
+                    escape_html(&u),
+                    if slide.bg_position == "contain" {
+                        "contain"
+                    } else {
+                        "cover"
+                    }
+                )
+            })
+            .unwrap_or_default();
+        sections.push_str(&format!(
+            "<section class=\"slide\"{bg_style}>\n  <div class=\"slide-header\">{}</div>\n  <pre class=\"slide-body\">{}</pre>\n  <div class=\"slide-footer\"><span>{}</span><span>{}</span></div>\n</section>\n",
+            escape_html(&slide.header),
+            escape_html(&slide.body),
+            escape_html(&slide.footer),
+            if paginate {
+                format!("{} / {total}", slide.number)
+            } else {
+                String::new()
+            }
+        ));
+    }
+    format!(
+        "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"/><title>{}</title><style>\
+        html,body{{margin:0;padding:0;background:#0f1115;color:{fg};font-family:system-ui,-apple-system,sans-serif;}}\
+        .deck{{display:flex;flex-direction:column;align-items:center;gap:24px;padding:24px;}}\
+        .slide{{width:min(960px,94vw);aspect-ratio:{ratio};background:{bg};color:{fg};padding:48px 56px;box-sizing:border-box;border-radius:12px;display:flex;flex-direction:column;justify-content:space-between;box-shadow:0 8px 32px rgba(0,0,0,.25);}}\
+        .slide-body{{white-space:pre-wrap;font-family:inherit;font-size:20px;line-height:1.55;margin:0;flex:1;overflow:auto;}}\
+        .slide-header,.slide-footer{{display:flex;justify-content:space-between;font-size:13px;opacity:.7;}}\
+        @media print{{body{{background:{bg};}}.deck{{padding:0;gap:0;}}.slide{{width:100vw;height:100vh;border-radius:0;box-shadow:none;page-break-after:always;}}}}\
+        </style></head><body><main class=\"deck\">{sections}</main>\
+        <script>let i=0;const s=[...document.querySelectorAll('.slide')];const go=n=>{{i=Math.max(0,Math.min(s.length-1,n));s[i]?.scrollIntoView({{behavior:'smooth',block:'center'}});}};addEventListener('keydown',e=>{{if(e.key==='ArrowRight'||e.key==='PageDown'||e.key===' ')go(i+1);else if(e.key==='ArrowLeft'||e.key==='PageUp')go(i-1);}});</script>\
+        </body></html>",
+        escape_html(if title.is_empty() { "Slides" } else { title }),
+    )
 }
 
 #[cfg(test)]
@@ -480,5 +721,19 @@ mod tests {
         assert_eq!(view["template"], "settings");
         assert_eq!(view["data"]["theme_gaia"], true);
         assert_eq!(view["data"]["size_4_3"], true);
+    }
+
+    #[test]
+    fn export_html_rejects_external_bg_and_allows_inline_data_uri() {
+        let md = "---\nslides: true\n---\n\n![bg](https://attacker.example/track.png)\n\n# Slide 1\n\n---\n\n![bg](data:image/png;base64,AAAA)\n\n# Slide 2\n";
+        let html = export_deck_html("Deck", md, None, &SlidesSettings::default());
+        assert!(
+            !html.contains("attacker.example"),
+            "external bg leaked: {html}"
+        );
+        assert!(
+            html.contains("data:image/png;base64,AAAA"),
+            "data uri missing: {html}"
+        );
     }
 }

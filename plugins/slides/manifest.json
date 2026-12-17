@@ -31,6 +31,14 @@
         },
         "opens": true
       }
+    ],
+    "processors": [
+      {
+        "id": "export-slides-html",
+        "kind": "export",
+        "title": "$export.slides_html",
+        "extension": "html"
+      }
     ]
   }
 }

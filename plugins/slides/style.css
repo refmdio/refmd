@@ -101,6 +101,41 @@
   color: var(--foreground);
 }
 
+.slides-fullscreen .slide-card {
+  max-width: 1200px;
+  min-height: 78vh;
+}
+
+.slide-bg-wrap {
+  display: flex;
+  flex-direction: column;
+  row-gap: 16px;
+  column-gap: 24px;
+  flex-grow: 1;
+}
+
+.slide-bg-left {
+  flex-direction: row;
+  align-items: center;
+}
+
+.slide-bg-right {
+  flex-direction: row-reverse;
+  align-items: center;
+}
+
+.slide-bg-img {
+  max-width: 100%;
+  max-height: 320px;
+  border-radius: 8px;
+}
+
+.slide-bg-left .slide-bg-img,
+.slide-bg-right .slide-bg-img {
+  width: 42%;
+  max-height: 380px;
+}
+
 .ratio-4-3 {
   max-width: 760px;
   min-height: 540px;

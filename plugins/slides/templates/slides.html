@@ -1,15 +1,20 @@
-<section id="stage" class="slides-root" data-keys="ArrowLeft ArrowRight ArrowUp ArrowDown Space PageUp PageDown Home End n g">
+<section id="stage" class="slides-root {% if fullscreen %}slides-fullscreen{% endif %}" data-keys="ArrowLeft ArrowRight ArrowUp ArrowDown Space PageUp PageDown Home End n g f">
   <header class="slides-toolbar">
     <div class="slides-nav">
       <button id="prev" class="slides-btn" {% if not can_prev %}disabled{% endif %} aria-label="{{ t('prev') }}">‹</button>
       <span class="slides-counter">{{ counter }}</span>
       <button id="next" class="slides-btn" {% if not can_next %}disabled{% endif %} aria-label="{{ t('next') }}">›</button>
+      <button id="toggle-timer" class="slides-chip {% if timer_running %}active{% endif %}">{{ timer_label }}</button>
+      {% if timer_running %}
+      <button id="reset-timer" class="slides-chip">{{ t('timer_reset') }}</button>
+      {% endif %}
     </div>
     <div class="slides-actions">
       <span class="slides-badge">{{ deck_theme }}</span>
       <button id="toggle-follow" class="slides-chip {% if follow_cursor %}active{% endif %}">{{ t('follow') }}</button>
       <button id="toggle-notes" class="slides-chip {% if show_notes %}active{% endif %}">{{ t('notes') }}</button>
       <button id="toggle-overview" class="slides-chip {% if overview %}active{% endif %}">{% if overview %}{{ t('slide_view') }}{% else %}{{ t('overview') }}{% endif %}</button>
+      <button id="present" class="slides-chip {% if fullscreen %}active{% endif %}">{% if fullscreen %}{{ t('exit_present') }}{% else %}{{ t('present') }}{% endif %}</button>
     </div>
   </header>
 
@@ -28,6 +33,18 @@
       {% if header %}
       <div class="slide-header">{{ header }}</div>
       {% endif %}
+      {% if bg_image %}
+      <div class="slide-bg-wrap slide-bg-{{ bg_position }}">
+        <img class="slide-bg-img" src="{{ bg_image }}" alt="" />
+        <div class="slide-body">
+          {% if body %}
+          <refmd-markdown class="slide-markdown">{{ body }}</refmd-markdown>
+          {% else %}
+          <p class="slide-empty">{{ t('empty') }}</p>
+          {% endif %}
+        </div>
+      </div>
+      {% else %}
       <div class="slide-body">
         {% if body %}
         <refmd-markdown class="slide-markdown">{{ body }}</refmd-markdown>
@@ -35,6 +52,7 @@
         <p class="slide-empty">{{ t('empty') }}</p>
         {% endif %}
       </div>
+      {% endif %}
       {% if footer or paginate %}
       <div class="slide-footer">
         <span class="slide-footer-text">{{ footer }}</span>
