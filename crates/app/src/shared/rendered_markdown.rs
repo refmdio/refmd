@@ -712,7 +712,8 @@ pub fn render_inline_styled(source: &str, cx: &App) -> RenderedInline {
             ..Default::default()
         },
         tag: HighlightStyle {
-            color: Some(theme.primary),
+            color: Some(theme.link),
+            background_color: Some(theme.primary.opacity(0.14)),
             ..Default::default()
         },
         footnote: HighlightStyle {
@@ -1193,10 +1194,9 @@ fn next_inline_token(source: &str, i: usize, from: usize, to: usize) -> (InlineT
             (InlineToken::Plain(i..i + 1), i + 1)
         }
         b'#' => {
-            let at_word_start = source[from..i]
-                .chars()
-                .next_back()
-                .is_none_or(|c| c.is_whitespace() || matches!(c, '(' | '（' | '、' | '。'));
+            let at_word_start = refmd_markdown::references::is_inline_tag_boundary(
+                source[from..i].chars().next_back(),
+            );
             if at_word_start
                 && i + 1 < to
                 && !bytes[i + 1].is_ascii_whitespace()
@@ -1503,7 +1503,8 @@ pub fn inline_decorations(source: &str, cx: &App) -> Vec<TextDecoration> {
         ..Default::default()
     };
     let tag_style = HighlightStyle {
-        color: Some(theme.primary),
+        color: Some(theme.link),
+        background_color: Some(theme.primary.opacity(0.14)),
         ..Default::default()
     };
 
@@ -2520,11 +2521,12 @@ mod tests {
             assert_eq!(fn_line.links.len(), 1);
             assert_eq!(fn_line.links[0].1, "#fn:1");
 
-            // Inline tags (ASCII, nested, Japanese) are clickable `#tag:` links;
-            // pure numbers like `#123` are not tags.
-            let tags_line = render_inline_styled("See #work/q4 and　#メモ and #123", cx);
+            // Inline tags (ASCII, nested, Japanese, after full-width colon) are
+            // clickable `#tag:` links; pure numbers like `#123` are not tags.
+            let tags_line =
+                render_inline_styled("タグ：#tutorial See #work/q4 and　#メモ and #123", cx);
             let tag_urls: Vec<&str> = tags_line.links.iter().map(|(_, u)| u.as_str()).collect();
-            assert_eq!(tag_urls, vec!["#tag:work/q4", "#tag:メモ"]);
+            assert_eq!(tag_urls, vec!["#tag:tutorial", "#tag:work/q4", "#tag:メモ"]);
         });
     }
 

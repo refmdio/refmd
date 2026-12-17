@@ -2802,3 +2802,66 @@ fn rendered_folds_headings_and_nested_lists(cx: &mut TestAppContext) {
     })
     .unwrap();
 }
+
+#[gpui_kit::test]
+fn inline_tag_pills_render_and_click_into_tag_search(cx: &mut TestAppContext) {
+    init(cx);
+    let (backend, _) = Memory::new();
+    backend.texts.borrow_mut().insert(
+        ALPHA,
+        "- タグ：#Tutorial #markdown/guide\n\n#aiueo".to_owned(),
+    );
+    let (handle, workbench) = open(cx, &backend);
+    act(cx, handle, &workbench, |wb, window, cx| {
+        wb.set_open_mode(super::layout::OpenMode::Rendered, cx);
+        wb.open_document(ALPHA, window, cx);
+    });
+    let rendered = cx.read(|cx| {
+        workbench
+            .read(cx)
+            .active_tab()
+            .unwrap()
+            .rendered
+            .clone()
+            .unwrap()
+    });
+
+    let list_id = ElementId::NamedInteger("rendered-inline".into(), 0);
+    let tutorial_offset = "タグ：".len() as u64;
+    let tutorial_pill = ElementId::NamedInteger(format!("{list_id}-tag-0").into(), tutorial_offset);
+
+    let para_id = ElementId::NamedInteger("rendered-inline".into(), 2);
+    let aiueo_pill = ElementId::NamedInteger(format!("{para_id}-tag-0").into(), 0);
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find(tutorial_pill.clone()).visible());
+        assert!(window.find(aiueo_pill.clone()).visible());
+        window.click(tutorial_pill, cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    cx.read(|cx| {
+        let wb = workbench.read(cx);
+        assert_eq!(wb.shell.left, super::shell::LeftView::Search);
+        assert_eq!(wb.search.read(cx).value().as_ref(), "#Tutorial");
+        assert!(
+            rendered.read(cx).active_range().is_none(),
+            "clicking inline tag pill must not enter edit mode"
+        );
+    });
+
+    cx.update_window(handle, |_, window, cx| {
+        window.click(aiueo_pill, cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    cx.read(|cx| {
+        let wb = workbench.read(cx);
+        assert_eq!(wb.search.read(cx).value().as_ref(), "#aiueo");
+    });
+}

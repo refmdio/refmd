@@ -342,21 +342,161 @@ impl<B: Hooks> RenderedEditor<B> {
                 ),
             );
         }
-        let styled = StyledText::new(rendered.text).with_highlights(rendered.highlights);
-        if rendered.links.is_empty() {
+
+        let tag_spans: Vec<(Range<usize>, String)> = rendered
+            .links
+            .iter()
+            .filter_map(|(range, url)| {
+                url.strip_prefix("#tag:")
+                    .map(|tag| (range.clone(), tag.to_owned()))
+            })
+            .collect();
+
+        if tag_spans.is_empty() {
+            return self.render_inline_styled_segment(
+                id,
+                rendered.text,
+                rendered.highlights,
+                rendered.links,
+                cx,
+            );
+        }
+
+        let non_tag_links: Vec<(Range<usize>, String)> = rendered
+            .links
+            .into_iter()
+            .filter(|(_, url)| !url.starts_with("#tag:"))
+            .collect();
+
+        let theme = cx.theme();
+        let primary = theme.primary;
+        let link_color = theme.link;
+        let muted = theme.muted_foreground;
+        let muted_bg = theme.muted;
+
+        let mut children: Vec<AnyElement> = Vec::new();
+        let mut cursor = 0usize;
+
+        for (tag_idx, (range, tag)) in tag_spans.into_iter().enumerate() {
+            if range.start < cursor {
+                continue;
+            }
+            if range.start > cursor {
+                let seg_text = &rendered.text[cursor..range.start];
+                if seg_text.trim().is_empty() && !children.is_empty() {
+                    children.push(div().w(px(4.)).into_any_element());
+                } else {
+                    let (seg_hl, seg_links) = slice_styled_ranges(
+                        cursor..range.start,
+                        &rendered.highlights,
+                        &non_tag_links,
+                    );
+                    children.push(self.render_inline_styled_segment(
+                        ElementId::NamedInteger(
+                            format!("{id}-pretag-{tag_idx}").into(),
+                            cursor as u64,
+                        ),
+                        seg_text.to_owned(),
+                        seg_hl,
+                        seg_links,
+                        cx,
+                    ));
+                }
+            }
+
+            let raw_label = rendered.text[range.clone()].to_owned();
+            let tag_for_click = tag.clone();
+            let pill_bg = if strike_all {
+                muted_bg
+            } else {
+                primary.opacity(0.14)
+            };
+            let pill_hover_bg = if strike_all {
+                muted_bg
+            } else {
+                primary.opacity(0.24)
+            };
+            let pill_fg = if strike_all { muted } else { link_color };
+            let mut pill = div()
+                .id(ElementId::NamedInteger(
+                    format!("{id}-tag-{tag_idx}").into(),
+                    range.start as u64,
+                ))
+                .test_support()
+                .flex()
+                .items_center()
+                .px_2()
+                .py(px(1.))
+                .rounded(px(999.))
+                .bg(pill_bg)
+                .text_sm()
+                .line_height(rems(1.2))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(pill_fg)
+                .cursor_pointer()
+                .hover(move |s| s.bg(pill_hover_bg))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                })
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    crate::shared::links::activate_tag(&tag_for_click, window, cx);
+                });
+            if strike_all {
+                pill = pill.line_through();
+            }
+            children.push(pill.child(raw_label).into_any_element());
+            cursor = range.end;
+        }
+
+        if cursor < rendered.text.len() {
+            let tail_text = &rendered.text[cursor..];
+            if !tail_text.trim().is_empty() {
+                let (tail_hl, tail_links) = slice_styled_ranges(
+                    cursor..rendered.text.len(),
+                    &rendered.highlights,
+                    &non_tag_links,
+                );
+                children.push(self.render_inline_styled_segment(
+                    ElementId::NamedInteger(format!("{id}-posttag").into(), cursor as u64),
+                    tail_text.to_owned(),
+                    tail_hl,
+                    tail_links,
+                    cx,
+                ));
+            }
+        }
+
+        h_flex()
+            .flex_wrap()
+            .items_center()
+            .gap_y(px(2.))
+            .children(children)
+            .into_any_element()
+    }
+
+    pub(super) fn render_inline_styled_segment(
+        &self,
+        id: ElementId,
+        text: String,
+        highlights: Vec<(Range<usize>, HighlightStyle)>,
+        links: Vec<(Range<usize>, String)>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let styled = StyledText::new(text).with_highlights(highlights);
+        if links.is_empty() {
             styled.into_any_element()
         } else {
-            let ranges: Vec<Range<usize>> = rendered.links.iter().map(|(r, _)| r.clone()).collect();
-            let hover_links: Vec<(Range<usize>, SharedString)> = rendered
-                .links
+            let ranges: Vec<Range<usize>> = links.iter().map(|(r, _)| r.clone()).collect();
+            let hover_links: Vec<(Range<usize>, SharedString)> = links
                 .iter()
                 .map(|(r, u)| (r.clone(), SharedString::from(u.clone())))
                 .collect();
             let tooltip_links = hover_links.clone();
             let hovered_for_hover = self.hovered_link_url.clone();
             let hovered_for_move = self.hovered_link_url.clone();
-            let down_links: Vec<(Range<usize>, String)> = rendered.links.clone();
-            let up_links: Vec<(Range<usize>, String)> = rendered.links;
+            let down_links: Vec<(Range<usize>, String)> = links.clone();
+            let up_links: Vec<(Range<usize>, String)> = links;
             let text_layout_down = styled.layout().clone();
             let text_layout_up = styled.layout().clone();
             let pending_down = self.pending_link_click.clone();
@@ -608,4 +748,33 @@ impl<B: Hooks> RenderedEditor<B> {
             .into_any_element(),
         )
     }
+}
+
+type HighlightRuns = Vec<(Range<usize>, HighlightStyle)>;
+type LinkRuns = Vec<(Range<usize>, String)>;
+
+/// Slices `highlights` and `links` to a sub-range `window`, shifting every
+/// overlapping byte range so it is relative to `window.start`.
+fn slice_styled_ranges(
+    window: Range<usize>,
+    highlights: &[(Range<usize>, HighlightStyle)],
+    links: &[(Range<usize>, String)],
+) -> (HighlightRuns, LinkRuns) {
+    let hl = highlights
+        .iter()
+        .filter_map(|(r, style)| {
+            let start = r.start.max(window.start);
+            let end = r.end.min(window.end);
+            (start < end).then_some(((start - window.start)..(end - window.start), *style))
+        })
+        .collect();
+    let ln = links
+        .iter()
+        .filter_map(|(r, url)| {
+            let start = r.start.max(window.start);
+            let end = r.end.min(window.end);
+            (start < end).then(|| ((start - window.start)..(end - window.start), url.clone()))
+        })
+        .collect();
+    (hl, ln)
 }

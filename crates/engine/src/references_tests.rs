@@ -167,20 +167,28 @@ fn inline_and_frontmatter_tags_are_indexed_and_nested_tags_match_parents() {
         .set_document_text(
             workspace,
             doc,
-            "---\ntags: [planning]\n---\nBody with #work/q4 and　#メモ and `#ignored` and #123.\n",
+            "---\ntags: [planning]\n---\nBody with #work/q4, タグ：#Tutorial, #RefMD/Docs and　#メモ and `#ignored` and #123.\n",
             4,
         )
         .unwrap();
 
     assert_eq!(titles(alice.search("#planning").unwrap()), ["Notes"]);
+    assert_eq!(titles(alice.search("#PLANNING").unwrap()), ["Notes"]);
     assert_eq!(titles(alice.search("#work/q4").unwrap()), ["Notes"]);
-    assert_eq!(titles(alice.search("#work").unwrap()), ["Notes"]);
+    assert_eq!(titles(alice.search("#Work").unwrap()), ["Notes"]);
+    assert_eq!(titles(alice.search("#Tutorial").unwrap()), ["Notes"]);
+    assert_eq!(titles(alice.search("#tutorial").unwrap()), ["Notes"]);
+    assert_eq!(titles(alice.search("#RefMD/Docs").unwrap()), ["Notes"]);
+    assert_eq!(titles(alice.search("#RefMD").unwrap()), ["Notes"]);
+    assert_eq!(titles(alice.search("#refmd").unwrap()), ["Notes"]);
     assert_eq!(titles(alice.search("#メモ").unwrap()), ["Notes"]);
     assert!(alice.search("#ignored").unwrap().is_empty());
     assert!(alice.search("#123").unwrap().is_empty());
 
     let ws_tags = alice.workspace_tags(workspace).unwrap();
     assert!(ws_tags.iter().any(|(t, c)| t == "work/q4" && *c == 1));
+    assert!(ws_tags.iter().any(|(t, c)| t == "tutorial" && *c == 1));
+    assert!(ws_tags.iter().any(|(t, c)| t == "refmd/docs" && *c == 1));
     assert!(ws_tags.iter().any(|(t, c)| t == "planning" && *c == 1));
     assert!(ws_tags.iter().any(|(t, c)| t == "メモ" && *c == 1));
 }

@@ -21,6 +21,7 @@ const NOTES: ItemId = ItemId([3; 16]);
 #[derive(Default)]
 struct Fake {
     tags: RefCell<Vec<String>>,
+    body: RefCell<String>,
 }
 
 fn ready<T: 'static>(result: Result<T, String>) -> Reply<T> {
@@ -41,7 +42,7 @@ impl Backend for Fake {
         ready(Ok(Vec::new()))
     }
     fn document_text(&self, _: ItemId, _: ItemId) -> Reply<String> {
-        ready(Ok(String::new()))
+        ready(Ok(self.body.borrow().clone()))
     }
     fn search(&self, _: String) -> Reply<Vec<SearchItem>> {
         ready(Ok(Vec::new()))
@@ -175,4 +176,58 @@ fn adds_and_removes_tags_and_opens_linking_documents(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(*opened.borrow(), [NOTES]);
     assert_eq!(cx.read(|cx| details.read(cx).tags().to_vec()), ["roadmap"]);
+}
+
+#[gpui_kit::test]
+fn displays_and_activates_inline_and_frontmatter_tags(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+    });
+    let backend = Rc::new(Fake {
+        tags: RefCell::new(Vec::new()),
+        body: RefCell::new("---\ntags:\n  - Q3\n---\nタグ：#tutorial #Work/Plan\n".to_owned()),
+    });
+    let clicked = Rc::new(RefCell::new(Vec::new()));
+    let (handle, details) = {
+        let backend = backend.clone();
+        let clicked = clicked.clone();
+        crate::shared::open_test_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                    Default::default(),
+                    size(px(500.), px(700.)),
+                ))),
+                ..Default::default()
+            },
+            cx,
+            |window, cx| {
+                crate::shared::links::on_tag_click(window, cx, move |tag, _, _| {
+                    clicked.borrow_mut().push(tag.to_owned());
+                });
+                cx.new(|cx| {
+                    DocumentDetails::new(backend, WORKSPACE, PLAN, "Plan".into(), window, cx)
+                })
+            },
+        )
+        .expect("open test window")
+    };
+    cx.run_until_parked();
+
+    assert_eq!(
+        cx.read(|cx| details.read(cx).body_tags().to_vec()),
+        ["Q3", "tutorial", "work/plan"]
+    );
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("inline-tag-tutorial").visible());
+        assert!(window.find("inline-tag-work/plan").visible());
+        // `q3` from workspace suggestions is excluded because frontmatter has `Q3`.
+        assert!(window.try_find("suggest-q3").is_none());
+        window.click("inline-tag-tutorial", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(*clicked.borrow(), ["tutorial"]);
 }

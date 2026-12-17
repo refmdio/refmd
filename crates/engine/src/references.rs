@@ -24,20 +24,29 @@ use crate::{Engine, Error};
 /// Every tag associated with `document`: explicit Loro metadata tags plus
 /// front-matter `tags:` and inline `#tag` spans in the Markdown body.
 pub(crate) fn all_document_tags(document: &Document) -> Vec<String> {
-    let mut tags: BTreeSet<String> = document.tags().into_iter().collect();
+    let mut seen_lower = BTreeSet::new();
+    let mut tags = BTreeSet::new();
+    let mut push = |tag: String| {
+        if seen_lower.insert(tag.to_ascii_lowercase()) {
+            tags.insert(tag);
+        }
+    };
+    for tag in document.tags() {
+        push(tag);
+    }
     let body = document.body().to_string();
     let (front, content) = split_front_matter(&body);
     if let Some(front) = front {
         let (fm_tags, _) = take_front_matter_tags(front);
         for tag in fm_tags {
             if let Some(normalized) = normalize_tag(&tag) {
-                tags.insert(normalized);
+                push(normalized);
             }
         }
     }
     for inline in refmd_markdown::references::inline_tags(content) {
         if let Some(normalized) = normalize_tag(&inline) {
-            tags.insert(normalized);
+            push(normalized);
         }
     }
     tags.into_iter().collect()
@@ -110,18 +119,21 @@ fn id(bytes: Vec<u8>) -> Option<Id> {
 }
 
 /// `(workspace, resource)` pairs carrying `normalized_tag` (or a nested
-/// `normalized_tag/...` subtag) on non-trashed documents.
+/// `normalized_tag/...` subtag) on non-trashed documents, matched ASCII
+/// case-insensitively.
 pub(crate) fn tagged_documents_in(
     connection: &rusqlite::Connection,
     normalized_tag: &str,
 ) -> Result<BTreeSet<(Id, Id)>, Error> {
-    let prefix = format!("{normalized_tag}/");
+    let needle = normalized_tag.to_ascii_lowercase();
+    let prefix = format!("{needle}/");
     let mut statement = connection.prepare(
         "SELECT DISTINCT t.workspace, t.resource FROM document_tags t
          JOIN documents d ON d.workspace = t.workspace AND d.resource = t.resource
-         WHERE (t.tag = ?1 OR substr(t.tag, 1, length(?2)) = ?2) AND d.trashed_at IS NULL",
+         WHERE (lower(t.tag) = ?1 OR substr(lower(t.tag), 1, length(?2)) = ?2)
+           AND d.trashed_at IS NULL",
     )?;
-    let rows = statement.query_map(params![normalized_tag, prefix], |row| {
+    let rows = statement.query_map(params![needle, prefix], |row| {
         Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, Vec<u8>>(1)?))
     })?;
     let mut matched = BTreeSet::new();
@@ -141,10 +153,10 @@ impl Engine {
         self.index_documents()?;
         let connection = self.store().connection();
         let mut statement = connection.prepare(
-            "SELECT t.tag, count(*) FROM document_tags t
+            "SELECT MIN(t.tag), COUNT(DISTINCT t.resource) FROM document_tags t
              JOIN documents d ON d.workspace = t.workspace AND d.resource = t.resource
              WHERE t.workspace = ?1 AND d.trashed_at IS NULL
-             GROUP BY t.tag ORDER BY t.tag",
+             GROUP BY lower(t.tag) ORDER BY lower(t.tag)",
         )?;
         let rows = statement.query_map([workspace.0.to_vec()], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)? as usize))

@@ -1508,8 +1508,21 @@ impl<B: Hooks> RenderedEditor<B> {
             .when(use_mono, |this| this.font_family(mono));
 
         if !source.is_empty() {
-            row_content =
-                row_content.child(StyledText::new(source.to_owned()).with_highlights(highlights));
+            let tag_links: Vec<(std::ops::Range<usize>, String)> = if is_fm {
+                Vec::new()
+            } else {
+                refmd_markdown::references::inline_tag_spans(source)
+                    .into_iter()
+                    .map(|(range, tag)| (range, format!("#tag:{tag}")))
+                    .collect()
+            };
+            row_content = row_content.child(self.render_inline_styled_segment(
+                ElementId::NamedInteger("source-inline".into(), index as u64),
+                source.to_owned(),
+                highlights,
+                tag_links,
+                cx,
+            ));
         }
         row_content = row_content.children(self.render_remote_carets_overlay(
             source,

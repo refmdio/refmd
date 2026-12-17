@@ -549,7 +549,39 @@ impl<B: Hooks> RenderedEditor<B> {
         )
         .absolute()
         .inset_0();
+        let input_for_tag = self.input.clone();
+        let allow_active_tag_click = !matches!(
+            style,
+            ActiveBlockStyle::Code | ActiveBlockStyle::FrontMatter
+        );
         field = field
+            .when(allow_active_tag_click, |this| {
+                this.capture_any_mouse_down(move |event: &MouseDownEvent, window, cx| {
+                    let accel = event.button == MouseButton::Left
+                        && (event.modifiers.control || event.modifiers.platform)
+                        && !event.modifiers.alt;
+                    if !accel {
+                        return;
+                    }
+                    let tag = {
+                        let state = input_for_tag.read(cx);
+                        match state.hit_test(event.position) {
+                            Some(gpui_kit::component::input::InputHit {
+                                area: gpui_kit::component::input::InputHitArea::Text { offset, .. },
+                                ..
+                            }) => {
+                                let text = state.value().to_string();
+                                refmd_markdown::references::tag_at(&text, offset)
+                            }
+                            _ => None,
+                        }
+                    };
+                    if let Some(tag) = tag {
+                        cx.stop_propagation();
+                        crate::shared::links::activate_tag(&tag, window, cx);
+                    }
+                })
+            })
             .child(gpui_kit::base::input::Textarea::new(&self.input))
             .child(presence::caret_layer(&self.input, self.caret_marks.clone()))
             .children(self.render_empty_line_nvim_cursor(cx))

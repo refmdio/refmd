@@ -62,6 +62,48 @@ pub enum DetailsEvent {
     Open(ItemId),
 }
 
+/// Extracts unique normalized tags written in `text` (YAML front matter `tags:`
+/// / `tag:` and inline `#tag` spans), deduplicated ASCII case-insensitively.
+pub fn extract_markdown_tags(text: &str) -> Vec<String> {
+    let mut seen_lower = std::collections::BTreeSet::new();
+    let mut out = Vec::new();
+    let mut push = |raw: &str| {
+        if let Some(tag) = normalize_tag(raw)
+            && seen_lower.insert(tag.to_ascii_lowercase())
+        {
+            out.push(tag);
+        }
+    };
+    let (front, content) = refmd_markdown::front_matter::split(text);
+    if let Some(front) = front {
+        for property in refmd_markdown::front_matter::parse(front) {
+            if property.key != "tags" && property.key != "tag" {
+                continue;
+            }
+            match property.value {
+                refmd_markdown::front_matter::Value::List(items) => {
+                    for item in items {
+                        for word in item.split_whitespace() {
+                            push(word.trim_matches(['"', '\'', ',']));
+                        }
+                    }
+                }
+                refmd_markdown::front_matter::Value::Text(value) => {
+                    for word in value.split_whitespace() {
+                        push(word.trim_matches(['"', '\'', ',']));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    for inline in refmd_markdown::references::inline_tags(content) {
+        push(&inline);
+    }
+    out.sort_by_key(|tag| tag.to_ascii_lowercase());
+    out
+}
+
 /// The tags and backlinks of one document.
 pub struct DocumentDetails<B: References> {
     backend: Rc<B>,
@@ -69,6 +111,8 @@ pub struct DocumentDetails<B: References> {
     resource: ItemId,
     title: String,
     tags: Vec<String>,
+    body_tags: Vec<String>,
+    live_markdown: bool,
     suggestions: Vec<String>,
     backlinks: Option<Vec<DocumentItem>>,
     input: Entity<InputState>,
@@ -100,6 +144,8 @@ impl<B: References> DocumentDetails<B> {
             resource,
             title,
             tags: Vec::new(),
+            body_tags: Vec::new(),
+            live_markdown: false,
             suggestions: Vec::new(),
             backlinks: None,
             input,
@@ -115,6 +161,21 @@ impl<B: References> DocumentDetails<B> {
         &self.tags
     }
 
+    #[cfg(test)]
+    pub fn body_tags(&self) -> &[String] {
+        &self.body_tags
+    }
+
+    /// Updates inline / front-matter tags extracted from the document's live Markdown text.
+    pub fn set_markdown(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.live_markdown = true;
+        let next = extract_markdown_tags(text);
+        if self.body_tags != next {
+            self.body_tags = next;
+            cx.notify();
+        }
+    }
+
     /// Reads the tags, suggestions, and backlinks again.
     pub fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (workspace, resource) = (self.workspace, self.resource);
@@ -125,6 +186,18 @@ impl<B: References> DocumentDetails<B> {
                 Err(error) => this.message = Some(error.into()),
             }
             cx.notify();
+        });
+        let text = self.backend.document_text(workspace, resource);
+        settle_in(self, window, cx, text, |this, result, _, cx| {
+            if !this.live_markdown
+                && let Ok(markdown) = result
+            {
+                let next = extract_markdown_tags(&markdown);
+                if this.body_tags != next {
+                    this.body_tags = next;
+                    cx.notify();
+                }
+            }
         });
         let suggestions = self.backend.workspace_tags(workspace);
         settle_in(self, window, cx, suggestions, |this, result, _, cx| {
@@ -195,11 +268,35 @@ impl<B: References> DocumentDetails<B> {
 
 impl<B: References> Render for DocumentDetails<B> {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let muted = cx.theme().muted_foreground;
+        let theme = cx.theme();
+        let muted = theme.muted_foreground;
+        let primary = theme.primary;
+        let link_color = theme.link;
+        let inline_tags: Vec<String> = self
+            .body_tags
+            .iter()
+            .filter(|tag| {
+                !self
+                    .tags
+                    .iter()
+                    .any(|explicit| explicit.eq_ignore_ascii_case(tag))
+            })
+            .cloned()
+            .collect();
+        let has_any_tags = !self.tags.is_empty() || !inline_tags.is_empty();
         let suggestions: Vec<String> = self
             .suggestions
             .iter()
-            .filter(|tag| !self.tags.contains(tag))
+            .filter(|tag| {
+                !self
+                    .tags
+                    .iter()
+                    .any(|existing| existing.eq_ignore_ascii_case(tag))
+                    && !self
+                        .body_tags
+                        .iter()
+                        .any(|existing| existing.eq_ignore_ascii_case(tag))
+            })
             .take(12)
             .cloned()
             .collect();
@@ -216,12 +313,13 @@ impl<B: References> Render for DocumentDetails<B> {
                         "heading-tags",
                         tr("tags.title"),
                     ))
-                    .when(self.tags.is_empty(), |this| {
+                    .when(!has_any_tags, |this| {
                         this.child(Label::new(tr("tags.none")).text_sm().text_color(muted))
                     })
                     .child(
                         h_flex()
                             .flex_wrap()
+                            .items_center()
                             .gap_1()
                             .children(self.tags.iter().map(|tag| {
                                 let clicked = tag.clone();
@@ -258,6 +356,24 @@ impl<B: References> Render for DocumentDetails<B> {
                                             }),
                                         ),
                                     )
+                            }))
+                            .children(inline_tags.into_iter().map(|tag| {
+                                let clicked = tag.clone();
+                                div()
+                                    .id(SharedString::from(format!("inline-tag-{tag}")))
+                                    .test_support()
+                                    .px_2()
+                                    .py(px(1.))
+                                    .rounded(px(999.))
+                                    .bg(primary.opacity(0.14))
+                                    .text_xs()
+                                    .text_color(link_color)
+                                    .cursor_pointer()
+                                    .hover(move |s| s.bg(primary.opacity(0.24)))
+                                    .on_click(move |_, window, cx| {
+                                        super::links::activate_tag(&clicked, window, cx);
+                                    })
+                                    .child(format!("#{tag}"))
                             })),
                     )
                     .child(
@@ -377,12 +493,13 @@ pub fn side_details<B: Hooks + References>(
         }
         (editor.workspace(), editor.resource())
     };
-    if workbench
-        .shell
-        .details
-        .as_ref()
-        .is_some_and(|(shown, _)| *shown == document)
+    let current_text = editor.read(cx).body().read(cx).value().to_string();
+    if let Some((shown, view)) = workbench.shell.details.as_ref()
+        && *shown == document
     {
+        if let Ok(details) = view.clone().downcast::<DocumentDetails<B>>() {
+            details.update(cx, |details, cx| details.set_markdown(&current_text, cx));
+        }
         return;
     }
     let title = workbench
@@ -392,8 +509,18 @@ pub fn side_details<B: Hooks + References>(
         .map(|item| item.title.clone())
         .unwrap_or_default();
     let backend = workbench.backend.clone();
-    let details =
-        cx.new(|cx| DocumentDetails::new(backend, document.0, document.1, title, window, cx));
+    let body = editor.read(cx).body().clone();
+    let details = cx.new(|cx| {
+        let mut details = DocumentDetails::new(backend, document.0, document.1, title, window, cx);
+        details.set_markdown(&current_text, cx);
+        details
+    });
+    let details_for_body = details.downgrade();
+    cx.observe(&body, move |_, body, cx| {
+        let text = body.read(cx).value().to_string();
+        let _ = details_for_body.update(cx, |details, cx| details.set_markdown(&text, cx));
+    })
+    .detach();
     cx.subscribe_in(&details, window, |this, _, event, window, cx| {
         let DetailsEvent::Open(resource) = event;
         this.open_in_new_tab(*resource, window, cx);

@@ -157,6 +157,30 @@ fn parse_width_spec(spec: &str) -> Option<u32> {
     parse_size_spec(spec).map(|(w, _)| w)
 }
 
+/// Whether the character immediately before `#` starts an inline `#tag`
+/// (as opposed to a URL fragment like `https://example.com/#top` or a word).
+pub fn is_inline_tag_boundary(prev: Option<char>) -> bool {
+    prev.is_none_or(|c| {
+        c.is_whitespace()
+            || matches!(
+                c,
+                '(' | '（'
+                    | '['
+                    | '「'
+                    | '『'
+                    | '【'
+                    | '、'
+                    | '。'
+                    | ','
+                    | ':'
+                    | '：'
+                    | ';'
+                    | '；'
+                    | '・'
+            )
+    })
+}
+
 /// Extracts all inline `#tag` / `#parent/child` spans `(byte_range, normalized_tag)`
 /// from Markdown text, skipping front matter, fenced code blocks, inline code
 /// spans, and `%%...%%` comments.
@@ -192,10 +216,7 @@ pub fn inline_tag_spans(text: &str) -> Vec<(std::ops::Range<usize>, String)> {
                     }
                 }
                 b'#' => {
-                    let at_boundary = line[..i]
-                        .chars()
-                        .next_back()
-                        .is_none_or(|c| c.is_whitespace() || matches!(c, '(' | '（' | '、' | '。'));
+                    let at_boundary = is_inline_tag_boundary(line[..i].chars().next_back());
                     if at_boundary && i + 1 < len && bytes[i + 1] != b'#' {
                         let mut end = i + 1;
                         while end < len {
@@ -377,6 +398,10 @@ mod tests {
         );
         let doc = "# Note #work/q4\nBody %%#hidden%% `#code` #123 ^blk-1\n![[Other#Intro]]\n";
         assert_eq!(inline_tags(doc), vec!["work/q4"]);
+        assert_eq!(
+            inline_tags("- タグ：#tutorial #markdown/guide https://example.com/#frag (#Todo)"),
+            vec!["tutorial", "markdown/guide", "todo"]
+        );
         assert_eq!(embeds(doc).len(), 1);
         assert_eq!(embeds(doc)[0].target, "Other");
         assert_eq!(embeds(doc)[0].heading.as_deref(), Some("Intro"));
