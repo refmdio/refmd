@@ -345,6 +345,47 @@ pub(super) async fn handle(call: Call, tab_changes: &mut TabChanges) -> Result<R
                 Ok(Reply::WorkspaceAttachments { attachments })
             })
         }
+        Call::DeleteAttachment {
+            workspace,
+            resource,
+            attachment,
+        } => {
+            let ws_id = id(&workspace)?;
+            let res_id = id(&resource)?;
+            let att_id = id(&attachment)?;
+            with_engine(|engine| {
+                let _ = engine.delete_attachment(ws_id, res_id, att_id, now())?;
+                Ok(())
+            })?;
+            tab_changes.document(workspace, resource);
+            Ok(Reply::Done)
+        }
+        Call::GcAttachmentCache { workspace } => {
+            let workspace = id(&workspace)?;
+            let reclaimed_bytes = with_engine(|engine| engine.gc_attachment_cache(workspace))?;
+            Ok(Reply::AttachmentCacheCleared { reclaimed_bytes })
+        }
+        Call::WorkspaceGraph { workspace } => {
+            let workspace = id(&workspace)?;
+            with_engine(|engine| {
+                let graph = engine.workspace_graph(workspace)?;
+                let nodes = graph
+                    .nodes
+                    .into_iter()
+                    .map(|node| refmd_web_api::GraphNode {
+                        resource: encode_id(&node.resource),
+                        title: node.title,
+                        tags: node.tags,
+                    })
+                    .collect();
+                let edges = graph
+                    .edges
+                    .into_iter()
+                    .map(|(src, dst)| (encode_id(&src), encode_id(&dst)))
+                    .collect();
+                Ok(Reply::WorkspaceGraph { nodes, edges })
+            })
+        }
         Call::AccountDeletionPreview => api_client::deletion_preview(&WebTransport)
             .await
             .map(|preview| Reply::AccountDeletionPreview { preview })

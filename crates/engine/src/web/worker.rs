@@ -567,6 +567,8 @@ async fn answer_for_tab(source_tab: Option<&str>, call: Call) -> Result<Reply, S
                         workspace: encode_id(&hit.workspace),
                         resource: encode_id(&hit.resource),
                         title: hit.title,
+                        snippet: hit.snippet,
+                        line: hit.line,
                     })
                     .collect(),
                 unindexed: engine.index_pending_count()?,

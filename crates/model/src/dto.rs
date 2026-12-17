@@ -504,6 +504,19 @@ pub struct Hit {
     pub workspace: String,
     pub resource: String,
     pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snippet: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<usize>,
+}
+
+/// One node in a workspace link graph.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GraphNode {
+    pub resource: String,
+    pub title: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
 }
 
 /// A file of an import or an export: its path by segments, and its bytes

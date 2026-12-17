@@ -192,3 +192,116 @@ fn inline_and_frontmatter_tags_are_indexed_and_nested_tags_match_parents() {
     assert!(ws_tags.iter().any(|(t, c)| t == "planning" && *c == 1));
     assert!(ws_tags.iter().any(|(t, c)| t == "メモ" && *c == 1));
 }
+
+#[test]
+fn structured_search_filters_snippets_and_short_queries() {
+    let mut server = LocalServer::default();
+    let (mut alice, _) = person(&mut server);
+    let workspace = alice.create_workspace("Team", 2).unwrap();
+    server.sync(&mut alice).unwrap();
+
+    let projects = alice
+        .create_document(workspace, "Projects", crate::document::KIND_FOLDER, None, 3)
+        .unwrap();
+    let doc_a = alice
+        .create_document(workspace, "Alpha Spec", KIND_MARKDOWN, Some(projects), 4)
+        .unwrap();
+    alice
+        .set_document_text(
+            workspace,
+            doc_a,
+            "---\nstatus: active\ndate: 2026-04-10\n---\nIntro line\nWe ship exact phrase match and Go code.\nTicket REF-4209 tracked.\n",
+            5,
+        )
+        .unwrap();
+
+    let doc_b = alice
+        .create_document(workspace, "2025-11-01 Archive", KIND_MARKDOWN, None, 6)
+        .unwrap();
+    alice
+        .set_document_text(
+            workspace,
+            doc_b,
+            "---\nstatus: archived\n---\nOld notes without match.\n",
+            7,
+        )
+        .unwrap();
+
+    // Folder filter + phrase + snippet + 1-based line number.
+    let hits = alice.search("folder:Projects \"exact phrase\"").unwrap();
+    assert_eq!(titles(hits.clone()), ["Alpha Spec"]);
+    assert_eq!(hits[0].line, Some(6));
+    assert!(
+        hits[0]
+            .snippet
+            .as_deref()
+            .unwrap_or("")
+            .contains("exact phrase")
+    );
+
+    // Property filter & date filters.
+    assert_eq!(
+        titles(alice.search("prop:status:active").unwrap()),
+        ["Alpha Spec"]
+    );
+    assert_eq!(
+        titles(alice.search("prop:status:archived").unwrap()),
+        ["2025-11-01 Archive"]
+    );
+    assert_eq!(
+        titles(alice.search("after:2026-01-01").unwrap()),
+        ["Alpha Spec"]
+    );
+    assert_eq!(
+        titles(alice.search("before:2025-12-31").unwrap()),
+        ["2025-11-01 Archive"]
+    );
+
+    // Regex search.
+    let regex_hits = alice.search("/REF-[0-9]{4}/").unwrap();
+    assert_eq!(titles(regex_hits.clone()), ["Alpha Spec"]);
+    assert_eq!(regex_hits[0].line, Some(7));
+
+    // Type filter.
+    assert_eq!(
+        titles(alice.search("type:markdown status").unwrap()).len(),
+        2
+    );
+
+    // Short (<3 char) body query works via bounded LIKE scan.
+    let short_hits = alice.search("Go").unwrap();
+    assert_eq!(titles(short_hits), ["Alpha Spec"]);
+
+    // Multi-byte UTF-8 date filters and invalid regex never panic and yield empty results.
+    assert!(alice.search("before:2026年1月1日").unwrap().is_empty());
+    assert!(alice.search("after:2026年1月1日").unwrap().is_empty());
+    assert!(alice.search("/[invalid/").unwrap().is_empty());
+}
+
+#[test]
+fn workspace_graph_collects_nodes_edges_and_tags() {
+    let mut server = LocalServer::default();
+    let (mut alice, _) = person(&mut server);
+    let workspace = alice.create_workspace("Team", 2).unwrap();
+    server.sync(&mut alice).unwrap();
+
+    let a = alice
+        .create_document(workspace, "A", KIND_MARKDOWN, None, 3)
+        .unwrap();
+    let b = alice
+        .create_document(workspace, "B", KIND_MARKDOWN, None, 3)
+        .unwrap();
+    let link_b = item_link(workspace, b);
+    alice
+        .set_document_text(workspace, a, &format!("Links to [B]({link_b}) #shared"), 4)
+        .unwrap();
+    alice
+        .set_document_text(workspace, b, "Also #shared", 4)
+        .unwrap();
+
+    let graph = alice.workspace_graph(workspace).unwrap();
+    assert_eq!(graph.nodes.len(), 2);
+    assert!(graph.edges.contains(&(a, b)));
+    let node_a = graph.nodes.iter().find(|n| n.resource == a).unwrap();
+    assert_eq!(node_a.tags, ["shared"]);
+}

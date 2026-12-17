@@ -220,6 +220,9 @@ pub(super) async fn answer(call: Call, tab_changes: &mut TabChanges) -> Result<R
         | Call::Notifications
         | Call::MarkNotificationsRead { .. }
         | Call::WorkspaceAttachments { .. }
+        | Call::DeleteAttachment { .. }
+        | Call::GcAttachmentCache { .. }
+        | Call::WorkspaceGraph { .. }
         | Call::AccountDeletionPreview
         | Call::SendDeleteAccountCode
         | Call::DeleteAccount { .. }

@@ -541,6 +541,20 @@ pub enum Call {
     WorkspaceAttachments {
         workspace: String,
     },
+    /// Detaches an attachment from a document and cleans unreferenced local chunks.
+    DeleteAttachment {
+        workspace: String,
+        resource: String,
+        attachment: String,
+    },
+    /// Garbage-collects unreferenced local attachment chunks in a workspace.
+    GcAttachmentCache {
+        workspace: String,
+    },
+    /// Returns the link graph of a workspace, answered with [`Reply::WorkspaceGraph`].
+    WorkspaceGraph {
+        workspace: String,
+    },
     /// Previews personal and blocking shared workspaces before deleting the
     /// account, answered with [`Reply::AccountDeletionPreview`].
     AccountDeletionPreview,
@@ -840,6 +854,13 @@ pub enum Reply {
     },
     WorkspaceAttachments {
         attachments: Vec<WorkspaceAttachmentItem>,
+    },
+    AttachmentCacheCleared {
+        reclaimed_bytes: u64,
+    },
+    WorkspaceGraph {
+        nodes: Vec<GraphNode>,
+        edges: Vec<(String, String)>,
     },
     Links {
         links: Vec<Link>,

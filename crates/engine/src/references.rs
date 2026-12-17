@@ -8,10 +8,25 @@
 //! identifier, so links survive renames and moves; text after `#` names a
 //! heading. Only links within the same workspace count as backlinks.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use refmd_protocol::wire::Id;
 use rusqlite::{Connection, params};
+
+/// One document node in a workspace link graph.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GraphNode {
+    pub resource: Id,
+    pub title: String,
+    pub tags: Vec<String>,
+}
+
+/// Directed link graph of all non-trashed, non-folder documents in a workspace.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WorkspaceGraph {
+    pub nodes: Vec<GraphNode>,
+    pub edges: Vec<(Id, Id)>,
+}
 
 use crate::document::Document;
 use crate::queries::DocumentSummary;
@@ -187,6 +202,67 @@ impl Engine {
             .collect();
         linking.sort_by(|a, b| a.title.cmp(&b.title).then(a.resource.cmp(&b.resource)));
         Ok(linking)
+    }
+
+    /// Returns the document link graph of `workspace` (all visible non-folder
+    /// documents with their tags, plus every directed document-to-document link).
+    pub fn workspace_graph(&self, workspace: Id) -> Result<WorkspaceGraph, Error> {
+        self.index_documents()?;
+        let docs = self.documents(workspace)?;
+        let mut visible: BTreeMap<Id, String> = BTreeMap::new();
+        for doc in docs {
+            if doc.kind != crate::document::KIND_FOLDER {
+                visible.insert(doc.resource, doc.title);
+            }
+        }
+        let connection = self.store().connection();
+        let mut tags_by_doc: BTreeMap<Id, Vec<String>> = BTreeMap::new();
+        {
+            let mut stmt = connection.prepare(
+                "SELECT resource, tag FROM document_tags WHERE workspace = ?1 ORDER BY lower(tag)",
+            )?;
+            let rows = stmt.query_map([workspace.0.to_vec()], |row| {
+                Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, String>(1)?))
+            })?;
+            for row in rows {
+                let (raw_id, tag) = row?;
+                if let Some(res) = id(raw_id)
+                    && visible.contains_key(&res)
+                {
+                    tags_by_doc.entry(res).or_default().push(tag);
+                }
+            }
+        }
+        let mut edges = Vec::new();
+        {
+            let mut stmt = connection
+                .prepare("SELECT source, target FROM document_links WHERE workspace = ?1")?;
+            let rows = stmt.query_map([workspace.0.to_vec()], |row| {
+                Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, Vec<u8>>(1)?))
+            })?;
+            for row in rows {
+                let (src_raw, dst_raw) = row?;
+                if let (Some(src), Some(dst)) = (id(src_raw), id(dst_raw))
+                    && src != dst
+                    && visible.contains_key(&src)
+                    && visible.contains_key(&dst)
+                {
+                    edges.push((src, dst));
+                }
+            }
+        }
+        edges.sort();
+        edges.dedup();
+        let mut nodes: Vec<GraphNode> = visible
+            .into_iter()
+            .map(|(resource, title)| GraphNode {
+                tags: tags_by_doc.remove(&resource).unwrap_or_default(),
+                resource,
+                title,
+            })
+            .collect();
+        nodes.sort_by(|a, b| a.title.cmp(&b.title).then(a.resource.cmp(&b.resource)));
+        Ok(WorkspaceGraph { nodes, edges })
     }
 }
 

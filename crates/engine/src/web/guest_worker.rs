@@ -428,6 +428,8 @@ pub async fn answer(call: Call) -> Result<Reply, String> {
                     workspace: encode_id(&hit.workspace),
                     resource: encode_id(&hit.resource),
                     title: hit.title,
+                    snippet: hit.snippet,
+                    line: hit.line,
                 })
                 .collect();
             let unindexed = guest.index_pending_count()?;
