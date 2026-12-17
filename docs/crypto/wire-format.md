@@ -187,7 +187,7 @@ struct { Id account; uint64 authority_generation; } PreferencesContext;
 ```
 enum {
     authority(1), device_certificate(2), device_revocation(3),
-    account_encryption_key(4), recovery_key(5)
+    account_encryption_key(4), recovery_key(5), home_server(6)
 } AccountRecordType;
 
 struct {
@@ -203,6 +203,7 @@ struct {
         case device_revocation:      DeviceRevocation;
         case account_encryption_key: KeyRecord;
         case recovery_key:           KeyRecord;
+        case home_server:            HomeServerRecord;
     } body;
 } AccountRecordContent;
 
@@ -213,6 +214,10 @@ struct {
     SignaturePublicKey identity_key;
     SignaturePublicKey certification_key;
 } AuthorityRecord;
+
+struct {
+    opaque server_name<1..255>;         /* logical federation home server */
+} HomeServerRecord;
 
 enum { full(1), restricted(2) } DeviceKind;
 
@@ -252,6 +257,7 @@ increase by one.
 | `device_revocation` | current device certification key | `refmd.v1.device-revocation` |
 | `account_encryption_key` | current device certification key | `refmd.v1.account-encryption-key` |
 | `recovery_key` | current device certification key | `refmd.v1.recovery-key` |
+| `home_server` | current device certification key | `refmd.v1.home-server` |
 
 The current device certification key is the one named by the latest preceding
 authority record.
@@ -425,13 +431,13 @@ of five.
 
 ```
 struct {
-    opaque key<1..255>;               /* UTF-8 setting name */
-    Timestamp updated;                /* Unix milliseconds, for LWW merge */
-    optional<opaque<0..1048576>> value;  /* UTF-8 setting value, or absent */
+    opaque key<1..255>;                  /* UTF-8 setting name */
+    Timestamp updated;                   /* Unix milliseconds, for LWW merge */
+    optional<opaque<0..3145728>> value;  /* UTF-8 setting value (<= 3 MiB), or absent */
 } PreferenceEntry;
 
 struct {
-    PreferenceEntry entries<0..1024>; /* total encoded entries <= 1024 bytes */
+    PreferenceEntry entries<0..4194304>; /* 4-byte length prefix; total <= 4 MiB */
 } PreferencesPayload;
 
 struct {
@@ -594,15 +600,16 @@ significant bit.
 
 | Bit | Permission | Bit | Permission |
 | --- | --- | --- | --- |
-| 0 | `edit` | 7 | `publish` |
-| 1 | `delete` | 8 | `view_audit` |
-| 2 | `purge` | 9 | `manage_members` |
-| 3 | `comment` | 10 | `manage_roles` |
-| 4 | `manage_comments` | 11 | `manage_workspace` |
-| 5 | `share` | 12 | `automation` |
-| 6 | `manage_sharing` | | |
+| 0 | `edit` | 8 | `view_audit` |
+| 1 | `delete` | 9 | `manage_members` |
+| 2 | `purge` | 10 | `manage_roles` |
+| 3 | `comment` | 11 | `manage_workspace` |
+| 4 | `manage_comments` | 12 | `automation` |
+| 5 | `share` | 13 | `personal_plugins` |
+| 6 | `manage_sharing` | 14 | `export` |
+| 7 | `publish` | | |
 
-Bits 13 to 15 are zero.
+Bit 15 is reserved and must be zero (`0x7fff` maximum defined mask).
 
 ## 7. Key Distribution
 
@@ -767,8 +774,8 @@ Signed GuestKeyDeliveryContent GuestKeyDelivery;  /* label refmd.v1.guest-key */
 - A guest may publish a display name in a `GuestProfile`. The name of the
   guest of a guest invitation is set by the inviting member in
   `invitee_name`.
-- `level` equals the link's level. `expires` copies the link's expiry when the
-  certificate is created and is informational.
+- `level` equals the link's level. When the link has an expiry, `expires` MUST
+  be present and satisfy `guest.expires <= link.expires` (`matches_link`).
 
 A share link is the URL `https://{host}/s/{workspace}/{link}#{secret}`, where
 the identifiers and the 32-byte secret are encoded as base64url without
@@ -884,7 +891,7 @@ metadata.
 struct {
     ContentHeader header;
     Id attachment;
-    uint32 chunk_count;
+    uint32 chunk_count;       /* must be >= 1 (0-byte attachments emit 1 empty chunk) */
     Hash chunks;              /* Hash(refmd.v1.attachment-chunks, AttachmentChunks) */
 } AttachmentManifestContent;
 
@@ -1262,6 +1269,46 @@ only where this table says so.
 | `refmd.v2.resource-key-node` | Hash |
 | `refmd.v2.frontier-hash` | Hash |
 | `refmd.v2.attachment-chunks` | Hash |
+
+## 10.1 V2 Content-Addressed Key DAG and S2S Structures
+
+Sections 6–8 above define the legacy v1 linear-log wire structures (still
+decoded for read-only migration of legacy workspaces). All newly created
+workspaces use the **v2 federated content-addressed key DAG**
+(`crates/protocol/src/federation/`), whose object types (`10` and `32..48` in
+[Synchronization](../sync.md), section 3.1) and labels (`refmd.v2.*` and
+`refmd.v1.s2s-*`/`server-keys` above) differ from v1 as follows:
+
+- **DAG authorization (`AuthorizationEntryContentV2`, `version = 2`):**
+  Replaces linear `sequence`/`previous` with `parents` (0 for root, 1..=16
+  canonical ascending entry hashes) and `auth_parents` (0..=16). Operations
+  extend v1 (`1..14`) with `AcceptInvite(15)` (carrying `FederatedInvite` with
+  optional `refmd.v2.invite-preview` HPKE preview and signed
+  `InviteAcceptance`). `RoleDefinitionV2` includes a 16-byte `salt` hashed via
+  `refmd.v2.role-id`; `AddMemberV2` carries an optional `home_server`;
+  `ReplaceWorkspaceKeyV2` uses `key_parents` (1..=16), `covered_accounts`,
+  `previous_keys` (`ChainedKey` wrapped under `refmd.v2.key-chain`), and
+  `KeyReplacementReasonV2::ProtocolUpgrade(4)`.
+- **Content-addressed keys & deliveries (`33..39`, `10`):** Replaces numeric
+  `epoch`/`version`/`audit_generation` with SHA-384 key IDs (`workspace_key_id`,
+  `resource_key_id`, `audit_key_id`). `AuthorizationRefV2` carries 1..=16
+  sorted DAG head hashes (`frontier_hash`); `ResourceKeysV2` chains prior
+  resource keys under `refmd.v2.resource-key-chain`; `LinkKeysV2` binds
+  `link: Id` in `LinkKeyWrapContextV2` AAD; `ScopedKeysDeliveryV2` (`10`)
+  carries explicit `workspace`, optional `resource`, and `key_id` per item.
+- **V2 content, presence, and persistent trash/purge (`40..48`):**
+  `ContentHeaderV2` references `SignerV2` and `resource_key_id` for
+  `UpdateBatchV2`, `SnapshotV2`, `AttachmentManifestV2`, `CommentEventV2`,
+  `PresenceMessageV2`, `AuditEntryV2`, `NotificationV2`, and
+  `MemberProfileV2`. `ResourceTrashEvent` (47) and `ResourcePurgeTombstone`
+  (48) persist trash and purge state across federated servers. V2 workspaces
+  continue using `ServerRequest` and `Invitation` (setting `sequence = 0` and
+  `entry = first DAG head` in `Signer.authorization`, evaluated against the
+  resolved DAG state).
+- **Server-to-server HTTP authentication (`federation/s2s.rs`):**
+  `ServerKeyDocument` (`refmd.v1.server-keys`, max 7-day validity, optional
+  `KeyRotationAttestation`) and `S2sRequestToSign` (`refmd.v1.s2s-request`,
+  `refmd.v1.s2s-body-hash`) authenticate peer servers via `Refmd-S2S` headers.
 
 ## 11. Rationale
 

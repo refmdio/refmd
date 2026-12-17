@@ -28,7 +28,7 @@ version the client does not know, or whose stored data does not decode, is not
 opened: the client says that the device's data was written by an incompatible
 version of RefMD, and after a protected confirmation removes the database and
 its key from the device, which then signs in and is added to its account again
-(key hierarchy, section 2.5). During operation, an object of a type the client
+([Key Hierarchy](crypto/key-hierarchy.md), section 2.5). During operation, an object of a type the client
 does not know, as from a newer server, is skipped and counted; the scope's
 cursor moves past it.
 
@@ -39,9 +39,10 @@ database is created.
 
 - **Native targets.** The key is stored in the platform credential store: the
   Keychain on macOS, the Credential Manager on Windows, and the Secret Service
-  on Linux. On a system without a credential store, the desktop and command-line
-  clients fall back to storing the key in a file readable only by the user
-  (and the CLI states this when it is set up). The key directory must be a directory of the user, not a link, with
+  on Linux. On Unix systems without a credential store, the desktop and
+  command-line clients fall back to storing the key in a file readable only by
+  the user (and the CLI states this when it is set up; Windows has no file
+  fallback). The key directory must be a directory of the user, not a link, with
   mode 0700, and key files are neither read nor written through links. When a
   credential store exists but fails, for example because it is locked, the
   client reports the failure instead of using a file.
@@ -66,7 +67,12 @@ and sign-out events over the shared bus (`refmd-store-bus`). Each tab holds a
 liveness Web Lock (`refmd-tab-close:<id>`) so the leader cleans up resources
 and presence when a tab closes; when the leader tab closes, the browser
 releases the leader lock and another open tab's worker automatically takes over
-as the new leader.
+as the new leader. (If exclusive leader handoff is unavailable, a secondary tab
+displays an `OpenElsewhere` prompt rather than corrupting storage.) Browser
+`localStorage` `storage` events additionally mirror device-local UI state
+(language, scratch notes, plugins, appearance) across tabs, and the PWA service
+worker (`priv/static/sw.js`) caches static client assets and deep-link shells
+for offline startup.
 
 The client requests persistent storage when it first stores data, because a
 browser may otherwise evict the origin's data, including device keys and unsent
@@ -76,16 +82,16 @@ changes. If the request is denied, the client tells the user what may be lost.
 
 | Group | Contents |
 | --- | --- |
-| Secrets | Device signing and encryption key seeds; the account secrets with their generations; workspace keys by epoch; resource keys by version; secrets of share links the user created; audit key seeds; for a guest, its keys and the link secret; for a native client, its OAuth refresh token, stored as soon as the server issues it (sync, section 2.1) |
-| Counters | The sender counter of each base key and label (wire format, section 3.2); the next header sequence number of each resource |
-| Logs | The records of every account log and authorization log the client has verified, in their encodings, with the evaluated states |
-| Objects | Every object received, in its encoding, with its scope, position, type, resource, acceptance result and the reason for it, and whether its content waits for a key or could not be read |
+| Secrets | Device signing and encryption key seeds; the account secrets with their generations; v2 content-addressed `workspace_keys_v2` and `resource_keys_v2` (keyed by `key_id`, with `poisoned` quarantine flags) and legacy v1 keys by epoch/version; secrets of share links the user created; audit key seeds; for a guest, its keys and the link secret; for a native client, its OAuth refresh token, stored as soon as the server issues it ([Synchronization](sync.md), section 2.1) |
+| Counters | The sender counter of each base key and label ([Wire Format](crypto/wire-format.md), section 3.2); the next header sequence number of each resource |
+| Logs | The verified records of every account log and authorization log, in their raw encodings (evaluated states are rebuilt in memory at startup; section 5) |
+| Objects | Every object received, in its encoding, with its scope, position, type, resource, acceptance result and the reason for it, and whether its content waits for a key or could not be read; plus pending `requests`, `federation_warnings`, `opened_notifications`, and audit metadata (`audit_titles`, `audit_renames`, `audit_deliveries`) |
 | Cursors | The last stored position of each account and workspace scope |
-| Documents | The collaborative state of each document, as a snapshot of the state with the changes appended since; its decrypted title, type, parent, tags, and trash state, apart from the state; links between documents |
+| Documents | The collaborative state of each document, as a snapshot of the state with the changes appended since; its decrypted title, type, parent, `document_tags`, and trash state apart from the state; `document_links` (and legacy `links`) |
 | Search | A full-text index of titles, bodies, and tags, with the trigram tokenizer, and the documents changed since they were indexed |
-| Outbox | Submissions that await the server's reply, in their exact bytes |
+| Outbox | Submissions and `attachment_uploads` awaiting the server's reply, in their exact bytes |
 | Attachments | Encrypted chunks, decrypted when displayed |
-| Device settings | Installed plugins and their grants, window layout, text size/zoom, attachment cache size limit, member addresses, verified members and identity keys, and encrypted copies of synchronized account preferences (`bookmarks`, `open_mode`, `keymap`, `features`, `nvim_*`, `appearance`, `language`) with per-key LWW timestamps |
+| Device settings | Installed plugins and their grants, window layout, text size/zoom, attachment cache size limit, member addresses, verified members and identity keys, and encrypted copies of synchronized account preferences (`bookmarks`, `open_mode`, `keymap`, `features`, `core_plugins`, `nvim_*`, `appearance` including per-theme settings, `theme_package` ≤ 2 MiB, `git_credentials`, `language`) with per-key LWW timestamps |
 
 Decrypted document text exists only inside the encrypted database and in
 memory.
@@ -98,9 +104,10 @@ beside them or in a per-account browser cache storage ([Themes](themes.md),
 section 9). When signed out, the client resets to the default theme so no
 account's appearance leaks to the sign-in screen or to another account. Once
 signed in on a full device, `appearance` (`mode`, `theme`, `enforce_contrast`,
-`show_ribbon`) and `language` synchronize end-to-end encrypted across the
-account's full devices via `AccountPreferences` (wire format, section 5.5),
-while installed theme packages and per-theme custom settings remain
+`show_ribbon`, and per-theme `theme_settings`), `theme_package` (up to 2 MiB),
+and `language` synchronize end-to-end encrypted across the account's full
+devices via `AccountPreferences` ([Wire Format](crypto/wire-format.md), section
+5.5). Only oversized local theme packages (> 2 MiB, up to 20 MiB) remain
 device-local. None of them is content of a workspace.
 
 ## 5. Consistency
@@ -132,14 +139,14 @@ device-local. None of them is content of a workspace.
   records and objects it accepted. It verified each signature before storing
   the structure, and the database authenticates every page, so signatures are
   not verified again; every other rule is.
-- **Signing.** Allocating a header sequence number, reserving sender counter
-  values, signing, and adding the submission to the outbox happen in one
-  transaction, before the submission is sent. A crash therefore never reuses a
-  sequence number or a counter value. Counter values are reserved in blocks of
-  256, so that most encryptions need no write; a restarted client continues
-  after the last reserved block.
+- **Signing.** Allocating a header sequence number, reserving the exact sender
+  counter values needed for the batch or chunks in `sender_counters`, signing,
+  and adding the submission to the outbox happen atomically in one SQLite
+  transaction before anything is sent, so a crash never reuses a sequence
+  number or counter value.
 - **Sending.** A submission leaves the outbox only when the server replies. A
-  rejected submission is evaluated again, as in sync, section 6.
+  rejected submission is evaluated again, as in [Synchronization](sync.md),
+  section 6.
 - **Conflicts.** A submission of authorization log entries is queued with its
   intent: the change the user asked for, such as adding an account with a
   role. After a `conflict`, the client keeps it queued until it has caught up
@@ -162,7 +169,10 @@ command-line client, and in a browser the smaller of 500 MiB and a fifth of
 the storage the browser grants the client's origin; the device setting
 `attachment-cache-limit`, in bytes, overrides it. Never evicted are chunks not
 yet uploaded, attachments that wait for their upload, and the attachment that
-was just opened. Everything else is kept until it is deleted on purpose.
+was just opened. Detaching an attachment (`delete_attachment`) immediately
+deletes its local chunks when unreferenced by any active or trashed document,
+and manual cache GC (`gc_attachment_cache`) reclaims any unreferenced uploaded
+chunks from the local store. Everything else is kept until deleted on purpose.
 
 ## 7. Deletion
 
@@ -182,12 +192,13 @@ was just opened. Everything else is kept until it is deleted on purpose.
   once the workspace's scope has caught up, never from what the server
   lists. A device that was offline when its account was removed learns it
   when it next joins the workspace: the server refuses the join with the
-  entries up to the removal, which the device verifies (sync, section 4.1).
+  entries up to the removal, which the device verifies
+  ([Synchronization](sync.md), section 4.1).
   It keeps its sender counters and header sequence numbers, which
   must not repeat if the account is added again, and the workspace's name,
   to tell the user once. A device added again catches up from the start.
   Content obtained before the removal is not protected by this deletion
-  (threat model, N5).
+  ([Threat Model](security/threat-model.md), N5).
 
 ## 8. Rationale
 
@@ -195,13 +206,6 @@ was just opened. Everything else is kept until it is deleted on purpose.
 updated together, and SQLite transactions provide that atomicity. Encrypting
 the whole file, rather than chosen columns, also protects the search index and
 the journal, which contain document text.
-
-**Measured feasibility.** SQLCipher 4.20 with an FTS5 trigram index of 10,000
-documents of about 1.5 KB in Japanese and English indexes them in 0.5 s and
-answers substring queries in 0.6 to 2 ms on a current laptop. Compiled to
-WebAssembly and running in a browser worker over the origin private file
-system, it indexes them in 0.8 s and answers in 1 to 9 ms. In both, a wrong key
-is rejected and no plaintext appears in the stored files.
 
 **Single leader worker across tabs.** The web storage that supports
 synchronous, transactional access (`SyncAccessHandle`) gives one dedicated

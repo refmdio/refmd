@@ -8,6 +8,18 @@ listed in the [threat model](../security/threat-model.md). All signed and
 encrypted structures use the canonical binary encoding specified in
 [Wire Format](wire-format.md).
 
+> **V2 Content-Addressed Key DAG (current default) vs. Legacy V1:** All newly
+> created workspaces use the **v2 federated content-addressed key DAG**
+> (`dag_v2`, [Wire Format](wire-format.md), section 10.1), where keys are
+> identified by SHA-384 key IDs (`workspace_key_id`, `resource_key_id`,
+> `audit_key_id`), workspace/resource key replacements chain ancestor keys
+> across concurrent `key_parents` (`refmd.v2.key-chain` /
+> `refmd.v2.resource-key-chain`), `LinkKeysV2` binds `link` IDs in AAD, and
+> `FederatedInvite` previews use `refmd.v2.invite-preview` HPKE. The sections
+> below describe the key hierarchy and derivation model (with legacy linear
+> `epoch`/`version` terminology still applying to frozen v1 workspaces prior to
+> automatic v2 rebuild migration).
+
 ## 1. Overview
 
 ```
@@ -16,9 +28,10 @@ Account identity key (ML-DSA-87)
              ├─ signs ─ Device certificates (device signing key, device encryption key)
              ├─ signs ─ Account encryption key record (ML-KEM-1024)
              ├─ signs ─ Recovery key record (ML-KEM-1024)
+             ├─ signs ─ Home server record (federation home server name)
              └─ HKDF  ─ Account preferences key (per authority generation)
 
-Account encryption key ◀─ HPKE ─ Workspace key (per epoch)
+Account encryption key ◀─ HPKE ─ Workspace key (by key_id in v2 / epoch in v1)
 Workspace key ─ wraps ─ every folder and document key
 Workspace key ─ HKDF  ─ workspace metadata key
 Resource key  ─ HKDF  ─ content, metadata, attachment, comment, and presence keys
@@ -54,10 +67,11 @@ account, and erases it immediately afterwards.
 ### 2.2 Device certification key
 
 An ML-DSA-87 key pair held by every full device of the account. It signs device
-certificates, device revocations, account encryption key records, and recovery
-key records, and its seed derives the account preferences key used to encrypt
-synchronized personal UI preferences across the account's full devices. It is
-replaced, with a new authority record, whenever a device is revoked.
+certificates, device revocations, account encryption key records, recovery key
+records, and home server records (`refmd.v1.home-server`), and its seed derives
+the account preferences key used to encrypt synchronized personal UI
+preferences across the account's full devices. It is replaced, with a new
+authority record, whenever a device is revoked.
 
 ### 2.3 Account encryption key
 
@@ -475,16 +489,9 @@ to at most 1024 bytes at a character boundary. The body carries the time the
 sender created it, which the client shows instead of the time the server
 stored it, so that a server cannot present an old notification as new; a
 body created more than five minutes after the server stored it is discarded.
-Before showing a notification, the client checks its body against its sender
-in the referenced authorization state: a share comes from a member holding
-`manage_members` and names the workspace, and a mention or reply names a
-comment that the sender posted in a resource on which it holds `comment`, with
-that comment's excerpt. A client shows only the
-notifications it can open with its account encryption key, which restricted
-devices do not hold.
-
-A client that opens a notification accepts its body only if the body names
-the notification's workspace and fits its sender in the referenced
+A client opens notifications only with its account encryption key (which
+restricted devices do not hold), and accepts a notification body only if it
+names the notification's workspace and fits its sender in the referenced
 authorization state:
 
 - a mention or a reply names a comment, and its sender holds `comment` for

@@ -1,9 +1,11 @@
 # Requirements
 
-RefMD is an end-to-end encrypted, local-first Markdown workspace for
-individuals and small teams. It offers the editing model and extensibility of a
-personal knowledge base, real-time collaboration, and sharing, while the server
-stores only ciphertext. It can be self-hosted or used as a hosted service.
+RefMD is an end-to-end encrypted, local-first, decentralized Markdown workspace
+for individuals and small teams. It offers the editing model and extensibility
+of a personal knowledge base, real-time collaboration (including cross-server
+federated collaboration via `@handle:server` invitations), and sharing, while
+servers store only ciphertext. It can be self-hosted or used as a hosted
+service.
 
 Security properties are specified in the [threat model](security/threat-model.md)
 and the [cryptographic specifications](crypto/algorithms.md). This document states what the
@@ -37,11 +39,10 @@ product does and the qualities it must have.
 - **F-EDIT-7** Code blocks are highlighted by the language their opening fence
   names, and plain Markdown by its Markdown, in the colors of the theme in
   use, the same in both clients.
-- **F-EDIT-8** YAML front matter at the start of a document is shown in the
-  view and in rendered editing as the document's properties: each key with
-  its value, lists as separate values, tags as tags, and `true` and `false`
-  as yes and no. Plain Markdown shows it as written, and rendered editing
-  edits it as Markdown, as other blocks.
+- **F-EDIT-8** YAML front matter at the start of a document is rendered and
+  edited in rendered-editing mode through an interactive structured properties
+  widget (keys, values, lists, tags, and booleans); plain Markdown source mode
+  and invalid front matter edit it as raw YAML.
 
 ### 1.2 Organization
 
@@ -74,17 +75,17 @@ product does and the qualities it must have.
 
 ### 1.4 Sharing and Collaboration
 
-- **F-SHARE-1** Workspace owners invite members and assign roles. Invitations
-  can be sent to many addresses at once, and invited people are added without
-  the inviter and the invitee being online at the same time. Members can
-  verify each other's identity at any time; verification is not required to
-  add a member.
+- **F-SHARE-1** Workspace owners invite members by email or federated handle
+  (`@localpart:server`) and assign roles. Invitations can be sent to many
+  recipients at once, and invited people are added without the inviter and the
+  invitee being online at the same time. Members can verify each other's
+  identity at any time; verification is not required to add a member.
 - **F-SHARE-2** Members can create share links to a document or folder. Each
   link grants view, comment, or edit permission, and can have an expiry and a
   guest limit. People who open a link participate as guests without an account.
-  A guest invitation is a share link for one named guest. Sharing lists the
-  links with what each allows, its expiry, and its guest limit, to copy or
-  revoke, and keeps publishing (F-SHARE-4) on a page of its own.
+  A guest invitation is a share link for one named guest. The Share popover
+  lists links (permissions, expiry, guest limit, copy, revoke) alongside a
+  Publishing tab (F-SHARE-4).
 - **F-SHARE-3** Members and guests with the corresponding permission can
   comment on documents. Comments are encrypted like content. A thread is on
   a range of a document's text, which it follows through edits and whose
@@ -97,10 +98,13 @@ product does and the qualities it must have.
   whose text was deleted, and a search are kept apart. Typing `@` in a
   comment suggests the workspace's members by name and address, and the
   chosen member is mentioned (F-SHARE-5).
-- **F-SHARE-4** Members with the corresponding permission can publish a document
-  as a public web page. Publication stores the document as plaintext and is an
-  explicit action. Published pages show diagrams and formulas as images, and
-  ask search engines not to list them unless the publisher allows it.
+- **F-SHARE-4** Members with the corresponding permission can publish documents
+  as public web pages (with optional custom slugs, folder/site index grouping,
+  auto-generated table of contents, RSS 2.0 feeds, `/sitemap.xml`, custom
+  themes, and Open Graph PNG cards). Publication stores the document as
+  plaintext and is an explicit action. Published pages show diagrams and
+  formulas as images, and ask search engines not to list them unless the
+  publisher allows it.
 - **F-SHARE-5** Users receive notifications about mentions, shares, and security
   events, such as a new device or a changed identity key. Notification content
   is encrypted, except where it describes server-visible events.
@@ -134,8 +138,8 @@ product does and the qualities it must have.
   network origin.
 - **F-EXT-2** A plugin's network access is an explicit transfer of plaintext
   outside end-to-end encryption and requires the user's grant for each origin.
-- **F-EXT-3** Synchronization with Git repositories is provided as an official
-  plugin.
+- **F-EXT-3** Synchronization with Git repositories over HTTPS and SSH is
+  provided as a built-in client feature ([Git Synchronization](plugins/git.md)).
 - **F-EXT-4** AI tools integrate through the Model Context Protocol with the
   command-line client, which acts as a server for them as a device with
   restricted permissions (F-EXT-5).
@@ -145,9 +149,10 @@ product does and the qualities it must have.
   capabilities. A workspace can list recommended plugins, which its members are
   offered to install. A document of a plugin-defined type opens only in clients
   that have its plugin, and other clients show which plugin it needs.
-- **F-EXT-7** A journal of short entries, each with the time it was written,
-  shown newest first with tags and the activity of the last weeks, is
-  provided as an official plugin, installed and enabled by default.
+- **F-EXT-7** Eight official plugins are preinstalled and enabled by default
+  (personal-scope: `mermaid`, `math`, `pdf`, `converter`; workspace-scope:
+  `journal`, `slides`, `bases`, `canvas`), running under the same sandbox and
+  capability rules as third-party plugins ([Plugins](plugins.md), section 8).
 - **F-EXT-8** The plugin interface is sufficient for the kinds of plugins
   people use in note-taking applications, as [Plugins](plugins.md), section
   10, lists them, except those that would leave the plugins' confinement,
@@ -180,8 +185,10 @@ product does and the qualities it must have.
   they cannot run code, contact the network, or read documents.
 - **F-APP-3** A theme can declare settings, such as an accent color, that
   users adjust, and can bring its own fonts and background images.
-- **F-APP-4** Themes are installed from a file or an address and updated like
-  plugins, and are chosen per device.
+- **F-APP-4** Themes are installed from a file, URL, or CLI (`refmd theme`)
+  and updated like plugins. Appearance preferences, per-theme custom settings,
+  and active custom `.refmd-theme` packages up to 2 MiB synchronize end-to-end
+  encrypted across the account's full devices ([Themes](themes.md), section 9).
 - **F-APP-5** Themes cannot hide or disguise security warnings,
   verification codes, permission prompts, or warnings before content leaves
   its encryption. A theme can always be turned off, even when it makes the
@@ -283,8 +290,8 @@ current browser on the same hardware, with a network round-trip time of at most
   synchronization for the clients and the server.
 - The software is licensed under MIT or Apache-2.0, at the user's option.
 
-The technology stack, dependency policy, and pending technical evaluations are
-specified in [Technology](technology.md).
+The technology stack, dependency policy, and verification suites are specified
+in [Technology](technology.md).
 
 ## 3. Status
 

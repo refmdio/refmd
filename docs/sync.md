@@ -35,7 +35,7 @@ depends on the order in which the server delivers it.
 | Guest | Link access token, then guest registration (section 9) | A guest token issued at registration |
 
 Users log in with the methods the operator enables: a password, a one-time code
-sent by email, an OpenID Connect provider, or a passkey. An operator can also
+sent by email, an OpenID Connect provider, GitHub OAuth2, or a passkey. An operator can also
 issue a one-time login code from the server's command line to a user who has
 lost every method. Login grants access to the service only, never the ability
 to decrypt protected content.
@@ -53,9 +53,9 @@ A client obtains a socket token with `POST /api/socket-token`, authenticated by
 the session cookie (plus the short-lived DBSC cookie when the browser session
 is device-bound) or by an `Authorization: DPoP` access token accompanied by a
 fresh `DPoP` proof header (`Authorization: Bearer` is rejected). The reply is
-`{"token": ..., "account": ...}`, where `account` is the identifier of the
-account bound to the user (section 11.1), encoded as base64url without padding,
-or `null`. A socket token is valid for one hour and names the user. The client
+`{"token": ..., "user": ..., "account": ..., "expires_in": ...}`, where
+`account` is the identifier of the account bound to the user (section 11.1),
+encoded as base64url without padding, or `null`. A socket token is valid for one hour and names the user. The client
 presents it as the WebSocket subprotocol `base64url.bearer.phx.` followed by the
 token encoded as base64url without padding, never in the URL, which proxies
 and servers log.
@@ -164,7 +164,7 @@ progressive enhancement for W3C Device Bound Session Credentials (DBSC).
 - **Browsers without DBSC support** ignore `Secure-Session-Registration` and
   continue authenticating with the standard session cookie unchanged.
 
-### 2.2 Server information
+### 2.3 Server information
 
 `GET /api/server` needs no authentication and returns what a client needs
 before signing in or creating a workspace:
@@ -175,7 +175,7 @@ before signing in or creating a workspace:
   "server_name": "app.refmd.io",
   "capabilities": ["dag_v2", "federation_v1", "presence_v2"],
   "federation_enabled": true,
-  "login_methods": ["password", "email_code", "oidc", "passkey"],
+  "login_methods": ["password", "email_code", "oidc", "github", "passkey"],
   "registration": "open" | "invite_only",
   "retention": {
     "trash_days": {"min": 1, "max": 365, "default": 30},
@@ -290,8 +290,11 @@ only to create them.
 
 ### 4.1 Joining and catching up
 
-The join payload is a JSON object `{"after": n}`, where `n` is the last
-position of the scope that the client has stored, or `0`. The server then
+The join payload is a JSON object `{"after": n}` (plus `"capabilities": ["dag_v2"]`
+for v2-capable clients), where `n` is the last position of the scope that the
+client has stored, or `0`. Legacy v1 clients joining or catching up on a v2
+workspace are refused/stopped with `upgrade_required`, and `AccountChannel`
+omits `scoped_keys_delivery_v2(10)` unless `dag_v2` is advertised. The server then
 pushes `objects` events, each an `ObjectBatch` of objects with greater
 positions in position order, of at most 4 MiB unless one object is larger. The
 batch that brings the client up to the latest position has `caught_up` set to
@@ -322,7 +325,11 @@ device verifies the entries from the state it holds, without moving its
 cursor, and deletes the workspace's data only if the verified log shows the
 account removed ([Local Storage](storage.md), section 7). A device that joins
 from position 0, or from a position where its account was not a member, and
-an account that never was one, learn nothing beyond the refusal.
+an account that never was one, learn nothing beyond the refusal. On
+federated workspaces where the last local member has left, the server
+hard-purges workspace content while retaining signed removal proofs
+(`removed_workspace_proofs`) for 30 days so offline local devices joining with
+`after > 0` still receive `{"reason": "removed", ...}`.
 
 ### 4.2 Memberships
 
@@ -353,8 +360,10 @@ with the last position received until `caught_up` is set.
 
 When an authorization log entry removes the principal of a workspace or link
 channel, or revokes the link, the server pushes a `removed` event with the
-payload `{}` and closes the channel. The client stops joining the workspace and
-keeps the content it holds, which it can no longer change.
+payload `{}` and closes the channel. For members, the client verifies the
+removal and deletes local workspace data as in section 4.1
+([Local Storage](storage.md), section 7); for guests on a revoked share link,
+the client stops syncing the workspace.
 
 ## 5. Delivery to Recipients
 
@@ -386,7 +395,7 @@ The reply to a rejected submission is a JSON object with a `reason` and the
 | `pending` | The object refers to a state that the server has not stored. |
 | `forbidden` | The signer is not entitled to the object in the referenced state, or the connection's principal may not submit it. |
 | `invalid` | The object fails to decode or verify. |
-| `too_large` | The object or submission exceeds a limit (section 12). |
+| `too_large` | The object or submission exceeds a limit (section 13). |
 | `quota` | The workspace or account exceeds its storage quota. |
 | `rate_limited` | The sender submitted too many notifications to the workspace recently (section 13). |
 
@@ -403,7 +412,7 @@ state, and submits a new entry if the change is still permitted.
 The server evaluates every submitted object with the Rust core, against its
 latest stored logs, before storing it:
 
-- canonical decoding and the limits of section 12;
+- canonical decoding and the limits of section 13;
 - for an account log record, the rules of the wire format, section 5, against
   the stored log, and that the record follows the last stored record;
 - for an authorization log entry, the rules of the authorization
@@ -464,26 +473,40 @@ The server deletes:
   for longer than the trash retention period, and of a resource that a member
   holding `purge` purges;
 - attachment chunks that no stored manifest refers to, 24 hours after they
-  were uploaded.
+  were uploaded;
+- deleted v2 workspaces' content after a 24-hour grace period (protecting
+  against concurrent higher-tier `RemoveMember`), and deleted-workspace
+  tombstones after 30 days;
+- expired `removed_workspace_proofs`, `federated_invites`,
+  `federation_s2s_nonces`, and 7-day `federation_outbox` records.
 
-Comment events and attachments are kept as long as their resource: a snapshot
-holds neither the comments nor the attachments that the document refers to,
-and the server cannot see which attachments a document still embeds. A
+Comment events and attachments are kept on the server as long as their
+resource: a snapshot holds neither comments nor attachments, and the server
+cannot see which attachments a document still embeds. (Client-side
+`delete_attachment` detaches an attachment from the document's Loro
+`attachments` container and deletes unreferenced local cache chunks, while
+server-side chunks remain until the resource or workspace is purged.) A
 deleted object keeps its position, scope, and header sequence number, so that
-a replayed copy is still recognized.
+a replayed copy is still recognized. Note that enrollment retention covers
+`enrollment_request(3)`, `enrollment_response(4)`, and `enrollment_reveal(5)`
+(30 days); `enrollment_decline(8)` records are retained.
 
 The server computes the base snapshot with the core, as clients do. Retention
 periods are set in the workspace settings. The operator sets bounds and
-defaults, which clients read from the server information (section 2.2) and use
+defaults, which clients read from the server information (section 2.3) and use
 when they create a workspace; the server applies a workspace's period clamped
 to the bounds in force when retention runs.
 
 ### 8.4 Trash and publication
 
-Trash state is part of a resource's encrypted metadata. A client that moves a
-resource to the trash or restores it also reports this to the server, so that
-the server can apply the trash retention period: the `trash` and `restore`
-events on the workspace channel carry a `ServerRequest` (wire format, section
+Trash state is part of a resource's encrypted metadata. On v2 workspaces,
+`trash`, `restore`, and `purge` also submit signed persistent
+`ResourceTrashEvent` (47) and `ResourcePurgeTombstone` (48) workspace objects
+alongside `ServerRequest` channel events so trash and purge state replicate
+across federated servers. A client that moves a resource to the trash or
+restores it also reports this to the server, so that the server can apply the
+trash retention period: the `trash` and `restore` events on the workspace
+channel carry a `ServerRequest` ([Wire Format](crypto/wire-format.md), section
 8.8) for that operation, signed by a device holding `delete`. The `purge`
 event, with a `purge` request signed by a device holding `purge`, deletes a
 resource in the trash at once. Each reply is `{}`, or an error whose reason is
@@ -506,44 +529,42 @@ Publication is an explicit upload of a document's Markdown text as plaintext
 over HTTPS, by a member holding `publish`:
 
 ```
-POST /api/publications          { "request", "title", "markdown", "listed", "language" } -> { "slug", "url" }
-POST /api/publications/withdraw { "request" }                                            -> 204
-POST /api/publications/status   { "workspace", "resource" }                              -> { "url", "listed" }
+POST /api/publications                      { "request", "title", "markdown", "listed", "language", "slug", "site_slug", "theme" } -> { "slug", "url", "site_url" }
+POST /api/publications/withdraw             { "request" }                                                                         -> 204
+POST /api/publications/status               { "workspace", "resource" }                                                           -> { "url", "listed" }
+GET  /api/workspaces/{workspace}/publications                                                                                     -> { "publications": [...] }
 ```
 
 `request` is a base64-encoded `ServerRequest` for `publish`, whose `content`
 is the SHA-384 hash of the Markdown's UTF-8 bytes, or for `withdraw`; it names
 the workspace and resource and must be signed by a device holding `publish`.
-`listed` (default `false`) says whether search engines may list the page, and
-`language`, optional, is the publisher's interface language as a BCP 47 tag;
-the server keeps it only if it is well formed (a primary language of two or
-three letters, then subtags of up to eight letters or digits, at most 35
-characters). Both are stored with the publication and replaced when the
-document is published again.
+Optional `slug` and `site_slug` allow custom URLs and grouping pages into a
+folder/site index (`site_slug` ownership is enforced per workspace via
+`publication_sites`, returning `409 slug_taken` or `422 invalid_slug` on
+conflict/invalid input). `listed` (default `false`) says whether search engines
+may list the page, and `language`, optional, is the publisher's interface
+language as a BCP 47 tag (up to 35 characters).
 
-The client finishes the Markdown before signing it. Attached images are
-included as `data:` URLs. Fenced code blocks that the client's renderer
-plugins draw, such as diagrams and formulas, are drawn in a light theme and
-replaced by PNG images, `![{language}: {first line}](data:image/png;base64,...)`,
-at twice their size, at most 1,472 pixels wide and 16 megapixels; SVG images,
-such as attached SVG files, are converted to PNG the same way, because the
-server's renderer keeps only PNG, GIF, JPEG, and WebP `data:` images. A block
-that cannot be drawn, or whose image would bring the Markdown beyond 4 MiB,
-stays as code, and the client tells the user which blocks did. Clients
-without renderer plugins, such as the command-line client, publish blocks as
-code.
+The client finishes the Markdown before signing it. Relative attached images
+(`./attachments/<name>` or `attachments/<name>`) are inlined as `data:` URLs.
+Fenced code blocks that the client's renderer plugins draw, such as diagrams
+and formulas, are drawn in a light theme and replaced by PNG images,
+`![{language}: {first line}](data:image/png;base64,...)`, at twice their size,
+at most 1,472 pixels wide and 16 megapixels; SVG images, such as attached SVG
+files, are converted to PNG the same way, because the server's renderer keeps
+only PNG, GIF, JPEG, and WebP `data:` images. A block that cannot be drawn, or
+whose image would bring the Markdown beyond 4 MiB, stays as code, and the
+client tells the user which blocks did. Clients without renderer plugins, such
+as the command-line client, publish blocks as code.
 
-The server renders the Markdown with the core, without raw HTML, and serves
-the result at `/p/{slug}` without scripts, under a content security policy
-that allows no script and only `data:` and HTTPS images, and from a separate
-origin when the operator configures one. The page states the publication's
-language in `<html lang>`, or `und` without one. Unless the publication is
-listed, the page asks search engines not to list it or follow its links,
-with an `X-Robots-Tag: noindex, nofollow` header and a matching `robots` meta
-element. Republishing a document keeps its address, and withdrawing a
-publication or purging its resource deletes it. When the operator configures
-a separate origin, pages are served only from it. Markdown larger than 4 MiB
-and rendered pages larger than 8 MiB are refused.
+The server renders the Markdown with `native/refmd_renderer`, without raw HTML,
+and serves `/p/{slug}` (plus `/p/{slug}/feed.xml`, `/p/{slug}/og.png`,
+`/p/site/{site_slug}`, `/p/site/{site_slug}/feed.xml`, and `/sitemap.xml`)
+without scripts, under a strict CSP allowing no script and only `data:` and
+HTTPS images, from a separate origin when configured. Republishing keeps the
+existing address unless a new custom `slug` is supplied; withdrawing a
+publication or purging its resource deletes it. Markdown larger than 4 MiB and
+rendered pages larger than 8 MiB are refused.
 
 `status` answers members of the workspace with the publication's address and
 `listed`, and answers 404 both when the resource is not published and when
@@ -658,9 +679,12 @@ only by the server.
 ## 10. Presence
 
 A client with a document open joins its `resource` topic and pushes `presence`
-events carrying a `PresenceMessage` (wire format, section 8.5), whose state is
-its caret and selection in the document. The server relays each message to the
-other clients joined to the topic and stores nothing. It relays at most 20
+events carrying a `PresenceMessageV2` (bound to `resource_key_id`,
+`refmd.v2.presence`; or legacy `PresenceMessage`, [Wire Format](crypto/wire-format.md),
+section 8.5), whose state is its caret and selection in the document. The
+server relays each message to other clients joined to the topic—and on
+federated v2 workspaces across participating servers via
+`PUT /_refmd/federation/v1/presence`—storing nothing. It relays at most 20
 messages per second from one connection, each of at most 16 KiB, and drops the
 rest. It closes the channel with a `removed` event when the principal loses
 access to the resource.
@@ -711,7 +735,7 @@ time (key hierarchy, section 2.5):
    emoji.
 4. The full device whose user approves submits the new device's certificate
    with an `AccountSecretsTransfer`, or, for limited access, with the
-   delivery of its keys (section 4.3). A full device whose user denies
+   delivery of its keys (section 5). A full device whose user denies
    submits an `EnrollmentDecline`.
 
 Ten minutes after the server stored a request, it pushes an
@@ -803,9 +827,11 @@ directory or relay.
 
 - **Opt-in handles (`@localpart:server_name`).** Email addresses identify users
   only within a single server. To receive invitations from other RefMD servers,
-  a user optionally registers a server-unique local handle (1–64 lowercase ASCII
-  letters, digits, `.`, `_`, or `-`, starting and ending with a letter or
-  digit, excluding reserved names) either during initial account setup or in
+  a user optionally registers a server-unique local handle (3–32 lowercase
+  ASCII characters `[a-z0-9._-]`, starting and ending with a letter or digit,
+  no consecutive dots `..`, excluding reserved names such as `admin`, `root`,
+  `system`, `postmaster`, `security`, `abuse`, `support`, `noreply`, `refmd`,
+  `federation`, `server`) either during initial account setup or in
   **Settings → Devices / Account**:
   - `GET /api/account/handle` returns the caller's current handle,
     `server_name`, and `federation_enabled`.
@@ -816,23 +842,38 @@ directory or relay.
   - `POST /api/account/handle` with `{"handle": "<localpart>"}` claims or
     updates the handle (`409` with `{"error": "handle_taken"}` if taken on that
     server).
+  - `GET /api/accounts?handle=...&workspace=...` resolves a local or remote
+    handle for workspace invitation.
 - **Two-stage consent-first invitations.** Entering `@<handle>:<server>` in a
   v2 workspace's member panel resolves the remote account's signed log over
   server-to-server HTTPS and sends a signed `FederatedInvite`
-  (`POST /api/federated-invites`) to the invitee's server. The invitee's
-  client lists pending external invitations (`GET /api/federated-invites`) and
-  either accepts (`POST /api/federated-invites/:id/accept`, returning a signed
-  `AcceptInvite` entry) or declines locally
-  (`POST /api/federated-invites/:id/decline`, sending nothing back to the
-  remote server). Only after acceptance does an authorized member's device
-  verify the signature, add the invitee to the workspace DAG, and deliver the
-  encrypted workspace key.
-- **Peer replication and presence.** Participating servers discover each other
-  via `GET /.well-known/refmd/server`, verify ML-DSA-87 server signing keys
-  via `GET /_refmd/key/v1/server`, and replicate encrypted DAG entries,
-  missing-entry backfills, attachment chunks, and ephemeral presence updates
-  over signed `/_refmd/federation/v1/*` requests. Servers never receive
-  plaintext content or workspace keys.
+  (`POST /api/federated-invites`) to the invitee's server (capped at 200
+  pending invites per user and 10 per origin server; notifies connected clients
+  via `federated_invite_received` on `AccountChannel`). The invitee's client
+  lists pending external invitations (`GET /api/federated-invites`) and either
+  accepts—signing an `AuthorizationEntryV2(AcceptInvite)` and submitting
+  `{"accept_entry": "<base64>"}` to `POST /api/federated-invites/:id/accept`,
+  which the invitee's server forwards to
+  `POST /_refmd/federation/v1/workspaces/:workspace/join` to append
+  `AcceptInvite` to the workspace DAG and fetch initial state—or declines
+  locally (`POST /api/federated-invites/:id/decline`, sending nothing back to
+  the remote server). An authorized member's device then delivers the encrypted
+  `WorkspaceKeyDeliveryV2`.
+- **Peer replication, discovery, and policy.** Participating servers discover
+  each other via `GET /.well-known/refmd/server` (single-hop delegation) and
+  `GET /.well-known/refmd/client`, verify ML-DSA-87 server signing keys via
+  `GET /_refmd/key/v1/server` (TOFU key pinning with signed
+  `KeyRotationAttestation`), enforce static allowlist/denylist plus the dynamic
+  database-backed federation blocklist (`Refmd.Federation.Blocklist`), and
+  replicate encrypted DAG entries, missing-entry backfills, attachment chunks,
+  and ephemeral presence updates over `Refmd-S2S` signed
+  `/_refmd/federation/v1/*` requests. Servers never receive plaintext content
+  or workspace keys.
+- **Auxiliary HTTP APIs.** Authenticated clients also use `/api/account/*`
+  (usage, sessions, passkeys, email/password management, account deletion),
+  `/api/invitations/resend`, `/api/account/invitations*`, optional Web Push
+  registration (`/api/push/vapid-key`, `/api/push/subscriptions`), and the
+  zero-knowledge Git relay (`/api/git-relay/token`, `/api/git-relay/connect`).
 - **Automatic legacy workspace rebuild migration.** When an owner's full device
   catches up on a workspace that still contains legacy linear-log entries, it
   automatically prefetches any missing documents and attachment chunks, rebuilds
@@ -867,23 +908,27 @@ to after 24 hours. Downloads may redirect to object storage.
 | One object | 8 MiB |
 | One submission | 16 MiB |
 | One attachment chunk | 1 MiB of plaintext |
-| One attachment | 100 MiB, in at most 100 chunks |
+| One attachment | 100 MiB by default (`REFMD_MAX_ATTACHMENT_MB`, in at most 100 chunks) |
 | Presence messages | 20 per second per connection |
 | Notifications | 200 per minute and 1,000 per hour from one member or guest to one workspace |
 
 Operators configure storage quotas per workspace and per account. A
 workspace's usage is the size of its retained objects and attachment chunks;
-an account's usage is that of its account scope and of every workspace it
-created. A submission or chunk upload that would exceed either quota is
-rejected with `quota`, and usage falls as retention deletes objects.
+an account's usage is that of its account scope and of every workspace
+attributed to it (if the original creator leaves or is demoted, workspace quota
+attribution transfers deterministically to the lexicographically smallest
+remaining owner). Submissions or chunk uploads that exceed either quota are
+rejected with `quota`, except v2 control-plane objects (`32, 33, 34, 35, 37, 47, 48`)
+and S2S-replicated `AccountRecord`s, which are exempt so membership and key
+rotation cannot deadlock.
 
 ## 14. Data Visible to the Server
 
-Besides the data listed in the [threat model](security/threat-model.md),
-section 1.4, which this protocol does not extend, the server sees the type,
-size, scope, resource, and signer certificate hash of each object, which
-resources are in the trash and since when, and which resources each share link
-covers.
+In addition to the server-visible metadata listed in the
+[Threat Model](security/threat-model.md), section 1.4, this protocol exposes
+each stored object's type, size, scope, resource, and signer certificate hash,
+trash markers, share-link resource coverage, federated handle/peer replication
+metadata, and optional Web Push / Git relay routing metadata.
 
 ## 15. Rationale
 

@@ -407,24 +407,28 @@ client with `--default-theme`, or opening the web client with
 
 Themes are installed like plugins ([Plugins](plugins.md), section 8):
 
-- from a file, or from an HTTPS address, whose package is recorded with its
-  SHA-384 hash; the web client downloads without credentials, so the address
-  must allow the client's origin to read it (CORS);
+- from a file, or from an HTTPS address (or loopback `http://localhost` /
+  `127.0.0.1` / `[::1]` during local development), whose package is recorded
+  with its SHA-384 hash; the web client downloads without credentials, so the
+  address must allow the client's origin to read it (CORS);
+- from the command line via `refmd theme <list|install|use|remove>`
+  ([Command-Line Client](cli.md), section 2);
 - an update is offered when the package at the recorded address changes;
 - a package from another source that claims an installed theme's `id` is not
   an update: the client offers to replace the installed theme, which resets
   its settings;
 - uninstalling removes the package and its settings.
 
-Installed theme packages and their per-theme settings remain device-local and
-isolated per account ([Local storage](storage.md), section 4), are not shared
-through workspaces, and are deleted for that account on sign-out or device
-revocation while the interface resets to the default theme.
 When signed in on a full device, the user's appearance preferences (selected
-theme, light/dark/system mode, contrast enforcement, and ribbon visibility)
-synchronize end-to-end encrypted across the account's full devices via
-`AccountPreferences` (built-in and published themes apply automatically; an
-installed theme applies on devices that have it installed).
+theme, light/dark/system mode, contrast enforcement, ribbon visibility, and
+per-theme custom settings) and the active custom `.refmd-theme` package (up to
+2 MiB) synchronize end-to-end encrypted across the account's full devices via
+`AccountPreferences` ([Local storage](storage.md), section 4), automatically
+installing and applying the theme on other full devices. Larger local packages
+(between 2 MiB and the 20 MiB local installation limit) remain device-local.
+All cached theme packages are isolated per account, are never shared through
+workspaces, and are deleted for that account on sign-out or device revocation
+while the interface resets to the default theme.
 
 ## 10. Plugin Views
 

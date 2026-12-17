@@ -4,7 +4,8 @@
   "title": "RefMD Plugin Manifest",
   "description": "Manifest embedded in the `refmd-plugin` custom section of a RefMD WebAssembly plugin (docs/plugins.md, section 4).",
   "type": "object",
-  "required": ["id", "name", "version", "publisher", "description", "format"],
+  "additionalProperties": false,
+  "required": ["id", "name", "version", "publisher", "format"],
   "properties": {
     "$schema": { "type": "string" },
     "id": {
@@ -13,9 +14,11 @@
       "description": "Reverse-domain plugin identifier, e.g. `com.example.my-plugin`."
     },
     "name": {
-      "type": "string",
-      "minLength": 1,
-      "description": "Display name or `$key` referencing the locales catalog."
+      "oneOf": [
+        { "type": "string", "minLength": 1 },
+        { "type": "object", "additionalProperties": { "type": "string" } }
+      ],
+      "description": "Display name, `$key` referencing the locales catalog, or inline language map (`{\"en\": \"...\", \"ja\": \"...\"}`)."
     },
     "version": {
       "type": "string",
@@ -27,8 +30,11 @@
       "minLength": 1
     },
     "description": {
-      "type": "string",
-      "description": "Short description or `$key` referencing the locales catalog."
+      "oneOf": [
+        { "type": "string" },
+        { "type": "object", "additionalProperties": { "type": "string" } }
+      ],
+      "description": "Optional short description, `$key` referencing the locales catalog, or inline language map."
     },
     "format": {
       "const": 1,
@@ -40,10 +46,6 @@
       "default": "both",
       "description": "Scopes where this plugin may be installed and managed (`personal`, `workspace`, or `both`)."
     },
-    "icon": {
-      "type": "string",
-      "description": "Optional inline SVG icon for the plugin."
-    },
     "capabilities": {
       "type": "array",
       "items": {
@@ -52,9 +54,13 @@
       },
       "default": []
     },
-    "settings": {
+    "messages": {
       "type": "object",
-      "description": "Optional settings schema or view reference."
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": { "type": "string" }
+      },
+      "description": "Inline fallback message catalog keyed by language tag (`{ \"en\": { \"key\": \"text\" } }`)."
     },
     "contributes": {
       "type": "object",
@@ -67,21 +73,9 @@
             "properties": {
               "id": { "type": "string" },
               "title": { "type": "string" },
-              "scope": { "type": "string", "enum": ["document", "workspace", "global"] },
-              "icon": { "type": "string" }
-            }
-          }
-        },
-        "views": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "required": ["id", "title", "place"],
-            "properties": {
-              "id": { "type": "string" },
-              "title": { "type": "string" },
-              "place": { "type": "string", "enum": ["sidebar", "left", "tab", "dialog", "settings"] },
-              "icon": { "type": "string" }
+              "icon": { "type": "string" },
+              "ribbon": { "type": "boolean" },
+              "menus": { "type": "array", "items": { "type": "string" } }
             }
           }
         },
@@ -91,16 +85,42 @@
             "type": "object",
             "required": ["language"],
             "properties": {
-              "language": { "type": "string" },
-              "inline": { "type": "boolean" }
+              "language": { "type": "string" }
             }
           }
+        },
+        "inline": {
+          "type": "array",
+          "items": { "type": "object" },
+          "description": "Inline renderers drawn inside Markdown text."
+        },
+        "document_types": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "name"],
+            "properties": {
+              "id": { "type": "string" },
+              "name": { "type": "string" },
+              "extension": { "type": "string" },
+              "icon": { "type": "string" }
+            }
+          }
+        },
+        "editor": {
+          "type": "object",
+          "description": "Editor decoration contribution."
+        },
+        "completion": {
+          "type": "array",
+          "items": { "type": "object" },
+          "description": "Editor completion providers."
         },
         "processing": {
           "type": "array",
           "items": {
             "type": "object",
-            "required": ["id", "kind", "title"],
+            "required": ["id"],
             "properties": {
               "id": { "type": "string" },
               "kind": { "type": "string", "enum": ["convert", "import", "export"] },
@@ -114,14 +134,14 @@
           "type": "array",
           "items": {
             "type": "object",
-            "required": ["id", "interval"],
+            "required": ["id", "interval_minutes"],
             "properties": {
               "id": { "type": "string" },
-              "interval": { "type": "integer", "minimum": 60 }
+              "interval_minutes": { "type": "integer", "minimum": 1 }
             }
           }
         },
-        "document_types": {
+        "views": {
           "type": "array",
           "items": {
             "type": "object",
@@ -129,15 +149,46 @@
             "properties": {
               "id": { "type": "string" },
               "title": { "type": "string" },
-              "view": { "type": "string" }
+              "place": { "type": "string", "enum": ["tab", "sidebar", "left"], "default": "tab" },
+              "icon": { "type": "string" }
             }
           }
+        },
+        "previews": {
+          "type": "array",
+          "items": { "type": "object" },
+          "description": "Alternative document preview views matched by front matter or document type."
+        },
+        "status_bar": {
+          "type": "array",
+          "items": { "type": "object" },
+          "description": "Status bar items."
+        },
+        "headers": {
+          "type": "array",
+          "items": { "type": "object" },
+          "description": "Header views shown above matching Markdown documents."
+        },
+        "file_tree": {
+          "type": "object",
+          "description": "File tree and tab decorations and folder click handlers."
+        },
+        "settings": {
+          "type": "boolean",
+          "default": false,
+          "description": "Whether the plugin exposes a settings view."
+        },
+        "events": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Lifecycle and document events subscribed to by the plugin."
+        },
+        "viewers": {
+          "type": "array",
+          "items": { "type": "object" },
+          "description": "Attachment viewers matched by media type."
         }
       }
-    },
-    "messages": {
-      "type": "object",
-      "description": "Inline fallback message catalog (`key -> text`)."
     }
   }
 }

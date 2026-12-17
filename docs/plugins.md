@@ -32,17 +32,9 @@ A plugin is one WebAssembly module, which runs unchanged on every platform:
     instantiation.
 - Language-agnostic packing & JSON Schema: authors in any language can use
   `refmd plugin init --lang rust|go|ts|as|zig|c|moonbit`, `refmd plugin pack`,
-  `refmd plugin inspect`, or standard language build scripts (`cargo`,
-  `go generate`, `npm run build`, `make`) against
-  `docs/plugins/manifest.schema.json`.
-  - **Rust**: `cargo build --target wasm32-wasip1 --release` (or `wasm32-unknown-unknown`) with `refmd-plugin-sdk` (`sdk/rust`, published on `crates.io/crates/refmd-plugin-sdk`).
-  - **Go (standard)**: `GOOS=wasip1 GOARCH=wasm go build -buildmode=c-shared` + `//go:wasmexport` with `github.com/refmdio/refmd/sdk/go` (~4.5 MB, full Go standard library).
-  - **TinyGo (lightweight Go)**: `tinygo build -target=wasip1 -buildmode=c-shared -no-debug -o dist/raw.wasm .` followed by `go run ./cmd/pack` or `refmd plugin pack` (~150–300 KB; best for Web distribution when heavy `reflect` packages are not needed).
-  - **TypeScript / JavaScript**: install `@refmdio/plugin-sdk` from npm, bundle with `esbuild` (`npm run build`), and embed `dist/bundle.js` into the `refmd-script` custom section of `refmd-js-runtime.wasm` (`sdk/ts/runtime`, pure-Rust Boa on Micro-WASI; published on GitHub Releases). Inside JS, `RefMD.call(method, params)` invokes host functions and `console.log`/`RefMD.log` stream to RefMD's diagnostic log viewer.
-  - **AssemblyScript**: install `@refmdio/plugin-sdk` (`@refmdio/plugin-sdk/assembly`) and compile TypeScript syntax directly to tiny native WebAssembly (~15–50 KB) with `asc`.
-  - **Zig**: fetch `sdk/zig` (`build.zig.zon`) or build standalone with `zig build-exe src/main.zig -target wasm32-wasi -fno-entry -rdynamic -O ReleaseSmall` (~3–40 KB).
-  - **C / C++**: drop in the single-header `sdk/c/refmd_plugin.h` and compile with `zig cc` or `wasi-sdk` `clang --target=wasm32-wasi -mexec-model=reactor -Os` (~5–100 KB).
-  - **MoonBit**: use `sdk/moonbit` (`refmdio/plugin_sdk`) and `moon build --target wasm --release` with linear-memory exports (`refmd_alloc`, `refmd_dealloc`, `refmd_handle`, `memory`) and `refmd plugin pack`.
+  `refmd plugin inspect`, and `refmd plugin schema` against
+  `docs/plugins/manifest.schema.json`. Language-specific SDK setup and build
+  recipes live in `sdk/README.md` and `examples/plugins/README.md`.
 - It carries these custom sections:
 
   | Section | Content |
@@ -50,7 +42,7 @@ A plugin is one WebAssembly module, which runs unchanged on every platform:
   | `refmd-plugin` | The manifest (section 4), a UTF-8 JSON document |
   | `refmd-templates` | The templates of the plugin's views (section 5.2), a UTF-8 JSON object of template names and template sources; optional |
   | `refmd-style` | The plugin's stylesheet (section 5.6), UTF-8; optional |
-  | `refmd-locales` | The plugin's message catalogs (section 4), a UTF-8 JSON object mapping language tags to `key -> text` objects (merged with `manifest.messages`); optional |
+  | `refmd-locales` | The plugin's message catalogs (section 4.1), a UTF-8 JSON object mapping language tags to `key -> text` objects (merged with `manifest.messages`); optional |
   | `refmd-script` | Embedded UTF-8 script source (at most 4 MiB) for script-engine runtimes such as `refmd-js-runtime.wasm`, readable by the plugin itself via `runtime.script`; optional |
 
 - The module is at most 32 MiB, and its templates and stylesheet at most
@@ -118,7 +110,7 @@ A view answer is defined in section 5.1, and a choice in section 6.2.
 | `choice.chosen` | `choice`; `item`, the chosen item's identifier, or `text`, the text typed | `null`, a view answer, or another choice |
 | `render` | `instance`; `language`, `source`; `document`, the document the block is in; `theme` (section 5.12); `width` in pixels | `{"svg"}`, or a view answer |
 | `inline.render` | `document`; `matches`, an array of `{"pattern", "text", "start", "end"}` | `{"results"}` (section 6.4) |
-| `editor.decorate` | `document`, `text` | `{"decorations", "widgets"}` (section 6.5) |
+| `editor.decorate` | `document`, `text` | `{"decorations"}` (section 6.5) |
 | `editor.key` | `document`, `key`, `context`, `block` (`{"start", "text"}`), `selection` | `{"handled"}`, with `edits` and `selection` when handled |
 | `editor.paste` | `document`, `selection`, `items`; `drop`, a boolean | `{"handled"}`, with `insert` and `attachments` when handled |
 | `decoration.activate` | `document`, `decoration`, the identifier of a decoration | `null`, a view answer to show beside it, or a choice |
@@ -131,7 +123,7 @@ A view answer is defined in section 5.1, and a choice in section 6.2.
 | `tree.decorate` | `workspace`, `items`, the documents and folders shown | `{"items"}` (section 6.15) |
 | `process.convert` | `processor`, `document`, `text` | `{"text"}` |
 | `process.import` | `processor`, `name`, `content` (base64) | `{"documents"}` (section 6.7) |
-| `process.export` | `processor`, `document`, `title`, `text` | `{"name", "content"}` (base64) |
+| `process.export` | `processor`, `document`, `title`, `text`, plus optional `options`, `theme`, `fonts`, and `media` | `{"name", "content"}` (base64) |
 | `task.run` | `task` | `null` |
 | `event` | `event` (section 6.17), `workspace`; `document`, for an event about one; `changes`, for `documents.changed` | `null` |
 
@@ -145,7 +137,7 @@ plugin is answering (section 3).
 | Method | Parameters | Result | Capability |
 | --- | --- | --- | --- |
 | `documents.list` | `workspace`, optional | `[{"workspace", "document", "parent", "path", "title", "type"}]`, where `parent` is the identifier of the document's folder, or `null` at the top of the workspace, and `path` is the folder titles and title joined by `/` | `documents:read`; without it, the documents of the plugin's own types in the workspace given |
-| `documents.query` | `workspace`, optional; `fields`, any of `tags`, `links`, `headings`, `front_matter`, `tasks`, `created`, `modified`, and `length`; `filter`, optional: `tag`, `folder`, `type`, and `front_matter`, an object of keys and values | The documents of `documents.list`, each with the fields asked for (section 2.6) | As for `documents.list` |
+| `documents.query` | `workspace`, optional; `fields`, any of `tags`, `links`, `embeds`, `block_ids`, `headings`, `front_matter`, `tasks`, `created`, `modified`, and `length`; `filter`, optional: `tag`, `folder`, `type`, and `front_matter`, an object of keys and values | The documents of `documents.list`, each with the fields asked for (section 2.6) | As for `documents.list` |
 | `search` | `query`; `workspace`, optional; `limit`, at most 1,000 | `[{"workspace", "document", "title", "path", "excerpt"}]`, best first, as the client's search finds them | `documents:read` |
 | `folders.list` | `workspace`, optional | `[{"workspace", "folder", "parent", "path", "title"}]`, with `parent` and `path` as for documents | `documents:read` |
 | `document.get` | `document` | `{"workspace", "document", "title", "type", "text"}` | `documents:read`, or the document is given, or is of one of the plugin's types in the workspace given |
@@ -159,6 +151,7 @@ plugin is answering (section 3).
 | `attachments.list` | `document` | `[{"attachment", "name", "type", "size"}]` | As for `document.get` |
 | `attachment.get` | `attachment` | `{"name", "type", "content"}` (base64) | As for `document.get` of its document |
 | `attachment.create` | `document`, `name`, `type`, `content` (base64) | `{"attachment", "link"}`, where `link` is Markdown that embeds it | As for `document.edit` |
+| `attachment.delete` | `attachment` | `{"deleted"}` (boolean); detaches the attachment from its document and deletes unreferenced local cache chunks | As for `document.edit` |
 | `data.get` | `place`: `{"document"}`, `{"workspace"}`, or `{"type_document"}` (section 6.8) | The stored JSON value, or `null` | None, for a workspace the user chose for the plugin, a document in one, or a document given |
 | `data.set` | `place`, `value` | `null` | As for `data.get`, and permission to edit the resource |
 | `view.update` | `instance`, `updates` (section 5.9) | `null` | The instance is a view of the plugin's that is shown |
@@ -174,6 +167,7 @@ plugin is answering (section 3).
 | `notify` | `title`, `body` | `null` | `notifications` |
 | `time.now` | None | The current time in milliseconds since 1970-01-01T00:00:00Z | None |
 | `time.offset` | None | The offset of the device's local time from UTC now, in minutes east of UTC, such as `540` in Japan | None |
+| `runtime.script` | None | `{"source": string \| null}`, the plugin's own `refmd-script` custom section | None |
 
 ### 2.5 Network requests
 
@@ -217,6 +211,8 @@ document:
 | --- | --- |
 | `tags` | The document's tags, without `#` |
 | `links` | `[{"document", "text"}]`, the RefMD documents it links to, with `document` `null` for a link to no document |
+| `embeds` | `[{"target", "heading", "block_id", "alias", "width", "offset"}]`, embedded document/media references (`![[...]]`) |
+| `block_ids` | `[{"id", "line", "offset"}]`, explicit Markdown block IDs (`^id`) |
 | `headings` | `[{"level", "text", "offset"}]` |
 | `front_matter` | The YAML front matter as a JSON object, or `null` |
 | `tasks` | `[{"text", "done", "offset", "line"}]`, the task list items |
@@ -464,19 +460,18 @@ interface language tag, and `theme`, the theme in use (section 5.12):
 - Expressions have literals, lists, objects, attribute and item access,
   arithmetic, comparisons, `and`, `or`, `not`, `in`, `~` (concatenation),
   and the conditional `a if b else c`.
-- The filters are `abs`, `batch`, `capitalize`, `default`, `dictsort`,
+- The filters are `abs`, `batch`, `capitalize`, `default` (alias `d`), `dictsort`,
   `first`, `float`, `groupby`, `indent`, `int`, `items`, `join`, `last`,
-  `length`, `lines`, `list`, `lower`, `map`, `max`, `min`, `reject`,
+  `length` (alias `count`), `lines`, `list`, `lower`, `map`, `max`, `min`, `reject`,
   `rejectattr`, `replace`, `reverse`, `round`, `select`, `selectattr`,
   `slice`, `sort`, `split`, `string`, `sum`, `title`, `tojson`, `trim`,
-  `unique`, `upper`, and `urlencode`, as Jinja defines them, and the
-  client's `date`, which writes a time in milliseconds since
-  1970-01-01T00:00:00Z in the device's local time with a format of
-  `strftime` fields, such as `{{ entry.time | date("%Y/%m/%d %H:%M") }}`.
+  `unique`, `upper`, and `urlencode`, plus the `range(...)` function and the
+  client's `date` filter (which formats a Unix millisecond timestamp in local
+  time with `strftime` fields, such as `{{ entry.time | date("%Y/%m/%d %H:%M") }}`).
 - The tests are `defined`, `undefined`, `none`, `true`, `false`, `number`,
   `string`, `sequence`, `mapping`, `even`, `odd`, `divisibleby`,
   `startingwith`, `endingwith`, `in`, and the comparisons.
-- `t(key, ...)` writes the plugin's message `key` (section 4) in the interface
+- `t(key, ...)` writes the plugin's message `key` (section 4.1) in the interface
   language, or its base language, or English, or `key`. Named arguments replace
   `%{name}` placeholders, and when `count` is passed, CLDR plural keys
   (`<key>.one`, `<key>.other`, …) are chosen automatically when defined.
@@ -504,7 +499,8 @@ markup that is not well formed, and the client draws these elements:
 | Client parts | `refmd-icon`, `refmd-markdown`, `refmd-list`, `refmd-timer`, `refmd-clock` | Section 5.7 |
 
 Other elements are drawn as their content. `script`, `style`, `iframe`,
-`object`, `embed`, `video`, `audio`, and `canvas` elements are left out with
+`object`, `embed`, `video`, `audio`, `canvas`, `template`, `noscript`, `link`,
+`meta`, `title`, `head`, `frame`, and `frameset` elements are left out with
 their content, as are attributes that are not listed here, such as the event
 handler attributes `onclick` and the like. The client lists what it left out
 in the plugin's report (section 9.1).
@@ -520,7 +516,8 @@ Elements take these attributes:
   `level`, `setsize`, and `posinset`;
 - `draggable`, `popover`, `popovertarget`, and `data-` attributes, of which
   the client reads `data-events`, `data-keys`, `data-drag`, `data-drop`,
-  `data-hover`, and `data-context` (section 5.4);
+  `data-hover`, `data-context`, `data-action`, `data-suggest`, and
+  `data-target` (sections 5.4 and 5.8);
 - for controls, `value`, `checked`, `disabled`, `placeholder`, `type`,
   `name`, `rows`, `min`, `max`, `step`, `selected`, and `for`; for links and
   images, `href`, `src`, `alt`, `width`, and `height`; `open` for `details`
@@ -550,6 +547,8 @@ What the user does in a view is sent to the plugin as `view.event`, with
 | `end` | A countdown reaches zero | `refmd-timer` | `null` |
 | `pointerdown`, `pointermove`, `pointerup` | Pointer interaction on the element (`pointermove` coalesced per frame) | Elements whose `data-events` names them | `{"x", "y", "button"}` (element-local coordinates) |
 | `wheel` | Scroll/zoom wheel input over the element (coalesced per frame) | Elements whose `data-events` has `wheel` | `{"x", "y", "dx", "dy"}` (element-local coordinates) |
+| `resize` | The element's laid-out dimensions changed (coalesced per frame) | Elements whose `data-events` has `resize` | `{"width", "height"}` |
+| `checkbox` | A GFM task checkbox inside `<refmd-markdown>` was toggled | `refmd-markdown` whose `data-events` has `checkbox` | `{"index", "checked"}` |
 
 `target` is the element's `id`; an element without one sends nothing.
 `fields` holds the value of every field of the view whose value changed since
@@ -721,9 +720,8 @@ The client gives elements their roles: headings, lists, links, buttons,
 fields, and the roles and `aria-` attributes the markup gives. An element
 that sends `click` but is not a control is focusable and is activated with
 Enter or Space. The focus moves through the view in the order of the markup.
-The plugin's report lists controls and clickable elements without a name,
-from their text, `aria-label`, `title`, or a `label`, images without `alt`,
-and the contrast shortfalls of section 5.6.
+Contrast adjustments for plugin views are recorded under the active theme's
+contrast checks ([Themes](themes.md), section 8).
 
 ### 5.12 Theme
 
@@ -748,11 +746,11 @@ the theme by themselves with its variables (section 5.6).
 ### 6.1 Commands
 
 ```
-"commands": [{ "id": "kanban.new-board", "title": "New board", "keybinding": "ctrl-shift-b",
+"commands": [{ "id": "kanban.new-board", "title": "New board",
                "icon": "kanban", "ribbon": true, "menus": ["folder", "editor"] }]
 ```
 
-Commands appear in the command palette and can be bound to keys. The client
+Commands appear in the command palette. The client
 sends `command.run` with the command and the active document and selection,
 which the request gives the plugin, and the workspace shown, in which it may
 use the documents of its own types (section 3). A command may also be:
@@ -833,7 +831,7 @@ match, in order:
 
 ```
 "editor": { "panes": [{ "id": "outline", "title": "Outline" }], "decorations": true,
-            "widgets": true, "insertions": true,
+            "insertions": true,
             "keys": [{ "key": "tab", "context": ["table"] }],
             "paste": ["text/uri-list", "image/*"] }
 ```
@@ -860,13 +858,6 @@ match, in order:
   beside it, as suggestions for a misspelled word whose buttons replace it.
   Decorations follow the user's edits until the next answer replaces them,
   and change nothing else: not the text, its layout, or selection.
-- **Widgets.** With `widgets`, `editor.decorate` may also return `widgets`
-  that the plain Markdown editor draws among the text: `{"at", "block",
-  "template", "data"}` adds a view at the byte offset `at`, on a line of its
-  own when `block` is `true`; `{"start", "end", "template", "data"}` draws a
-  view in place of the range while the caret is outside it, as a formula
-  drawn where its source is. Widgets are views with `place` `widget`; they
-  change the layout, but not the text.
 - **Keys.** A key in `keys` with a `context` (`table`, `list`, `code`,
   `math`, `front_matter`, `heading`, `paragraph`, or `any`) is sent to the
   plugin as `editor.key` when it is pressed in the plain Markdown editor with
@@ -941,8 +932,8 @@ outside the client, as for built-in export.
 - An export's `name` is a file name without `/`, `\`, or `:`; the client
   names the file `export` otherwise, adds the format's extension if the name
   lacks it, and refuses a file of more than 64 MiB. It saves the file where
-  the user chooses. An export has the longer CPU time limit of background
-  tasks (section 7).
+  the user chooses. Exports run within the standard request CPU limit
+  (section 7).
 
 ### 6.8 Plugin data
 
@@ -1099,7 +1090,9 @@ and its requests give the plugin the document.
 
 - **Decorations.** The client sends `tree.decorate` with the documents and
   folders the file tree shows and the documents of the tabs, and asks again
-  when they change. The plugin answers `items`, each `{"item"}` with
+  when they change. Item IDs passed to `tree.decorate` are data-only (plugins
+  may read their plugin data via `data.get`, not their text via `document.get`
+  without `documents:read`). The plugin answers `items`, each `{"item"}` with
   optionally `icon` (section 4), `color`, a color of the theme (`accent`,
   `success`, `warning`, `danger`, `muted`) or a hexadecimal color, measured
   as themes' colors are, `badge`, a short text such as a count, and
@@ -1184,13 +1177,14 @@ offers to save it or open it in another application.
 
 | Resource | Limit | Desktop | Web |
 | --- | --- | --- | --- |
-| Memory | 256 MiB per instance | Store limits in Wasmtime | The module's memory declared with a maximum of at most 256 MiB, which the browser enforces |
-| CPU time | 2 s per request; 10 s per background task and per export; not counting time spent in host functions | Epoch interruption in Wasmtime, with the deadline restored after each host function | Termination of the plugin's worker, with the timer paused during host functions |
+| Memory | 256 MiB per instance | Store limits in Wasmtime | Module memory maximum clamped to 256 MiB and enforced by the browser |
+| CPU & wall-clock time | 2 s CPU per request (including exports); 10 s CPU per `task.run`; 5 s `_initialize()` (desktop); 60 s wall-clock deadline per request | Epoch interruption + wall-clock deadline in Wasmtime | Worker termination timer (paused during host calls) + 60 s wall-clock deadline |
 | Key handling | 100 ms per `editor.key`, after which the editor acts on the key as usual | Measured by the client | Measured by the client |
-| Renderer output | 4 MiB of SVG | Checked by the client | Checked by the client |
-| View answers | 8 MiB of data; a template's output of 8 MiB; 50,000 elements in a view, beyond which a `refmd-list` is used | Checked by the client | Checked by the client |
-| Templates | 1,000,000 steps per filling, and 64 levels of includes, macros, and nesting | Checked by the client | Checked by the client |
-| Host calls | 10,000 per request | Counted by the client | Counted by the client |
+| RPC & bulk payloads | 8 MiB view messages; 96 MiB bulk messages (`process.export`/`import`, `attachment.create`, `network.fetch`, `document.create`/`edit`, `data.set`); 128 MiB cumulative host-call payload per request | Checked by the dispatcher | Checked by the dispatcher |
+| Renderer SVG | 4 MiB of SVG; 5,000 SVG elements; nesting depth 64; 20,000 `<use>` expansions | Checked by the sanitizer | Checked by the sanitizer |
+| View answers | 8 MiB of data/output; 50,000 elements (2,000 per `refmd-list` row); 8 actions (title ≤ 120 chars, action label ≤ 64 chars); 256 updates per call; 64 queued updates | Checked by the client | Checked by the client |
+| Templates | 250,000 steps per filling, 32 levels of includes/macros/nesting, 100,000 items per collection | Checked by the client | Checked by the client |
+| Host calls & notifications | 10,000 host calls and 5 notifications per request | Counted by the dispatcher | Counted by the dispatcher |
 
 ## 8. Installation
 
@@ -1204,256 +1198,104 @@ offers to save it or open it in another application.
     [Journal](plugins/journal.md)), `org.refmd.bases` (Table/Cards/Kanban
     database views over front matter and tags), `org.refmd.canvas` (infinite
     whiteboard built on standard SVG, positioned cards, and pointer events).
-  Separately, the client ships toggleable built-in **Features** (backlinks,
+  Separately, the client ships 14 toggleable built-in **Features** (backlinks,
   outgoing links, outline, hover page preview, front-matter properties,
-  bookmarks, daily notes, note composer, slash commands, templates, workspace
-  presets, Neovim mode, and Git repository synchronization; [Git](plugins/git.md))
-  in Settings → Features. The desktop client
-  embeds the modules built in `plugins/` (`cargo build --release --target
-  wasm32-wasip1`) when they exist at build time. Otherwise, and
-  when `REFMD_PLUGIN_DIR` names a directory, it reads them at run time. A
-  missing renderer leaves its blocks unrendered, and the preview says how to
-  build it; the client never stops working for lack of one.
-- **Other plugins** are installed from a file or an HTTPS URL, chosen in
-  the menu of the Install button of the plugins' settings, as themes are in
-  the appearance settings; an address is typed in a field that opens under
-  the button and says what is wrong with an address it cannot use. Before
+  bookmarks, daily notes, temporary notes, note composer, slash commands,
+  templates, workspace presets, Neovim mode, and Git repository
+  synchronization; [Git](plugins/git.md)) in **Settings → Features**. The
+  desktop client embeds the modules built in `plugins/` (`cargo build --release
+  --target wasm32-wasip1`) when present at build time, or loads them at run
+  time from `REFMD_PLUGIN_DIR`.
+- **Other plugins** are installed from a file or an HTTPS URL (or loopback
+  `http://localhost` / `127.0.0.1` / `[::1]` during development). Before
   installing, the client shows the plugin's name, publisher, version,
-  description, requested capabilities, and module hash, and grants nothing
-  until the user grants it.
-- **Updates** of a plugin installed from a URL are offered by the client and
-  applied only with the user's confirmation. An update that asks for more
-  capabilities is not granted them until the user grants them again.
-- **Identity.** A plugin's identifier is chosen by its author, so the client
-  does not trust it alone. A module continues an installed plugin, keeping
-  its grants, settings, and secrets, only if it was downloaded from the
-  address the installed plugin came from. A module from a file or from
-  another address that claims an installed plugin's identifier is another
-  plugin: the client installs it only if the user chooses to replace the
-  installed one, and the replacement starts with nothing granted, no
-  settings, and no secrets. Plugin data in workspaces is kept under the
-  identifier, so the client tells the user that the new plugin reads it. The
-  identifiers of official plugins cannot be taken.
-- **Uninstalling** deletes the plugin's module and its secrets on the device,
-  unless the user chooses to keep the secrets for a later installation. Its
-  data in workspaces stays.
-- **Workspace shared and recommended plugins.** A member holding
-  `manage_workspace` can enable or disable workspace-scoped plugins and list
-  their source URL and SHA-384 module hash in the workspace's encrypted plugin
-  data (`org.refmd.workspace.plugins`, synchronized to all members) as well as
-  in `RecommendedPlugin` workspace settings. Members are offered to install
-  missing shared/recommended plugins as installations of their own; a module
-  whose hash differs from the recorded one is refused.
-- **Trust.** Installing a plugin is the user's decision to trust its
-  publisher: a plugin's views are drawn in the client's window and can look
-  like the client's own interface (threat model, N20), and what it does with
-  the capabilities granted to it is its own (N13).
+  description, requested capabilities, and SHA-384 module hash, granting
+  nothing until the user approves.
+- **Updates** of URL-installed plugins are checked from their recorded source
+  URL and applied only with user confirmation; newly requested capabilities
+  require re-approval. (`crates/plugins/src/catalog.rs` additionally provides
+  ECDSA P-384 signed catalog verification and SemVer update checks for
+  catalog-distributed plugins.)
+- **Identity.** A module continues an installed plugin (keeping its grants,
+  settings, and secrets) only if fetched from the same recorded source URL. A
+  module from a file or another URL claiming an installed plugin's `id` is
+  treated as a replacement that starts with no grants, settings, or secrets.
+  Official plugin identifiers cannot be claimed.
+- **Uninstalling** deletes the plugin's module and device secrets (unless the
+  user chooses to keep secrets); workspace plugin data remains.
+- **Workspace shared plugins.** A member holding `manage_workspace` can enable
+  or disable workspace-scoped plugins and record their source URL and SHA-384
+  module hash in the workspace's encrypted plugin data
+  (`org.refmd.workspace.plugins`, synchronized to all members). Members are
+  offered to install missing shared plugins as their own installations; any
+  module whose hash differs from the recorded SHA-384 is refused.
+- **Trust.** Installing a plugin is the user's decision to trust its publisher:
+  views render inside the client window ([Threat Model](security/threat-model.md),
+  N20), and actions taken with granted capabilities are the plugin's own (N13).
 
-Installed modules, their grants, and their settings are device settings
-(storage, section 4).
+Installed modules, grants, and settings are device-local
+([Local Storage](storage.md), section 4).
 
-Both clients perform the host functions that use the engine, documents,
-folders, plugin data, and secrets, with `refmd_engine::plugin_host`, so that
-the rules below are the same on each.
+Both desktop and web hosts share the same engine host-function implementation
+(`refmd_engine::plugin_host`) and capability dispatcher:
 
-The desktop client hosts plugins as follows:
-
-- It names a workspace by the base64url form of its identifier, and a
-  document or folder by `{workspace}.{resource}`, so plugin data that names
-  documents means the same on every device.
-- `documents:read` and `documents:write` cover the workspaces the user ticks
-  for the plugin; a document given in a request is readable regardless.
-- `credentials` keeps a plugin's secrets in the device's encrypted store, whose
-  key the platform credential store holds; they are deleted with the device's
-  data when the user signs out.
-- A workspace's plugin data resource is a resource of type `plugin-data`
-  titled with the plugin's identifier. If two devices create one at the same
-  time, every device uses the one with the lowest identifier.
-- Each enabled plugin runs on its own thread, started on its first request and
-  restarted when its grants or settings change.
-
-The web client hosts plugins as follows:
-
-- Each plugin runs in a dedicated worker of its own (`refmd_plugins::worker`),
-  started when the plugin is first needed. The page gives it the module, with
-  its memory's declared maximum lowered to 256 MiB
-  (`refmd_plugins::browser`), and the plugin's grants; the worker checks
-  every host call with the same dispatcher as the desktop.
-- A host call returns before the plugin continues, so the worker waits for
-  the page's answers on a shared buffer, which needs the page to be
-  cross-origin isolated. The worker answers `time.now` and `network.fetch`
-  itself, the latter with a synchronous request that the browser sends
-  without cookies to other origins and only to servers that allow it by
-  CORS; requests to the client's own origin are refused. The page shows
-  notifications, and passes the host functions that use documents, plugin
-  data, and secrets to the engine worker, which performs them with the same
-  rules as the desktop (`refmd_engine::plugin_host`); secrets are kept in the
-  worker's encrypted store.
-- Background tasks run in the plugin's worker as on the desktop
-  (section 6.9), while the workbench is open in a tab.
-- A request runs out of CPU time when the page's timer fires first. The timer
-  pauses while the page performs a host call or a network request runs; the
-  current time is answered in the worker and counts. A request may make
-  10,000 host calls and run for a minute of wall-clock time in all; past
-  either, or out of CPU time, the page terminates the worker and starts a
-  new one for the next request.
-- The eight official plugins are published by `mix refmd.web_plugins` at
-  `/plugins/web/{prefix}.wasm` (named by the first 32 hex characters of their
-  SHA-384 hash), with a manifest of their contributions that the client
-  embeds when it is built. The client fetches a module when a block or a
-  document first needs it and checks it against its full SHA-384 hash; the
-  browser and the service worker keep it.
-
-What both clients do with contributions, apart from running plugins, is in
-`crates/app/src/shared/plugins`: reading contributions from manifests, views,
-documents of plugin-defined types, panes, decorations, insertions, and
-processing. A client provides a `PluginHost`, which lists the installed
-plugins and sends requests, through its backend; the web client's runtime
-provides one in the browser. `examples/plugins/sample` is a plugin with one
-contribution of each kind, which the clients' tests run and which is not
-bundled.
+- **Desktop:** Each enabled plugin runs on its own thread with Wasmtime (plus
+  compiled-module caching across restarts). Identifiers use `{workspace}` and
+  `{workspace}.{resource}` in base64url; credentials live in the device's
+  encrypted store.
+- **Web:** Each enabled plugin runs in a dedicated Web Worker, blocking on a
+  `SharedArrayBuffer` for page/engine host calls (requiring cross-origin
+  isolation). The worker handles `time.now`, `time.offset`, and browser-direct
+  CORS `network.fetch` (first checking `Permission::PersonalPlugins` via
+  `network.check`, sending no cookies, never using RefMD's Git relay, and
+  refusing same-origin requests). Official plugins are published at
+  `/plugins/web/{prefix}.wasm`, fetched on demand, verified against their full
+  SHA-384 hash, and cached by the browser/service worker.
 
 ## 9. Development
 
 ### 9.1 Reports
 
-The plugin's card in Plugins shows its report: templates that failed, with
-the line; elements, attributes, selectors, properties, and values the client
-left out; updates whose targets were missing; the accessibility findings of
-section 5.11; and contrast shortfalls. The report is kept for the plugin's
-current module.
+A plugin's card in **Settings → Plugins** shows its diagnostic report: failed
+templates (with line numbers), dropped HTML elements/attributes, unsupported
+CSS selectors/properties/values, element/list cap warnings, and unknown
+`view.update` targets.
 
-### 9.2 Reloading
+### 9.2 Reinstalling during development
 
-A plugin installed from a file can be installed again from the same file
-with Reload in its menu, keeping its grants, settings, and secrets, since it
-is the same plugin from the same place. The desktop client offers to reload
-it whenever the file changes, so that an author sees a change to a template
-or the stylesheet at once.
+Reinstalling a local `.wasm` file via **Install → From file** replaces the
+module while keeping the developer workflow in place; URL-installed plugins
+also offer **Check for update** in their card.
 
-### 9.3 Kit for Rust
+### 9.3 SDKs
 
-The crate `refmd-plugin-sdk` writes the interface of section 2 for plugins in
-Rust:
+`refmd-plugin-sdk` (Rust) provides `manifest!`, `templates!`, `locales!`,
+`style!`, `plugin!`, and typed `host::*` wrappers. SDKs for Go, TypeScript,
+AssemblyScript, Zig, C/C++, and MoonBit live under `sdk/` (see `sdk/README.md`
+and `examples/plugins/README.md`).
 
-- `manifest!` embeds the manifest, `templates!` the templates, `locales!` the
-  per-language JSON message catalogs (plus a `locale::t` / `locale::t_with`
-  lookup helper for Rust code), and `style!` the stylesheet, as the module's
-  custom sections;
-- `plugin!` names the type that answers requests, whose `handle` receives
-  each request, and the requests and their answers are Rust types, as are
-  view answers, whose `data` is any value that `serde` serializes;
-- `call` performs a host function, with a Rust type for each, so that a
-  misspelled method or parameter fails to compile.
+## 10. Scope Boundaries
 
-Plugins in other languages produce a module as section 1 describes, with
-their language's JSON library and WebAssembly toolchain. Languages that
-compile to WebAssembly, such as Rust, C, C++, and Zig, give small modules;
-languages that need their runtime, such as Go, or an interpreter, such as
-JavaScript, carry it in the module, which makes it larger and slower to
-start, within the limits of section 1.
+Plugins cannot break confinement ([Threat Model](security/threat-model.md), C10):
+they cannot spawn local processes, open listening sockets (use `refmd` CLI /
+`refmd mcp` instead), embed external web pages, or register custom URL schemes.
+End-to-end encrypted synchronization and backup belong to the client, and
+appearance customization belongs to [Themes](themes.md).
 
-## 10. Coverage
-
-The interface is meant to be sufficient for the kinds of plugins people use
-in note-taking applications. Each kind below is built from the contributions
-named beside it.
-
-| Kind of plugin | Built with |
-| --- | --- |
-| A whiteboard of drawings and diagrams kept in a document | A document type with `<svg>`, positioned cards, and `pointerdown`/`pointermove`/`pointerup`/`wheel` events; embedded in other documents with a renderer |
-| Templates that fill new documents and are inserted on request, with questions | `document.created`, commands, choices, insertions |
-| Queries that list documents and tasks by their metadata, in code blocks and in the text | Renderers answering views, inline parts, `documents.query`, `documents.changed` |
-| Tasks across documents, with due dates and recurrence | `documents.query` (`tasks`), renderers, decorations, keys, a view of its own |
-| Conversation with a language model about the open document, through a server the user chooses | A view in the right sidebar, `network:user`, commands, insertions |
-| Synchronization with external HTTP APIs | Background tasks, `network:user`, `documents:read` and `documents:write` (Git sync itself is a built-in feature; [Git](plugins/git.md)) |
-| Table editing in plain Markdown, moving between cells with Tab and Enter | Keys in the `table` context, decorations |
-| Outlining: moving list items and their children with keys, folding | Keys in the `list` context |
-| Expanding typed shortcuts in mathematics | Keys in the `math` context, widgets |
-| A calendar of daily notes, and daily, weekly, and monthly notes | A view in a sidebar, `document.create`, `workspace.open`, `workspace.opened` |
-| Boards of cards, kept in Markdown | A preview with `opens`, dragging, `document.edit` |
-| Quick capture into documents, with questions | Commands, choices, `document.edit` |
-| A timeline of short entries | A document type, `refmd-markdown` with marks, `refmd-list` |
-| Icons and colors for documents and folders, and counts of their documents | File tree decorations |
-| A note that stands for its folder | `folder.opened`, file tree decorations (`hidden`) |
-| Other ways to browse documents, as by tags or in two panes | Views in the left sidebar, `documents.query`, `document.move` |
-| Formatting toolbars | Commands in `selection` and `toolbar` |
-| Highlighting and coloring selected text | Commands in `selection`, inline parts |
-| Importers from other applications' exports, with attachments | Import formats with `attachments` |
-| Formatting documents when they are saved | `document.saved`, `document.edit`, conversions |
-| Related documents, found by a model on a server or by the plugin | A pane, `documents.query`, `search`, `network:{origin}` |
-| Recent documents and a home page | `document.opened`, `workspace.opened`, a view in a sidebar |
-| Renaming and merging tags across documents | Commands in `tag`, `documents.query`, `document.edit` |
-| Callouts and other styled blocks | Renderers answering views with `refmd-markdown` |
-| Time blocks of the day from tasks, with a line for the current time | A view, dragging, `documents.query`, background tasks |
-| Slides: Markdown on the left, slides on the right, presented in full screen, exported to PDF | A preview, `fullscreen`, `data-keys`, an export format |
-| Mind maps of a document | A preview |
-| Viewing PDF attachments | An attachment viewer, as the official PDF viewer does |
-| Annotating PDF attachments | An attachment viewer, plugin data for the annotations |
-| Commands placed in menus and toolbars, and macros of commands | Commands in `menus`, `commands.list`, `commands.run` |
-| Word and character counts of the selection | A status bar item that follows the selection |
-| Reviewing flash cards from documents | A view with `data-keys`, plugin data |
-| Citations from a reference manager | Choices, insertions, `network:user` |
-| Fields and buttons in a document bound to its front matter | Inline parts answering views, `document.edit` |
-| Completion of words as they are typed, dates in words, emoji | Completion, choices |
-| Pasting: fetching a link's title, a link around the selection, converting pasted images | Paste and drop, `network:{origin}`, `attachment.create` |
-| Banners, breadcrumbs, and toolbars above documents | Document headers |
-| Grammar and spelling checks with suggestions | Decorations with `id`, `decoration.activate`, `network:{origin}` |
-| Charts, statistics, and records of values across documents | Renderers, `documents.query` |
-| Maps with markers | Positioned containers, inline `<svg>`, and `pointerdown`/`pointermove`/`pointerup`/`wheel` events with map tiles the plugin fetches |
-| Countdown timers and time tracking | `refmd-timer`, plugin data, notifications |
-| Reminders of tasks | Background tasks, `documents.query`, notifications |
-| Text recognition in images and PDF attachments | `attachment.get`, within the CPU time of background tasks |
-| Books and other records looked up on a service | Choices with `dynamic` search, `network:{origin}`, `document.create` |
-
-These kinds of plugins are not possible, because they would leave the
-plugin's confinement (threat model, C10): running programs on the device,
-such as a terminal, a document converter, or a command-line agent; serving
-other programs over the network, as an automation interface, which the
-command-line client provides instead (F-EXT-4, F-EXT-5); embedding web pages
-or web applications; and handling addresses of a scheme of their own.
-Synchronization and backup are the client's own, end-to-end encrypted
-(F-EDIT-1, requirement 2.4); theme settings are the themes' (F-APP-3).
-
-In the web client, a plugin reaches only servers that allow it by CORS, so
-that reading calendars or APIs without CORS headers needs the desktop client,
-and background tasks run only while the workbench is open in a tab (section 8).
-Built-in Git synchronization is unaffected because it uses RefMD's own
-post-quantum transport and zero-knowledge relay ([Git](plugins/git.md)).
+In the web client, `network.fetch` reaches only servers that permit the client's
+origin via CORS (non-CORS HTTP APIs require the desktop client), and background
+tasks run only while the workbench tab is open. Built-in Git synchronization is
+unaffected because it uses RefMD's native transport and zero-knowledge relay
+([Git](plugins/git.md)).
 
 ## 11. Rationale
 
-**Core modules.** The WebAssembly component model is not supported by
-browsers, and its toolchains add a translation step for the web client. A
-single message entry point in a core module runs unchanged on both engines.
-
-**JSON messages.** Plugins are written by third parties in many languages, and
-every language has a JSON library. Messages are small compared with the
-document text they carry, which plugins receive only when they need it.
-
-**Views as templates and stylesheets.** Authors already know HTML and CSS,
-can try a view's markup in a browser with the client's default stylesheet,
-and keep a view's design in templates and a stylesheet, apart from their
-code, in the same form whatever language the code is in. The client draws
-the markup with its own engine, so that fields, input methods, keyboard
-operation, focus, accessibility, and contrast are the client's, and a
-plugin's code never runs in the window, where it could reach decrypted data
-and keys; the desktop client has no web engine to run it in either. The
-subsets of HTML and CSS are what the client's layout draws.
-
-**Data, not markup, from plugins.** A plugin answers with data and template
-names, and templates escape what they write, so that what documents and
-other people wrote never becomes markup, however a plugin handles it.
-
-**Updates.** Answering every event with the whole view costs time in
-proportion to the view, as for a timeline of thousands of entries. Updates
-that name elements by their identifiers cost time in proportion to what
-changed, and the client keeps the state of what it does not replace.
-
-**Fields are the client's.** Typing, and the composition of input methods,
-answer the platform at once with the caret's place and the text around it,
-which a plugin in another thread or worker, answering in turn, cannot do.
-
-**Drawing stays local.** A plugin answers requests in turn, which is too slow
-to follow a pen. The drawing surface draws strokes and moves shapes itself
-and tells the plugin the result.
+- **Core Wasm modules + JSON RPC:** A single message entry point runs
+  identically on Wasmtime and browser WebAssembly without Component Model
+  translation steps, and every language ships a JSON library.
+- **Declarative templates & scoped CSS drawn by the client:** Keeping plugin
+  code out of the UI thread prevents access to decrypted memory/keys, preserves
+  native IME/focus/keyboard/accessibility handling, auto-escapes untrusted
+  document text, and makes views themeable.
+- **Targeted `view.update` patches:** Patching elements by `id` avoids full-view
+  re-renders and preserves input focus on large views.

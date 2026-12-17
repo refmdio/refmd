@@ -76,8 +76,7 @@ re-encrypts the same plaintext under a new nonce.
 | Function | Algorithm |
 | --- | --- |
 | Hash | SHA-384 (FIPS 180-4) |
-| Key derivation | HKDF-SHA384 (RFC 5869) |
-| Message authentication | HMAC-SHA384 (FIPS 198-1) |
+| Key derivation | HKDF-SHA384 (RFC 5869, built on HMAC-SHA384 / FIPS 198-1) |
 
 Every key derivation uses an `info` value that begins with a label naming its
 purpose, so that keys derived for different purposes are independent. The
@@ -132,13 +131,9 @@ WebAssembly:
 
 ## 6. Rationale
 
-**CNSA 2.0 parameter sets.** CNSA 2.0 requires ML-KEM-1024, ML-DSA-87,
-AES-256, and SHA-384 or SHA-512 for national security systems, and the NSA
-advisory of December 2026 identifies post-quantum cryptography with CNSA 2.0
-([NSA](https://media.defense.gov/2026/Dec/01/2004039413/-1/-1/0/CSA_Immediate_Actions_Push_Toward_PQC.PDF)).
-Using the highest parameter sets also follows the recommendation to choose the
-highest security level each application can support
-([CIRG](https://cirg.org/statements/1/)).
+**CNSA 2.0 parameter sets.** Choosing ML-KEM-1024, ML-DSA-87, AES-256, and
+SHA-384 follows CNSA 2.0 and post-quantum transition guidance summarized in the
+[Threat Model](../security/threat-model.md), section 7.
 
 **No hybrid suites.** The NSA does not require hybrid solutions and notes that
 they add implementation complexity and a second transition

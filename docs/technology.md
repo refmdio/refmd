@@ -40,7 +40,7 @@ pinned in the lock files of the repository.
 
 | Area | Technology |
 | --- | --- |
-| Language and runtime | Elixir on Erlang/OTP 29 or later, built with OpenSSL 3.5 or later for ML-DSA |
+| Language and runtime | Elixir (`~> 1.17`; CI/Nix pinned to 1.20) on Erlang/OTP 29 or later, built with OpenSSL 3.5 or later for ML-DSA |
 | Web framework | Phoenix, served by Bandit |
 | Data layer | Ecto with PostgreSQL |
 | Database | PostgreSQL 19 or later |
@@ -48,13 +48,14 @@ pinned in the lock files of the repository.
 | Background jobs | Oban |
 | Object storage | S3-compatible storage, or the local file system for single-node deployments |
 | Email | Swoosh |
-| Password login | Ecto and Argon2id, with signed session tokens stored in PostgreSQL |
-| OpenID Connect and GitHub login | Assent (`Assent.Strategy.OIDC` and `Assent.Strategy.Github`) |
+| Password login | Ecto and Argon2id, with signed session tokens stored in PostgreSQL and progressive W3C DBSC session binding |
+| OpenID Connect and GitHub login | Assent (`Assent.Strategy.OIDC` including multi-provider slugs, and `Assent.Strategy.Github`) |
 | Email and operator one-time login codes | Implemented in the server, stored as HMAC-SHA256 values |
 | Passkey login | WebAuthn through Wax |
-| Native and command-line client login | OAuth 2.0 authorization code flow with PKCE through the system browser (RFC 8252), provided by Attesto Phoenix, with access tokens signed with ML-DSA-87 |
-| Password hashing | Argon2id |
-| Rust core binding | Rustler (compiled from source as a NIF) |
+| Native and command-line client login | OAuth 2.0 authorization code flow with PKCE (RFC 8252), PAR (RFC 9126), and DPoP-bound ML-DSA-87 access tokens (RFC 9449), provided by Attesto Phoenix |
+| Rate limiting | Hammer (`ets` per-node default, optional PostgreSQL backend) |
+| Federation & relays | S2S ML-DSA-87 HTTP federation (`/_refmd/federation/v1/*`), zero-knowledge Git WebSocket/TCP relay, and optional Web Push subscription registration |
+| Rust bindings | Rustler (two NIFs compiled from source: `native/refmd_nif` for protocol/crypto verification, and `native/refmd_renderer` for `comrak` HTML publishing and `usvg`/`resvg` Open Graph PNG rasterization) |
 
 Accounts, login, OAuth, access control, storage, real-time relay, background
 jobs, and administration are implemented in Elixir contexts using Ecto over
@@ -71,7 +72,7 @@ terminates the virtual machine.
 | Language | Rust, stable toolchain |
 | User interface | GPUI with GPUI Kit 1.0, for desktop and web |
 | Collaborative data types | Loro |
-| Markdown parsing | Custom block/inline parsers (`refmd-markdown`, `markdown` crate, GPUI Kit `TextViewState`); `comrak` is used only on the server NIF for HTML publication rendering |
+| Markdown parsing | Custom block/inline parsers (`refmd-markdown`, `markdown` crate, GPUI Kit `TextViewState`); `comrak` is used only in `native/refmd_renderer` for HTML publication rendering |
 | Local storage | SQLite with SQLCipher, on native targets and in the browser (origin private file system, in a dedicated worker) |
 | Local full-text search | SQLite FTS5 with the trigram tokenizer |
 | Device key storage | Platform credential store on native targets; non-extractable WebCrypto keys in the browser |
@@ -104,24 +105,28 @@ field through text-input-v3 (preedit, then committed text); under Xvfb, a
 window opens on X11, and fcitx5 with Mozc composes through XIM, with the
 preedit drawn in the field when fcitx5 uses its on-the-spot style.
 
-On iOS and Android, the web client runs as an installed web app. It requests
-persistent storage, because browsers may otherwise evict an origin's data,
-including device keys and unsent changes. On iOS, persistent storage is granted
-to web apps added to the Home Screen.
+On iOS and Android, the web client runs as an installable PWA
+(`priv/static/manifest.webmanifest` and `priv/static/sw.js`). Its service
+worker caches client assets and deep-link shells for offline startup, handles
+Web Share Target (`POST /_share-target` → `/#refmd_share=...` fragment, keeping
+shared plaintext off the server), and displays Web Push notifications. The web
+client uses four dedicated workers (`store`, `plugin`, `nvim`, and `git`) and
+requests persistent storage so browsers do not evict device keys or unsent
+changes ([Local Storage](storage.md), section 3).
 
 Documents open in tabs, in panes that split the window side by side or one
 above the other; each tab shows its document as Markdown source, in rendered
 editing, or as a preview, with an optional WASI-sandboxed Neovim mode. Every
 command is listed in a command palette, and its keyboard shortcut can be
 changed. The workbench matches shortcuts itself, before GPUI's key bindings, so
-a shortcut that is changed or removed stops working at once. The layout of the
-panes and tabs and zoom remain device-local settings, while personal
-preferences (such as keyboard shortcuts, default open mode, bookmarks,
-built-in features, Neovim configuration, appearance, and language) are synchronized
-end-to-end encrypted across the account's full devices. The carets and
-selections of others who have a document open are drawn in their colors, from
-encrypted presence messages ([Synchronization and Server API](sync.md), section
-10).
+a shortcut that is changed or removed stops working at once. Pane/tab layout
+and zoom remain device-local, while personal preferences (`bookmarks`,
+`open_mode`, `keymap`, `features`, `nvim_*`, `appearance` including per-theme
+settings, `theme_package` up to 2 MiB, `git_credentials`, and `language`)
+synchronize end-to-end encrypted across the account's full devices. The carets
+and selections of others who have a document open are drawn in their colors,
+from encrypted presence messages ([Synchronization and Server API](sync.md),
+section 10).
 
 ### 3.1 Plugins
 
@@ -210,35 +215,12 @@ limit in requirements section 2.3). They are loaded on demand:
 The fonts are distributed under the SIL Open Font License, whose text ships
 with the client.
 
-The Japanese font is Noto Sans JP Regular from Noto CJK release Sans2.004
-(the region subset `Sans/SubsetOTF/JP`), under the SIL Open Font License 1.1,
-whose text is served beside the subsets as `/fonts/web/OFL.txt`; the bundled
-Latin fonts are IBM Plex Sans in regular and semibold weight, for text and
-emphasis, and IBM Plex Mono, for code, keys, and codes to compare, under the
-same license. `mix refmd.web_fonts`
-builds the subsets as part of `mix assets.build` and `mix assets.deploy`
-from a table of fonts, one entry per script, each with its family, the
-pinned URLs and SHA-256 hashes of the font and its license, the language
-whose interface messages it covers, and its groups of code points; adding a
-script is adding an entry. The task downloads each font and license and
-checks their hashes, and the `web-fonts` program of the `refmd-web-api` crate
-subsets the fonts with allsorts, leaving out the code points IBM Plex Sans and
-earlier fonts already cover, and gives each subset IBM Plex Sans's line
-metrics (its `hhea` ascent, descent, and line gap, and the Windows metrics of
-`OS/2`): GPUI places a line's baseline by the largest ascent and descent among
-the fonts drawing it, and Noto Sans JP's, taller above the baseline, put a
-line with Japanese text about a pixel lower than one without, as in a button. Noto Sans JP is split, the most needed first,
-into the characters
-of the interface's Japanese messages, which load as soon as the interface is
-in Japanese; kana, punctuation, symbols, and full-width forms; the kanji of
-JIS X 0208 level 1 and then level 2, as the most frequent; and everything
-else, in subsets of 600 code points, about 90 to 300 KB each and 4.7 MB in
-all. Each subset is named by the first half of its SHA-384 hash and stored
-with a gzip copy in `priv/static/fonts/web/`, which the server
-serves at `/fonts/web/<hash>.otf` as immutable. The client's build embeds the
-manifest from there, or from `REFMD_WEB_FONTS`; without it the client shows
-Latin text only. Han characters take their Japanese shapes, the only ones
-the client has.
+The bundled fonts are IBM Plex Sans (Regular/SemiBold), IBM Plex Mono, and
+Noto Sans JP Regular (SIL Open Font License 1.1; `/fonts/web/OFL.txt`).
+`mix refmd.web_fonts` downloads pinned fonts, verifies their SHA-256 hashes,
+and runs the `web-fonts` binary (`refmd-web-fonts` crate) with `allsorts` to
+emit SHA-384-named immutable `.otf` subsets (with aligned IBM Plex Sans line
+metrics) into `priv/static/fonts/web/` for on-demand loading.
 
 GPUI draws SVG, such as a plugin's diagram, with a font database of its own,
 which on desktop holds the installed fonts. On the web it holds only the
@@ -376,6 +358,10 @@ loops over items are unrolled for batches of up to three items.
 | Recovery with the recovery key | `recovery.pv` | A new device accepts only the backup a device of the account sealed, although backups are not signed; the recovery key and the seeds in the backup stay secret |
 | Requests for operations the server enforces | `server_requests.pv` | The server performs only requests signed by a device that is valid in the latest state of its account log and holds the permission, although the attacker holds the user's login, a revoked device, and a device outside its scope; each request is performed at most once however often it is replayed, because the server records requests by their content rather than their signature |
 | Renewing a guest's registration | `guest_renewals.pv` | The server renews a guest's registration only on a renewal signed with the key of its certificate, although the attacker holds the link's access token, the certificate, and every guest token the guest was given; each renewal is honoured at most once |
+| V2 workspace key DAG under partitions | `workspace_keys_v2_partition.pv` | Concurrent V2 key replacements across partitioned servers authenticate deliveries, preserve confidentiality against removed members, and reject forged chains |
+| V2 resource key wrapping & chaining | `resource_keys_v2.pv` | V2 resource keys wrapped under `refmd.v2.resource-key-chain` and `LinkKeyWrapContextV2` bind resource/link context and exclude removed members |
+| V1-to-V2 workspace upgrade migration | `migration_v1_v2.pv` | Upgrading a legacy V1 workspace to V2 cannot be downgraded back to V1 and preserves member/key confidentiality |
+| Server-to-server HTTP authentication | `s2s_auth.pv` | ML-DSA-87 `Refmd-S2S` requests bind method, path, body hash, origin, destination, and nonce against replay and cross-server substitution |
 
 Each analysis also states reachability queries that must be refuted, so that a
 model in which the honest parties cannot complete fails the check, and files
@@ -437,151 +423,58 @@ linear order, which the analysis states as a restriction.
 An independent security audit of the protocols and their implementation is
 completed before RefMD makes public security claims.
 
-## 7. Pending Evaluations
-
-| Topic | Finding and options |
-| --- | --- |
-| Web graphics backend | In headless Chromium 155 with SwiftShader, GPUI Fast web applications (gpui-fast-web 0.1.22) lose their WebGPU device right after creating it, with the message "A valid external Instance reference no longer exists", and stop rendering. Without WebGPU they render with WebGL2. It is not yet known whether browsers with hardware WebGPU are affected. Options: keep the automatic choice, prefer WebGL2 until the cause is fixed, or recreate the graphics context when the device is lost. |
-
-## 8. Rationale
+## 7. Rationale
 
 **No group messaging protocol.** A protocol such as MLS (RFC 9420) would replace
 the parts of the design that keep the membership list consistent and deliver
-workspace keys. Those parts are a signed log and one encapsulation per member,
+workspace keys. Those parts are a signed DAG and one encapsulation per member,
 and are verified as described in section 6.2. Using MLS would add a new design
 that connects MLS groups to devices, resource keys, and authorization logs, and
 would require every device to process group changes in order, with separate
 groups for each sharing scope. The amount of RefMD-specific design would not
-decrease, while its complexity would.
+decrease, while its complexity would increase.
 
-**WebAssembly for plugins.** A JavaScript runtime embedded in the client, such
-as GPUI Kit's shell, does not isolate plugins from each other or from the
-application: its separate runtimes share one process with the host, and its
-design states that untrusted code needs a process boundary. WebAssembly isolates
-each instance by construction and runs in every client.
+**WebAssembly for plugins.** A JavaScript runtime embedded in the client does
+not isolate plugins from each other or from the application. WebAssembly
+isolates each instance by construction and runs in every client.
 
-**A WebAssembly engine per platform.** One interpreter on every platform would
-run plugins inside the web client's own WebAssembly. Rendering a 1 MiB Markdown
-document with the same plugin took about 2.3 seconds that way, against about
-45 milliseconds in the browser's WebAssembly engine and 29 milliseconds in
-Wasmtime.
+**A WebAssembly engine per platform.** Native Wasmtime on desktop and the
+browser's WebAssembly engine in a worker on the web avoid running a second
+interpreter inside the web client's own WebAssembly (about 29–45 ms vs. 2.3 s
+for a 1 MiB document).
 
-**Mobile through the web client.** GPUI Kit provides no mobile platform for
-GPUI Fast, and the available mobile platforms for GPUI do not yet support input
-method composition or accessibility, which the requirements need on every
-platform. In Chrome on Android, the web client renders and accepts touch and
-Japanese input method composition; screen reader exposure (TalkBack) depends on
-the pending DOM accessibility mirror in `gpui-fast-web`
-([Accessibility](accessibility.md), section 5).
-Native mobile clients will be reconsidered when a GPUI mobile platform supports
-these.
+**Mobile through the web client.** GPUI mobile platforms do not yet provide
+full IME composition and accessibility. The web client provides touch and IME
+composition on mobile browsers, with screen-reader exposure pending the DOM
+accessibility mirror in `gpui-fast-web` (currently 0.1.23;
+[Accessibility](accessibility.md), section 5).
 
-**RaTeX for mathematics.** Renderers return SVG, which every client draws.
-RaTeX lays out formulas with KaTeX's rules and fonts and produces SVG; katex-rs
-produces HTML and MathML, which the clients do not render. Glyphs are outlined
-from the KaTeX fonts embedded in the plugin, so the images need no fonts on the
-device.
+**RaTeX for mathematics.** RaTeX outputs self-contained SVG with outlined KaTeX
+glyphs, requiring no host math layout engine or device fonts.
 
-**Rendered editing block by block.** In rendered editing the document is
-drawn as its blocks: headings, paragraphs, lists, block quotes, tables, fenced
-code, and thematic breaks. The block under the caret is an ordinary GPUI Kit
-text field holding that block's Markdown, and every other block is drawn with
-GPUI Kit's Markdown view, or by the renderer plugins for diagrams and formulas.
-The text stays Markdown, so the source, rendered editing, and the preview always
-agree, and every edit is an edit of the collaborative text. The text field keeps
-input method composition, selection, undo, accessibility, and keyboard behavior
-identical to the source editor. A single editor that draws rendered Markdown
-and edits it in place would have to reimplement caret movement, hit testing,
-selection, and input method support over rendered text, which GPUI Kit's text
-fields provide only for text laid out as text; styling the Markdown in one text
-field with decorations cannot change sizes or hide the markup. Selection does
-not extend across blocks; the source mode covers edits that need it.
+**Rendered editing block by block.** In rendered editing the document is drawn
+with line-native GPUI elements, interactive front-matter property widgets,
+cell-by-cell GFM table editors, and plugin renderers for diagrams and formulas;
+the focused block uses a GPUI Kit text field holding its Markdown (with
+document-wide cross-block selection, inline Find & Replace, and optional WASI
+Neovim visual selection). Keeping the canonical state as Markdown ensures
+source, rendered editing, and preview always agree and merge cleanly in Loro.
 
-**SVG for rich plugin output.** Plugins that produce rich pages, such as
-slides, return them as SVG images, which the client sanitizes and draws like
-renderer output. An embedded web view would run plugin-supplied HTML and
-scripts outside the plugin's WebAssembly confinement, would need a different
-mechanism in the web client, and would not follow the client's accessibility
-tree; SVG has none of these problems and is drawn on every platform.
+**SVG for rich plugin output.** Returning sanitized SVG images keeps plugin
+rendering inside WebAssembly confinement on both desktop and web without
+embedding a web view.
 
+## 8. Performance Architecture and Benchmarks
 
-## 9. Measurements
+The engine benchmark suite (`crates/engine/tests/perf.rs`) and server load
+harness (`test/perf/`) verify the scale and latency targets of
+[Requirements](requirements.md), sections 2.2 and 2.3 (e.g., 10,000-document
+workspaces, sub-50 ms trigram search, sub-10 ms cached document open, and
+50-member concurrent editing). Key mechanisms—incremental document compaction,
+lazy FTS5 indexing, batched object transactions, and snapshot-based catch-up—are
+detailed in [Local Storage](storage.md), section 5, and
+[Synchronization](sync.md), section 8.2.
 
-This section records measurements of the scale and performance targets of the
-[requirements](requirements.md), sections 2.2 and 2.3, and what limits the
-targets that are not yet met.
-
-### 9.1 Method
-
-The client measurements are tests of the engine, built in release mode and run
-with `cargo test -p refmd-engine --features test-support --release --test perf
--- --ignored --nocapture --test-threads 1` (`crates/engine/tests/perf.rs`).
-Documents are generated Markdown with headings, lists, code blocks, and some
-Japanese text, 1 to 6 KiB each (3.7 KiB on average), in folders two levels
-deep; larger documents are built by 10 to 2,000 successive edits, so that their
-collaborative state carries a history. Stores are SQLCipher databases on disk
-or in memory.
-
-Measurements through a server use a development server with its own database
-on the same machine (`test/perf/env.exs`), so the network round-trip time is
-close to zero; users are created with `test/perf/tokens.exs`, and
-`test/perf/stats.exs` samples the server's schedulers, memory, and processes
-during a burst. Measurements without a server use the engine's in-memory
-server, which evaluates submissions with the same core.
-
-The machine has an AMD Ryzen AI Max+ 395 (16 cores, 32 threads) and 128 GB of
-memory, running Linux. It ran unrelated workloads at the same time, with load
-averages between 16 and 80, so the results are upper bounds for an idle
-current laptop.
-
-### 9.2 Results
-
-| Target | Requirement | Measured | Met |
-| --- | --- | --- | --- |
-| Search across 10,000 documents | 200 ms | 31 ms at the 95th percentile for words in every document, 36 ms for a phrase in 1% of documents, 27 ms for a word in one document, 25 ms for Japanese text, and 49 ms for two characters, which match titles; at most 12 ms of it in the trigram index, the rest in listing the visible documents | Yes |
-| Opening a cached document of 100 KiB | 500 ms | 1.6 ms (median), 2.1 ms (95th percentile) | Yes |
-| Opening a document of 100 KiB that is not cached | 2 s | 0.17 s through a server for a document of 400 update batches, and 0.15 s when the client requests it before its catch-up reaches it; without a server, 0.07 s for 40 batches, 0.19 s for 400, and 0.49 s for 2,000 | Yes |
-| An edit visible to another editor | 250 ms at the 95th percentile, round-trip time up to 100 ms | 28 ms at the 95th percentile (20 ms median) with a round-trip time near zero, so about 128 ms with 100 ms | Yes |
-| Replacing all keys of a workspace with 10,000 resources | 2 s | 0.27–0.38 s to build and sign the replacement, 0.08 s for the server to evaluate, store, and reply, and 0.43 s for a member's device to verify the replacement and unwrap its keys | Yes |
-| 50 members, 10 editing one document at once | Section 2.2 | Server: at most 1.1% of 32 schedulers and 250 MiB of memory while 10 editors made 1,000 changes in 20 s and 49 members received them, with no message queue longer than 9; each scope process used at most 1.5 MiB and each channel process 0.3 MiB. Devices: a member watching the document took in each change 138 ms (median) and 407 ms (95th percentile) after it was made, and kept up until the end | Yes |
-| Initial download of the web client | 10 MiB compressed | 7.0 MiB with gzip as the deployment serves it, 4.8 MiB with Brotli, 20.0 MiB uncompressed (main module 15.1 MiB, storage worker 4.6 MiB) | Yes |
-
-Other measurements in the same runs, for a workspace of 10,000 resources:
-taking in one remote change takes 6–7 ms (median) for documents of 10 and
-100 KiB; creating a document with its text takes 16 ms (median) and one
-keystroke in a document of 100 KiB 7 ms, neither growing with the workspace;
-listing the documents of the workspace takes 23–28 ms; starting the engine
-takes 1.0 s, about 0.1 ms per resource; and a new member's first catch-up of
-the workspace takes 18.5 s. Indexing 10,000 documents created in bulk
-takes about 15 s of a client's idle time; meanwhile searches answer at once
-from what is indexed, and the search view says how many documents remain.
-
-### 9.3 What these results rest on
-
-- **Changes are stored incrementally.** A change appends the operations it
-  added to the stored state of its document, and the state is written again
-  as one snapshot only after 128 changes or 256 KiB. A document's metadata is
-  stored apart from its state and written only when it changes.
-- **Search entries are updated lazily.** Saving a document only marks it; the
-  client indexes marked documents in the background when idle, and a search
-  indexes a few itself before it answers. A document's entry is found by its
-  row identifier.
-- **Received objects are stored together.** The objects of one batch from the
-  server are stored in one transaction, and a document that several of its
-  changes touch is loaded and stored once. An object's encoding is the last
-  column of its row, so reading the columns that describe objects never reads
-  the encodings, and the queries over objects use indexes on resource, on
-  objects that wait, and on objects whose content waits for a key.
-- **Clients write and use snapshots.** An editor's client writes a snapshot of
-  a document after 100 to 149 update batches or 256 KiB of them
-  ([Synchronization](sync.md), section 8.2). A client that does not hold a
-  document starts it from a snapshot and imports only the changes the
-  snapshot does not cover, and opens a document before its catch-up reaches it
-  by requesting the document's objects.
-- **Work is not repeated.** Only objects that could not be read for lack of a
-  key are read again when a key arrives; objects that wait for account
-  records or earlier entries are evaluated again only after those grew; and a
-  signature is verified once, when its structure is accepted. At start, the
-  client rebuilds its verified state from the records and objects it accepted
-  without verifying their signatures again, since its database authenticates
-  what it holds.
+*Known web graphics caveat:* in headless Chromium with SwiftShader,
+`gpui-fast-web` 0.1.23 may lose its WebGPU device immediately after creation;
+WebGL2 serves as fallback.

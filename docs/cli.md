@@ -40,7 +40,7 @@ its first device and prints the recovery key once.
 
 `refmd login` signs in to an existing account. If the command-line client is
 not yet one of the account's devices, it is added in one of two ways
-(key hierarchy, section 2.5):
+([Key Hierarchy](crypto/key-hierarchy.md), section 2.5):
 
 - **From another device.** `refmd login` asks to join the account, and every
   full device of the account that is online shows the request with seven
@@ -62,6 +62,7 @@ automation and AI tools ([Model Context Protocol Server](mcp.md)).
 | Option | Environment variable | Meaning |
 | --- | --- | --- |
 | `--server URL` | `REFMD_SERVER` | The server. Defaults to the most recently used one. |
+| `--account ID` | `REFMD_ACCOUNT` | The signed-in account on this device, by base64url `@id`. Defaults to the most recently used one. |
 | `--data-dir DIR` | `REFMD_DATA_DIR` | The data directory. |
 | `--json` | | Prints results and errors as JSON (section 5). |
 | `--timeout SECONDS` | | How long to wait for the server; 60 by default. |
@@ -75,17 +76,24 @@ automation and AI tools ([Model Context Protocol Server](mcp.md)).
 | `refmd status` | Shows the accounts on this device, the device's access, their workspaces, and what waits to be sent. Does not connect. |
 | `refmd account create [--no-browser]` | Signs in and creates the account. |
 | `refmd account usage` | Shows storage usage and quota limits for the account and its workspaces. |
-| `refmd account sign-out-everywhere [--yes]` | Signs out every device, revokes all active tokens, and deletes this device's local data and key. |
-| `refmd account delete [--send-code] [--password PW \| --code CODE] [--yes]` | Permanently deletes the account and its personal workspaces after re-authentication. Refuses while shared workspaces still need ownership transfer or deletion. With `--send-code`, emails a one-time deletion code and exits. |
+| `refmd account handle [--set LOCALPART]` | Shows or claims this account's federated handle (`@localpart:server`). |
+| `refmd account invites` | Lists pending federated workspace invitations addressed to this account. |
+| `refmd account accept-invite ID` | Accepts a pending federated workspace invitation and joins the workspace. |
+| `refmd account decline-invite ID` | Declines a pending federated workspace invitation locally. |
+| `refmd account sign-out-everywhere --yes` | Signs out every device, revokes all active tokens, and deletes this device's local data and key (`--yes` required). |
+| `refmd account delete [--send-code \| (--password PW \| --code CODE) --yes]` | Permanently deletes the account and its personal workspaces after re-authentication (`--yes` required when deleting). Refuses while shared workspaces still need ownership transfer or deletion. With `--send-code`, emails a one-time deletion code and exits. |
 | `refmd device list` | Lists the account's devices. |
 | `refmd device add [--emoji NAMES] [--restricted --workspace WORKSPACE... [--edit]]` | Waits for a new device to ask to join the account, shows its description and its seven emoji by name, and approves it if they match, or denies it. With `--emoji`, approves without asking if the new device shows those emoji, named in order, such as `"dog cat lion turtle flower moon cake"`. With `--restricted`, adds it with limited access to the given workspaces: reading and commenting, and changing documents with `--edit`. |
 | `refmd device revoke DEVICE [--recovery-key KEY]` | Revokes another device of the account. Revoking a full device requires `--recovery-key`. |
 | `refmd sync` | Sends waiting changes and receives the server's. |
 | `refmd workspace list` | Lists the workspaces. |
 | `refmd workspace create NAME` | Creates a workspace. |
-| `refmd workspace delete WORKSPACE [--yes]` | Permanently deletes a workspace for every member (owner on a full device only). |
-| `refmd workspace leave WORKSPACE [--yes]` | Leaves a workspace and deletes its local copy (cannot be used by the sole remaining owner). |
+| `refmd workspace delete WORKSPACE --yes` | Permanently deletes a workspace for every member (owner on a full device only; `--yes` required). |
+| `refmd workspace leave WORKSPACE --yes` | Leaves a workspace and deletes its local copy (cannot be used by the sole remaining owner; `--yes` required). |
 | `refmd workspace members WORKSPACE` | Lists the members and roles of a workspace. |
+| `refmd workspace invite WORKSPACE TARGET [--role ROLE]` | Invites a user by email address or federated handle (`@localpart:server`). |
+| `refmd workspace remove-member WORKSPACE ACCOUNT` | Removes a member from a workspace. |
+| `refmd workspace set-role WORKSPACE ACCOUNT ROLE` | Changes a member's role in a workspace. |
 | `refmd workspace promote-owner WORKSPACE ACCOUNT` | Promotes another workspace member to co-owner. |
 | `refmd workspace transfer-owner WORKSPACE ACCOUNT [--demote-role ROLE]` | Atomically promotes another member to owner and demotes yourself (defaults to Admin). |
 | `refmd ls [PATH] [-l] [-R]` | Lists the workspaces, or the contents of a workspace or folder. `-l` adds kinds and identifiers, and `-R` lists folders' contents too. |
@@ -97,18 +105,25 @@ automation and AI tools ([Model Context Protocol Server](mcp.md)).
 | `refmd rename PATH TITLE` | Renames a document or folder. The title is taken as it is, without path escapes. |
 | `refmd rm PATH` | Moves a document or folder, with everything in it, to the trash. |
 | `refmd attach DOCUMENT FILE [--name NAME] [--offline]` | Encrypts and attaches a local file to a document and prints its relative Markdown path (`./attachments/...`). |
+| `refmd attachments <list\|get\|add\|delete>` | Lists, downloads, adds, or deletes document attachments. |
+| `refmd tags <list\|get\|set>` | Lists workspace tags or reads and updates a document's tags. |
+| `refmd comments <list\|post\|resolve>` | Lists, posts, or resolves document comment threads. |
+| `refmd history <list\|show\|restore>` | Lists, inspects, or restores past document versions. |
+| `refmd links <list\|create\|revoke>` | Lists, creates, or revokes end-to-end encrypted share links. |
 | `refmd trash list [WORKSPACE]` | Lists what is in the trash, with the time it was moved there. |
 | `refmd trash restore PATH` | Restores a document or folder from the trash. |
-| `refmd trash purge PATH [--yes]` | Deletes a document or folder in the trash permanently, for every member. Asks for confirmation, which `--yes` gives; without a terminal, `--yes` is required. Needs the `purge` permission. |
-| `refmd search QUERY [-w WORKSPACE]` | Searches titles, text, and tags on this device and prints the paths of matching documents. `#TAG` finds the documents with that tag. |
-| `refmd export PATH DIRECTORY [--force]` | Writes a document, folder, or workspace as Markdown files (section 6). |
+| `refmd trash purge PATH [--yes]` | Deletes a document or folder in the trash permanently, for every member. Asks for confirmation on a terminal, which `--yes` skips; without a terminal, `--yes` is required. Needs the `purge` permission. |
+| `refmd search QUERY [-w WORKSPACE]` | Searches titles, text, and tags on this device and prints matching paths. Supports `#tag`, `folder:`, `prop:key=val`, `before:YYYY-MM-DD`, `after:YYYY-MM-DD`, `"phrase"`, and `/regex/`. |
+| `refmd watch [-w WORKSPACE] [--interval SECONDS] [--once]` | Continuously synchronizes and prints workspace and document changes (`--once` runs a single snapshot). |
+| `refmd export PATH DIRECTORY [--force] [--backup]` | Writes a document, folder, or workspace as Markdown files, or a full backup with `--backup` (section 6). |
 | `refmd import SOURCE PATH [--overwrite]` | Imports a Markdown file, directory, or `.zip` archive into a workspace or folder (section 6). |
 | `refmd publish PATH [--allow-search-engines] [--withdraw]` | Publishes a document as a public web page, or withdraws it. The page asks search engines not to list it unless `--allow-search-engines` is given. |
-| `refmd share [--link URL] [--password PW] [--name NAME] <info\|read\|edit\|comments\|comment\|mcp>` | Participates as a guest on an end-to-end encrypted share link without an account (reads `REFMD_SHARE_LINK`, `REFMD_SHARE_PASSWORD`, `REFMD_SHARE_NAME`). |
+| `refmd share [--link URL] [--password PW] [--name NAME] <info\|read\|edit\|comments\|comment\|mcp>` | Participates as a guest on an end-to-end encrypted share link without an account (reads `REFMD_SHARE_LINK`, `REFMD_SHARE_PASSWORD`, `REFMD_SHARE_NAME`). `share mcp` accepts the same `--http` flags as `refmd mcp`. |
 | `refmd config <list\|get\|set\|unset>` | Inspects and changes end-to-end encrypted account UI settings. |
-| `refmd theme <list\|install\|use\|remove\|export>` | Manages end-to-end encrypted `.refmd-theme` packages and the active theme. |
+| `refmd theme <list\|install\|use\|remove>` | Manages end-to-end encrypted `.refmd-theme` packages and the active theme. |
 | `refmd skill <install [--project \| --dir DIR] [--force] \| print>` | Installs or prints the bundled AI coding agent skill (`SKILL.md`). |
-| `refmd mcp [--read-only] [--workspace WORKSPACE]... [--offline] [--allow-shared] [--full-device] [--name NAME]` | Serves the account's documents to AI tools over the Model Context Protocol ([Model Context Protocol Server](mcp.md)). Runs only on a device with limited access unless `--full-device` is given. `--name` (`REFMD_MCP_NAME`) sets the live presence display name. |
+| `refmd plugin <init\|pack\|inspect\|schema>` | Scaffolds, packs, inspects, and prints the schema for RefMD WebAssembly plugins ([Plugins](plugins.md)). |
+| `refmd mcp [OPTIONS]` | Serves the account's documents to AI tools over stdio or Streamable HTTP ([Model Context Protocol Server](mcp.md)). |
 
 `refmd help COMMAND` describes each command's options.
 
@@ -135,14 +150,18 @@ Quote paths that contain spaces or characters the shell interprets.
 
 ## 4. Synchronization
 
-- **Reads** (`ls`, `cat`, `search`, `export`, `workspace list`, `workspace members`, `trash list`)
+- **Reads** (`ls`, `cat`, `search`, `export`, `workspace list`, `workspace members`,
+  `trash list`, `tags list/get`, `comments list`, `history list/show`,
+  `attachments list/get`, `links list`, `config list/get`, `theme list`)
   use the copy on this device and do not connect. With `--sync`, they
   synchronize first.
 - **Changes** (`workspace create`, `write`, `edit`, `mkdir`, `mv`, `rename`,
-  `rm`, `attach`, `import`, `trash restore`, `trash purge`) synchronize before
-  the change, so that it applies to the latest state, and after it, to send it.
-  With `--offline`, they change only the copy on this device; the change is
-  sent by the next command that synchronizes.
+  `rm`, `attach`, `attachments add/delete`, `tags set`, `comments post/resolve`,
+  `history restore`, `links create/revoke`, `import`, `trash restore`,
+  `trash purge`, `config set/unset`, `theme install/use/remove`) synchronize
+  before the change, so that it applies to the latest state, and after it, to
+  send it. With `--offline`, they change only the copy on this device; the
+  change is sent by the next command that synchronizes.
 - `refmd publish` synchronizes first and then uploads the document.
 
 A synchronization completes when the client has received everything the
@@ -181,7 +200,8 @@ and error is a JSON object on standard error:
 | 5 | `offline` | The server could not be reached in time |
 
 Items in JSON results carry `id`, `title`, `kind` (`markdown`, `folder`, or the
-type of a plugin's document), `parent`, and `path`. `cat --json` adds `text`.
+type of a plugin's document), `parent`, and `path`. `cat --json` adds `text`;
+`search --json` adds `snippet` and `line`.
 
 ## 6. Export and Import
 
@@ -194,8 +214,11 @@ an `attachments` directory at the top of the export and linked by relative
 paths; attachments not yet on the device are reported and their links left as
 they are. Existing files are kept unless `--force` is given, which replaces
 them. Symbolic links inside the target directory, even ones that point
-nowhere, are never written through: exporting onto one fails. Documents of
-plugin-defined types are skipped and reported.
+nowhere, are never written through: exporting onto one fails. Without
+`--backup`, documents of plugin-defined types are skipped and reported; with
+`--backup`, plugin documents are exported alongside a `refmd-backup.json`
+manifest capturing tags, comments, and plugin data for full round-trip restore
+via `refmd import`.
 
 `refmd import` reads a Markdown file, directory, or `.zip` archive, making each
 `.md` or `.markdown` file a document titled with the
@@ -219,7 +242,7 @@ unless `--overwrite` is given; folders with the same title are merged.
 ## 7. Security
 
 - `refmd export` and `refmd cat` write plaintext outside the encrypted
-  database, as any export does (threat model, N10).
+  database, as any export does ([Threat Model](security/threat-model.md), N10).
 - `refmd edit` writes the document to a file readable only by the user, in a
   directory with a random name that only the user can open, inside the
   per-user runtime directory (`$XDG_RUNTIME_DIR` on Linux) or else the user's

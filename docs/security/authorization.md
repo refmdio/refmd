@@ -326,6 +326,31 @@ deliver them:
   holding `view_audit` records the new key; the member whose device was revoked
   does so itself. While it is pending, clients write no audit entries.
 
+### 8.1 V2 Key DAG State Resolution
+
+On native **v2 federated DAG workspaces** (`dag_v2`, the default for all new
+workspaces; [Wire Format](../crypto/wire-format.md), section 10.1), authorization
+entries form a partial order rather than a single server-ordered sequence, and
+every server and client deterministically converges on the same state:
+
+- **Two-pass dynamic power-tier Kahn resolution:** Concurrent entries are
+  ordered by signer `PowerTier` (owner > `manage_roles` > `manage_members` >
+  `manage_sharing` > other), with LWW slot protection blocking concurrent
+  lower-tier overwrites while allowing causal descendants.
+- **Deterministic `AcceptInvite` & reversible `DeleteWorkspace`:** An
+  `AcceptInvite` entry is valid only when `acceptance.created <= invite.expires`
+  and the inviter held authority; a concurrent higher-tier `RemoveMember`
+  reverses a lower-tier `DeleteWorkspace` during the 24-hour grace window.
+- **Base snapshot dominance & key replacement:** Base snapshots are chosen by
+  the Condorcet-free strict partial order `lex(covers_superset, auth_dominance)`.
+  A workspace needs key replacement unless a single active key dominates every
+  removal/revocation frontier; any poisoned key-chain ancestor triggers
+  directed-taint quarantine of its descendants without tainting clean sibling
+  branches.
+- **Persistent trash and purge:** V2 workspaces record signed
+  `ResourceTrashEvent` (47) and `ResourcePurgeTombstone` (48) entries in the
+  workspace log; `ServerRequest` operations on purged resources are rejected.
+
 ## 9. Rationale
 
 **Defined roles with a ceiling.** Workspaces differ in how they divide

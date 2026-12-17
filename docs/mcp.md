@@ -10,30 +10,22 @@ encrypted there and synchronized like any other change.
 
 ## 1. Setup
 
-Give the AI tool a device of its own with limited access, so that it can use
-only the workspaces it needs:
+Give the AI tool a dedicated restricted device so it can decrypt only approved
+workspaces ([Command-Line Client](cli.md), section 1; section 5 below):
 
-1. Sign in with the command-line client as a device with limited access, in a
-   data directory of its own:
+1. Sign in in its own data directory:
 
    ```sh
    refmd --data-dir ~/.local/share/refmd-mcp login --restricted --server https://refmd.example
    ```
 
-2. On a device of the account, approve the new device with limited access:
-   the prompt that RefMD shows for the request offers limited access, the
-   workspaces, and whether the device may change documents; or run
-   `refmd device add --restricted --workspace Notes [--edit]`. Approve only if
-   both devices show the same emoji.
+2. Approve the request on an existing full device (via the UI prompt or
+   `refmd device add --restricted --workspace Notes [--edit]`) after confirming
+   both devices display the same seven emoji.
 
-The device's certificate then names its workspaces and permissions, and it
-receives the keys of those workspaces only (section 5). Without `--restricted`,
-`refmd login` asks for full access, which suits a person's own command line but
-would give an AI tool every workspace of the account; `refmd mcp` therefore
-refuses to run on a device with full access unless `--full-device` is given.
+`refmd mcp` refuses to run on a full device unless `--full-device` is given.
 
-Then configure the AI tool to start `refmd mcp` with that data directory. Most
-tools accept a configuration like this:
+Configure a stdio MCP client to launch `refmd mcp`:
 
 ```json
 {
@@ -83,19 +75,17 @@ refmd --data-dir ~/.local/share/refmd-mcp mcp \
   --public-url https://mcp.example.com
 ```
 
-Then register `https://mcp.example.com/mcp` as a Custom Connector. The server
-exposes RFC 9728 (`/.well-known/oauth-protected-resource`), RFC 8414
-(`/.well-known/oauth-authorization-server`), RFC 7591 dynamic client
-registration (`/oauth/register`), and OAuth 2.1 PKCE `S256` (`/oauth/authorize`
-and `/oauth/token`). Approving a client on `/oauth/authorize` requires entering
-the operator's server token (`REFMD_MCP_TOKEN` or the generated startup token).
-`refmd share mcp --http` supports the exact same flags for a single guest share
-link.
+Then register `https://mcp.example.com/mcp` as a Custom Connector and approve
+the browser prompt with the operator's server token (`REFMD_MCP_TOKEN` or the
+generated startup token); see section 7 for the OAuth 2.1 endpoints.
 
-The server writes only protocol messages to standard output, and diagnostics
-to standard error. It exits when standard input ends. For guest access to an
-end-to-end encrypted share link without an account, `refmd share mcp` runs a
-separate guest MCP server (`refmd-share`, URI scheme `refmd-share://document/{id}`).
+In stdio mode, the server writes only protocol messages to standard output and
+diagnostics to standard error, exiting when standard input ends. For guest
+access to a single end-to-end encrypted share link without an account,
+`refmd share mcp` (also supporting `--http`) runs a guest MCP server
+(`refmd-share`, URI scheme `refmd-share://document/{id}`) offering
+`list_documents`, `read_document`, `list_comments`, plus `add_comment` (on
+comment/edit links) and `edit_document` / `replace_document` (on edit links).
 
 ## 2. Tools
 
@@ -103,49 +93,63 @@ separate guest MCP server (`refmd-share`, URI scheme `refmd-share://document/{id
 | --- | --- | --- |
 | `list_workspaces` | | Lists the visible workspaces. |
 | `list_documents` | | Lists the documents and folders of a workspace or folder, or of every visible workspace, with their paths and URIs. `recursive` (default true) includes folders' contents, and `limit` (default 500) bounds the result. |
-| `search_documents` | | Searches titles and text for a word or phrase, ignoring case, and returns matching documents with an excerpt. |
-| `read_document` | | Returns a document's text. |
-| `create_document` | Yes | Creates a Markdown document at a path that does not exist yet; `create_folders` creates missing folders. |
-| `edit_document` | Yes | Applies edits, each replacing `old_text`, which must occur exactly once, with `new_text`. Either every edit applies or none does. |
+| `search_documents` | | Searches titles, text, tags, folders, frontmatter properties, dates, and `/regex/` patterns, returning matching documents with excerpts. |
+| `read_document` | | Returns a document's metadata and text. |
+| `create_document` | Yes | Creates a document at a new path (`type` defaults to `markdown`, or a plugin document type such as `org.refmd.bases/base`); `create_folders` creates missing folders. |
+| `edit_document` | Yes | Applies edits, each replacing `old_text` (must occur once) with `new_text`. Either every edit applies or none does. |
 | `replace_document` | Yes | Replaces a document's whole text, after the user confirms it. |
 | `create_folder` | Yes | Creates a folder. |
 | `move_item` | Yes | Moves a document or folder into a folder of the same workspace, or to its top level. |
 | `rename_item` | Yes | Gives a document or folder a new title. |
-| `trash_item` | Yes | Moves a document or folder, with everything in it, to the trash, from which the user can restore it, after the user confirms it. |
+| `trash_item` | Yes | Moves a document or folder, with everything in it, to the trash, after the user confirms it. |
+| `list_trash` | | Lists trashed documents and folders in a workspace or across visible workspaces. |
+| `restore_from_trash` | Yes | Restores a trashed document or folder. |
+| `get_tags` | | Lists tags on a document. |
+| `set_tags` | Yes | Replaces a document's tags. |
+| `list_workspace_tags` | | Lists tags and usage counts across visible documents in a workspace. |
+| `list_comments` | | Lists comment threads on a document. |
+| `post_comment` | Yes | Starts a new comment thread or replies to an existing thread (requires `comment`). |
+| `resolve_comment_thread` | Yes | Marks a comment thread resolved or unresolved (requires `comment`). |
+| `list_attachments` | | Lists encrypted attachments on a document. |
+| `get_attachment` | | Returns an attachment's metadata and base64 content. |
+| `add_attachment` | Yes | Encrypts and attaches a base64-encoded file to a document. |
+| `delete_attachment` | Yes | Detaches an attachment from a document and deletes unreferenced local cache chunks, after the user confirms it. |
+| `list_versions` | | Lists saved version history entries of a document. |
+| `get_version_text` | | Reads the text of a past document version. |
+| `restore_version` | Yes | Restores a document's text to a past version, after the user confirms it. |
+| `get_backlinks` | | Lists documents linking to a target document. |
+| `get_workspace_graph` | | Returns nodes and edges of the wiki-link graph for a workspace. |
 
-Each tool declares a JSON Schema for its arguments and annotations that state
-whether it only reads, whether it may overwrite or remove what others see
-(`replace_document`, `trash_item`), and whether repeating it has no further
-effect. Results carry structured content and JSON text; for `read_document`,
-the first text block holds the document's metadata JSON, the second text block
-holds the raw document text, and `structuredContent` holds both under
+Each tool declares a JSON Schema for its arguments and annotations stating
+whether it is read-only, destructive (`replace_document`, `trash_item`,
+`delete_attachment`, `restore_version`), or idempotent. Results carry structured
+content and JSON text; for `read_document`, the first text block holds metadata
+JSON, the second holds raw text, and `structuredContent` holds both under
 `{"document": ..., "text": ...}`. When connected, `read_document`,
-`create_document`, `edit_document`, and `replace_document` also advertise live
+`create_document`, `edit_document`, and `replace_document` advertise live
 presence on the active document.
 
-A tool that cannot do what it was asked, for example because a path does not
-exist or `old_text` is ambiguous, returns a result with `isError` set and a
-message that says how to correct the call. Edits to a document are merged with
-concurrent edits by others; `edit_document` changes only the edited parts,
-while `replace_document` overwrites concurrent edits to the parts it replaces.
+A tool that cannot do what it was asked (for example, missing path or ambiguous
+`old_text`) returns `isError: true` with an actionable message. `edit_document`
+merges with concurrent edits; `replace_document` overwrites concurrent edits in
+the replaced range. No tool purges documents permanently: `trash_item` moves to
+the trash, which the user empties.
 
-No tool deletes permanently: `trash_item` moves to the trash, which the user
-empties.
+`replace_document`, `trash_item`, `delete_attachment`, and `restore_version`
+require user confirmation for each call:
 
-`replace_document` and `trash_item` need the user's confirmation of each call,
-which names the document or folder:
+- Over stdio, a client supporting MCP form-mode elicitation is asked directly
+  (via `input_required` in revision 2026-07-28, valid once for ten minutes for
+  identical arguments; or `elicitation/create` in earlier revisions).
+- Over `--http` (where legacy server-to-client `elicitation/create` callbacks
+  are unavailable), or with clients lacking elicitation, the call fails with a
+  message asking the model to confirm with the user and retry with
+  `confirm: true`.
 
-- A client that can ask the user (MCP elicitation in form mode) is asked to,
-  and the change is made only if the user accepts. With revision 2026-07-28 the
-  call returns an `input_required` result that the client retries with the
-  user's answer; the request state it carries is valid once, for ten minutes,
-  and for the same arguments only. With earlier revisions the server sends an
-  `elicitation/create` request during the call, if the client declared
-  elicitation in its `initialize` request.
-- Otherwise the call fails with a message that asks the model to ask the user
-  and to call again with `confirm: true`. This relies on the model and the AI
-  tool's own confirmation of tool calls, so prefer clients that support
-  elicitation.
+### Prompts
+
+The server exposes three prompt templates via `prompts/list` and `prompts/get`:
+`summarize-document`, `review-comments`, and `search-notes`.
 
 ## 3. Referring to Documents
 
@@ -176,25 +180,24 @@ options, and by the account's role:
 
 - **A device with limited access** (a restricted device;
   [Key Hierarchy](crypto/key-hierarchy.md), section 2.4) holds a certificate
-  that names its workspaces, or single documents, and its permissions there. It
-  receives the keys of those workspaces only, so it cannot decrypt anything
-  else, and the server offers only the workspaces and documents of the
-  certificate. It changes documents only where the certificate grants `edit`,
-  and moves to the trash only where it grants `delete`; with neither, the
-  server offers only the reading tools.
+  naming its workspaces (or single documents) and permissions (`comment`,
+  `edit`, `delete`). It receives only those workspaces' keys, so it cannot
+  decrypt anything else. Tools are filtered to the permissions granted by the
+  certificate (reading tools only when none of `comment`, `edit`, or `delete`
+  are granted).
 - **A device with full access** holds the keys of every workspace of the
   account. The options below limit what the server offers, not what the device
   can decrypt. When the server runs as such a device, it says so on standard
   error.
 - `--workspace` limits the visible workspaces further, and `--read-only`
-  removes the tools that change workspaces; calling one fails as an unknown
-  tool.
+  removes all mutating tools; calling one fails as an unknown tool.
 - In each workspace, the account's role must hold `automation` for **any**
   MCP operation (including listing workspaces, listing/searching/reading
-  documents, and reading resources); workspaces where the account lacks
-  `automation` are hidden as nonexistent. Changes additionally require `edit`
-  for creating, changing, moving, and renaming, and `delete` for moving to the
-  trash ([Authorization](security/authorization.md), section 2).
+  documents, and reading resources); workspaces lacking `automation` are hidden
+  as nonexistent. Mutations additionally require `comment` for posting or
+  resolving comments, `edit` for creating, editing, tagging, attaching,
+  restoring, moving, or renaming, and `delete` for moving items to the trash
+  ([Authorization](security/authorization.md), section 2).
 
 Workspaces and documents outside these bounds are reported as not existing,
 in the same way as names that exist nowhere.
@@ -202,9 +205,10 @@ in the same way as names that exist nowhere.
 **Share links.** Anyone holding a share link reads the document or folder it
 names and everything beneath it ([Authorization](security/authorization.md)).
 A model that was tricked by text in a document could copy private content into
-such a place. Without `--allow-shared`, the server therefore refuses to create
-documents or folders in a folder that an active share link covers, to move
-items into one, and to edit, replace, or rename an item that one covers; the
+such a place. Without `--allow-shared`, the server therefore refuses mutations
+that affect items or folders covered by an active share link (creating, moving
+into, editing, replacing, renaming, setting tags, posting/resolving comments,
+adding/deleting attachments, restoring versions, or restoring from trash); the
 result tells the model to leave the change to the user. Results describe a
 covered item with `share_link`: `view`, `comment`, or `edit`, the level of the
 most permissive link that covers it.
@@ -219,25 +223,32 @@ kept on the device, sent later, and the result carries a warning.
 ## 7. Protocol
 
 - **Transport:** standard input and output (one JSON-RPC 2.0 message per line),
-  or MCP Streamable HTTP (`POST /mcp`, `DELETE /mcp`) with `--http`, plus
-  OAuth 2.1 (`PKCE S256` + RFC 9728 / RFC 8414 / RFC 7591).
+  or MCP Streamable HTTP (`POST /mcp`, `DELETE /mcp`, `OPTIONS *`, `GET /mcp`
+  returning `405`) with `--http`. When authentication is enabled, the HTTP
+  server also exposes RFC 9728 (`GET /.well-known/oauth-protected-resource` and
+  `/.well-known/oauth-protected-resource/mcp`), RFC 8414
+  (`GET /.well-known/oauth-authorization-server` and
+  `/.well-known/openid-configuration`), RFC 7591 dynamic client registration
+  (`POST /oauth/register`), and OAuth 2.1 PKCE `S256` (`GET`/`POST /oauth/authorize`,
+  `POST /oauth/token`).
 - **Revisions:** 2026-07-28, with the protocol version and client capabilities
   in each request's `_meta`, and `server/discover`. Earlier revisions
   (2025-11-25, 2025-06-18, 2025-03-26, and 2024-11-05) are served after an
   `initialize` request, which selects the requested revision if it is one of
   these and 2025-11-25 otherwise.
-- **Capabilities:** tools and resources. The server sends no notifications and
-  does not support subscriptions, prompts, or completion. It uses the client's
-  elicitation capability, in form mode, to ask for confirmations (section 2):
-  through `input_required` results in revision 2026-07-28, and through
-  `elicitation/create` requests in earlier revisions. Responses that arrive
-  after the server stopped waiting for them are ignored.
+- **Capabilities:** `tools`, `resources` (with `subscribe: true`, up to 1,000
+  subscriptions via `resources/subscribe` and `resources/unsubscribe`), and
+  `prompts` (`prompts/list`, `prompts/get`). Completion is not supported. Over
+  stdio, mutations to subscribed resources emit `notifications/resources/updated`,
+  and confirmations use form-mode elicitation (`input_required` in 2026-07-28;
+  `elicitation/create` in earlier revisions). Over `--http`, server-initiated
+  SSE notifications and legacy `elicitation/create` callbacks are not sent.
 - **Errors:** unknown methods return `-32601`, unknown tools and malformed
   parameters `-32602`, unsupported protocol versions `-32022` with the
   supported versions, and resources that do not exist `-32602` with the URI.
-- **Caching:** in revision 2026-07-28, the discovery result and the lists of
-  tools and resource templates may be reused for an hour; lists and contents of
-  resources are immediately stale.
+- **Caching:** in revision 2026-07-28, `server/discover`, `tools/list`,
+  `resources/templates/list`, and `prompts/list` carry a 1-hour public TTL;
+  resource lists and contents are immediately stale.
 - **Pagination:** `resources/list` returns up to 1,000 resources per page.
 
 ## 8. Security
@@ -248,9 +259,10 @@ kept on the device, sent later, and the result carries a warning.
   server with `--workspace` and `--read-only` to what the tool needs.
 - Documents may contain text written by others, including instructions aimed
   at the AI tool. Keep the AI tool's confirmation of tool calls enabled for
-  tools that change workspaces. The server asks the user before replacing
-  text or moving to the trash, and refuses changes that share links would
-  expose unless `--allow-shared` is given (sections 2 and 5).
+  tools that change workspaces. The server asks the user before replacing text,
+  moving items to the trash, deleting attachments, or restoring past versions,
+  and refuses changes that share links would expose unless `--allow-shared` is
+  given (sections 2 and 5).
 - Give the AI tool a device with limited access (section 1), so that a
   compromised tool or server process can reach only the workspaces of that
   device's certificate. A device's access is revoked from another device of

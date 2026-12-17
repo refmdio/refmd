@@ -7,8 +7,9 @@ WCAG 2.2 at levels A and AA, as requirement 2.5 of
 - the **desktop client**, built with GPUI and GPUI Kit, which exposes its
   interface to platform assistive technology through AccessKit;
 - the **web client**, the same interface drawn into a canvas in the browser;
-- the **server pages**, HTML pages the server renders: sign-in, the login
-  code, the consent to a client, and the error pages.
+- the **server pages**, HTML pages the server renders: sign-in, registration,
+  password sign-in/reset, login code, OAuth consent, error pages, and published
+  document/site pages.
 
 For the desktop client, WCAG is applied to software as WCAG2ICT describes:
 the window takes the place of a page.
@@ -24,7 +25,8 @@ the window takes the place of a page.
     can be used with the keyboard alone, and focus returns after a dialog;
   - text and controls have enough contrast in the light and dark themes;
   - controls are at least 24 by 24 pixels, and at 320 and 640 pixels wide
-    and with text at twice its size, no control leaves the window.
+    (including the mobile shell's navigation tabs, ribbon, and drawers) and
+    with text at twice its size, no control leaves the window.
 - **The web client** was loaded in headless Chromium (WebGL rendering), at
   1280 by 800, at 320 CSS pixels wide, and at 200 % zoom, and its
   accessibility tree was read with the Chrome DevTools Protocol
@@ -81,7 +83,7 @@ Pass, Fail, N/A (not applicable), or NV (not verified).
 | 1.4.13 Content on Hover or Focus | NV: GPUI Kit tooltips dismiss on press; a preview of a linked document stays while the pointer is on the link or the preview, and closes on Escape, as a test checks | NV | N/A |
 | 2.1.1 Keyboard | Pass: every function, including the sidebar's trees, panes, and sizes (4.1) | Pass for the same interface | Pass |
 | 2.1.2 No Keyboard Trap | Pass: Escape leaves the text | Pass | Pass |
-| 2.1.4 Character Key Shortcuts | Pass: shortcuts need a modifier | Pass | N/A |
+| 2.1.4 Character Key Shortcuts | Pass: default shortcuts require a modifier; optional WASI Neovim mode is opt-in and toggleable | Pass | N/A |
 | 2.2.1 Timing Adjustable | NV: notifications hide after a few seconds; they are also announced | NV | Pass |
 | 2.2.2 Pause, Stop, Hide | Pass | Pass | Pass |
 | 2.3.1 Three Flashes | Pass | Pass | Pass |
@@ -138,105 +140,25 @@ assistive technology (3.1.1), and how long notifications stay (2.2.1).
 
 ### 4.1 Orca on Linux
 
-The release build ran under Xvfb with the Openbox window manager,
-at-spi2-core 2.62, and Orca 51.2, whose speech was taken from its debug
-log. An AT-SPI client read the tree that AccessKit exposes, with roles,
-names, states, text, caret, and selection, and logged focus, text, caret,
-selection, name, and announcement events. Keys were sent to the window,
-and each step was compared with what Orca said.
+A release build was evaluated under Xvfb/Openbox with `at-spi2-core 2.62`,
+Orca 51.2, and an AT-SPI tree/event listener from sign-in through editing,
+enrollment prompts, and live-region announcements. Since that run, the
+workbench layout was redesigned (workspace switcher menu, page-based settings/
+members/audit/trash/transfers dialogs, Share popover with Links and Publishing
+tabs, inline file-tree renaming); those updated surfaces are covered by the
+automated AccessKit tests of section 1 and remain queued for a live Orca
+re-check (section 7).
 
-The check ran before the workbench took its present layout. Since then the
-workspaces moved from a tree to a menu at the sidebar's foot, a document's
-reading view became one button, the settings and a workspace's members,
-audit log, trash, and transfers became dialogs of pages, sharing became a
-popover under its button, with its links and publishing on two tabs, and
-the file tree gained renaming in place. The
-automated checks of section 1 cover these; Orca's reading of them is to be
-checked again (section 7).
+Known upstream GPUI Kit / AccessKit gaps from that check:
 
-What Orca read:
+- Form field labels are not wired automatically to their inputs (RefMD names
+  each input explicitly).
+- Dialogs are named only by plain-text titles (RefMD uses plain-text titles).
+- `Ctrl+Right` word boundary announcements depend on AccessKit's text support.
 
-- Sign-in: each step as it appears, with focus on its main control: "Sign
-  in to RefMD. Your notes are encrypted on this device. …", "Server entry
-  http://127.0.0.1:4473"; "Continue in your browser. …", "Open the sign-in
-  page again button"; "Set up your account. …", "Create account button";
-  "Save your recovery key. …", then the recovery key itself with "Recovery
-  key"; the check box with its state ("checked"); and the language and
-  appearance choices as toggle buttons with their pressed state ("System
-  toggle button pressed").
-- The workbench: focus on the search field when it opens without a
-  document; the window title with the open document ("Plan — RefMD"); the
-  sidebar's trees, "Workspaces tree" and the documents, read row by row as
-  Up, Down, Home, and End move ("Plan", "Notes"), with Enter opening the
-  row; the tabs as page tabs with their selected state; and the view modes
-  as toggle buttons ("Source toggle button pressed").
-- Dialogs and sheets: "New workspace dialog", then the focused field,
-  "Workspace name entry", and afterwards the new workspace in its tree
-  ("Team"); a sheet as a dialog with its content ("Notifications dialog No
-  unread notifications. …"), and Escape returning focus to the button that
-  opened it.
-- A new device asking to join: on the existing device, without any action,
-  the prompt came to the front and Orca read "A new device wants to join
-  your account dialog The new device calls itself “RefMD on Linux”, …",
-  then "Full access toggle button pressed". Its emoji are a group named by
-  the seven names in order ("Elephant, Trophy, Cake, Moon, Banana, Anchor,
-  Hourglass"). Approving closed the prompt and returned focus to the
-  workbench. A second request, from a device that asked again after
-  another gave up, did not prompt until the first expired; the prompt now
-  shows the newest request at once.
-- Text: each typed character, the line on Up and Down, the character on
-  Left, Right, and Home, "blank" at the end of a line, "entire document
-  selected" for Select All, the selected text and "selected" for Shift with
-  arrows, and "Text unselected." when the selection ends. Escape leaves
-  the text for the title field.
-- Live regions: "Synced" when the connection was ready, and "Offline.
-  Changes are saved on this device and sent when the connection returns."
-  when it was lost, each once.
-
-Fixed after the check: the recovery key was missing from the tree and is
-now reached with Tab; the sign-in titles were not headings; the server
-field was named by its placeholder; the steps of signing in were neither
-announced nor given focus; the sidebar's trees, GPUI Kit's sidebar menus,
-had no name and took no keyboard focus, and are now trees of the
-client's own; sheets had no role or name and kept focus on themselves,
-and their content is now a dialog named by the sheet's title that takes
-focus; dialogs with composed titles, the new device prompt among them,
-were announced as "dialog" alone and are now named by their titles; focus
-fell back to the window after dialogs and when it had nowhere to return,
-and now lands on a control; the connection status was read twice, and an
-empty status preceded the first notification; buttons that mark a choice
-did not report their state; the window title kept a document's old name;
-and the theme address field was named by its placeholder.
-
-Fixed after the re-check, and checked by tests rather than again with
-Orca: the prompt's emoji, which no key reached and of which only the first
-was a node, are a Tab stop that takes focus when the prompt opens, named
-by the seven names and described by what to do with them, and each emoji
-is named; a new device's screen, on the desktop and the web, has a
-level-one heading, moves focus to its main control as its request
-progresses (the recovery key while it waits, the emoji, asking again),
-and announces its waiting status.
-
-Found and not fixed:
-
-- A form field's label is not passed to its input; the client names each
-  input itself. This is GPUI Kit's form field.
-- A dialog is named only by a plain-text title. This is GPUI Kit's
-  dialog; the client's titles are plain text.
-- Ctrl+Right read a space rather than the word reached: word boundaries
-  come from AccessKit's text support.
-
-Attached files were not checked with Orca, since the container had no file
-chooser to attach one; the tests check that a file's card is a group named
-by the file, that its actions name the file ("Save as… notes.txt"), and
-that the question before saving it is a dialog named by its title.
-
-Not checked with Orca: notifications as they arrive, the members, share,
-history, and plugin panels, the comments in the sidebar (their cards,
-the box a comment is written in, and the menu of one's own comment, whose
-names and roles the tests check), the suggestions after `[[` and `@`
-(chosen with Enter and closed with Escape in the tests), the command palette, the Japanese
-interface, braille output, and Orca on Wayland.
+Not yet verified with Orca: live incoming notifications, members/share/history/
+plugin panels, sidebar comments, `[[` / `@` suggestion popovers, command
+palette, Japanese UI, braille output, and Orca on Wayland.
 
 ## 5. Web Client
 
@@ -247,7 +169,7 @@ fields, headings, and every other part of the interface are absent, so a
 screen reader cannot perceive or operate the client, though it draws and
 responds to the keyboard and pointer like the desktop client.
 
-The cause is in GPUI's web platform (`gpui-fast-web` 0.1.22). GPUI builds the
+The cause is in GPUI's web platform (`gpui-fast-web` 0.1.23). GPUI builds the
 same AccessKit tree as on the desktop and hands it to the platform window
 through `PlatformWindow::a11y_init` and `a11y_tree_update`. The web window
 does not implement either, so the tree is dropped. What is missing:
@@ -296,7 +218,11 @@ The pages also pass:
 - user text spacing, with nothing clipped;
 - a 3-pixel focus outline on every control reached with Tab.
 
-The publication pages were not evaluated.
+Published HTML pages (`lib/refmd_web/controllers/publication_html.ex`) include
+a skip link (`#main-content`), `<main tabindex="-1">`, `<nav aria-label>`,
+`:focus-visible` outlines, and light/dark themes, but have not yet undergone a
+full Chromium audit (note that site index pages and publications without an
+explicit `language` currently emit `lang="und"`).
 
 ## 7. Remaining Work
 

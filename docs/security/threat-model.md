@@ -9,13 +9,14 @@ this document lists as not protected.
 
 ### 1.1 Components
 
-- **Client.** The native desktop application or the web application running in
-  a browser. Clients perform all encryption, decryption, signing, and
-  signature verification of protected content.
-- **Server.** Stores encrypted content and encrypted key material, relays
-  changes between clients, enforces access control and resource limits, and
-  serves the web application. The server never receives plaintext of protected
-  content or the keys that decrypt it.
+- **Client.** The native desktop application, web application, or `refmd`
+  command-line / MCP client. Clients perform all encryption, decryption,
+  signing, and signature verification of protected content.
+- **Server (and federated peers).** Stores encrypted content and encrypted key
+  material, relays changes between clients (and across federated peer servers
+  over ML-DSA-87 signed S2S HTTPS), enforces access control and resource limits,
+  and serves the web application. No server ever receives plaintext of
+  protected content or the keys that decrypt it.
 - **Storage.** The database, object storage, and backups used by the server.
 - **Operator.** Whoever runs the server and its storage, including the owner of
   a self-hosted deployment.
@@ -28,8 +29,9 @@ this document lists as not protected.
   content. As auxiliary session-layer defenses against credential replay and
   cookie exfiltration, native clients bind OAuth sessions with PAR (RFC 9126),
   PKCE S256 (RFC 7636), Issuer Identification (RFC 9207), and DPoP (RFC 9449,
-  using `ML-DSA-87` per RFC 9964 in production and never 256-bit curves), and
-  supporting browsers progressively bind session cookies via W3C DBSC.
+  using `ML-DSA-87` per RFC 9964 in production—with `ES384` solely as an
+  OpenSSL 3.0 dev/CI fallback—and never 256-bit curves), and supporting
+  browsers progressively bind session cookies via W3C DBSC.
   Native clients are RFC 8252 public clients and do not claim FAPI 2.0
   conformance.
 - **Account identity key.** A signing key generated on a client and controlled
@@ -82,8 +84,17 @@ this document lists as not protected.
 - Which principal requests which resource, and when.
 - Sizes and timing of encrypted objects and requests, and network addresses.
 - Which resources are in the trash, and since when.
-- Account authentication data, such as email addresses and credentials.
-- Published documents, which are plaintext by design.
+- Account authentication data, such as email addresses, optional federated
+  handles (`@localpart:server`), home server / peer replication topology, and
+  off-DAG federated invitation metadata.
+- Published documents, custom slugs, site groupings (`publication_sites`),
+  `/sitemap.xml`, RSS feeds, and rendered Open Graph cards, which are plaintext
+  by design.
+- Optional auxiliary routing metadata when enabled: Web Push subscription
+  endpoints/P-256 keys (outside E2EE) and zero-knowledge Git relay target
+  host/port/protocol/timing (ciphertext-only TCP/WebSocket tunnel).
+- Detached attachment encrypted chunks remain on the server until their
+  resource is purged or the workspace is deleted.
 
 ## 2. Adversaries
 
@@ -92,7 +103,7 @@ this document lists as not protected.
 | A1 | Network attacker | Observes, records, modifies, and injects network traffic. |
 | A2 | Storage compromise | Obtains a copy of the database, object storage, or backups. |
 | A3 | Curious operator | Reads everything the server stores and receives while following the protocol. |
-| A4 | Malicious server | Deviates from the protocol: alters, injects, replays, withholds, reorders, or deletes data, and presents different views to different clients. |
+| A4 | Malicious server (or compromised peer server) | Deviates from the protocol: alters, injects, replays, withholds, reorders, or deletes data, and presents different views to different clients or peers. |
 | A5 | Removed principal | A former member, a revoked device, or a guest whose link has been revoked. |
 | A6 | Malicious authorized principal | A member, device, or guest acting against other principals within its own permissions. |
 | A7 | Compromised endpoint | Malware or an attacker with control of an unlocked client device. |
@@ -143,35 +154,30 @@ own; it cannot make the emoji of its request match those of another device's,
 except with a chance of 2<sup>-42</sup> per request, and the server limits the
 requests an account receives (N19).
 
-### C4. Fork and rollback detection — detected
+### C4. Fork, eclipse, and rollback detection — detected
 
 Each client keeps the authorization states and account log states it has
 verified and never moves back to an older one, and every signed structure
-names the states its signer had verified. The server stores the objects of a
-scope in one order, and at most one authorization entry and one account record
-can be accepted at each sequence number. A client therefore detects a fork
-when the server serves it:
+names the states its signer had verified.
 
-- an authorization entry at a sequence number it has already accepted, other
-  than the accepted entry, or an entry at the next sequence number that does
-  not follow the accepted ones;
-- a signed structure whose signer names a state of the workspace other than
-  the one the client accepted, or a resource key version it has already
-  accepted with other keys;
-- an account record at a sequence number it has already accepted, other than
-  the accepted record.
+- **Account logs and legacy v1 workspaces** are strictly linear: at most one
+  account record or v1 authorization entry can be accepted at each sequence
+  number, so serving a conflicting record/entry at an accepted sequence number
+  or a non-extending successor triggers an immediate fork warning.
+- **V2 federated DAG workspaces (`dag_v2`)** allow concurrent authorization
+  entries across independent servers and converge deterministically via state
+  resolution ([Authorization](authorization.md), section 8.1); clients instead
+  detect and warn on stale-branch/eclipse conditions (`federation_warnings`),
+  quarantine poisoned key-chain branches via directed taint propagation, and
+  still detect forks on any account log.
 
-The client then warns the user and, until the user dismisses the warning,
-delivers no keys in that workspace and adds no members to it, and holds the
-changes and requests already queued for it; a fork of an account stops
-additions of and deliveries to that account, and a fork of the user's own
-account stops every delivery, including account secrets to a new device, and
-holds everything the client would send. Dismissing the warning means trusting
-the history the server currently shows. A malicious server that presents diverging views is detected once
-objects of one view reach a client holding the other. The protocol does not
-prevent such divergence, does not detect a server that only withholds newer
-objects, and does not guarantee freshness to a client that has never verified
-any state of the workspace (N12).
+While a fork warning is active and undismissed, the client delivers no keys in
+the affected workspace, adds no members to it, and holds queued changes and
+requests; a fork of the user's own account halts every delivery and outbound
+submission. Dismissing the warning means trusting the history the server
+currently shows. The protocol does not prevent divergence, does not detect a
+server that only withholds newer objects, and does not guarantee freshness to a
+client that has never verified any state of the workspace (N12).
 
 ### C5. Secrecy after removal — prevented
 
@@ -272,15 +278,21 @@ plugins, so the clients treat what they contain as untrusted:
 
 When decentralized synchronization is enabled across independent servers:
 
-- **Cryptographic server authentication.** Every server-to-server request is
-  signed with the origin server's ML-DSA-87 key (`/_refmd/key/v1/server`),
+- **Cryptographic server authentication & peer controls.** Every
+  server-to-server request is signed with the origin server's ML-DSA-87 key
+  (`/_refmd/key/v1/server`, TOFU-pinned with signed `KeyRotationAttestation`),
   verified against canonical request bindings and a bounded replay nonce cache.
-  Peer servers validate signed DAG entries with the same Rust core as clients
-  and never receive workspace keys or plaintext (C1, C2).
-- **SSRF protection.** Outbound server discovery, key fetches, and replication
-  resolve DNS and refuse loopback, link-local, RFC 1918 / RFC 6598 / ULA, and
-  other non-public IP ranges unless explicitly exempted by
-  `REFMD_FEDERATION_ALLOWED_CIDRS`.
+  Peer discovery allows at most single-hop `.well-known/refmd/server`
+  delegation, operators enforce static allowlist/denylist plus the dynamic
+  database-backed federation blocklist (`Refmd.Federation.Blocklist`), pending
+  invites are capped (200/user, 10/origin), and peers validate DAG entries with
+  the shared Rust core without ever receiving workspace keys or plaintext
+  (C1, C2).
+- **SSRF protection.** Outbound federation, Web Push subscription validation,
+  and the zero-knowledge Git relay (using single-use tokens, strict origin
+  checks, and allowed ports/hosts) resolve DNS and refuse loopback, link-local,
+  RFC 1918 / RFC 6598 / ULA, and other non-public IP ranges unless explicitly
+  exempted (`REFMD_FEDERATION_ALLOWED_CIDRS` for federation).
 - **Opt-in handles and enumeration controls.** Accounts have no external handle
   by default and cannot be queried from other servers until the user explicitly
   registers one. Live handle availability checks
@@ -363,14 +375,18 @@ When decentralized synchronization is enabled across independent servers:
   exit in full-screen mode), and floating popovers are size-clamped and
   stripped of arbitrary positioning. Installing a
   plugin remains the user's decision to trust its publisher.
-- **N21. Session-layer binding vs. compromised endpoints.** DPoP sender
+- **N21. Session-layer binding & auxiliary transports.** DPoP sender
   constraints (RFC 9449) and browser DBSC reduce the utility of exfiltrated
   bearer tokens or session cookies moved to another host, and are auxiliary
   controls over service access. They do not protect against an attacker who
-  executes code directly on the signed-in device (N1), nor do they alter the
+  executes code directly on the signed-in device (N3), nor do they alter the
   end-to-end encryption boundary: browsers without DBSC continue using
-  standard session cookies, and DBSC's browser-managed keys (`ES384`/`ES256`/
-  `RS256`) are outside the post-quantum E2EE claims (C7).
+  standard session cookies, and DBSC browser keys (`ES384`/`ES256`/`RS256`) and
+  Web Push subscription keys (P-256) are outside the post-quantum E2EE claims
+  (C7). Likewise, exposing `refmd mcp --http` / `refmd share mcp --http`
+  locally or behind `--public-url` transfers decrypted plaintext from the
+  operator's device to the authenticated MCP client (N4, N10); use a
+  restricted device and keep Bearer/OAuth approval tokens secret.
 
 ## 5. Assumptions
 
