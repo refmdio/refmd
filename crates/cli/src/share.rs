@@ -80,8 +80,12 @@ pub enum ShareCommand {
         #[arg(long)]
         thread: Option<String>,
     },
-    /// Serves this share link's documents over Model Context Protocol (stdio).
-    Mcp,
+    /// Serves this share link's documents over Model Context Protocol (stdio,
+    /// or Streamable HTTP with `--http`).
+    Mcp {
+        #[command(flatten)]
+        http: crate::mcp::http::HttpTransportArgs,
+    },
 }
 
 pub fn run(
@@ -141,8 +145,12 @@ pub fn run(
             &text,
             thread.as_deref(),
         ),
-        ShareCommand::Mcp => {
-            crate::mcp::share::serve(&mut session, timeout)?;
+        ShareCommand::Mcp { http } => {
+            if let Some(http_config) = http.into_config("guest share link".to_owned()) {
+                crate::mcp::http::serve_share(&mut session, timeout, &http_config)?;
+            } else {
+                crate::mcp::share::serve(&mut session, timeout)?;
+            }
             Ok(Report {
                 silent: true,
                 ..Report::default()

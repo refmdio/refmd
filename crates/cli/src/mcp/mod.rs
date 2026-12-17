@@ -6,7 +6,9 @@
 //! handshake. Messages are JSON-RPC 2.0, one per line.
 
 pub mod access;
+pub mod http;
 pub mod items;
+mod oauth;
 pub mod share;
 pub mod tools;
 
@@ -154,6 +156,29 @@ impl<R: BufRead, W: Write> Client for Connection<R, W> {
     }
 }
 
+/// A no-op client used by HTTP requests where interactive server-to-client
+/// JSON-RPC elicitation callbacks are not available; destructive tools fall
+/// back to the MCP confirmation flow (`input_required` / `confirm: true`).
+struct HttpClient;
+
+impl Client for HttpClient {
+    fn request(&mut self, _method: &str, _params: Value) -> Option<Value> {
+        None
+    }
+
+    fn notify(&mut self, _method: &str, _params: Value) {}
+}
+
+/// Per-session state swapped onto [`Server`] when serving multiple Streamable
+/// HTTP sessions concurrently.
+#[derive(Default)]
+pub(crate) struct SessionState {
+    legacy: Option<&'static str>,
+    legacy_elicitation: bool,
+    pending: BTreeMap<String, Pending>,
+    subscriptions: BTreeSet<String>,
+}
+
 /// The outcome of asking for the user's confirmation.
 enum Confirmation {
     Given,
@@ -255,6 +280,27 @@ impl<'a> Server<'a> {
         Ok(())
     }
 
+    /// Swaps per-session protocol state into this server, returning the previous
+    /// session's state.
+    pub(crate) fn swap_session(&mut self, state: &mut SessionState) {
+        std::mem::swap(&mut self.legacy, &mut state.legacy);
+        std::mem::swap(&mut self.legacy_elicitation, &mut state.legacy_elicitation);
+        std::mem::swap(&mut self.pending, &mut state.pending);
+        std::mem::swap(&mut self.subscriptions, &mut state.subscriptions);
+    }
+
+    /// Returns the protocol version active for the currently loaded session.
+    pub(crate) fn negotiated_version(&self) -> &'static str {
+        self.legacy.unwrap_or(MODERN)
+    }
+
+    /// Handles one parsed JSON-RPC message without interactive server-to-client
+    /// requests (used by Streamable HTTP transport).
+    pub(crate) fn handle_value(&mut self, message: Value) -> Option<Value> {
+        let mut client = HttpClient;
+        self.handle_parsed(message, &mut client)
+    }
+
     /// Handles one message and returns the reply, if it needs one.
     fn handle(&mut self, line: &str, client: &mut dyn Client) -> Option<Value> {
         let message: Value = match serde_json::from_str(line) {
@@ -266,6 +312,10 @@ impl<'a> Server<'a> {
                 ));
             }
         };
+        self.handle_parsed(message, client)
+    }
+
+    fn handle_parsed(&mut self, message: Value, client: &mut dyn Client) -> Option<Value> {
         let Value::Object(message) = message else {
             return Some(error_reply(
                 Value::Null,

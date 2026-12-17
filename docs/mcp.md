@@ -2,10 +2,11 @@
 
 `refmd mcp` lets AI tools work with the user's RefMD documents through the
 [Model Context Protocol](https://modelcontextprotocol.io/specification/2026-07-28)
-(MCP). It is part of the [command-line client](cli.md): the AI tool starts it
-as a subprocess and exchanges messages with it over standard input and output.
-Documents are decrypted on the user's device, and changes are encrypted there
-and synchronized like any other change.
+(MCP). It is part of the [command-line client](cli.md): AI tools can either
+start it as a subprocess over standard input and output, or connect to it over
+**Streamable HTTP** (`refmd mcp --http`) with Bearer or OAuth 2.1 authentication.
+Documents are always decrypted locally on the user's device, and changes are
+encrypted there and synchronized like any other change.
 
 ## 1. Setup
 
@@ -53,7 +54,43 @@ tools accept a configuration like this:
 | `--allow-shared` | Allows changes that share links expose (section 5). |
 | `--full-device` | Runs on a device with full access to the account, serving all its workspaces. |
 | `--name NAME` | Display name advertised on live presence cursors while reading or editing documents (`REFMD_MCP_NAME`; defaults to the MCP client's `clientInfo.name` or `"AI Agent"`). |
+| `--http [ADDR]` | Serves MCP Streamable HTTP at `/mcp` instead of stdio (defaults to `127.0.0.1:8787`). |
+| `--token SECRET` | Static Bearer token and OAuth approval secret (`REFMD_MCP_TOKEN`; auto-generated at startup when omitted). |
+| `--no-auth` | Disables authentication on loopback `--http` bindings (refused on non-loopback addresses or with `--public-url`). |
+| `--public-url URL` | External HTTPS origin (`REFMD_MCP_PUBLIC_URL`, e.g. `https://mcp.example.com`) advertised in OAuth 2.1 metadata when exposed behind a reverse proxy or tunnel for remote Custom Connectors (Meta Muse, Claude, ChatGPT). |
+| `--allow-origin ORIGIN` | Additional allowed browser `Origin` headers for `--http`; may be repeated. |
 | `--server`, `--data-dir`, `--timeout` | As for every `refmd` command. |
+
+### Streamable HTTP and Remote Connectors (Meta Muse, Claude, ChatGPT)
+
+To connect a Streamable HTTP client locally (for example, Muse Code or Cursor):
+
+```sh
+refmd --data-dir ~/.local/share/refmd-mcp mcp --http 127.0.0.1:8787
+```
+
+It prints a generated Bearer token and serves `/mcp` over Streamable HTTP with
+strict `Origin` validation and per-session `MCP-Session-Id` tracking.
+
+To connect a remote AI Custom Connector that uses OAuth 2.1 (Meta Muse, Claude,
+ChatGPT) while keeping RefMD's server zero-knowledge, run `refmd mcp --http`
+on your own machine or trusted host behind an HTTPS tunnel or reverse proxy
+(such as Tailscale Funnel, Cloudflare Tunnel, or Caddy):
+
+```sh
+refmd --data-dir ~/.local/share/refmd-mcp mcp \
+  --http 127.0.0.1:8787 \
+  --public-url https://mcp.example.com
+```
+
+Then register `https://mcp.example.com/mcp` as a Custom Connector. The server
+exposes RFC 9728 (`/.well-known/oauth-protected-resource`), RFC 8414
+(`/.well-known/oauth-authorization-server`), RFC 7591 dynamic client
+registration (`/oauth/register`), and OAuth 2.1 PKCE `S256` (`/oauth/authorize`
+and `/oauth/token`). Approving a client on `/oauth/authorize` requires entering
+the operator's server token (`REFMD_MCP_TOKEN` or the generated startup token).
+`refmd share mcp --http` supports the exact same flags for a single guest share
+link.
 
 The server writes only protocol messages to standard output, and diagnostics
 to standard error. It exits when standard input ends. For guest access to an
@@ -181,7 +218,9 @@ kept on the device, sent later, and the result carries a warning.
 
 ## 7. Protocol
 
-- **Transport:** standard input and output, one JSON-RPC 2.0 message per line.
+- **Transport:** standard input and output (one JSON-RPC 2.0 message per line),
+  or MCP Streamable HTTP (`POST /mcp`, `DELETE /mcp`) with `--http`, plus
+  OAuth 2.1 (`PKCE S256` + RFC 9728 / RFC 8414 / RFC 7591).
 - **Revisions:** 2026-07-28, with the protocol version and client capabilities
   in each request's `_meta`, and `server/discover`. Earlier revisions
   (2025-11-25, 2025-06-18, 2025-03-26, and 2024-11-05) are served after an

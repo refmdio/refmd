@@ -192,7 +192,8 @@ pub(crate) enum Command {
         change: Change,
     },
     /// Serves the account's documents to AI tools as a Model Context
-    /// Protocol server over standard input and output.
+    /// Protocol server over standard input and output, or over Streamable HTTP
+    /// with `--http`.
     Mcp {
         /// Offers only the tools that read.
         #[arg(long)]
@@ -217,6 +218,8 @@ pub(crate) enum Command {
         /// reads or edits documents (defaults to the MCP client name or "AI Agent").
         #[arg(long, env = "REFMD_MCP_NAME")]
         name: Option<String>,
+        #[command(flatten)]
+        http: crate::mcp::http::HttpTransportArgs,
     },
     /// Publishes a document as a public web page, as plaintext.
     Publish {

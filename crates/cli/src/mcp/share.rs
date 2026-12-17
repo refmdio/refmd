@@ -46,26 +46,37 @@ pub fn serve(session: &mut GuestLinkSession, timeout: Duration) -> Result<(), Cl
                 continue;
             }
         };
-        let Some(id) = message.get("id").cloned() else {
-            // Notification; no response.
+        let Some(response) = handle_value(session, timeout, message) else {
             continue;
-        };
-        let method = message
-            .get("method")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        let params = message.get("params").cloned().unwrap_or(Value::Null);
-        let response = match handle_request(session, timeout, method, &params) {
-            Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
-            Err((code, msg)) => json!({
-                "jsonrpc": "2.0",
-                "id": id,
-                "error": { "code": code, "message": msg }
-            }),
         };
         connection.send(&response)?;
     }
     Ok(())
+}
+
+/// Handles one parsed JSON-RPC message against a guest share-link session.
+pub(crate) fn handle_value(
+    session: &mut GuestLinkSession,
+    timeout: Duration,
+    message: Value,
+) -> Option<Value> {
+    let Some(id) = message.get("id").cloned() else {
+        // Notification; no response.
+        return None;
+    };
+    let method = message
+        .get("method")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let params = message.get("params").cloned().unwrap_or(Value::Null);
+    Some(match handle_request(session, timeout, method, &params) {
+        Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
+        Err((code, msg)) => json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "error": { "code": code, "message": msg }
+        }),
+    })
 }
 
 fn negotiate_version(requested: Option<&str>) -> &'static str {

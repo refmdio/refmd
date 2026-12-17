@@ -667,6 +667,7 @@ fn run(cli: Cli) -> Result<Report, CliError> {
             allow_shared,
             full_device,
             name,
+            http,
         } => serve_mcp(
             &context,
             &McpOptions {
@@ -676,6 +677,7 @@ fn run(cli: Cli) -> Result<Report, CliError> {
                 allow_shared,
                 full_device,
                 name,
+                http,
             },
         ),
     }
@@ -724,12 +726,22 @@ fn serve_mcp(context: &Context, options: &McpOptions) -> Result<Report, CliError
     if !access.is_restricted() {
         eprintln!("refmd: serving every workspace of the account from a device with full access");
     }
-    eprintln!(
-        "refmd: serving the Model Context Protocol on standard input and output as a {device}"
-    );
-    let stdin = std::io::stdin().lock();
-    let stdout = std::io::stdout().lock();
-    mcp::Server::new_with_name(&mut *remote, access, options.name.clone()).serve(stdin, stdout)?;
+    let scope_summary = if options.read_only {
+        format!("{device} (read-only)")
+    } else {
+        device.to_owned()
+    };
+    let mut server = mcp::Server::new_with_name(&mut *remote, access, options.name.clone());
+    if let Some(http_config) = options.http.clone().into_config(scope_summary) {
+        mcp::http::serve_account(&mut server, &http_config)?;
+    } else {
+        eprintln!(
+            "refmd: serving the Model Context Protocol on standard input and output as a {device}"
+        );
+        let stdin = std::io::stdin().lock();
+        let stdout = std::io::stdout().lock();
+        server.serve(stdin, stdout)?;
+    }
     Ok(Report {
         silent: true,
         ..Report::default()
@@ -744,6 +756,7 @@ struct McpOptions {
     allow_shared: bool,
     full_device: bool,
     name: Option<String>,
+    http: mcp::http::HttpTransportArgs,
 }
 
 /// Whether `refmd mcp` may run on this device: a device with limited access
