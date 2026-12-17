@@ -2,6 +2,8 @@
   "manifest.name": "Journal",
   "manifest.description": "Quick-capture micro-journal with Stream, Moments, Gallery, Table, Calendar, and Chat views, clickable heatmap, tag tree, saved queries, daily review, and recycle bin.",
   "type.journal": "Journal",
+  "journals": "Journals",
+  "new-journal": "New",
   "pane.journal": "Journal",
   "command.open-journal": "Open Journal",
   "entries": "Entries",

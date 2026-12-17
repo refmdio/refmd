@@ -294,6 +294,69 @@ impl Meta {
         self.pinned.remove(id);
         self.archived.remove(id);
     }
+
+    /// Re-attaches orphaned metadata IDs (e.g. after an entry's text was edited
+    /// directly in Markdown) when an unmatched metadata key shares a unique
+    /// `YYYY-MM-DDTHH:MM` timestamp prefix with exactly one unmatched live entry.
+    pub fn reconcile_for_entries(&mut self, live_entries: &[&Entry]) -> bool {
+        let live_ids: BTreeSet<&str> = live_entries.iter().map(|e| e.id.as_str()).collect();
+        let mut all_meta_ids: BTreeSet<String> = BTreeSet::new();
+        all_meta_ids.extend(self.authors.keys().cloned());
+        all_meta_ids.extend(self.replies.keys().cloned());
+        all_meta_ids.extend(self.pinned.iter().cloned());
+        all_meta_ids.extend(self.archived.iter().cloned());
+
+        let orphans: Vec<String> = all_meta_ids
+            .iter()
+            .filter(|id| !live_ids.contains(id.as_str()))
+            .cloned()
+            .collect();
+        if orphans.is_empty() {
+            return false;
+        }
+        let unmatched_entries: Vec<&Entry> = live_entries
+            .iter()
+            .copied()
+            .filter(|e| !all_meta_ids.contains(&e.id))
+            .collect();
+        if unmatched_entries.is_empty() {
+            return false;
+        }
+        let mut orphans_by_prefix: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        for old_id in &orphans {
+            if let Some(prefix) = old_id.get(..16) {
+                orphans_by_prefix
+                    .entry(prefix)
+                    .or_default()
+                    .push(old_id.as_str());
+            }
+        }
+        let mut entries_by_prefix: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        for entry in &unmatched_entries {
+            if let Some(prefix) = entry.id.get(..16) {
+                entries_by_prefix
+                    .entry(prefix)
+                    .or_default()
+                    .push(entry.id.as_str());
+            }
+        }
+        let mut remaps: Vec<(String, String)> = Vec::new();
+        for (prefix, old_ids) in orphans_by_prefix {
+            if old_ids.len() == 1
+                && let Some(new_ids) = entries_by_prefix.get(prefix)
+                && new_ids.len() == 1
+            {
+                remaps.push((old_ids[0].to_owned(), new_ids[0].to_owned()));
+            }
+        }
+        if remaps.is_empty() {
+            return false;
+        }
+        for (old_id, new_id) in remaps {
+            self.rename_entry(&old_id, &new_id);
+        }
+        true
+    }
 }
 
 /// Active journal view layout.
@@ -511,6 +574,7 @@ pub struct ComputedIndex {
     pub tree_tags: Vec<String>,
     pub pinned_tags: Vec<String>,
     pub reply_pairs: Vec<(String, String)>,
+    pub journals: Vec<String>,
     pub review_total: usize,
 }
 
@@ -541,6 +605,7 @@ pub struct State {
     pub month: i64,
     pub editing: Option<String>,
     pub edit_text: String,
+    pub edit_time: String,
     pub replying: Option<String>,
     pub reply_text: String,
     pub author: Option<String>,
@@ -579,6 +644,7 @@ impl Default for State {
             month: 0,
             editing: None,
             edit_text: String::new(),
+            edit_time: String::new(),
             replying: None,
             reply_text: String::new(),
             author: None,
@@ -1622,6 +1688,7 @@ pub fn data_with_meta(
     map.insert("trash_count".into(), json!(meta.trashed.len()));
     map.insert("trash_items".into(), json!(trash_items));
     map.insert("edit_text".into(), json!(state.edit_text));
+    map.insert("edit_time".into(), json!(state.edit_time));
     map.insert("reply_text".into(), json!(state.reply_text));
     map.insert("editable".into(), json!(state.editable));
     map.insert(
@@ -1695,6 +1762,7 @@ pub fn data_with_meta(
             tree_tags,
             pinned_tags: pinned_tag_names,
             reply_pairs,
+            journals: Vec::new(),
             review_total,
         },
     )

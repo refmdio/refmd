@@ -1,4 +1,21 @@
 {% macro sidebar_body(pfx) %}
+  {% if (journals and journals | length > 1) or editable %}
+  <div class="side-section">
+    <div class="side-head">
+      <span class="side-title">{{ t("journals") }}</span>
+      {% if editable %}
+      <button id="{{ pfx }}new-journal" class="link" title="{{ t('new-journal') }}">+ {{ t("new-journal") }}</button>
+      {% endif %}
+    </div>
+    <div class="query-list">
+      {% for j in journals %}
+      <button id="{{ pfx }}switch-journal:{{ j.index }}" class="nav-item{% if j.active %} active{% endif %}">
+        <span class="nav-left"><refmd-icon name="book-open"></refmd-icon><span>{{ j.title }}</span></span>
+      </button>
+      {% endfor %}
+    </div>
+  </div>
+  {% endif %}
   <div class="stats-strip">
     <div class="stat-col"><span class="stat-num">{{ stats.entries }}</span><span class="stat-lbl">{{ t("entries") }}</span></div>
     <div class="stat-col"><span class="stat-num">{{ stats.tags }}</span><span class="stat-lbl">{{ t("tags") }}</span></div>

@@ -89,12 +89,25 @@ fn workspace_from_params(params: &Value) -> Option<String> {
         return Some(ws.to_owned());
     }
     if let Some(doc) = params["document"].as_str()
-        && let Some((ws, _)) = doc.split_once('/')
+        && let Some((ws, _)) = doc.split_once('.').or_else(|| doc.split_once('/'))
         && !ws.is_empty()
     {
         return Some(ws.to_owned());
     }
     None
+}
+
+fn list_workspace_journals(workspace: &str) -> Vec<(String, String)> {
+    host::documents_list(Some(workspace))
+        .ok()
+        .map(|items| {
+            items
+                .into_iter()
+                .filter(|item| item.kind == "org.refmd.journal/journal" || item.kind == "journal")
+                .map(|item| (item.document, item.title))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 fn find_or_create_journal(workspace: &str, title: &str, create_if_missing: bool) -> Option<String> {
@@ -162,6 +175,7 @@ impl Journal {
                     "draft" => state.draft = text_of(value),
                     "search" => state.search = text_of(value),
                     "edit-text" => state.edit_text = text_of(value),
+                    "edit-time" => state.edit_time = text_of(value),
                     "reply-text" => state.reply_text = text_of(value),
                     "query-name" | "d-query-name" => state.query_name_draft = text_of(value),
                     _ => {}
@@ -684,6 +698,7 @@ impl Journal {
                                 .find(|entry| entry.id == id);
                             if let Some(entry) = found {
                                 state.edit_text = entry.text;
+                                state.edit_time = entry.time;
                                 state.editing = Some(entry.id);
                                 state.message = None;
                             }
@@ -755,6 +770,7 @@ impl Journal {
                         .find(|entry| entry.id == id);
                     if let Some(entry) = found {
                         state.edit_text = entry.text;
+                        state.edit_time = entry.time;
                         state.editing = Some(entry.id);
                         state.message = None;
                     }
@@ -883,7 +899,8 @@ impl Journal {
             return Ok(());
         };
         let text = read(document)?;
-        match entries::replace(&text, &id, &state.edit_text) {
+        let time_opt = (!state.edit_time.trim().is_empty()).then_some(state.edit_time.as_str());
+        match entries::replace_with_time(&text, &id, time_opt, &state.edit_text) {
             Some(edit) => {
                 let offset = edit.range.start;
                 apply(document, edit)?;
@@ -900,6 +917,7 @@ impl Journal {
                     }
                 }
                 state.editing = None;
+                state.edit_time.clear();
                 state.message = None;
             }
             None if state.edit_text.trim().is_empty() => {
@@ -907,6 +925,7 @@ impl Journal {
             }
             None => {
                 state.editing = None;
+                state.edit_time.clear();
                 state.message = Some(("changed-elsewhere", true));
             }
         }
@@ -926,13 +945,37 @@ impl Journal {
 
     fn view(&mut self, state_key: &str, document: &str) -> Result<Value, Error> {
         let text = read(document)?;
-        let meta = read_meta(document);
-        let today = now()?.days;
+        let mut meta = read_meta(document);
         let state_snapshot = self.views.get(state_key).cloned().unwrap_or_default();
-        let (mut data, index) =
+        let parsed = entries::parse(&text);
+        let flat_entries: Vec<&entries::Entry> =
+            parsed.iter().flat_map(|day| &day.entries).collect();
+        if meta.reconcile_for_entries(&flat_entries) && state_snapshot.editable {
+            write_meta(document, &meta);
+        }
+        let today = now()?.days;
+        let (mut data, mut index) =
             view::data_with_meta(&text, &state_snapshot, &meta, today, &self.language);
+        let ws = document
+            .split_once('.')
+            .or_else(|| document.split_once('/'))
+            .map(|(ws, _)| ws);
+        let journals_raw = ws.map(list_workspace_journals).unwrap_or_default();
+        let journals_json: Vec<Value> = journals_raw
+            .iter()
+            .enumerate()
+            .map(|(i, (doc_id, title))| {
+                json!({
+                    "index": i,
+                    "title": title,
+                    "active": doc_id == document,
+                })
+            })
+            .collect();
+        index.journals = journals_raw.into_iter().map(|(d, _)| d).collect();
         self.views.entry(state_key.to_owned()).or_default().index = index;
         data["document"] = Value::String(document.to_owned());
+        data["journals"] = Value::Array(journals_json);
         Ok(json!({
             "template": "journal",
             "data": data,
@@ -1042,6 +1085,44 @@ impl Plugin for Journal {
             }
             "view.event" if view_name == "journal" && !document.is_empty() => {
                 self.sync_user(&instance_key, &params, false);
+                let target = params["event"]["target"].as_str().unwrap_or_default();
+                let target = target.strip_prefix("d-").unwrap_or(target);
+                if let Some(idx_s) = target.strip_prefix("switch-journal:")
+                    && let Ok(idx) = idx_s.parse::<usize>()
+                    && let Some(next_doc) = self
+                        .views
+                        .get(&instance_key)
+                        .and_then(|s| s.index.journals.get(idx))
+                        .cloned()
+                {
+                    let _ = host::workspace_open(&host::OpenTarget {
+                        document: Some(next_doc),
+                        place: Some("tab".to_owned()),
+                        ..Default::default()
+                    });
+                    return self.view(&instance_key, &document);
+                }
+                if target == "new-journal"
+                    && self.views.get(&instance_key).is_some_and(|s| s.editable)
+                    && let Some(ws) = workspace_from_params(&params)
+                {
+                    let count = list_workspace_journals(&ws).len();
+                    let title = format!("{} {}", self.default_title(), count + 1);
+                    if let Ok(created) = host::document_create(&host::CreateDocument {
+                        workspace: ws,
+                        title,
+                        kind: Some("journal".to_owned()),
+                        parent: None,
+                        text: None,
+                    }) {
+                        let _ = host::workspace_open(&host::OpenTarget {
+                            document: Some(created.document),
+                            place: Some("tab".to_owned()),
+                            ..Default::default()
+                        });
+                        return self.view(&instance_key, &document);
+                    }
+                }
                 if let Some(partial) = self.event(&instance_key, &document, &params["event"])? {
                     return Ok(partial);
                 }
@@ -1064,6 +1145,39 @@ impl Plugin for Journal {
             }
             "view.event" if view_name == "journal-pane" => {
                 self.sync_user(&instance_key, &params, true);
+                let target = params["event"]["target"].as_str().unwrap_or_default();
+                let target = target.strip_prefix("d-").unwrap_or(target);
+                if let Some(idx_s) = target.strip_prefix("switch-journal:")
+                    && let Ok(idx) = idx_s.parse::<usize>()
+                    && let Some(ws) = workspace_from_params(&params)
+                    && let Some(next_doc) = self
+                        .views
+                        .get(&instance_key)
+                        .and_then(|s| s.index.journals.get(idx))
+                        .cloned()
+                {
+                    self.pane_documents
+                        .insert((instance_key.clone(), ws), next_doc.clone());
+                    return self.view(&instance_key, &next_doc);
+                }
+                if target == "new-journal"
+                    && self.views.get(&instance_key).is_some_and(|s| s.editable)
+                    && let Some(ws) = workspace_from_params(&params)
+                {
+                    let count = list_workspace_journals(&ws).len();
+                    let title = format!("{} {}", self.default_title(), count + 1);
+                    if let Ok(created) = host::document_create(&host::CreateDocument {
+                        workspace: ws.clone(),
+                        title,
+                        kind: Some("journal".to_owned()),
+                        parent: None,
+                        text: None,
+                    }) {
+                        self.pane_documents
+                            .insert((instance_key.clone(), ws), created.document.clone());
+                        return self.view(&instance_key, &created.document);
+                    }
+                }
                 if let Some(journal_doc) = self.resolve_pane_journal(&instance_key, &params) {
                     if let Some(partial) =
                         self.event(&instance_key, &journal_doc, &params["event"])?

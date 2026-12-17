@@ -381,16 +381,40 @@ fn after_blank_lines(text: &str, mut at: usize) -> usize {
     at
 }
 
+/// Validates a `HH:MM` 24-hour clock string (`00:00`..=`23:59`).
+pub fn is_valid_time(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    if bytes.len() != 5 || bytes[2] != b':' {
+        return false;
+    }
+    let Ok(hour) = raw[0..2].parse::<u8>() else {
+        return false;
+    };
+    let Ok(min) = raw[3..5].parse::<u8>() else {
+        return false;
+    };
+    hour <= 23 && min <= 59
+}
+
 /// Replaces the text of the entry `id`, keeping when it was written.
 pub fn replace(text: &str, id: &str, entry: &str) -> Option<Edit> {
+    replace_with_time(text, id, None, entry)
+}
+
+/// Replaces the text and optionally the `HH:MM` timestamp of entry `id`.
+pub fn replace_with_time(text: &str, id: &str, time: Option<&str>, entry: &str) -> Option<Edit> {
     let days = parse(text);
     let found = days
         .iter()
         .flat_map(|day| &day.entries)
         .find(|e| e.id == id)?;
+    let effective_time = time
+        .map(str::trim)
+        .filter(|t| is_valid_time(t))
+        .unwrap_or(&found.time);
     Some(Edit {
         range: found.range.clone(),
-        insert: format_entry(&found.time, entry)?,
+        insert: format_entry(effective_time, entry)?,
     })
 }
 

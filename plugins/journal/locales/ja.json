@@ -2,6 +2,8 @@
   "manifest.name": "ジャーナル",
   "manifest.description": "タイムライン・モーメント・ギャラリー・テーブル・カレンダー・チャット切替、クリック可能なヒートマップ、階層タグ、保存クエリ、振り返り、ゴミ箱を備えたクイックメモ。",
   "type.journal": "ジャーナル",
+  "journals": "ジャーナル一覧",
+  "new-journal": "新規",
   "pane.journal": "ジャーナル",
   "command.open-journal": "ジャーナルを開く",
   "entries": "メモ",
