@@ -61,7 +61,7 @@ fn ok(reply: &Value) -> &Value {
     let first: Value =
         serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
     // read_document adds the text as a second content block.
-    let expected = if structured.get("text").is_some() {
+    let expected = if structured.get("text").is_some() && structured.get("document").is_some() {
         &structured["document"]
     } else {
         structured
@@ -104,7 +104,11 @@ fn negotiates_versions_and_rejects_malformed_messages() {
     );
     assert_eq!(
         result["capabilities"],
-        json!({ "tools": {}, "resources": {} })
+        json!({
+            "tools": {},
+            "resources": { "subscribe": true },
+            "prompts": {}
+        })
     );
     assert_eq!(
         result["_meta"]["io.modelcontextprotocol/serverInfo"]["name"],
@@ -430,15 +434,14 @@ fn limits_tools_to_reading_and_workspaces_to_the_scope() {
     let access = Access::new(Some(BTreeSet::from([notes])), true);
     let mut server = Server::new(&mut local, access);
     let tools = one(&mut server, modern(1, "tools/list", json!({})));
-    assert_eq!(
-        names(&tools),
-        [
-            "list_workspaces",
-            "list_documents",
-            "search_documents",
-            "read_document"
-        ]
-    );
+    let listed = names(&tools);
+    assert!(listed.contains(&"list_workspaces".to_owned()));
+    assert!(listed.contains(&"read_document".to_owned()));
+    assert!(listed.contains(&"get_tags".to_owned()));
+    assert!(listed.contains(&"list_comments".to_owned()));
+    assert!(listed.contains(&"get_workspace_graph".to_owned()));
+    assert!(!listed.contains(&"create_document".to_owned()));
+    assert!(!listed.contains(&"post_comment".to_owned()));
     for tool in tools["result"]["tools"].as_array().unwrap() {
         assert_eq!(tool["annotations"]["readOnlyHint"], true);
     }
@@ -568,15 +571,11 @@ fn runs_as_a_restricted_device_within_its_certificate() {
     assert!(access.is_restricted());
     let mut server = Server::new(&mut reader, access);
     let tools = one(&mut server, modern(1, "tools/list", json!({})));
-    assert_eq!(
-        names(&tools),
-        [
-            "list_workspaces",
-            "list_documents",
-            "search_documents",
-            "read_document"
-        ]
-    );
+    let comment_tools = names(&tools);
+    assert!(comment_tools.contains(&"read_document".to_owned()));
+    assert!(comment_tools.contains(&"post_comment".to_owned()));
+    assert!(!comment_tools.contains(&"edit_document".to_owned()));
+    assert!(!comment_tools.contains(&"trash_item".to_owned()));
     let workspaces = one(&mut server, call(2, "list_workspaces", json!({})));
     let listed = ok(&workspaces)["workspaces"].as_array().unwrap().clone();
     assert_eq!(listed.len(), 1);
@@ -639,9 +638,13 @@ fn runs_as_a_restricted_device_within_its_certificate() {
     // --read-only still applies to a device that may edit.
     let access = Access::for_device(&editor.lock().unwrap(), None, true);
     let mut server = Server::new(&mut editor, access);
+    let read_only_count = tools::TOOLS
+        .iter()
+        .filter(|tool| tool.action == access::Action::Read)
+        .count();
     assert_eq!(
         names(&one(&mut server, modern(8, "tools/list", json!({})))).len(),
-        4
+        read_only_count
     );
 }
 
@@ -919,4 +922,203 @@ fn refuses_to_expose_content_through_share_links() {
         ),
     );
     assert_eq!(ok(&created)["share_link"], "view");
+}
+
+#[test]
+fn supports_tags_comments_attachments_history_trash_graph_prompts_and_subscriptions() {
+    let mut local = device();
+    let mut server = Server::new(&mut local, Access::default());
+
+    // Create a typed document and a regular markdown document.
+    let created_base = one(
+        &mut server,
+        call(
+            1,
+            "create_document",
+            json!({
+                "path": "Notes/Tracker",
+                "type": "org.refmd.bases/base",
+                "text": "{\"version\":1}"
+            }),
+        ),
+    );
+    assert_eq!(ok(&created_base)["kind"], "org.refmd.bases/base");
+
+    let created_plan = one(
+        &mut server,
+        call(
+            2,
+            "create_document",
+            json!({ "path": "Notes/Plan", "text": "v1 body" }),
+        ),
+    );
+    let plan_uri = ok(&created_plan)["uri"].as_str().unwrap().to_owned();
+
+    // Subscribe to Plan and confirm edits emit notifications/resources/updated.
+    let sub = one(
+        &mut server,
+        modern(3, "resources/subscribe", json!({ "uri": plan_uri })),
+    );
+    assert!(sub.get("error").is_none(), "{sub}");
+
+    let edit_msgs = exchange(
+        &mut server,
+        &[call(
+            4,
+            "edit_document",
+            json!({
+                "document": "Notes/Plan",
+                "edits": [{ "old_text": "v1 body", "new_text": "v2 body" }]
+            }),
+        )],
+    );
+    assert!(
+        edit_msgs
+            .iter()
+            .any(|m| m.get("method").and_then(Value::as_str)
+                == Some("notifications/resources/updated")),
+        "expected resource update notification: {edit_msgs:?}"
+    );
+    let _ = one(
+        &mut server,
+        modern(5, "resources/unsubscribe", json!({ "uri": plan_uri })),
+    );
+
+    // Tags.
+    let set_tags = one(
+        &mut server,
+        call(
+            6,
+            "set_tags",
+            json!({ "document": "Notes/Plan", "tags": ["#roadmap", "q4"] }),
+        ),
+    );
+    assert_eq!(ok(&set_tags)["tags"], json!(["q4", "roadmap"]));
+    let ws_tags = one(
+        &mut server,
+        call(7, "list_workspace_tags", json!({ "workspace": "Notes" })),
+    );
+    assert_eq!(ok(&ws_tags)["tags"].as_array().unwrap().len(), 2);
+
+    // Comments.
+    let posted = one(
+        &mut server,
+        call(
+            8,
+            "post_comment",
+            json!({ "document": "Notes/Plan", "text": "Looks good" }),
+        ),
+    );
+    let thread_id = ok(&posted)["thread_id"].as_str().unwrap().to_owned();
+    let resolved = one(
+        &mut server,
+        call(
+            9,
+            "resolve_comment_thread",
+            json!({ "document": "Notes/Plan", "thread": thread_id, "resolved": true }),
+        ),
+    );
+    assert_eq!(ok(&resolved)["resolved"], true);
+
+    // Attachments (add, list, get, delete).
+    let added = one(
+        &mut server,
+        call(
+            10,
+            "add_attachment",
+            json!({
+                "document": "Notes/Plan",
+                "name": "note.txt",
+                "content_base64": "aGVsbG8="
+            }),
+        ),
+    );
+    let att_path = ok(&added)["attachment_path"].as_str().unwrap().to_owned();
+    let got = one(
+        &mut server,
+        call(
+            11,
+            "get_attachment",
+            json!({ "document": "Notes/Plan", "attachment": att_path }),
+        ),
+    );
+    assert_eq!(ok(&got)["content_base64"], "aGVsbG8=");
+    let del = one(
+        &mut server,
+        call(
+            12,
+            "delete_attachment",
+            json!({ "document": "Notes/Plan", "attachment": att_path, "confirm": true }),
+        ),
+    );
+    assert_eq!(ok(&del)["deleted"], true);
+
+    // History (list, get_version_text, restore_version).
+    let versions = one(
+        &mut server,
+        call(13, "list_versions", json!({ "document": "Notes/Plan" })),
+    );
+    let v_list = ok(&versions)["versions"].as_array().unwrap();
+    assert!(!v_list.is_empty());
+    let oldest = v_list.last().unwrap()["version"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let snap = one(
+        &mut server,
+        call(
+            14,
+            "get_version_text",
+            json!({ "document": "Notes/Plan", "version": oldest }),
+        ),
+    );
+    assert!(ok(&snap)["text"].as_str().is_some());
+
+    // Graph & backlinks.
+    let graph = one(
+        &mut server,
+        call(15, "get_workspace_graph", json!({ "workspace": "Notes" })),
+    );
+    assert_eq!(ok(&graph)["nodes"].as_array().unwrap().len(), 2);
+
+    // Trash & restore_from_trash.
+    let _ = one(
+        &mut server,
+        call(
+            16,
+            "trash_item",
+            json!({ "item": "Notes/Tracker", "confirm": true }),
+        ),
+    );
+    let trash = one(
+        &mut server,
+        call(17, "list_trash", json!({ "workspace": "Notes" })),
+    );
+    let trashed_uri = ok(&trash)["items"][0]["uri"].as_str().unwrap().to_owned();
+    let restored = one(
+        &mut server,
+        call(18, "restore_from_trash", json!({ "item": trashed_uri })),
+    );
+    assert_eq!(ok(&restored)["restored"], true);
+
+    // Prompts.
+    let prompts = one(&mut server, modern(19, "prompts/list", json!({})));
+    assert_eq!(prompts["result"]["prompts"].as_array().unwrap().len(), 3);
+    let prompt = one(
+        &mut server,
+        modern(
+            20,
+            "prompts/get",
+            json!({
+                "name": "summarize-document",
+                "arguments": { "document": "Notes/Plan" }
+            }),
+        ),
+    );
+    assert!(
+        prompt["result"]["messages"][0]["content"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("v2 body")
+    );
 }

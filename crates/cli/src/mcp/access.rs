@@ -19,6 +19,8 @@ use crate::error::CliError;
 pub enum Action {
     /// Lists, searches, or reads.
     Read,
+    /// Posts or resolves comments: the `comment` permission.
+    Comment,
     /// Creates documents and folders, changes their text, moves, or renames
     /// them: the `edit` permission.
     Edit,
@@ -30,6 +32,7 @@ impl Action {
     fn permission(self) -> Option<Permission> {
         match self {
             Self::Read => None,
+            Self::Comment => Some(Permission::Comment),
             Self::Edit => Some(Permission::Edit),
             Self::Delete => Some(Permission::Delete),
         }

@@ -10,7 +10,7 @@ pub mod items;
 pub mod share;
 pub mod tools;
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{BufRead, Write};
 use std::time::{Duration, Instant};
 
@@ -91,6 +91,9 @@ trait Client {
     /// Sends a request to the client and returns its result, or `None` if
     /// the client answered with an error or closed the connection.
     fn request(&mut self, method: &str, params: Value) -> Option<Value>;
+
+    /// Sends a JSON-RPC notification to the client.
+    fn notify(&mut self, method: &str, params: Value);
 }
 
 /// Newline-delimited JSON-RPC over a pair of streams.
@@ -145,6 +148,10 @@ impl<R: BufRead, W: Write> Client for Connection<R, W> {
             }
         }
     }
+
+    fn notify(&mut self, method: &str, params: Value) {
+        let _ = self.send(&json!({ "jsonrpc": "2.0", "method": method, "params": params }));
+    }
 }
 
 /// The outcome of asking for the user's confirmation.
@@ -169,6 +176,8 @@ pub struct Server<'a> {
     active_presence: Option<(refmd_engine::Id, refmd_engine::Id)>,
     /// Whether an explicit presence display name was configured by `--name`.
     custom_name: bool,
+    /// Resource URIs the client has subscribed to via `resources/subscribe`.
+    subscriptions: BTreeSet<String>,
 }
 
 impl Drop for Server<'_> {
@@ -207,6 +216,7 @@ impl<'a> Server<'a> {
             pending: BTreeMap::new(),
             active_presence: None,
             custom_name,
+            subscriptions: BTreeSet::new(),
         }
     }
 
@@ -401,6 +411,14 @@ impl<'a> Server<'a> {
                 cache(&mut result, era, 0, "private");
                 Ok(result)
             }
+            ("resources/subscribe", _) => self.subscribe_resource(params),
+            ("resources/unsubscribe", _) => self.unsubscribe_resource(params),
+            ("prompts/list", _) => {
+                let mut result = self.list_prompts();
+                cache(&mut result, era, STATIC_TTL, "public");
+                Ok(result)
+            }
+            ("prompts/get", _) => self.get_prompt(params),
             _ => Err(RpcError::new(
                 METHOD_NOT_FOUND,
                 format!("unknown method {method}"),
@@ -500,9 +518,15 @@ impl<'a> Server<'a> {
                 content,
                 structured,
                 presence,
+                updated_uri,
             }) => {
                 if let Some((workspace, resource, anchor, head)) = presence {
                     self.show_presence(workspace, resource, anchor, head);
+                }
+                if let Some(uri) = updated_uri
+                    && self.subscriptions.contains(&uri)
+                {
+                    client.notify("notifications/resources/updated", json!({ "uri": uri }));
                 }
                 let mut result = json!({ "content": content, "isError": false });
                 if let Some(structured) = structured {
@@ -701,6 +725,221 @@ impl<'a> Server<'a> {
             "text": text,
         }] }))
     }
+
+    fn subscribe_resource(&mut self, params: &Map<String, Value>) -> Result<Value, RpcError> {
+        let uri = params
+            .get("uri")
+            .and_then(Value::as_str)
+            .ok_or_else(|| RpcError::new(INVALID_PARAMS, "params.uri is required"))?;
+        if items::parse_uri(uri).is_none() {
+            return Err(RpcError::new(INVALID_PARAMS, "Resource not found")
+                .with_data(json!({ "uri": uri })));
+        }
+        let engine = self.remote.lock().map_err(internal)?;
+        let (workspace, item) =
+            match items::document(&engine, &self.access, uri, access::Action::Read) {
+                Ok(found) => found,
+                Err(error) if error.kind == ErrorKind::NotFound => {
+                    return Err(RpcError::new(INVALID_PARAMS, "Resource not found")
+                        .with_data(json!({ "uri": uri })));
+                }
+                Err(error) => {
+                    return Err(RpcError::new(INVALID_PARAMS, error.message)
+                        .with_data(json!({ "uri": uri })));
+                }
+            };
+        let canonical = items::uri(workspace, item.resource);
+        if !self.subscriptions.contains(&canonical) && self.subscriptions.len() >= 1000 {
+            return Err(RpcError::new(
+                INVALID_PARAMS,
+                "subscription limit (1000) reached",
+            ));
+        }
+        self.subscriptions.insert(canonical);
+        Ok(json!({}))
+    }
+
+    fn unsubscribe_resource(&mut self, params: &Map<String, Value>) -> Result<Value, RpcError> {
+        let uri = params
+            .get("uri")
+            .and_then(Value::as_str)
+            .ok_or_else(|| RpcError::new(INVALID_PARAMS, "params.uri is required"))?;
+        let key = items::parse_uri(uri)
+            .map(|(ws, id)| items::uri(ws, id))
+            .unwrap_or_else(|| uri.to_owned());
+        self.subscriptions.remove(&key);
+        Ok(json!({}))
+    }
+
+    fn list_prompts(&self) -> Value {
+        json!({
+            "prompts": [
+                {
+                    "name": "summarize-document",
+                    "title": "Summarize document",
+                    "description": "Read a RefMD document and summarize its key points, open questions, and action items.",
+                    "arguments": [
+                        {
+                            "name": "document",
+                            "description": "Document path or refmd:// URI",
+                            "required": true
+                        }
+                    ]
+                },
+                {
+                    "name": "review-comments",
+                    "title": "Review document comments",
+                    "description": "Inspect unresolved comment threads on a document and draft responses or edits.",
+                    "arguments": [
+                        {
+                            "name": "document",
+                            "description": "Document path or refmd:// URI",
+                            "required": true
+                        }
+                    ]
+                },
+                {
+                    "name": "search-notes",
+                    "title": "Search workspace notes",
+                    "description": "Search across RefMD notes (supports #tag, folder:, prop:, before:, after:, \"phrase\", /regex/) and synthesize findings.",
+                    "arguments": [
+                        {
+                            "name": "query",
+                            "description": "Search query",
+                            "required": true
+                        },
+                        {
+                            "name": "workspace",
+                            "description": "Optional workspace name",
+                            "required": false
+                        }
+                    ]
+                }
+            ]
+        })
+    }
+
+    fn get_prompt(&mut self, params: &Map<String, Value>) -> Result<Value, RpcError> {
+        let name = params
+            .get("name")
+            .and_then(Value::as_str)
+            .ok_or_else(|| RpcError::new(INVALID_PARAMS, "params.name is required"))?;
+        let args = params
+            .get("arguments")
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        let arg = |key: &str| -> Result<String, RpcError> {
+            args.get(key)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .ok_or_else(|| {
+                    RpcError::new(INVALID_PARAMS, format!("argument `{key}` is required"))
+                })
+        };
+        match name {
+            "summarize-document" => {
+                let doc = arg("document")?;
+                let engine = self.remote.lock().map_err(internal)?;
+                let (workspace, item) =
+                    items::document(&engine, &self.access, &doc, access::Action::Read)
+                        .map_err(|e| RpcError::new(INVALID_PARAMS, e.message))?;
+                let text = engine
+                    .document_text(workspace, item.resource)
+                    .map_err(|e| internal(e.into()))?;
+                Ok(json!({
+                    "description": format!("Summarize {}", item.title),
+                    "messages": [{
+                        "role": "user",
+                        "content": {
+                            "type": "text",
+                            "text": format!(
+                                "Summarize the RefMD document \"{}\" ({}) into key takeaways, open questions, and action items:\n\n{}",
+                                item.title,
+                                items::uri(workspace, item.resource),
+                                text
+                            )
+                        }
+                    }]
+                }))
+            }
+            "review-comments" => {
+                let doc = arg("document")?;
+                let engine = self.remote.lock().map_err(internal)?;
+                let (workspace, item) =
+                    items::document(&engine, &self.access, &doc, access::Action::Read)
+                        .map_err(|e| RpcError::new(INVALID_PARAMS, e.message))?;
+                let threads = engine
+                    .comments(workspace, item.resource)
+                    .map_err(|e| internal(e.into()))?;
+                let open: Vec<String> = threads
+                    .into_iter()
+                    .filter(|t| !t.resolved)
+                    .map(|t| {
+                        let body = t
+                            .comments
+                            .iter()
+                            .filter(|c| !c.deleted)
+                            .map(|c| c.text.as_str())
+                            .collect::<Vec<_>>()
+                            .join("\n  - ");
+                        format!(
+                            "- Thread @{}: {}",
+                            refmd_engine::session::auth::encode_id(&t.thread),
+                            body
+                        )
+                    })
+                    .collect();
+                let summary = if open.is_empty() {
+                    "No open comment threads.".to_owned()
+                } else {
+                    open.join("\n")
+                };
+                Ok(json!({
+                    "description": format!("Review open comments on {}", item.title),
+                    "messages": [{
+                        "role": "user",
+                        "content": {
+                            "type": "text",
+                            "text": format!(
+                                "Review the unresolved comment threads on \"{}\" ({}) and suggest responses or edits:\n\n{}",
+                                item.title,
+                                items::uri(workspace, item.resource),
+                                summary
+                            )
+                        }
+                    }]
+                }))
+            }
+            "search-notes" => {
+                let query = arg("query")?;
+                let ws = args
+                    .get("workspace")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .map(|s| format!(" in workspace `{s}`"))
+                    .unwrap_or_default();
+                Ok(json!({
+                    "description": format!("Search notes for {query}"),
+                    "messages": [{
+                        "role": "user",
+                        "content": {
+                            "type": "text",
+                            "text": format!(
+                                "Use `search_documents` with query `{query}`{ws}, read the most relevant matches, and synthesize the findings with links to each document."
+                            )
+                        }
+                    }]
+                }))
+            }
+            _ => Err(RpcError::new(
+                INVALID_PARAMS,
+                format!("unknown prompt {name}"),
+            )),
+        }
+    }
 }
 
 /// Whether an `elicitation` capability includes form mode: an empty object
@@ -740,7 +979,11 @@ fn supported() -> Vec<&'static str> {
 }
 
 fn capabilities() -> Value {
-    json!({ "tools": {}, "resources": {} })
+    json!({
+        "tools": {},
+        "resources": { "subscribe": true },
+        "prompts": {}
+    })
 }
 
 fn server_info() -> Value {

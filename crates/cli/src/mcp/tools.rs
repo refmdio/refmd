@@ -1,5 +1,6 @@
 //! The tools of the MCP server (docs/mcp.md, section 2).
 
+use base64ct::{Base64, Encoding as _};
 use refmd_engine::document::{KIND_FOLDER, KIND_MARKDOWN};
 use refmd_engine::session::auth::encode_id;
 use refmd_engine::{DocumentSummary, Engine, Id};
@@ -140,7 +141,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "create_document",
         title: "Create a document",
-        description: "Creates a Markdown document at a path that does not exist yet.",
+        description: "Creates a document at a path that does not exist yet (defaults to Markdown; set `type` for plugin document types such as `org.refmd.bases/base`).",
         action: Action::Edit,
         destructive: false,
         idempotent: false,
@@ -149,7 +150,8 @@ pub const TOOLS: &[Tool] = &[
             schema(
                 json!({
                     "path": { "type": "string", "description": PATH },
-                    "text": { "type": "string", "default": "", "description": "The document's Markdown text." },
+                    "text": { "type": "string", "default": "", "description": "The document's text." },
+                    "type": { "type": "string", "description": "Optional document kind (defaults to `markdown`)." },
                     "create_folders": { "type": "boolean", "default": false, "description": "Creates missing folders on the path." },
                 }),
                 &["path"],
@@ -284,6 +286,301 @@ pub const TOOLS: &[Tool] = &[
             )
         },
     },
+    Tool {
+        name: "get_tags",
+        title: "Get document tags",
+        description: "Returns the tags assigned to a document.",
+        action: Action::Read,
+        destructive: false,
+        idempotent: true,
+        confirm: false,
+        input: || {
+            schema(
+                json!({ "document": { "type": "string", "description": DOCUMENT } }),
+                &["document"],
+            )
+        },
+    },
+    Tool {
+        name: "set_tags",
+        title: "Set document tags",
+        description: "Replaces the explicit tags assigned to a document.",
+        action: Action::Edit,
+        destructive: false,
+        idempotent: true,
+        confirm: false,
+        input: || {
+            schema(
+                json!({
+                    "document": { "type": "string", "description": DOCUMENT },
+                    "tags": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Tag names (leading `#` is optional)."
+                    },
+                }),
+                &["document", "tags"],
+            )
+        },
+    },
+    Tool {
+        name: "list_workspace_tags",
+        title: "List workspace tags",
+        description: "Lists every tag used in a workspace with the number of documents using each tag.",
+        action: Action::Read,
+        destructive: false,
+        idempotent: true,
+        confirm: false,
+        input: || {
+            schema(
+                json!({ "workspace": { "type": "string", "description": "The workspace's name or @id." } }),
+                &["workspace"],
+            )
+        },
+    },
+    Tool {
+        name: "list_comments",
+        title: "List document comments",
+        description: "Lists comment threads on a document.",
+        action: Action::Read,
+        destructive: false,
+        idempotent: true,
+        confirm: false,
+        input: || {
+            schema(
+                json!({ "document": { "type": "string", "description": DOCUMENT } }),
+                &["document"],
+            )
+        },
+    },
+    Tool {
+        name: "post_comment",
+        title: "Post a comment",
+        description: "Posts a new comment thread on a document or replies to an existing thread.",
+        action: Action::Comment,
+        destructive: false,
+        idempotent: false,
+        confirm: false,
+        input: || {
+            schema(
+                json!({
+                    "document": { "type": "string", "description": DOCUMENT },
+                    "text": { "type": "string", "minLength": 1, "description": "Comment text." },
+                    "thread": { "type": "string", "description": "Optional thread @id to reply to." },
+                }),
+                &["document", "text"],
+            )
+        },
+    },
+    Tool {
+        name: "resolve_comment_thread",
+        title: "Resolve or reopen a comment thread",
+        description: "Marks a comment thread resolved or reopens it.",
+        action: Action::Comment,
+        destructive: false,
+        idempotent: true,
+        confirm: false,
+        input: || {
+            schema(
+                json!({
+                    "document": { "type": "string", "description": DOCUMENT },
+                    "thread": { "type": "string", "description": "Thread @id from list_comments." },
+                    "resolved": { "type": "boolean", "default": true, "description": "True to resolve, false to reopen." },
+                }),
+                &["document", "thread"],
+            )
+        },
+    },
+    Tool {
+        name: "list_attachments",
+        title: "List document attachments",
+        description: "Lists encrypted attachments registered on a document.",
+        action: Action::Read,
+        destructive: false,
+        idempotent: true,
+        confirm: false,
+        input: || {
+            schema(
+                json!({ "document": { "type": "string", "description": DOCUMENT } }),
+                &["document"],
+            )
+        },
+    },
+    Tool {
+        name: "get_attachment",
+        title: "Read an attachment",
+        description: "Reads a cached encrypted attachment's content as base64.",
+        action: Action::Read,
+        destructive: false,
+        idempotent: true,
+        confirm: false,
+        input: || {
+            schema(
+                json!({
+                    "document": { "type": "string", "description": DOCUMENT },
+                    "attachment": { "type": "string", "description": "Attachment @id or relative path from list_attachments." },
+                }),
+                &["document", "attachment"],
+            )
+        },
+    },
+    Tool {
+        name: "add_attachment",
+        title: "Add an attachment",
+        description: "Encrypts base64-encoded bytes and attaches them to a document, returning its relative Markdown path.",
+        action: Action::Edit,
+        destructive: false,
+        idempotent: false,
+        confirm: false,
+        input: || {
+            schema(
+                json!({
+                    "document": { "type": "string", "description": DOCUMENT },
+                    "name": { "type": "string", "minLength": 1, "description": "Filename (e.g. diagram.png)." },
+                    "content_base64": { "type": "string", "description": "Standard base64-encoded file bytes." },
+                }),
+                &["document", "name", "content_base64"],
+            )
+        },
+    },
+    Tool {
+        name: "delete_attachment",
+        title: "Delete an attachment",
+        description: "Detaches an attachment from a document and cleans up unreferenced local cache chunks, after user confirmation.",
+        action: Action::Edit,
+        destructive: true,
+        idempotent: true,
+        confirm: true,
+        input: || {
+            schema(
+                json!({
+                    "document": { "type": "string", "description": DOCUMENT },
+                    "attachment": { "type": "string", "description": "Attachment @id or relative path from list_attachments." },
+                    "confirm": { "type": "boolean", "default": false, "description": CONFIRM },
+                }),
+                &["document", "attachment"],
+            )
+        },
+    },
+    Tool {
+        name: "list_versions",
+        title: "List document history versions",
+        description: "Lists recorded CRDT versions of a document, newest first.",
+        action: Action::Read,
+        destructive: false,
+        idempotent: true,
+        confirm: false,
+        input: || {
+            schema(
+                json!({
+                    "document": { "type": "string", "description": DOCUMENT },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 200, "default": 50 },
+                }),
+                &["document"],
+            )
+        },
+    },
+    Tool {
+        name: "get_version_text",
+        title: "Read a past version",
+        description: "Returns a document's text at a specific version (`peer:counter` from list_versions).",
+        action: Action::Read,
+        destructive: false,
+        idempotent: true,
+        confirm: false,
+        input: || {
+            schema(
+                json!({
+                    "document": { "type": "string", "description": DOCUMENT },
+                    "version": { "type": "string", "description": "Version identifier `<peer>:<counter>` from list_versions." },
+                }),
+                &["document", "version"],
+            )
+        },
+    },
+    Tool {
+        name: "restore_version",
+        title: "Restore a past version",
+        description: "Restores a document to a past version as a new change, after user confirmation.",
+        action: Action::Edit,
+        destructive: true,
+        idempotent: true,
+        confirm: true,
+        input: || {
+            schema(
+                json!({
+                    "document": { "type": "string", "description": DOCUMENT },
+                    "version": { "type": "string", "description": "Version identifier `<peer>:<counter>` from list_versions." },
+                    "confirm": { "type": "boolean", "default": false, "description": CONFIRM },
+                }),
+                &["document", "version"],
+            )
+        },
+    },
+    Tool {
+        name: "list_trash",
+        title: "List trashed items",
+        description: "Lists trashed documents and folders in a workspace or across all visible workspaces.",
+        action: Action::Read,
+        destructive: false,
+        idempotent: true,
+        confirm: false,
+        input: || {
+            schema(
+                json!({
+                    "workspace": { "type": "string", "description": "Optional workspace name or @id." },
+                }),
+                &[],
+            )
+        },
+    },
+    Tool {
+        name: "restore_from_trash",
+        title: "Restore from trash",
+        description: "Restores a trashed document or folder by its URI or path.",
+        action: Action::Edit,
+        destructive: false,
+        idempotent: true,
+        confirm: false,
+        input: || {
+            schema(
+                json!({
+                    "item": { "type": "string", "description": "The trashed item's URI from list_trash or its path." },
+                }),
+                &["item"],
+            )
+        },
+    },
+    Tool {
+        name: "get_backlinks",
+        title: "Get backlinks",
+        description: "Lists documents in the workspace that link to the given document.",
+        action: Action::Read,
+        destructive: false,
+        idempotent: true,
+        confirm: false,
+        input: || {
+            schema(
+                json!({ "document": { "type": "string", "description": DOCUMENT } }),
+                &["document"],
+            )
+        },
+    },
+    Tool {
+        name: "get_workspace_graph",
+        title: "Get workspace link graph",
+        description: "Returns nodes (documents with tags) and directed document-link edges for a workspace.",
+        action: Action::Read,
+        destructive: false,
+        idempotent: true,
+        confirm: false,
+        input: || {
+            schema(
+                json!({ "workspace": { "type": "string", "description": "The workspace's name or @id." } }),
+                &["workspace"],
+            )
+        },
+    },
 ];
 
 /// The tools offered within `access`.
@@ -298,6 +595,8 @@ pub struct Output {
     /// Document and character selection `(workspace, resource, anchor, head)` to
     /// advertise over live presence after this tool runs.
     pub presence: Option<(Id, Id, usize, usize)>,
+    /// Resource URI modified by this tool, if any (for `resources/subscribe`).
+    pub updated_uri: Option<String>,
 }
 
 impl Output {
@@ -307,11 +606,17 @@ impl Output {
             content: vec![text(&value.to_string())],
             structured: Some(value),
             presence: None,
+            updated_uri: None,
         }
     }
 
     fn with_presence(mut self, workspace: Id, resource: Id, anchor: usize, head: usize) -> Self {
         self.presence = Some((workspace, resource, anchor, head));
+        self
+    }
+
+    fn with_updated_uri(mut self, uri: String) -> Self {
+        self.updated_uri = Some(uri);
         self
     }
 }
@@ -380,6 +685,23 @@ impl Runner<'_> {
             "move_item" => self.move_item(&arguments),
             "rename_item" => self.rename(&arguments),
             "trash_item" => self.trash(&arguments),
+            "get_tags" => self.get_tags(&arguments),
+            "set_tags" => self.set_tags(&arguments),
+            "list_workspace_tags" => self.list_workspace_tags(&arguments),
+            "list_comments" => self.list_comments(&arguments),
+            "post_comment" => self.post_comment(&arguments),
+            "resolve_comment_thread" => self.resolve_comment_thread(&arguments),
+            "list_attachments" => self.list_attachments(&arguments),
+            "get_attachment" => self.get_attachment(&arguments),
+            "add_attachment" => self.add_attachment(&arguments),
+            "delete_attachment" => self.delete_attachment(&arguments),
+            "list_versions" => self.list_versions(&arguments),
+            "get_version_text" => self.get_version_text(&arguments),
+            "restore_version" => self.restore_version(&arguments),
+            "list_trash" => self.list_trash(&arguments),
+            "restore_from_trash" => self.restore_from_trash(&arguments),
+            "get_backlinks" => self.get_backlinks(&arguments),
+            "get_workspace_graph" => self.get_workspace_graph(&arguments),
             _ => Err(CliError::usage(format!("unknown tool {name}"))),
         }
     }
@@ -470,10 +792,17 @@ impl Runner<'_> {
                 continue;
             };
             let mut result = items::describe(&engine, hit.workspace, &documents, item);
-            let text = engine
-                .document_text(hit.workspace, item.resource)
-                .unwrap_or_default();
-            result["excerpt"] = json!(items::snippet(&text, query.trim()));
+            if let Some(snippet) = hit.snippet {
+                result["excerpt"] = json!(snippet);
+            } else {
+                let text = engine
+                    .document_text(hit.workspace, item.resource)
+                    .unwrap_or_default();
+                result["excerpt"] = json!(items::snippet(&text, query.trim()));
+            }
+            if let Some(line) = hit.line {
+                result["line"] = json!(line);
+            }
             results.push(result);
             if results.len() == limit {
                 break;
@@ -494,6 +823,7 @@ impl Runner<'_> {
             content: vec![self::text(&metadata.to_string()), self::text(&text)],
             structured: Some(json!({ "document": metadata, "text": text })),
             presence: Some((workspace, item.resource, 0, 0)),
+            updated_uri: None,
         })
     }
 
@@ -535,7 +865,7 @@ impl Runner<'_> {
                 object.insert("warnings".into(), json!(warnings));
             }
         }
-        Ok(Output::data(value))
+        Ok(Output::data(value).with_updated_uri(items::uri(workspace, resource)))
     }
 
     /// Checks a change to an item that a share link may expose.
@@ -602,6 +932,34 @@ impl Runner<'_> {
                     format!("Move {path} to the trash?")
                 })
             }
+            "restore_version" => {
+                let reference = arguments.string("document")?;
+                let version = arguments.string("version")?;
+                let (workspace, item) =
+                    items::document(&engine, self.access, &reference, Action::Edit)?;
+                self.check_shared_item(&engine, workspace, item.resource, &reference)?;
+                let documents = engine.documents(workspace)?;
+                let shown = items::describe(&engine, workspace, &documents, &item);
+                Ok(format!(
+                    "Restore {} to version {version}? Current text will be replaced as a new change.",
+                    shown["path"].as_str().unwrap_or(&reference)
+                ))
+            }
+            "delete_attachment" => {
+                let reference = arguments.string("document")?;
+                let wanted = arguments.string("attachment")?;
+                let (workspace, item) =
+                    items::document(&engine, self.access, &reference, Action::Edit)?;
+                self.check_shared_item(&engine, workspace, item.resource, &reference)?;
+                let map = engine.document_attachments(workspace, item.resource)?;
+                let (rel_path, _) = resolve_attachment_ref(&map, &wanted)?;
+                let documents = engine.documents(workspace)?;
+                let shown = items::describe(&engine, workspace, &documents, &item);
+                Ok(format!(
+                    "Remove attachment {rel_path} from {}?",
+                    shown["path"].as_str().unwrap_or(&reference)
+                ))
+            }
             _ => Err(CliError::usage(format!("{name} needs no confirmation"))),
         }
     }
@@ -609,6 +967,15 @@ impl Runner<'_> {
     fn create_document(&mut self, arguments: &Arguments<'_>) -> Result<Output, CliError> {
         let target = arguments.string("path")?;
         let text = arguments.optional_string("text")?.unwrap_or_default();
+        let doc_type = arguments.optional_string("type")?;
+        let kind = doc_type
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(KIND_MARKDOWN);
+        if kind == KIND_FOLDER {
+            return Err(CliError::usage("use create_folder to create a folder"));
+        }
         let create_folders = arguments.boolean("create_folders", false)?;
         let parsed = Path::parse(&target)?;
         let (workspace, resource, head) = {
@@ -630,8 +997,7 @@ impl Runner<'_> {
                     "give the new document's title, not an identifier",
                 ));
             };
-            let resource =
-                engine.create_document(workspace, title, KIND_MARKDOWN, parent, now())?;
+            let resource = engine.create_document(workspace, title, kind, parent, now())?;
             engine.set_document_text(workspace, resource, &text, now())?;
             (workspace, resource, text.chars().count())
         };
@@ -810,4 +1176,526 @@ impl Runner<'_> {
         }
         self.changed(workspace, item.resource, extra)
     }
+
+    fn get_tags(&mut self, arguments: &Arguments<'_>) -> Result<Output, CliError> {
+        let reference = arguments.string("document")?;
+        let engine = self.remote.lock()?;
+        let (workspace, item) = items::document(&engine, self.access, &reference, Action::Read)?;
+        let tags = engine.document_tags(workspace, item.resource)?;
+        Ok(Output::data(json!({
+            "uri": items::uri(workspace, item.resource),
+            "tags": tags,
+        })))
+    }
+
+    fn set_tags(&mut self, arguments: &Arguments<'_>) -> Result<Output, CliError> {
+        let reference = arguments.string("document")?;
+        let tags: Vec<String> = match arguments.0.get("tags") {
+            Some(Value::Array(list)) => list
+                .iter()
+                .map(|v| {
+                    v.as_str()
+                        .map(str::to_owned)
+                        .ok_or_else(|| CliError::usage("`tags` entries must be strings"))
+                })
+                .collect::<Result<Vec<_>, _>>()?,
+            _ => return Err(CliError::usage("`tags` must be an array of strings")),
+        };
+        let (workspace, resource, saved) = {
+            let mut engine = self.remote.lock()?;
+            let (workspace, item) =
+                items::document(&engine, self.access, &reference, Action::Edit)?;
+            self.check_shared_item(&engine, workspace, item.resource, &reference)?;
+            engine.set_document_tags(workspace, item.resource, &tags, now())?;
+            let saved = engine.document_tags(workspace, item.resource)?;
+            (workspace, item.resource, saved)
+        };
+        let mut extra = Map::new();
+        extra.insert("tags".into(), json!(saved));
+        self.changed(workspace, resource, extra)
+    }
+
+    fn list_workspace_tags(&mut self, arguments: &Arguments<'_>) -> Result<Output, CliError> {
+        let reference = arguments.string("workspace")?;
+        let engine = self.remote.lock()?;
+        let workspace = items::workspace(&engine, self.access, &reference, Action::Read)?;
+        let tags: Vec<Value> = if self.access.is_restricted() {
+            let mut counts: std::collections::BTreeMap<String, usize> =
+                std::collections::BTreeMap::new();
+            for doc in engine.documents(workspace)? {
+                if doc.kind == KIND_FOLDER || !self.access.sees_item(workspace, doc.resource) {
+                    continue;
+                }
+                for tag in engine.document_tags(workspace, doc.resource)? {
+                    *counts.entry(tag).or_insert(0) += 1;
+                }
+            }
+            counts
+                .into_iter()
+                .map(|(tag, count)| json!({ "tag": tag, "count": count }))
+                .collect()
+        } else {
+            engine
+                .workspace_tags(workspace)?
+                .into_iter()
+                .map(|(tag, count)| json!({ "tag": tag, "count": count }))
+                .collect()
+        };
+        Ok(Output::data(json!({
+            "workspace": encode_id(&workspace),
+            "tags": tags,
+        })))
+    }
+
+    fn list_comments(&mut self, arguments: &Arguments<'_>) -> Result<Output, CliError> {
+        let reference = arguments.string("document")?;
+        let engine = self.remote.lock()?;
+        let (workspace, item) = items::document(&engine, self.access, &reference, Action::Read)?;
+        let threads: Vec<Value> = engine
+            .comments(workspace, item.resource)?
+            .into_iter()
+            .map(|thread| {
+                let comments: Vec<Value> = thread
+                    .comments
+                    .into_iter()
+                    .map(|c| {
+                        let author_name = c.author.and_then(|acct| {
+                            engine
+                                .member_display_name(acct)
+                                .or_else(|| engine.member_email(acct))
+                        });
+                        json!({
+                            "id": encode_id(&c.comment),
+                            "author": c.author.as_ref().map(encode_id),
+                            "author_name": author_name,
+                            "mine": c.mine,
+                            "created": c.created,
+                            "edited": c.edited,
+                            "deleted": c.deleted,
+                            "text": c.text,
+                        })
+                    })
+                    .collect();
+                json!({
+                    "id": encode_id(&thread.thread),
+                    "resolved": thread.resolved,
+                    "range": thread.range.map(|r| json!({ "start": r.start, "end": r.end })),
+                    "comments": comments,
+                })
+            })
+            .collect();
+        Ok(Output::data(json!({
+            "uri": items::uri(workspace, item.resource),
+            "threads": threads,
+        })))
+    }
+
+    fn post_comment(&mut self, arguments: &Arguments<'_>) -> Result<Output, CliError> {
+        let reference = arguments.string("document")?;
+        let text = arguments.string("text")?;
+        let thread = arguments
+            .optional_string("thread")?
+            .map(|raw| path::parse_id(&raw))
+            .transpose()?;
+        let (workspace, resource, comment_id, thread_id) = {
+            let mut engine = self.remote.lock()?;
+            let (workspace, item) =
+                items::document(&engine, self.access, &reference, Action::Comment)?;
+            self.check_shared_item(&engine, workspace, item.resource, &reference)?;
+            let comment_id =
+                engine.post_comment(workspace, item.resource, thread, None, &text, now())?;
+            (
+                workspace,
+                item.resource,
+                comment_id,
+                thread.unwrap_or(comment_id),
+            )
+        };
+        let mut extra = Map::new();
+        extra.insert("comment_id".into(), json!(encode_id(&comment_id)));
+        extra.insert("thread_id".into(), json!(encode_id(&thread_id)));
+        self.changed(workspace, resource, extra)
+    }
+
+    fn resolve_comment_thread(&mut self, arguments: &Arguments<'_>) -> Result<Output, CliError> {
+        let reference = arguments.string("document")?;
+        let thread = path::parse_id(&arguments.string("thread")?)?;
+        let resolved = arguments.boolean("resolved", true)?;
+        let (workspace, resource) = {
+            let mut engine = self.remote.lock()?;
+            let (workspace, item) =
+                items::document(&engine, self.access, &reference, Action::Comment)?;
+            self.check_shared_item(&engine, workspace, item.resource, &reference)?;
+            engine.resolve_thread(workspace, item.resource, thread, resolved, now())?;
+            (workspace, item.resource)
+        };
+        let mut extra = Map::new();
+        extra.insert("thread_id".into(), json!(encode_id(&thread)));
+        extra.insert("resolved".into(), json!(resolved));
+        self.changed(workspace, resource, extra)
+    }
+
+    fn list_attachments(&mut self, arguments: &Arguments<'_>) -> Result<Output, CliError> {
+        let reference = arguments.string("document")?;
+        let engine = self.remote.lock()?;
+        let (workspace, item) = items::document(&engine, self.access, &reference, Action::Read)?;
+        let attachments: Vec<Value> = engine
+            .document_attachments(workspace, item.resource)?
+            .into_iter()
+            .map(|(rel_path, id)| {
+                let status = engine.attachment_status(workspace, id).ok().flatten();
+                json!({
+                    "id": encode_id(&id),
+                    "path": rel_path,
+                    "chunks": status.as_ref().map_or(0, |s| s.chunks),
+                    "size": status.and_then(|s| s.size),
+                })
+            })
+            .collect();
+        Ok(Output::data(json!({
+            "uri": items::uri(workspace, item.resource),
+            "attachments": attachments,
+        })))
+    }
+
+    fn get_attachment(&mut self, arguments: &Arguments<'_>) -> Result<Output, CliError> {
+        let reference = arguments.string("document")?;
+        let wanted = arguments.string("attachment")?;
+        let engine = self.remote.lock()?;
+        let (workspace, item) = items::document(&engine, self.access, &reference, Action::Read)?;
+        let map = engine.document_attachments(workspace, item.resource)?;
+        let (rel_path, attachment_id) = resolve_attachment_ref(&map, &wanted)?;
+        let data = engine
+            .attachment_data(workspace, attachment_id)?
+            .ok_or_else(|| {
+                CliError::not_found(
+                    "attachment bytes are not cached locally yet; run `refmd sync` first",
+                )
+            })?;
+        Ok(Output::data(json!({
+            "id": encode_id(&attachment_id),
+            "path": rel_path,
+            "size": data.len(),
+            "content_base64": Base64::encode_string(data.as_slice()),
+        })))
+    }
+
+    fn add_attachment(&mut self, arguments: &Arguments<'_>) -> Result<Output, CliError> {
+        let reference = arguments.string("document")?;
+        let name = arguments.string("name")?;
+        let trimmed_name = name.trim();
+        if trimmed_name.is_empty()
+            || trimmed_name.len() > 255
+            || trimmed_name.contains(['/', '\\', '\n', '\r', '\0'])
+        {
+            return Err(CliError::usage(
+                "`name` must be a non-empty filename without path separators or control characters",
+            ));
+        }
+        let content_b64 = arguments.string("content_base64")?;
+        let trimmed_b64 = content_b64.trim();
+        let max_b64_len = (refmd_engine::MAX_ATTACHMENT / 3 + 2) * 4;
+        if trimmed_b64.len() > max_b64_len {
+            return Err(CliError::usage("attachment exceeds maximum allowed size"));
+        }
+        let bytes = Base64::decode_vec(trimmed_b64)
+            .map_err(|_| CliError::usage("`content_base64` is not valid base64"))?;
+        let (workspace, resource, attachment_id, rel_path) = {
+            let mut engine = self.remote.lock()?;
+            let (workspace, item) =
+                items::document(&engine, self.access, &reference, Action::Edit)?;
+            self.check_shared_item(&engine, workspace, item.resource, &reference)?;
+            let (id, rel_path) = engine.add_named_attachment(
+                workspace,
+                item.resource,
+                trimmed_name,
+                &bytes,
+                now(),
+            )?;
+            (workspace, item.resource, id, rel_path)
+        };
+        let mut extra = Map::new();
+        extra.insert("attachment_id".into(), json!(encode_id(&attachment_id)));
+        extra.insert("attachment_path".into(), json!(rel_path));
+        extra.insert("bytes".into(), json!(bytes.len()));
+        self.changed(workspace, resource, extra)
+    }
+
+    fn delete_attachment(&mut self, arguments: &Arguments<'_>) -> Result<Output, CliError> {
+        let reference = arguments.string("document")?;
+        let wanted = arguments.string("attachment")?;
+        let (workspace, resource, attachment_id, deleted) = {
+            let mut engine = self.remote.lock()?;
+            let (workspace, item) =
+                items::document(&engine, self.access, &reference, Action::Edit)?;
+            self.check_shared_item(&engine, workspace, item.resource, &reference)?;
+            let map = engine.document_attachments(workspace, item.resource)?;
+            let (_, attachment_id) = resolve_attachment_ref(&map, &wanted)?;
+            let deleted =
+                engine.delete_attachment(workspace, item.resource, attachment_id, now())?;
+            (workspace, item.resource, attachment_id, deleted)
+        };
+        let mut extra = Map::new();
+        extra.insert("attachment_id".into(), json!(encode_id(&attachment_id)));
+        extra.insert("deleted".into(), json!(deleted));
+        self.changed(workspace, resource, extra)
+    }
+
+    fn list_versions(&mut self, arguments: &Arguments<'_>) -> Result<Output, CliError> {
+        let reference = arguments.string("document")?;
+        let limit = arguments.limit(50, 200)?;
+        let engine = self.remote.lock()?;
+        let (workspace, item) = items::document(&engine, self.access, &reference, Action::Read)?;
+        let versions: Vec<Value> = engine
+            .document_versions(workspace, item.resource)?
+            .into_iter()
+            .take(limit)
+            .map(|v| {
+                json!({
+                    "version": format!("{}:{}", v.peer, v.counter),
+                    "peer": v.peer,
+                    "counter": v.counter,
+                    "at": v.at,
+                    "author": v.author.as_ref().map(encode_id),
+                    "mine": v.mine,
+                })
+            })
+            .collect();
+        Ok(Output::data(json!({
+            "uri": items::uri(workspace, item.resource),
+            "versions": versions,
+        })))
+    }
+
+    fn get_version_text(&mut self, arguments: &Arguments<'_>) -> Result<Output, CliError> {
+        let reference = arguments.string("document")?;
+        let version_spec = arguments.string("version")?;
+        let (peer, counter) = parse_version_spec(&version_spec)?;
+        let engine = self.remote.lock()?;
+        let (workspace, item) = items::document(&engine, self.access, &reference, Action::Read)?;
+        let version = engine
+            .document_versions(workspace, item.resource)?
+            .into_iter()
+            .find(|v| v.peer == peer && v.counter == counter)
+            .ok_or_else(|| CliError::not_found(format!("no version {version_spec}")))?;
+        let text = engine
+            .document_text_at(workspace, item.resource, &version)?
+            .ok_or_else(|| CliError::not_found(format!("no version {version_spec}")))?;
+        Ok(Output::data(json!({
+            "uri": items::uri(workspace, item.resource),
+            "version": version_spec,
+            "at": version.at,
+            "text": text,
+        })))
+    }
+
+    fn restore_version(&mut self, arguments: &Arguments<'_>) -> Result<Output, CliError> {
+        let reference = arguments.string("document")?;
+        let version_spec = arguments.string("version")?;
+        let (peer, counter) = parse_version_spec(&version_spec)?;
+        let (workspace, resource, changed) = {
+            let mut engine = self.remote.lock()?;
+            let (workspace, item) =
+                items::document(&engine, self.access, &reference, Action::Edit)?;
+            self.check_shared_item(&engine, workspace, item.resource, &reference)?;
+            let version = engine
+                .document_versions(workspace, item.resource)?
+                .into_iter()
+                .find(|v| v.peer == peer && v.counter == counter)
+                .ok_or_else(|| CliError::not_found(format!("no version {version_spec}")))?;
+            let changed = engine.restore_version(workspace, item.resource, &version, now())?;
+            (workspace, item.resource, changed)
+        };
+        let mut extra = Map::new();
+        extra.insert("version".into(), json!(version_spec));
+        extra.insert("restored".into(), json!(changed));
+        self.changed(workspace, resource, extra)
+    }
+
+    fn list_trash(&mut self, arguments: &Arguments<'_>) -> Result<Output, CliError> {
+        let engine = self.remote.lock()?;
+        let workspaces: Vec<Id> = match arguments.optional_string("workspace")? {
+            Some(ws) => vec![items::workspace(&engine, self.access, &ws, Action::Read)?],
+            None => self
+                .access
+                .workspaces(&engine)?
+                .into_iter()
+                .map(|s| s.workspace)
+                .collect(),
+        };
+        let mut trashed = Vec::new();
+        for workspace in workspaces {
+            let all = engine.all_documents(workspace)?;
+            for item in engine.trashed_documents(workspace)? {
+                if !self.access.sees_item(workspace, item.resource) {
+                    continue;
+                }
+                let mut value = items::describe(&engine, workspace, &all, &item);
+                value["trashed"] = json!(item.trashed);
+                trashed.push(value);
+            }
+        }
+        Ok(Output::data(json!({ "items": trashed })))
+    }
+
+    fn restore_from_trash(&mut self, arguments: &Arguments<'_>) -> Result<Output, CliError> {
+        let reference = arguments.string("item")?;
+        let (workspace, resource) = {
+            let mut engine = self.remote.lock()?;
+            let (workspace, item) = if let Some((workspace, id)) = items::parse_uri(&reference) {
+                items::check(
+                    &engine,
+                    self.access,
+                    workspace,
+                    Some(id),
+                    Action::Edit,
+                    &reference,
+                )?;
+                let found = engine
+                    .trashed_documents(workspace)?
+                    .into_iter()
+                    .find(|item| item.resource == id)
+                    .ok_or_else(|| {
+                        CliError::not_found(format!("{reference} is not in the trash"))
+                    })?;
+                (workspace, found)
+            } else {
+                let parsed = Path::parse(&reference)?;
+                let workspace =
+                    items::visible_workspace(&engine, self.access, &parsed, &reference)?;
+                items::check(
+                    &engine,
+                    self.access,
+                    workspace,
+                    None,
+                    Action::Read,
+                    &reference,
+                )?;
+                match path::resolve_with_trash(&engine, &items::anchored(&parsed, workspace))? {
+                    path::Target::Item { workspace, item } => {
+                        items::check(
+                            &engine,
+                            self.access,
+                            workspace,
+                            Some(item.resource),
+                            Action::Edit,
+                            &reference,
+                        )?;
+                        (workspace, item)
+                    }
+                    path::Target::Workspace(_) => {
+                        return Err(CliError::usage(format!(
+                            "{reference} is a workspace; give a trashed document or folder"
+                        )));
+                    }
+                }
+            };
+            if item.trashed.is_none() {
+                return Err(CliError::usage(format!(
+                    "{reference} is not in the trash itself; restore the folder that is"
+                )));
+            }
+            let all_docs = engine.all_documents(workspace)?;
+            let level = items::shared_by(&engine, workspace, &all_docs, Some(item.resource));
+            self.access.check_shared(level, &reference)?;
+            engine.restore_document(workspace, item.resource, now())?;
+            (workspace, item.resource)
+        };
+        let mut extra = Map::new();
+        extra.insert("restored".into(), json!(true));
+        self.changed(workspace, resource, extra)
+    }
+
+    fn get_backlinks(&mut self, arguments: &Arguments<'_>) -> Result<Output, CliError> {
+        let reference = arguments.string("document")?;
+        let engine = self.remote.lock()?;
+        let (workspace, item) = items::document(&engine, self.access, &reference, Action::Read)?;
+        let documents = engine.documents(workspace)?;
+        let backlinks: Vec<Value> = engine
+            .backlinks(workspace, item.resource)?
+            .into_iter()
+            .filter(|doc| self.access.sees_item(workspace, doc.resource))
+            .map(|doc| items::describe(&engine, workspace, &documents, &doc))
+            .collect();
+        Ok(Output::data(json!({
+            "uri": items::uri(workspace, item.resource),
+            "backlinks": backlinks,
+        })))
+    }
+
+    fn get_workspace_graph(&mut self, arguments: &Arguments<'_>) -> Result<Output, CliError> {
+        let reference = arguments.string("workspace")?;
+        let engine = self.remote.lock()?;
+        let workspace = items::workspace(&engine, self.access, &reference, Action::Read)?;
+        let graph = engine.workspace_graph(workspace)?;
+        let nodes: Vec<Value> = graph
+            .nodes
+            .into_iter()
+            .filter(|n| self.access.sees_item(workspace, n.resource))
+            .map(|n| {
+                json!({
+                    "id": encode_id(&n.resource),
+                    "uri": items::uri(workspace, n.resource),
+                    "title": n.title,
+                    "tags": n.tags,
+                })
+            })
+            .collect();
+        let edges: Vec<Value> = graph
+            .edges
+            .into_iter()
+            .filter(|(from, to)| {
+                self.access.sees_item(workspace, *from) && self.access.sees_item(workspace, *to)
+            })
+            .map(|(from, to)| {
+                json!({
+                    "from": encode_id(&from),
+                    "to": encode_id(&to),
+                })
+            })
+            .collect();
+        Ok(Output::data(json!({
+            "workspace": encode_id(&workspace),
+            "nodes": nodes,
+            "edges": edges,
+        })))
+    }
+}
+
+fn parse_version_spec(spec: &str) -> Result<(u64, i32), CliError> {
+    let (peer, counter) = spec.trim().split_once(':').ok_or_else(|| {
+        CliError::usage(format!(
+            "invalid version {spec:?}; expected `<peer>:<counter>` from list_versions"
+        ))
+    })?;
+    let peer = peer
+        .parse::<u64>()
+        .map_err(|_| CliError::usage(format!("invalid version peer in {spec:?}")))?;
+    let counter = counter
+        .parse::<i32>()
+        .map_err(|_| CliError::usage(format!("invalid version counter in {spec:?}")))?;
+    Ok((peer, counter))
+}
+
+fn resolve_attachment_ref(
+    map: &std::collections::BTreeMap<String, Id>,
+    wanted: &str,
+) -> Result<(String, Id), CliError> {
+    let trimmed = wanted.trim();
+    if let Some(id) = map.get(trimmed) {
+        return Ok((trimmed.to_owned(), *id));
+    }
+    if let Some(stripped) = trimmed.strip_prefix("./")
+        && let Some(id) = map.get(stripped)
+    {
+        return Ok((stripped.to_owned(), *id));
+    }
+    if let Ok(parsed_id) = path::parse_id(trimmed)
+        && let Some((rel, id)) = map.iter().find(|(_, id)| **id == parsed_id)
+    {
+        return Ok((rel.clone(), *id));
+    }
+    Err(CliError::not_found(format!(
+        "no attachment matching {wanted:?}"
+    )))
 }
