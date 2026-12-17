@@ -7,6 +7,7 @@ pub mod board;
 
 use std::collections::HashMap;
 
+use base64ct::{Base64, Encoding as _};
 use refmd_plugin_sdk::host::{self, CreateDocument, DocumentQuery, OpenTarget};
 use refmd_plugin_sdk::{Error, Plugin};
 use serde_json::{Value, json};
@@ -38,6 +39,7 @@ enum Tool {
     Select,
     Pan,
     Pen,
+    Eraser,
 }
 
 impl Tool {
@@ -46,6 +48,7 @@ impl Tool {
             Self::Select => "select",
             Self::Pan => "pan",
             Self::Pen => "pen",
+            Self::Eraser => "eraser",
         }
     }
 }
@@ -61,6 +64,7 @@ enum DragMode {
         id: String,
         start_world: (f64, f64),
         orig_pos: (f64, f64),
+        peers: Vec<(String, (f64, f64))>,
         moved: bool,
     },
     ResizeNode {
@@ -71,6 +75,9 @@ enum DragMode {
     },
     DrawPen {
         points: Vec<(f64, f64)>,
+    },
+    Erase {
+        erased: bool,
     },
 }
 
@@ -93,6 +100,9 @@ struct ViewState {
     stage_size: (f64, f64),
     tool: Tool,
     selected: Option<String>,
+    selected_nodes: Vec<String>,
+    selected_edge: Option<String>,
+    edge_label_draft: String,
     editing: Option<String>,
     editing_text: String,
     connecting_from: Option<String>,
@@ -119,6 +129,9 @@ impl Default for ViewState {
             stage_size: (960.0, 640.0),
             tool: Tool::Select,
             selected: None,
+            selected_nodes: Vec::new(),
+            selected_edge: None,
+            edge_label_draft: String::new(),
             editing: None,
             editing_text: String::new(),
             connecting_from: None,
@@ -289,12 +302,19 @@ impl ViewState {
         else {
             return;
         };
-        if node["type"].as_str().unwrap_or("text") != "text" {
+        let kind = node["type"].as_str().unwrap_or("text");
+        if !matches!(kind, "text" | "group" | "link" | "image") {
             return;
         }
         self.selected = Some(id.to_owned());
+        self.selected_nodes = vec![id.to_owned()];
+        self.selected_edge = None;
         self.editing = Some(id.to_owned());
-        self.editing_text = node["text"].as_str().unwrap_or_default().to_owned();
+        self.editing_text = match kind {
+            "group" => node["label"].as_str().unwrap_or_default().to_owned(),
+            "link" | "image" => node["url"].as_str().unwrap_or_default().to_owned(),
+            _ => node["text"].as_str().unwrap_or_default().to_owned(),
+        };
     }
 
     fn commit_edit(&mut self, fields: Option<&serde_json::Map<String, Value>>) -> bool {
@@ -307,28 +327,61 @@ impl ViewState {
             .and_then(Value::as_str)
             .map(str::to_owned)
             .unwrap_or_else(|| self.editing_text.clone());
-        if let Some(node) = self
+        let field_key = self
             .board
             .nodes
-            .iter_mut()
+            .iter()
             .find(|n| n["id"].as_str() == Some(id.as_str()))
-        {
-            let prev = node["text"].as_str().unwrap_or_default();
-            if prev != next_text {
-                self.push_undo();
-                // Re-lookup after undo snapshot
-                if let Some(node) = self
-                    .board
-                    .nodes
-                    .iter_mut()
-                    .find(|n| n["id"].as_str() == Some(id.as_str()))
-                {
-                    node["text"] = Value::String(next_text);
-                }
-                return true;
+            .map(|n| match n["type"].as_str().unwrap_or("text") {
+                "group" => "label",
+                "link" | "image" => "url",
+                _ => "text",
+            });
+        let Some(field_key) = field_key else {
+            return false;
+        };
+        let prev = self
+            .board
+            .nodes
+            .iter()
+            .find(|n| n["id"].as_str() == Some(id.as_str()))
+            .and_then(|n| n[field_key].as_str())
+            .unwrap_or_default()
+            .to_owned();
+        if prev != next_text {
+            self.push_undo();
+            if let Some(node) = self
+                .board
+                .nodes
+                .iter_mut()
+                .find(|n| n["id"].as_str() == Some(id.as_str()))
+            {
+                node[field_key] = Value::String(next_text);
             }
+            return true;
         }
         false
+    }
+
+    fn is_selected_node(&self, id: &str) -> bool {
+        self.selected.as_deref() == Some(id) || self.selected_nodes.iter().any(|s| s == id)
+    }
+
+    fn select_single_node(&mut self, id: String) {
+        self.selected = Some(id.clone());
+        self.selected_nodes = vec![id];
+        self.selected_edge = None;
+    }
+
+    fn toggle_node_selection(&mut self, id: String) {
+        self.selected_edge = None;
+        if let Some(pos) = self.selected_nodes.iter().position(|s| s == &id) {
+            self.selected_nodes.remove(pos);
+            self.selected = self.selected_nodes.last().cloned();
+        } else {
+            self.selected_nodes.push(id.clone());
+            self.selected = Some(id);
+        }
     }
 
     fn update_stage_size(&mut self, value: &Value) {
@@ -420,11 +473,25 @@ impl ViewState {
             } else {
                 None
             };
-            let color = preset_hex(edge["color"].as_str()).unwrap_or(edge_default);
+            let edge_id = edge["id"].as_str().unwrap_or_default();
+            let edge_label = edge["label"].as_str().unwrap_or_default();
+            let is_selected_edge = self.selected_edge.as_deref() == Some(edge_id);
+            let color = if is_selected_edge {
+                "#3b82f6"
+            } else {
+                preset_hex(edge["color"].as_str()).unwrap_or(edge_default)
+            };
+            let mx = ((sax + 3.0 * c1x + 3.0 * c2x + sbx) / 8.0).round() as i64;
+            let my = ((say + 3.0 * c1y + 3.0 * c2y + sby) / 8.0).round() as i64;
             rendered_edges.push(json!({
+                "id": edge_id,
                 "d": d,
                 "arrow_d": arrow_d,
                 "color": color,
+                "selected": is_selected_edge,
+                "label": edge_label,
+                "mx": mx,
+                "my": my,
             }));
         }
 
@@ -450,6 +517,26 @@ impl ViewState {
             let wh = node["height"].as_f64().unwrap_or(120.0).max(50.0);
             let (sx, sy) = self.world_to_screen(wx, wy);
             let color_hex = preset_hex(node["color"].as_str());
+            let raw_url = node["url"].as_str().unwrap_or_default().trim();
+            let link_md = if kind == "link"
+                && (raw_url.starts_with("https://")
+                    || raw_url.starts_with("http://")
+                    || raw_url.starts_with("refmd:"))
+                && !raw_url.chars().any(char::is_whitespace)
+            {
+                let escaped_label = raw_url.replace('[', "\\[").replace(']', "\\]");
+                format!("[{escaped_label}](<{raw_url}>)")
+            } else {
+                String::new()
+            };
+            let image_url = if kind == "image"
+                && raw_url.starts_with("data:image/")
+                && !raw_url.chars().any(char::is_whitespace)
+            {
+                raw_url
+            } else {
+                ""
+            };
             rendered_nodes.push(json!({
                 "id": id,
                 "kind": kind,
@@ -457,13 +544,16 @@ impl ViewState {
                 "sy": sy.round() as i64,
                 "sw": (ww * self.zoom).round().max(48.0) as i64,
                 "sh": (wh * self.zoom).round().max(32.0) as i64,
-                "selected": self.selected.as_deref() == Some(id),
+                "selected": self.is_selected_node(id),
                 "connecting": self.connecting_from.as_deref() == Some(id),
                 "editing": self.editing.as_deref() == Some(id),
                 "text": node["text"].as_str().unwrap_or_default(),
                 "title": node["title"].as_str().unwrap_or_default(),
                 "preview": node["preview"].as_str().unwrap_or_default(),
                 "label": node["label"].as_str().unwrap_or_default(),
+                "url": raw_url,
+                "link_md": link_md,
+                "image_url": image_url,
                 "border_color": color_hex,
                 "bg_color": Value::Null,
             }));
@@ -515,7 +605,10 @@ impl ViewState {
                 "tool": self.tool.as_str(),
                 "zoom_pct": (self.zoom * 100.0).round() as i64,
                 "selected_id": self.selected,
-                "selected_is_text": selected_kind == Some("text"),
+                "selected_count": self.selected_nodes.len(),
+                "selected_edge": self.selected_edge,
+                "edge_label_draft": self.edge_label_draft,
+                "selected_is_text": matches!(selected_kind, Some("text" | "group" | "link" | "image")),
                 "selected_is_file": selected_kind == Some("file"),
                 "editing_text": self.editing_text,
                 "connecting_from": self.connecting_from,
@@ -730,7 +823,25 @@ impl Plugin for CanvasPlugin {
                             state.drag = Some(DragMode::DrawPen {
                                 points: vec![world],
                             });
+                        } else if state.tool == Tool::Eraser && state.editable {
+                            let world = state.screen_to_world(sx, sy);
+                            let radius = (14.0 / state.zoom).max(8.0);
+                            let mut erased = false;
+                            let snapshot = state.board.clone();
+                            if state.board.erase_stroke_near(world, radius) {
+                                state.undo.push(snapshot);
+                                if state.undo.len() > MAX_UNDO {
+                                    state.undo.remove(0);
+                                }
+                                state.redo.clear();
+                                erased = true;
+                                mutated = true;
+                            }
+                            state.drag = Some(DragMode::Erase { erased });
                         } else {
+                            state.selected = None;
+                            state.selected_nodes.clear();
+                            state.selected_edge = None;
                             state.drag = Some(DragMode::Pan {
                                 start_x: sx,
                                 start_y: sy,
@@ -757,11 +868,15 @@ impl Plugin for CanvasPlugin {
                                 id,
                                 start_world,
                                 orig_pos,
+                                peers,
                                 moved,
                             }) => {
                                 let id = id.clone();
-                                let nx = (orig_pos.0 + (world.0 - start_world.0)).round();
-                                let ny = (orig_pos.1 + (world.1 - start_world.1)).round();
+                                let peers = peers.clone();
+                                let dx = (world.0 - start_world.0).round();
+                                let dy = (world.1 - start_world.1).round();
+                                let nx = (orig_pos.0 + dx).round();
+                                let ny = (orig_pos.1 + dy).round();
                                 if !*moved {
                                     *moved = true;
                                     let snapshot = state.board.clone();
@@ -779,6 +894,17 @@ impl Plugin for CanvasPlugin {
                                 {
                                     node["x"] = json!(nx);
                                     node["y"] = json!(ny);
+                                }
+                                for (peer_id, (px, py)) in peers {
+                                    if let Some(peer) = state
+                                        .board
+                                        .nodes
+                                        .iter_mut()
+                                        .find(|n| n["id"].as_str() == Some(peer_id.as_str()))
+                                    {
+                                        peer["x"] = json!((px + dx).round());
+                                        peer["y"] = json!((py + dy).round());
+                                    }
                                 }
                             }
                             Some(DragMode::ResizeNode {
@@ -818,6 +944,23 @@ impl Plugin for CanvasPlugin {
                             {
                                 points.push(world);
                             }
+                            Some(DragMode::Erase { erased }) => {
+                                let radius = (14.0 / state.zoom).max(8.0);
+                                if !*erased {
+                                    let snapshot = state.board.clone();
+                                    if state.board.erase_stroke_near(world, radius) {
+                                        *erased = true;
+                                        state.undo.push(snapshot);
+                                        if state.undo.len() > MAX_UNDO {
+                                            state.undo.remove(0);
+                                        }
+                                        state.redo.clear();
+                                        mutated = true;
+                                    }
+                                } else if state.board.erase_stroke_near(world, radius) {
+                                    mutated = true;
+                                }
+                            }
                             Some(DragMode::DrawPen { .. }) | None => {}
                         }
                     }
@@ -831,6 +974,9 @@ impl Plugin for CanvasPlugin {
                             if state.board.add_pen_stroke(&points).is_some() {
                                 mutated = true;
                             }
+                        }
+                        Some(DragMode::Erase { erased: true }) => {
+                            mutated = true;
                         }
                         _ => {}
                     },
@@ -872,9 +1018,17 @@ impl Plugin for CanvasPlugin {
                                 if state.board.add_edge(&from, &node_id).is_some() {
                                     mutated = true;
                                 }
-                                state.selected = Some(node_id);
+                                state.select_single_node(node_id);
                             } else {
-                                state.selected = Some(node_id.clone());
+                                let shift = val["shift"].as_bool().unwrap_or(false);
+                                if shift {
+                                    state.toggle_node_selection(node_id.clone());
+                                } else if !state.is_selected_node(&node_id) {
+                                    state.select_single_node(node_id.clone());
+                                } else {
+                                    state.selected = Some(node_id.clone());
+                                    state.selected_edge = None;
+                                }
                                 if state.editable
                                     && state.tool == Tool::Select
                                     && let Some((nx, ny, _, _)) = state.board.node_rect(&node_id)
@@ -884,10 +1038,31 @@ impl Plugin for CanvasPlugin {
                                     let (sx, sy) = state.world_to_screen(nx, ny);
                                     let start_world =
                                         state.screen_to_world(sx.round() + lx, sy.round() + ly);
+                                    let mut peers: Vec<(String, (f64, f64))> = Vec::new();
+                                    let is_group = state
+                                        .board
+                                        .nodes
+                                        .iter()
+                                        .find(|n| n["id"].as_str() == Some(node_id.as_str()))
+                                        .and_then(|n| n["type"].as_str())
+                                        == Some("group");
+                                    if is_group {
+                                        peers.extend(state.board.enclosed_children(&node_id));
+                                    }
+                                    for sel_id in &state.selected_nodes {
+                                        if sel_id != &node_id
+                                            && !peers.iter().any(|(pid, _)| pid == sel_id)
+                                            && let Some((px, py, _, _)) =
+                                                state.board.node_rect(sel_id)
+                                        {
+                                            peers.push((sel_id.clone(), (px, py)));
+                                        }
+                                    }
                                     state.drag = Some(DragMode::MoveNode {
                                         id: node_id,
                                         start_world,
                                         orig_pos: (nx, ny),
+                                        peers,
                                         moved: false,
                                     });
                                 }
@@ -921,9 +1096,62 @@ impl Plugin for CanvasPlugin {
                             mutated = true;
                         }
                     }
+                    (t, "submit") if t.starts_with("edit-form:") && state.editable => {
+                        if state.commit_edit(fields) {
+                            mutated = true;
+                        }
+                    }
                     ("tool:select", "click") => state.tool = Tool::Select,
                     ("tool:pan", "click") => state.tool = Tool::Pan,
                     ("tool:pen", "click") => state.tool = Tool::Pen,
+                    ("tool:eraser", "click") => state.tool = Tool::Eraser,
+                    (t, "click") if t.starts_with("edge:") => {
+                        let edge_id = t["edge:".len()..].to_owned();
+                        state.selected = None;
+                        state.selected_nodes.clear();
+                        state.edge_label_draft = state
+                            .board
+                            .edges
+                            .iter()
+                            .find(|e| e["id"].as_str() == Some(edge_id.as_str()))
+                            .and_then(|e| e["label"].as_str())
+                            .unwrap_or_default()
+                            .to_owned();
+                        state.selected_edge = Some(edge_id);
+                    }
+                    ("edge-label-input", "input" | "change") => {
+                        state.edge_label_draft = val.as_str().unwrap_or_default().to_owned();
+                    }
+                    ("edge-label-form", "submit") | ("save-edge-label", "click")
+                        if state.editable =>
+                    {
+                        if let Some(edge_id) = state.selected_edge.clone() {
+                            let label = fields
+                                .and_then(|f| f.get("edge-label-input"))
+                                .and_then(Value::as_str)
+                                .map(str::to_owned)
+                                .unwrap_or_else(|| state.edge_label_draft.clone());
+                            state.push_undo();
+                            if state.board.set_edge_label(&edge_id, &label) {
+                                state.edge_label_draft = label;
+                                mutated = true;
+                            }
+                        }
+                    }
+                    ("add-link", "click") if state.editable => {
+                        state.push_undo();
+                        let center = state.viewport_center_world();
+                        let id = state.board.add_link_node_at(center, "https://");
+                        state.start_editing(&id);
+                        mutated = true;
+                    }
+                    ("add-image", "click") if state.editable => {
+                        state.push_undo();
+                        let center = state.viewport_center_world();
+                        let id = state.board.add_image_node_at(center, "");
+                        state.start_editing(&id);
+                        mutated = true;
+                    }
                     ("add-card", "click") if state.editable => {
                         state.push_undo();
                         let center = state.viewport_center_world();
@@ -936,7 +1164,7 @@ impl Plugin for CanvasPlugin {
                         let center = state.viewport_center_world();
                         let label = crate::locale::t(&self.language, "default_group");
                         let id = state.board.add_group_node_at(center, &label);
-                        state.selected = Some(id);
+                        state.select_single_node(id);
                         mutated = true;
                     }
                     ("add-note", "click") if state.editable => {
@@ -994,13 +1222,28 @@ impl Plugin for CanvasPlugin {
                         if let Some(id) = state.selected.clone() {
                             state.push_undo();
                             if let Some(new_id) = state.board.duplicate_node(&id) {
-                                state.selected = Some(new_id);
+                                state.select_single_node(new_id);
                                 mutated = true;
                             }
                         }
                     }
                     ("act-del", "click") if state.editable => {
-                        if let Some(id) = state.selected.take() {
+                        if let Some(edge_id) = state.selected_edge.take() {
+                            state.push_undo();
+                            if state.board.delete_edge(&edge_id) {
+                                mutated = true;
+                            }
+                        } else if !state.selected_nodes.is_empty() {
+                            let targets = std::mem::take(&mut state.selected_nodes);
+                            state.selected = None;
+                            state.push_undo();
+                            for id in targets {
+                                if state.board.delete_node(&id) {
+                                    mutated = true;
+                                }
+                            }
+                            state.editing = None;
+                        } else if let Some(id) = state.selected.take() {
                             state.push_undo();
                             if state.board.delete_node(&id) {
                                 state.editing = None;
@@ -1052,9 +1295,25 @@ impl Plugin for CanvasPlugin {
                             state.connecting_from = None;
                             state.picking_note = false;
                             state.selected = None;
+                            state.selected_nodes.clear();
+                            state.selected_edge = None;
                         }
                         "Backspace" | "Delete" if state.editable && state.editing.is_none() => {
-                            if let Some(id) = state.selected.take() {
+                            if let Some(edge_id) = state.selected_edge.take() {
+                                state.push_undo();
+                                if state.board.delete_edge(&edge_id) {
+                                    mutated = true;
+                                }
+                            } else if !state.selected_nodes.is_empty() {
+                                let targets = std::mem::take(&mut state.selected_nodes);
+                                state.selected = None;
+                                state.push_undo();
+                                for id in targets {
+                                    if state.board.delete_node(&id) {
+                                        mutated = true;
+                                    }
+                                }
+                            } else if let Some(id) = state.selected.take() {
                                 state.push_undo();
                                 if state.board.delete_node(&id) {
                                     mutated = true;
@@ -1125,11 +1384,181 @@ impl Plugin for CanvasPlugin {
                 }
                 Ok(state.render())
             }
+            "process.export" => {
+                let title = params["title"].as_str().unwrap_or("canvas").trim();
+                let text = params["text"].as_str().unwrap_or_default();
+                let doc = CanvasDoc::from_document(text);
+                let svg = export_canvas_svg(&doc);
+                let safe: String = if title.is_empty() {
+                    "canvas".to_owned()
+                } else {
+                    title
+                        .chars()
+                        .map(|c| {
+                            if c.is_alphanumeric() || matches!(c, '-' | '_' | ' ') {
+                                c
+                            } else {
+                                '_'
+                            }
+                        })
+                        .collect()
+                };
+                Ok(json!({
+                    "name": format!("{safe}.svg"),
+                    "content": Base64::encode_string(svg.as_bytes()),
+                }))
+            }
             "view.close" => {
                 self.views.remove(&key);
                 Ok(Value::Null)
             }
             _ => Err(Error::new("not_found", method)),
         }
+    }
+}
+
+fn escape_svg_text(raw: &str) -> String {
+    raw.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+fn export_canvas_svg(board: &CanvasDoc) -> String {
+    let (min_x, min_y, max_x, max_y) = board.content_bounds().unwrap_or((0.0, 0.0, 640.0, 400.0));
+    let pad = 40.0;
+    let vx = min_x - pad;
+    let vy = min_y - pad;
+    let vw = (max_x - min_x + pad * 2.0).max(200.0);
+    let vh = (max_y - min_y + pad * 2.0).max(120.0);
+
+    let mut body = String::new();
+    for node in &board.nodes {
+        let kind = node["type"].as_str().unwrap_or("text");
+        let x = node["x"].as_f64().unwrap_or(0.0);
+        let y = node["y"].as_f64().unwrap_or(0.0);
+        let w = node["width"].as_f64().unwrap_or(240.0);
+        let h = node["height"].as_f64().unwrap_or(120.0);
+        let stroke = preset_hex(node["color"].as_str()).unwrap_or("#cbd5e1");
+        let fill = if kind == "group" {
+            "#f8fafc"
+        } else {
+            "#ffffff"
+        };
+        let dash = if kind == "group" {
+            " stroke-dasharray=\"6 4\""
+        } else {
+            ""
+        };
+        body.push_str(&format!(
+            "<rect x=\"{x:.1}\" y=\"{y:.1}\" width=\"{w:.1}\" height=\"{h:.1}\" rx=\"8\" fill=\"{fill}\" stroke=\"{stroke}\" stroke-width=\"1.5\"{dash}/>\n"
+        ));
+        if kind == "image" {
+            if let Some(url) = node["url"]
+                .as_str()
+                .map(str::trim)
+                .filter(|u| u.starts_with("data:image/") && !u.chars().any(char::is_whitespace))
+            {
+                body.push_str(&format!(
+                    "<image x=\"{:.1}\" y=\"{:.1}\" width=\"{:.1}\" height=\"{:.1}\" href=\"{}\" preserveAspectRatio=\"xMidYMid meet\"/>\n",
+                    x + 4.0,
+                    y + 4.0,
+                    (w - 8.0).max(16.0),
+                    (h - 8.0).max(16.0),
+                    escape_svg_text(url)
+                ));
+            }
+            continue;
+        }
+        let caption = match kind {
+            "group" => node["label"].as_str().unwrap_or_default(),
+            "file" => node["title"].as_str().unwrap_or_default(),
+            "link" => node["url"].as_str().unwrap_or_default(),
+            _ => node["text"].as_str().unwrap_or_default(),
+        };
+        let first_line = caption.lines().next().unwrap_or_default();
+        if !first_line.is_empty() {
+            body.push_str(&format!(
+                "<text x=\"{:.1}\" y=\"{:.1}\" font-family=\"sans-serif\" font-size=\"13\" fill=\"#0f172a\">{}</text>\n",
+                x + 12.0,
+                y + 24.0,
+                escape_svg_text(first_line)
+            ));
+        }
+    }
+    for edge in &board.edges {
+        let (Some(from_id), Some(to_id)) = (edge["fromNode"].as_str(), edge["toNode"].as_str())
+        else {
+            continue;
+        };
+        let (Some(a), Some(b)) = (board.node_rect(from_id), board.node_rect(to_id)) else {
+            continue;
+        };
+        let from_side = edge["fromSide"].as_str().unwrap_or("right");
+        let to_side = edge["toSide"].as_str().unwrap_or("left");
+        let (ax, ay) = anchor_point(a, from_side);
+        let (bx, by) = anchor_point(b, to_side);
+        let dist = ((bx - ax).hypot(by - ay) * 0.45).clamp(32.0, 180.0);
+        let (c1x, c1y) = offset_side(ax, ay, from_side, dist);
+        let (c2x, c2y) = offset_side(bx, by, to_side, dist);
+        let color = preset_hex(edge["color"].as_str()).unwrap_or("#64748b");
+        body.push_str(&format!(
+            "<path d=\"M{ax:.1} {ay:.1} C{c1x:.1} {c1y:.1}, {c2x:.1} {c2y:.1}, {bx:.1} {by:.1}\" stroke=\"{color}\" stroke-width=\"2\" fill=\"none\"/>\n"
+        ));
+        if edge["toEnd"].as_str().unwrap_or("arrow") == "arrow" {
+            let arrow = arrow_head(c2x, c2y, bx, by);
+            body.push_str(&format!("<path d=\"{arrow}\" fill=\"{color}\"/>\n"));
+        }
+        if let Some(label) = edge["label"].as_str().filter(|s| !s.is_empty()) {
+            let mx = (ax + 3.0 * c1x + 3.0 * c2x + bx) / 8.0;
+            let my = (ay + 3.0 * c1y + 3.0 * c2y + by) / 8.0;
+            body.push_str(&format!(
+                "<text x=\"{mx:.1}\" y=\"{my:.1}\" text-anchor=\"middle\" font-family=\"sans-serif\" font-size=\"11\" fill=\"{color}\">{}</text>\n",
+                escape_svg_text(label)
+            ));
+        }
+    }
+    for shape in &board.shapes {
+        if let Some(pts) = shape["points"].as_array()
+            && let Some(d) = svg_polyline(pts, |wx, wy| (wx, wy))
+        {
+            let sw = shape["strokeWidth"].as_f64().unwrap_or(2.0);
+            body.push_str(&format!(
+                "<path d=\"{d}\" stroke=\"#334155\" stroke-width=\"{sw:.1}\" fill=\"none\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>\n"
+            ));
+        }
+    }
+    format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"{vx:.1} {vy:.1} {vw:.1} {vh:.1}\" width=\"{vw:.0}\" height=\"{vh:.0}\">\n<rect x=\"{vx:.1}\" y=\"{vy:.1}\" width=\"{vw:.1}\" height=\"{vh:.1}\" fill=\"#ffffff\"/>\n{body}</svg>"
+    )
+}
+
+#[cfg(test)]
+mod canvas_extra_tests {
+    use super::*;
+
+    #[test]
+    fn group_rename_children_bounds_edge_ops_eraser_and_svg_export() {
+        let mut board = CanvasDoc::default();
+        let group = board.add_group_node_at((200.0, 200.0), "Backend");
+        let card = board.add_text_node_at((200.0, 200.0));
+        let link = board.add_link_node_at((500.0, 200.0), "https://refmd.io");
+        let edge_id = board.add_edge(&card, &link).unwrap();
+        assert!(board.set_edge_label(&edge_id, "depends on"));
+        let children = board.enclosed_children(&group);
+        assert!(children.iter().any(|(id, _)| id == &card));
+
+        let stroke = board.add_pen_stroke(&[(900.0, 900.0), (950.0, 950.0)]);
+        assert!(stroke.is_some());
+        let (_, _, max_x, max_y) = board.content_bounds().unwrap();
+        assert!(max_x >= 950.0 && max_y >= 950.0);
+
+        let svg = export_canvas_svg(&board);
+        assert!(svg.contains("<svg") && svg.contains("depends on") && svg.contains("Backend"));
+
+        assert!(board.erase_stroke_near((905.0, 905.0), 15.0));
+        assert!(board.shapes.is_empty());
+        assert!(board.delete_edge(&edge_id));
+        assert!(board.edges.is_empty());
     }
 }

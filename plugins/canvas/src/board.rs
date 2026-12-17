@@ -264,6 +264,106 @@ impl CanvasDoc {
         self.nodes.len() != before
     }
 
+    pub fn delete_edge(&mut self, id: &str) -> bool {
+        let before = self.edges.len();
+        self.edges.retain(|e| e["id"].as_str() != Some(id));
+        self.edges.len() != before
+    }
+
+    pub fn set_edge_label(&mut self, id: &str, label: &str) -> bool {
+        let Some(edge) = self.edges.iter_mut().find(|e| e["id"].as_str() == Some(id)) else {
+            return false;
+        };
+        if let Some(obj) = edge.as_object_mut() {
+            let trimmed = label.trim();
+            if trimmed.is_empty() {
+                obj.remove("label");
+            } else {
+                obj.insert("label".into(), Value::String(trimmed.to_owned()));
+            }
+            return true;
+        }
+        false
+    }
+
+    pub fn add_link_node_at(&mut self, center: (f64, f64), url: &str) -> String {
+        let id = self.next_id("link");
+        let w = 260.0;
+        let h = 110.0;
+        self.nodes.push(json!({
+            "id": id,
+            "type": "link",
+            "x": (center.0 - w * 0.5).round(),
+            "y": (center.1 - h * 0.5).round(),
+            "width": w,
+            "height": h,
+            "url": url,
+        }));
+        id
+    }
+
+    pub fn add_image_node_at(&mut self, center: (f64, f64), url: &str) -> String {
+        let id = self.next_id("image");
+        let w = 280.0;
+        let h = 200.0;
+        self.nodes.push(json!({
+            "id": id,
+            "type": "image",
+            "x": (center.0 - w * 0.5).round(),
+            "y": (center.1 - h * 0.5).round(),
+            "width": w,
+            "height": h,
+            "url": url,
+        }));
+        id
+    }
+
+    /// Returns the IDs and positions of non-group nodes whose centers fall
+    /// inside group `group_id`.
+    pub fn enclosed_children(&self, group_id: &str) -> Vec<(String, (f64, f64))> {
+        let Some((gx, gy, gw, gh)) = self.node_rect(group_id) else {
+            return Vec::new();
+        };
+        self.nodes
+            .iter()
+            .filter_map(|n| {
+                let id = n["id"].as_str()?;
+                if id == group_id || n["type"].as_str() == Some("group") {
+                    return None;
+                }
+                let nx = n["x"].as_f64().unwrap_or(0.0);
+                let ny = n["y"].as_f64().unwrap_or(0.0);
+                let nw = n["width"].as_f64().unwrap_or(240.0);
+                let nh = n["height"].as_f64().unwrap_or(120.0);
+                let cx = nx + nw * 0.5;
+                let cy = ny + nh * 0.5;
+                (cx >= gx && cx <= gx + gw && cy >= gy && cy <= gy + gh)
+                    .then(|| (id.to_owned(), (nx, ny)))
+            })
+            .collect()
+    }
+
+    /// Removes the first pen stroke within `radius` world units of `point`.
+    pub fn erase_stroke_near(&mut self, point: (f64, f64), radius: f64) -> bool {
+        let before = self.shapes.len();
+        self.shapes.retain(|shape| {
+            let Some(pts) = shape["points"].as_array() else {
+                return true;
+            };
+            !pts.iter().any(|pt| {
+                let coords = if let Some(arr) = pt.as_array() {
+                    arr.first()
+                        .and_then(Value::as_f64)
+                        .zip(arr.get(1).and_then(Value::as_f64))
+                } else {
+                    pt["x"].as_f64().zip(pt["y"].as_f64())
+                };
+                coords.is_some_and(|(x, y)| (x - point.0).hypot(y - point.1) <= radius)
+            })
+        });
+        self.shapes.len() != before
+    }
+
     pub fn duplicate_node(&mut self, id: &str) -> Option<String> {
         let mut cloned = self
             .nodes
@@ -330,6 +430,25 @@ impl CanvasDoc {
             min_y = min_y.min(y);
             max_x = max_x.max(x + w);
             max_y = max_y.max(y + h);
+        }
+        for shape in &self.shapes {
+            if let Some(pts) = shape["points"].as_array() {
+                for pt in pts {
+                    let coords = if let Some(arr) = pt.as_array() {
+                        arr.first()
+                            .and_then(Value::as_f64)
+                            .zip(arr.get(1).and_then(Value::as_f64))
+                    } else {
+                        pt["x"].as_f64().zip(pt["y"].as_f64())
+                    };
+                    if let Some((px, py)) = coords {
+                        min_x = min_x.min(px);
+                        min_y = min_y.min(py);
+                        max_x = max_x.max(px);
+                        max_y = max_y.max(py);
+                    }
+                }
+            }
         }
         if min_x.is_finite() {
             Some((min_x, min_y, max_x, max_y))

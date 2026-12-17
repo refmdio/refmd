@@ -24,13 +24,27 @@
     </div>
     {% endif %}
 
+    {% for edge in rendered_edges %}
+    <button id="edge:{{ edge.id }}"
+            class="canvas-edge-badge{% if edge.selected %} is-selected{% endif %}"
+            style="position: absolute; left: {{ edge.mx }}px; top: {{ edge.my }}px; transform: translate(-50%, -50%);"
+            type="button">{% if edge.label %}{{ edge.label }}{% else %}•{% endif %}</button>
+    {% endfor %}
+
     {% for node in rendered_nodes %}
     <div id="node:{{ node.id }}"
          class="canvas-node canvas-node-{{ node.kind }}{% if node.selected %} is-selected{% endif %}{% if node.connecting %} is-connecting{% endif %}"
          style="position: absolute; left: {{ node.sx }}px; top: {{ node.sy }}px; width: {{ node.sw }}px; height: {{ node.sh }}px;{% if node.border_color %} border-color: {{ node.border_color }};{% endif %}{% if node.bg_color %} background-color: {{ node.bg_color }};{% endif %}"
          data-events="pointerdown">
       {% if node.kind == 'group' %}
+        {% if node.editing and editable %}
+        <form id="edit-form:{{ node.id }}" class="canvas-edit-form">
+          <input id="edit-text:{{ node.id }}" class="canvas-picker-input" type="text" value="{{ editing_text }}" />
+          <button id="save-edit" class="canvas-btn canvas-btn-primary" type="button">{{ t('done') }}</button>
+        </form>
+        {% else %}
         <div class="canvas-group-label">{{ node.label }}</div>
+        {% endif %}
       {% elif node.kind == 'file' %}
         <div class="canvas-card-head">
           <span class="canvas-card-title">{{ node.title }}</span>
@@ -39,6 +53,38 @@
         <div class="canvas-card-body">
           <refmd-markdown>{{ node.preview }}</refmd-markdown>
         </div>
+      {% elif node.kind == 'link' %}
+        {% if node.editing and editable %}
+        <form id="edit-form:{{ node.id }}" class="canvas-edit-form">
+          <input id="edit-text:{{ node.id }}" class="canvas-picker-input" type="text" value="{{ editing_text }}" placeholder="https://…" />
+          <button id="save-edit" class="canvas-btn canvas-btn-primary" type="button">{{ t('done') }}</button>
+        </form>
+        {% else %}
+        <div class="canvas-card-body">
+          {% if node.link_md %}
+          <refmd-markdown>{{ node.link_md }}</refmd-markdown>
+          {% elif node.url %}
+          <span>{{ node.url }}</span>
+          {% else %}
+          <span class="canvas-placeholder">{{ t('card_placeholder') }}</span>
+          {% endif %}
+        </div>
+        {% endif %}
+      {% elif node.kind == 'image' %}
+        {% if node.editing and editable %}
+        <form id="edit-form:{{ node.id }}" class="canvas-edit-form">
+          <input id="edit-text:{{ node.id }}" class="canvas-picker-input" type="text" value="{{ editing_text }}" placeholder="data:image/…" />
+          <button id="save-edit" class="canvas-btn canvas-btn-primary" type="button">{{ t('done') }}</button>
+        </form>
+        {% else %}
+        <div class="canvas-card-body">
+          {% if node.image_url %}
+          <img src="{{ node.image_url }}" alt="" style="max-width: 100%; max-height: 100%;" />
+          {% else %}
+          <span class="canvas-placeholder">{{ t('card_placeholder') }}</span>
+          {% endif %}
+        </div>
+        {% endif %}
       {% else %}
         {% if node.editing and editable %}
         <form id="edit-form:{{ node.id }}" class="canvas-edit-form">
@@ -71,7 +117,13 @@
   </div>
   {% endif %}
 
-  {% if editable and selected_id %}
+  {% if editable and selected_edge %}
+  <form id="edge-label-form" class="canvas-selection-bar">
+    <input id="edge-label-input" class="canvas-picker-input" type="text" value="{{ edge_label_draft }}" placeholder="{{ t('edge_label_placeholder') }}" data-events="input" />
+    <button id="save-edge-label" class="canvas-btn canvas-btn-primary" type="submit">{{ t('done') }}</button>
+    <button id="act-del" class="canvas-btn canvas-btn-danger" type="button">{{ t('delete') }}</button>
+  </form>
+  {% elif editable and selected_id %}
   <div class="canvas-selection-bar">
     {% if selected_is_text %}
     <button id="act-edit" class="canvas-btn" type="button">{{ t('edit') }}</button>
@@ -97,10 +149,13 @@
     <button id="tool:select" class="canvas-btn{% if tool == 'select' %} is-active{% endif %}" type="button">{{ t('tool_select') }}</button>
     <button id="tool:pan" class="canvas-btn{% if tool == 'pan' %} is-active{% endif %}" type="button">{{ t('tool_pan') }}</button>
     <button id="tool:pen" class="canvas-btn{% if tool == 'pen' %} is-active{% endif %}" type="button">{{ t('tool_pen') }}</button>
+    <button id="tool:eraser" class="canvas-btn{% if tool == 'eraser' %} is-active{% endif %}" type="button">{{ t('tool_eraser') }}</button>
     <span class="canvas-sep"></span>
     <button id="add-card" class="canvas-btn" type="button">+ {{ t('add_card') }}</button>
     <button id="add-note" class="canvas-btn" type="button">+ {{ t('add_note') }}</button>
     <button id="add-group" class="canvas-btn" type="button">+ {{ t('add_group') }}</button>
+    <button id="add-link" class="canvas-btn" type="button">+ {{ t('add_link') }}</button>
+    <button id="add-image" class="canvas-btn" type="button">+ {{ t('add_image') }}</button>
     <span class="canvas-sep"></span>
     <button id="act-undo" class="canvas-btn" type="button">{{ t('undo') }}</button>
     <button id="act-redo" class="canvas-btn" type="button">{{ t('redo') }}</button>

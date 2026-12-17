@@ -1816,6 +1816,7 @@ dependencies = [
 name = "refmd-plugin-bases"
 version = "0.1.0"
 dependencies = [
+ "base64ct",
  "refmd-plugin-sdk",
  "serde",
  "serde_json",
@@ -1825,6 +1826,7 @@ dependencies = [
 name = "refmd-plugin-canvas"
 version = "0.1.0"
 dependencies = [
+ "base64ct",
  "refmd-plugin-sdk",
  "serde",
  "serde_json",
@@ -1902,6 +1904,7 @@ dependencies = [
 name = "refmd-plugin-slides"
 version = "0.1.0"
 dependencies = [
+ "base64ct",
  "refmd-plugin-sdk",
  "serde_json",
 ]
