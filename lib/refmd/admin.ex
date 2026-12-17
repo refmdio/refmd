@@ -17,6 +17,9 @@ defmodule Refmd.Admin do
       admin login-code user@example.com
       admin usage
       admin retention
+      admin federation block <server> [reason]
+      admin federation unblock <server>
+      admin federation blocked
 
   Every command prints its result and exits with a nonzero status on failure.
   """
@@ -154,6 +157,47 @@ defmodule Refmd.Admin do
 
   def run(["workspaces"]), do: list_workspaces(nil)
   def run(["workspaces", email]), do: list_workspaces(email)
+
+  def run(["federation", "blocked"]) do
+    Refmd.Federation.Blocklist.list()
+    |> Enum.each(fn entry ->
+      reason = entry.reason || "-"
+
+      IO.puts(
+        Enum.join([entry.server_name, reason, DateTime.to_iso8601(entry.inserted_at)], "\t")
+      )
+    end)
+
+    0
+  end
+
+  def run(["federation", "block", server | reason_parts]) do
+    reason =
+      case Enum.join(reason_parts, " ") do
+        "" -> nil
+        text -> text
+      end
+
+    case Refmd.Federation.Blocklist.block(server, reason) do
+      {:ok, entry} ->
+        IO.puts("Blocked federation server #{entry.server_name}.")
+        0
+
+      {:error, reason} ->
+        fail("Could not block #{server}: #{inspect(reason)}")
+    end
+  end
+
+  def run(["federation", "unblock", server]) do
+    case Refmd.Federation.Blocklist.unblock(server) do
+      :ok ->
+        IO.puts("Unblocked federation server #{String.downcase(String.trim(server))}.")
+        0
+
+      {:error, :not_found} ->
+        fail("Server #{server} is not in the dynamic blocklist.")
+    end
+  end
 
   def run(_args) do
     IO.puts(:stderr, @moduledoc)

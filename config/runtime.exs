@@ -66,6 +66,16 @@ config :refmd, :git_relay,
   allowed_ports: git_relay_ports,
   allowed_hosts: git_relay_hosts
 
+if metrics_token = System.get_env("REFMD_METRICS_TOKEN") do
+  if String.trim(metrics_token) != "" do
+    config :refmd, :metrics_token, String.trim(metrics_token)
+  end
+end
+
+if System.get_env("REFMD_RATE_LIMIT_BACKEND") == "postgres" do
+  config :refmd, Refmd.RateLimit, backend: :postgres
+end
+
 parse_server_list = fn env_name ->
   case System.get_env(env_name) do
     nil ->
@@ -196,6 +206,18 @@ if config_env() == :prod and
       client_secret: System.fetch_env!("REFMD_OIDC_CLIENT_SECRET"),
       redirect_uri: System.fetch_env!("REFMD_OIDC_REDIRECT_URI"),
       name: System.get_env("REFMD_OIDC_NAME")
+  end
+
+  if raw_oidc_providers = System.get_env("REFMD_OIDC_PROVIDERS") do
+    if String.trim(raw_oidc_providers) != "" do
+      case Jason.decode(raw_oidc_providers) do
+        {:ok, %{} = providers} ->
+          config :refmd, :oidc_providers, providers
+
+        _ ->
+          raise "REFMD_OIDC_PROVIDERS must be a JSON object mapping provider slug to config"
+      end
+    end
   end
 
   if github_client_id = System.get_env("REFMD_GITHUB_CLIENT_ID") do

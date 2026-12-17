@@ -91,8 +91,16 @@ defmodule RefmdWeb.Router do
   # Published pages: plaintext documents without scripts (docs/sync.md,
   # section 8.4). Operators serve them from a separate origin.
   scope "/p", RefmdWeb do
+    get "/site/:site_slug", PublicationController, :site
+    get "/site/:site_slug/feed.xml", PublicationController, :site_feed
     get "/:slug", PublicationController, :show
     get "/:slug/og.png", PublicationController, :og_image
+    get "/:slug/feed.xml", PublicationController, :feed
+  end
+
+  scope "/", RefmdWeb do
+    get "/sitemap.xml", PublicationController, :sitemap
+    get "/metrics", MetricsController, :index
   end
 
   # Guests have no account; they authenticate with the share link's access
@@ -177,6 +185,9 @@ defmodule RefmdWeb.Router do
 
     post "/socket-token", ApiController, :socket_token
     post "/git-relay/token", GitRelayController, :token
+    get "/push/vapid-key", PushController, :vapid_key
+    post "/push/subscriptions", PushController, :create
+    delete "/push/subscriptions", PushController, :delete
     post "/sign-out-everywhere", ApiController, :sign_out_everywhere
     get "/account/auth", AccountSecurityController, :auth_methods
     post "/account/password", AccountSecurityController, :set_password

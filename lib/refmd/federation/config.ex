@@ -54,10 +54,12 @@ defmodule Refmd.Federation.Config do
     Keyword.get(cfg(), :allowlist, [])
   end
 
-  @doc "Configured denylist of blocked peer server names."
+  @doc "Configured and dynamically blocked peer server names."
   @spec denylist() :: [String.t()]
   def denylist do
-    Keyword.get(cfg(), :denylist, [])
+    static = Keyword.get(cfg(), :denylist, [])
+    dynamic = Refmd.Federation.Blocklist.servers()
+    Enum.uniq(static ++ dynamic)
   end
 
   @doc "Protocol capabilities advertised to clients on `GET /api/server`."

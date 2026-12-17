@@ -10,12 +10,12 @@ defmodule Refmd.Accounts.OAuth do
   alias Refmd.Accounts.{Config, User, UserIdentity}
   alias Refmd.Repo
 
-  @type provider :: :oidc | :github
+  @type provider :: :oidc | :github | {:oidc, String.t()}
 
   @doc "Builds the provider authorization redirect URL and session parameters."
   @spec authorize_url(provider()) ::
           {:ok, %{url: String.t(), session_params: map()}} | {:error, term()}
-  def authorize_url(provider) when provider in [:oidc, :github] do
+  def authorize_url(provider) do
     with {:ok, strategy, config} <- strategy_config(provider) do
       strategy.authorize_url(config)
     end
@@ -27,36 +27,24 @@ defmodule Refmd.Accounts.OAuth do
   """
   @spec callback(provider(), map(), map()) :: {:ok, User.t()} | {:error, term()}
   def callback(provider, params, session_params)
-      when provider in [:oidc, :github] and is_map(params) and is_map(session_params) do
+      when is_map(params) and is_map(session_params) do
     with {:ok, strategy, config} <- strategy_config(provider),
          config = Keyword.put(config, :session_params, session_params),
          {:ok, %{user: user_info, token: token}} <- strategy.callback(config, params),
          {:ok, email} <- verified_email(user_info),
          {:ok, uid} <- extract_uid(user_info) do
-      upsert_user_and_identity(Atom.to_string(provider), uid, email, token)
+      upsert_user_and_identity(identity_strategy(provider), uid, email, token)
     end
   end
 
   def callback(_provider, _params, _session_params), do: {:error, :invalid_callback}
 
-  defp strategy_config(:oidc) do
-    case Config.oidc_config() do
-      %{client_id: cid, client_secret: secret, base_url: base_url, redirect_uri: redirect_uri} ->
-        {:ok, Assent.Strategy.OIDC,
-         [
-           client_id: cid,
-           client_secret: secret,
-           base_url: base_url,
-           redirect_uri: redirect_uri,
-           authorization_params: [scope: "openid email profile"],
-           nonce: true,
-           http_adapter: Assent.HTTPAdapter.Req
-         ]}
+  defp identity_strategy(:oidc), do: "oidc"
+  defp identity_strategy(:github), do: "github"
+  defp identity_strategy({:oidc, slug}), do: "oidc:" <> slug
 
-      nil ->
-        {:error, :not_configured}
-    end
-  end
+  defp strategy_config(:oidc), do: oidc_strategy_config(Config.oidc_config())
+  defp strategy_config({:oidc, slug}), do: oidc_strategy_config(Config.oidc_config(slug))
 
   defp strategy_config(:github) do
     case Config.github_config() do
@@ -73,6 +61,28 @@ defmodule Refmd.Accounts.OAuth do
         {:error, :not_configured}
     end
   end
+
+  defp strategy_config(_), do: {:error, :not_configured}
+
+  defp oidc_strategy_config(%{
+         client_id: cid,
+         client_secret: secret,
+         base_url: base_url,
+         redirect_uri: redirect_uri
+       }) do
+    {:ok, Assent.Strategy.OIDC,
+     [
+       client_id: cid,
+       client_secret: secret,
+       base_url: base_url,
+       redirect_uri: redirect_uri,
+       authorization_params: [scope: "openid email profile"],
+       nonce: true,
+       http_adapter: Assent.HTTPAdapter.Req
+     ]}
+  end
+
+  defp oidc_strategy_config(_), do: {:error, :not_configured}
 
   defp verified_email(%{"email" => email, "email_verified" => true})
        when is_binary(email) and email != "",

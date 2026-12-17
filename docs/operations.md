@@ -36,12 +36,13 @@ The server reads its configuration from environment variables when it starts.
 | `REFMD_LOGIN_METHODS` | Enabled login methods, separated by commas: `password`, `email_code`, `oidc`, `github`, `passkey`; `password,email_code,passkey` by default |
 | `REFMD_REGISTRATION` | `open`, or `invite_only` to admit only invited addresses |
 | `REFMD_OIDC_BASE_URL`, `REFMD_OIDC_CLIENT_ID`, `REFMD_OIDC_CLIENT_SECRET`, `REFMD_OIDC_REDIRECT_URI`, `REFMD_OIDC_NAME` | An OpenID Connect provider, when `oidc` is enabled (`REFMD_OIDC_NAME` is optional custom branding; Google is auto-detected from `accounts.google.com`) |
+| `REFMD_OIDC_PROVIDERS` | Optional JSON object mapping additional OIDC provider slugs (e.g. `{"okta": {"client_id": "...", "client_secret": "...", "base_url": "...", "redirect_uri": "...", "name": "Okta"}}`) for multi-provider OIDC sign-in at `/auth/user/<slug>` |
 | `REFMD_GITHUB_CLIENT_ID`, `REFMD_GITHUB_CLIENT_SECRET`, `REFMD_GITHUB_REDIRECT_URI` | GitHub OAuth2 application credentials, when `github` is enabled |
 | `REFMD_SMTP_RELAY`, `REFMD_SMTP_PORT`, `REFMD_SMTP_USERNAME`, `REFMD_SMTP_PASSWORD` | The SMTP relay; port 587 by default |
 | `REFMD_MAIL_FROM` | The sender address of login codes and invitations |
 | `REFMD_STORAGE_DIR` | The attachment directory, `/var/lib/refmd/storage` by default |
 | `REFMD_S3_ENDPOINT`, `REFMD_S3_BUCKET`, `REFMD_S3_REGION`, `REFMD_S3_PREFIX`, `REFMD_S3_ACCESS_KEY_ID`, `REFMD_S3_SECRET_ACCESS_KEY` | An S3-compatible bucket for attachments, used instead of the directory when `REFMD_S3_BUCKET` is set; the region is `us-east-1` by default |
-| `REFMD_PUBLICATION_URL` | A separate origin (ideally a separate site / eTLD+1), such as `https://pages.example.net`, from which published pages are served; it must reach the same server. When set to a host distinct from `PHX_HOST`, `HostGuard` restricts that host to `/p/*`, `/robots.txt`, and `/favicon.ico` and refuses `/p/*` on `PHX_HOST` |
+| `REFMD_PUBLICATION_URL` | A separate origin (ideally a separate site / eTLD+1), such as `https://pages.example.net`, from which published pages are served; it must reach the same server. When set to a host distinct from `PHX_HOST`, `HostGuard` restricts that host to `/p/*`, `/sitemap.xml`, `/robots.txt`, and `/favicon.ico` and refuses `/p/*` on `PHX_HOST` |
 | `REFMD_ALLOWED_HOSTS` | Optional comma-separated list of additional HTTP `Host` values accepted by `HostGuard` (besides `PHX_HOST` and `REFMD_PUBLICATION_URL`) |
 | `REFMD_TRASH_RETENTION_DAYS`, `REFMD_HISTORY_RETENTION_DAYS` | Bounds and default of the retention periods that workspaces choose, as `MIN:MAX:DEFAULT`; `1:365:30` and `1:3650:365` by default |
 | `REFMD_WORKSPACE_QUOTA_MB`, `REFMD_ACCOUNT_QUOTA_MB` | Storage quotas per workspace and per account, in mebibytes; unlimited when unset (synchronization, section 13). Everything stored in a workspace, by any member or guest, counts toward the quota of the account that created it |
@@ -49,6 +50,9 @@ The server reads its configuration from environment variables when it starts.
 | `REFMD_TRUSTED_PROXIES` | Comma-separated CIDR blocks or IPs of reverse proxies trusted to supply `X-Forwarded-Proto` and `X-Forwarded-For` (fail-closed when unset; supports `loopback` and `private` presets). Governs SSL detection, rate limiting, and OAuth/DPoP transport checks uniformly |
 | `REFMD_BEHIND_PROXY` | Legacy compatibility flag (`true`/`1`): when `REFMD_TRUSTED_PROXIES` is unset, falls back to the `private` CIDR preset (loopback + RFC 1918 / RFC 6598 / RFC 4193) rather than trusting public IPs. Prefer setting `REFMD_TRUSTED_PROXIES` explicitly |
 | `REFMD_PUBLIC_READYZ` | Set to `true` (or `1`) to expose `GET /readyz` to non-private peers (by default `/readyz` answers only loopback and private network probes) |
+| `REFMD_METRICS_TOKEN` | Optional bearer token for `GET /metrics` (Prometheus text exposition); when unset, `/metrics` answers only loopback requests |
+| `REFMD_RATE_LIMIT_BACKEND` | Set to `postgres` to share rate-limit counters across application nodes via PostgreSQL (`ets` per-node by default) |
+| `REFMD_VAPID_PUBLIC_KEY` | Optional base64url VAPID public key enabling Web Push subscription registration (`GET /api/push/vapid-key`, `POST/DELETE /api/push/subscriptions`) |
 | `DNS_CLUSTER_QUERY`, `REFMD_CLUSTER_STRATEGY`, `RELEASE_COOKIE`, `REFMD_NODE_ADDRESS` | Clustering of application nodes (section 4); set `REFMD_CLUSTER_STRATEGY=postgres` (or `DNS_CLUSTER_QUERY=postgres`) when headless DNS is unavailable |
 | `REFMD_FEDERATION_ENABLED` | Decentralized server-to-server sync and `@handle:server` cross-server invitations; enabled (`true`) by default. Set to `false` (`0` / `off`) to run an isolated single-server instance |
 | `REFMD_SERVER_NAME`, `REFMD_FEDERATION_DELEGATE_SERVER` | Logical server name appearing in `@localpart:server_name` handles (defaults to `PHX_HOST`), and optional delegated HTTPS target (`host:port`) advertised at `GET /.well-known/refmd/server` |
@@ -162,11 +166,10 @@ under keys that the user's devices or recovery key hold (threat model, C9).
 
 The web client can be installed as an app from the browser, including on
 phones and tablets, through its web app manifest (`/manifest.webmanifest`).
-Its service worker (`/sw.js`) keeps the client's own files, so that the
-client's page loads without a network connection; it never stores API
-responses or sign-in pages, and documents stay in the client's encrypted
-storage. Opening an account from the browser's storage without a connection
-does not work yet (requirements, section 3). A reverse proxy
+Its service worker (`/sw.js`) keeps the client's own files, including deep-link
+shell fallbacks and Neovim runtime assets, so that the client loads without a
+network connection and opens the account held in encrypted browser storage
+(OPFS); it never stores API responses or sign-in pages. A reverse proxy
 must serve `/sw.js` from the same origin as the client, without rewriting its
 path.
 

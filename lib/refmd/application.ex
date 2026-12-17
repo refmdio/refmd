@@ -12,6 +12,7 @@ defmodule Refmd.Application do
     children =
       [
         RefmdWeb.Telemetry,
+        RefmdWeb.Metrics,
         Refmd.Repo,
         if(Application.get_env(:refmd, :start_sweeper, true),
           do:
@@ -30,10 +31,12 @@ defmodule Refmd.Application do
         Refmd.Sync.Enrollments,
         Refmd.Sync.Scopes,
         Refmd.Federation.State,
+        Refmd.Federation.Blocklist,
         {Task.Supervisor, name: Refmd.Federation.TaskSupervisor},
         Refmd.Federation.ServerKeyStore,
         RefmdWeb.ChannelLimits,
         RefmdWeb.GitRelay.Limits,
+        Refmd.Push,
         {Refmd.RateLimit, clean_period: :timer.minutes(10)},
         {Oban, Application.fetch_env!(:refmd, Oban)},
         # Start a worker by calling: Refmd.Worker.start_link(arg)

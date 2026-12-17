@@ -59,9 +59,17 @@ defmodule Refmd.Accounts.Methods do
       |> Enum.count(fn strategy ->
         atom =
           case strategy do
-            "oidc" -> :oidc
-            "github" -> :github
-            _ -> nil
+            "oidc" ->
+              if Config.oidc_config() != nil, do: :oidc, else: nil
+
+            "oidc:" <> slug ->
+              if Map.has_key?(Config.oidc_providers(), slug), do: :oidc, else: nil
+
+            "github" ->
+              :github
+
+            _ ->
+              nil
           end
 
         atom != nil and MapSet.member?(enabled_set, atom) and removing != {:identity, strategy}
@@ -79,16 +87,27 @@ defmodule Refmd.Accounts.Methods do
   @doc "Unlinks an OIDC or GitHub external identity from `user`."
   @spec unlink_provider(User.t(), String.t()) ::
           :ok | {:error, :invalid | :not_found | :last_method}
-  def unlink_provider(%User{id: user_id} = user, provider)
-      when provider in ["oidc", "github"] do
-    with :ok <- can_remove_method?(user, {:identity, provider}) do
-      {deleted, _} =
-        from(i in UserIdentity, where: i.user_id == ^user_id and i.strategy == ^provider)
-        |> Repo.delete_all()
+  def unlink_provider(%User{id: user_id} = user, provider) when is_binary(provider) do
+    if valid_identity_provider?(provider) do
+      with :ok <- can_remove_method?(user, {:identity, provider}) do
+        {deleted, _} =
+          from(i in UserIdentity, where: i.user_id == ^user_id and i.strategy == ^provider)
+          |> Repo.delete_all()
 
-      if deleted > 0, do: :ok, else: {:error, :not_found}
+        if deleted > 0, do: :ok, else: {:error, :not_found}
+      end
+    else
+      {:error, :invalid}
     end
   end
 
   def unlink_provider(_user, _provider), do: {:error, :invalid}
+
+  defp valid_identity_provider?("oidc"), do: true
+  defp valid_identity_provider?("github"), do: true
+
+  defp valid_identity_provider?("oidc:" <> slug),
+    do: Regex.match?(~r/\A[a-z0-9][a-z0-9_-]{0,31}\z/, slug)
+
+  defp valid_identity_provider?(_), do: false
 end
