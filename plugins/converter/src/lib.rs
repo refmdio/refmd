@@ -767,7 +767,29 @@ fn handle_import(params: &Value) -> Result<Value, Error> {
     let content_b64 = params["content"]
         .as_str()
         .ok_or_else(|| Error::invalid("missing base64 content"))?;
+    let input_bytes = Base64::decode_vec(content_b64)
+        .map_err(|_| Error::invalid("invalid base64 input content"))?;
+    if input_bytes.len() > MAX_ASSET_BYTES {
+        return Err(Error::invalid("input file exceeds size limit"));
+    }
+
     let from = infer_input_format(name);
+    let title = sanitize_filename(&stem_of(name));
+
+    if let Some(fmt) = from
+        && let Some((markdown, attachments)) = import_with_media(fmt, &input_bytes)?
+    {
+        return Ok(json!({
+            "documents": [
+                {
+                    "path": title,
+                    "text": markdown,
+                    "attachments": attachments,
+                }
+            ]
+        }));
+    }
+
     let mut req = json!({
         "input_base64": content_b64,
         "to": "gfm",
@@ -783,7 +805,6 @@ fn handle_import(params: &Value) -> Result<Value, Error> {
     }
     let markdown = String::from_utf8(out.data)
         .map_err(|_| Error::invalid("converted Markdown was not valid UTF-8"))?;
-    let title = sanitize_filename(&stem_of(name));
     Ok(json!({
         "documents": [
             {
@@ -793,6 +814,301 @@ fn handle_import(params: &Value) -> Result<Value, Error> {
             }
         ]
     }))
+}
+
+/// Converts `input_bytes` from format `from` into GFM Markdown while extracting
+/// embedded images/media (both archive media in `context.media` for DOCX/EPUB/ODT
+/// and `data:<mime>;base64,...` URIs in HTML) into RefMD import attachments
+/// referenced via `{{attachment:N}}` placeholders.
+fn import_with_media(
+    from: &str,
+    input_bytes: &[u8],
+) -> Result<Option<(String, Vec<Value>)>, Error> {
+    let mode = CompatMode::Native;
+    let from_spec = formats::format_spec_with_mode(from, mode);
+    let Some(reader) = formats::reader_with_mode(&from_spec.name, mode) else {
+        return Ok(None);
+    };
+
+    let mut context = Context::new(Box::new(MemoryHost::default()));
+    let mut limits = Limits::restricted();
+    limits.max_input_size = MAX_ASSET_BYTES as u64;
+    limits.max_output_size = MAX_OUTPUT_BYTES as u64;
+    limits.max_resource_size = MAX_ASSET_BYTES as u64;
+    limits.max_embedded_size = MAX_TOTAL_ASSET_BYTES as u64;
+    context.limits = limits;
+    context.set_compat_mode(mode);
+    context.set_deadline(None);
+
+    let mut reader_options = ReaderOptions::default();
+    reader_options.extensions = from_spec
+        .extensions_with_mode(mode)
+        .map_err(|e| Error::invalid(e.to_string()))?;
+    reader_options.native_features = true;
+
+    let mut doc = match reader {
+        Reader::Text(r) => {
+            let text = std::str::from_utf8(input_bytes)
+                .map_err(|_| Error::invalid("input file is not valid UTF-8"))?;
+            let sources = Sources(vec![Source {
+                name: Text::default(),
+                text: text.into(),
+            }]);
+            *context.source_map_mut() = SourceMap::from_sources(&sources);
+            r.read(&sources, &reader_options, &mut context)
+                .map_err(|e| Error::invalid(e.to_string()))?
+        }
+        Reader::Binary(r) => r
+            .read(input_bytes, &reader_options, &mut context)
+            .map_err(|e| Error::invalid(e.to_string()))?,
+    };
+
+    let mut extractor = MediaExtractor::new(&context.media);
+    extractor.rewrite_blocks(&mut doc.blocks);
+
+    let to_spec = formats::format_spec_with_mode("gfm", mode);
+    let mut writer_options = WriterOptions::default();
+    writer_options.native_features = true;
+    writer_options.extensions = to_spec
+        .extensions_with_mode(mode)
+        .map_err(|e| Error::invalid(e.to_string()))?;
+    let writer = formats::writer_with_mode(&to_spec.name, mode)
+        .ok_or_else(|| Error::invalid("gfm writer unavailable"))?;
+    let write_res = writer.write(&doc, &writer_options, &mut context);
+    drop_deep(doc);
+    let output = write_res.map_err(|e| Error::invalid(e.to_string()))?;
+    let markdown = match output {
+        Output::Text(text) => text.into_string(),
+        Output::Binary(bytes) => String::from_utf8(bytes)
+            .map_err(|_| Error::invalid("converted Markdown was not valid UTF-8"))?,
+    };
+    Ok(Some((markdown, extractor.attachments)))
+}
+
+struct MediaExtractor {
+    by_path: BTreeMap<String, (String, Vec<u8>)>,
+    assigned: BTreeMap<String, usize>,
+    attachments: Vec<Value>,
+    budget: usize,
+}
+
+impl MediaExtractor {
+    fn new(bag: &weavon_core::MediaBag) -> Self {
+        let mut by_path = BTreeMap::new();
+        for (path, item) in bag.iter() {
+            let key = normalize_media_key(path.as_str());
+            let mime = if item.mime_type.is_empty() {
+                guess_mime(path.as_str(), &item.contents).to_owned()
+            } else {
+                item.mime_type.to_string()
+            };
+            by_path.insert(key, (mime, item.contents.clone()));
+        }
+        Self {
+            by_path,
+            assigned: BTreeMap::new(),
+            attachments: Vec::new(),
+            budget: MAX_TOTAL_ASSET_BYTES,
+        }
+    }
+
+    fn resolve_url(&mut self, url: &str) -> Option<usize> {
+        if let Some(&idx) = self.assigned.get(url) {
+            return Some(idx);
+        }
+        if let Some((mime, bytes)) = decode_data_uri(url) {
+            let ext = extension_for_mime(&mime);
+            let idx = self.push_attachment(
+                format!("image-{}.{ext}", self.attachments.len() + 1),
+                mime,
+                bytes,
+            )?;
+            self.assigned.insert(url.to_owned(), idx);
+            return Some(idx);
+        }
+        let key = normalize_media_key(url);
+        let (mime, bytes) = self.by_path.get(&key).cloned().or_else(|| {
+            let tail = key.rsplit('/').next()?;
+            self.by_path
+                .iter()
+                .find(|(k, _)| k.rsplit('/').next() == Some(tail))
+                .map(|(_, v)| v.clone())
+        })?;
+        let base_name = key
+            .rsplit('/')
+            .next()
+            .filter(|s| !s.is_empty())
+            .map(sanitize_filename)
+            .unwrap_or_else(|| {
+                format!(
+                    "image-{}.{}",
+                    self.attachments.len() + 1,
+                    extension_for_mime(&mime)
+                )
+            });
+        let idx = self.push_attachment(base_name, mime, bytes)?;
+        self.assigned.insert(url.to_owned(), idx);
+        Some(idx)
+    }
+
+    fn push_attachment(&mut self, name: String, mime: String, bytes: Vec<u8>) -> Option<usize> {
+        if bytes.is_empty() || bytes.len() > MAX_ASSET_BYTES || bytes.len() > self.budget {
+            return None;
+        }
+        self.budget -= bytes.len();
+        let idx = self.attachments.len() + 1;
+        self.attachments.push(json!({
+            "name": name,
+            "type": mime,
+            "content": Base64::encode_string(&bytes),
+        }));
+        Some(idx)
+    }
+
+    fn rewrite_blocks(&mut self, blocks: &mut [Block]) {
+        for block in blocks {
+            match block {
+                Block::Plain(inlines) | Block::Para(inlines) => {
+                    self.rewrite_inlines(inlines);
+                }
+                Block::Header(b) => {
+                    self.rewrite_inlines(&mut b.2);
+                }
+                Block::LineBlock(lines) => {
+                    for line in lines {
+                        self.rewrite_inlines(line);
+                    }
+                }
+                Block::BlockQuote(inner) => self.rewrite_blocks(inner),
+                Block::Div(b) => self.rewrite_blocks(&mut b.1),
+                Block::BulletList(items) => {
+                    for item in items {
+                        self.rewrite_blocks(item);
+                    }
+                }
+                Block::OrderedList(b) => {
+                    for item in &mut b.1 {
+                        self.rewrite_blocks(item);
+                    }
+                }
+                Block::DefinitionList(items) => {
+                    for (term, defs) in items {
+                        self.rewrite_inlines(term);
+                        for def in defs {
+                            self.rewrite_blocks(def);
+                        }
+                    }
+                }
+                Block::Figure(b) => {
+                    let (_, caption, inner) = &mut **b;
+                    if let Some(short) = &mut caption.short {
+                        self.rewrite_inlines(short);
+                    }
+                    self.rewrite_blocks(&mut caption.long);
+                    self.rewrite_blocks(inner);
+                }
+                Block::Table(table) => {
+                    if let Some(short) = &mut table.caption.short {
+                        self.rewrite_inlines(short);
+                    }
+                    self.rewrite_blocks(&mut table.caption.long);
+                    for row in &mut table.head.rows {
+                        for cell in &mut row.cells {
+                            self.rewrite_blocks(&mut cell.content);
+                        }
+                    }
+                    for body in &mut table.bodies {
+                        for row in &mut body.head {
+                            for cell in &mut row.cells {
+                                self.rewrite_blocks(&mut cell.content);
+                            }
+                        }
+                        for row in &mut body.body {
+                            for cell in &mut row.cells {
+                                self.rewrite_blocks(&mut cell.content);
+                            }
+                        }
+                    }
+                    for row in &mut table.foot.rows {
+                        for cell in &mut row.cells {
+                            self.rewrite_blocks(&mut cell.content);
+                        }
+                    }
+                }
+                Block::CodeBlock(_) | Block::RawBlock(_) | Block::HorizontalRule => {}
+            }
+        }
+    }
+
+    fn rewrite_inlines(&mut self, inlines: &mut [Inline]) {
+        for inline in inlines {
+            match inline {
+                Inline::Image(b) => {
+                    if let Some(idx) = self.resolve_url(b.2.url.as_str()) {
+                        *inline = Inline::Str(format!("{{{{attachment:{idx}}}}}").into());
+                    }
+                }
+                Inline::Emph(inner)
+                | Inline::Underline(inner)
+                | Inline::Strong(inner)
+                | Inline::Strikeout(inner)
+                | Inline::Superscript(inner)
+                | Inline::Subscript(inner)
+                | Inline::SmallCaps(inner)
+                | Inline::Quoted(_, inner) => self.rewrite_inlines(inner),
+                Inline::Cite(b) => self.rewrite_inlines(&mut b.1),
+                Inline::Link(b) => self.rewrite_inlines(&mut b.1),
+                Inline::Span(b) => self.rewrite_inlines(&mut b.1),
+                Inline::Note(blocks) => self.rewrite_blocks(blocks),
+                _ => {}
+            }
+        }
+    }
+}
+
+fn normalize_media_key(path: &str) -> String {
+    let trimmed = path.trim().replace('\\', "/");
+    trimmed
+        .trim_start_matches("./")
+        .trim_start_matches('/')
+        .to_owned()
+}
+
+fn decode_data_uri(url: &str) -> Option<(String, Vec<u8>)> {
+    let rest = url.strip_prefix("data:")?;
+    let (header, data) = rest.split_once(',')?;
+    if !header.ends_with(";base64") {
+        return None;
+    }
+    let mime = header
+        .strip_suffix(";base64")
+        .unwrap_or("")
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim();
+    let mime = if mime.is_empty() {
+        "application/octet-stream"
+    } else {
+        mime
+    };
+    let clean: String = data.chars().filter(|c| !c.is_whitespace()).collect();
+    let bytes = Base64::decode_vec(&clean).ok()?;
+    Some((mime.to_owned(), bytes))
+}
+
+fn extension_for_mime(mime: &str) -> &'static str {
+    match mime.to_ascii_lowercase().as_str() {
+        "image/png" => "png",
+        "image/jpeg" | "image/jpg" => "jpg",
+        "image/gif" => "gif",
+        "image/webp" => "webp",
+        "image/svg+xml" => "svg",
+        "image/bmp" => "bmp",
+        "image/avif" => "avif",
+        "application/pdf" => "pdf",
+        _ => "bin",
+    }
 }
 
 fn infer_input_format(name: &str) -> Option<&'static str> {
@@ -1371,6 +1687,76 @@ mod tests {
             html.contains("text-align: left;"),
             "expected left-aligned header CSS in HTML"
         );
+    }
+
+    #[test]
+    fn imports_html_and_docx_extracting_embedded_attachments() {
+        let mut plugin = Converter;
+        // 1x1 transparent PNG
+        let png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+        let html = format!(
+            "<html><body><h1>Pic</h1><p>Hello <img src=\"data:image/png;base64,{png_b64}\" alt=\"dot\" /></p></body></html>"
+        );
+        let imported = plugin
+            .handle(
+                "process.import",
+                json!({
+                    "processor": "import-document",
+                    "name": "photo.html",
+                    "content": Base64::encode_string(html.as_bytes()),
+                }),
+            )
+            .expect("html import");
+        let docs = imported["documents"].as_array().expect("documents");
+        assert_eq!(docs.len(), 1);
+        let text = docs[0]["text"].as_str().unwrap();
+        assert!(
+            text.contains("{{attachment:1}}"),
+            "expected attachment placeholder in markdown, got: {text}"
+        );
+        let atts = docs[0]["attachments"].as_array().expect("attachments");
+        assert_eq!(atts.len(), 1);
+        assert_eq!(atts[0]["type"], "image/png");
+        assert_eq!(atts[0]["content"], png_b64);
+
+        // Round-trip through DOCX export -> DOCX import and verify embedded media survives.
+        let exported_docx = plugin
+            .handle(
+                "process.export",
+                json!({
+                    "processor": "export-docx",
+                    "document": "doc-img",
+                    "title": "With Image",
+                    "text": "# With Image\n\n![dot](attachments/dot.png)\n",
+                    "media": {
+                        "attachments/dot.png": png_b64,
+                    },
+                }),
+            )
+            .expect("docx export");
+        let reimported = plugin
+            .handle(
+                "process.import",
+                json!({
+                    "processor": "import-document",
+                    "name": "with-image.docx",
+                    "content": exported_docx["content"].as_str().unwrap(),
+                }),
+            )
+            .expect("docx reimport");
+        let docx_docs = reimported["documents"].as_array().expect("documents");
+        assert_eq!(docx_docs.len(), 1);
+        assert!(
+            docx_docs[0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("{{attachment:1}}"),
+            "expected docx media placeholder, got: {}",
+            docx_docs[0]["text"]
+        );
+        let docx_atts = docx_docs[0]["attachments"].as_array().expect("attachments");
+        assert_eq!(docx_atts.len(), 1);
+        assert_eq!(docx_atts[0]["type"], "image/png");
     }
 
     #[test]
