@@ -73,11 +73,12 @@ fn main() {
     #[cfg(target_os = "windows")]
     {
         println!("cargo::rerun-if-changed=assets/windows/refmd.rc");
-        println!("cargo::rerun-if-changed=assets/windows/refmd.manifest");
         println!("cargo::rerun-if-changed=assets/icons/icon.ico");
+        // gpui-fast-windows embeds the Windows Common Controls v6 / DPI manifest;
+        // embed only the application icon here to avoid CVT1100 duplicate MANIFEST.
         embed_resource::compile("assets/windows/refmd.rc", embed_resource::NONE)
             .manifest_required()
-            .expect("embed Windows icon and Common Controls v6 manifest");
+            .expect("embed Windows application icon");
     }
 }
 
