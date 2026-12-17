@@ -22,7 +22,7 @@ defmodule RefmdWeb.PublicationHTML do
     <style>body { max-width: 46rem; margin: 4rem auto; padding: 0 1rem; font: 16px/1.6 system-ui, sans-serif; }
     @media (prefers-color-scheme: dark) { body { background: #0d1117; color: #f0f6fc; } }</style>
     </head>
-    <body><p>#{escape(message)}</p></body>
+    <body><main><p>#{escape(message)}</p></main></body>
     </html>
     """
   end
@@ -137,6 +137,21 @@ defmodule RefmdWeb.PublicationHTML do
 
     theme_css = build_theme_css(publication.theme)
 
+    feed_link =
+      if is_binary(publication.site_slug) and publication.site_slug != "" do
+        site_feed =
+          escape(
+            String.replace_trailing(public_url, "/p/" <> publication.slug, "") <>
+              "/p/site/" <> publication.site_slug <> "/feed.xml"
+          )
+
+        ~s(<link rel="alternate" type="application/rss+xml" title="#{title} RSS" href="#{site_feed}">\n)
+      else
+        ~s(<link rel="alternate" type="application/rss+xml" title="#{title} RSS" href="#{url}/feed.xml">\n)
+      end
+
+    skip_label = escape(gettext("Skip to content"))
+
     """
     <!doctype html>
     <html lang="#{language}">
@@ -145,7 +160,7 @@ defmodule RefmdWeb.PublicationHTML do
     <meta name="viewport" content="width=device-width, initial-scale=1">
     #{robots}<title>#{title}</title>
     <link rel="canonical" href="#{url}">
-    #{description_meta}<meta property="og:site_name" content="RefMD">
+    #{feed_link}#{description_meta}<meta property="og:site_name" content="RefMD">
     <meta property="og:type" content="article">
     <meta property="og:title" content="#{title}">
     <meta property="og:url" content="#{url}">
@@ -164,8 +179,9 @@ defmodule RefmdWeb.PublicationHTML do
     </style>
     </head>
     <body>
+    <a class="skip-link" href="#main-content">#{skip_label}</a>
     <div class="page-shell#{if has_toc, do: " has-toc", else: ""}">
-      <main class="doc-main">
+      <main id="main-content" class="doc-main" tabindex="-1">
         #{header_html}
         #{mobile_toc}
         <article class="prose">
@@ -178,6 +194,159 @@ defmodule RefmdWeb.PublicationHTML do
     </html>
     """
   end
+
+  @doc "Renders a standalone accessible index page for a folder/site publication group."
+  def site_index_page(site_slug, publications, base_url) do
+    title = escape(site_slug)
+    site_url = escape("#{base_url}/p/site/#{site_slug}")
+    feed_url = escape("#{base_url}/p/site/#{site_slug}/feed.xml")
+    skip_label = escape(gettext("Skip to content"))
+    listed? = Enum.any?(publications, & &1.listed)
+
+    robots =
+      if listed?, do: "", else: ~s(<meta name="robots" content="noindex, nofollow">\n)
+
+    items_html =
+      Enum.map_join(publications, "\n", fn pub ->
+        href = escape("#{base_url}/p/#{pub.slug}")
+
+        desc =
+          if is_binary(pub.description) and pub.description != "" do
+            ~s(<p class="site-item-desc">#{escape(pub.description)}</p>)
+          else
+            ""
+          end
+
+        updated = render_updated_time(pub.updated_at)
+
+        """
+        <li class="site-item">
+          <a class="site-item-link" href="#{href}">#{escape(pub.title)}</a>
+          #{updated}
+          #{desc}
+        </li>
+        """
+      end)
+
+    theme_css =
+      case publications do
+        [first | _] -> build_theme_css(first.theme)
+        _ -> build_theme_css(nil)
+      end
+
+    """
+    <!doctype html>
+    <html lang="und">
+    <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    #{robots}<title>#{title}</title>
+    <link rel="canonical" href="#{site_url}">
+    <link rel="alternate" type="application/rss+xml" title="#{title} RSS" href="#{feed_url}">
+    <style>
+    #{theme_css}
+    #{base_css()}
+    .site-list { list-style: none; padding: 0; margin: 1.5rem 0 0; display: grid; gap: 1rem; }
+    .site-item { padding: 1rem 1.15rem; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
+    .site-item-link { font-size: 1.12rem; font-weight: 600; color: var(--fg); text-decoration: none; display: block; margin-bottom: 0.25rem; }
+    .site-item-link:hover { color: var(--accent); text-decoration: underline; }
+    .site-item-desc { margin: 0.45rem 0 0; color: var(--muted); font-size: 0.94rem; }
+    .site-feed-link { display: inline-block; margin-top: 0.5rem; font-size: 0.88rem; color: var(--accent); }
+    </style>
+    </head>
+    <body>
+    <a class="skip-link" href="#main-content">#{skip_label}</a>
+    <div class="page-shell">
+      <main id="main-content" class="doc-main" tabindex="-1">
+        <header class="doc-header">
+          <h1 class="doc-title">#{title}</h1>
+          <a class="site-feed-link" href="#{feed_url}">RSS Feed</a>
+        </header>
+        <nav aria-label="#{title}">
+          <ul class="site-list">
+            #{items_html}
+          </ul>
+        </nav>
+      </main>
+    </div>
+    </body>
+    </html>
+    """
+  end
+
+  @doc "Renders an RSS 2.0 XML feed for `publications`."
+  def rss_feed(channel_title, channel_url, publications, base_url) do
+    items =
+      Enum.map_join(publications, "\n", fn pub ->
+        link = escape("#{base_url}/p/#{pub.slug}")
+        desc = escape(pub.description || "")
+        pub_date = rfc2822_time(pub.updated_at)
+
+        """
+          <item>
+            <title>#{escape(pub.title)}</title>
+            <link>#{link}</link>
+            <guid isPermaLink="true">#{link}</guid>
+            <description>#{desc}</description>
+            #{if pub_date != "", do: "<pubDate>#{escape(pub_date)}</pubDate>", else: ""}
+          </item>
+        """
+      end)
+
+    """
+    <?xml version="1.0" encoding="UTF-8"?>
+    <rss version="2.0">
+    <channel>
+      <title>#{escape(channel_title)}</title>
+      <link>#{escape(channel_url)}</link>
+      <description>#{escape(channel_title)}</description>
+    #{items}</channel>
+    </rss>
+    """
+  end
+
+  @doc "Renders a standard `/sitemap.xml` for search-engine-listed publications."
+  def sitemap_xml(publications, base_url) do
+    page_urls =
+      Enum.map(publications, fn pub ->
+        lastmod =
+          case pub.updated_at do
+            %mod{} = dt when mod in [DateTime, NaiveDateTime] ->
+              "<lastmod>#{escape(mod.to_iso8601(dt))}</lastmod>"
+
+            _ ->
+              ""
+          end
+
+        "  <url><loc>#{escape("#{base_url}/p/#{pub.slug}")}</loc>#{lastmod}</url>"
+      end)
+
+    site_urls =
+      publications
+      |> Enum.map(& &1.site_slug)
+      |> Enum.filter(&(is_binary(&1) and &1 != ""))
+      |> Enum.uniq()
+      |> Enum.map(fn site_slug ->
+        "  <url><loc>#{escape("#{base_url}/p/site/#{site_slug}")}</loc></url>"
+      end)
+
+    """
+    <?xml version="1.0" encoding="UTF-8"?>
+    <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+    #{Enum.join(page_urls ++ site_urls, "\n")}
+    </urlset>
+    """
+  end
+
+  defp rfc2822_time(%DateTime{} = dt) do
+    Calendar.strftime(dt, "%a, %d %b %Y %H:%M:%S +0000")
+  end
+
+  defp rfc2822_time(%NaiveDateTime{} = dt) do
+    Calendar.strftime(dt, "%a, %d %b %Y %H:%M:%S +0000")
+  end
+
+  defp rfc2822_time(_), do: ""
 
   defp escape(value), do: value |> Phoenix.HTML.html_escape() |> Phoenix.HTML.safe_to_string()
 
@@ -484,6 +653,28 @@ defmodule RefmdWeb.PublicationHTML do
       color: var(--muted);
     }
     .prose blockquote > :last-child { margin-bottom: 0; }
+    .prose .markdown-alert {
+      margin: 1.25rem 0;
+      padding: 0.75rem 1.1rem;
+      border-left: 4px solid var(--accent);
+      background: var(--surface);
+      border-radius: 0 8px 8px 0;
+      color: var(--fg);
+    }
+    .prose .markdown-alert > :last-child { margin-bottom: 0; }
+    .prose .markdown-alert-title {
+      font-weight: 600;
+      margin: 0 0 0.4rem;
+      color: var(--accent);
+    }
+    .prose .markdown-alert-tip { border-left-color: #16a34a; }
+    .prose .markdown-alert-tip .markdown-alert-title { color: #16a34a; }
+    .prose .markdown-alert-important { border-left-color: #7c3aed; }
+    .prose .markdown-alert-important .markdown-alert-title { color: #7c3aed; }
+    .prose .markdown-alert-warning { border-left-color: #d97706; }
+    .prose .markdown-alert-warning .markdown-alert-title { color: #d97706; }
+    .prose .markdown-alert-caution { border-left-color: #dc2626; }
+    .prose .markdown-alert-caution .markdown-alert-title { color: #dc2626; }
     .prose hr {
       border: 0;
       border-top: 1px solid var(--border);
@@ -552,6 +743,25 @@ defmodule RefmdWeb.PublicationHTML do
     .hl-variable { color: var(--hl-variable); }
     .hl-support { color: var(--hl-support); }
     .hl-meta { color: var(--hl-meta); }
+    .skip-link {
+      position: absolute;
+      left: -9999px;
+      top: 0.75rem;
+      z-index: 100;
+      padding: 0.5rem 0.9rem;
+      background: var(--accent);
+      color: #ffffff;
+      border-radius: 6px;
+      font-weight: 600;
+      text-decoration: none;
+    }
+    .skip-link:focus {
+      left: 0.75rem;
+    }
+    a:focus-visible, summary:focus-visible, main:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
     @media print {
       body { background: #ffffff !important; color: #000000 !important; font-size: 11pt; }
       .page-shell, .page-shell.has-toc { display: block; max-width: none; padding: 0; }

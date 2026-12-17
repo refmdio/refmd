@@ -16,6 +16,7 @@ defmodule Refmd.Publishing.Publication do
 
   schema "publications" do
     field :slug, :string
+    field :site_slug, :string
     field :workspace, :binary
     field :resource, :binary
     field :title, :string
@@ -34,6 +35,7 @@ defmodule Refmd.Publishing.Publication do
     publication
     |> cast(attrs, [
       :slug,
+      :site_slug,
       :workspace,
       :resource,
       :title,

@@ -17,12 +17,25 @@ defmodule RefmdWeb.PublicationController do
     options = [
       listed: params["listed"] == true,
       language: params["language"],
-      theme: params["theme"]
+      theme: params["theme"],
+      slug: params["slug"],
+      site_slug: params["site_slug"]
     ]
 
     with {:ok, request} <- Base.decode64(request),
          {:ok, slug} <- Publishing.publish(request, title, markdown, options) do
-      json(conn, %{slug: slug, url: public_url(slug)})
+      payload = %{slug: slug, url: public_url(slug)}
+
+      payload =
+        case Publishing.get(slug) do
+          {:ok, %{site_slug: site}} when is_binary(site) and site != "" ->
+            Map.put(payload, :site_url, publication_base_url() <> "/p/site/" <> site)
+
+          _ ->
+            payload
+        end
+
+      json(conn, payload)
     else
       error -> failure(conn, error)
     end
@@ -97,6 +110,104 @@ defmodule RefmdWeb.PublicationController do
       |> send_resp(200, PublicationHTML.page(publication, public_url(publication.slug)))
     else
       _ -> not_published(conn)
+    end
+  end
+
+  @doc "Serves the index page for a folder/site publication group (`/p/site/:site_slug`)."
+  def site(conn, %{"site_slug" => site_slug}) do
+    with true <- publication_host?(conn),
+         publications when publications != [] <- Publishing.list_site(site_slug) do
+      conn =
+        conn
+        |> put_publication_headers(
+          "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+        )
+
+      conn =
+        if Enum.any?(publications, & &1.listed),
+          do: conn,
+          else: put_resp_header(conn, "x-robots-tag", "noindex, nofollow")
+
+      send_resp(
+        conn,
+        200,
+        PublicationHTML.site_index_page(site_slug, publications, publication_base_url())
+      )
+    else
+      _ -> not_published(conn)
+    end
+  end
+
+  @doc "Serves an RSS 2.0 feed for a folder/site publication group (`/p/site/:site_slug/feed.xml`)."
+  def site_feed(conn, %{"site_slug" => site_slug}) do
+    with true <- publication_host?(conn),
+         publications when publications != [] <- Publishing.list_site(site_slug) do
+      base = publication_base_url()
+
+      conn =
+        conn
+        |> put_resp_header("x-content-type-options", "nosniff")
+        |> put_resp_header("referrer-policy", "no-referrer")
+        |> put_resp_content_type("application/rss+xml")
+
+      conn =
+        if Enum.any?(publications, & &1.listed),
+          do: conn,
+          else: put_resp_header(conn, "x-robots-tag", "noindex, nofollow")
+
+      send_resp(
+        conn,
+        200,
+        PublicationHTML.rss_feed(site_slug, "#{base}/p/site/#{site_slug}", publications, base)
+      )
+    else
+      _ -> send_resp(conn, 404, "")
+    end
+  end
+
+  @doc "Serves an RSS 2.0 feed for a published document (or its site group if part of one)."
+  def feed(conn, %{"slug" => slug}) do
+    with true <- publication_host?(conn),
+         {:ok, %{} = publication} <- Publishing.get(slug) do
+      base = publication_base_url()
+
+      {title, url, items} =
+        if is_binary(publication.site_slug) and publication.site_slug != "" do
+          {publication.site_slug, "#{base}/p/site/#{publication.site_slug}",
+           Publishing.list_site(publication.site_slug)}
+        else
+          {publication.title, public_url(publication.slug), [publication]}
+        end
+
+      conn =
+        conn
+        |> put_resp_header("x-content-type-options", "nosniff")
+        |> put_resp_header("referrer-policy", "no-referrer")
+        |> put_resp_content_type("application/rss+xml")
+
+      conn =
+        if Enum.any?(items, & &1.listed),
+          do: conn,
+          else: put_resp_header(conn, "x-robots-tag", "noindex, nofollow")
+
+      send_resp(conn, 200, PublicationHTML.rss_feed(title, url, items, base))
+    else
+      _ -> send_resp(conn, 404, "")
+    end
+  end
+
+  @doc "Serves `/sitemap.xml` listing all search-engine-listed publications and sites."
+  def sitemap(conn, _params) do
+    if publication_host?(conn) do
+      publications = Publishing.list_listed()
+
+      conn
+      |> put_resp_header("x-content-type-options", "nosniff")
+      |> put_resp_header("referrer-policy", "no-referrer")
+      |> put_resp_content_type("application/xml")
+      |> send_resp(200, PublicationHTML.sitemap_xml(publications, publication_base_url()))
+    else
+      send_resp(conn, 404, "")
     end
   end
 
@@ -176,9 +287,12 @@ defmodule RefmdWeb.PublicationController do
   defp robots(conn, %{listed: true}), do: conn
   defp robots(conn, _publication), do: put_resp_header(conn, "x-robots-tag", "noindex, nofollow")
 
+  defp publication_base_url do
+    Application.get_env(:refmd, :publication_url) || RefmdWeb.Endpoint.url()
+  end
+
   defp public_url(slug) do
-    base = Application.get_env(:refmd, :publication_url) || RefmdWeb.Endpoint.url()
-    base <> "/p/" <> slug
+    publication_base_url() <> "/p/" <> slug
   end
 
   defp wrap({:ok, value}), do: {:ok, value}
@@ -188,6 +302,12 @@ defmodule RefmdWeb.PublicationController do
   defp failure(conn, {:error, reason})
        when reason in [:forbidden, :expired, :invalid_signer, :replayed, :deleted],
        do: conn |> put_status(403) |> json(%{error: to_string(reason)})
+
+  defp failure(conn, {:error, :slug_taken}),
+    do: conn |> put_status(409) |> json(%{error: "slug_taken"})
+
+  defp failure(conn, {:error, :invalid_slug}),
+    do: conn |> put_status(422) |> json(%{error: "invalid_slug"})
 
   defp failure(conn, {:error, :not_found}), do: not_found(conn)
   defp failure(conn, {:error, :too_large}), do: too_large(conn)

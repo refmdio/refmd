@@ -21,6 +21,8 @@ defmodule Refmd.Publishing do
 
   @hex_color ~r/\A#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?\z/
   @font_name ~r/\A[A-Za-z0-9][A-Za-z0-9 \-]{0,63}\z/
+  @custom_slug ~r/\A[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?\z/
+  @reserved_slugs ~w(site feed.xml og.png sitemap.xml)
   @palette_keys ~w(bg fg muted accent border surface code_bg code_fg quote_border)
   @theme_modes ~w(system light dark)
 
@@ -42,14 +44,11 @@ defmodule Refmd.Publishing do
            ServerRequests.accept(request, [:publish], matches),
          {html, description, toc_entries} = Renderer.render_publication(markdown),
          # Rendering can expand some input many times over.
-         :ok <- if(byte_size(html) <= @max_html, do: :ok, else: {:error, :too_large}) do
-      existing = find(workspace, resource)
-
-      slug =
-        if existing,
-          do: existing.slug,
-          else: Base.url_encode64(:crypto.strong_rand_bytes(12), padding: false)
-
+         :ok <- if(byte_size(html) <= @max_html, do: :ok, else: {:error, :too_large}),
+         existing = find(workspace, resource),
+         {:ok, slug} <- resolve_slug(Keyword.get(options, :slug), existing),
+         {:ok, site_slug} <-
+           resolve_site_slug(Keyword.get(options, :site_slug), workspace, existing) do
       toc =
         Enum.map(toc_entries, fn {level, id, text} ->
           %{"level" => level, "id" => id, "text" => text}
@@ -57,6 +56,7 @@ defmodule Refmd.Publishing do
 
       attrs = %{
         slug: slug,
+        site_slug: site_slug,
         workspace: workspace,
         resource: resource,
         title: title,
@@ -68,9 +68,18 @@ defmodule Refmd.Publishing do
         toc: toc
       }
 
-      case upsert(attrs) do
-        {:ok, publication} -> {:ok, publication.slug}
-        error -> error
+      case claim_and_upsert(attrs) do
+        {:ok, publication} ->
+          {:ok, publication.slug}
+
+        {:error, :slug_taken} ->
+          {:error, :slug_taken}
+
+        {:error, %Ecto.Changeset{errors: errors} = cs} ->
+          if Keyword.has_key?(errors, :slug), do: {:error, :slug_taken}, else: {:error, cs}
+
+        error ->
+          error
       end
     end
   end
@@ -79,14 +88,140 @@ defmodule Refmd.Publishing do
 
   @doc "Inserts or updates a publication row directly (used internally and in tests)."
   def upsert(attrs) do
-    %Publication{}
-    |> Publication.changeset(attrs)
-    |> Repo.insert(
-      on_conflict:
-        {:replace, [:title, :html, :listed, :language, :theme, :description, :toc, :updated_at]},
-      conflict_target: [:workspace, :resource],
-      returning: true
-    )
+    claim_and_upsert(attrs)
+  end
+
+  defp claim_and_upsert(attrs) do
+    Repo.transaction(fn ->
+      site_slug = attrs[:site_slug] || attrs["site_slug"]
+      workspace = attrs[:workspace] || attrs["workspace"]
+
+      if is_binary(site_slug) and site_slug != "" and is_binary(workspace) do
+        case claim_site_slug(site_slug, workspace) do
+          :ok -> :ok
+          {:error, :slug_taken} -> Repo.rollback(:slug_taken)
+        end
+      end
+
+      result =
+        %Publication{}
+        |> Publication.changeset(attrs)
+        |> Repo.insert(
+          on_conflict:
+            {:replace,
+             [
+               :slug,
+               :site_slug,
+               :title,
+               :html,
+               :listed,
+               :language,
+               :theme,
+               :description,
+               :toc,
+               :updated_at
+             ]},
+          conflict_target: [:workspace, :resource],
+          returning: true
+        )
+
+      case result do
+        {:ok, publication} -> publication
+        {:error, cs} -> Repo.rollback(cs)
+      end
+    end)
+  end
+
+  defp claim_site_slug(site_slug, workspace) do
+    now = DateTime.utc_now()
+
+    _ =
+      Repo.query(
+        """
+        INSERT INTO publication_sites (site_slug, workspace, inserted_at, updated_at)
+        VALUES ($1, $2, $3, $3)
+        ON CONFLICT (site_slug) DO NOTHING
+        """,
+        [site_slug, workspace, now]
+      )
+
+    case Repo.query("SELECT workspace FROM publication_sites WHERE site_slug = $1", [site_slug]) do
+      {:ok, %{rows: [[^workspace]]}} -> :ok
+      _ -> {:error, :slug_taken}
+    end
+  end
+
+  @doc "Validates a custom URL-safe slug (lowercase ASCII letters, digits, hyphens)."
+  def valid_slug?(slug) when is_binary(slug) do
+    Regex.match?(@custom_slug, slug) and slug not in @reserved_slugs
+  end
+
+  def valid_slug?(_), do: false
+
+  defp resolve_slug(nil, %Publication{slug: slug}), do: {:ok, slug}
+  defp resolve_slug("", %Publication{slug: slug}), do: {:ok, slug}
+
+  defp resolve_slug(nil, nil),
+    do: {:ok, Base.url_encode64(:crypto.strong_rand_bytes(12), padding: false)}
+
+  defp resolve_slug("", nil),
+    do: {:ok, Base.url_encode64(:crypto.strong_rand_bytes(12), padding: false)}
+
+  defp resolve_slug(raw, existing) when is_binary(raw) do
+    slug = raw |> String.trim() |> String.downcase()
+
+    cond do
+      not valid_slug?(slug) ->
+        {:error, :invalid_slug}
+
+      true ->
+        case Repo.one(from(p in Publication, where: p.slug == ^slug)) do
+          nil ->
+            {:ok, slug}
+
+          %Publication{id: id} ->
+            if existing && existing.id == id, do: {:ok, slug}, else: {:error, :slug_taken}
+        end
+    end
+  end
+
+  defp resolve_slug(_, _), do: {:error, :invalid_slug}
+
+  defp resolve_site_slug(nil, _workspace, %Publication{site_slug: site_slug}),
+    do: {:ok, site_slug}
+
+  defp resolve_site_slug(nil, _workspace, nil), do: {:ok, nil}
+  defp resolve_site_slug("", _workspace, _), do: {:ok, nil}
+
+  defp resolve_site_slug(raw, workspace, _existing) when is_binary(raw) do
+    slug = raw |> String.trim() |> String.downcase()
+
+    cond do
+      not valid_slug?(slug) ->
+        {:error, :invalid_slug}
+
+      site_owned_by_other?(slug, workspace) ->
+        {:error, :slug_taken}
+
+      true ->
+        {:ok, slug}
+    end
+  end
+
+  defp resolve_site_slug(_, _, _), do: {:error, :invalid_slug}
+
+  defp site_owned_by_other?(site_slug, workspace) do
+    case Repo.query("SELECT workspace FROM publication_sites WHERE site_slug = $1", [site_slug]) do
+      {:ok, %{rows: [[owner]]}} ->
+        owner != workspace
+
+      _ ->
+        Repo.exists?(
+          from(p in Publication,
+            where: p.site_slug == ^site_slug and p.workspace != ^workspace
+          )
+        )
+    end
   end
 
   @doc "Validates and normalizes a publication theme token map, or returns nil."
@@ -197,6 +332,8 @@ defmodule Refmd.Publishing do
     from(p in Publication, where: p.workspace == ^workspace)
     |> Repo.delete_all()
 
+    _ = Repo.query("DELETE FROM publication_sites WHERE workspace = $1", [workspace])
+
     :ok
   end
 
@@ -217,6 +354,41 @@ defmodule Refmd.Publishing do
       %Publication{} = publication -> {:ok, publication}
       nil -> {:ok, nil}
     end
+  end
+
+  @doc "Lists published pages grouped under a folder/site slug, newest first (excludes large `html`/`toc` blobs)."
+  def list_site(site_slug, limit \\ 500) when is_binary(site_slug) do
+    from(p in Publication,
+      where: p.site_slug == ^site_slug,
+      order_by: [desc: p.updated_at, asc: p.title],
+      limit: ^limit,
+      select: %{
+        slug: p.slug,
+        site_slug: p.site_slug,
+        title: p.title,
+        description: p.description,
+        listed: p.listed,
+        language: p.language,
+        theme: p.theme,
+        updated_at: p.updated_at
+      }
+    )
+    |> Repo.all()
+  end
+
+  @doc "Lists all search-engine-listed publications for `/sitemap.xml` (excludes large `html`/`toc` blobs)."
+  def list_listed(limit \\ 5_000) do
+    from(p in Publication,
+      where: p.listed == true,
+      order_by: [desc: p.updated_at],
+      limit: ^limit,
+      select: %{
+        slug: p.slug,
+        site_slug: p.site_slug,
+        updated_at: p.updated_at
+      }
+    )
+    |> Repo.all()
   end
 
   defp find(workspace, resource) do

@@ -144,6 +144,7 @@ defmodule RefmdWeb.Plugs.HostGuard do
 
   defp allowed_on_publication_host?(["p" | _]), do: true
   defp allowed_on_publication_host?(["robots.txt"]), do: true
+  defp allowed_on_publication_host?(["sitemap.xml"]), do: true
   defp allowed_on_publication_host?(["favicon.ico"]), do: true
   defp allowed_on_publication_host?(_), do: false
 end
