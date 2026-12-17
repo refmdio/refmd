@@ -295,9 +295,14 @@ pub trait Hooks:
     }
 }
 
-/// A command of a client, for the command palette: its title, and what it
-/// does.
-pub type ClientCommand<B> = (
-    SharedString,
-    Rc<dyn Fn(&mut Workbench<B>, &mut Window, &mut Context<Workbench<B>>)>,
-);
+/// Callback executed when a client-supplied palette command runs.
+pub type ClientCommandHandler<B> =
+    Rc<dyn Fn(&mut Workbench<B>, &mut Window, &mut Context<Workbench<B>>)>;
+
+/// A command of a client, for the command palette: its title, cross-language
+/// search aliases, and what it does.
+pub struct ClientCommand<B: Hooks> {
+    pub title: SharedString,
+    pub aliases: Vec<SharedString>,
+    pub run: ClientCommandHandler<B>,
+}

@@ -1657,9 +1657,23 @@ enum Entry<B: Hooks> {
 /// What a client's command does.
 type ClientRun<B> = Rc<dyn Fn(&mut Workbench<B>, &mut Window, &mut Context<Workbench<B>>)>;
 
-/// A palette entry with its title, as found for a query: score, matched byte
-/// positions, original order, and entry.
-type Scored<'a, B> = (i32, Vec<usize>, usize, &'a (SharedString, Entry<B>));
+/// A command palette entry with its active-language title, translations in
+/// other interface languages for cross-language search, and its action.
+struct PaletteEntry<B: Hooks> {
+    title: SharedString,
+    aliases: Vec<SharedString>,
+    entry: Entry<B>,
+}
+
+/// A matched palette entry: score, matched title byte positions, optional
+/// matched other-language alias + byte positions, original order, and entry.
+type Scored<'a, B> = (
+    i32,
+    Vec<usize>,
+    Option<(SharedString, Vec<usize>)>,
+    usize,
+    &'a PaletteEntry<B>,
+);
 
 impl<B: Hooks> Clone for Entry<B> {
     fn clone(&self) -> Self {

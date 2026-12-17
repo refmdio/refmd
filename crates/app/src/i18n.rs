@@ -146,6 +146,21 @@ pub fn tr(key: &str) -> gpui_kit::SharedString {
     rust_i18n::t!(key).into_owned().into()
 }
 
+/// Every distinct translation of `key` in interface languages other than the
+/// currently active one, so command search matches across languages (for
+/// example typing `"daily"` in Japanese or `"デイリー"` in English).
+pub fn tr_aliases(key: &str) -> Vec<gpui_kit::SharedString> {
+    let current = tr(key);
+    let mut aliases: Vec<gpui_kit::SharedString> = Vec::new();
+    for language in Language::all() {
+        let translated = rust_i18n::t!(key, locale = language.tag()).into_owned();
+        if translated != current.as_ref() && !aliases.iter().any(|a| a.as_ref() == translated) {
+            aliases.push(translated.into());
+        }
+    }
+    aliases
+}
+
 /// A message with values filled in for its `%{name}` marks.
 pub fn tr_with(key: &str, values: &[(&str, &str)]) -> gpui_kit::SharedString {
     fill(rust_i18n::t!(key).into_owned(), values).into()

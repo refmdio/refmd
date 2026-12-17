@@ -9,8 +9,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::{
-    Chooser, Entry, PANE_STEP, Scored, ZOOM_DEFAULT, ZOOM_MAX, ZOOM_MIN, ZOOM_SETTING, ZOOM_STEP,
-    apply_zoom, is_modifier, split_of,
+    Chooser, Entry, PANE_STEP, PaletteEntry, Scored, ZOOM_DEFAULT, ZOOM_MAX, ZOOM_MIN,
+    ZOOM_SETTING, ZOOM_STEP, apply_zoom, is_modifier, split_of,
 };
 use crate::i18n::tr;
 use crate::shared::commands::{self, Command, Keymap};
@@ -293,21 +293,35 @@ impl<B: Hooks> Workbench<B> {
         let state = cx.new(|cx| CommandState::new(window, cx));
         let initial_focus = std::cell::Cell::new(true);
         let this = cx.entity().downgrade();
-        // The workbench's commands, then those of plugins (docs/plugins.md,
-        // section 5), matched by their titles in the interface's language.
-        let entries: Vec<(SharedString, Entry<B>)> = self
+        // The workbench's commands, then those of the client and plugins
+        // (docs/plugins.md, section 5), matched in the active language and any
+        // other interface language (e.g. searching "daily" in Japanese or
+        // "デイリー" in English).
+        let entries: Vec<PaletteEntry<B>> = self
             .available_commands()
             .into_iter()
-            .map(|command| (SharedString::from(command.title()), Entry::Command(command)))
+            .map(|command| PaletteEntry {
+                title: SharedString::from(command.title()),
+                aliases: command.search_aliases(),
+                entry: Entry::Command(command),
+            })
             .chain(
                 B::palette_commands(self, cx)
                     .into_iter()
-                    .map(|(title, run)| (title, Entry::Client(run))),
+                    .map(|cmd| PaletteEntry {
+                        title: cmd.title,
+                        aliases: cmd.aliases,
+                        entry: Entry::Client(cmd.run),
+                    }),
             )
             .chain(
                 self.plugin_actions(cx)
                     .into_iter()
-                    .map(|action| (SharedString::from(action.title()), Entry::Plugin(action))),
+                    .map(|action| PaletteEntry {
+                        title: SharedString::from(action.title()),
+                        aliases: Vec::new(),
+                        entry: Entry::Plugin(action),
+                    }),
             )
             .collect();
         window.open_dialog(
@@ -322,26 +336,49 @@ impl<B: Hooks> Workbench<B> {
                 let mut scored: Vec<Scored<'_, B>> = entries
                     .iter()
                     .enumerate()
-                    .filter_map(|(order, entry)| {
-                        parsed
-                            .match_text(&entry.0)
-                            .map(|m| (m.score, m.positions, order, entry))
+                    .filter_map(|(order, item)| {
+                        let mut fields: Vec<(&str, i32)> =
+                            Vec::with_capacity(1 + item.aliases.len());
+                        fields.push((item.title.as_ref(), 32));
+                        for alias in &item.aliases {
+                            fields.push((alias.as_ref(), 0));
+                        }
+                        let matched = parsed.match_fields(&fields)?;
+                        let title_positions = matched.field_positions[0].clone();
+                        let matched_alias =
+                            item.aliases.iter().enumerate().find_map(|(idx, alias)| {
+                                let pos = &matched.field_positions[idx + 1];
+                                (!pos.is_empty()).then(|| (alias.clone(), pos.clone()))
+                            });
+                        Some((matched.score, title_positions, matched_alias, order, item))
                     })
                     .collect();
-                scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.2.cmp(&b.2)));
+                scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.3.cmp(&b.3)));
                 let found_count = scored.len();
-                let found: Vec<(SharedString, Entry<B>, Vec<usize>)> = scored
+                struct FoundEntry<B: Hooks> {
+                    title: SharedString,
+                    entry: Entry<B>,
+                    positions: Vec<usize>,
+                    matched_alias: Option<(SharedString, Vec<usize>)>,
+                }
+                let found: Vec<FoundEntry<B>> = scored
                     .into_iter()
-                    .map(|(_, positions, _, entry)| (entry.0.clone(), entry.1.clone(), positions))
+                    .map(|(_, positions, matched_alias, _, item)| FoundEntry {
+                        title: item.title.clone(),
+                        entry: item.entry.clone(),
+                        positions,
+                        matched_alias,
+                    })
                     .collect();
                 let keymap = this
                     .upgrade()
                     .map(|this| this.read(cx).editing.keymap.clone())
                     .unwrap_or_default();
-                let items = found.iter().map(|(title, entry, positions)| {
-                    let title = title.clone();
-                    let positions = positions.clone();
-                    let keystroke = match entry {
+                let items = found.iter().map(|item| {
+                    let title = item.title.clone();
+                    let positions = item.positions.clone();
+                    let matched_alias = item.matched_alias.clone();
+                    let keystroke = match &item.entry {
                         Entry::Command(command) => keymap
                             .shortcut(*command)
                             .and_then(|shortcut| commands::keystroke(&shortcut)),
@@ -350,9 +387,29 @@ impl<B: Hooks> Workbench<B> {
                     CommandItem::new().label(title.clone()).child(move |_, cx| {
                         h_flex()
                             .w_full()
+                            .min_w_0()
                             .justify_between()
+                            .items_center()
                             .gap_4()
-                            .child(highlighted_text(title.clone(), &positions, cx))
+                            .child(
+                                h_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(div().truncate().child(highlighted_text(
+                                        title.clone(),
+                                        &positions,
+                                        cx,
+                                    )))
+                                    .when_some(matched_alias.clone(), |row, (alias, alias_pos)| {
+                                        row.child(
+                                            div()
+                                                .truncate()
+                                                .child(highlighted_detail(alias, &alias_pos, cx)),
+                                        )
+                                    }),
+                            )
                             .when_some(keystroke.clone(), |row, keystroke| {
                                 row.child(Kbd::new(keystroke))
                             })
@@ -362,7 +419,7 @@ impl<B: Hooks> Workbench<B> {
                 let cancel_this = this.clone();
                 let (previous, cancel_previous) = (previous.clone(), previous.clone());
                 let confirmed: Vec<Entry<B>> =
-                    found.iter().map(|(_, entry, _)| entry.clone()).collect();
+                    found.iter().map(|item| item.entry.clone()).collect();
                 let syntax_hint = tr("quick_open.syntax_hint");
                 dialog
                     .title(tr("tabs.commands"))

@@ -46,7 +46,7 @@ fn the_palette_lists_and_runs_the_desktops_commands(cx: &mut TestAppContext) {
     let titles: Vec<String> = cx.read(|cx| {
         Backend::palette_commands(workbench.read(cx), cx)
             .into_iter()
-            .map(|(title, _)| title.to_string())
+            .map(|cmd| cmd.title.to_string())
             .collect()
     });
     for title in [
@@ -64,9 +64,9 @@ fn the_palette_lists_and_runs_the_desktops_commands(cx: &mut TestAppContext) {
     let members = cx.read(|cx| {
         Backend::palette_commands(workbench.read(cx), cx)
             .into_iter()
-            .find(|(title, _)| title.to_lowercase().starts_with("members"))
+            .find(|cmd| cmd.title.to_lowercase().starts_with("members"))
             .unwrap()
-            .0
+            .title
     });
     cx.update_window(handle, |_, window, cx| {
         window.press("ctrl-p", cx);

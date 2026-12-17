@@ -1314,7 +1314,7 @@ fn the_palette_lists_and_runs_the_web_clients_commands(cx: &mut TestAppContext) 
         cx.read(|cx| {
             WebBackend::palette_commands(workbench.read(cx), cx)
                 .into_iter()
-                .map(|(title, _)| title.to_string())
+                .map(|cmd| cmd.title.to_string())
                 .collect()
         })
     };

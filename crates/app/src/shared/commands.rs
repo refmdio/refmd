@@ -194,6 +194,12 @@ impl Command {
         crate::i18n::tr(&format!("command.{}", self.id())).to_string()
     }
 
+    /// Translations of this command's title in other interface languages, for
+    /// cross-language command palette search.
+    pub fn search_aliases(self) -> Vec<gpui_kit::SharedString> {
+        crate::i18n::tr_aliases(&format!("command.{}", self.id()))
+    }
+
     /// Whether the command needs an open document.
     pub fn needs_document(self) -> bool {
         matches!(
@@ -519,15 +525,25 @@ pub fn fuzzy_match(query: &str, text: &str) -> Option<(i32, Vec<usize>)> {
         .map(|m| (m.score, m.positions))
 }
 
-/// The commands that match a query, best first.
+/// The commands that match a query across the active and other interface
+/// languages, best first.
 #[cfg(test)]
 pub fn search(query: &str, commands: &[Command]) -> Vec<(Command, Vec<usize>)> {
+    let parsed = refmd_model::fuzzy::Query::parse_case_insensitive(query);
     let mut found: Vec<(i32, usize, Command, Vec<usize>)> = commands
         .iter()
         .enumerate()
         .filter_map(|(order, command)| {
-            fuzzy_match(query, &command.title())
-                .map(|(score, positions)| (score, order, *command, positions))
+            let title = command.title();
+            let aliases = command.search_aliases();
+            let mut fields: Vec<(&str, i32)> = Vec::with_capacity(1 + aliases.len());
+            fields.push((title.as_str(), 32));
+            for alias in &aliases {
+                fields.push((alias.as_ref(), 0));
+            }
+            parsed
+                .match_fields(&fields)
+                .map(|m| (m.score, order, *command, m.field_positions[0].clone()))
         })
         .collect();
     found.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
@@ -620,5 +636,14 @@ mod tests {
         let found = search("prev", &Command::ALL);
         assert_eq!(found[0].0, Command::PreviousTab);
         assert_eq!(search("", &Command::ALL).len(), Command::ALL.len());
+    }
+
+    #[test]
+    fn the_palette_matches_commands_across_i18n_languages() {
+        let english = search("daily", &Command::ALL);
+        assert_eq!(english[0].0, Command::OpenDailyNote);
+
+        let japanese = search("デイリー", &Command::ALL);
+        assert_eq!(japanese[0].0, Command::OpenDailyNote);
     }
 }

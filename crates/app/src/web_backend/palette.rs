@@ -5,7 +5,6 @@ use gpui_kit::App;
 
 use super::panels;
 use super::{Transport, WebBackend};
-use crate::i18n::tr;
 use crate::shared::palette::{PaletteHandlers, command, shared_commands};
 use crate::shared::workbench::{ClientCommand, Workbench};
 
@@ -34,16 +33,13 @@ pub fn commands<T: Transport>(workbench: &Bench<T>, cx: &App) -> Vec<ClientComma
     );
     if workbench.workspace.is_some() {
         commands.push(command(
-            tr("transfer.import_zip_menu"),
+            "transfer.import_zip_menu",
             crate::shared::transfer::start_import_zip,
         ));
     }
     if workbench.backend.language.get().is_some() {
-        commands.push(command(tr("language.menu"), panels::open_language));
+        commands.push(command("language.menu", panels::open_language));
     }
-    commands.push(command(
-        tr("notifications.title"),
-        panels::open_notifications,
-    ));
+    commands.push(command("notifications.title", panels::open_notifications));
     commands
 }

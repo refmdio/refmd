@@ -6,7 +6,6 @@ use gpui_kit::App;
 
 use super::backend::Backend;
 use super::workbench::Workbench;
-use crate::i18n::tr;
 use crate::shared::palette::{PaletteHandlers, command, shared_commands};
 use crate::shared::workbench::ClientCommand;
 
@@ -27,10 +26,10 @@ pub fn commands(workbench: &Workbench, cx: &App) -> Vec<ClientCommand<Backend>> 
         cx,
     );
     commands.extend([
-        command(tr("notifications.title"), |this, window, cx| {
+        command("notifications.title", |this, window, cx| {
             this.open_notifications(window, cx);
         }),
-        command(tr("preferences.menu"), |this, window, cx| {
+        command("preferences.menu", |this, window, cx| {
             this.open_preferences(window, cx);
         }),
     ]);
