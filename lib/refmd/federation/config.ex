@@ -9,7 +9,7 @@ defmodule Refmd.Federation.Config do
   @doc "Whether S2S federation endpoints and outbox delivery are enabled."
   @spec enabled?() :: boolean()
   def enabled? do
-    Keyword.get(cfg(), :enabled, false) == true
+    Keyword.get(cfg(), :enabled, true) == true
   end
 
   @doc "The canonical logical server name of this homeserver (e.g. `refmd.io`)."

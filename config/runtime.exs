@@ -95,8 +95,9 @@ federation_server_name =
 if config_env() != :test do
   federation_enabled =
     case System.get_env("REFMD_FEDERATION_ENABLED") do
-      nil -> config_env() != :prod
-      val -> val in ~w(true 1 on)
+      nil -> true
+      "" -> true
+      val -> String.downcase(String.trim(val)) not in ~w(false 0 off)
     end
 
   federation_allowed_cidrs = parse_server_list.("REFMD_FEDERATION_ALLOWED_CIDRS")

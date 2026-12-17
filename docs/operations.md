@@ -50,7 +50,7 @@ The server reads its configuration from environment variables when it starts.
 | `REFMD_BEHIND_PROXY` | Legacy compatibility flag (`true`/`1`): when `REFMD_TRUSTED_PROXIES` is unset, falls back to the `private` CIDR preset (loopback + RFC 1918 / RFC 6598 / RFC 4193) rather than trusting public IPs. Prefer setting `REFMD_TRUSTED_PROXIES` explicitly |
 | `REFMD_PUBLIC_READYZ` | Set to `true` (or `1`) to expose `GET /readyz` to non-private peers (by default `/readyz` answers only loopback and private network probes) |
 | `DNS_CLUSTER_QUERY`, `REFMD_CLUSTER_STRATEGY`, `RELEASE_COOKIE`, `REFMD_NODE_ADDRESS` | Clustering of application nodes (section 4); set `REFMD_CLUSTER_STRATEGY=postgres` (or `DNS_CLUSTER_QUERY=postgres`) when headless DNS is unavailable |
-| `REFMD_FEDERATION_ENABLED` | Set to `true` (or `1` / `on`) to enable decentralized server-to-server sync and `@handle:server` cross-server invitations; `false` by default in production (`true` in development) |
+| `REFMD_FEDERATION_ENABLED` | Decentralized server-to-server sync and `@handle:server` cross-server invitations; enabled (`true`) by default. Set to `false` (`0` / `off`) to run an isolated single-server instance |
 | `REFMD_SERVER_NAME`, `REFMD_FEDERATION_DELEGATE_SERVER` | Logical server name appearing in `@localpart:server_name` handles (defaults to `PHX_HOST`), and optional delegated HTTPS target (`host:port`) advertised at `GET /.well-known/refmd/server` |
 | `REFMD_SERVER_KEY_ENCRYPTION_SECRET` | Dedicated secret used to encrypt the server's ML-DSA-87 signing key at rest in PostgreSQL (recommended over the default fallback to `SECRET_KEY_BASE` so rotating `SECRET_KEY_BASE` does not invalidate stored server keys) |
 | `REFMD_FEDERATION_ALLOWLIST`, `REFMD_FEDERATION_DENYLIST`, `REFMD_FEDERATION_ALLOWED_CIDRS` | Optional comma-separated peer server allowlist, denylist, and CIDR exceptions for internal split-horizon peer servers |
@@ -189,7 +189,7 @@ Ready-to-adapt reverse proxy templates live under `deploy/proxy/` (`Caddyfile`,
 - **OAuth callback URLs**: Configure external IdP callbacks as
   `https://<PHX_HOST>/auth/user/oidc/callback` and
   `https://<PHX_HOST>/auth/user/github/callback`.
-- **Decentralized server-to-server endpoints**: When `REFMD_FEDERATION_ENABLED=true`,
+- **Decentralized server-to-server endpoints**: Unless `REFMD_FEDERATION_ENABLED=false`,
   peer servers contact `GET /.well-known/refmd/server`,
   `GET /_refmd/key/v1/server`, and `/_refmd/federation/v1/*` over HTTPS. Ensure
   your reverse proxy forwards these paths unchanged and keeps generous header
