@@ -71,6 +71,7 @@ impl<B: Hooks> Render for RenderedEditor<B> {
             .as_ref()
             .map(|r| line_number_at(&self.text, r.start))
             .unwrap_or(active_line);
+        let active_find_match = self.active_find_match();
         let mut hidden_until: Option<usize> = None;
         for (index, unit) in units.iter().enumerate() {
             let overlaps = active
@@ -112,7 +113,7 @@ impl<B: Hooks> Render for RenderedEditor<B> {
                 input_shown = true;
             }
             let unit_line = line_number_at(&self.text, unit.range.start);
-            let row = self.render_unit(
+            let mut row = self.render_unit(
                 index,
                 unit,
                 char_ranges[index],
@@ -120,6 +121,52 @@ impl<B: Hooks> Render for RenderedEditor<B> {
                 window,
                 cx,
             );
+            if let Some(find_match) = &active_find_match
+                && unit.range.start <= find_match.start
+                && (find_match.start < unit.range.end
+                    || (unit.range.is_empty() && find_match.start == unit.range.start))
+            {
+                let scroll_flag = self.scroll_to_find_match.clone();
+                let scroll_handle = self.scroll.clone();
+                let reveal_canvas = canvas(
+                    |_, _, _| {},
+                    move |bounds, _, window, _| {
+                        if !scroll_flag.get() {
+                            return;
+                        }
+                        let viewport = scroll_handle.bounds();
+                        if viewport.size.height <= px(1.) {
+                            window.refresh();
+                            return;
+                        }
+                        scroll_flag.set(false);
+                        let margin = px(56.).min(viewport.size.height / 3.);
+                        let offset = scroll_handle.offset();
+                        let max_y = scroll_handle.max_offset().y;
+                        let mut next_y = offset.y;
+                        if bounds.bottom() + margin > viewport.bottom() {
+                            next_y -= (bounds.bottom() + margin) - viewport.bottom();
+                        } else if bounds.top() - margin < viewport.top() {
+                            next_y += viewport.top() - (bounds.top() - margin);
+                        }
+                        let clamped_y = next_y.clamp(-max_y, px(0.));
+                        if (f32::from(clamped_y) - f32::from(offset.y)).abs() > 0.5 {
+                            scroll_handle.set_offset(point(offset.x, clamped_y));
+                            window.refresh();
+                        }
+                    },
+                )
+                .absolute()
+                .inset_0();
+                row = div()
+                    .relative()
+                    .w_full()
+                    .border_l_2()
+                    .border_color(cx.theme().warning)
+                    .child(row)
+                    .child(reveal_canvas)
+                    .into_any_element();
+            }
             children.push(wrap_line_gutter(
                 row,
                 unit_line,
@@ -161,6 +208,28 @@ impl<B: Hooks> Render for RenderedEditor<B> {
             .collect();
         self.views
             .retain(|source, _| sources.remove(source) || sources.contains(source));
+        if self.inline_math_pending.replace(false)
+            && self._inline_math_watch.is_none()
+            && let Some(renderer) = B::block_renderer(&self.backend, cx)
+        {
+            let before = renderer.generation();
+            self._inline_math_watch = Some(cx.spawn(async move |this, cx| {
+                let mut attempts = 0u8;
+                loop {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(60))
+                        .await;
+                    attempts = attempts.saturating_add(1);
+                    if renderer.generation() != before || !renderer.busy() || attempts >= 80 {
+                        let _ = this.update(cx, |this, cx| {
+                            this._inline_math_watch = None;
+                            cx.notify();
+                        });
+                        return;
+                    }
+                }
+            }));
+        }
         // The placeholders follow the interface's language: this view's,
         // and those of the document's title and text it shows.
         let language = crate::i18n::current();
@@ -199,6 +268,18 @@ impl<B: Hooks> Render for RenderedEditor<B> {
             .on_scroll(cx.listener(|_, _, window, cx| {
                 cx.defer_in(window, |_, _, cx| cx.emit(Scrolled));
             }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| {
+                    this.finish_unit_drag_select();
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| {
+                    this.finish_unit_drag_select();
+                }),
+            )
             .flex()
             .flex_col()
             .items_center()
@@ -330,6 +411,7 @@ impl<B: Hooks> Render for RenderedEditor<B> {
             .size_full()
             .child(scroll_area)
             .vertical_scrollbar(&self.scroll)
+            .children(self.render_find_bar(cx))
             .children(self.editor.read(cx).render_nvim_cmdline(cx))
     }
 }

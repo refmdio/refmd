@@ -499,6 +499,28 @@ pub fn split_live_units_with(
             continue;
         }
 
+        // Footnote definition (`[^id]: text`) with optional indented
+        // continuation lines (`  ...` or `\t...`).
+        if let Some((id, content_start)) = parse_footnote_def(line.text) {
+            let first = i;
+            let mut last = i;
+            i += 1;
+            while i < lines.len() {
+                let next = lines[i].text;
+                if next.starts_with("  ") || next.starts_with('\t') {
+                    last = i;
+                    i += 1;
+                } else {
+                    break;
+                }
+            }
+            units.push(LiveUnit {
+                range: lines[first].start..lines[last].end,
+                kind: LiveUnitKind::FootnoteDef { id, content_start },
+            });
+            continue;
+        }
+
         // Single-line units: Heading, Rule, Quote, ListItem, Paragraph.
         let trimmed = line.text.trim_start();
         let leading = line.text.len() - trimmed.len();
@@ -514,8 +536,6 @@ pub fn split_live_units_with(
             .filter(|img| crate::shared::preview::attachment_key(&img.url).is_none())
         {
             LiveUnitKind::Image(image)
-        } else if let Some((id, content_start)) = parse_footnote_def(line.text) {
-            LiveUnitKind::FootnoteDef { id, content_start }
         } else if let Some(quote) = parse_quote_line(line.text) {
             quote
         } else if let Some(item) = parse_list_item(line.text) {
@@ -668,6 +688,7 @@ pub struct RenderedInline {
     pub text: String,
     pub highlights: Vec<(Range<usize>, HighlightStyle)>,
     pub links: Vec<(Range<usize>, String)>,
+    pub math_spans: Vec<(Range<usize>, String)>,
 }
 
 /// Strips inline Markdown syntax delimiters (`**`, `*`, `***`, `~~`, `==`,
@@ -731,6 +752,7 @@ pub fn render_inline_styled(source: &str, cx: &App) -> RenderedInline {
     let mut out = String::with_capacity(source.len());
     let mut highlights = Vec::new();
     let mut links = Vec::new();
+    let mut math_spans = Vec::new();
 
     render_inline_span(
         body,
@@ -740,6 +762,7 @@ pub fn render_inline_styled(source: &str, cx: &App) -> RenderedInline {
         &mut out,
         &mut highlights,
         &mut links,
+        &mut math_spans,
     );
 
     if let Some(block_id) = trailing_block_id {
@@ -757,6 +780,7 @@ pub fn render_inline_styled(source: &str, cx: &App) -> RenderedInline {
         text: out,
         highlights,
         links,
+        math_spans,
     }
 }
 
@@ -1234,6 +1258,7 @@ fn render_inline_span(
     out: &mut String,
     highlights: &mut Vec<(Range<usize>, HighlightStyle)>,
     links: &mut Vec<(Range<usize>, String)>,
+    math_spans: &mut Vec<(Range<usize>, String)>,
 ) {
     if depth > 8 {
         let s = out.len();
@@ -1255,15 +1280,20 @@ fn render_inline_span(
             }
             InlineToken::Comment(_) => {}
             InlineToken::Math { body, .. } => {
+                let expr = &source[body];
                 let s = out.len();
-                out.push_str(&source[body]);
+                out.push_str(expr);
+                let e = out.len();
                 let math_style = HighlightStyle {
                     color: Some(palette.code.color.unwrap_or_default()),
                     background_color: palette.code.background_color,
                     font_style: Some(FontStyle::Italic),
                     ..Default::default()
                 };
-                push_highlight(highlights, s..out.len(), merge_highlight(base, math_style));
+                push_highlight(highlights, s..e, merge_highlight(base, math_style));
+                if !expr.trim().is_empty() {
+                    math_spans.push((s..e, expr.to_owned()));
+                }
             }
             InlineToken::Code { body, .. } => {
                 let s = out.len();
@@ -1327,6 +1357,7 @@ fn render_inline_span(
                     out,
                     highlights,
                     links,
+                    math_spans,
                 );
                 let e = out.len();
                 if s < e {
@@ -1341,6 +1372,7 @@ fn render_inline_span(
                 out,
                 highlights,
                 links,
+                math_spans,
             ),
             InlineToken::Strike { body, .. } => render_inline_span(
                 &source[body],
@@ -1350,6 +1382,7 @@ fn render_inline_span(
                 out,
                 highlights,
                 links,
+                math_spans,
             ),
             InlineToken::BoldItalic { body, .. } => {
                 let merged = merge_highlight(merge_highlight(base, palette.bold), palette.italic);
@@ -1361,6 +1394,7 @@ fn render_inline_span(
                     out,
                     highlights,
                     links,
+                    math_spans,
                 );
             }
             InlineToken::Bold { body, .. } => render_inline_span(
@@ -1371,6 +1405,7 @@ fn render_inline_span(
                 out,
                 highlights,
                 links,
+                math_spans,
             ),
             InlineToken::Italic { body, .. } => render_inline_span(
                 &source[body],
@@ -1380,6 +1415,7 @@ fn render_inline_span(
                 out,
                 highlights,
                 links,
+                math_spans,
             ),
             InlineToken::Autolink { url, .. } | InlineToken::BareUrl(url) => {
                 let url_str = &source[url];

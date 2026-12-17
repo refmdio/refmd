@@ -144,6 +144,21 @@ enum EmbedCacheEntry {
     Missing,
 }
 
+/// Tracks an active continuous typing/deleting burst so consecutive keystrokes
+/// within a short window coalesce into a single document undo step.
+#[derive(Clone, Copy)]
+struct UndoTypingState {
+    at_ms: u64,
+    caret_doc: usize,
+    was_insert: bool,
+}
+
+/// Time window (ms) for coalescing consecutive single-character edits.
+const UNDO_COALESCE_MS: u64 = 800;
+
+/// Maximum number of document-level undo snapshots kept per open tab.
+const MAX_UNDO: usize = 500;
+
 pub struct RenderedEditor<B: Hooks> {
     backend: Rc<B>,
     editor: Entity<DocumentEditor<B>>,
@@ -186,8 +201,18 @@ pub struct RenderedEditor<B: Hooks> {
     /// (including empty lines) with Up/Down.
     preferred_col: Option<usize>,
     /// Cross-line document selection `(anchor_byte, head_byte)` in non-Neovim
-    /// mode (Shift+Up/Down/Left/Right across lines, or Ctrl/Cmd+A).
+    /// mode (Shift+Up/Down/Left/Right across lines, mouse drag, or Ctrl/Cmd+A).
     doc_selection: Option<(usize, usize)>,
+    /// Mouse-drag multi-block selection anchor `(unit_index, start_byte, end_byte)`.
+    drag_select_anchor: Option<(usize, usize, usize)>,
+    /// Set when a pointer drag across multiple blocks updated `doc_selection`,
+    /// so the trailing `on_click` on release does not collapse the selection.
+    drag_selected: bool,
+    /// Set during render when an inline `$...$` expression is waiting for the
+    /// math block renderer to finish producing its SVG.
+    inline_math_pending: Rc<Cell<bool>>,
+    /// Active watcher waiting for the math renderer generation to advance.
+    _inline_math_watch: Option<Task<()>>,
     /// Window click coordinates waiting for the newly mounted active line's
     /// `Textarea` layout so the caret lands on the exact clicked character.
     pending_click: PendingClick,
@@ -206,9 +231,15 @@ pub struct RenderedEditor<B: Hooks> {
     /// Enter, line switches, and table edits across the shared `TextareaState`.
     undo_stack: Vec<(String, usize)>,
     redo_stack: Vec<(String, usize)>,
+    last_undo_typing: Option<UndoTypingState>,
     /// When true, the next paint of the active line scrolls the viewport so
     /// the caret stays visible.
     scroll_to_caret: Rc<Cell<bool>>,
+    /// In-document Find & Replace bar state (`Ctrl/Cmd+F`, `Ctrl/Cmd+H`).
+    find: Option<find::FindState>,
+    /// When true, the next paint of the unit containing the active find match
+    /// scrolls it into view without stealing focus from the Find input.
+    scroll_to_find_match: Rc<Cell<bool>>,
     /// The block a document dragged over the editor is over.
     drag_block: Option<usize>,
     /// Cached syntax-highlighted spans for fenced code blocks keyed by
@@ -369,13 +400,20 @@ impl<B: Hooks> RenderedEditor<B> {
             last_block: 0,
             preferred_col: None,
             doc_selection: None,
+            drag_select_anchor: None,
+            drag_selected: false,
+            inline_math_pending: Rc::new(Cell::new(false)),
+            _inline_math_watch: None,
             pending_click: Rc::new(Cell::new(None)),
             hovered_link_url: Rc::new(std::cell::RefCell::new(None)),
             pending_link_click: Rc::new(std::cell::RefCell::new(None)),
             workspace_docs: Rc::new(std::cell::RefCell::new(HashMap::new())),
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
+            last_undo_typing: None,
             scroll_to_caret: Rc::new(Cell::new(false)),
+            find: None,
+            scroll_to_find_match: Rc::new(Cell::new(false)),
             drag_block: None,
             code_highlights_cache: None,
             marks: Vec::new(),
@@ -483,6 +521,7 @@ impl<B: Hooks> RenderedEditor<B> {
         } else {
             split_live_units_with(&self.text, B::renders_block)
         };
+        self.refresh_find_matches();
     }
 
     fn active_unit(&self) -> Option<&LiveUnit> {
@@ -657,14 +696,76 @@ impl<B: Hooks> RenderedEditor<B> {
         self.props_edit = None;
         self.props_menu = None;
         self.doc_selection = None;
+        self.last_undo_typing = None;
         self.pending_click.set(None);
         cx.notify();
     }
 
-    /// Records the current document text and caret position before a local
-    /// mutation so Ctrl/Cmd+Z can undo across line boundaries.
-    fn record_undo(&mut self, caret_doc: usize) {
-        const MAX_UNDO: usize = 100;
+    /// Records the current document text and caret position before a discrete
+    /// local mutation so Ctrl/Cmd+Z can undo across line boundaries.
+    pub(super) fn record_undo(&mut self, caret_doc: usize) {
+        self.last_undo_typing = None;
+        self.push_undo_snapshot(caret_doc);
+    }
+
+    /// Records an undo snapshot for incremental typing/backspacing, coalescing
+    /// consecutive single-character edits in the same direction within
+    /// [`UNDO_COALESCE_MS`] so long typing sessions don't exhaust undo history.
+    pub(super) fn record_undo_typing(
+        &mut self,
+        prev_caret_doc: usize,
+        next_caret_doc: usize,
+        old_slice: &str,
+        new_slice: &str,
+    ) {
+        let now = super::text::now_millis();
+        let old_chars = old_slice.chars().count();
+        let new_chars = new_slice.chars().count();
+        let char_delta = new_chars.abs_diff(old_chars);
+        let is_insert = new_chars > old_chars;
+        let has_newline_change = old_slice.matches('\n').count() != new_slice.matches('\n').count();
+        let inserted_whitespace = is_insert
+            && char_delta == 1
+            && new_slice
+                .as_bytes()
+                .iter()
+                .filter(|b| b.is_ascii_whitespace())
+                .count()
+                > old_slice
+                    .as_bytes()
+                    .iter()
+                    .filter(|b| b.is_ascii_whitespace())
+                    .count();
+        let single_char_edit = !has_newline_change && !inserted_whitespace && char_delta == 1;
+        let can_coalesce = single_char_edit
+            && !self.undo_stack.is_empty()
+            && self.last_undo_typing.is_some_and(|prev| {
+                prev.was_insert == is_insert
+                    && now.saturating_sub(prev.at_ms) <= UNDO_COALESCE_MS
+                    && prev_caret_doc.abs_diff(prev.caret_doc) <= 4
+            });
+        if can_coalesce {
+            self.last_undo_typing = Some(UndoTypingState {
+                at_ms: now,
+                caret_doc: next_caret_doc,
+                was_insert: is_insert,
+            });
+            self.redo_stack.clear();
+            return;
+        }
+        self.push_undo_snapshot(prev_caret_doc);
+        if single_char_edit {
+            self.last_undo_typing = Some(UndoTypingState {
+                at_ms: now,
+                caret_doc: next_caret_doc,
+                was_insert: is_insert,
+            });
+        } else {
+            self.last_undo_typing = None;
+        }
+    }
+
+    fn push_undo_snapshot(&mut self, caret_doc: usize) {
         let caret = caret_doc.min(self.text.len());
         if self
             .undo_stack
@@ -688,6 +789,7 @@ impl<B: Hooks> RenderedEditor<B> {
         let Some((prev_text, prev_caret)) = self.undo_stack.pop() else {
             return false;
         };
+        self.last_undo_typing = None;
         let cur_caret = self
             .active
             .as_ref()
@@ -706,6 +808,7 @@ impl<B: Hooks> RenderedEditor<B> {
         let Some((next_text, next_caret)) = self.redo_stack.pop() else {
             return false;
         };
+        self.last_undo_typing = None;
         let cur_caret = self
             .active
             .as_ref()
@@ -857,7 +960,10 @@ impl<B: Hooks> RenderedEditor<B> {
         if self.text[range.clone()] == value {
             return;
         }
-        self.record_undo(range.start + self.input.read(cx).cursor().min(range.len()));
+        let prev_caret = range.start + self.input.read(cx).cursor().min(range.len());
+        let next_caret = range.start + self.input.read(cx).cursor().min(value.len());
+        let old_slice = self.text[range.clone()].to_owned();
+        self.record_undo_typing(prev_caret, next_caret, &old_slice, &value);
         // Auto-close `` ``` `` / `~~~` immediately on the 3rd delimiter char.
         if !self.input.read(cx).is_composing() {
             let mut candidate = String::with_capacity(self.text.len() + value.len());
@@ -1300,6 +1406,7 @@ impl<B: Hooks> RenderedEditor<B> {
     }
 }
 
+mod find;
 mod helpers;
 mod inline;
 mod navigation;

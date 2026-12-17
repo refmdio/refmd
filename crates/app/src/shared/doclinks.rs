@@ -43,8 +43,47 @@ pub fn typed_slash_open(text: &str, selection: std::ops::Range<usize>) -> bool {
     prev.is_none_or(char::is_whitespace)
 }
 
+/// Whether `#` was just typed at an inline tag boundary (not at line start
+/// where `#` starts a Markdown heading, and not after another `#`).
+pub fn typed_tag_open(text: &str, selection: std::ops::Range<usize>) -> bool {
+    if !selection.is_empty() || selection.end > text.len() || selection.end == 0 {
+        return false;
+    }
+    let before = &text[..selection.end];
+    if !before.ends_with('#') {
+        return false;
+    }
+    let Some(prev) = before[..before.len() - 1].chars().next_back() else {
+        return false;
+    };
+    prev != '\n'
+        && prev != '\r'
+        && prev != '#'
+        && refmd_markdown::references::is_inline_tag_boundary(Some(prev))
+}
+
+/// Whether a plugin completion provider's custom trigger prefix was just typed
+/// at the caret (excluding repeated prefix characters).
+pub fn typed_plugin_trigger(text: &str, selection: std::ops::Range<usize>, prefix: &str) -> bool {
+    if prefix.is_empty()
+        || prefix == "word"
+        || !selection.is_empty()
+        || selection.end > text.len()
+        || selection.end < prefix.len()
+    {
+        return false;
+    }
+    let before = &text[..selection.end];
+    if !before.ends_with(prefix) {
+        return false;
+    }
+    let prev = before[..before.len() - prefix.len()].chars().next_back();
+    !prev.is_some_and(|c| prefix.starts_with(c))
+}
+
 /// Watches an input of a document's text and offers a document to link to
-/// when `[[` is typed in it.
+/// when `[[` is typed, slash snippets on `/`, workspace tags on inline `#`,
+/// and enabled plugin completion providers on their declared triggers.
 pub fn watch<B: Hooks, T: super::text_input::TextInput>(
     input: &Entity<T>,
     window: &mut Window,
@@ -54,25 +93,38 @@ pub fn watch<B: Hooks, T: super::text_input::TextInput>(
         if !matches!(event, InputEvent::Change) {
             return;
         }
-        let (typed_wiki, typed_slash) = {
+        let (typed_wiki, typed_slash, typed_tag, plugin_spec) = {
             let state = input.read(cx);
             // Changes from others also arrive as changes; only typing in
             // the focused input counts.
             if state.focus_handle_of(cx).is_focused(window) && !state.is_composing() {
                 let value = state.value();
                 let range = state.selected_range();
-                (
-                    typed_wiki_open(&value, range.clone()),
-                    this.features.slash_commands && typed_slash_open(&value, range),
-                )
+                let wiki = typed_wiki_open(&value, range.clone());
+                let slash = this.features.slash_commands && typed_slash_open(&value, range.clone());
+                let tag = !wiki && !slash && typed_tag_open(&value, range.clone());
+                let spec = if !wiki && !slash && !tag {
+                    this.plugin_host().and_then(|host| {
+                        super::plugins::completions(&super::plugins::enabled(host.as_ref()))
+                            .into_iter()
+                            .find(|spec| typed_plugin_trigger(&value, range.clone(), &spec.trigger))
+                    })
+                } else {
+                    None
+                };
+                (wiki, slash, tag, spec)
             } else {
-                (false, false)
+                (false, false, false, None)
             }
         };
         if typed_wiki {
             this.link_to_document(WIKI_OPEN.len(), window, cx);
         } else if typed_slash {
             this.open_slash_palette(1, window, cx);
+        } else if typed_tag {
+            this.open_tag_picker(1, window, cx);
+        } else if let Some(spec) = plugin_spec {
+            this.open_plugin_completion_picker(spec, window, cx);
         }
     })
 }
@@ -200,6 +252,121 @@ impl<B: Hooks> Workbench<B> {
             window,
             cx,
         );
+    }
+
+    /// Opens a workspace tag picker after typing inline `#`, replacing
+    /// `replace_back` bytes before the caret with `#tag`.
+    pub fn open_tag_picker(
+        &mut self,
+        replace_back: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(workspace) = self.workspace else {
+            return;
+        };
+        let reply = B::workspace_tags(self, workspace);
+        crate::shared::backend::settle_in(
+            self,
+            window,
+            cx,
+            reply,
+            move |this, result, window, cx| {
+                let Ok(tags) = result else {
+                    return;
+                };
+                if tags.is_empty() {
+                    return;
+                }
+                let entries: Vec<(SharedString, SharedString, String)> = tags
+                    .into_iter()
+                    .map(|tag| {
+                        let insert = format!("#{tag}");
+                        (
+                            SharedString::from(insert.clone()),
+                            SharedString::default(),
+                            insert,
+                        )
+                    })
+                    .collect();
+                this.show_choice_picker(
+                    tr("tags.title"),
+                    tr("tags.picker_placeholder"),
+                    entries,
+                    Rc::new(move |this, inserted: String, window, cx| {
+                        this.insert_text_at_caret(&inserted, replace_back, window, cx)
+                    }),
+                    window,
+                    cx,
+                );
+            },
+        );
+    }
+
+    /// Queries an enabled plugin's `completion.query` provider and opens a
+    /// picker for its returned items in `RenderedEditor`.
+    pub fn open_plugin_completion_picker(
+        &mut self,
+        spec: super::plugins::CompletionSpec,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(host) = self.plugin_host() else {
+            return;
+        };
+        let doc = self.active_tab().map(|tab| {
+            let ed = tab.editor.read(cx);
+            super::plugins::document_id(ed.workspace(), ed.resource())
+        });
+        let mut params = serde_json::json!({
+            "provider": spec.id,
+            "trigger": spec.trigger,
+            "query": "",
+        });
+        let mut context = Vec::new();
+        if let Some(doc_id) = doc {
+            params["document"] = doc_id.clone().into();
+            context.push(doc_id);
+        }
+        let replace_back = spec.trigger.len();
+        let reply = host.request(&spec.plugin, "completion.query", params, context, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(answer) = reply.await else {
+                return;
+            };
+            let entries: Vec<(SharedString, SharedString, String)> = answer["items"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .take(super::suggestions::MOST)
+                .filter_map(|item| {
+                    let label = item["label"].as_str()?;
+                    let insert = item["insert"].as_str().unwrap_or(label).to_owned();
+                    let detail = item["detail"].as_str().unwrap_or_default().to_owned();
+                    Some((
+                        SharedString::from(label.to_owned()),
+                        SharedString::from(detail),
+                        insert,
+                    ))
+                })
+                .collect();
+            if entries.is_empty() {
+                return;
+            }
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.show_choice_picker(
+                    tr("plugins.completion_title"),
+                    tr("plugins.completion_placeholder"),
+                    entries,
+                    Rc::new(move |this, inserted, window, cx| {
+                        this.insert_text_at_caret(&inserted, replace_back, window, cx)
+                    }),
+                    window,
+                    cx,
+                );
+            });
+        })
+        .detach();
     }
 
     /// Inserts `snippet` at the caret of the open document, replacing

@@ -48,6 +48,7 @@ fn options() -> Options<'static> {
     options.extension.tasklist = true;
     options.extension.footnotes = true;
     options.extension.math_dollars = true;
+    options.extension.alerts = true;
     options.extension.header_id_prefix = Some(String::new());
     options.render.r#unsafe = false;
     options.render.escape = false;
@@ -295,5 +296,16 @@ mod tests {
         assert_eq!(rendered.toc[1].level, 2);
         assert_eq!(rendered.toc[1].id, "setup");
         assert!(rendered.html.contains("class=\"hl-"));
+    }
+
+    #[test]
+    fn renders_publication_gfm_callout_alerts() {
+        let rendered = render_publication("> [!NOTE]\n> Important detail here.\n");
+        assert!(
+            rendered.html.contains("markdown-alert-note"),
+            "expected GFM alert HTML, got: {}",
+            rendered.html
+        );
+        assert!(rendered.html.contains("Important detail here."));
     }
 }

@@ -343,16 +343,33 @@ impl<B: Hooks> RenderedEditor<B> {
             );
         }
 
-        let tag_spans: Vec<(Range<usize>, String)> = rendered
+        enum InlineChip {
+            Tag(String),
+            Math(String),
+        }
+
+        let math_renderer = if !rendered.math_spans.is_empty() {
+            B::block_renderer(&self.backend, cx).filter(|r| r.renders("math"))
+        } else {
+            None
+        };
+
+        let mut chips: Vec<(Range<usize>, InlineChip)> = rendered
             .links
             .iter()
             .filter_map(|(range, url)| {
                 url.strip_prefix("#tag:")
-                    .map(|tag| (range.clone(), tag.to_owned()))
+                    .map(|tag| (range.clone(), InlineChip::Tag(tag.to_owned())))
             })
             .collect();
+        if math_renderer.is_some() {
+            for (range, expr) in &rendered.math_spans {
+                chips.push((range.clone(), InlineChip::Math(expr.clone())));
+            }
+        }
+        chips.sort_by_key(|(r, _)| r.start);
 
-        if tag_spans.is_empty() {
+        if chips.is_empty() {
             return self.render_inline_styled_segment(
                 id,
                 rendered.text,
@@ -368,6 +385,10 @@ impl<B: Hooks> RenderedEditor<B> {
             .filter(|(_, url)| !url.starts_with("#tag:"))
             .collect();
 
+        let math_theme = math_renderer
+            .as_ref()
+            .map(|_| crate::shared::plugins::view_theme(cx).to_string());
+
         let theme = cx.theme();
         let primary = theme.primary;
         let link_color = theme.link;
@@ -377,7 +398,7 @@ impl<B: Hooks> RenderedEditor<B> {
         let mut children: Vec<AnyElement> = Vec::new();
         let mut cursor = 0usize;
 
-        for (tag_idx, (range, tag)) in tag_spans.into_iter().enumerate() {
+        for (chip_idx, (range, chip)) in chips.into_iter().enumerate() {
             if range.start < cursor {
                 continue;
             }
@@ -393,7 +414,7 @@ impl<B: Hooks> RenderedEditor<B> {
                     );
                     children.push(self.render_inline_styled_segment(
                         ElementId::NamedInteger(
-                            format!("{id}-pretag-{tag_idx}").into(),
+                            format!("{id}-prechip-{chip_idx}").into(),
                             cursor as u64,
                         ),
                         seg_text.to_owned(),
@@ -404,48 +425,106 @@ impl<B: Hooks> RenderedEditor<B> {
                 }
             }
 
-            let raw_label = rendered.text[range.clone()].to_owned();
-            let tag_for_click = tag.clone();
-            let pill_bg = if strike_all {
-                muted_bg
-            } else {
-                primary.opacity(0.14)
-            };
-            let pill_hover_bg = if strike_all {
-                muted_bg
-            } else {
-                primary.opacity(0.24)
-            };
-            let pill_fg = if strike_all { muted } else { link_color };
-            let mut pill = div()
-                .id(ElementId::NamedInteger(
-                    format!("{id}-tag-{tag_idx}").into(),
-                    range.start as u64,
-                ))
-                .test_support()
-                .flex()
-                .items_center()
-                .px_2()
-                .py(px(1.))
-                .rounded(px(999.))
-                .bg(pill_bg)
-                .text_sm()
-                .line_height(rems(1.2))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(pill_fg)
-                .cursor_pointer()
-                .hover(move |s| s.bg(pill_hover_bg))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                    cx.stop_propagation();
-                })
-                .on_click(move |_, window, cx| {
-                    cx.stop_propagation();
-                    crate::shared::links::activate_tag(&tag_for_click, window, cx);
-                });
-            if strike_all {
-                pill = pill.line_through();
+            match chip {
+                InlineChip::Tag(tag) => {
+                    let raw_label = rendered.text[range.clone()].to_owned();
+                    let tag_for_click = tag.clone();
+                    let pill_bg = if strike_all {
+                        muted_bg
+                    } else {
+                        primary.opacity(0.14)
+                    };
+                    let pill_hover_bg = if strike_all {
+                        muted_bg
+                    } else {
+                        primary.opacity(0.24)
+                    };
+                    let pill_fg = if strike_all { muted } else { link_color };
+                    let mut pill = div()
+                        .id(ElementId::NamedInteger(
+                            format!("{id}-tag-{chip_idx}").into(),
+                            range.start as u64,
+                        ))
+                        .test_support()
+                        .flex()
+                        .items_center()
+                        .px_2()
+                        .py(px(1.))
+                        .rounded(px(999.))
+                        .bg(pill_bg)
+                        .text_sm()
+                        .line_height(rems(1.2))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(pill_fg)
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(pill_hover_bg))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                            cx.stop_propagation();
+                        })
+                        .on_click(move |_, window, cx| {
+                            cx.stop_propagation();
+                            crate::shared::links::activate_tag(&tag_for_click, window, cx);
+                        });
+                    if strike_all {
+                        pill = pill.line_through();
+                    }
+                    children.push(pill.child(raw_label).into_any_element());
+                }
+                InlineChip::Math(expr) => {
+                    let rendered_math = math_renderer
+                        .as_ref()
+                        .zip(math_theme.as_deref())
+                        .map(|(renderer, theme_json)| renderer.get("math", &expr, theme_json));
+                    match rendered_math {
+                        Some(crate::shared::preview::Rendered::Image(image, w, h))
+                            if w > 0.0 && h > 0.0 =>
+                        {
+                            // Scale RaTeX's 20px base font SVG down to inline text proportion.
+                            let scale = 0.78_f32;
+                            let mut draw_w = (w * scale).max(8.0);
+                            let mut draw_h = (h * scale).max(14.0);
+                            if draw_h > 42.0 {
+                                let ratio = 42.0 / draw_h;
+                                draw_w *= ratio;
+                                draw_h = 42.0;
+                            }
+                            children.push(
+                                div()
+                                    .id(ElementId::NamedInteger(
+                                        format!("{id}-math-{chip_idx}").into(),
+                                        range.start as u64,
+                                    ))
+                                    .test_support()
+                                    .flex()
+                                    .items_center()
+                                    .px(px(2.))
+                                    .child(img(image).w(px(draw_w)).h(px(draw_h)))
+                                    .into_any_element(),
+                            );
+                        }
+                        other => {
+                            if matches!(other, Some(crate::shared::preview::Rendered::Pending)) {
+                                self.inline_math_pending.set(true);
+                            }
+                            let (seg_hl, seg_links) = slice_styled_ranges(
+                                range.clone(),
+                                &rendered.highlights,
+                                &non_tag_links,
+                            );
+                            children.push(self.render_inline_styled_segment(
+                                ElementId::NamedInteger(
+                                    format!("{id}-mathfallback-{chip_idx}").into(),
+                                    range.start as u64,
+                                ),
+                                rendered.text[range.clone()].to_owned(),
+                                seg_hl,
+                                seg_links,
+                                cx,
+                            ));
+                        }
+                    }
+                }
             }
-            children.push(pill.child(raw_label).into_any_element());
             cursor = range.end;
         }
 
@@ -483,6 +562,20 @@ impl<B: Hooks> RenderedEditor<B> {
         links: Vec<(Range<usize>, String)>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let highlights = if let Some((query, case_sensitive)) = self.find_query_for_highlight() {
+            let warning = cx.theme().warning;
+            super::find::overlay_find_highlights(
+                &text,
+                highlights,
+                query,
+                case_sensitive,
+                None,
+                warning.opacity(0.32),
+                warning.opacity(0.65),
+            )
+        } else {
+            highlights
+        };
         let styled = StyledText::new(text).with_highlights(highlights);
         if links.is_empty() {
             styled.into_any_element()
@@ -505,6 +598,7 @@ impl<B: Hooks> RenderedEditor<B> {
             let docs_for_move = self.workspace_docs.clone();
             let docs_for_hover = self.workspace_docs.clone();
             let entity = cx.entity().downgrade();
+            let entity_for_tooltip = entity.clone();
             div()
                 .on_mouse_down(
                     MouseButton::Left,
@@ -625,11 +719,24 @@ impl<B: Hooks> RenderedEditor<B> {
                             tooltip_links
                                 .iter()
                                 .find(|(range, _)| range.contains(&offset))
-                                .and_then(|(_, url)| match crate::shared::links::classify(url) {
-                                    crate::shared::links::LinkTarget::External(_) => {
-                                        Some(crate::shared::links::hover_tooltip(url, window, cx))
+                                .and_then(|(_, url)| {
+                                    if let Some(fn_id) = url.strip_prefix("#fn:") {
+                                        let preview =
+                                            entity_for_tooltip.upgrade().and_then(|e| {
+                                                e.read(cx).footnote_definition_preview(fn_id)
+                                            })?;
+                                        return Some(crate::shared::links::hover_tooltip(
+                                            &SharedString::from(preview),
+                                            window,
+                                            cx,
+                                        ));
                                     }
-                                    _ => None,
+                                    match crate::shared::links::classify(url) {
+                                        crate::shared::links::LinkTarget::External(_) => Some(
+                                            crate::shared::links::hover_tooltip(url, window, cx),
+                                        ),
+                                        _ => None,
+                                    }
                                 })
                         })
                         // Keep clickable ranges registered so GPUI sets the

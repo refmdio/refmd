@@ -805,8 +805,38 @@ impl<B: Hooks> RenderedEditor<B> {
             }
             LiveUnitKind::FootnoteDef { id, content_start } => {
                 let (fs, lh, _) = unit_typography(ActiveBlockStyle::Body);
-                let body = source.get(*content_start..).unwrap_or("");
+                let mut raw_lines = source.lines();
+                let first_raw = raw_lines.next().unwrap_or("");
+                let first_body = first_raw.get(*content_start..).unwrap_or("");
+                let cont_lines: Vec<&str> = raw_lines.map(str::trim_start).collect();
                 let muted = cx.theme().muted_foreground;
+                let link_color = cx.theme().link;
+                let back_id = id.clone();
+                let mut body_col =
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(2.))
+                        .child(self.render_inline_for_unit_at(
+                            ElementId::NamedInteger("rendered-inline".into(), index as u64),
+                            first_body,
+                            Some(unit.range.start + (*content_start).min(first_raw.len())),
+                            false,
+                            cx,
+                        ));
+                for (cont_idx, cont_line) in cont_lines.into_iter().enumerate() {
+                    if !cont_line.is_empty() {
+                        body_col = body_col.child(self.render_inline_for_unit(
+                            ElementId::NamedInteger(
+                                "rendered-footnote-cont".into(),
+                                ((index as u64) << 16) | (cont_idx as u64),
+                            ),
+                            cont_line,
+                            false,
+                            cx,
+                        ));
+                    }
+                }
                 h_flex()
                     .w_full()
                     .min_h(lh)
@@ -827,20 +857,30 @@ impl<B: Hooks> RenderedEditor<B> {
                             .rounded(px(4.))
                             .bg(cx.theme().muted.opacity(0.6))
                             .text_xs()
-                            .text_color(cx.theme().link)
+                            .text_color(link_color)
                             .child(format!("[{id}]")),
                     )
+                    .child(body_col)
                     .child(
                         div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(self.render_inline_for_unit_at(
-                                ElementId::NamedInteger("rendered-inline".into(), index as u64),
-                                body,
-                                Some(unit.range.start + (source.len() - body.len())),
-                                false,
-                                cx,
-                            )),
+                            .id(ElementId::NamedInteger(
+                                "rendered-footnote-back".into(),
+                                index as u64,
+                            ))
+                            .test_support()
+                            .flex_shrink_0()
+                            .px(px(4.))
+                            .rounded(px(4.))
+                            .text_xs()
+                            .text_color(link_color)
+                            .cursor_pointer()
+                            .hover(|s| s.bg(cx.theme().muted.opacity(0.6)))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.jump_to_footnote_ref(&back_id, window, cx);
+                            }))
+                            .child("↩"),
                     )
                     .into_any_element()
             }
@@ -927,25 +967,129 @@ impl<B: Hooks> RenderedEditor<B> {
                     .border_color(accent)
                     .child(header);
                 if !collapsed {
+                    let mono = cx.theme().mono_font_family.clone();
+                    let code_bg = cx.theme().muted.opacity(0.55);
+                    let mut in_fence = false;
+                    let mut code_buf: Vec<&str> = Vec::new();
                     for (line_idx, body_line) in body_lines.into_iter().enumerate() {
+                        let trimmed = body_line.trim_start();
+                        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+                            if in_fence {
+                                let code_text = code_buf.join("\n");
+                                code_buf.clear();
+                                in_fence = false;
+                                card = card.child(
+                                    div()
+                                        .w_full()
+                                        .px_2p5()
+                                        .py_1p5()
+                                        .rounded(px(4.))
+                                        .bg(code_bg)
+                                        .font_family(mono.clone())
+                                        .text_xs()
+                                        .line_height(rems(1.4))
+                                        .text_color(fg)
+                                        .child(code_text),
+                                );
+                            } else {
+                                in_fence = true;
+                            }
+                            continue;
+                        }
+                        if in_fence {
+                            code_buf.push(body_line);
+                            continue;
+                        }
+                        if let Some(rest) = trimmed
+                            .strip_prefix("- [ ] ")
+                            .or_else(|| trimmed.strip_prefix("- [x] "))
+                            .or_else(|| trimmed.strip_prefix("- [X] "))
+                        {
+                            let checked = !trimmed.starts_with("- [ ] ");
+                            card = card.child(
+                                h_flex()
+                                    .w_full()
+                                    .pl_2()
+                                    .gap_1p5()
+                                    .items_start()
+                                    .text_size(fs)
+                                    .line_height(lh)
+                                    .text_color(fg)
+                                    .child(if checked { "☑" } else { "☐" })
+                                    .child(div().flex_1().min_w_0().child(
+                                        self.render_inline_for_unit(
+                                            ElementId::NamedInteger(
+                                                "rendered-callout-line".into(),
+                                                ((index as u64) << 16) | (line_idx as u64),
+                                            ),
+                                            rest,
+                                            checked,
+                                            cx,
+                                        ),
+                                    )),
+                            );
+                        } else if let Some(rest) = trimmed
+                            .strip_prefix("- ")
+                            .or_else(|| trimmed.strip_prefix("* "))
+                            .or_else(|| trimmed.strip_prefix("+ "))
+                        {
+                            card = card.child(
+                                h_flex()
+                                    .w_full()
+                                    .pl_2()
+                                    .gap_1p5()
+                                    .items_start()
+                                    .text_size(fs)
+                                    .line_height(lh)
+                                    .text_color(fg)
+                                    .child("•")
+                                    .child(div().flex_1().min_w_0().child(
+                                        self.render_inline_for_unit(
+                                            ElementId::NamedInteger(
+                                                "rendered-callout-line".into(),
+                                                ((index as u64) << 16) | (line_idx as u64),
+                                            ),
+                                            rest,
+                                            false,
+                                            cx,
+                                        ),
+                                    )),
+                            );
+                        } else {
+                            card = card.child(
+                                div()
+                                    .w_full()
+                                    .min_h(lh)
+                                    .text_size(fs)
+                                    .line_height(lh)
+                                    .text_color(fg)
+                                    .when(!body_line.is_empty(), |this| {
+                                        this.child(self.render_inline_for_unit(
+                                            ElementId::NamedInteger(
+                                                "rendered-callout-line".into(),
+                                                ((index as u64) << 16) | (line_idx as u64),
+                                            ),
+                                            body_line,
+                                            false,
+                                            cx,
+                                        ))
+                                    }),
+                            );
+                        }
+                    }
+                    if in_fence && !code_buf.is_empty() {
                         card = card.child(
                             div()
                                 .w_full()
-                                .min_h(lh)
-                                .text_size(fs)
-                                .line_height(lh)
+                                .px_2p5()
+                                .py_1p5()
+                                .rounded(px(4.))
+                                .bg(code_bg)
+                                .font_family(mono)
+                                .text_xs()
+                                .line_height(rems(1.4))
                                 .text_color(fg)
-                                .when(!body_line.is_empty(), |this| {
-                                    this.child(self.render_inline_for_unit(
-                                        ElementId::NamedInteger(
-                                            "rendered-callout-line".into(),
-                                            ((index as u64) << 16) | (line_idx as u64),
-                                        ),
-                                        body_line,
-                                        false,
-                                        cx,
-                                    ))
-                                }),
+                                .child(code_buf.join("\n")),
                         );
                     }
                 }
@@ -1167,6 +1311,19 @@ impl<B: Hooks> RenderedEditor<B> {
             .border_l_2()
             .border_color(transparent_black())
             .when(row_selected, |this| this.bg(visual_bg))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    this.begin_unit_drag_select(index, event.modifiers.shift, window, cx);
+                }),
+            )
+            .on_mouse_move(
+                cx.listener(move |this, event: &MouseMoveEvent, window, cx| {
+                    if event.pressed_button == Some(MouseButton::Left) {
+                        this.update_unit_drag_select(index, window, cx);
+                    }
+                }),
+            )
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 this.edit_unit_at_point(index, event.position(), window, cx);
             }))
@@ -1548,6 +1705,19 @@ impl<B: Hooks> RenderedEditor<B> {
             .border_l_2()
             .border_color(left_border_color)
             .when(row_selected, |this| this.bg(visual_bg))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    this.begin_unit_drag_select(index, event.modifiers.shift, window, cx);
+                }),
+            )
+            .on_mouse_move(
+                cx.listener(move |this, event: &MouseMoveEvent, window, cx| {
+                    if event.pressed_button == Some(MouseButton::Left) {
+                        this.update_unit_drag_select(index, window, cx);
+                    }
+                }),
+            )
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 this.edit_unit_at_point(index, event.position(), window, cx);
             }))

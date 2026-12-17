@@ -101,6 +101,29 @@ impl<B: Hooks> RenderedEditor<B> {
             return;
         }
         let new_md = table.to_markdown();
+        if self.text[table_range.clone()] != new_md {
+            if reload_input {
+                self.record_undo(table_range.start);
+            } else {
+                let old_md = self.text[table_range.clone()].to_owned();
+                let (old_cell, new_cell) = focus_cell
+                    .and_then(|(row, col)| {
+                        let old_table = crate::shared::rendered_markdown::parse_gfm_table(&old_md)?;
+                        Some((
+                            old_table.cell(row, col).to_owned(),
+                            table.cell(row, col).to_owned(),
+                        ))
+                    })
+                    .unwrap_or_else(|| (old_md.clone(), new_md.clone()));
+                let local_cursor = self.input.read(cx).cursor();
+                self.record_undo_typing(
+                    table_range.start + local_cursor.min(old_cell.len()),
+                    table_range.start + local_cursor.min(new_cell.len()),
+                    &old_cell,
+                    &new_cell,
+                );
+            }
+        }
         let mut next = String::with_capacity(self.text.len() + new_md.len());
         next.push_str(&self.text[..table_range.start]);
         next.push_str(&new_md);

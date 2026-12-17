@@ -2865,3 +2865,208 @@ fn inline_tag_pills_render_and_click_into_tag_search(cx: &mut TestAppContext) {
         assert_eq!(wb.search.read(cx).value().as_ref(), "#aiueo");
     });
 }
+
+#[gpui_kit::test]
+fn in_document_find_and_replace_steps_replaces_and_undoes(cx: &mut TestAppContext) {
+    init(cx);
+    let (backend, _) = Memory::new();
+    backend.texts.borrow_mut().insert(
+        ALPHA,
+        "Alpha first\n\nbeta ALPHA second\n\nalpha third".to_owned(),
+    );
+    let (handle, workbench) = open(cx, &backend);
+    act(cx, handle, &workbench, |wb, window, cx| {
+        wb.set_open_mode(super::layout::OpenMode::Rendered, cx);
+        wb.open_document(ALPHA, window, cx);
+    });
+    let rendered = cx.read(|cx| {
+        workbench
+            .read(cx)
+            .active_tab()
+            .unwrap()
+            .rendered
+            .clone()
+            .unwrap()
+    });
+
+    // Open Find via command and search case-insensitively.
+    act(cx, handle, &workbench, |wb, window, cx| {
+        wb.run_command(super::commands::Command::FindInDocument, window, cx);
+    });
+    cx.update_window(handle, |_, window, cx| {
+        rendered.update(cx, |r, cx| r.set_find_query("alpha", window, cx));
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.read(|cx| {
+        assert!(rendered.read(cx).is_find_open());
+        assert_eq!(rendered.read(cx).find_status(), Some((1, 3)));
+    });
+
+    // Toggle case sensitivity -> only lowercase "alpha" matches.
+    cx.update_window(handle, |_, window, cx| {
+        rendered.update(cx, |r, cx| r.toggle_find_case(cx));
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.read(|cx| {
+        assert_eq!(rendered.read(cx).find_status(), Some((1, 1)));
+    });
+
+    // Turn case sensitivity back off: stays anchored at `"alpha third"` (3/3);
+    // stepping twice wraps to 1/3 then lands on `"ALPHA second"` (2/3).
+    cx.update_window(handle, |_, window, cx| {
+        rendered.update(cx, |r, cx| {
+            r.toggle_find_case(cx);
+            assert_eq!(r.find_status(), Some((3, 3)));
+            r.find_step(true, window, cx);
+            assert_eq!(r.find_status(), Some((1, 3)));
+            r.find_step(true, window, cx);
+            r.toggle_find_replace(window, cx);
+            r.set_find_replacement("Omega", window, cx);
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.read(|cx| {
+        assert_eq!(rendered.read(cx).find_status(), Some((2, 3)));
+    });
+
+    cx.update_window(handle, |_, window, cx| {
+        rendered.update(cx, |r, cx| {
+            assert!(r.replace_current_match(window, cx));
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.read(|cx| {
+        assert_eq!(
+            rendered.read(cx).text(),
+            "Alpha first\n\nbeta Omega second\n\nalpha third"
+        );
+        assert_eq!(rendered.read(cx).find_status(), Some((2, 2)));
+    });
+
+    cx.update_window(handle, |_, window, cx| {
+        rendered.update(cx, |r, cx| {
+            assert_eq!(r.replace_all_matches(window, cx), 2);
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.read(|cx| {
+        assert_eq!(
+            rendered.read(cx).text(),
+            "Omega first\n\nbeta Omega second\n\nOmega third"
+        );
+        assert_eq!(rendered.read(cx).find_status(), Some((0, 0)));
+    });
+
+    // One undo reverts Replace All cleanly, second undo reverts Replace One.
+    cx.update_window(handle, |_, window, cx| {
+        rendered.update(cx, |r, cx| {
+            assert!(r.undo(window, cx));
+        });
+    })
+    .unwrap();
+    cx.read(|cx| {
+        assert_eq!(
+            rendered.read(cx).text(),
+            "Alpha first\n\nbeta Omega second\n\nalpha third"
+        );
+    });
+    cx.update_window(handle, |_, window, cx| {
+        rendered.update(cx, |r, cx| {
+            assert!(r.undo(window, cx));
+            r.close_find(window, cx);
+        });
+    })
+    .unwrap();
+    cx.read(|cx| {
+        assert_eq!(
+            rendered.read(cx).text(),
+            "Alpha first\n\nbeta ALPHA second\n\nalpha third"
+        );
+        assert!(!rendered.read(cx).is_find_open());
+    });
+}
+
+#[gpui_kit::test]
+fn undo_covers_cross_line_selection_replace_and_multiline_footnotes(cx: &mut TestAppContext) {
+    init(cx);
+    let (backend, _) = Memory::new();
+    backend.texts.borrow_mut().insert(
+        ALPHA,
+        "Body[^1]\n\n[^1]: First line\n  Second line".to_owned(),
+    );
+    let (handle, workbench) = open(cx, &backend);
+    act(cx, handle, &workbench, |wb, window, cx| {
+        wb.set_open_mode(super::layout::OpenMode::Rendered, cx);
+        wb.open_document(ALPHA, window, cx);
+    });
+    let rendered = cx.read(|cx| {
+        workbench
+            .read(cx)
+            .active_tab()
+            .unwrap()
+            .rendered
+            .clone()
+            .unwrap()
+    });
+
+    // Multi-line footnote definition stays grouped and returns both lines for preview.
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window
+                .try_find(ElementId::NamedInteger("rendered-footnote-back".into(), 2))
+                .is_some()
+        );
+    })
+    .unwrap();
+
+    // Select all across lines, replace, then undo back to the original document.
+    cx.update_window(handle, |_, window, cx| {
+        rendered.update(cx, |r, cx| {
+            r.select_all(window, cx);
+            assert!(r.replace_doc_selection("Cleared", false, window, cx));
+        });
+    })
+    .unwrap();
+    cx.read(|cx| {
+        assert_eq!(rendered.read(cx).text(), "Cleared");
+    });
+    cx.update_window(handle, |_, window, cx| {
+        rendered.update(cx, |r, cx| {
+            assert!(r.undo(window, cx));
+        });
+    })
+    .unwrap();
+    cx.read(|cx| {
+        assert_eq!(
+            rendered.read(cx).text(),
+            "Body[^1]\n\n[^1]: First line\n  Second line"
+        );
+    });
+}
+
+#[test]
+fn inline_tag_and_plugin_completion_triggers_respect_boundaries() {
+    use super::doclinks::{typed_plugin_trigger, typed_tag_open};
+
+    // Heading `#` at line start or `##` must NOT open the tag picker.
+    assert!(!typed_tag_open("#", 1..1));
+    assert!(!typed_tag_open("line\n#", 6..6));
+    assert!(!typed_tag_open("##", 2..2));
+    assert!(!typed_tag_open("https://example.com/#", 21..21));
+
+    // Inline `#` after whitespace or Japanese punctuation MUST open it.
+    assert!(typed_tag_open("See #", 5..5));
+    let jp = "タグ：#";
+    assert!(typed_tag_open(jp, jp.len()..jp.len()));
+
+    // Plugin custom prefix trigger fires on exact prefix, not repeated chars.
+    assert!(typed_plugin_trigger("note :", 6..6, ":"));
+    assert!(!typed_plugin_trigger("note ::", 7..7, ":"));
+    assert!(!typed_plugin_trigger("word", 4..4, "word"));
+}

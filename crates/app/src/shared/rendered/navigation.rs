@@ -125,6 +125,56 @@ impl<B: Hooks> RenderedEditor<B> {
         }
     }
 
+    /// Jumps from a footnote definition back to its first `[^id]` reference
+    /// in the document body.
+    pub(super) fn jump_to_footnote_ref(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let needle = format!("[^{id}]");
+        if let Some(index) = self.units.iter().position(|u| {
+            !matches!(u.kind, LiveUnitKind::FootnoteDef { .. })
+                && self
+                    .text
+                    .get(u.range.clone())
+                    .is_some_and(|s| s.contains(&needle))
+        }) {
+            if self.read_only {
+                let frac = index as f32 / self.units.len().max(1) as f32;
+                self.set_scroll_fraction(frac, cx);
+            } else {
+                self.edit_unit(index, false, window, cx);
+            }
+        }
+    }
+
+    /// Returns the trimmed text of footnote definition `[^id]: ...` for hover
+    /// previews on inline footnote references.
+    pub(super) fn footnote_definition_preview(&self, id: &str) -> Option<String> {
+        let unit = self.units.iter().find(
+            |u| matches!(&u.kind, LiveUnitKind::FootnoteDef { id: def_id, .. } if def_id == id),
+        )?;
+        let LiveUnitKind::FootnoteDef { content_start, .. } = &unit.kind else {
+            return None;
+        };
+        let raw = self.text.get(unit.range.clone())?;
+        let mut lines = raw.lines();
+        let first = lines.next().unwrap_or("");
+        let mut out = first.get(*content_start..).unwrap_or("").trim().to_owned();
+        for cont in lines {
+            let trimmed = cont.trim();
+            if !trimmed.is_empty() {
+                if !out.is_empty() {
+                    out.push('\n');
+                }
+                out.push_str(trimmed);
+            }
+        }
+        (!out.is_empty()).then_some(out)
+    }
+
     pub(super) fn toggle_fold(&mut self, start: usize, cx: &mut Context<Self>) {
         if !self.folded_starts.remove(&start) {
             self.folded_starts.insert(start);
@@ -175,6 +225,10 @@ impl<B: Hooks> RenderedEditor<B> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.drag_selected {
+            self.drag_selected = false;
+            return;
+        }
         if self.read_only || !self.editor.read(cx).editable() {
             return;
         }
@@ -246,6 +300,7 @@ impl<B: Hooks> RenderedEditor<B> {
             next.push_str("\n\n");
         }
         if next != self.text {
+            self.record_undo(self.text.len());
             self.set_text_local(next.clone());
             self.editor
                 .update(cx, |editor, cx| editor.replace_text(next, window, cx));
@@ -649,6 +704,7 @@ impl<B: Hooks> RenderedEditor<B> {
                 self.active_table = None;
                 let mut next_text = self.text.clone();
                 if !next_text.ends_with('\n') {
+                    self.record_undo(self.text.len());
                     next_text.push('\n');
                 }
                 let end = next_text.len();
@@ -719,6 +775,7 @@ impl<B: Hooks> RenderedEditor<B> {
             {
                 let mut next_text = self.text.clone();
                 if !next_text.ends_with('\n') {
+                    self.record_undo(self.text.len());
                     next_text.push('\n');
                 }
                 let end = next_text.len();

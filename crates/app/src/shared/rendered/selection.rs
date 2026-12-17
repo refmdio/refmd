@@ -52,7 +52,17 @@ impl<B: Hooks> RenderedEditor<B> {
     }
 
     pub fn doc_selection_range(&self) -> Option<Range<usize>> {
-        self.doc_selection.map(|(a, h)| a.min(h)..a.max(h))
+        let (a, h) = self.doc_selection?;
+        let start = a.min(h);
+        let end = a.max(h);
+        if end <= self.text.len()
+            && self.text.is_char_boundary(start)
+            && self.text.is_char_boundary(end)
+        {
+            Some(start..end)
+        } else {
+            None
+        }
     }
 
     /// Selects the entire document (Ctrl/Cmd+A) in Rendered mode.
@@ -249,6 +259,7 @@ impl<B: Hooks> RenderedEditor<B> {
             cx.notify();
             return true;
         }
+        self.record_undo(range.start);
         let mut next = String::with_capacity(self.text.len() - range.len() + replacement.len());
         next.push_str(&self.text[..range.start]);
         next.push_str(replacement);
@@ -266,6 +277,79 @@ impl<B: Hooks> RenderedEditor<B> {
         let local_caret = caret_doc.saturating_sub(target_range.start);
         self.edit_range_at(target_range, local_caret, window, cx);
         true
+    }
+
+    /// Starts a potential mouse-drag multi-block selection (or extends an
+    /// existing selection immediately on Shift+Click).
+    pub(super) fn begin_unit_drag_select(
+        &mut self,
+        index: usize,
+        shift: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(unit) = self.units.get(index) else {
+            return;
+        };
+        let (start, end) = (unit.range.start, unit.range.end);
+        if shift {
+            let anchor = if let Some((a, _)) = self.doc_selection {
+                a
+            } else if let Some(active) = &self.active {
+                active.start
+            } else {
+                start
+            };
+            let head = if end >= anchor { end } else { start };
+            self.doc_selection = Some((anchor, head));
+            self.active = None;
+            self.active_table = None;
+            self.drag_selected = true;
+            self.drag_select_anchor = None;
+            window.focus(&self.focus, cx);
+            cx.notify();
+            return;
+        }
+        self.drag_select_anchor = Some((index, start, end));
+        self.drag_selected = false;
+    }
+
+    /// Updates a mouse-drag multi-block selection when the pointer crosses into
+    /// another block while the primary mouse button is held.
+    pub(super) fn update_unit_drag_select(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((anchor_idx, anchor_start, anchor_end)) = self.drag_select_anchor else {
+            return;
+        };
+        if index == anchor_idx && !self.drag_selected {
+            return;
+        }
+        let Some(unit) = self.units.get(index) else {
+            return;
+        };
+        let next = if index >= anchor_idx {
+            (anchor_start, unit.range.end)
+        } else {
+            (anchor_end, unit.range.start)
+        };
+        if self.doc_selection != Some(next) || self.active.is_some() || self.active_table.is_some()
+        {
+            self.doc_selection = Some(next);
+            self.active = None;
+            self.active_table = None;
+            self.drag_selected = true;
+            window.focus(&self.focus, cx);
+            cx.notify();
+        }
+    }
+
+    /// Ends an active pointer drag without clearing `doc_selection`.
+    pub(super) fn finish_unit_drag_select(&mut self) {
+        self.drag_select_anchor = None;
     }
 
     /// Collapses a cross-line selection to its start (`to_start == true`) or
