@@ -187,10 +187,9 @@ before signing in or creating a workspace:
 }
 ```
 
-`capabilities` advertises optional protocol features enabled on the server:
-`dag_v2` (DAG-based v2 workspaces and automatic v1→v2 workspace upgrades on
-catch-up), `federation_v1` (decentralized server-to-server sync), and
-`presence_v2` (cross-server ephemeral presence).
+`capabilities` advertises protocol features enabled on the server: `dag_v2`
+(DAG-based workspaces, always enabled), `federation_v1` (decentralized
+server-to-server sync), and `presence_v2` (cross-server ephemeral presence).
 
 ## 3. Stored Objects
 
@@ -834,9 +833,14 @@ directory or relay.
   missing-entry backfills, attachment chunks, and ephemeral presence updates
   over signed `/_refmd/federation/v1/*` requests. Servers never receive
   plaintext content or workspace keys.
-- **Automatic v1→v2 workspace upgrade.** On servers advertising `dag_v2`,
-  existing single-server v1 workspaces owned by an account are automatically
-  upgraded to v2 DAG workspaces when an authorized full device catches up.
+- **Automatic legacy workspace rebuild migration.** When an owner's full device
+  catches up on a workspace that still contains legacy linear-log entries, it
+  automatically prefetches any missing documents and attachment chunks, rebuilds
+  the workspace as a fresh DAG workspace preserving documents, folders,
+  attachments, comments, trash states, members, roles, Git Sync configuration,
+  and restricted-device scopes, and deletes the legacy workspace only after the
+  rebuilt workspace finishes syncing to the server. Legacy share-link URLs are
+  invalidated because the rebuilt workspace receives a new workspace identifier.
 
 ## 12. Attachments
 
