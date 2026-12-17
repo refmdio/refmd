@@ -91,6 +91,8 @@ impl Worker {
                             workspace: workspace.clone(),
                             resource: resource.clone(),
                             title,
+                            snippet: None,
+                            line: None,
                         })
                     })
                     .collect(),

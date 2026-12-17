@@ -259,6 +259,48 @@ impl<T: Transport> Hooks for WebBackend<T> {
         workbench.backend.plugin_admin()
     }
 
+    fn workspace_tags(
+        workbench: &Workbench<Self>,
+        workspace: ItemId,
+    ) -> crate::shared::backend::Reply<Vec<String>> {
+        crate::shared::tags::References::workspace_tags(workbench.backend.as_ref(), workspace)
+    }
+
+    fn workspace_graph(
+        workbench: &Workbench<Self>,
+        workspace: ItemId,
+    ) -> crate::shared::backend::Reply<crate::shared::graph::WorkspaceGraphData> {
+        let call = workbench
+            .backend
+            .transport
+            .call(refmd_web_api::Call::WorkspaceGraph {
+                workspace: workspace.encode(),
+            });
+        Box::pin(async move {
+            match call.await? {
+                refmd_web_api::Reply::WorkspaceGraph { nodes, edges } => {
+                    Ok(crate::shared::graph::WorkspaceGraphData {
+                        nodes: nodes
+                            .into_iter()
+                            .filter_map(|n| {
+                                Some(crate::shared::graph::GraphNodeItem {
+                                    resource: ItemId::decode(&n.resource)?,
+                                    title: n.title,
+                                    tags: n.tags,
+                                })
+                            })
+                            .collect(),
+                        edges: edges
+                            .into_iter()
+                            .filter_map(|(a, b)| Some((ItemId::decode(&a)?, ItemId::decode(&b)?)))
+                            .collect(),
+                    })
+                }
+                _ => Ok(crate::shared::graph::WorkspaceGraphData::default()),
+            }
+        })
+    }
+
     fn document_menu(
         this: &gpui_kit::WeakEntity<Workbench<Self>>,
         menu: gpui_kit::component::menu::PopupMenu,

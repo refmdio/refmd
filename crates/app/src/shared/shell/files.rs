@@ -685,29 +685,56 @@ impl<B: Hooks> Workbench<B> {
                                     .match_text(&title)
                                     .map(|m| m.positions)
                                     .unwrap_or_default();
+                                let snippet_label: Option<SharedString> = hit.snippet.as_ref().map(|snip| {
+                                    match hit.line {
+                                        Some(line) => SharedString::from(format!("L{line}: {snip}")),
+                                        None => SharedString::from(snip.clone()),
+                                    }
+                                });
                                 let name: SharedString = format!("{title}, {workspace}").into();
                                 Button::new(("search-result", index))
                                     .ghost()
                                     .w_full()
+                                    .h_auto()
+                                    .py_1()
                                     .accessibility_label(name)
                                     .child(
-                                        h_flex()
+                                        v_flex()
                                             .w_full()
                                             .min_w_0()
-                                            .gap_2()
-                                            .items_center()
-                                            .child(div().flex_1().min_w_0().truncate().child(
-                                                crate::shared::quick_open::highlighted_text(
-                                                    title, &positions, cx,
-                                                ),
-                                            ))
+                                            .gap(px(2.))
                                             .child(
-                                                div()
-                                                    .flex_none()
-                                                    .text_xs()
-                                                    .text_color(muted)
-                                                    .child(workspace.clone()),
-                                            ),
+                                                h_flex()
+                                                    .w_full()
+                                                    .min_w_0()
+                                                    .gap_2()
+                                                    .items_center()
+                                                    .child(
+                                                        div().flex_1().min_w_0().truncate().child(
+                                                            crate::shared::quick_open::highlighted_text(
+                                                                title, &positions, cx,
+                                                            ),
+                                                        ),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .flex_none()
+                                                            .text_xs()
+                                                            .text_color(muted)
+                                                            .child(workspace.clone()),
+                                                    ),
+                                            )
+                                            .when_some(snippet_label, |col, snip| {
+                                                col.child(
+                                                    div()
+                                                        .w_full()
+                                                        .min_w_0()
+                                                        .truncate()
+                                                        .text_xs()
+                                                        .text_color(muted)
+                                                        .child(snip),
+                                                )
+                                            }),
                                     )
                                     .when(narrow, |row| row.min_h(px(44.)).text_size(px(15.)))
                                     .on_click(move |_, window, cx| {

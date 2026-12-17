@@ -137,6 +137,8 @@ impl Backend for Fake {
                     workspace: *workspace,
                     resource: *resource,
                     title,
+                    snippet: None,
+                    line: None,
                 })
             })
             .collect();

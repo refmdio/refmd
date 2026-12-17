@@ -526,6 +526,41 @@ impl Hooks for Backend {
         }))
     }
 
+    fn workspace_tags(
+        workbench: &Workbench,
+        workspace: ItemId,
+    ) -> crate::shared::backend::Reply<Vec<String>> {
+        crate::shared::tags::References::workspace_tags(workbench.backend.as_ref(), workspace)
+    }
+
+    fn workspace_graph(
+        workbench: &Workbench,
+        workspace: ItemId,
+    ) -> crate::shared::backend::Reply<crate::shared::graph::WorkspaceGraphData> {
+        let result = workbench
+            .backend
+            .engine()
+            .workspace_graph(workspace.into())
+            .map(|graph| crate::shared::graph::WorkspaceGraphData {
+                nodes: graph
+                    .nodes
+                    .into_iter()
+                    .map(|n| crate::shared::graph::GraphNodeItem {
+                        resource: n.resource.into(),
+                        title: n.title,
+                        tags: n.tags,
+                    })
+                    .collect(),
+                edges: graph
+                    .edges
+                    .into_iter()
+                    .map(|(a, b)| (a.into(), b.into()))
+                    .collect(),
+            })
+            .map_err(|error| error.to_string());
+        Box::pin(futures::future::ready(result))
+    }
+
     fn changed(
         workbench: &mut Workbench,
         event: &BackendEvent,

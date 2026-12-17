@@ -78,6 +78,8 @@ pub enum Place {
     Nothing,
     /// The folder selected in the tree.
     Folder(ItemId),
+    /// Interactive Workspace / Local Link Graph view.
+    Graph,
 }
 
 /// Progress state while encrypting and uploading dropped/picked attachments.
@@ -103,6 +105,9 @@ pub struct Workbench<B: Hooks> {
     pub editor: Option<Entity<DocumentEditor<B>>>,
     /// What the main area shows when no document is open.
     pub place: Place,
+    /// Interactive Graph View instance when open.
+    pub(crate) graph_view: Option<Entity<super::graph::GraphView>>,
+    pub(crate) graph_sub: Option<Subscription>,
     pub search: Entity<InputState>,
     pub results: Vec<(SearchItem, SharedString)>,
     /// How many changed documents wait to be indexed, as of the last search;
@@ -272,6 +277,8 @@ impl<B: Hooks> Workbench<B> {
             folder: None,
             editor: None,
             place: Place::Nothing,
+            graph_view: None,
+            graph_sub: None,
             search,
             results: Vec::new(),
             unindexed: 0,

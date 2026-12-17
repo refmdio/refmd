@@ -39,6 +39,8 @@ impl<B: Hooks> Workbench<B> {
             Command::NewWorkspace => self.new_workspace(window, cx),
             Command::LinkToDocument => self.link_to_document(0, window, cx),
             Command::SearchDocuments => self.focus_search(window, cx),
+            Command::FindInDocument => self.open_find_in_document(false, window, cx),
+            Command::ReplaceInDocument => self.open_find_in_document(true, window, cx),
             Command::GoBack => self.go_back(window, cx),
             Command::GoForward => self.go_forward(window, cx),
             Command::NewTab => self.new_tab(window, cx),
@@ -87,11 +89,29 @@ impl<B: Hooks> Workbench<B> {
             Command::ZoomIn => self.zoom(Some(ZOOM_STEP), cx),
             Command::ZoomOut => self.zoom(Some(-ZOOM_STEP), cx),
             Command::ResetZoom => self.zoom(None, cx),
+            Command::OpenGraphView => {
+                self.open_graph_view(crate::shared::graph::GraphScope::Workspace, window, cx)
+            }
+            Command::OpenLocalGraphView => {
+                self.open_graph_view(crate::shared::graph::GraphScope::Local1Hop, window, cx)
+            }
             Command::UseDefaultTheme => {
                 crate::shared::appearance::Appearance::use_default_theme(Some(window), cx)
             }
             Command::GrowPane => self.resize_focused_pane(PANE_STEP, window, cx),
             Command::ShrinkPane => self.resize_focused_pane(-PANE_STEP, window, cx),
+        }
+    }
+
+    /// Opens the in-document Find & Replace bar on the active document tab.
+    fn open_find_in_document(
+        &mut self,
+        replace: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(rendered) = self.active_tab().and_then(|open| open.rendered.clone()) {
+            rendered.update(cx, |rendered, cx| rendered.open_find(replace, window, cx));
         }
     }
 

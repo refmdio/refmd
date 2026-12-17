@@ -6,7 +6,9 @@ use std::rc::Rc;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, h_flex, v_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -382,8 +384,66 @@ impl<B: Manage> WorkspaceGeneralPanel<B> {
             .into_any_element()
     }
 
+    fn delete_attachment(
+        &mut self,
+        resource: crate::shared::model::ItemId,
+        attachment: crate::shared::model::ItemId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let workspace = self.workspace;
+        let reply = self
+            .backend
+            .delete_attachment(workspace, resource, attachment);
+        settle_in(
+            self,
+            window,
+            cx,
+            reply,
+            |this, result, window, cx| match result {
+                Ok(()) => {
+                    window.push_notification(tr("workspace_general.attachment_deleted"), cx);
+                    let list_reply = this.backend.workspace_attachments(this.workspace);
+                    settle(this, cx, list_reply, |this, result, cx| {
+                        if let Ok(attachments) = result {
+                            this.attachments = attachments;
+                        }
+                        cx.notify();
+                    });
+                }
+                Err(error) => window.push_notification(error, cx),
+            },
+        );
+    }
+
+    fn gc_attachment_cache(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let reply = self.backend.gc_attachment_cache(self.workspace);
+        settle_in(
+            self,
+            window,
+            cx,
+            reply,
+            |_, result, window, cx| match result {
+                Ok(0) => {
+                    window.push_notification(tr("workspace_general.attachment_gc_none"), cx);
+                }
+                Ok(bytes) => {
+                    window.push_notification(
+                        tr_with(
+                            "workspace_general.attachment_gc_done",
+                            &[("size", &super::format_bytes(bytes))],
+                        ),
+                        cx,
+                    );
+                }
+                Err(error) => window.push_notification(error, cx),
+            },
+        );
+    }
+
     fn render_attachments(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
+        let can_manage = self.can_configure || self.is_owner;
         let total_size: u64 = self.attachments.iter().filter_map(|item| item.size).sum();
         let summary = if self.attachments.is_empty() {
             tr("workspace_general.attachments_empty")
@@ -409,10 +469,26 @@ impl<B: Manage> WorkspaceGeneralPanel<B> {
             .rounded_lg()
             .border_1()
             .border_color(theme.border)
-            .child(crate::shared::workbench::section_heading(
-                "heading-workspace-attachments",
-                tr("workspace_general.attachments_section"),
-            ))
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(crate::shared::workbench::section_heading(
+                        "heading-workspace-attachments",
+                        tr("workspace_general.attachments_section"),
+                    ))
+                    .child(
+                        Button::new("gc-attachment-cache")
+                            .ghost()
+                            .xsmall()
+                            .label(tr("workspace_general.attachment_gc_action"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.gc_attachment_cache(window, cx);
+                            })),
+                    ),
+            )
             .child(
                 Label::new(summary)
                     .text_xs()
@@ -436,6 +512,8 @@ impl<B: Manage> WorkspaceGeneralPanel<B> {
                                 )
                             ),
                         };
+                        let ids = crate::shared::model::ItemId::decode(&item.resource)
+                            .zip(crate::shared::model::ItemId::decode(&item.attachment));
                         h_flex()
                             .id(("workspace-attachment", index))
                             .w_full()
@@ -452,9 +530,31 @@ impl<B: Manage> WorkspaceGeneralPanel<B> {
                                     .text_color(theme.foreground),
                             )
                             .child(
-                                Label::new(meta)
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground),
+                                h_flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        Label::new(meta)
+                                            .text_xs()
+                                            .text_color(theme.muted_foreground),
+                                    )
+                                    .when(can_manage && ids.is_some(), |row| {
+                                        let (resource, attachment) = ids.expect("checked above");
+                                        row.child(
+                                            Button::new(("delete-attachment", index))
+                                                .ghost()
+                                                .xsmall()
+                                                .icon(gpui_kit::assets::IconName::Trash)
+                                                .tooltip(tr("common.delete"))
+                                                .on_click(cx.listener(
+                                                    move |this, _, window, cx| {
+                                                        this.delete_attachment(
+                                                            resource, attachment, window, cx,
+                                                        );
+                                                    },
+                                                )),
+                                        )
+                                    }),
                             )
                     }),
                 ))

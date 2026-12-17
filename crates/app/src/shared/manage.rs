@@ -531,6 +531,19 @@ pub trait Manage: Backend {
         Box::pin(futures::future::ready(Ok(Vec::new())))
     }
 
+    fn delete_attachment(
+        &self,
+        _workspace: ItemId,
+        _resource: ItemId,
+        _attachment: ItemId,
+    ) -> Reply<()> {
+        unsupported()
+    }
+
+    fn gc_attachment_cache(&self, _workspace: ItemId) -> Reply<u64> {
+        Box::pin(futures::future::ready(Ok(0)))
+    }
+
     /// The documents and folders in the trash.
     fn trashed(&self, _workspace: ItemId) -> Reply<Vec<DocumentItem>> {
         unsupported()

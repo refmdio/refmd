@@ -563,6 +563,8 @@ impl<B: Hooks> QuickOpenView<B> {
                             workspace: entry.workspace,
                             resource: entry.resource,
                             title: entry.title.to_string(),
+                            snippet: None,
+                            line: None,
                         },
                         window,
                         cx,

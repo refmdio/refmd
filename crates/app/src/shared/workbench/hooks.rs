@@ -293,6 +293,25 @@ pub trait Hooks:
     ) -> Option<Rc<dyn crate::shared::plugins::panel::PluginAdmin>> {
         None
     }
+
+    /// Lists distinct tag names used across `workspace` for inline `#` tag
+    /// completion while editing.
+    fn workspace_tags(
+        _: &Workbench<Self>,
+        _workspace: ItemId,
+    ) -> crate::shared::backend::Reply<Vec<String>> {
+        Box::pin(futures::future::ready(Ok(Vec::new())))
+    }
+
+    /// Loads the document link graph of `workspace` for Graph View.
+    fn workspace_graph(
+        _: &Workbench<Self>,
+        _workspace: ItemId,
+    ) -> crate::shared::backend::Reply<crate::shared::graph::WorkspaceGraphData> {
+        Box::pin(futures::future::ready(Ok(
+            crate::shared::graph::WorkspaceGraphData::default(),
+        )))
+    }
 }
 
 /// Callback executed when a client-supplied palette command runs.

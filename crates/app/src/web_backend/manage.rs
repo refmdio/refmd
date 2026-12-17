@@ -664,6 +664,34 @@ impl<T: Transport> Manage for WebBackend<T> {
         )
     }
 
+    fn delete_attachment(
+        &self,
+        workspace: ItemId,
+        resource: ItemId,
+        attachment: ItemId,
+    ) -> Reply<()> {
+        self.ask(
+            Call::DeleteAttachment {
+                workspace: workspace.encode(),
+                resource: resource.encode(),
+                attachment: attachment.encode(),
+            },
+            |answer| matches!(answer, Answer::Done).then_some(()),
+        )
+    }
+
+    fn gc_attachment_cache(&self, workspace: ItemId) -> Reply<u64> {
+        self.ask(
+            Call::GcAttachmentCache {
+                workspace: workspace.encode(),
+            },
+            |answer| match answer {
+                Answer::AttachmentCacheCleared { reclaimed_bytes } => Some(reclaimed_bytes),
+                _ => None,
+            },
+        )
+    }
+
     fn share_links(&self, workspace: ItemId) -> Reply<Links> {
         let call = Call::ShareLinks {
             workspace: workspace.encode(),

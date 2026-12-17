@@ -1124,6 +1124,27 @@ impl Manage for Backend {
         answer(result)
     }
 
+    fn delete_attachment(
+        &self,
+        workspace: ItemId,
+        resource: ItemId,
+        attachment: ItemId,
+    ) -> Reply<()> {
+        self.change(|engine| {
+            engine
+                .delete_attachment(workspace.into(), resource.into(), attachment.into(), now())
+                .map(|_| ())
+        })
+    }
+
+    fn gc_attachment_cache(&self, workspace: ItemId) -> Reply<u64> {
+        let result = self
+            .engine()
+            .gc_attachment_cache(workspace.into())
+            .map_err(|error| describe(&error));
+        answer(result)
+    }
+
     fn trashed(&self, workspace: ItemId) -> Reply<Vec<DocumentItem>> {
         let items = self
             .engine()

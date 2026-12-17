@@ -24,6 +24,8 @@ pub enum Command {
     NewFolder,
     NewWorkspace,
     SearchDocuments,
+    FindInDocument,
+    ReplaceInDocument,
     GoBack,
     GoForward,
     NewTab,
@@ -66,6 +68,10 @@ pub enum Command {
     ZoomIn,
     ZoomOut,
     ResetZoom,
+    /// Open the workspace link graph view.
+    OpenGraphView,
+    /// Open the local link graph centered on the active document.
+    OpenLocalGraphView,
     /// Uses the default theme until the next start, so that a theme that
     /// makes the interface hard to use can always be turned off (themes
     /// section 8).
@@ -73,7 +79,7 @@ pub enum Command {
 }
 
 impl Command {
-    pub const ALL: [Command; 51] = [
+    pub const ALL: [Command; 55] = [
         Command::ShowCommands,
         Command::KeyboardShortcuts,
         Command::GoToDocument,
@@ -82,6 +88,8 @@ impl Command {
         Command::NewFolder,
         Command::NewWorkspace,
         Command::SearchDocuments,
+        Command::FindInDocument,
+        Command::ReplaceInDocument,
         Command::GoBack,
         Command::GoForward,
         Command::NewTab,
@@ -124,6 +132,8 @@ impl Command {
         Command::ZoomIn,
         Command::ZoomOut,
         Command::ResetZoom,
+        Command::OpenGraphView,
+        Command::OpenLocalGraphView,
         Command::UseDefaultTheme,
     ];
 
@@ -138,6 +148,8 @@ impl Command {
             Command::NewFolder => "new_folder",
             Command::NewWorkspace => "new_workspace",
             Command::SearchDocuments => "search_documents",
+            Command::FindInDocument => "find_in_document",
+            Command::ReplaceInDocument => "replace_in_document",
             Command::GoBack => "go_back",
             Command::GoForward => "go_forward",
             Command::NewTab => "new_tab",
@@ -180,6 +192,8 @@ impl Command {
             Command::ZoomIn => "zoom_in",
             Command::ZoomOut => "zoom_out",
             Command::ResetZoom => "reset_zoom",
+            Command::OpenGraphView => "open_graph_view",
+            Command::OpenLocalGraphView => "open_local_graph_view",
             Command::UseDefaultTheme => "use_default_theme",
         }
     }
@@ -205,6 +219,8 @@ impl Command {
         matches!(
             self,
             Command::EditSource
+                | Command::FindInDocument
+                | Command::ReplaceInDocument
                 | Command::LinkToDocument
                 | Command::EditRendered
                 | Command::ShowPreview
@@ -220,6 +236,7 @@ impl Command {
                 | Command::AddComment
                 | Command::ToggleComments
                 | Command::ActivateDecoration
+                | Command::OpenLocalGraphView
                 | Command::SplitRight
                 | Command::SplitDown
                 | Command::CloseTab
@@ -249,6 +266,8 @@ impl Command {
                 Command::SaveTemporaryNote => Some("cmd-s"),
                 // Cmd-K links, as in most editors; search has Cmd-Shift-F.
                 Command::SearchDocuments => Some("cmd-shift-f"),
+                Command::FindInDocument => Some("cmd-f"),
+                Command::ReplaceInDocument => Some("cmd-alt-f"),
                 Command::GoBack => Some("cmd-alt-left"),
                 Command::GoForward => Some("cmd-alt-right"),
                 Command::NewTab => Some("cmd-t"),
@@ -276,6 +295,8 @@ impl Command {
             Command::NewTemporaryNote => Some("ctrl-alt-n"),
             Command::SaveTemporaryNote => Some("ctrl-s"),
             Command::SearchDocuments => Some("ctrl-shift-f"),
+            Command::FindInDocument => Some("ctrl-f"),
+            Command::ReplaceInDocument => Some("ctrl-h"),
             Command::GoBack => Some("ctrl-alt-left"),
             Command::GoForward => Some("ctrl-alt-right"),
             Command::NewTab => Some("ctrl-t"),

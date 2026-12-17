@@ -70,6 +70,8 @@ pub struct SearchItem {
     pub workspace: ItemId,
     pub resource: ItemId,
     pub title: String,
+    pub snippet: Option<String>,
+    pub line: Option<usize>,
 }
 
 /// Another person's caret and selection in an open document.

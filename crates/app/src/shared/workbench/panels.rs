@@ -405,12 +405,68 @@ impl<B: Hooks> Workbench<B> {
         );
     }
 
-    /// Renders the currently selected folder overview, if any.
+    /// Opens the interactive Workspace / Local Graph View in the main area.
+    pub fn open_graph_view(
+        &mut self,
+        scope: crate::shared::graph::GraphScope,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(workspace) = self.workspace else {
+            return;
+        };
+        let active_doc = self.editor.as_ref().map(|e| e.read(cx).resource());
+        let initial = crate::shared::graph::WorkspaceGraphData::default();
+        let view = match &self.graph_view {
+            Some(existing) => {
+                existing.update(cx, |v, cx| v.set_scope(scope, cx));
+                existing.clone()
+            }
+            None => {
+                let created = cx.new(|cx| {
+                    crate::shared::graph::GraphView::new(initial, active_doc, scope, window, cx)
+                });
+                let sub =
+                    cx.subscribe_in(&created, window, |this, _, event, window, cx| match event {
+                        crate::shared::graph::GraphEvent::OpenDocument(resource) => {
+                            this.place = Place::Nothing;
+                            this.open_document(*resource, window, cx);
+                        }
+                        crate::shared::graph::GraphEvent::Close => {
+                            this.place = Place::Nothing;
+                            cx.notify();
+                        }
+                    });
+                self.graph_view = Some(created.clone());
+                self.graph_sub = Some(sub);
+                created
+            }
+        };
+        self.place = Place::Graph;
+        cx.notify();
+        let reply = B::workspace_graph(self, workspace);
+        settle_in(self, window, cx, reply, move |this, result, _, cx| {
+            if this.workspace != Some(workspace) {
+                return;
+            }
+            if let Ok(data) = result {
+                let active_doc = this.editor.as_ref().map(|e| e.read(cx).resource());
+                view.update(cx, |v, cx| v.set_data(data, active_doc, cx));
+                cx.notify();
+            }
+        });
+    }
+
+    /// Renders the currently selected folder overview or Graph View, if any.
     pub fn shared_place_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         match self.place {
             Place::Folder(folder) if self.documents.iter().any(|d| d.resource == folder) => {
                 Some(self.render_folder(folder, cx))
             }
+            Place::Graph => self
+                .graph_view
+                .as_ref()
+                .map(|view| view.clone().into_any_element()),
             _ => None,
         }
     }

@@ -422,6 +422,8 @@ pub(crate) mod shared_backend {
                         workspace: item(hit.workspace),
                         resource: item(hit.resource),
                         title: hit.title,
+                        snippet: hit.snippet,
+                        line: hit.line,
                     })
                     .collect()
             }))

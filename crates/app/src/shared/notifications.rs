@@ -27,6 +27,8 @@ pub enum NotificationsEvent {
 pub struct NotificationsPanel<B: Manage> {
     backend: Rc<B>,
     items: Vec<NotificationItem>,
+    seen_ids: std::collections::BTreeSet<String>,
+    initialized: bool,
 }
 
 impl<B: Manage> EventEmitter<NotificationsEvent> for NotificationsPanel<B> {}
@@ -36,6 +38,8 @@ impl<B: Manage> NotificationsPanel<B> {
         let mut panel = Self {
             backend,
             items: Vec::new(),
+            seen_ids: std::collections::BTreeSet::new(),
+            initialized: false,
         };
         panel.refresh(cx);
         panel
@@ -50,6 +54,19 @@ impl<B: Manage> NotificationsPanel<B> {
         let reply = self.backend.notifications();
         settle(self, cx, reply, |this, result, cx| {
             if let Ok(items) = result {
+                if this.initialized {
+                    for item in &items {
+                        if !item.read && this.seen_ids.insert(item.id.clone()) {
+                            let body = describe_notification(item);
+                            crate::shared::os_notify::send("RefMD", &body);
+                        }
+                    }
+                } else {
+                    for item in &items {
+                        this.seen_ids.insert(item.id.clone());
+                    }
+                    this.initialized = true;
+                }
                 this.items = items;
                 cx.notify();
             }
@@ -165,15 +182,34 @@ impl<B: Manage> Render for NotificationsPanel<B> {
                         .text_sm()
                         .text_color(muted),
                     )
-                    .when(unread > 0, |this| {
-                        this.child(
-                            Button::new("mark-all-read")
-                                .ghost()
-                                .small()
-                                .label(tr("notifications.mark_all"))
-                                .on_click(cx.listener(|this, _, _, cx| this.mark_all_read(cx))),
-                        )
-                    }),
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap_1()
+                            .when(cfg!(target_arch = "wasm32"), |this| {
+                                this.child(
+                                    Button::new("enable-web-push")
+                                        .ghost()
+                                        .small()
+                                        .label(tr("notifications.enable_push"))
+                                        .on_click(|_, _, _| {
+                                            #[cfg(target_arch = "wasm32")]
+                                            crate::shared::os_notify::enable_web_push();
+                                        }),
+                                )
+                            })
+                            .when(unread > 0, |this| {
+                                this.child(
+                                    Button::new("mark-all-read")
+                                        .ghost()
+                                        .small()
+                                        .label(tr("notifications.mark_all"))
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| this.mark_all_read(cx)),
+                                        ),
+                                )
+                            }),
+                    ),
             )
             .when(items.is_empty(), |this| {
                 this.child(

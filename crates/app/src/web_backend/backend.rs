@@ -160,6 +160,8 @@ impl<T: Transport> Backend for WebBackend<T> {
                                 workspace: ItemId::decode(&hit.workspace)?,
                                 resource: ItemId::decode(&hit.resource)?,
                                 title: hit.title,
+                                snippet: hit.snippet,
+                                line: hit.line,
                             })
                         })
                         .collect())
