@@ -435,6 +435,7 @@ impl<B: Hooks> Workbench<B> {
                             Palette::new(&state)
                                 .themed(&chain(&["window", "dialog", "command-palette"]), cx)
                                 .bordered(false)
+                                .bg(cx.theme().transparent)
                                 .large()
                                 .max_h(geom.list_max_h)
                                 .placeholder(tr("tabs.type_command"))
@@ -480,7 +481,10 @@ impl<B: Hooks> Workbench<B> {
                                 }),
                         )
                 },
-                |dialog, _, _| dialog.p_0().overflow_hidden(),
+                // Keep `Dialog` free of `.overflow_hidden()`: combining
+                // `rounded` + `overflow_hidden` creates a `rounded_clip`
+                // Rgba32Float mask layer that discards children on iPad Safari.
+                |dialog, _, _| dialog.p_0(),
             ),
         );
     }
@@ -590,6 +594,7 @@ impl<B: Hooks> Workbench<B> {
                             Palette::new(&state)
                                 .themed(&chain(&["window", "dialog", "command-palette"]), cx)
                                 .bordered(false)
+                                .bg(cx.theme().transparent)
                                 .large()
                                 .max_h(geom.list_max_h)
                                 .placeholder(placeholder.clone())
@@ -627,7 +632,10 @@ impl<B: Hooks> Workbench<B> {
                                 }),
                         )
                 },
-                |dialog, _, _| dialog.p_0().overflow_hidden(),
+                // Keep `Dialog` free of `.overflow_hidden()`: combining
+                // `rounded` + `overflow_hidden` creates a `rounded_clip`
+                // Rgba32Float mask layer that discards children on iPad Safari.
+                |dialog, _, _| dialog.p_0(),
             ),
         );
     }
@@ -707,7 +715,10 @@ impl<B: Hooks> Workbench<B> {
                         .close_button(false)
                         .child(view.clone())
                 },
-                |dialog, _, _| dialog.p_0().overflow_hidden(),
+                // Keep `Dialog` free of `.overflow_hidden()`: combining
+                // `rounded` + `overflow_hidden` creates a `rounded_clip`
+                // Rgba32Float mask layer that discards children on iPad Safari.
+                |dialog, _, _| dialog.p_0(),
             ),
         );
     }
