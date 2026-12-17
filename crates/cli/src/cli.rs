@@ -175,6 +175,9 @@ pub(crate) enum Command {
         /// Overwrites existing files.
         #[arg(long)]
         force: bool,
+        /// Exports a full backup including plugin documents and `refmd-backup.json` metadata (tags, comments, plugin data).
+        #[arg(long)]
+        backup: bool,
         #[command(flatten)]
         read: Read_,
     },
@@ -239,6 +242,33 @@ pub(crate) enum Command {
         #[command(flatten)]
         change: Change,
     },
+    /// Lists, downloads, adds, or deletes document attachments.
+    #[command(subcommand)]
+    Attachments(AttachmentsCommand),
+    /// Lists or updates document and workspace tags.
+    #[command(subcommand)]
+    Tags(TagsCommand),
+    /// Lists, posts, or resolves document comment threads.
+    #[command(subcommand)]
+    Comments(CommentsCommand),
+    /// Lists, inspects, or restores past document versions.
+    #[command(subcommand)]
+    History(HistoryCommand),
+    /// Creates, lists, or revokes account-side E2EE share links.
+    #[command(subcommand)]
+    Links(LinksCommand),
+    /// Synchronizes continuously and prints workspace/document changes.
+    Watch {
+        /// Optional workspace name or `@id` to filter events.
+        #[arg(short, long)]
+        workspace: Option<String>,
+        /// Poll interval in seconds (default 5).
+        #[arg(long, default_value_t = 5)]
+        interval: u64,
+        /// Runs a single sync snapshot and exits (useful for scripts/tests).
+        #[arg(long)]
+        once: bool,
+    },
     /// Works with documents through an E2EE share link as a guest.
     Share(share::ShareArgs),
     /// Reads and updates synchronized UI configuration across devices.
@@ -294,6 +324,11 @@ pub(crate) enum AccountCommand {
     },
     /// Lists pending federated workspace invitations addressed to this account.
     Invites,
+    /// Accepts a pending federated workspace invitation and joins the workspace.
+    AcceptInvite {
+        /// Invitation UUID from `refmd account invites`.
+        id: String,
+    },
     /// Declines a pending federated workspace invitation locally.
     DeclineInvite {
         /// Invitation UUID from `refmd account invites`.
@@ -444,5 +479,156 @@ pub(crate) enum WorkspaceCommand {
         workspace: String,
         account: String,
         role: String,
+    },
+}
+
+#[derive(Subcommand)]
+pub(crate) enum TagsCommand {
+    /// Lists all tags in a workspace (or all workspaces) with document counts.
+    List {
+        workspace: Option<String>,
+        #[command(flatten)]
+        read: Read_,
+    },
+    /// Prints the tags of a document.
+    Get {
+        document: String,
+        #[command(flatten)]
+        read: Read_,
+    },
+    /// Sets the explicit tags of a document.
+    Set {
+        document: String,
+        /// Tag names (pass none to clear all explicit tags).
+        tags: Vec<String>,
+        #[command(flatten)]
+        change: Change,
+    },
+}
+
+#[derive(Subcommand)]
+pub(crate) enum CommentsCommand {
+    /// Lists comment threads on a document.
+    List {
+        document: String,
+        #[command(flatten)]
+        read: Read_,
+    },
+    /// Posts a new comment or replies to an existing thread.
+    Post {
+        document: String,
+        text: String,
+        /// Optional thread `@id` to reply to.
+        #[arg(long)]
+        thread: Option<String>,
+        #[command(flatten)]
+        change: Change,
+    },
+    /// Marks a comment thread resolved or reopens it.
+    Resolve {
+        document: String,
+        thread: String,
+        /// Reopens the thread instead of resolving it.
+        #[arg(long)]
+        reopen: bool,
+        #[command(flatten)]
+        change: Change,
+    },
+}
+
+#[derive(Subcommand)]
+pub(crate) enum HistoryCommand {
+    /// Lists recorded versions of a document, newest first.
+    List {
+        document: String,
+        #[arg(long, default_value_t = 25)]
+        limit: usize,
+        #[command(flatten)]
+        read: Read_,
+    },
+    /// Prints a document's text at a past version (`<peer>:<counter>`).
+    Show {
+        document: String,
+        version: String,
+        #[command(flatten)]
+        read: Read_,
+    },
+    /// Restores a document to a past version as a new change.
+    Restore {
+        document: String,
+        version: String,
+        #[command(flatten)]
+        change: Change,
+    },
+}
+
+#[derive(Subcommand)]
+pub(crate) enum AttachmentsCommand {
+    /// Lists attachments registered on a document.
+    List {
+        document: String,
+        #[command(flatten)]
+        read: Read_,
+    },
+    /// Downloads a cached encrypted attachment to a file or stdout (`-`).
+    Get {
+        document: String,
+        /// Attachment `@id` or relative path (`attachments/...`).
+        attachment: String,
+        /// Destination file path (`-` writes raw bytes to stdout).
+        #[arg(short, long)]
+        output: PathBuf,
+        #[command(flatten)]
+        read: Read_,
+    },
+    /// Attaches a local file to a document.
+    Add {
+        document: String,
+        file: PathBuf,
+        #[arg(long)]
+        name: Option<String>,
+        #[command(flatten)]
+        change: Change,
+    },
+    /// Detaches an attachment from a document and cleans up unreferenced local cache chunks.
+    Delete {
+        document: String,
+        /// Attachment `@id` or relative path (`attachments/...`).
+        attachment: String,
+        #[command(flatten)]
+        change: Change,
+    },
+}
+
+#[derive(Subcommand)]
+pub(crate) enum LinksCommand {
+    /// Lists active share links in a workspace.
+    List {
+        workspace: String,
+        #[command(flatten)]
+        read: Read_,
+    },
+    /// Creates an E2EE share link for a document or folder and prints its URL.
+    Create {
+        path: String,
+        /// Access level: `view`, `comment`, or `edit`.
+        #[arg(long, default_value = "view")]
+        level: String,
+        /// Optional expiry duration in hours from now.
+        #[arg(long)]
+        expires_hours: Option<u64>,
+        /// Optional maximum number of guest devices.
+        #[arg(long)]
+        guest_limit: Option<u32>,
+        #[command(flatten)]
+        change: Change,
+    },
+    /// Revokes an active share link in a workspace.
+    Revoke {
+        workspace: String,
+        /// Link `@id` from `refmd links list`.
+        link: String,
+        #[command(flatten)]
+        change: Change,
     },
 }

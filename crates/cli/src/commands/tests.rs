@@ -443,3 +443,114 @@ fn export_refuses_to_write_through_symbolic_links() {
         "plan"
     );
 }
+
+#[test]
+fn tags_comments_history_attachments_links_and_backup_export() {
+    let local = device();
+    write(&local, "Notes/Plan", "first draft", false).unwrap();
+    write(&local, "Notes/Plan", "second draft", false).unwrap();
+
+    // Tags.
+    let set = tags_set(&local, "Notes/Plan", &["#alpha".into(), "beta".into()]).unwrap();
+    assert_eq!(set.json["tags"], json!(["alpha", "beta"]));
+    assert_eq!(
+        tags_get(&local, "Notes/Plan").unwrap().json["tags"],
+        json!(["alpha", "beta"])
+    );
+    assert_eq!(
+        tags_list(&local, Some("Notes"))
+            .unwrap()
+            .json
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+
+    // Comments.
+    let posted = comments_post(&local, "Notes/Plan", "Check section 2", None).unwrap();
+    let thread_id = posted.json["thread"].as_str().unwrap().to_owned();
+    comments_resolve(&local, "Notes/Plan", &thread_id, true).unwrap();
+    let listed = comments_list(&local, "Notes/Plan").unwrap();
+    assert_eq!(listed.json[0]["resolved"], true);
+
+    // History.
+    let hist = history_list(&local, "Notes/Plan", 10).unwrap();
+    let versions = hist.json.as_array().unwrap();
+    assert!(!versions.is_empty());
+    let latest = versions[0]["version"].as_str().unwrap();
+    let shown = history_show(&local, "Notes/Plan", latest).unwrap();
+    assert_eq!(shown.text, "second draft");
+    let oldest = versions.last().unwrap()["version"].as_str().unwrap();
+    history_restore(&local, "Notes/Plan", oldest).unwrap();
+
+    // Attachments.
+    let attached = attach(&local, "Notes/Plan", "hello.txt", b"hello-bytes").unwrap();
+    let rel_path = attached.json["path"].as_str().unwrap().to_owned();
+    assert_eq!(
+        attachments_list(&local, "Notes/Plan")
+            .unwrap()
+            .json
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let out_dir = tempfile::tempdir().unwrap();
+    let out_file = out_dir.path().join("out.txt");
+    attachments_get(&local, "Notes/Plan", &rel_path, &out_file).unwrap();
+    assert_eq!(std::fs::read(&out_file).unwrap(), b"hello-bytes");
+    attachments_delete(&local, "Notes/Plan", &rel_path).unwrap();
+    assert!(
+        attachments_list(&local, "Notes/Plan")
+            .unwrap()
+            .json
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+
+    // Share links (authorization entries commit on sync).
+    let mut local = local;
+    let link = links_create(
+        &local,
+        "Notes/Plan",
+        "view",
+        Some(24),
+        Some(2),
+        "https://app.refmd.io",
+    )
+    .unwrap();
+    local.sync().unwrap();
+    let link_id = link.json["id"].as_str().unwrap().to_owned();
+    assert!(
+        link.json["url"]
+            .as_str()
+            .unwrap()
+            .starts_with("https://app.refmd.io/s/")
+    );
+    assert_eq!(
+        links_list(&local, "Notes", "https://app.refmd.io")
+            .unwrap()
+            .json
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    links_revoke(&local, "Notes", &link_id).unwrap();
+    local.sync().unwrap();
+    assert!(
+        links_list(&local, "Notes", "https://app.refmd.io")
+            .unwrap()
+            .json
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+
+    // Full backup export includes refmd-backup.json.
+    let backup_dir = tempfile::tempdir().unwrap();
+    export_with_mode(&local, "Notes", backup_dir.path(), false, true).unwrap();
+    assert!(backup_dir.path().join("refmd-backup.json").is_file());
+}

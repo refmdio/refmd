@@ -37,8 +37,8 @@ use refmd_engine::store::Store;
 use serde_json::json;
 
 use crate::cli::{
-    AccountCommand, Change, Cli, Command, DeviceCommand, Global, Read_, TrashCommand,
-    WorkspaceCommand,
+    AccountCommand, AttachmentsCommand, Change, Cli, Command, CommentsCommand, DeviceCommand,
+    Global, HistoryCommand, LinksCommand, Read_, TagsCommand, TrashCommand, WorkspaceCommand,
 };
 use crate::commands::Report;
 use crate::error::{CliError, ErrorKind};
@@ -264,6 +264,9 @@ fn run(cli: Cli) -> Result<Report, CliError> {
             auth::account_handle(&context, set.as_deref())
         }
         Command::Account(AccountCommand::Invites) => auth::account_invites(&context),
+        Command::Account(AccountCommand::AcceptInvite { id }) => {
+            auth::account_accept_invite(&context, &id)
+        }
         Command::Account(AccountCommand::DeclineInvite { id }) => {
             auth::account_decline_invite(&context, &id)
         }
@@ -490,9 +493,10 @@ fn run(cli: Cli) -> Result<Report, CliError> {
             path,
             directory,
             force,
+            backup,
             read,
         } => context.read_with(&read, |remote| {
-            commands::export(remote, &path, &directory, force)
+            commands::export_with_mode(remote, &path, &directory, force, backup)
         }),
         Command::Import {
             source,
@@ -518,6 +522,131 @@ fn run(cli: Cli) -> Result<Report, CliError> {
                 commands::attach(remote, &document, &filename, &bytes)
             })
         }
+        Command::Attachments(AttachmentsCommand::List { document, read }) => context
+            .read_with(&read, |remote| {
+                commands::attachments_list(remote, &document)
+            }),
+        Command::Attachments(AttachmentsCommand::Get {
+            document,
+            attachment,
+            output,
+            read,
+        }) => context.read_with(&read, |remote| {
+            commands::attachments_get(remote, &document, &attachment, &output)
+        }),
+        Command::Attachments(AttachmentsCommand::Add {
+            document,
+            file,
+            name,
+            change: options,
+        }) => {
+            let bytes = std::fs::read(&file)
+                .map_err(|error| CliError::failure(format!("{}: {error}", file.display())))?;
+            let filename = name
+                .filter(|value| !value.trim().is_empty())
+                .or_else(|| file.file_name().and_then(|s| s.to_str()).map(str::to_owned))
+                .ok_or_else(|| CliError::usage("give an attachment filename with --name"))?;
+            change(&context, &options, |remote| {
+                commands::attach(remote, &document, &filename, &bytes)
+            })
+        }
+        Command::Attachments(AttachmentsCommand::Delete {
+            document,
+            attachment,
+            change: options,
+        }) => change(&context, &options, |remote| {
+            commands::attachments_delete(remote, &document, &attachment)
+        }),
+        Command::Tags(TagsCommand::List { workspace, read }) => context
+            .read_with(&read, |remote| {
+                commands::tags_list(remote, workspace.as_deref())
+            }),
+        Command::Tags(TagsCommand::Get { document, read }) => {
+            context.read_with(&read, |remote| commands::tags_get(remote, &document))
+        }
+        Command::Tags(TagsCommand::Set {
+            document,
+            tags,
+            change: options,
+        }) => change(&context, &options, |remote| {
+            commands::tags_set(remote, &document, &tags)
+        }),
+        Command::Comments(CommentsCommand::List { document, read }) => {
+            context.read_with(&read, |remote| commands::comments_list(remote, &document))
+        }
+        Command::Comments(CommentsCommand::Post {
+            document,
+            text,
+            thread,
+            change: options,
+        }) => change(&context, &options, |remote| {
+            commands::comments_post(remote, &document, &text, thread.as_deref())
+        }),
+        Command::Comments(CommentsCommand::Resolve {
+            document,
+            thread,
+            reopen,
+            change: options,
+        }) => change(&context, &options, |remote| {
+            commands::comments_resolve(remote, &document, &thread, !reopen)
+        }),
+        Command::History(HistoryCommand::List {
+            document,
+            limit,
+            read,
+        }) => context.read_with(&read, |remote| {
+            commands::history_list(remote, &document, limit)
+        }),
+        Command::History(HistoryCommand::Show {
+            document,
+            version,
+            read,
+        }) => context.read_with(&read, |remote| {
+            commands::history_show(remote, &document, &version)
+        }),
+        Command::History(HistoryCommand::Restore {
+            document,
+            version,
+            change: options,
+        }) => change(&context, &options, |remote| {
+            commands::history_restore(remote, &document, &version)
+        }),
+        Command::Links(LinksCommand::List { workspace, read }) => {
+            let server = context.profile()?.server;
+            context.read_with(&read, |remote| {
+                commands::links_list(remote, &workspace, &server)
+            })
+        }
+        Command::Links(LinksCommand::Create {
+            path,
+            level,
+            expires_hours,
+            guest_limit,
+            change: options,
+        }) => {
+            let server = context.profile()?.server;
+            change(&context, &options, |remote| {
+                commands::links_create(remote, &path, &level, expires_hours, guest_limit, &server)
+            })
+        }
+        Command::Links(LinksCommand::Revoke {
+            workspace,
+            link,
+            change: options,
+        }) => change(&context, &options, |remote| {
+            commands::links_revoke(remote, &workspace, &link)
+        }),
+        Command::Watch {
+            workspace,
+            interval,
+            once,
+        } => watch_workspace(
+            &context,
+            workspace.as_deref(),
+            interval,
+            once,
+            cli.global.json,
+        ),
         Command::Config(command) => settings::run_config(&context, command),
         Command::Theme(command) => settings::run_theme(&context, command),
         Command::Share(args) => share::run(
@@ -706,6 +835,147 @@ fn publication_error(error: refmd_engine::session::SessionError) -> CliError {
             CliError::failure("you are not allowed to publish in this workspace")
         }
         other => other.into(),
+    }
+}
+
+/// `watch`: synchronizes continuously and prints document additions, updates,
+/// and removals until interrupted (or once with `--once`).
+fn watch_workspace(
+    context: &Context,
+    workspace_filter: Option<&str>,
+    interval_secs: u64,
+    once: bool,
+    as_json: bool,
+) -> Result<Report, CliError> {
+    let profile = context.profile()?;
+    let mut online = context.open_online(&profile)?;
+    let _ = online.sync()?;
+    let only_workspace = if let Some(filter) = workspace_filter {
+        let engine = online.lock()?;
+        Some(path::resolve_workspace(
+            &engine,
+            &Path::parse(filter)?.workspace,
+        )?)
+    } else {
+        None
+    };
+
+    type WatchSnapshot = std::collections::BTreeMap<
+        (refmd_engine::Id, refmd_engine::Id),
+        (String, String, [u8; 32]),
+    >;
+
+    let snapshot = |online: &Online| -> Result<WatchSnapshot, CliError> {
+        use sha2::Digest as _;
+        let engine = online.lock()?;
+        let mut map = std::collections::BTreeMap::new();
+        for ws in engine.workspaces()? {
+            if only_workspace.is_some_and(|w| w != ws.workspace) {
+                continue;
+            }
+            let ws_name = ws
+                .name
+                .unwrap_or_else(|| format!("@{}", engine_auth::encode_id(&ws.workspace)));
+            let docs = engine.documents(ws.workspace)?;
+            for doc in &docs {
+                let hash: [u8; 32] = if doc.kind == KIND_FOLDER {
+                    [0u8; 32]
+                } else {
+                    let text = engine
+                        .document_text(ws.workspace, doc.resource)
+                        .unwrap_or_default();
+                    sha2::Sha256::digest(text.as_bytes()).into()
+                };
+                let full_path = path::item_path(&ws_name, &docs, doc);
+                map.insert(
+                    (ws.workspace, doc.resource),
+                    (full_path, doc.title.clone(), hash),
+                );
+            }
+        }
+        Ok(map)
+    };
+
+    let mut prev = snapshot(&online)?;
+    if once {
+        let count = prev.len();
+        return Ok(Report::new(
+            format!("Synchronized {count} item(s)"),
+            json!({ "event": "snapshot", "count": count }),
+        ));
+    }
+
+    let interval = Duration::from_secs(interval_secs.max(1));
+    loop {
+        std::thread::sleep(interval);
+        if let Err(err) = online.sync() {
+            eprintln!("refmd: sync warning: {err}");
+            continue;
+        }
+        let next = snapshot(&online)?;
+        let mut stdout = std::io::stdout().lock();
+        for ((ws, res), (p, title, len)) in &next {
+            match prev.get(&(*ws, *res)) {
+                None => {
+                    if as_json {
+                        let _ = writeln!(
+                            stdout,
+                            "{}",
+                            json!({
+                                "event": "added",
+                                "workspace": engine_auth::encode_id(ws),
+                                "id": engine_auth::encode_id(res),
+                                "path": p,
+                                "title": title,
+                            })
+                        );
+                    } else {
+                        let _ = writeln!(stdout, "+ {p}");
+                    }
+                }
+                Some((old_p, old_title, old_len))
+                    if old_p != p || old_title != title || old_len != len =>
+                {
+                    if as_json {
+                        let _ = writeln!(
+                            stdout,
+                            "{}",
+                            json!({
+                                "event": "updated",
+                                "workspace": engine_auth::encode_id(ws),
+                                "id": engine_auth::encode_id(res),
+                                "path": p,
+                                "title": title,
+                            })
+                        );
+                    } else {
+                        let _ = writeln!(stdout, "~ {p}");
+                    }
+                }
+                _ => {}
+            }
+        }
+        for ((ws, res), (p, title, _)) in &prev {
+            if !next.contains_key(&(*ws, *res)) {
+                if as_json {
+                    let _ = writeln!(
+                        stdout,
+                        "{}",
+                        json!({
+                            "event": "removed",
+                            "workspace": engine_auth::encode_id(ws),
+                            "id": engine_auth::encode_id(res),
+                            "path": p,
+                            "title": title,
+                        })
+                    );
+                } else {
+                    let _ = writeln!(stdout, "- {p}");
+                }
+            }
+        }
+        let _ = stdout.flush();
+        prev = next;
     }
 }
 

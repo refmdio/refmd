@@ -606,6 +606,40 @@ pub(crate) fn account_invites(context: &Context) -> Result<Report, CliError> {
     ))
 }
 
+/// `account accept-invite ID`.
+pub(crate) fn account_accept_invite(context: &Context, id: &str) -> Result<Report, CliError> {
+    let profile = context.profile()?;
+    let mut online = context.open_online(&profile)?;
+    let mut warnings = online.sync()?;
+    let api = online.session().api();
+    let invites = run_blocking(api.list_federated_invites())
+        .map_err(|e| CliError::failure(e.to_string()))?
+        .map_err(|e| CliError::failure(e.to_string()))?;
+    let invite = invites
+        .into_iter()
+        .find(|inv| inv.id == id)
+        .ok_or_else(|| CliError::not_found(format!("no pending invitation with id {id:?}")))?;
+    let workspace = run_blocking(api.accept_federated_invite_b64(&invite.id, &invite.invite))
+        .map_err(|e| CliError::failure(e.to_string()))?
+        .map_err(|e| CliError::failure(e.to_string()))?;
+    online.session().changed();
+    warnings.extend(online.sync()?);
+    let mut report = Report::new(
+        format!(
+            "Accepted invitation {} and joined workspace @{}",
+            invite.id,
+            encode_id(&workspace)
+        ),
+        json!({
+            "id": invite.id,
+            "workspace": encode_id(&workspace),
+            "accepted": true,
+        }),
+    );
+    report.warnings = warnings;
+    Ok(report)
+}
+
 /// `account decline-invite ID`.
 pub(crate) fn account_decline_invite(context: &Context, id: &str) -> Result<Report, CliError> {
     let profile = context.profile()?;
