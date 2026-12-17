@@ -28,8 +28,70 @@ const MAX_PREVIEW_LINES: usize = 120;
 /// Maximum number of folder children shown when previewing a folder.
 const MAX_FOLDER_CHILDREN: usize = 60;
 
+/// Computes viewport- and iPad/mobile software-keyboard-aware geometry for
+/// floating command palettes and the Quick Open modal using
+/// `window.fully_visible_bounds()`.
+pub(crate) struct ModalGeometry {
+    pub(crate) width: Pixels,
+    pub(crate) margin_top: Pixels,
+    pub(crate) panel_height: Pixels,
+    pub(crate) list_max_h: Pixels,
+    pub(crate) show_preview: bool,
+}
+
+pub(crate) fn modal_geometry(
+    window: &Window,
+    max_width: Pixels,
+    allow_preview: bool,
+) -> ModalGeometry {
+    let viewport = window.viewport_size();
+    let visible = window.fully_visible_bounds();
+    let avail_w = if visible.size.width > px(0.) {
+        visible.size.width
+    } else {
+        viewport.width
+    };
+    let avail_h = if visible.size.height > px(0.) {
+        visible.size.height
+    } else {
+        viewport.height
+    };
+    let inset_top = visible.origin.y.max(px(0.));
+    let inset_bottom = (viewport.height - visible.bottom()).max(px(0.));
+    let keyboard_open = inset_bottom > px(120.);
+
+    let show_preview = allow_preview && avail_w >= px(PREVIEW_MIN_WIDTH) && !keyboard_open;
+    let target_w = if show_preview {
+        max_width
+    } else {
+        max_width.min(px(560.))
+    };
+    let width = (avail_w - px(32.)).max(px(280.)).min(target_w);
+
+    let top_gap = if keyboard_open || avail_h < px(540.) {
+        px(16.)
+    } else if show_preview {
+        px(72.)
+    } else {
+        px(108.)
+    };
+    let margin_top = inset_top + top_gap;
+    let usable_h = (avail_h - top_gap - px(24.)).max(px(180.));
+    let panel_height = usable_h.min(px(440.));
+    let list_max_h = (panel_height - px(80.)).max(px(110.));
+
+    ModalGeometry {
+        width,
+        margin_top,
+        panel_height,
+        list_max_h,
+        show_preview,
+    }
+}
+
 /// Renders `text` with `fzf`-matched characters highlighted in the theme's
-/// primary accent color.
+/// primary accent color while inheriting the surrounding row's foreground color
+/// (including `accent_foreground` on the active/selected row).
 pub(crate) fn highlighted_text(
     text: impl Into<SharedString>,
     positions: &[usize],
@@ -38,7 +100,7 @@ pub(crate) fn highlighted_text(
     let text: SharedString = text.into();
     let ranges = highlight_ranges(&text, positions);
     if ranges.is_empty() {
-        return Label::new(text).into_any_element();
+        return StyledText::new(text).into_any_element();
     }
     let style = HighlightStyle {
         color: Some(cx.theme().primary),
@@ -52,8 +114,9 @@ pub(crate) fn highlighted_text(
         .into_any_element()
 }
 
-/// Renders muted secondary text (such as a folder path) with matched
-/// characters highlighted in the theme's primary color.
+/// Renders muted secondary text (such as a folder path or cross-language
+/// command alias) with matched characters highlighted in the theme's primary
+/// color.
 pub(crate) fn highlighted_detail(
     text: impl Into<SharedString>,
     positions: &[usize],
@@ -62,23 +125,24 @@ pub(crate) fn highlighted_detail(
     let text: SharedString = text.into();
     let muted = cx.theme().muted_foreground;
     let ranges = highlight_ranges(&text, positions);
-    if ranges.is_empty() {
-        return Label::new(text)
-            .text_xs()
-            .text_color(muted)
-            .into_any_element();
-    }
-    let style = HighlightStyle {
-        color: Some(cx.theme().primary),
-        font_weight: Some(FontWeight::SEMIBOLD),
-        ..Default::default()
+    let content: AnyElement = if ranges.is_empty() {
+        StyledText::new(text).into_any_element()
+    } else {
+        let style = HighlightStyle {
+            color: Some(cx.theme().primary),
+            font_weight: Some(FontWeight::SEMIBOLD),
+            ..Default::default()
+        };
+        let highlights: Vec<(std::ops::Range<usize>, HighlightStyle)> =
+            ranges.into_iter().map(|range| (range, style)).collect();
+        StyledText::new(text)
+            .with_highlights(highlights)
+            .into_any_element()
     };
-    let highlights: Vec<(std::ops::Range<usize>, HighlightStyle)> =
-        ranges.into_iter().map(|range| (range, style)).collect();
     div()
         .text_xs()
         .text_color(muted)
-        .child(StyledText::new(text).with_highlights(highlights))
+        .child(content)
         .into_any_element()
 }
 
@@ -91,6 +155,7 @@ pub(crate) fn match_count_footer(
 ) -> AnyElement {
     let muted = cx.theme().muted_foreground;
     h_flex()
+        .flex_none()
         .w_full()
         .px_3()
         .py_1p5()
@@ -101,8 +166,14 @@ pub(crate) fn match_count_footer(
         .gap_3()
         .text_xs()
         .text_color(muted)
-        .child(SharedString::from(format!("{matched} / {total}")))
-        .when_some(hint, |row, hint| row.child(div().truncate().child(hint)))
+        .child(
+            div()
+                .flex_none()
+                .child(SharedString::from(format!("{matched} / {total}"))),
+        )
+        .when_some(hint, |row, hint| {
+            row.child(div().min_w_0().truncate().child(hint))
+        })
         .into_any_element()
 }
 
@@ -510,7 +581,7 @@ impl<B: Hooks> QuickOpenView<B> {
             .ok();
     }
 
-    fn render_preview_pane(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_preview_pane(&self, panel_height: Pixels, cx: &mut Context<Self>) -> AnyElement {
         let muted = cx.theme().muted_foreground;
         let foreground = cx.theme().foreground;
         let border = cx.theme().border;
@@ -522,7 +593,7 @@ impl<B: Hooks> QuickOpenView<B> {
                 .test_support()
                 .flex_1()
                 .min_w_0()
-                .h(rems(26.5))
+                .h(panel_height)
                 .border_l_1()
                 .border_color(border)
                 .bg(surface)
@@ -637,7 +708,7 @@ impl<B: Hooks> QuickOpenView<B> {
             .test_support()
             .flex_1()
             .min_w_0()
-            .h(rems(26.5))
+            .h(panel_height)
             .border_l_1()
             .border_color(border)
             .bg(surface)
@@ -728,7 +799,10 @@ impl<B: Hooks> Render for QuickOpenView<B> {
         if live_query != self.query {
             self.on_query_changed(live_query, window, cx);
         }
-        let show_preview = window.viewport_size().width >= px(PREVIEW_MIN_WIDTH);
+        let geom = modal_geometry(window, px(880.), true);
+        let show_preview = geom.show_preview;
+        let panel_height = geom.panel_height;
+        let list_max_h = geom.list_max_h;
         let this = cx.entity().downgrade();
         let muted = cx.theme().muted_foreground;
         let body_tag = tr("quick_open.body_match");
@@ -808,12 +882,20 @@ impl<B: Hooks> Render for QuickOpenView<B> {
         let palette = Palette::new(&self.command)
             .themed(&chain(&["window", "dialog", "command-palette"]), cx)
             .bordered(false)
+            .large()
+            .h_full()
             .placeholder(tr("tabs.type_document"))
+            .aria_label(tr("command.go_to_document"))
             .filterable(false)
-            .max_h(rems(22.))
+            .max_h(list_max_h)
             .items(items)
             .footer(move |_, _, cx| {
-                match_count_footer(matched_count, total_count, Some(syntax_hint.clone()), cx)
+                match_count_footer(
+                    matched_count,
+                    total_count,
+                    show_preview.then(|| syntax_hint.clone()),
+                    cx,
+                )
             })
             .on_query(move |query, window, cx| {
                 let query = query.to_owned();
@@ -841,17 +923,18 @@ impl<B: Hooks> Render for QuickOpenView<B> {
             .id("quick-open-modal")
             .test_support()
             .w_full()
+            .h(panel_height)
             .items_stretch()
-            .border_1()
-            .border_color(cx.theme().border)
-            .rounded(cx.theme().radius)
             .overflow_hidden()
             .child(
-                div()
-                    .when(show_preview, |d| d.w(px(390.)).flex_none())
+                v_flex()
+                    .h_full()
+                    .when(show_preview, |d| d.w(px(380.)).flex_none())
                     .when(!show_preview, |d| d.flex_1().min_w_0())
                     .child(palette),
             )
-            .when(show_preview, |row| row.child(self.render_preview_pane(cx)))
+            .when(show_preview, |row| {
+                row.child(self.render_preview_pane(panel_height, cx))
+            })
     }
 }
