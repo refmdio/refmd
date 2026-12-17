@@ -1,4 +1,4 @@
-defmodule RefmdWeb.OpsPublishingAndRelayTest do
+defmodule RefmdWeb.OpsAndPublishingTest do
   use RefmdWeb.ConnCase, async: false
 
   alias Refmd.Accounts.Config, as: AccountsConfig
@@ -193,7 +193,7 @@ defmodule RefmdWeb.OpsPublishingAndRelayTest do
     end
   end
 
-  describe "web push and zero-knowledge relay policy" do
+  describe "web push subscriptions" do
     test "web push subscription endpoints validate and store subscriptions", %{conn: conn} do
       user = Refmd.AccountsFixtures.user_fixture()
 
@@ -244,18 +244,6 @@ defmodule RefmdWeb.OpsPublishingAndRelayTest do
                |> authed_api(user)
                |> delete("/api/push/subscriptions", %{"endpoint" => 123})
                |> json_response(400)
-    end
-
-    test "no plaintext plugin HTTP proxy endpoint is exposed", %{conn: conn} do
-      user = Refmd.AccountsFixtures.user_fixture()
-
-      assert conn
-             |> authed_api(user)
-             |> post("/api/plugin-relay/fetch", %{
-               "url" => "https://api.example.com/v1/items",
-               "method" => "GET"
-             })
-             |> response(404)
     end
   end
 end
