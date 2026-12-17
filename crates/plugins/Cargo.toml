@@ -8,9 +8,11 @@ publish.workspace = true
 
 [dependencies]
 base64ct.workspace = true
+p384 = { version = "0.14.0", default-features = false, features = ["alloc", "ecdsa", "sha384", "pkcs8"] }
 quick-xml = "0.42.0"
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 wasmparser = { version = "0.264.0", default-features = false, features = ["std"] }
 
 # Desktop clients run plugins in Wasmtime; the web client uses the browser's

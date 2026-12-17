@@ -7,6 +7,7 @@
 
 pub mod browser;
 pub mod capability;
+pub mod catalog;
 pub mod dispatch;
 pub mod manifest;
 #[cfg(all(not(target_arch = "wasm32"), feature = "native-runtime"))]
