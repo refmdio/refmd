@@ -1300,8 +1300,10 @@ mod bases_extra_tests {
         assert!(FilterOp::GreaterThan.matches("2026-04-01", "2026-03-31"));
         assert!(FilterOp::LessThan.matches("2026-03-31T09:00:00Z", "2026-03-31T10:00:00Z"));
 
-        let mut view = BaseView::default();
-        view.card_image_prop = "cover".into();
+        let mut view = BaseView {
+            card_image_prop: "cover".into(),
+            ..BaseView::default()
+        };
         view.filter_groups.push(FilterGroup {
             mode: "or".into(),
             rules: vec![
