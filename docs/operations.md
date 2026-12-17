@@ -69,6 +69,15 @@ An upgrade replaces the image and runs the migrations before the new server
 starts. Migrations only add to the schema within a major version, so a server
 of the previous release keeps working while they run.
 
+When upgrading from a pre-decentralized release, decentralized server-to-server
+sync is enabled by default (set `REFMD_FEDERATION_ENABLED=false` to disable it).
+Existing legacy workspaces are rebuilt automatically the next time an owner
+opens the web app or an updated desktop client, preserving documents, folders,
+attachments, comments, trash states, members, roles, Git Sync configuration, and
+restricted-device scopes; legacy share-link URLs are invalidated and must be
+re-issued. Once a user sets a handle (`@name:domain`) in account settings or
+initial setup, cross-server invitations work immediately.
+
 Retention runs daily at 03:17 UTC as a background job (synchronization,
 section 8.3).
 
