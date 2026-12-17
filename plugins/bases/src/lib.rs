@@ -10,6 +10,7 @@ pub mod model;
 
 use std::collections::HashMap;
 
+use base64ct::{Base64, Encoding as _};
 use refmd_plugin_sdk::host::{self, CreateDocument, DocumentQuery, EditDocument, OpenTarget};
 use refmd_plugin_sdk::{Error, Plugin};
 use serde_json::{Value, json};
@@ -90,6 +91,7 @@ impl ViewState {
                         row.document != self.document && row.doc_type != "org.refmd.bases/base"
                     })
                     .collect();
+                self.resolve_attachment_covers();
             }
             Err(_) => {
                 self.needs_grant = true;
@@ -119,19 +121,64 @@ impl ViewState {
             .map(|f| f.folder)
     }
 
-    /// Writes a frontmatter property on `target_doc` and re-queries the workspace.
-    fn write_property(&mut self, target_doc: &str, key: &str, value: &str, language: &str) {
+    /// Resolves relative attachment cover paths (`./attachments/...` or
+    /// `attachments/...`) configured in the active view's `card_image_prop`
+    /// into inline `data:<mime>;base64,...` URIs for Cards rendering.
+    fn resolve_attachment_covers(&mut self) {
+        let prop = self.config.active().card_image_prop.clone();
+        if prop.is_empty() {
+            return;
+        }
+        for row in &mut self.rows {
+            let raw = row.property(&prop).trim().to_owned();
+            let rel = raw
+                .strip_prefix("./attachments/")
+                .or_else(|| raw.strip_prefix("attachments/"))
+                .map(|s| s.split(['#', '?']).next().unwrap_or(s).to_owned());
+            let Some(wanted_name) = rel.filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            let Ok(list) = host::attachments_list(&row.document) else {
+                continue;
+            };
+            let Some(info) = list.into_iter().find(|a| {
+                a.name == wanted_name
+                    || a.name
+                        .rsplit('/')
+                        .next()
+                        .is_some_and(|base| base == wanted_name)
+            }) else {
+                continue;
+            };
+            if let Ok(content) = host::attachment_get(&info.attachment)
+                && !content.content.is_empty()
+            {
+                let mime = if content.media_type.starts_with("image/") {
+                    content.media_type
+                } else {
+                    "image/png".to_owned()
+                };
+                row.resolved_covers.insert(
+                    prop.clone(),
+                    format!("data:{mime};base64,{}", content.content),
+                );
+            }
+        }
+    }
+
+    /// Writes a frontmatter property on `target_doc` without re-querying.
+    fn write_property_no_query(&mut self, target_doc: &str, key: &str, value: &str) -> bool {
         if !self.editable
             || self.ui.embedded
             || target_doc.is_empty()
             || key.trim().is_empty()
             || is_builtin_property(key.trim())
         {
-            return;
+            return false;
         }
         let Ok(got) = host::document_get(target_doc) else {
             self.ui.notice = Some("write_failed".to_owned());
-            return;
+            return false;
         };
         let current = got.text.as_str();
         let updated = frontmatter::set_property(current, key, value);
@@ -145,10 +192,17 @@ impl ViewState {
             .is_err()
         {
             self.ui.notice = Some("write_failed".to_owned());
-            return;
+            return false;
         }
         self.ui.notice = None;
-        self.query_workspace(language);
+        true
+    }
+
+    /// Writes a frontmatter property on `target_doc` and re-queries the workspace.
+    fn write_property(&mut self, target_doc: &str, key: &str, value: &str, language: &str) {
+        if self.write_property_no_query(target_doc, key, value) {
+            self.query_workspace(language);
+        }
     }
 
     /// Immediately creates a new note inheriting the active view's folder (or
@@ -243,42 +297,11 @@ pub struct BasesPlugin {
 impl Plugin for BasesPlugin {
     fn handle(&mut self, method: &str, params: Value) -> Result<Value, Error> {
         if let Some(language) = params["language"].as_str() {
-            // Avoid overwriting UI locale with the renderer code-block language ("base").
-            if method != "render" {
-                self.language = language.to_owned();
-            }
+            self.language = language.to_owned();
         }
         let key = refmd_plugin_sdk::view_key(&params);
         match method {
             "plugin.activate" | "plugin.deactivate" | "event" => Ok(Value::Null),
-            "render" => {
-                let source = params["source"].as_str().unwrap_or_default();
-                let mut state = ViewState {
-                    workspace: params["workspace"].as_str().map(str::to_owned),
-                    editable: false,
-                    config: BaseConfig::from_document(source),
-                    ui: UiState {
-                        embedded: true,
-                        ..UiState::default()
-                    },
-                    ..ViewState::default()
-                };
-                if state.workspace.is_none()
-                    && let Some(doc) = params["document"].as_str()
-                    && let Some((ws, _)) = doc.split_once('/')
-                {
-                    state.workspace = Some(ws.to_owned());
-                }
-                state.query_workspace(&self.language);
-                let answer = state.render(&self.language);
-                let embed_key = params["language"]
-                    .as_str()
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or("base")
-                    .to_owned();
-                self.views.insert(embed_key, state);
-                Ok(answer)
-            }
             "command.run" if params["command"] == "new-base" => {
                 if let Some(ws) = params["workspace"].as_str() {
                     let title = crate::locale::t(&self.language, "untitled_base");
@@ -456,6 +479,7 @@ impl Plugin for BasesPlugin {
                             state.ui.editing_cell = None;
                             state.ui.renaming_lane = None;
                             state.ui.close_popovers();
+                            state.resolve_attachment_covers();
                             persist = true;
                         }
                     }
@@ -556,6 +580,7 @@ impl Plugin for BasesPlugin {
                     ("card-image-prop", "change") => {
                         if let Some(val) = event["value"].as_str() {
                             state.config.active_mut().card_image_prop = val.trim().to_owned();
+                            state.resolve_attachment_covers();
                             persist = true;
                         }
                     }
@@ -970,14 +995,42 @@ impl Plugin for BasesPlugin {
                     {
                         if let Some(idx) = state.ui.renaming_lane.take() {
                             let new_name = state.ui.rename_lane_draft.trim().to_owned();
+                            let group_key = state.config.active().group_by.clone();
+                            let old_name = state.config.active().custom_lanes.get(idx).cloned();
                             let lanes = &mut state.config.active_mut().custom_lanes;
                             let dup = lanes
                                 .iter()
                                 .enumerate()
                                 .any(|(i, l)| i != idx && l.eq_ignore_ascii_case(&new_name));
                             if !new_name.is_empty() && !dup && idx < lanes.len() {
-                                lanes[idx] = new_name;
+                                lanes[idx] = new_name.clone();
                                 persist = true;
+                                if let Some(old_name) = old_name
+                                    && !old_name.eq_ignore_ascii_case(&new_name)
+                                    && !is_builtin_property(&group_key)
+                                {
+                                    let matching_docs: Vec<String> = state
+                                        .rows
+                                        .iter()
+                                        .filter(|r| {
+                                            r.property(&group_key)
+                                                .trim()
+                                                .eq_ignore_ascii_case(old_name.trim())
+                                        })
+                                        .map(|r| r.document.clone())
+                                        .collect();
+                                    let mut updated_any = false;
+                                    for doc_id in matching_docs {
+                                        if state
+                                            .write_property_no_query(&doc_id, &group_key, &new_name)
+                                        {
+                                            updated_any = true;
+                                        }
+                                    }
+                                    if updated_any {
+                                        state.query_workspace(&lang);
+                                    }
+                                }
                             }
                         }
                         state.ui.rename_lane_draft.clear();
@@ -1122,11 +1175,176 @@ impl Plugin for BasesPlugin {
                 };
                 Ok(state.render(&self.language))
             }
+            "process.export" => {
+                let processor = params["processor"].as_str().unwrap_or_default();
+                let title = params["title"].as_str().unwrap_or("base").trim();
+                let text = params["text"].as_str().unwrap_or_default();
+                let mut state = ViewState {
+                    workspace: params["workspace"].as_str().map(str::to_owned),
+                    config: BaseConfig::from_document(text),
+                    ..ViewState::default()
+                };
+                if state.workspace.is_none()
+                    && let Some(doc) = params["document"].as_str()
+                    && let Some((ws, _)) = doc.split_once('.').or_else(|| doc.split_once('/'))
+                {
+                    state.workspace = Some(ws.to_owned());
+                }
+                state.query_workspace(&self.language);
+                let (data, _) = build_view_data(
+                    &state.config,
+                    &state.rows,
+                    &state.ui,
+                    false,
+                    state.needs_grant,
+                    &self.language,
+                );
+                let (ext, content) = match processor {
+                    "export-base-json" => ("json", export_view_json(&data)),
+                    _ => ("csv", export_view_csv(&data)),
+                };
+                let safe: String = if title.is_empty() {
+                    "base".to_owned()
+                } else {
+                    title
+                        .chars()
+                        .map(|c| {
+                            if c.is_alphanumeric() || matches!(c, '-' | '_' | ' ') {
+                                c
+                            } else {
+                                '_'
+                            }
+                        })
+                        .collect()
+                };
+                Ok(json!({
+                    "name": format!("{safe}.{ext}"),
+                    "content": Base64::encode_string(content.as_bytes()),
+                }))
+            }
             "view.close" => {
                 self.views.remove(&key);
                 Ok(Value::Null)
             }
             _ => Err(Error::new("not_found", method)),
         }
+    }
+}
+
+fn csv_escape(raw: &str) -> String {
+    if raw.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", raw.replace('"', "\"\""))
+    } else {
+        raw.to_owned()
+    }
+}
+
+fn export_view_csv(data: &Value) -> String {
+    let mut headers = vec!["title".to_owned()];
+    if let Some(cols) = data["columns"].as_array() {
+        for col in cols {
+            if let Some(k) = col["key"].as_str() {
+                headers.push(k.to_owned());
+            }
+        }
+    }
+    let mut out = headers
+        .iter()
+        .map(|h| csv_escape(h))
+        .collect::<Vec<_>>()
+        .join(",");
+    out.push('\n');
+    if let Some(rows) = data["rows"].as_array() {
+        for row in rows {
+            let mut fields = vec![csv_escape(row["title"].as_str().unwrap_or_default())];
+            if let Some(cells) = row["cells"].as_array() {
+                for cell in cells {
+                    fields.push(csv_escape(cell["value"].as_str().unwrap_or_default()));
+                }
+            }
+            out.push_str(&fields.join(","));
+            out.push('\n');
+        }
+    }
+    out
+}
+
+fn export_view_json(data: &Value) -> String {
+    let mut records = Vec::new();
+    if let Some(rows) = data["rows"].as_array() {
+        for row in rows {
+            let mut obj = serde_json::Map::new();
+            obj.insert("title".into(), row["title"].clone());
+            obj.insert("path".into(), row["path"].clone());
+            if let Some(cells) = row["cells"].as_array() {
+                for cell in cells {
+                    if let Some(key) = cell["key"].as_str() {
+                        obj.insert(key.to_owned(), cell["value"].clone());
+                    }
+                }
+            }
+            records.push(Value::Object(obj));
+        }
+    }
+    serde_json::to_string_pretty(&records).unwrap_or_else(|_| "[]".to_owned())
+}
+
+#[cfg(test)]
+mod bases_extra_tests {
+    use super::*;
+    use crate::model::{FilterGroup, parse_date_key};
+
+    #[test]
+    fn date_comparison_filter_groups_cover_urls_and_csv_json_export() {
+        assert_eq!(parse_date_key("2026-03-15"), Some((2026, 3, 15, 0, 0, 0)));
+        assert!(FilterOp::GreaterThan.matches("2026-04-01", "2026-03-31"));
+        assert!(FilterOp::LessThan.matches("2026-03-31T09:00:00Z", "2026-03-31T10:00:00Z"));
+
+        let mut view = BaseView::default();
+        view.card_image_prop = "cover".into();
+        view.filter_groups.push(FilterGroup {
+            mode: "or".into(),
+            rules: vec![
+                FilterRule {
+                    field: "status".into(),
+                    op: FilterOp::Equals,
+                    value: "done".into(),
+                },
+                FilterRule {
+                    field: "due".into(),
+                    op: FilterOp::GreaterThan,
+                    value: "2026-05-01".into(),
+                },
+            ],
+        });
+        let mut row = DocRow::from_query_item_in(
+            &json!({
+                "document": "ws/d1",
+                "title": "Launch, Plan",
+                "front_matter": {
+                    "status": "todo",
+                    "due": "2026-06-01",
+                    "cover": "./attachments/banner.png"
+                }
+            }),
+            "en",
+        )
+        .unwrap();
+        row.resolved_covers
+            .insert("cover".into(), "data:image/png;base64,AAAA".into());
+        assert!(row.matches(&view));
+        let cfg = BaseConfig {
+            version: 1,
+            views: vec![view],
+            active_view: 0,
+        };
+        let (data, _) = build_view_data(&cfg, &[row], &UiState::default(), false, false, "en");
+        assert_eq!(data["rows"][0]["cover_kind"], "image");
+        assert_eq!(data["rows"][0]["cover_value"], "data:image/png;base64,AAAA");
+
+        let csv = export_view_csv(&data);
+        assert!(csv.contains("\"Launch, Plan\""), "{csv}");
+        let js = export_view_json(&data);
+        assert!(js.contains("Launch, Plan"), "{js}");
     }
 }

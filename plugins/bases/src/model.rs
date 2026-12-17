@@ -100,18 +100,87 @@ impl FilterOp {
         let e = expected.trim();
         match self {
             Self::Contains => a.to_lowercase().contains(&e.to_lowercase()),
-            Self::Equals => a.eq_ignore_ascii_case(e),
-            Self::NotEquals => !a.eq_ignore_ascii_case(e),
+            Self::Equals => match (parse_date_key(a), parse_date_key(e)) {
+                (Some(da), Some(de)) => da == de,
+                _ => a.eq_ignore_ascii_case(e),
+            },
+            Self::NotEquals => match (parse_date_key(a), parse_date_key(e)) {
+                (Some(da), Some(de)) => da != de,
+                _ => !a.eq_ignore_ascii_case(e),
+            },
             Self::IsEmpty => a.is_empty(),
             Self::IsNotEmpty => !a.is_empty(),
             Self::GreaterThan => match (a.parse::<f64>(), e.parse::<f64>()) {
                 (Ok(x), Ok(y)) => x > y,
-                _ => a > e,
+                _ => match (parse_date_key(a), parse_date_key(e)) {
+                    (Some(da), Some(de)) => da > de,
+                    _ => a > e,
+                },
             },
             Self::LessThan => match (a.parse::<f64>(), e.parse::<f64>()) {
                 (Ok(x), Ok(y)) => x < y,
-                _ => a < e,
+                _ => match (parse_date_key(a), parse_date_key(e)) {
+                    (Some(da), Some(de)) => da < de,
+                    _ => a < e,
+                },
             },
+        }
+    }
+}
+
+/// Parses ISO-8601 dates (`YYYY-MM-DD`, `YYYY/MM/DD`, or `YYYY-MM-DDTHH:MM:SS...`)
+/// into a lexicographically comparable tuple for date-aware filtering & sorting.
+pub fn parse_date_key(raw: &str) -> Option<(i32, u32, u32, u32, u32, u32)> {
+    let s = raw.trim();
+    if s.len() < 10 {
+        return None;
+    }
+    let b = s.as_bytes();
+    let sep = b[4];
+    if !matches!(sep, b'-' | b'/') || b[7] != sep {
+        return None;
+    }
+    let year: i32 = s[0..4].parse().ok()?;
+    let month: u32 = s[5..7].parse().ok()?;
+    let day: u32 = s[8..10].parse().ok()?;
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    let rest = &s[10..];
+    if rest.is_empty() {
+        return Some((year, month, day, 0, 0, 0));
+    }
+    if let Some(time) = rest.strip_prefix('T').or_else(|| rest.strip_prefix(' '))
+        && time.len() >= 5
+        && time.as_bytes()[2] == b':'
+    {
+        let hour: u32 = time[0..2].parse().ok()?;
+        let min: u32 = time[3..5].parse().ok()?;
+        let sec: u32 = if time.len() >= 8 && time.as_bytes()[5] == b':' {
+            time[6..8].parse().unwrap_or(0)
+        } else {
+            0
+        };
+        if hour <= 23 && min <= 59 && sec <= 60 {
+            return Some((year, month, day, hour, min, sec));
+        }
+    }
+    Some((year, month, day, 0, 0, 0))
+}
+
+/// A nested filter group combining its inner rules with `"and"` or `"or"`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FilterGroup {
+    pub mode: String,
+    pub rules: Vec<FilterRule>,
+}
+
+impl Default for FilterGroup {
+    fn default() -> Self {
+        Self {
+            mode: "and".to_owned(),
+            rules: Vec::new(),
         }
     }
 }
@@ -229,6 +298,9 @@ pub struct BaseView {
     pub filter_mode: String,
     /// Structured property filter rules.
     pub filters: Vec<FilterRule>,
+    /// Optional nested filter groups combined with `filter_mode` alongside `filters`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub filter_groups: Vec<FilterGroup>,
     /// Legacy primary sort field (kept synchronized with `sorts[0]` for compatibility).
     pub sort_by: String,
     /// Legacy primary sort direction (kept synchronized with `sorts[0]`).
@@ -306,6 +378,7 @@ impl Default for BaseView {
             folder: String::new(),
             filter_mode: "and".to_owned(),
             filters: Vec::new(),
+            filter_groups: Vec::new(),
             sort_by: "title".to_owned(),
             sort_desc: false,
             sorts: Vec::new(),
@@ -566,6 +639,8 @@ pub struct DocRow {
     pub tags: Vec<String>,
     pub properties: BTreeMap<String, String>,
     pub array_properties: BTreeMap<String, Vec<String>>,
+    /// Resolved `data:image/...` URIs for relative attachment cover images.
+    pub resolved_covers: BTreeMap<String, String>,
     pub tasks_done: usize,
     pub tasks_total: usize,
 }
@@ -662,6 +737,7 @@ impl DocRow {
             tags,
             properties,
             array_properties,
+            resolved_covers: BTreeMap::new(),
             tasks_done,
             tasks_total,
         })
@@ -722,15 +798,24 @@ impl DocRow {
                 return false;
             }
         }
-        if !view.filters.is_empty() {
+        if !view.filters.is_empty() || !view.filter_groups.is_empty() {
             let eval = |rule: &FilterRule| {
                 let actual = self.display_value(&rule.field);
                 rule.op.matches(&actual, &rule.value)
             };
+            let eval_group = |group: &FilterGroup| {
+                if group.rules.is_empty() {
+                    true
+                } else if group.mode == "or" {
+                    group.rules.iter().any(eval)
+                } else {
+                    group.rules.iter().all(eval)
+                }
+            };
             let ok = if view.filter_mode == "or" {
-                view.filters.iter().any(eval)
+                view.filters.iter().any(eval) || view.filter_groups.iter().any(eval_group)
             } else {
-                view.filters.iter().all(eval)
+                view.filters.iter().all(eval) && view.filter_groups.iter().all(eval_group)
             };
             if !ok {
                 return false;
@@ -825,7 +910,10 @@ fn compare_rows_by(a: &DocRow, b: &DocRow, key: &str) -> Ordering {
             let vb = b.property(key).trim();
             match (va.parse::<f64>(), vb.parse::<f64>()) {
                 (Ok(na), Ok(nb)) if na.is_finite() && nb.is_finite() => na.total_cmp(&nb),
-                _ => va.to_lowercase().cmp(&vb.to_lowercase()),
+                _ => match (parse_date_key(va), parse_date_key(vb)) {
+                    (Some(da), Some(db)) => da.cmp(&db),
+                    _ => va.to_lowercase().cmp(&vb.to_lowercase()),
+                },
             }
         }
     }
@@ -1070,15 +1158,19 @@ pub fn build_view_data(
             }
 
             let (cover_kind, cover_value) = if !view.card_image_prop.is_empty() {
-                let raw = row.property(&view.card_image_prop).trim();
-                if is_hex_color(raw) {
-                    ("color", raw.to_owned())
-                } else if raw.len() > "data:image/".len()
-                    && raw[.."data:image/".len()].eq_ignore_ascii_case("data:image/")
-                {
-                    ("image", raw.to_owned())
+                if let Some(resolved) = row.resolved_covers.get(&view.card_image_prop) {
+                    ("image", resolved.clone())
                 } else {
-                    ("", String::new())
+                    let raw = row.property(&view.card_image_prop).trim();
+                    if is_hex_color(raw) {
+                        ("color", raw.to_owned())
+                    } else if raw.len() > "data:image/".len()
+                        && raw[.."data:image/".len()].eq_ignore_ascii_case("data:image/")
+                    {
+                        ("image", raw.to_owned())
+                    } else {
+                        ("", String::new())
+                    }
                 }
             } else {
                 ("", String::new())

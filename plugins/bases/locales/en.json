@@ -3,6 +3,8 @@
   "manifest.description": "Property-driven database views (Table, Cards, List, Kanban) with multi-view switcher, multi-sort, structured filters, inline editing, and per-column summaries.",
   "type.base": "Base",
   "command.new-base": "New Base",
+  "export.csv": "Base view (CSV)",
+  "export.json": "Base view (JSON)",
   "untitled_base": "Untitled Base",
   "untitled_note": "Untitled",
   "table": "Table",

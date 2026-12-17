@@ -11,6 +11,7 @@ description = "The official property-driven database (Bases) plugin for RefMD: t
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+base64ct.workspace = true
 refmd-plugin-sdk = { path = "../../sdk/rust" }
 serde.workspace = true
 serde_json.workspace = true

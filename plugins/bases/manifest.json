@@ -23,6 +23,20 @@
         "icon": "file-spreadsheet",
         "ribbon": true
       }
+    ],
+    "processors": [
+      {
+        "id": "export-base-csv",
+        "kind": "export",
+        "title": "$export.csv",
+        "extension": "csv"
+      },
+      {
+        "id": "export-base-json",
+        "kind": "export",
+        "title": "$export.json",
+        "extension": "json"
+      }
     ]
   }
 }

@@ -3,6 +3,8 @@
   "manifest.description": "マルチビュー・複数並べ替え・条件フィルタ・インライン編集・列別集計を備えたプロパティデータベース（テーブル・カード・リスト・カンバン）。",
   "type.base": "ベース",
   "command.new-base": "新規ベース",
+  "export.csv": "ベースビュー (CSV)",
+  "export.json": "ベースビュー (JSON)",
   "untitled_base": "無題のベース",
   "untitled_note": "無題",
   "table": "テーブル",
