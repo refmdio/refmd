@@ -24,7 +24,7 @@
         "ribbon": true
       }
     ],
-    "processors": [
+    "processing": [
       {
         "id": "export-canvas-svg",
         "kind": "export",

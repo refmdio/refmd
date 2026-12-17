@@ -32,7 +32,7 @@
         "opens": true
       }
     ],
-    "processors": [
+    "processing": [
       {
         "id": "export-slides-html",
         "kind": "export",
