@@ -228,12 +228,20 @@ impl PluginView {
             .then(|| self.form_for(&id).map(str::to_owned))
             .flatten();
         // A submit button submits its form, as Enter in its fields does.
-        // `data-action="attach"` is gated to editable document-bound views so
-        // untrusted sidebar/dialog/read-only views cannot trigger file picks.
+        // Host-mediated user-choice pickers (`data-action="attach"` and
+        // `data-action="wikilink"`) are gated to editable document-bound views
+        // so untrusted dialogs/headers/read-only views cannot trigger them.
         let is_attach = element.attribute("data-action") == Some("attach")
-            && self.place == "document"
             && self.document.is_some()
-            && self.editable;
+            && self.can_use_document_pickers();
+        let wikilink_target = (element.attribute("data-action") == Some("wikilink")
+            && self.can_use_document_pickers())
+        .then(|| {
+            element
+                .attribute("data-target")
+                .map(str::to_owned)
+                .unwrap_or_else(|| id.clone())
+        });
         let button_value: Option<String> = element
             .attribute("value")
             .or_else(|| element.attribute("data-value"))
@@ -243,6 +251,13 @@ impl PluginView {
             if is_attach {
                 cx.emit(PluginViewEvent::AttachRequest {
                     target: pressed.clone(),
+                });
+                return;
+            }
+            if let Some(target) = &wikilink_target {
+                cx.emit(PluginViewEvent::WikilinkRequest {
+                    target: target.clone(),
+                    replace_trigger: 0,
                 });
                 return;
             }

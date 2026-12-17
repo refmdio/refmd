@@ -990,9 +990,19 @@ pub(super) fn collect_controls(nodes: &[Node], out: &mut CollectedControls) {
     }
 }
 
+/// Parsed specification for a text `<input>` or `<textarea>` in plugin markup.
+pub(super) struct FieldSpec {
+    pub(super) id: String,
+    pub(super) value: String,
+    pub(super) placeholder: String,
+    pub(super) secret: bool,
+    pub(super) multiline: bool,
+    pub(super) suggest_wikilinks: bool,
+}
+
 /// The fields of the markup: identifier, value, placeholder, whether
-/// hidden as typed, and whether of several lines.
-pub(super) fn collect_fields(nodes: &[Node], out: &mut Vec<(String, String, String, bool, bool)>) {
+/// hidden as typed, whether of several lines, and opt-in host suggestions.
+pub(super) fn collect_fields(nodes: &[Node], out: &mut Vec<FieldSpec>) {
     for node in nodes {
         let Node::Element(element) = node else {
             continue;
@@ -1006,16 +1016,21 @@ pub(super) fn collect_fields(nodes: &[Node], out: &mut Vec<(String, String, Stri
                 .attribute("value")
                 .map(str::to_owned)
                 .unwrap_or_else(|| element.text());
-            out.push((
-                id.to_owned(),
+            let suggest_wikilinks = element.tag == "textarea"
+                && element
+                    .words("data-suggest")
+                    .any(|word| word == "wikilinks");
+            out.push(FieldSpec {
+                id: id.to_owned(),
                 value,
-                element
+                placeholder: element
                     .attribute("placeholder")
                     .unwrap_or_default()
                     .to_owned(),
-                element.attribute("type") == Some("password"),
-                element.tag == "textarea",
-            ));
+                secret: element.attribute("type") == Some("password"),
+                multiline: element.tag == "textarea",
+                suggest_wikilinks,
+            });
         }
         collect_fields(&element.children, out);
     }

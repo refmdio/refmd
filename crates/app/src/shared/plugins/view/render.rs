@@ -800,16 +800,19 @@ impl PluginView {
         }
     }
 
-    /// Follows a link inside `<refmd-markdown>` (section 5.7):
-    /// - `[[wikilink]]`s resolve for official document/preview views and
-    ///   plugins granted `documents:read`.
+    /// Follows a link inside `<refmd-markdown>` (section 5.7, uniform for
+    /// preinstalled and third-party plugins):
+    /// - `[[wikilink]]`s resolve when [`Self::can_resolve_wikilinks`] holds
+    ///   (document-bound views or plugins granted `documents:read`).
     /// - `refmd:` document links open inside RefMD.
-    /// - `./attachments/...` links resolve for views bound to `self.document`
-    ///   (`document` / `preview` / `attachment` places or official doc views).
-    /// - External `http`/`https`/`mailto` links follow standard confirmation
-    ///   policy for official bundled document/preview views (Journal, Slides,
-    ///   Canvas), while ALL third-party plugins remain strictly confined to
-    ///   granted `Capability::Network(origin)` origins (C11).
+    /// - `./attachments/...` links resolve when
+    ///   [`Self::can_render_document_attachments`] holds, strictly scoped to
+    ///   `self.document`.
+    /// - External `http`/`https`/`mailto` links follow the standard full-URL
+    ///   confirmation dialog in document-bound views
+    ///   ([`Self::can_open_markdown_external_links`]); non-document views
+    ///   (dialogs, headers, status bars) remain strictly confined to granted
+    ///   `Capability::Network(origin)` origins via [`Self::follow`] (C11).
     pub(super) fn follow_markdown(
         &mut self,
         href: &str,
@@ -853,7 +856,11 @@ impl PluginView {
             }
             return;
         }
-        self.follow(href, window, cx);
+        if self.can_open_markdown_external_links() {
+            crate::shared::links::activate(href, window, cx);
+        } else {
+            self.follow(href, window, cx);
+        }
     }
 
     /// Follows a link's address (section 5.8): a document, or an address of

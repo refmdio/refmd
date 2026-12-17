@@ -26,6 +26,7 @@ impl<B: Hooks> Render for Workbench<B> {
         self.sync_client_calls(window, cx);
         self.apply_openings(window, cx);
         self.apply_pending_plugin_attach(window, cx);
+        self.apply_pending_plugin_wikilink(window, cx);
         if let Some(resource) = self.pending_open
             && self.workspace.is_some()
             && self.documents.iter().any(|doc| doc.resource == resource)

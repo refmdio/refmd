@@ -248,14 +248,19 @@ plugins, so the clients treat what they contain as untrusted:
   or `mailto` link opens only after the user confirms it in a dialog that
   shows the whole address; addresses with user information, control
   characters, or invisible formatting characters are refused. Every other
-  link, such as `javascript:` or `file:`, is refused. A third-party plugin's
-  view opens only addresses of origins the plugin was granted; `[[wikilink]]`
-  resolution inside a third-party view's `refmd-markdown` requires
-  `documents:read`, and inline attachment rendering/opening is strictly scoped
-  to the view's bound document. Official bundled document-type and preview
-  plugins (such as Journal, Slides, and Canvas) rendering user documents inside
-  `refmd-markdown` follow the same confirmation-dialog and attachment policy
-  as standard Markdown views.
+  link, such as `javascript:` or `file:`, is refused. Preinstalled and
+  third-party plugins follow the exact same rules with zero special privilege:
+  in non-document views (`dialog`, `header`, `status`) and on non-Markdown
+  `href` elements, external links open only origins the plugin was granted and
+  `[[wikilink]]` resolution requires `documents:read`; inside `refmd-markdown`
+  rendered in a document-bound view (`document`, `preview`, `pane`, or
+  `fullscreen` bound to a document), external links follow the standard
+  full-URL confirmation dialog, `[[wikilink]]` clicks navigate strictly inside
+  the host without returning workspace data to the plugin, inline attachment
+  rendering/opening is strictly scoped to the view's bound document, and
+  opt-in host pickers (`data-action="attach"`, `data-action="wikilink"`,
+  `data-suggest="wikilinks"`) run inside the host and deliver only the single
+  user-chosen item.
 - Images are drawn only from data carried in the content or in attachments,
   never fetched from other servers, which would learn who reads the document
   and when. SVG images are sanitized as for plugins (plugins, section 5.8)

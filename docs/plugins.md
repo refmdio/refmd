@@ -650,10 +650,22 @@ linear in the text, at most 1 KiB long.
   identifier, which opens it, or an `https:` address of an origin the plugin
   was granted, which opens after the user confirms it, as other links do
   (threat model, C11). Other addresses are refused. Inside `refmd-markdown`
-  rendered by any plugin (preinstalled or third-party) for a document it has
-  read access to, links follow the same standard document policy (confirmation
-  dialog for `http`/`https`/`mailto`, `[[wikilinks]]`, and attachments of the
-  open document).
+  rendered in a document-bound view (`document`, `preview`, `pane`, or
+  `fullscreen` bound to a document) by any plugin (preinstalled or
+  third-party), links follow the same standard document policy uniformly:
+  full-URL confirmation dialog for `http`/`https`/`mailto`, host-resolved
+  `[[wikilinks]]` (which never expose workspace data back to the plugin), and
+  attachments strictly scoped to the open document. In non-document views
+  (`dialog`, `header`, `status`), external links remain confined to granted
+  origins and `[[wikilinks]]` require `documents:read`.
+- **Host-mediated document pickers.** In editable document-bound views, any
+  plugin (preinstalled or third-party) may opt in to host-mediated user-choice
+  pickers without `documents:read`: `<button data-action="attach">` opens the
+  host file picker and encrypts/attaches the chosen file to the open document;
+  `<textarea data-suggest="wikilinks">` (when the user types `[[`) and
+  `<button data-action="wikilink" data-target="...">` open the host document
+  picker and insert only the single `[[Title]]` the user chooses into the
+  target field.
 - **Images.** `src` is a `data:` URL of a PNG, JPEG, GIF, WebP, or SVG image,
   or `attachment:` followed by an attachment of a document the plugin may
   read; `svg` elements are inline SVG. The client never fetches an image from

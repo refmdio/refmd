@@ -200,8 +200,11 @@ pub struct Workbench<B: Hooks> {
     pub(crate) import_status: super::transfer::ImportStatus,
     /// The last route emitted via [`WorkbenchEvent::RouteChanged`].
     last_emitted_route: Option<AppRoute>,
-    /// A pending file-picker attachment requested by a plugin view (e.g. Journal).
+    /// A pending file-picker attachment requested by a plugin view.
     pub(crate) pending_plugin_attach: Option<(Entity<super::plugins::view::PluginView>, String)>,
+    /// A pending host wikilink picker requested by an editable document plugin view.
+    pub(crate) pending_plugin_wikilink:
+        Option<(Entity<super::plugins::view::PluginView>, String, usize)>,
     /// Active attachment upload progress shown as a floating indicator.
     pub(crate) uploading_attachment: Option<UploadingAttachment>,
     /// Monotonic counter incremented on every remote [`BackendEvent::Changed`],
@@ -316,6 +319,7 @@ impl<B: Hooks> Workbench<B> {
             import_status: super::transfer::ImportStatus::Idle,
             last_emitted_route: None,
             pending_plugin_attach: None,
+            pending_plugin_wikilink: None,
             uploading_attachment: None,
             sync_revision: 0,
             pending_handle: None,
@@ -674,6 +678,50 @@ impl<B: Hooks> Workbench<B> {
             .ok();
         })
         .detach();
+    }
+
+    fn apply_pending_plugin_wikilink(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((view, target, replace_trigger)) = self.pending_plugin_wikilink.take() else {
+            return;
+        };
+        if !view.read(cx).can_use_document_pickers() {
+            return;
+        }
+        let current = self
+            .plugin_view_document(&view)
+            .map(|(_, resource)| resource);
+        let entries: Vec<(SharedString, SharedString, ItemId)> = self
+            .documents
+            .iter()
+            .filter(|item| !item.is_folder() && Some(item.resource) != current)
+            .map(|item| {
+                (
+                    SharedString::from(display_title(&item.title)),
+                    SharedString::default(),
+                    item.resource,
+                )
+            })
+            .collect();
+        self.show_picker(
+            tr("doclinks.title"),
+            tr("doclinks.placeholder"),
+            entries,
+            Rc::new(move |this, resource, window, cx| {
+                let Some(title) = this
+                    .documents
+                    .iter()
+                    .find(|item| item.resource == resource)
+                    .map(|item| item.title.clone())
+                else {
+                    return;
+                };
+                view.update(cx, |view, cx| {
+                    view.deliver_wikilink(&target, &title, replace_trigger, window, cx)
+                });
+            }),
+            window,
+            cx,
+        );
     }
 
     fn active_rendered_caret(&self, cx: &App) -> Option<usize> {
@@ -1183,6 +1231,7 @@ impl<B: Hooks> Workbench<B> {
         self.link_preview = None;
         self.pending_open = None;
         self.pending_plugin_attach = None;
+        self.pending_plugin_wikilink = None;
         self.nvim.config_editor = None;
         self.document_tree.update(cx, |tree, _| tree.cursor = None);
         self.shell.sharing = None;

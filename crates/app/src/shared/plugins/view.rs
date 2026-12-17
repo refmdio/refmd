@@ -330,6 +330,15 @@ pub enum PluginViewEvent {
     /// plugin view; the host should pick a file, encrypt/attach it to this
     /// document, and call [`PluginView::deliver_attachment`].
     AttachRequest { target: String },
+    /// The user triggered a host wikilink picker (`data-suggest="wikilinks"`
+    /// typing `[[` or `data-action="wikilink"`) inside an editable document
+    /// view; the host should pick a workspace document and call
+    /// [`PluginView::deliver_wikilink`] without exposing the workspace list to
+    /// the plugin.
+    WikilinkRequest {
+        target: String,
+        replace_trigger: usize,
+    },
 }
 
 /// The state of a field: one line, or several.
@@ -444,6 +453,12 @@ struct Field {
     synced: String,
     /// The value the markup gave last.
     given: String,
+    /// Whether typing `[[` in this field asks the host to open its wikilink
+    /// document picker (`data-suggest="wikilinks"`).
+    suggest_wikilinks: bool,
+    /// Deduplicates queued `InputEvent::Change` notifications for the same
+    /// `(value, caret)` wikilink trigger.
+    last_wikilink_trigger: Option<(String, usize)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -1021,21 +1036,48 @@ impl PluginView {
         })
     }
 
-    /// Whether `<refmd-markdown>` in this view may resolve `[[wikilink]]`s
-    /// (requires `documents:read` uniformly for every plugin).
+    /// Whether this view renders a user document (`document`, `preview`,
+    /// `fullscreen` bound to a document, or an editor `pane` in a workspace),
+    /// uniformly for preinstalled and third-party plugins.
+    pub(crate) fn is_document_markdown_view(&self) -> bool {
+        (self.place == "pane" && (self.document.is_some() || self.workspace.is_some()))
+            || (self.document.is_some()
+                && matches!(self.place, "document" | "preview" | "fullscreen"))
+    }
+
+    /// Whether `<refmd-markdown>` in this view may resolve `[[wikilink]]`s.
+    /// Allowed uniformly for any plugin granted `documents:read` as well as
+    /// document-bound views (`is_document_markdown_view`), since link
+    /// rewriting and user-click navigation run entirely in the host without
+    /// exposing workspace data to the plugin.
     pub(crate) fn can_resolve_wikilinks(&self) -> bool {
-        self.live_can_read_documents()
+        self.live_can_read_documents() || self.is_document_markdown_view()
+    }
+
+    /// Whether external `http`/`https`/`mailto` links inside `<refmd-markdown>`
+    /// follow the standard full-URL confirmation dialog (C11) instead of
+    /// requiring a per-origin `Capability::Network` grant. Applies uniformly
+    /// to document-bound views so user-authored URLs in document/preview views
+    /// work without granting network capability to the plugin.
+    pub(crate) fn can_open_markdown_external_links(&self) -> bool {
+        self.is_document_markdown_view()
     }
 
     /// Whether `<refmd-markdown>` in this view may render and open attachments
-    /// strictly scoped to `self.document` (independent of C11 external-link
-    /// origin grants, uniform for every plugin).
+    /// strictly scoped to `self.document` (uniform for every plugin).
     pub(crate) fn can_render_document_attachments(&self) -> bool {
         self.document.is_some()
             && matches!(
                 self.place,
-                "document" | "preview" | "attachment" | "fullscreen"
+                "document" | "preview" | "pane" | "attachment" | "fullscreen"
             )
+    }
+
+    /// Whether this view may invoke host-mediated user-choice pickers
+    /// (`data-action="attach"`, `data-action="wikilink"`,
+    /// `data-suggest="wikilinks"`).
+    pub(crate) fn can_use_document_pickers(&self) -> bool {
+        self.editable && self.is_document_markdown_view()
     }
 
     fn compute_plugin_display_name(
@@ -1054,6 +1096,74 @@ impl PluginView {
     /// event on `target`.
     pub fn deliver_attachment(&mut self, target: &str, link: String, cx: &mut Context<Self>) {
         self.event(target, "attached", Value::String(link), cx);
+    }
+
+    /// Inserts a user-selected `[[title]]` wikilink into `target`'s text field
+    /// at the current caret (replacing `replace_trigger` bytes immediately
+    /// before the caret, such as a typed `[[`), without exposing any other
+    /// workspace document names to the plugin.
+    pub fn deliver_wikilink(
+        &mut self,
+        target: &str,
+        title: &str,
+        replace_trigger: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let clean = title.trim();
+        if clean.is_empty() {
+            return;
+        }
+        let insertion = format!("[[{clean}]]");
+        let Some(field) = self.fields.get(target) else {
+            return;
+        };
+        let state = field.state.clone();
+        match state {
+            FieldState::Area(area) => {
+                area.update(cx, |input, cx| {
+                    let value = input.value().to_string();
+                    let range = input.selected_range();
+                    let mut start = range.start.saturating_sub(replace_trigger).min(value.len());
+                    while start > 0 && !value.is_char_boundary(start) {
+                        start -= 1;
+                    }
+                    let mut end = range.end.min(value.len());
+                    while end < value.len() && !value.is_char_boundary(end) {
+                        end += 1;
+                    }
+                    let mut next = String::with_capacity(value.len() + insertion.len());
+                    next.push_str(&value[..start]);
+                    next.push_str(&insertion);
+                    next.push_str(&value[end..]);
+                    let caret = start + insertion.len();
+                    input.set_value(next, window, cx);
+                    input.set_selected_range(caret..caret, cx);
+                    input.focus(window, cx);
+                });
+            }
+            FieldState::Line(line) => {
+                line.update(cx, |input, cx| {
+                    let value = input.value().to_string();
+                    let mut next = value;
+                    if replace_trigger > 0 && next.len() >= replace_trigger {
+                        let mut cut = next.len() - replace_trigger;
+                        while cut > 0 && !next.is_char_boundary(cut) {
+                            cut -= 1;
+                        }
+                        next.truncate(cut);
+                    }
+                    next.push_str(&insertion);
+                    input.set_value(next, window, cx);
+                    input.focus(window, cx);
+                });
+            }
+        }
+        if let Some(field) = self.fields.get_mut(target) {
+            field.last_wikilink_trigger = None;
+        }
+        self.input_debounce.remove(target);
+        self.field_changed(target, cx);
     }
 
     /// Highlights editable text areas in this plugin view while files are

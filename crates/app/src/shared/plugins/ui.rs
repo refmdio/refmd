@@ -1260,6 +1260,14 @@ impl<B: Hooks> Workbench<B> {
                 this.pending_plugin_attach = Some((view.clone(), target.clone()));
                 cx.notify();
             }
+            PluginViewEvent::WikilinkRequest {
+                target,
+                replace_trigger,
+            } => {
+                this.pending_plugin_wikilink =
+                    Some((view.clone(), target.clone(), *replace_trigger));
+                cx.notify();
+            }
             PluginViewEvent::Wrote => {
                 this.plugins_wrote(cx);
                 // Other views of the same document, as in another pane,

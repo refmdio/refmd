@@ -150,7 +150,7 @@
 
 {% macro composer_box() %}
   <form id="composer" class="composer" data-keys="Ctrl+Enter Meta+Enter">
-    <textarea id="draft" rows="{% if compact %}2{% else %}3{% endif %}" placeholder="{{ t('placeholder') }}" aria-label="{{ t('new-entry') }}">{{ draft }}</textarea>
+    <textarea id="draft" rows="{% if compact %}2{% else %}3{% endif %}" data-suggest="wikilinks" placeholder="{{ t('placeholder') }}" aria-label="{{ t('new-entry') }}">{{ draft }}</textarea>
     {% if quick_tags %}
     <div class="quick-tags">
       {% for tag in quick_tags %}
@@ -177,7 +177,7 @@
       <button id="fmt-quote" class="tool tool-desktop" type="button" aria-label="{{ t('fmt-quote') }}" title="{{ t('fmt-quote') }}"><refmd-icon name="quote"></refmd-icon></button>
       <button id="fmt-list" class="tool tool-desktop" type="button" aria-label="{{ t('fmt-list') }}" title="{{ t('fmt-list') }}"><refmd-icon name="list"></refmd-icon></button>
       {% endif %}
-      <button id="insert-link" class="tool" type="button" aria-label="{{ t('insert-link') }}" title="{{ t('insert-link') }}"><refmd-icon name="link"></refmd-icon></button>
+      <button id="insert-link" class="tool" type="button" data-action="wikilink" data-target="draft" aria-label="{{ t('insert-link') }}" title="{{ t('insert-link') }}"><refmd-icon name="link"></refmd-icon></button>
       <button id="attach-file" class="tool" type="button" data-action="attach" aria-label="{{ t('attach-file') }}" title="{{ t('attach-file') }}"><refmd-icon name="paperclip"></refmd-icon></button>
       <span class="bar-space"></span>
       <button id="add" class="save save-send" type="submit">
@@ -191,7 +191,7 @@
 
 {% macro inline_edit_form(label) %}
   <form id="edit-form" data-keys="Ctrl+Enter Meta+Enter Escape">
-    <textarea id="edit-text" rows="4" aria-label="{{ label }}">{{ edit_text }}</textarea>
+    <textarea id="edit-text" rows="4" data-suggest="wikilinks" aria-label="{{ label }}">{{ edit_text }}</textarea>
     <div class="edit-actions">
       <button id="cancel-edit" class="btn-ghost" type="button">{{ t("cancel") }}</button>
       <button id="save-edit" class="save" type="submit">{{ t("save") }}</button>
@@ -220,7 +220,7 @@
   {% endif %}
   {% if entry.replying %}
   <form id="reply-form" class="reply-form" data-keys="Ctrl+Enter Meta+Enter Escape">
-    <textarea id="reply-text" rows="2" placeholder="{{ t('reply-placeholder') }}" aria-label="{{ t('reply') }}">{{ reply_text }}</textarea>
+    <textarea id="reply-text" rows="2" data-suggest="wikilinks" placeholder="{{ t('reply-placeholder') }}" aria-label="{{ t('reply') }}">{{ reply_text }}</textarea>
     <div class="edit-actions">
       <button id="cancel-reply" class="btn-ghost" type="button">{{ t("cancel") }}</button>
       <button id="send-reply" class="save" type="submit">{{ t("send-reply") }}</button>

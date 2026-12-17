@@ -1287,23 +1287,31 @@ fn slides_wikilink_attachment_and_attribution_policies(cx: &mut gpui_kit::TestAp
         let holder = views.read(cx);
         let slides = holder.slides_preview.read(cx);
         assert!(
-            !slides.can_resolve_wikilinks(),
-            "preinstalled plugin without documents:read must obey the exact same wikilink gate as third-party plugins"
+            slides.can_resolve_wikilinks(),
+            "document-bound preview views may resolve user-clicked wikilinks uniformly"
         );
+        assert!(slides.can_open_markdown_external_links());
         assert!(slides.can_render_document_attachments());
 
         let slides_fs = holder.slides_fullscreen.read(cx);
+        assert!(slides_fs.can_resolve_wikilinks());
+        assert!(slides_fs.can_open_markdown_external_links());
         assert!(slides_fs.can_render_document_attachments());
 
         let tp_dialog = holder.tp_dialog.read(cx);
         assert!(
             !tp_dialog.can_resolve_wikilinks(),
-            "plugin without documents:read must not resolve wikilinks"
+            "dialog without documents:read must not resolve wikilinks"
+        );
+        assert!(
+            !tp_dialog.can_open_markdown_external_links(),
+            "dialog must keep strict origin-grant confinement for external links"
         );
         assert!(
             !tp_dialog.can_render_document_attachments(),
             "dialog without bound document must not access document attachments"
         );
+        assert!(!tp_dialog.can_use_document_pickers());
         assert_eq!(
             tp_dialog.plugin_display_name(),
             "Evil Spoof",
@@ -1316,21 +1324,35 @@ fn slides_wikilink_attachment_and_attribution_policies(cx: &mut gpui_kit::TestAp
             "document-bound view may render its own document's inline attachments"
         );
         assert!(
-            !tp_doc.can_resolve_wikilinks(),
-            "document view without documents:read must still gate wikilinks"
+            tp_doc.can_resolve_wikilinks(),
+            "document-bound third-party view matches preinstalled document views for host wikilink navigation"
         );
+        assert!(tp_doc.can_open_markdown_external_links());
+        assert!(tp_doc.can_use_document_pickers());
 
         let tp_fs = holder.tp_fullscreen_doc.read(cx);
         assert!(
             tp_fs.can_render_document_attachments(),
             "fullscreen document view may render its bound document's attachments"
         );
+        assert!(tp_fs.can_resolve_wikilinks());
+        assert!(tp_fs.can_open_markdown_external_links());
 
         let tp_reader = holder.tp_reader.read(cx);
         assert!(
             tp_reader.can_resolve_wikilinks(),
             "plugin granted documents:read may resolve wikilinks"
         );
+        assert!(
+            !tp_reader.can_open_markdown_external_links(),
+            "dialog even with documents:read must keep origin-grant confinement for external links"
+        );
+
+        let tp_header = holder.tp_header.read(cx);
+        assert!(!tp_header.can_resolve_wikilinks());
+        assert!(!tp_header.can_open_markdown_external_links());
+        assert!(!tp_header.can_render_document_attachments());
+        assert!(!tp_header.can_use_document_pickers());
 
         // C10: Passive `header` view must pass `DATA_ONLY` document context,
         // never unprefixed `ws.secret`.
@@ -1350,7 +1372,6 @@ fn slides_wikilink_attachment_and_attribution_policies(cx: &mut gpui_kit::TestAp
                 .all(|docs| docs.iter().all(|d| d == "data:ws.secret")),
             "passive header context must prefix document IDs with DATA_ONLY: {header_contexts:?}"
         );
-        let _ = holder.tp_header.read(cx);
     });
 
     // Live grant revocation: revoking `documents:read` must immediately disable
@@ -1396,4 +1417,143 @@ fn slides_wikilink_attachment_and_attribution_policies(cx: &mut gpui_kit::TestAp
         refmd_engine::plugin_host::DATA_ONLY,
         "app DATA_ONLY prefix must match engine plugin_host::DATA_ONLY"
     );
+}
+
+#[gpui_kit::test]
+fn textarea_wikilink_picker_requests_and_inserts_without_documents_read(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use gpui_kit::App;
+    use gpui_kit::test::TestWindowExt;
+    use refmd_plugins::capability::Grants;
+
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+    });
+
+    struct PickerHost {
+        manifest: Manifest,
+        draft: std::cell::RefCell<String>,
+    }
+    impl PluginHost for PickerHost {
+        fn installed(&self) -> Vec<PluginInfo> {
+            vec![PluginInfo {
+                id: "org.example.journalish".into(),
+                manifest: self.manifest.clone(),
+                enabled: true,
+                personal_enabled: true,
+                workspace_scoped: true,
+                grants: Grants::default(),
+            }]
+        }
+        fn request(
+            &self,
+            _: &str,
+            method: &str,
+            params: Value,
+            _: Vec<String>,
+            _: &App,
+        ) -> crate::shared::plugins::PluginReply {
+            if method == "view.event"
+                && params["event"]["target"] == "draft"
+                && let Some(val) = params["event"]["value"].as_str()
+            {
+                *self.draft.borrow_mut() = val.to_owned();
+            }
+            let draft = self.draft.borrow().clone();
+            Box::pin(futures::future::ready(Ok(json!({
+                "template": "main",
+                "data": { "draft": draft }
+            }))))
+        }
+        fn take_wrote(&self) -> bool {
+            false
+        }
+    }
+
+    let mut manifest = Manifest::from_json(
+        br#"{"id":"org.example.journalish","name":"Journalish","version":"1.0.0","publisher":"Third","format":1}"#,
+    )
+    .unwrap();
+    manifest.templates.insert(
+        "main".into(),
+        r#"<div><textarea id="draft" rows="3" data-suggest="wikilinks">{{ draft }}</textarea><button id="pick-link" data-action="wikilink" data-target="draft">Link</button></div>"#.into(),
+    );
+    let picker_host = Rc::new(PickerHost {
+        manifest,
+        draft: std::cell::RefCell::default(),
+    });
+    let host: crate::shared::plugins::Host = picker_host.clone();
+
+    let requests: Rc<std::cell::RefCell<Vec<(String, usize)>>> = Rc::default();
+    let (handle, view) = {
+        let requests = requests.clone();
+        crate::shared::open_test_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                    Default::default(),
+                    size(px(640.), px(480.)),
+                ))),
+                ..Default::default()
+            },
+            cx,
+            |_, cx| {
+                let view = cx.new(|cx| {
+                    PluginView::open_document(
+                        host,
+                        "org.example.journalish",
+                        "main",
+                        "ws.doc1".into(),
+                        None,
+                        true,
+                        "picker-doc",
+                        cx,
+                    )
+                });
+                cx.subscribe(&view, move |_, event, _| {
+                    if let super::PluginViewEvent::WikilinkRequest {
+                        target,
+                        replace_trigger,
+                    } = event
+                    {
+                        requests
+                            .borrow_mut()
+                            .push((target.clone(), *replace_trigger));
+                    }
+                })
+                .detach();
+                view
+            },
+        )
+        .unwrap()
+    };
+    cx.run_until_parked();
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("plugin-draft", cx);
+        window.input("See [[", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    assert_eq!(
+        *requests.borrow(),
+        vec![("draft".to_owned(), 2)],
+        "typing `[[` in a data-suggest=\"wikilinks\" textarea must emit WikilinkRequest"
+    );
+
+    cx.update_window(handle, |_, window, cx| {
+        view.update(cx, |view, cx| {
+            view.deliver_wikilink("draft", "Roadmap", 2, window, cx);
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    let value = cx.read(|cx| view.read(cx).fields.get("draft").unwrap().state.value(cx));
+    assert_eq!(value, "See [[Roadmap]]");
 }

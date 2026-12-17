@@ -834,15 +834,18 @@ impl PluginView {
 
     /// Ensures a single text field exists in `self.fields` and reconciles its
     /// value with incoming markup while protecting dirty edits and IME state.
-    fn upsert_field(
-        &mut self,
-        spec: (String, String, String, bool, bool),
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let (id, value, placeholder, secret, multiline) = spec;
+    fn upsert_field(&mut self, spec: FieldSpec, window: &mut Window, cx: &mut Context<Self>) {
+        let FieldSpec {
+            id,
+            value,
+            placeholder,
+            secret,
+            multiline,
+            suggest_wikilinks,
+        } = spec;
         match self.fields.get_mut(&id) {
             Some(field) => {
+                field.suggest_wikilinks = suggest_wikilinks;
                 let current = field.state.value(cx);
                 if current == field.synced
                     && field.in_flight.is_none()
@@ -856,7 +859,10 @@ impl PluginView {
             }
             None => {
                 let field_id = id.clone();
-                let changed = move |this: &mut Self, event: &InputEvent, cx: &mut Context<Self>| {
+                let changed = move |this: &mut Self,
+                                    event: &InputEvent,
+                                    window: &mut Window,
+                                    cx: &mut Context<Self>| {
                     match event {
                         InputEvent::Blur => {
                             this.input_debounce.remove(&field_id);
@@ -869,7 +875,10 @@ impl PluginView {
                                 this.submit_of(&field_id, cx);
                             }
                         }
-                        InputEvent::Change => this.field_typed(&field_id, cx),
+                        InputEvent::Change => {
+                            this.field_typed(&field_id, cx);
+                            this.maybe_request_wikilink(&field_id, window, cx);
+                        }
                         _ => {}
                     }
                 };
@@ -880,8 +889,8 @@ impl PluginView {
                             .default_value(value.clone())
                     });
                     let subscription =
-                        cx.subscribe_in(&state, window, move |this, _, event, _, cx| {
-                            changed(this, event, cx)
+                        cx.subscribe_in(&state, window, move |this, _, event, window, cx| {
+                            changed(this, event, window, cx)
                         });
                     (FieldState::Area(state), subscription)
                 } else {
@@ -892,8 +901,8 @@ impl PluginView {
                             .default_value(value.clone())
                     });
                     let subscription =
-                        cx.subscribe_in(&state, window, move |this, _, event, _, cx| {
-                            changed(this, event, cx)
+                        cx.subscribe_in(&state, window, move |this, _, event, window, cx| {
+                            changed(this, event, window, cx)
                         });
                     (FieldState::Line(state), subscription)
                 };
@@ -904,10 +913,53 @@ impl PluginView {
                         in_flight: None,
                         synced: value.clone(),
                         given: value,
+                        suggest_wikilinks,
+                        last_wikilink_trigger: None,
                         _subscriptions: vec![subscription],
                     },
                 );
             }
+        }
+    }
+
+    /// Emits [`PluginViewEvent::WikilinkRequest`] when the user just typed
+    /// `[[` inside a focused textarea carrying `data-suggest="wikilinks"` in
+    /// an editable document view.
+    fn maybe_request_wikilink(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_use_document_pickers() {
+            return;
+        }
+        let (matched, key) = {
+            let Some(field) = self.fields.get(id) else {
+                return;
+            };
+            if !field.suggest_wikilinks {
+                return;
+            }
+            let FieldState::Area(area) = &field.state else {
+                return;
+            };
+            let state = area.read(cx);
+            if !state.focus_handle(cx).is_focused(window) || state.is_composing() {
+                return;
+            }
+            let value = state.value();
+            let range = state.selected_range();
+            let matched = crate::shared::doclinks::typed_wiki_open(&value, range.clone());
+            (matched, (value.to_string(), range.end))
+        };
+        if matched {
+            let should_emit = self.fields.get_mut(id).is_some_and(|field| {
+                field.last_wikilink_trigger.replace(key.clone()).as_ref() != Some(&key)
+            });
+            if should_emit {
+                cx.emit(PluginViewEvent::WikilinkRequest {
+                    target: id.to_owned(),
+                    replace_trigger: 2,
+                });
+            }
+        } else if let Some(field) = self.fields.get_mut(id) {
+            field.last_wikilink_trigger = None;
         }
     }
 
@@ -930,7 +982,7 @@ impl PluginView {
 
         let mut next_owned = HashSet::new();
         for spec in found {
-            next_owned.insert(spec.0.clone());
+            next_owned.insert(spec.id.clone());
             self.upsert_field(spec, window, cx);
         }
         for (id, value) in controls.checked {
@@ -1013,7 +1065,7 @@ impl PluginView {
             self.synced_markup_revision = self.markup_revision;
             let mut found = Vec::new();
             collect_fields(&self.markup, &mut found);
-            let ids: HashSet<String> = found.iter().map(|(id, ..)| id.clone()).collect();
+            let ids: HashSet<String> = found.iter().map(|spec| spec.id.clone()).collect();
             let row_ids: HashSet<String> = self
                 .vlists
                 .row_owned_fields
