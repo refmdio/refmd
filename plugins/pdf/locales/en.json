@@ -4,5 +4,8 @@
   "viewer.pdf": "PDF",
   "no_text": "This PDF could not be rendered.",
   "invalid": "This file is not a valid PDF document.",
-  "page_counter": "%{current} of %{total}"
+  "page_counter": "%{current} of %{total}",
+  "fit_width": "Fit width",
+  "jump_placeholder": "Page #",
+  "go": "Go"
 }

@@ -31,8 +31,12 @@ refmd_plugin_sdk::plugin!(crate::PdfViewer);
 const ZOOM_LEVELS: [u32; 5] = [75, 100, 125, 150, 200];
 const DEFAULT_ZOOM_INDEX: usize = 1;
 const MAX_DISPLAY_WIDTH: f32 = 720.0;
+const FIT_WIDTH_TARGET: f32 = 960.0;
 const MAX_RASTER_DIM: f32 = 1400.0;
-const MAX_PAGES: usize = 20;
+/// Sliding window of pages rendered around `start_page`, lifting the old hard
+/// 20-page limit while keeping memory bounded for arbitrarily long PDFs.
+const WINDOW_PAGES: usize = 10;
+const MAX_CACHED_PAGES: usize = 40;
 
 #[derive(Default)]
 pub struct PdfViewer {
@@ -42,10 +46,13 @@ pub struct PdfViewer {
 
 struct PdfViewState {
     name: String,
-    raw: Option<Arc<Vec<u8>>>,
+    pdf: Option<Pdf>,
     page_count: usize,
     start_page: usize,
+    page_input: String,
     zoom_index: usize,
+    fit_width: bool,
+    page_cache: HashMap<(usize, usize, bool), Value>,
     error: Option<String>,
 }
 
@@ -53,10 +60,13 @@ impl Default for PdfViewState {
     fn default() -> Self {
         Self {
             name: String::new(),
-            raw: None,
+            pdf: None,
             page_count: 0,
             start_page: 1,
+            page_input: "1".to_owned(),
             zoom_index: DEFAULT_ZOOM_INDEX,
+            fit_width: false,
+            page_cache: HashMap::new(),
             error: None,
         }
     }
@@ -66,20 +76,31 @@ impl PdfViewState {
     fn load_bytes(&mut self, name: String, bytes: Vec<u8>, language: &str) {
         self.name = name;
         self.zoom_index = DEFAULT_ZOOM_INDEX;
+        self.fit_width = false;
+        self.page_cache.clear();
         let data = Arc::new(bytes);
-        match Pdf::new(data.clone()) {
+        match Pdf::new(data) {
             Ok(pdf) if !pdf.pages().is_empty() => {
                 self.page_count = pdf.pages().len();
                 self.start_page = self.start_page.clamp(1, self.page_count);
-                self.raw = Some(data);
+                self.page_input = self.start_page.to_string();
+                self.pdf = Some(pdf);
                 self.error = None;
             }
             _ => {
                 self.page_count = 0;
                 self.start_page = 1;
-                self.raw = None;
+                self.page_input = "1".to_owned();
+                self.pdf = None;
                 self.error = Some(crate::locale::t(language, "invalid"));
             }
+        }
+    }
+
+    fn set_page(&mut self, page: usize) {
+        if self.page_count > 0 {
+            self.start_page = page.clamp(1, self.page_count);
+            self.page_input = self.start_page.to_string();
         }
     }
 
@@ -98,30 +119,47 @@ impl PdfViewState {
                 } else {
                     page
                 };
+                self.page_input = self.start_page.to_string();
             }
         }
     }
 
-    fn render_pages(&self) -> Vec<Value> {
-        let Some(data) = self.raw.as_ref().cloned() else {
-            return Vec::new();
-        };
-        let Ok(pdf) = Pdf::new(data) else {
+    fn render_pages(&mut self) -> Vec<Value> {
+        let Some(pdf) = self.pdf.as_ref() else {
             return Vec::new();
         };
         let zoom = ZOOM_LEVELS[self.zoom_index] as f32 / 100.0;
+        let target_width = if self.fit_width {
+            FIT_WIDTH_TARGET
+        } else {
+            MAX_DISPLAY_WIDTH
+        };
         let cache = RenderCache::new();
         let interpreter = InterpreterSettings::default();
         let render_settings = RenderSettings::default();
         let mut rendered = Vec::new();
         let skip = self.start_page.saturating_sub(1);
-        for (offset, page) in pdf.pages().iter().skip(skip).take(MAX_PAGES).enumerate() {
-            let page_num = skip + offset + 1;
+        let total = pdf.pages().len();
+        let end = (skip + WINDOW_PAGES).min(total);
+        for idx in skip..end {
+            let page_num = idx + 1;
+            let cache_key = (page_num, self.zoom_index, self.fit_width);
+            if let Some(cached) = self.page_cache.get(&cache_key) {
+                rendered.push(cached.clone());
+                continue;
+            }
+            let Some(page) = pdf.pages().get(idx) else {
+                continue;
+            };
             let (pt_w, pt_h) = page.render_dimensions();
             if pt_w <= 0.0 || pt_h <= 0.0 {
                 continue;
             }
-            let fit = (MAX_DISPLAY_WIDTH / pt_w).min(1.5);
+            let fit = if self.fit_width {
+                (target_width / pt_w).min(2.5)
+            } else {
+                (target_width / pt_w).min(1.5)
+            };
             let display_scale = (fit * zoom).max(0.25);
             let display_w = (pt_w * display_scale).round().max(1.0) as u32;
             let display_h = (pt_h * display_scale).round().max(1.0) as u32;
@@ -152,17 +190,22 @@ impl PdfViewState {
                 "data:image/png;base64,{}",
                 Base64::encode_string(&png_bytes)
             );
-            rendered.push(json!({
+            let entry = json!({
                 "number": page_num,
                 "image": data_url,
                 "width": display_w,
                 "height": display_h,
-            }));
+            });
+            if self.page_cache.len() >= MAX_CACHED_PAGES {
+                self.page_cache.clear();
+            }
+            self.page_cache.insert(cache_key, entry.clone());
+            rendered.push(entry);
         }
         rendered
     }
 
-    fn view(&self, language: &str) -> Value {
+    fn view(&mut self, language: &str) -> Value {
         let pages = if self.error.is_none() {
             self.render_pages()
         } else {
@@ -186,6 +229,8 @@ impl PdfViewState {
             "data": {
                 "name": if self.name.is_empty() { "PDF".to_owned() } else { self.name.clone() },
                 "page_counter": counter,
+                "page_input": self.page_input,
+                "fit_width": self.fit_width,
                 "multi_page": multi_page,
                 "has_prev": self.start_page > 1,
                 "has_next": self.start_page < self.page_count,
@@ -229,20 +274,51 @@ impl Plugin for PdfViewer {
             }
             "view.event" => {
                 let state = self.views.entry(key).or_default();
+                if let Some(fields) = params["event"]["fields"].as_object()
+                    && let Some(val) = fields.get("jump-page").and_then(Value::as_str)
+                {
+                    state.page_input = val.to_owned();
+                }
                 let target = params["event"]["target"]
                     .as_str()
                     .or_else(|| params["action"].as_str());
-                match target {
-                    Some("prev-page" | "prev_page") if state.start_page > 1 => {
-                        state.start_page -= 1;
+                let kind = params["event"]["type"].as_str().unwrap_or_default();
+                match (target, kind) {
+                    (Some("jump-page"), "input" | "change") => {
+                        if let Some(val) = params["event"]["value"].as_str() {
+                            state.page_input = val.to_owned();
+                        }
                     }
-                    Some("next-page" | "next_page") if state.start_page < state.page_count => {
-                        state.start_page += 1;
+                    (Some("jump-page-form" | "jump-page-btn"), _) => {
+                        if let Ok(page) = state.page_input.trim().parse::<usize>()
+                            && page >= 1
+                        {
+                            state.set_page(page);
+                        }
                     }
-                    Some("zoom-out" | "zoom_out") => {
+                    (Some("prev-window"), _) if state.start_page > 1 => {
+                        let next = state.start_page.saturating_sub(WINDOW_PAGES).max(1);
+                        state.set_page(next);
+                    }
+                    (Some("next-window"), _) if state.start_page < state.page_count => {
+                        let next = (state.start_page + WINDOW_PAGES).min(state.page_count);
+                        state.set_page(next);
+                    }
+                    (Some("prev-page" | "prev_page"), _) if state.start_page > 1 => {
+                        state.set_page(state.start_page - 1);
+                    }
+                    (Some("next-page" | "next_page"), _) if state.start_page < state.page_count => {
+                        state.set_page(state.start_page + 1);
+                    }
+                    (Some("fit-width"), _) => {
+                        state.fit_width = !state.fit_width;
+                    }
+                    (Some("zoom-out" | "zoom_out"), _) => {
                         state.zoom_index = state.zoom_index.saturating_sub(1);
                     }
-                    Some("zoom-in" | "zoom_in") if state.zoom_index + 1 < ZOOM_LEVELS.len() => {
+                    (Some("zoom-in" | "zoom_in"), _)
+                        if state.zoom_index + 1 < ZOOM_LEVELS.len() =>
+                    {
                         state.zoom_index += 1;
                     }
                     _ => {}

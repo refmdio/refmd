@@ -4,5 +4,8 @@
   "viewer.pdf": "PDF",
   "no_text": "この PDF を描画できませんでした。",
   "invalid": "有効な PDF ファイルではありません。",
-  "page_counter": "%{current} / %{total}"
+  "page_counter": "%{current} / %{total}",
+  "fit_width": "幅に合わせる",
+  "jump_placeholder": "ページ番号",
+  "go": "移動"
 }

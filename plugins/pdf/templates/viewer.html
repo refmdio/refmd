@@ -2,14 +2,21 @@
   <header class="pdf-toolbar">
     <div class="pdf-zoom-controls">
       {% if multi_page %}
+      <button id="prev-window" class="pdf-zoom-btn" {% if not has_prev %}disabled{% endif %}>«</button>
       <button id="prev-page" class="pdf-zoom-btn" {% if not has_prev %}disabled{% endif %}>‹</button>
       {% endif %}
       <span class="pdf-counter">{{ page_counter }}</span>
       {% if multi_page %}
       <button id="next-page" class="pdf-zoom-btn" {% if not has_next %}disabled{% endif %}>›</button>
+      <button id="next-window" class="pdf-zoom-btn" {% if not has_next %}disabled{% endif %}>»</button>
+      <form id="jump-page-form" class="pdf-jump-form">
+        <input id="jump-page" name="jump-page" type="text" value="{{ page_input }}" placeholder="{{ t('jump_placeholder') }}" />
+        <button id="jump-page-btn" type="submit" class="pdf-zoom-btn">{{ t('go') }}</button>
+      </form>
       {% endif %}
     </div>
     <div class="pdf-zoom-controls">
+      <button id="fit-width" class="pdf-zoom-btn {% if fit_width %}active{% endif %}">{{ t('fit_width') }}</button>
       <button id="zoom-out" class="pdf-zoom-btn" {% if not can_zoom_out %}disabled{% endif %}>−</button>
       <button id="zoom-in" class="pdf-zoom-btn" {% if not can_zoom_in %}disabled{% endif %}>+</button>
     </div>
