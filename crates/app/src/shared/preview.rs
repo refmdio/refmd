@@ -214,6 +214,7 @@ pub fn parse_embed_fragment(url: &str) -> (Option<String>, Option<u32>) {
 
 /// Resolves a relative attachment URL (`./attachments/<name>`) against the
 /// document's attachment map.
+#[cfg(test)]
 pub fn resolve_attachment(
     url: &str,
     attachments: &std::collections::BTreeMap<String, ItemId>,
@@ -276,19 +277,31 @@ const EMBEDDED_IMAGE_MAX_WIDTH: f32 = 640.;
 #[derive(Clone, Debug, PartialEq)]
 struct EmbeddedImage {
     attachment: ItemId,
+    name: String,
     alt: String,
     width: Option<u32>,
     height: Option<u32>,
 }
 
 impl EmbeddedImage {
-    fn from_markdown(attachment: ItemId, raw_alt: &str) -> Self {
+    fn from_markdown(attachment: ItemId, name: &str, raw_alt: &str) -> Self {
         let (alt, width, height) = refmd_markdown::references::split_alt_size(raw_alt);
         Self {
             attachment,
+            name: name.to_owned(),
             alt,
             width,
             height,
+        }
+    }
+
+    fn download_name(&self) -> String {
+        if !self.name.trim().is_empty() {
+            self.name.clone()
+        } else if !self.alt.trim().is_empty() {
+            self.alt.clone()
+        } else {
+            tr("attachments.unnamed").to_string()
         }
     }
 }
@@ -354,9 +367,13 @@ fn paragraph_parts(
         let markdown_ast::Node::Image(image) = child else {
             continue;
         };
-        let Some(attachment) = resolve_attachment(&image.url, attachments) else {
+        let Some(key) = attachment_key(&image.url) else {
             continue;
         };
+        let Some(&attachment) = attachments.get(key) else {
+            continue;
+        };
+        let key_name = key.strip_prefix("attachments/").unwrap_or(key);
         let position = child.position()?;
         let (begin, end) = (
             position.start.offset.checked_sub(start)?,
@@ -367,7 +384,7 @@ fn paragraph_parts(
             parts.push(ParagraphPart::Text(text.to_owned()));
         }
         parts.push(ParagraphPart::Image(EmbeddedImage::from_markdown(
-            attachment, &image.alt,
+            attachment, key_name, &image.alt,
         )));
         images += 1;
         from = end;
@@ -436,6 +453,357 @@ fn draw_image(
     }
 }
 
+/// Interactive image lightbox view with zoom in/out/reset and optional
+/// encrypted-attachment download.
+struct ImageLightbox {
+    image: Arc<Image>,
+    natural_size: Option<(f32, f32)>,
+    zoom: f32,
+    download: Option<(Option<ItemId>, ItemId, String)>,
+    focus: FocusHandle,
+}
+
+impl ImageLightbox {
+    const MIN_ZOOM: f32 = 0.25;
+    const MAX_ZOOM: f32 = 4.0;
+    const ZOOM_STEP: f32 = 0.25;
+
+    fn zoom_in(&mut self, cx: &mut Context<Self>) {
+        self.zoom = ((self.zoom + Self::ZOOM_STEP) * 100.0).round() / 100.0;
+        self.zoom = self.zoom.clamp(Self::MIN_ZOOM, Self::MAX_ZOOM);
+        cx.notify();
+    }
+
+    fn zoom_out(&mut self, cx: &mut Context<Self>) {
+        self.zoom = ((self.zoom - Self::ZOOM_STEP) * 100.0).round() / 100.0;
+        self.zoom = self.zoom.clamp(Self::MIN_ZOOM, Self::MAX_ZOOM);
+        cx.notify();
+    }
+
+    fn reset_zoom(&mut self, cx: &mut Context<Self>) {
+        self.zoom = 1.0;
+        cx.notify();
+    }
+}
+
+impl Focusable for ImageLightbox {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for ImageLightbox {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use gpui_kit::component::button::{Button, ButtonVariants as _};
+        use gpui_kit::component::{Disableable as _, Sizable as _, h_flex};
+
+        let viewport = window.viewport_size();
+        let canvas_w = (f32::from(viewport.width) - 112.0).clamp(320.0, 980.0);
+        let canvas_h = (f32::from(viewport.height) - 210.0).clamp(240.0, 640.0);
+        let pct = format!("{}%", (self.zoom * 100.0).round() as u32);
+        let can_zoom_out = self.zoom > Self::MIN_ZOOM + 0.01;
+        let can_zoom_in = self.zoom < Self::MAX_ZOOM - 0.01;
+        let can_reset = (self.zoom - 1.0).abs() > 0.01;
+
+        let mut controls = h_flex()
+            .w_full()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .pb_2()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        Button::new("lightbox-zoom-out")
+                            .small()
+                            .ghost()
+                            .icon(gpui_kit::assets::IconName::Minus)
+                            .disabled(!can_zoom_out)
+                            .accessibility_label(tr("command.zoom_out"))
+                            .on_click(cx.listener(|this, _, _, cx| this.zoom_out(cx))),
+                    )
+                    .child(
+                        Button::new("lightbox-zoom-reset")
+                            .small()
+                            .ghost()
+                            .label(pct)
+                            .accessibility_label(tr("command.reset_zoom"))
+                            .on_click(cx.listener(|this, _, _, cx| this.reset_zoom(cx))),
+                    )
+                    .child(
+                        Button::new("lightbox-zoom-in")
+                            .small()
+                            .ghost()
+                            .icon(gpui_kit::assets::IconName::Plus)
+                            .disabled(!can_zoom_in)
+                            .accessibility_label(tr("command.zoom_in"))
+                            .on_click(cx.listener(|this, _, _, cx| this.zoom_in(cx))),
+                    )
+                    .when(can_reset, |this| {
+                        this.child(
+                            Button::new("lightbox-reset-icon")
+                                .small()
+                                .ghost()
+                                .icon(gpui_kit::assets::IconName::RotateCcw)
+                                .accessibility_label(tr("command.reset_zoom"))
+                                .on_click(cx.listener(|this, _, _, cx| this.reset_zoom(cx))),
+                        )
+                    }),
+            );
+
+        if let Some((workspace, attachment, file_name)) = self.download.clone() {
+            let save_label = tr("attachments.save_as");
+            controls = controls.child(
+                Button::new("lightbox-download")
+                    .small()
+                    .outline()
+                    .icon(gpui_kit::assets::IconName::Download)
+                    .label(save_label.clone())
+                    .accessibility_label(format!("{save_label} {file_name}"))
+                    .on_click(move |_, window, cx| {
+                        super::attachments::activate(
+                            workspace,
+                            attachment,
+                            Some(file_name.clone()),
+                            super::attachments::Request::Save,
+                            window,
+                            cx,
+                        );
+                    }),
+            );
+        }
+
+        let zoom = self.zoom;
+        let scaled_w = (canvas_w - 24.0).max(200.0) * zoom;
+        let scaled_h = (canvas_h - 24.0).max(160.0) * zoom;
+        let media: AnyElement = match self.natural_size {
+            Some((width, height)) if width > 0.0 && height > 0.0 => {
+                let (fit_w, fit_h) =
+                    fit_image_size(width, height, (canvas_w - 24.0).max(200.0), None, None);
+                let (base_w, base_h) = if fit_h > canvas_h - 24.0 && fit_h > 0.0 {
+                    let s = ((canvas_h - 24.0).max(160.0)) / fit_h;
+                    (fit_w * s, fit_h * s)
+                } else {
+                    (fit_w, fit_h)
+                };
+                img(self.image.clone())
+                    .w(px(base_w * zoom))
+                    .h(px(base_h * zoom))
+                    .object_fit(ObjectFit::Contain)
+                    .into_any_element()
+            }
+            _ => img(self.image.clone())
+                .w(px(scaled_w))
+                .h(px(scaled_h))
+                .object_fit(ObjectFit::Contain)
+                .into_any_element(),
+        };
+
+        v_flex()
+            .id("image-lightbox")
+            .test_support()
+            .track_focus(&self.focus)
+            .w(px(canvas_w))
+            .gap_3()
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                match event.keystroke.key.as_str() {
+                    "+" | "=" => {
+                        this.zoom_in(cx);
+                        cx.stop_propagation();
+                    }
+                    "-" => {
+                        this.zoom_out(cx);
+                        cx.stop_propagation();
+                    }
+                    "0" => {
+                        this.reset_zoom(cx);
+                        cx.stop_propagation();
+                    }
+                    _ => {}
+                }
+            }))
+            .child(controls)
+            .child(
+                div()
+                    .id("image-lightbox-canvas")
+                    .w_full()
+                    .h(px(canvas_h))
+                    .overflow_scroll()
+                    .rounded(cx.theme().radius)
+                    .bg(cx.theme().muted.opacity(0.35))
+                    .p_3()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(media),
+            )
+    }
+}
+
+/// Opens a full-size image lightbox dialog with zoom controls and (for
+/// encrypted attachments) a direct Download/Save action.
+pub(crate) fn open_image_lightbox(
+    image: Arc<Image>,
+    natural_size: Option<(f32, f32)>,
+    title: String,
+    download: Option<(Option<ItemId>, ItemId, String)>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    use gpui_kit::component::WindowExt as _;
+    let dialog_w = (f32::from(window.viewport_size().width) - 64.0).clamp(360.0, 1028.0);
+    let view = cx.new(|cx| ImageLightbox {
+        image,
+        natural_size,
+        zoom: 1.0,
+        download,
+        focus: cx.focus_handle(),
+    });
+    let focus = view.focus_handle(cx);
+    window.open_dialog(
+        cx,
+        super::theme_parts::dialog_part(move |dialog, _, _| {
+            dialog
+                .title(title.clone())
+                .w(px(dialog_w))
+                .child(view.clone())
+        }),
+    );
+    window.focus(&focus, cx);
+}
+
+/// Draws an attached image alongside a quiet preview/expand trigger and a
+/// download button so attached images can always be inspected at full size and
+/// saved in Live Preview, Preview, and active edit views.
+fn draw_attached_image(
+    images: &Option<Arc<dyn AttachedImages>>,
+    workspace: Option<ItemId>,
+    embedded: &EmbeddedImage,
+    key: u64,
+    cx: &App,
+) -> AnyElement {
+    use gpui_kit::component::button::{Button, ButtonVariants as _};
+    use gpui_kit::component::{Sizable as _, h_flex};
+
+    let muted = cx.theme().muted_foreground;
+    let file_name = embedded.download_name();
+    let caption = if !embedded.alt.is_empty() {
+        embedded.alt.clone()
+    } else {
+        file_name.clone()
+    };
+    let attachment = embedded.attachment;
+    let save_label = tr("attachments.save_as");
+    let download_name = file_name.clone();
+    let loaded_image = match images.as_ref().map(|imgs| imgs.get(embedded.attachment)) {
+        Some(Rendered::Image(image, width, height)) => Some((image, width, height)),
+        _ => None,
+    };
+
+    let image_el: AnyElement = if let Some((image, width, height)) = loaded_image.clone() {
+        let lb_title = caption.clone();
+        let lb_download = Some((workspace, attachment, file_name.clone()));
+        div()
+            .id(ElementId::NamedInteger("attached-image-open".into(), key))
+            .test_support()
+            .cursor_pointer()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                open_image_lightbox(
+                    image.clone(),
+                    (width > 0.0 && height > 0.0).then_some((width, height)),
+                    lb_title.clone(),
+                    lb_download.clone(),
+                    window,
+                    cx,
+                );
+            })
+            .child(draw_image(images, embedded, cx))
+            .into_any_element()
+    } else {
+        draw_image(images, embedded, cx)
+    };
+
+    let expand_btn = loaded_image.map(|(image, width, height)| {
+        let lb_title = caption.clone();
+        let lb_download = Some((workspace, attachment, file_name.clone()));
+        div()
+            .flex_shrink_0()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                Button::new(ElementId::NamedInteger("attached-image-expand".into(), key))
+                    .xsmall()
+                    .ghost()
+                    .icon(gpui_kit::assets::IconName::Maximize2)
+                    .accessibility_label(tr("command.zoom_in"))
+                    .on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        open_image_lightbox(
+                            image.clone(),
+                            (width > 0.0 && height > 0.0).then_some((width, height)),
+                            lb_title.clone(),
+                            lb_download.clone(),
+                            window,
+                            cx,
+                        );
+                    }),
+            )
+    });
+
+    let download_btn = div()
+        .flex_shrink_0()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(
+            Button::new(ElementId::NamedInteger(
+                "attached-image-download".into(),
+                key,
+            ))
+            .xsmall()
+            .ghost()
+            .icon(gpui_kit::assets::IconName::Download)
+            .label(save_label.clone())
+            .accessibility_label(format!("{save_label} {file_name}"))
+            .on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                super::attachments::activate(
+                    workspace,
+                    attachment,
+                    Some(download_name.clone()),
+                    super::attachments::Request::Save,
+                    window,
+                    cx,
+                );
+            }),
+        );
+
+    v_flex()
+        .gap_1()
+        .max_w_full()
+        .child(image_el)
+        .child(
+            h_flex()
+                .gap_1()
+                .items_center()
+                .max_w(px(EMBEDDED_IMAGE_MAX_WIDTH))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(caption),
+                )
+                .children(expand_btn)
+                .child(download_btn),
+        )
+        .into_any_element()
+}
 /// A fenced block that a renderer draws.
 #[derive(Clone, Debug)]
 struct Block {
@@ -776,12 +1144,28 @@ impl Render for Preview {
             .unwrap_or_default();
         let workspace_for_parser = self.files.as_ref().map(|files| files.workspace());
         let document_for_parser = self.document;
+        let image_workspace = self.files.as_ref().map(|files| files.workspace());
+        let mixed_image_workspace = image_workspace;
         let view = super::theme_parts::text_view(
             crate::shared::links::guard(TextView::new(&state)),
             &content_chain("preview"),
             cx,
         )
         .selectable(true)
+        .code_block_actions(|block, _, _| {
+            let code = block.code();
+            let key = block.span.as_ref().map_or(0, |s| s.start as u64);
+            div()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(
+                    gpui_kit::component::clipboard::Clipboard::new(ElementId::NamedInteger(
+                        "preview-code-copy".into(),
+                        key,
+                    ))
+                    .value(code)
+                    .accessibility_label(tr("common.copy")),
+                )
+        })
         // A revealed range scrolls the page until it shows, a third of the
         // way down.
         .on_reveal(move |bounds, _, _| {
@@ -800,7 +1184,8 @@ impl Render for Preview {
                     if super::attachments::AttachmentKind::of(key_name, None)
                         == super::attachments::AttachmentKind::Image
                     {
-                        let embedded = EmbeddedImage::from_markdown(attachment, &image.alt);
+                        let embedded =
+                            EmbeddedImage::from_markdown(attachment, key_name, &image.alt);
                         let label = if embedded.alt.is_empty() {
                             tr("preview.attached_image").to_string()
                         } else {
@@ -904,7 +1289,8 @@ impl Render for Preview {
                 return div().into_any_element();
             };
             let part = within(&content_chain("preview"), PartName::new("image"));
-            let image = draw_image(&images, embedded, cx);
+            let key = node.source_range().map_or(0, |range| range.start as u64);
+            let image = draw_attached_image(&images, image_workspace, embedded, key, cx);
             div().themed(&part, cx).child(image).into_any_element()
         })
         .markdown_block_renderer(FILE_NODE, move |node, _, cx| {
@@ -936,21 +1322,27 @@ impl Render for Preview {
                             .selectable(true)
                             .into_any_element()
                         }
-                        ParagraphPart::Image(embedded) => div()
-                            .id(ElementId::NamedInteger(
-                                "paragraph-image".into(),
-                                (key * 64 + index) as u64,
-                            ))
-                            .themed(&image_part, cx)
-                            .role(Role::Image)
-                            .test_support()
-                            .aria_label(if embedded.alt.is_empty() {
-                                tr("preview.attached_image").to_string()
-                            } else {
-                                embedded.alt.clone()
-                            })
-                            .child(draw_image(&mixed_images, embedded, cx))
-                            .into_any_element(),
+                        ParagraphPart::Image(embedded) => {
+                            let img_key = (key * 64 + index) as u64;
+                            div()
+                                .id(ElementId::NamedInteger("paragraph-image".into(), img_key))
+                                .themed(&image_part, cx)
+                                .role(Role::Image)
+                                .test_support()
+                                .aria_label(if embedded.alt.is_empty() {
+                                    tr("preview.attached_image").to_string()
+                                } else {
+                                    embedded.alt.clone()
+                                })
+                                .child(draw_attached_image(
+                                    &mixed_images,
+                                    mixed_image_workspace,
+                                    embedded,
+                                    img_key,
+                                    cx,
+                                ))
+                                .into_any_element()
+                        }
                     }
                 }))
                 .into_any_element()
@@ -1237,5 +1629,88 @@ mod tests {
             super::parse_embed_fragment("./attachments/doc.pdf"),
             (None, None)
         );
+    }
+
+    #[gpui_kit::test]
+    fn attached_image_exposes_download_and_opens_lightbox_with_zoom(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::AppContext as _;
+        use gpui_kit::test::TestWindowExt as _;
+
+        struct StaticImage(super::Rendered);
+        impl super::AttachedImages for StaticImage {
+            fn get(&self, _: crate::shared::model::ItemId) -> super::Rendered {
+                self.0.clone()
+            }
+            fn ready(&self, _: crate::shared::model::ItemId) -> bool {
+                true
+            }
+            fn generation(&self) -> u64 {
+                1
+            }
+            fn busy(&self) -> bool {
+                false
+            }
+        }
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+        });
+
+        let id = crate::shared::model::ItemId([9; 16]);
+        let mut attachments = std::collections::BTreeMap::new();
+        attachments.insert("attachments/diagram.svg".to_owned(), id);
+        let rendered = super::Rendered::from_svg(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80"></svg>"#,
+        );
+
+        let (handle, _) = crate::shared::open_test_window(Default::default(), cx, |_, cx| {
+            cx.new(|cx| {
+                let mut p = Preview::new(
+                    "![Diagram](./attachments/diagram.svg)",
+                    Arc::new(NoRenderer),
+                    cx,
+                )
+                .with_images(Arc::new(StaticImage(rendered)));
+                p.set_attachments(attachments, cx);
+                p
+            })
+        })
+        .expect("open test window");
+
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(
+                window
+                    .try_find(gpui_kit::ElementId::NamedInteger(
+                        "attached-image-download".into(),
+                        0
+                    ))
+                    .is_some(),
+                "attached image should render a download button"
+            );
+            window.click(
+                gpui_kit::ElementId::NamedInteger("attached-image-open".into(), 0),
+                cx,
+            );
+            window.render_frame(cx);
+            assert!(
+                window.try_find("image-lightbox").is_some(),
+                "clicking an attached image should open the lightbox preview"
+            );
+            window.click("lightbox-zoom-in", cx);
+            window.render_frame(cx);
+            assert!(
+                window.try_find("lightbox-reset-icon").is_some(),
+                "zooming in should reveal the reset zoom control"
+            );
+            assert!(
+                window.try_find("lightbox-download").is_some(),
+                "attached image lightbox should include a download button"
+            );
+        })
+        .unwrap();
     }
 }

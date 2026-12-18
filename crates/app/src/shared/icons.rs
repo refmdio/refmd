@@ -99,6 +99,7 @@ app_icons!(
     MessageCircle,
     MessageSquare,
     MessageSquarePlus,
+    Minus,
     NotebookPen,
     Palette,
     PanelLeft,
