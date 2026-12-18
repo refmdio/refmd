@@ -375,3 +375,112 @@ msgstr "%{provider} でサインイン"
 
 msgid "Sign in with GitHub"
 msgstr "GitHub でサインイン"
+
+#: lib/refmd_web/controllers/login_html/password.html.heex:37
+msgid "Forgot your password?"
+msgstr "パスワードをお忘れですか？"
+
+#: lib/refmd_web/controllers/login_controller.ex:82
+msgid "If an account exists for that address, a reset code is on its way."
+msgstr "このメールアドレスのアカウントが存在する場合は、再設定コードを送信しました。"
+
+#: lib/refmd_web/controllers/login_controller.ex:96
+#: lib/refmd_web/controllers/login_html/reset_password.html.heex:3
+msgid "Reset your password"
+msgstr "パスワードを再設定"
+
+#: lib/refmd_web/controllers/login_html/reset_password.html.heex:15
+msgid "Verification code"
+msgstr "確認コード"
+
+#: lib/refmd_web/controllers/login_html/reset_password.html.heex:26
+msgid "New password"
+msgstr "新しいパスワード"
+
+#: lib/refmd_web/controllers/login_html/reset_password.html.heex:36
+msgid "Confirm new password"
+msgstr "新しいパスワード（確認）"
+
+#: lib/refmd_web/controllers/login_html/reset_password.html.heex:42
+msgid "Reset password"
+msgstr "パスワードを再設定"
+
+#: lib/refmd_web/controllers/login_controller.ex:117
+msgid "Your password has been updated."
+msgstr "パスワードを更新しました。"
+
+#: lib/refmd_web/controllers/login_controller.ex:123
+msgid "The password must be at least 12 characters."
+msgstr "パスワードは 12 文字以上にしてください。"
+
+#: lib/refmd_web/controllers/login_controller.ex:130
+msgid "The password confirmation does not match."
+msgstr "確認用パスワードが一致しません。"
+
+#: lib/refmd_web/controllers/auth_controller.ex:118
+msgid "The external account email does not match your signed-in account."
+msgstr "外部アカウントのメールアドレスが、サインイン中のアカウントと一致しません。"
+
+#: lib/refmd_web/controllers/auth_controller.ex:143
+msgid "Could not link the external sign-in provider."
+msgstr "外部サインインプロバイダを連携できませんでした。"
+
+#: lib/refmd_web/controllers/consent_html/ask.html.heex:4
+msgid "Signed in as %{email}."
+msgstr "%{email} としてサインインしています。"
+
+#: lib/refmd_web/controllers/consent_html/ask.html.heex:35
+msgid "Sign in with another account"
+msgstr "別のアカウントでサインイン"
+
+#: lib/refmd_web/controllers/publication_html.ex:88
+msgid "Contents"
+msgstr "目次"
+
+#: lib/refmd_web/controllers/publication_html.ex:153
+msgid "Skip to content"
+msgstr "本文へスキップ"
+
+#: lib/refmd_web/controllers/publication_html.ex:391
+msgid "Updated"
+msgstr "更新日"
+
+#: lib/refmd/accounts/email.ex:79
+msgid "Confirm deleting your RefMD account"
+msgstr "RefMD アカウント削除の確認"
+
+#: lib/refmd/accounts/email.ex:81
+msgid "Your RefMD account deletion confirmation code is %{code}.\n\nIt is valid for 15 minutes. If you did not request account deletion, ignore this email and secure your account.\n"
+msgstr "RefMD アカウント削除の確認コードは %{code} です。\n\n有効期限は 15 分間です。アカウント削除を依頼していない場合は、このメールを無視してアカウントの安全を確保してください。\n"
+
+#: lib/refmd/accounts/email.ex:93
+msgid "Your RefMD account has been deleted"
+msgstr "RefMD アカウントを削除しました"
+
+#: lib/refmd/accounts/email.ex:95
+msgid "Your RefMD account and its personal workspaces have been permanently deleted.\n"
+msgstr "RefMD アカウントと個人ワークスペースは完全に削除されました。\n"
+
+#: lib/refmd/accounts/email.ex:104
+msgid "Reset your RefMD password"
+msgstr "RefMD パスワードの再設定"
+
+#: lib/refmd/accounts/email.ex:106
+msgid "Your RefMD password reset code is %{code}.\n\nIt is valid for 15 minutes. If you did not request a password reset, you can ignore this email.\n"
+msgstr "RefMD のパスワード再設定コードは %{code} です。\n\n有効期限は 15 分間です。パスワード再設定を依頼していない場合は、このメールを無視してください。\n"
+
+#: lib/refmd/accounts/email.ex:118
+msgid "Confirm your new RefMD email address"
+msgstr "新しい RefMD メールアドレスの確認"
+
+#: lib/refmd/accounts/email.ex:120
+msgid "Your RefMD email change confirmation code is %{code}.\n\nEnter it within 15 minutes to update your account email address. If you did not request this, you can ignore this email.\n"
+msgstr "RefMD のメールアドレス変更確認コードは %{code} です。\n\n15 分以内に入力してアカウントのメールアドレスを更新してください。心当たりがない場合は、このメールを無視してください。\n"
+
+#: lib/refmd/accounts/email.ex:132
+msgid "Your RefMD email address was changed"
+msgstr "RefMD のメールアドレスが変更されました"
+
+#: lib/refmd/accounts/email.ex:134
+msgid "The email address on your RefMD account was changed to %{new_email}.\n\nIf you did not make this change, contact your server administrator immediately.\n"
+msgstr "RefMD アカウントのメールアドレスが %{new_email} に変更されました。\n\nこの変更に心当たりがない場合は、直ちにサーバー管理者に連絡してください。\n"

@@ -1,7 +1,9 @@
 <Layouts.app flash={@flash}>
   <.header>{gettext("Allow %{client} to use your account?", client: @client)}</.header>
   <p :if={@email}>
+    <!--email_off-->
     {gettext("Signed in as %{email}.", email: @email)}
+    <!--/email_off-->
   </p>
   <p>
     {gettext(

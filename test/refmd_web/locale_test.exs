@@ -48,4 +48,40 @@ defmodule RefmdWeb.LocaleTest do
 
     assert_email_sent(fn sent -> assert sent.subject == "RefMD のログインコード" end)
   end
+
+  test "email login and password reset pages translate Japanese labels and opt out of Cloudflare email obfuscation" do
+    email = "ada@example.com"
+
+    password_page =
+      build_conn()
+      |> put_req_header("accept-language", "ja")
+      |> get(~p"/login/password?#{%{email: email}}")
+      |> html_response(200)
+
+    assert password_page =~ ~r/<!--email_off-->\s*#{Regex.escape(email)}\s*<!--\/email_off-->/
+    assert password_page =~ "パスワードをお忘れですか？"
+    refute password_page =~ "Forgot your password?"
+
+    code_page =
+      build_conn()
+      |> put_req_header("accept-language", "ja")
+      |> get(~p"/login/code?#{%{email: email}}")
+      |> html_response(200)
+
+    assert code_page =~
+             ~r/<!--email_off-->\s*#{Regex.escape(email)} に送りました。15 分間有効です。\s*<!--\/email_off-->/
+
+    reset_page =
+      build_conn()
+      |> put_req_header("accept-language", "ja")
+      |> get(~p"/login/password/reset?#{%{email: email}}")
+      |> html_response(200)
+
+    assert reset_page =~ ~r/<!--email_off-->\s*#{Regex.escape(email)}\s*<!--\/email_off-->/
+    assert reset_page =~ "パスワードを再設定"
+    assert reset_page =~ "確認コード"
+    assert reset_page =~ "新しいパスワード"
+    assert reset_page =~ "新しいパスワード（確認）"
+    refute reset_page =~ "Verification code"
+  end
 end
