@@ -660,6 +660,7 @@ pub(crate) fn open_image_lightbox(
     window: &mut Window,
     cx: &mut App,
 ) {
+    use super::theme_parts::dialog_part;
     use gpui_kit::component::WindowExt as _;
     let dialog_w = (f32::from(window.viewport_size().width) - 64.0).clamp(360.0, 1028.0);
     let view = cx.new(|cx| ImageLightbox {
@@ -672,7 +673,7 @@ pub(crate) fn open_image_lightbox(
     let focus = view.focus_handle(cx);
     window.open_dialog(
         cx,
-        super::theme_parts::dialog_part(move |dialog, _, _| {
+        dialog_part(move |dialog, _, _| {
             dialog
                 .title(title.clone())
                 .w(px(dialog_w))
