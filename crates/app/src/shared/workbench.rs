@@ -44,7 +44,7 @@ mod widgets;
 pub use route::AppRoute;
 pub use widgets::{
     announcer, clear_session_globals, language_menu, list_row, list_rows, notify, section_heading,
-    segment, segmented,
+    segment, segmented, segmented_tabs,
 };
 
 pub enum WorkbenchEvent {

@@ -58,6 +58,7 @@ struct State {
     unindexed: u64,
     /// The publication the server reports for any document.
     publication: Option<super::manage::PublicationState>,
+    links: super::manage::Links,
     next: u8,
 }
 
@@ -493,7 +494,7 @@ thread_local! {
 
 impl super::manage::Manage for Fake {
     fn share_links(&self, _: ItemId) -> Reply<super::manage::Links> {
-        later(Ok(super::manage::Links::default()))
+        later(Ok(self.state.borrow().links.clone()))
     }
 
     fn can_publish(&self, _: ItemId, _: ItemId) -> Reply<bool> {
@@ -979,4 +980,142 @@ fn quick_open_supports_fzf_syntax_ctrl_navigation_and_live_preview(cx: &mut Test
         assert_eq!(still_active, Some(doc_protocol));
     })
     .unwrap();
+}
+
+#[gpui_kit::test]
+fn share_tabs_and_link_rows_stay_readable_and_switch_pages(cx: &mut TestAppContext) {
+    use gpui_kit::component::ActiveTheme as _;
+    use gpui_kit::component::button::Button;
+    use gpui_kit::component::popover::Popover;
+    use gpui_kit::test::{TestEventExt as _, TestQueryExt as _};
+    use gpui_kit::{
+        Anchor, InteractiveElement as _, ParentElement as _, StatefulInteractiveElement as _,
+        Styled as _, div,
+    };
+
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+    });
+    let (backend, _events) = Fake::new();
+    let (workspace, document) = (ItemId([1; 16]), ItemId([2; 16]));
+    backend.state.borrow_mut().links = super::manage::Links {
+        links: vec![super::manage::LinkItem {
+            link: ItemId([9; 16]),
+            resource: document,
+            level: super::manage::ShareLevel::Edit,
+            has_secret: true,
+            expires: None,
+            guest_limit: None,
+            invitee_name: None,
+        }],
+        can_share: true,
+    };
+    let panel_slot: Rc<
+        RefCell<Option<gpui_kit::Entity<super::panels::sharing::SharingPanel<Fake>>>>,
+    > = Rc::new(RefCell::new(None));
+    let panel_capture = panel_slot.clone();
+    let (handle, _) = crate::shared::open_test_window(window_options(), cx, move |_, cx| {
+        let panel = cx.new(|cx| {
+            super::panels::sharing::SharingPanel::new(backend, workspace, document, cx)
+                .with_renderer(Some(Arc::new(FakeRenderer)))
+        });
+        *panel_capture.borrow_mut() = Some(panel.clone());
+        struct PopoverHost(gpui_kit::Entity<super::panels::sharing::SharingPanel<Fake>>);
+        impl gpui_kit::Render for PopoverHost {
+            fn render(
+                &mut self,
+                _window: &mut gpui_kit::Window,
+                cx: &mut gpui_kit::Context<Self>,
+            ) -> impl gpui_kit::IntoElement {
+                let view = self.0.clone();
+                div()
+                    .size_full()
+                    .bg(cx.theme().background)
+                    .p_4()
+                    .flex()
+                    .justify_end()
+                    .items_start()
+                    .child(
+                        Popover::new("share-popover")
+                            .anchor(Anchor::TopRight)
+                            .trigger(Button::new("share-trigger").label("Share"))
+                            .open(true)
+                            .content(move |_, window, _| {
+                                let height = (window.viewport_size().height * 0.85).max(px(240.));
+                                let width = (window.rem_size() * 26.)
+                                    .min((window.viewport_size().width - px(24.)).max(px(260.)));
+                                gpui_kit::component::v_flex()
+                                    .w(width)
+                                    .max_h(height)
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                            .child(crate::i18n::tr("sharing.page")),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("share-content")
+                                            .flex_1()
+                                            .min_h_0()
+                                            .overflow_y_scroll()
+                                            .child(view.clone()),
+                                    )
+                            }),
+                    )
+            }
+        }
+        cx.new(|_| PopoverHost(panel))
+    })
+    .expect("open test window");
+    cx.run_until_parked();
+    let panel = panel_slot.borrow().clone().expect("panel");
+
+    let (links_tab_center, publish_tab_center) = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let tabs = window.find_all_by_role(gpui_kit::Role::Tab);
+            assert_eq!(tabs.len(), 2, "expected Links and Publish tabs");
+            assert_eq!(
+                tabs[0].label(),
+                Some(crate::i18n::tr("share.tab_links").as_ref())
+            );
+            assert_eq!(
+                tabs[1].label(),
+                Some(crate::i18n::tr("share.publish_section").as_ref())
+            );
+            let b0 = tabs[0].bounds();
+            let b1 = tabs[1].bounds();
+            assert!(b0.size.width > px(100.) && b0.size.height >= px(24.));
+            assert!(b1.size.width > px(100.) && b1.size.height >= px(24.));
+            assert!((b0.size.width - b1.size.width).abs() <= px(2.));
+            (b0.center(), b1.center())
+        })
+        .unwrap();
+
+    // Switch to Publish and back to Links through the segmented tabs.
+    cx.update_window(handle, |_, window, cx| {
+        window.pointer_down(publish_tab_center, gpui_kit::MouseButton::Left, cx);
+        window.pointer_up(publish_tab_center, gpui_kit::MouseButton::Left, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| panel.read(cx).page()),
+        super::panels::sharing::SharePage::Publish
+    );
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.pointer_down(links_tab_center, gpui_kit::MouseButton::Left, cx);
+        window.pointer_up(links_tab_center, gpui_kit::MouseButton::Left, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| panel.read(cx).page()),
+        super::panels::sharing::SharePage::Links
+    );
 }
