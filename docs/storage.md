@@ -74,9 +74,9 @@ displays an `OpenElsewhere` prompt rather than corrupting storage.) Browser
 worker (`priv/static/sw.js`) caches static client assets and deep-link shells
 for offline startup.
 
-The client requests persistent storage when it first stores data, because a
-browser may otherwise evict the origin's data, including device keys and unsent
-changes. If the request is denied, the client tells the user what may be lost.
+The client silently requests persistent storage when it first stores data,
+because a browser may otherwise evict the origin's data, including device keys
+and unsent changes.
 
 ## 4. Contents
 

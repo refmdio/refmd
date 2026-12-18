@@ -959,7 +959,7 @@ impl WebShell {
             backend.report(msg);
         }
         cx.notify();
-        self.keep_storage(window, cx);
+        self.keep_storage(cx);
     }
 
     /// Opens a share link directly inside the shared `Workbench`, using
@@ -1012,21 +1012,17 @@ impl WebShell {
             backend.report(msg);
         }
         cx.notify();
-        self.keep_storage(window, cx);
+        self.keep_storage(cx);
     }
 
-    /// Asks the browser to keep this origin's storage, once per page, and
-    /// tells the user what may be lost if it does not.
-    fn keep_storage(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Silently asks the browser to persist this origin's storage once per page.
+    fn keep_storage(&mut self, cx: &mut Context<Self>) {
         if self.persistence_requested {
             return;
         }
         self.persistence_requested = true;
-        self._tasks.push(cx.spawn_in(window, async move |_, cx| {
-            if bridge::request_persistence().await == Some(false) {
-                cx.update(|window, cx| window.push_notification(tr("web.storage_hint"), cx))
-                    .ok();
-            }
+        self._tasks.push(cx.spawn(async move |_, _| {
+            let _ = bridge::request_persistence().await;
         }));
     }
 
