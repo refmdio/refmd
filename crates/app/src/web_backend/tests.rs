@@ -2393,3 +2393,72 @@ fn deferred_plugin_state_hides_grants_prompt_until_restored(cx: &mut gpui_kit::T
     })
     .unwrap();
 }
+
+#[gpui_kit::test]
+fn web_images_retries_in_flight_missing_attachment_when_sync_arrives(cx: &mut TestAppContext) {
+    use crate::shared::preview::{AttachedImages as _, Rendered};
+    use futures::channel::oneshot;
+    use futures::future::LocalBoxFuture;
+
+    struct StagedTransport {
+        first_tx: RefCell<Option<oneshot::Sender<Result<Answer, String>>>>,
+        calls: RefCell<usize>,
+    }
+
+    impl Transport for StagedTransport {
+        fn call(&self, call: Call) -> LocalBoxFuture<'static, Result<Answer, String>> {
+            match call {
+                Call::Attachment { .. } => {
+                    let mut n = self.calls.borrow_mut();
+                    *n += 1;
+                    if *n == 1 {
+                        let (tx, rx) = oneshot::channel();
+                        *self.first_tx.borrow_mut() = Some(tx);
+                        Box::pin(async move { rx.await.map_err(|_| "canceled".to_owned())? })
+                    } else {
+                        let svg =
+                            br#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"></svg>"#;
+                        Box::pin(futures::future::ready(Ok(Answer::Attachment {
+                            data: Some(refmd_web_api::encode_bytes(svg)),
+                        })))
+                    }
+                }
+                _ => Box::pin(futures::future::ready(Ok(Answer::Done))),
+            }
+        }
+    }
+
+    let transport = Rc::new(StagedTransport {
+        first_tx: RefCell::new(None),
+        calls: RefCell::new(0),
+    });
+    let backend = Rc::new(WebBackend::new(transport.clone(), "test", Status::Online));
+    let workspace = ItemId([3; 16]);
+    let attachment = ItemId([7; 16]);
+    let images = cx.update(|cx| backend.images_of(workspace, cx));
+
+    // 1) Initial fetch starts while AttachmentManifestV2 has not arrived yet.
+    assert!(matches!(images.get(attachment), Rendered::Pending));
+    cx.run_until_parked();
+    assert_eq!(*transport.calls.borrow(), 1);
+
+    // 2) AttachmentManifestV2 arrives WHILE the first Call::Attachment is still in flight.
+    backend.invalidate_failed_images(workspace);
+
+    // 3) Stale first Call::Attachment resolves with None; WebImages must NOT
+    //    cache Failed and must automatically retry and load the SVG.
+    transport
+        .first_tx
+        .borrow_mut()
+        .take()
+        .unwrap()
+        .send(Ok(Answer::Attachment { data: None }))
+        .unwrap();
+    cx.run_until_parked();
+
+    assert_eq!(*transport.calls.borrow(), 2);
+    assert!(
+        images.ready(attachment),
+        "in-flight missing attachment must retry and render once sync invalidation arrived"
+    );
+}

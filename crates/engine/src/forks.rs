@@ -221,7 +221,16 @@ impl Engine {
         if self.holds(scope)? {
             return Ok(Vec::new());
         }
-        Ok(crate::outbox::pending(self.store().connection(), scope)?)
+        let mut queued = crate::outbox::pending(self.store().connection(), scope)?;
+        // Within a workspace outbox, deliver attachment manifests ahead of
+        // document update batches so collaborators already hold the manifest
+        // (and its uploaded chunks) before receiving the Markdown link that
+        // references it, while keeping all control/key submissions strictly
+        // ahead of both.
+        if matches!(scope, Scope::Workspace(_)) && queued.len() > 1 {
+            queued.sort_by_key(workspace_outbox_tier);
+        }
+        Ok(queued)
     }
 
     /// Whether what this device sends in `scope` waits for a fork to be
@@ -281,6 +290,36 @@ impl Engine {
             .map(|_| Evidence::SecondRecord {
                 sequence: record.tbs.sequence,
             }))
+    }
+}
+
+fn workspace_outbox_tier(item: &crate::outbox::Queued) -> u8 {
+    use refmd_protocol::sync::ObjectType;
+    let mut has_manifest = false;
+    let mut all_content = !item.submission.objects.is_empty();
+    for object in &item.submission.objects {
+        match object.object_type {
+            ObjectType::AttachmentManifest | ObjectType::AttachmentManifestV2 => {
+                has_manifest = true;
+            }
+            ObjectType::UpdateBatch
+            | ObjectType::UpdateBatchV2
+            | ObjectType::Snapshot
+            | ObjectType::SnapshotV2
+            | ObjectType::CommentEvent
+            | ObjectType::CommentEventV2 => {}
+            _ => {
+                all_content = false;
+                break;
+            }
+        }
+    }
+    if !all_content {
+        0
+    } else if has_manifest {
+        1
+    } else {
+        2
     }
 }
 

@@ -407,15 +407,18 @@ impl<T: Transport> WebBackend<T> {
         let images = std::sync::Arc::new(WebImages {
             cache: std::sync::Mutex::default(),
             generation: std::sync::atomic::AtomicU64::new(0),
+            invalidation_epoch: std::sync::atomic::AtomicU64::new(0),
             loading: std::sync::atomic::AtomicUsize::new(0),
             jobs,
+            watchers: std::sync::Mutex::default(),
         });
         let (this, loaded) = (Rc::downgrade(self), images.clone());
-        cx.spawn(async move |_| {
+        cx.spawn(async move |cx| {
             while let Some(attachment) = queued.next().await {
                 let Some(backend) = this.upgrade() else {
                     break;
                 };
+                let start_epoch = loaded.invalidation_epoch();
                 let call = Call::Attachment {
                     workspace: workspace.encode(),
                     attachment: attachment.encode(),
@@ -437,7 +440,25 @@ impl<T: Transport> WebBackend<T> {
                     }
                     Err(error) => Rendered::Failed(error),
                 };
+                if matches!(rendered, Rendered::Failed(_))
+                    && loaded.invalidation_epoch() != start_epoch
+                {
+                    // A sync Changed event arrived while this fetch was in
+                    // flight (e.g. AttachmentManifestV2 landed after the worker
+                    // queried missing_chunks); retry immediately instead of
+                    // caching a stale failure.
+                    loaded.requeue_in_flight(attachment);
+                    continue;
+                }
                 loaded.finished(attachment, rendered);
+                let watchers = loaded.watchers();
+                if !watchers.is_empty() {
+                    cx.update(|cx| {
+                        for watcher in watchers {
+                            cx.notify(watcher);
+                        }
+                    });
+                }
             }
         })
         .detach();
@@ -460,11 +481,29 @@ use crate::shared::preview::Rendered;
 pub struct WebImages {
     cache: std::sync::Mutex<std::collections::HashMap<ItemId, Rendered>>,
     generation: std::sync::atomic::AtomicU64,
+    invalidation_epoch: std::sync::atomic::AtomicU64,
     loading: std::sync::atomic::AtomicUsize,
     jobs: mpsc::UnboundedSender<ItemId>,
+    watchers: std::sync::Mutex<Vec<gpui_kit::EntityId>>,
 }
 
 impl WebImages {
+    fn invalidation_epoch(&self) -> u64 {
+        self.invalidation_epoch
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn watchers(&self) -> Vec<gpui_kit::EntityId> {
+        self.watchers
+            .lock()
+            .map(|watchers| watchers.clone())
+            .unwrap_or_default()
+    }
+
+    fn requeue_in_flight(&self, attachment: ItemId) {
+        let _ = self.jobs.unbounded_send(attachment);
+    }
+
     fn finished(&self, attachment: ItemId, rendered: Rendered) {
         use std::sync::atomic::Ordering;
         if let Ok(mut cache) = self.cache.lock() {
@@ -476,6 +515,7 @@ impl WebImages {
 
     fn invalidate_failed(&self) {
         use std::sync::atomic::Ordering;
+        self.invalidation_epoch.fetch_add(1, Ordering::Relaxed);
         let removed = if let Ok(mut cache) = self.cache.lock() {
             let before = cache.len();
             cache.retain(|_, rendered| !matches!(rendered, Rendered::Failed(_)));
@@ -502,6 +542,14 @@ impl crate::shared::preview::AttachedImages for WebImages {
         self.loading.fetch_add(1, Ordering::Relaxed);
         let _ = self.jobs.unbounded_send(attachment);
         Rendered::Pending
+    }
+
+    fn watch(&self, view: gpui_kit::EntityId) {
+        if let Ok(mut watchers) = self.watchers.lock()
+            && !watchers.contains(&view)
+        {
+            watchers.push(view);
+        }
     }
 
     fn invalidate_failed(&self) {

@@ -280,6 +280,7 @@ pub struct AttachedFiles {
     /// Text previews the user expanded.
     expanded: Mutex<HashSet<ItemId>>,
     generation: AtomicU64,
+    invalidation_epoch: AtomicU64,
     loading: AtomicUsize,
     jobs: mpsc::UnboundedSender<(ItemId, bool)>,
     /// The views that draw these files, drawn again when one loads.
@@ -295,6 +296,7 @@ impl AttachedFiles {
             cache: Mutex::default(),
             expanded: Mutex::default(),
             generation: AtomicU64::new(0),
+            invalidation_epoch: AtomicU64::new(0),
             loading: AtomicUsize::new(0),
             jobs,
             watchers: Mutex::default(),
@@ -302,6 +304,12 @@ impl AttachedFiles {
         let loaded = Arc::downgrade(&files);
         cx.spawn(async move |cx| {
             while let Some((attachment, text)) = queued.next().await {
+                let Some(start_epoch) = loaded
+                    .upgrade()
+                    .map(|f| f.invalidation_epoch.load(Ordering::Relaxed))
+                else {
+                    break;
+                };
                 let status = source.status(workspace, attachment).await.ok().flatten();
                 // Only small text files are fetched for their preview; other
                 // files wait until the user saves or opens them.
@@ -322,6 +330,12 @@ impl AttachedFiles {
                 let Some(files) = loaded.upgrade() else {
                     break;
                 };
+                if status.is_none()
+                    && files.invalidation_epoch.load(Ordering::Relaxed) != start_epoch
+                {
+                    let _ = files.jobs.unbounded_send((attachment, text));
+                    continue;
+                }
                 files.finished(
                     attachment,
                     FileState::Ready {
@@ -385,6 +399,7 @@ impl AttachedFiles {
     /// Clears cached missing entries (`status: None`) so files whose
     /// attachment manifests just arrived from sync are queried again.
     pub fn invalidate_missing(&self, cx: &mut App) -> bool {
+        self.invalidation_epoch.fetch_add(1, Ordering::Relaxed);
         let removed = if let Ok(mut cache) = self.cache.lock() {
             let before = cache.len();
             cache.retain(|_, state| !matches!(state, FileState::Ready { status: None, .. }));

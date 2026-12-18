@@ -382,6 +382,7 @@ pub struct AttachmentImages {
     workspace: refmd_engine::Id,
     cache: Arc<Mutex<HashMap<refmd_engine::Id, Rendered>>>,
     generation: Arc<AtomicU64>,
+    invalidation_epoch: Arc<AtomicU64>,
 }
 
 impl AttachmentImages {
@@ -396,6 +397,7 @@ impl AttachmentImages {
             workspace,
             cache: Arc::default(),
             generation: Arc::new(AtomicU64::new(0)),
+            invalidation_epoch: Arc::new(AtomicU64::new(0)),
         }
     }
 
@@ -437,15 +439,24 @@ impl AttachmentImages {
         let _ = std::thread::Builder::new()
             .name("refmd-attachment".into())
             .spawn(move || {
-                let fetched = refmd_engine::session::run_blocking(
-                    api.fetch_attachment(workspace, attachment),
-                );
-                let image = match fetched {
-                    Ok(Ok(())) => images.load(attachment).unwrap_or_else(|| {
-                        Rendered::Failed(tr("preview.attachment_unreadable").into())
-                    }),
-                    Ok(Err(error)) => Rendered::Failed(error.to_string()),
-                    Err(error) => Rendered::Failed(error.to_string()),
+                let image = loop {
+                    let start_epoch = images.invalidation_epoch.load(Ordering::Relaxed);
+                    let fetched = refmd_engine::session::run_blocking(
+                        api.fetch_attachment(workspace, attachment),
+                    );
+                    let candidate = match fetched {
+                        Ok(Ok(())) => images.load(attachment).unwrap_or_else(|| {
+                            Rendered::Failed(tr("preview.attachment_unreadable").into())
+                        }),
+                        Ok(Err(error)) => Rendered::Failed(error.to_string()),
+                        Err(error) => Rendered::Failed(error.to_string()),
+                    };
+                    if matches!(candidate, Rendered::Failed(_))
+                        && images.invalidation_epoch.load(Ordering::Relaxed) != start_epoch
+                    {
+                        continue;
+                    }
+                    break candidate;
                 };
                 if let Ok(mut cache) = images.cache.lock() {
                     cache.insert(attachment, image);
@@ -458,6 +469,7 @@ impl AttachmentImages {
     /// Clears cached failed image lookups so attachments whose chunks or
     /// manifests just arrived from sync are fetched again.
     fn invalidate_failed(&self) {
+        self.invalidation_epoch.fetch_add(1, Ordering::Relaxed);
         let removed = if let Ok(mut cache) = self.cache.lock() {
             let before = cache.len();
             cache.retain(|_, rendered| !matches!(rendered, Rendered::Failed(_)));

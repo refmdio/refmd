@@ -131,6 +131,8 @@ pub trait BlockRenderer: Send + Sync + 'static {
 pub trait AttachedImages: Send + Sync + 'static {
     /// The image of an attachment, starting to load it if needed.
     fn get(&self, attachment: ItemId) -> Rendered;
+    /// Registers `view` to be notified when an image finishes loading.
+    fn watch(&self, _view: EntityId) {}
     /// Clears cached failed lookups so attachments whose chunks or manifests
     /// just arrived from sync are fetched again.
     fn invalidate_failed(&self) {}
@@ -1063,6 +1065,7 @@ impl Preview {
         for viewer in viewers {
             viewer.update(cx, |view, cx| view.reopen(cx));
         }
+        self.poll(cx);
         cx.notify();
     }
 
@@ -1175,6 +1178,9 @@ impl Render for Preview {
         let renderer = self.renderer.clone();
         let parser = self.renderer.clone();
         let images = self.images.clone();
+        if let Some(images) = &images {
+            images.watch(cx.entity_id());
+        }
         let mixed_images = self.images.clone();
         let files = self.files.clone();
         // Blocks are drawn with the theme in use, and again when it changes.

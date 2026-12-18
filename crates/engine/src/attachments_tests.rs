@@ -376,3 +376,49 @@ fn ingesting_attachment_manifest_reports_document_change() {
         "Bob must see the attachment status immediately after syncing the manifest"
     );
 }
+
+#[test]
+fn sendable_delivers_attachment_manifest_before_update_batches() {
+    use refmd_protocol::sync::ObjectType;
+
+    let mut server = LocalServer::default();
+    let mut alice = engine();
+    alice.create_account(1).unwrap();
+    server.sync(&mut alice).unwrap();
+    let workspace = alice.create_workspace("Notes", 2).unwrap();
+    server.sync(&mut alice).unwrap();
+    let plan = alice
+        .create_document(workspace, "Plan", KIND_MARKDOWN, None, 3)
+        .unwrap();
+    server.sync(&mut alice).unwrap();
+
+    let (attachment, path) = alice
+        .add_named_attachment(workspace, plan, "photo.png", b"\x89PNGdata", 4)
+        .unwrap();
+    alice
+        .set_document_text(workspace, plan, &format!("![photo]({path})"), 5)
+        .unwrap();
+    for chunk in alice.pending_chunks().unwrap() {
+        alice
+            .chunk_uploaded(workspace, attachment, chunk.index, 6)
+            .unwrap();
+    }
+
+    let queued = alice.sendable(crate::Scope::Workspace(workspace)).unwrap();
+    let types: Vec<ObjectType> = queued
+        .iter()
+        .flat_map(|q| q.submission.objects.iter().map(|o| o.object_type))
+        .collect();
+    let manifest_pos = types
+        .iter()
+        .position(|t| *t == ObjectType::AttachmentManifestV2)
+        .expect("AttachmentManifestV2 must be queued");
+    let first_update_pos = types
+        .iter()
+        .position(|t| *t == ObjectType::UpdateBatchV2)
+        .expect("UpdateBatchV2 must be queued");
+    assert!(
+        manifest_pos < first_update_pos,
+        "AttachmentManifestV2 must be submitted before UpdateBatchV2: {types:?}"
+    );
+}
