@@ -240,6 +240,12 @@ impl Hooks for Backend {
         }
     }
 
+    fn retry_markdown_attachments(view: &AnyView, cx: &mut App) {
+        if let Ok(preview) = view.clone().downcast::<Preview>() {
+            preview.update(cx, |preview, cx| preview.retry_missing_attachments(cx));
+        }
+    }
+
     fn set_markdown_document(view: &AnyView, document: ItemId, cx: &mut App) {
         if let Ok(preview) = view.clone().downcast::<Preview>() {
             preview.update(cx, |preview, cx| preview.set_document(document, cx));

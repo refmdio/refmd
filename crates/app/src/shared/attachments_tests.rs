@@ -279,6 +279,12 @@ mod workbench {
             }
         }
 
+        fn retry_markdown_attachments(view: &AnyView, cx: &mut gpui_kit::App) {
+            if let Ok(preview) = view.clone().downcast::<Preview>() {
+                preview.update(cx, |preview, cx| preview.retry_missing_attachments(cx));
+            }
+        }
+
         fn attachment_source(_: &Rc<Self>) -> Option<Rc<dyn AttachmentSource>> {
             Some(Rc::new(Source))
         }
@@ -467,5 +473,69 @@ mod workbench {
         });
         step(cx, handle, |window, cx| window.click("ok", cx));
         assert!(done().is_empty());
+    }
+
+    #[gpui_kit::test]
+    fn attached_files_invalidate_missing_retries_once_manifest_arrives(cx: &mut TestAppContext) {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        use super::super::{EmbeddedFile, FileState, TextPreview};
+
+        struct DelayedSource(Arc<AtomicBool>);
+        impl AttachmentSource for DelayedSource {
+            fn status(&self, _: ItemId, _: ItemId) -> Reply<Option<AttachmentStatus>> {
+                let ready = self.0.load(Ordering::Relaxed);
+                Box::pin(ready_reply(Ok(ready.then_some(AttachmentStatus {
+                    chunks: 1,
+                    held: 1,
+                    size: Some(5),
+                }))))
+            }
+
+            fn data(&self, _: ItemId, _: ItemId) -> Reply<Option<Vec<u8>>> {
+                let ready = self.0.load(Ordering::Relaxed);
+                Box::pin(ready_reply(Ok(ready.then(|| b"hello".to_vec()))))
+            }
+        }
+
+        fn ready_reply<T>(v: T) -> std::future::Ready<T> {
+            std::future::ready(v)
+        }
+
+        let arrived = Arc::new(AtomicBool::new(false));
+        let files = cx.update(|cx| {
+            AttachedFiles::new(Rc::new(DelayedSource(arrived.clone())), WORKSPACE, cx)
+        });
+        let file = EmbeddedFile {
+            attachment: ItemId([4; 16]),
+            name: "late.txt".into(),
+        };
+
+        assert_eq!(files.get(&file), FileState::Loading);
+        cx.run_until_parked();
+        assert_eq!(
+            files.get(&file),
+            FileState::Ready {
+                status: None,
+                text: None,
+            }
+        );
+
+        // Once the manifest arrives, invalidating missing entries retries cleanly.
+        arrived.store(true, Ordering::Relaxed);
+        assert!(cx.update(|cx| files.invalidate_missing(cx)));
+        assert_eq!(files.get(&file), FileState::Loading);
+        cx.run_until_parked();
+        assert_eq!(
+            files.get(&file),
+            FileState::Ready {
+                status: Some(AttachmentStatus {
+                    chunks: 1,
+                    held: 1,
+                    size: Some(5),
+                }),
+                text: Some(TextPreview::Text("hello".into())),
+            }
+        );
     }
 }

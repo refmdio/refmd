@@ -192,6 +192,10 @@ pub trait Hooks:
     ) {
     }
 
+    /// Retries any attachments that failed or were missing before their chunks
+    /// or manifests arrived from sync for a view from [`Hooks::markdown_view`].
+    fn retry_markdown_attachments(_view: &AnyView, _cx: &mut App) {}
+
     /// Sets the active document identifier for a view from [`Hooks::markdown_view`],
     /// enabling inline attachment viewers for embedded non-image attachments.
     fn set_markdown_document(_view: &AnyView, _document: ItemId, _cx: &mut App) {}

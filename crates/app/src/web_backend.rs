@@ -444,6 +444,13 @@ impl<T: Transport> WebBackend<T> {
         self.images.borrow_mut().insert(workspace, images.clone());
         images
     }
+    /// Clears cached failed image loads for `workspace` so newly synced
+    /// attachments are fetched again.
+    pub(crate) fn invalidate_failed_images(&self, workspace: ItemId) {
+        if let Some(images) = self.images.borrow().get(&workspace) {
+            images.invalidate_failed();
+        }
+    }
 }
 
 use crate::shared::preview::Rendered;
@@ -466,6 +473,20 @@ impl WebImages {
         self.loading.fetch_sub(1, Ordering::Relaxed);
         self.generation.fetch_add(1, Ordering::Relaxed);
     }
+
+    fn invalidate_failed(&self) {
+        use std::sync::atomic::Ordering;
+        let removed = if let Ok(mut cache) = self.cache.lock() {
+            let before = cache.len();
+            cache.retain(|_, rendered| !matches!(rendered, Rendered::Failed(_)));
+            cache.len() != before
+        } else {
+            false
+        };
+        if removed {
+            self.generation.fetch_add(1, Ordering::Relaxed);
+        }
+    }
 }
 
 impl crate::shared::preview::AttachedImages for WebImages {
@@ -481,6 +502,10 @@ impl crate::shared::preview::AttachedImages for WebImages {
         self.loading.fetch_add(1, Ordering::Relaxed);
         let _ = self.jobs.unbounded_send(attachment);
         Rendered::Pending
+    }
+
+    fn invalidate_failed(&self) {
+        WebImages::invalidate_failed(self);
     }
 
     #[cfg(test)]

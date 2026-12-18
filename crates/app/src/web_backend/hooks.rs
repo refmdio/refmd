@@ -150,6 +150,12 @@ impl<T: Transport> Hooks for WebBackend<T> {
         }
     }
 
+    fn retry_markdown_attachments(view: &gpui_kit::AnyView, cx: &mut gpui_kit::App) {
+        if let Ok(preview) = view.clone().downcast::<crate::shared::preview::Preview>() {
+            preview.update(cx, |preview, cx| preview.retry_missing_attachments(cx));
+        }
+    }
+
     fn set_markdown_document(view: &gpui_kit::AnyView, document: ItemId, cx: &mut gpui_kit::App) {
         if let Ok(preview) = view.clone().downcast::<crate::shared::preview::Preview>() {
             preview.update(cx, |preview, cx| preview.set_document(document, cx));
@@ -389,6 +395,19 @@ impl<T: Transport> Hooks for WebBackend<T> {
         _: &mut gpui_kit::Window,
         cx: &mut gpui_kit::Context<Workbench<Self>>,
     ) {
+        if let BackendEvent::Changed {
+            workspaces,
+            documents,
+            ..
+        } = event
+        {
+            for workspace in workspaces {
+                workbench.backend().invalidate_failed_images(*workspace);
+            }
+            for (workspace, _) in documents {
+                workbench.backend().invalidate_failed_images(*workspace);
+            }
+        }
         if workbench.is_guest() {
             return;
         }

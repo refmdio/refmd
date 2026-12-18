@@ -382,6 +382,27 @@ impl AttachedFiles {
         FileState::Loading
     }
 
+    /// Clears cached missing entries (`status: None`) so files whose
+    /// attachment manifests just arrived from sync are queried again.
+    pub fn invalidate_missing(&self, cx: &mut App) -> bool {
+        let removed = if let Ok(mut cache) = self.cache.lock() {
+            let before = cache.len();
+            cache.retain(|_, state| !matches!(state, FileState::Ready { status: None, .. }));
+            cache.len() != before
+        } else {
+            false
+        };
+        if removed {
+            self.generation.fetch_add(1, Ordering::Relaxed);
+            if let Ok(watchers) = self.watchers.lock() {
+                for watcher in watchers.iter().copied() {
+                    cx.notify(watcher);
+                }
+            }
+        }
+        removed
+    }
+
     /// Increases whenever a file finishes loading or a preview expands.
     pub fn generation(&self) -> u64 {
         self.generation.load(Ordering::Relaxed)

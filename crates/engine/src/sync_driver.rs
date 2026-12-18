@@ -151,12 +151,18 @@ pub(crate) async fn join_workspace<H: SyncHost>(
     }
 }
 
-/// Sends the outbox of every scope that has one, joining scopes first, then
-/// settled invitations, attachment chunks, and requests about resources.
+/// Sends pending attachment chunks for already-synced workspaces first so
+/// manifests and chunks reach the server alongside document updates, then
+/// flushes outboxes, settled invitations, any remaining chunks (e.g. for newly
+/// created workspaces), and requests about resources.
 pub(crate) async fn flush_all<H: SyncHost>(
     host: &H,
     joined: &mut BTreeMap<Scope, H::Channel>,
 ) -> Result<(), H::Error> {
+    // Upload chunks for workspaces that already exist on the server before
+    // flushing document updates, so attachment chunks and manifests are ready
+    // as soon as collaborators receive the Markdown link.
+    upload_chunks(host, joined, true).await?;
     let scopes = host.with_engine(|engine| engine.scopes_with_outbox())?;
     for scope in scopes {
         if let Scope::Workspace(workspace) = scope {
@@ -165,7 +171,7 @@ pub(crate) async fn flush_all<H: SyncHost>(
         flush_scope(host, joined, scope).await?;
     }
     flush_dismissals(host, joined).await?;
-    upload_chunks(host, joined).await?;
+    upload_chunks(host, joined, false).await?;
     // Requests about resources follow the changes they describe.
     let requests = host.with_engine(|engine| engine.pending_requests())?;
     for request in requests {
@@ -481,11 +487,28 @@ async fn accepted_invitation<H: SyncHost>(
 }
 
 /// Uploads the chunks of new attachments, then sends their manifests.
+///
+/// When `only_synced_workspaces` is `true`, only chunks belonging to workspaces
+/// that already exist on the server (`cursor > 0`) are uploaded and manifests
+/// are left in the outbox for the caller's immediately following outbox flush.
 async fn upload_chunks<H: SyncHost>(
     host: &H,
-    joined: &BTreeMap<Scope, H::Channel>,
+    joined: &mut BTreeMap<Scope, H::Channel>,
+    only_synced_workspaces: bool,
 ) -> Result<(), H::Error> {
-    let chunks = host.with_engine(|engine| engine.pending_chunks())?;
+    let chunks = host.with_engine(|engine| {
+        let pending = engine.pending_chunks()?;
+        if !only_synced_workspaces {
+            return Ok(pending);
+        }
+        let mut ready = Vec::with_capacity(pending.len());
+        for chunk in pending {
+            if engine.cursor(Scope::Workspace(chunk.workspace))? > 0 {
+                ready.push(chunk);
+            }
+        }
+        Ok(ready)
+    })?;
     if chunks.is_empty() {
         return Ok(());
     }
@@ -498,8 +521,11 @@ async fn upload_chunks<H: SyncHost>(
         })?;
         manifests.insert(chunk.workspace);
     }
-    for workspace in manifests {
-        flush_scope(host, joined, Scope::Workspace(workspace)).await?;
+    if !only_synced_workspaces {
+        for workspace in manifests {
+            join_workspace(host, joined, workspace).await;
+            flush_scope(host, joined, Scope::Workspace(workspace)).await?;
+        }
     }
     Ok(())
 }

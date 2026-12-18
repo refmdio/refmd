@@ -314,3 +314,65 @@ fn delete_attachment_and_gc_reclaim_unreferenced_chunks() {
         0
     );
 }
+
+#[test]
+fn ingesting_attachment_manifest_reports_document_change() {
+    let mut server = LocalServer::default();
+    let mut alice = engine();
+    alice.create_account(1).unwrap();
+    server.sync(&mut alice).unwrap();
+    let workspace = alice.create_workspace("Notes", 2).unwrap();
+    server.sync(&mut alice).unwrap();
+
+    let mut bob = engine();
+    let bob_created = bob.create_account(1).unwrap();
+    server.sync(&mut bob).unwrap();
+    for record in &server.account_records(bob_created.account) {
+        alice
+            .add_account_record(bob_created.account, record)
+            .unwrap();
+    }
+    let bob_log = alice.account_log(&bob_created.account).unwrap().clone();
+    let role = alice
+        .roles(workspace)
+        .unwrap()
+        .into_iter()
+        .find(|(_, name, _)| name == "Editor")
+        .unwrap()
+        .0;
+    alice.add_member(workspace, &bob_log, role, 3).unwrap();
+    server.sync(&mut alice).unwrap();
+    server.sync(&mut bob).unwrap();
+
+    let plan = alice
+        .create_document(workspace, "Plan", KIND_MARKDOWN, None, 4)
+        .unwrap();
+    let (attachment, path) = alice
+        .add_named_attachment(workspace, plan, "photo.png", b"\x89PNGdata", 5)
+        .unwrap();
+    alice
+        .set_document_text(workspace, plan, &format!("![photo]({path})"), 6)
+        .unwrap();
+    // Simulate the document link syncing BEFORE chunks/manifest finish uploading.
+    server.sync(&mut alice).unwrap();
+    server.sync(&mut bob).unwrap();
+    assert!(
+        bob.attachment_status(workspace, attachment)
+            .unwrap()
+            .is_none()
+    );
+
+    // Now Alice finishes uploading chunks and submits the AttachmentManifestV2.
+    upload(&mut alice, &mut server, workspace, 7);
+    let changes = server.sync(&mut bob).unwrap();
+    assert!(
+        changes.documents.contains(&(workspace, plan)),
+        "ingesting AttachmentManifestV2 must notify the document's listeners: {changes:?}"
+    );
+    assert!(
+        bob.attachment_status(workspace, attachment)
+            .unwrap()
+            .is_some(),
+        "Bob must see the attachment status immediately after syncing the manifest"
+    );
+}

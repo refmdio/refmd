@@ -455,6 +455,21 @@ impl AttachmentImages {
         Rendered::Pending
     }
 
+    /// Clears cached failed image lookups so attachments whose chunks or
+    /// manifests just arrived from sync are fetched again.
+    fn invalidate_failed(&self) {
+        let removed = if let Ok(mut cache) = self.cache.lock() {
+            let before = cache.len();
+            cache.retain(|_, rendered| !matches!(rendered, Rendered::Failed(_)));
+            cache.len() != before
+        } else {
+            false
+        };
+        if removed {
+            self.generation.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
     /// The image from the attachment's local chunks, once they are all here.
     fn load(&self, attachment: refmd_engine::Id) -> Option<Rendered> {
         let data = self
@@ -501,6 +516,10 @@ impl BlockRenderer for Renderers {
 impl AttachedImages for AttachmentImages {
     fn get(&self, attachment: ItemId) -> Rendered {
         AttachmentImages::get(self, attachment.into())
+    }
+
+    fn invalidate_failed(&self) {
+        AttachmentImages::invalidate_failed(self);
     }
 
     #[cfg(test)]

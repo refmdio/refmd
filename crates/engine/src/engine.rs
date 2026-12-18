@@ -1178,6 +1178,22 @@ impl Engine {
                     Read::NeedsKey => return Ok(Unread::NeedsKey),
                 }
             }
+            Ok(AnyObject::AttachmentManifest(manifest)) => {
+                changes
+                    .documents
+                    .insert((workspace, manifest.tbs.header.resource));
+            }
+            Ok(AnyObject::AttachmentManifestV2(manifest)) => {
+                self.check_stale_branch_on_ingest(
+                    workspace,
+                    &manifest.tbs.header.signer.authorization,
+                    0,
+                    changes,
+                )?;
+                changes
+                    .documents
+                    .insert((workspace, manifest.tbs.header.resource));
+            }
             Ok(AnyObject::ResourceTrashEvent(event)) => {
                 self.check_stale_branch_on_ingest(
                     workspace,

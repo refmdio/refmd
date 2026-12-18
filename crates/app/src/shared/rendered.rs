@@ -552,6 +552,30 @@ impl<B: Hooks> RenderedEditor<B> {
     /// Loads this document's relative attachment map (`attachments/<name>` -> id)
     /// and forwards it to all mounted preview blocks.
     fn refresh_attachments(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.refresh_attachments_inner(false, window, cx);
+    }
+
+    /// Refreshes this document's attachment map and retries any embedded images
+    /// or files that previously failed/missed before their manifests synced.
+    pub(crate) fn refresh_attachments_and_retry(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.refresh_attachments_inner(true, window, cx);
+    }
+
+    fn refresh_attachments_inner(
+        &mut self,
+        retry_existing: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if retry_existing {
+            for view in self.views.values() {
+                B::retry_markdown_attachments(view, cx);
+            }
+        }
         let (workspace, resource) = {
             let ed = self.editor.read(cx);
             (ed.workspace(), ed.resource())
@@ -562,12 +586,20 @@ impl<B: Hooks> RenderedEditor<B> {
                 return;
             };
             this.update(cx, |this, cx| {
-                if this.attachments != map {
+                let changed = this.attachments != map;
+                if changed {
                     this.attachments = map.clone();
                     for view in this.views.values() {
                         B::set_markdown_document(view, resource, cx);
                         B::set_markdown_attachments(view, map.clone(), cx);
                     }
+                }
+                if retry_existing {
+                    for view in this.views.values() {
+                        B::retry_markdown_attachments(view, cx);
+                    }
+                }
+                if changed || retry_existing {
                     cx.notify();
                 }
             })
@@ -1231,7 +1263,7 @@ impl<B: Hooks> RenderedEditor<B> {
                 }
             }
         }
-        if super::preview::embeds_attachment(&self.text) {
+        if self.text.contains("attachments/") {
             self.refresh_attachments(window, cx);
         }
         if let Some((mapped_start, mapped_caret)) = mapped {

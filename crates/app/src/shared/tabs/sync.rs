@@ -64,27 +64,36 @@ impl<B: Hooks> Workbench<B> {
         }
         // The views of documents of plugin-defined types show their data
         // as it is now.
-        let views: Vec<Entity<crate::shared::plugins::view::PluginView>> = self
+        let views: Vec<(TabKey, Entity<crate::shared::plugins::view::PluginView>)> = self
             .editing
             .open
             .iter()
             .filter(|(key, _)| documents.contains(&(key.1, key.2)))
-            .filter_map(|(_, open)| open.view.clone())
+            .filter_map(|(key, open)| open.view.clone().map(|view| (*key, view)))
             .collect();
-        for view in views {
+        for (key, view) in views {
             view.update(cx, |view, cx| view.reopen(cx));
+            self.refresh_plugin_view_attachments(key.1, key.2, &view, cx);
         }
         // Any open rendered editor in a workspace whose documents changed
-        // refreshes its cached transcluded note embeds.
-        let rendered_views: Vec<Entity<RenderedEditor<B>>> = self
+        // refreshes its cached transcluded note embeds, and editors whose own
+        // document changed also reload their attachment map and retry any
+        // images/files that missed before their manifests synced.
+        let rendered_views: Vec<(TabKey, Entity<RenderedEditor<B>>)> = self
             .editing
             .open
             .iter()
             .filter(|(key, _)| documents.iter().any(|(ws, _)| *ws == key.1))
-            .filter_map(|(_, open)| open.rendered.clone())
+            .filter_map(|(key, open)| open.rendered.clone().map(|r| (*key, r)))
             .collect();
-        for rendered in rendered_views {
-            rendered.update(cx, |rendered, cx| rendered.invalidate_embeds(cx));
+        for (key, rendered) in rendered_views {
+            let same_doc = documents.contains(&(key.1, key.2));
+            rendered.update(cx, |rendered, cx| {
+                rendered.invalidate_embeds(cx);
+                if same_doc {
+                    rendered.refresh_attachments_and_retry(window, cx);
+                }
+            });
         }
         for (key, editor) in editors {
             editor.update(cx, |editor, cx| {

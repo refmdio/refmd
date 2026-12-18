@@ -131,6 +131,9 @@ pub trait BlockRenderer: Send + Sync + 'static {
 pub trait AttachedImages: Send + Sync + 'static {
     /// The image of an attachment, starting to load it if needed.
     fn get(&self, attachment: ItemId) -> Rendered;
+    /// Clears cached failed lookups so attachments whose chunks or manifests
+    /// just arrived from sync are fetched again.
+    fn invalidate_failed(&self) {}
     /// Whether an image is ready to draw.
     #[cfg(test)]
     fn ready(&self, attachment: ItemId) -> bool;
@@ -1041,6 +1044,28 @@ impl Preview {
         }
     }
 
+    /// Retries any embedded images, files, or inline attachment viewers that
+    /// previously failed or were missing before their chunks/manifests synced.
+    pub fn retry_missing_attachments(&mut self, cx: &mut Context<Self>) {
+        if let Some(images) = &self.images {
+            images.invalidate_failed();
+        }
+        if let Some(files) = &self.files {
+            files.invalidate_missing(cx);
+        }
+        let viewers: Vec<Entity<super::plugins::view::PluginView>> = self
+            .block_views
+            .borrow()
+            .iter()
+            .filter(|(k, _)| k.starts_with("att\0"))
+            .map(|(_, v)| v.clone())
+            .collect();
+        for viewer in viewers {
+            viewer.update(cx, |view, cx| view.reopen(cx));
+        }
+        cx.notify();
+    }
+
     /// The Markdown view's state, made anew once fonts were added since.
     fn text_state(&mut self, cx: &mut Context<Self>) -> Entity<TextViewState> {
         let generation = super::late_fonts::generation(cx);
@@ -1089,6 +1114,17 @@ impl Preview {
                 let _ = state.set_range_highlights(highlights, cx);
             }
         });
+    }
+
+    /// Checks after the current frame's paint whether an attachment or block
+    /// renderer started loading (or already finished) during `TextView` prepaint.
+    fn check_poll(&mut self, cx: &mut Context<Self>) {
+        let generation = self.generation();
+        if generation != self.seen {
+            self.seen = generation;
+            cx.notify();
+        }
+        self.poll(cx);
     }
 
     /// Draws again whenever a rendering or an image finishes, until none is
@@ -1437,6 +1473,9 @@ impl Render for Preview {
         // (themes section 5).
         if self.inline {
             self.poll(cx);
+            if self._poll.is_none() && !self.attachments.is_empty() {
+                cx.defer_in(window, |this, _, cx| this.check_poll(cx));
+            }
             return div()
                 .id("preview-content")
                 .test_support()
@@ -1477,6 +1516,9 @@ impl Render for Preview {
                     .child(view),
             );
         self.poll(cx);
+        if self._poll.is_none() && !self.attachments.is_empty() {
+            cx.defer_in(window, |this, _, cx| this.check_poll(cx));
+        }
         element.into_any_element()
     }
 }
