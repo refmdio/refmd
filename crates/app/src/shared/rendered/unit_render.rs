@@ -36,38 +36,23 @@ impl<B: Hooks> RenderedEditor<B> {
             .filter(|caret| (start..=end).contains(&caret.head))
             .cloned()
             .collect();
-        let nvim_selected = {
-            let ed = self.editor.read(cx);
-            if ed.nvim_ready()
-                && let Some(sel) = ed.nvim_state().selection
-            {
-                if unit.range.is_empty() {
-                    let min_line = sel.anchor_line.min(sel.head_line);
-                    let max_line = sel.anchor_line.max(sel.head_line);
-                    let unit_line = self.text[..unit.range.start.min(self.text.len())]
-                        .bytes()
-                        .filter(|&b| b == b'\n')
-                        .count();
-                    unit_line >= min_line && unit_line <= max_line
-                } else {
-                    crate::shared::nvim::visual_byte_ranges(&self.text, ed.nvim_state().mode, sel)
-                        .into_iter()
-                        .any(|r| r.start < unit.range.end && r.end > unit.range.start)
-                }
-            } else {
-                false
-            }
-        };
-        let doc_selected = self.doc_selection_range().is_some_and(|sel| {
-            if unit.range.is_empty() {
-                sel.start <= unit.range.start && sel.end > unit.range.start
-            } else {
-                sel.start < unit.range.end && sel.end > unit.range.start
-            }
-        });
-        let row_selected = nvim_selected || doc_selected;
-        let visual_bg = cx.theme().primary.opacity(0.2);
+        let visual_bg = cx.theme().primary.opacity(0.24);
+        let blank_selected = unit.range.is_empty() && self.unit_is_selected(unit, cx);
+        let block_selected = !unit.range.is_empty() && self.unit_is_selected(unit, cx);
         let drag_block_index = index;
+        // Text-bearing units highlight exact selected character spans via
+        // `StyledText` instead of painting the full row width.
+        let use_block_bg = matches!(
+            unit.kind,
+            LiveUnitKind::Rule
+                | LiveUnitKind::Embed(_)
+                | LiveUnitKind::Image(_)
+                | LiveUnitKind::Callout { .. }
+                | LiveUnitKind::MathBlock
+                | LiveUnitKind::Table
+                | LiveUnitKind::FrontMatter
+                | LiveUnitKind::Code { .. }
+        );
 
         if self.display_mode.is_source() {
             return self.render_source_unit(
@@ -77,7 +62,7 @@ impl<B: Hooks> RenderedEditor<B> {
                 start,
                 &here,
                 code_highlights,
-                row_selected,
+                blank_selected,
                 visual_bg,
                 cx,
             );
@@ -90,6 +75,9 @@ impl<B: Hooks> RenderedEditor<B> {
                     .relative()
                     .h(lh)
                     .w_full()
+                    .when(blank_selected, |this| {
+                        this.child(div().w(px(8.)).h(lh).rounded(px(2.)).bg(visual_bg))
+                    })
                     .children(self.render_remote_carets_overlay(
                         "",
                         String::new(),
@@ -323,10 +311,20 @@ impl<B: Hooks> RenderedEditor<B> {
                         .justify_center()
                         .cursor_pointer()
                         .when(editable, |this| {
-                            this.on_click(cx.listener(move |this, _, window, cx| {
+                            this.on_mouse_down(MouseButton::Left, |_, _, cx| {
                                 cx.stop_propagation();
-                                this.toggle_task_range(doc_range.clone(), next_checked, window, cx);
-                            }))
+                            })
+                            .on_click(cx.listener(
+                                move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.toggle_task_range(
+                                        doc_range.clone(),
+                                        next_checked,
+                                        window,
+                                        cx,
+                                    );
+                                },
+                            ))
                         })
                         .child(
                             div()
@@ -411,10 +409,22 @@ impl<B: Hooks> RenderedEditor<B> {
                 let code_bg = cx.theme().muted.opacity(0.45);
                 let code_border = cx.theme().border;
                 let block_active = self.active_code_block_start() == Some(*block_start);
+                let code_body = self.code_block_body(*block_start);
+                let copy_btn = div()
+                    .flex_shrink_0()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        gpui_kit::component::clipboard::Clipboard::new(ElementId::NamedInteger(
+                            "code-block-copy".into(),
+                            *block_start as u64,
+                        ))
+                        .value(code_body)
+                        .accessibility_label(crate::i18n::tr("common.copy")),
+                    );
                 let card = if block_active {
                     let (fs, lh, fw) = unit_typography(ActiveBlockStyle::Code);
                     let mono = cx.theme().mono_font_family.clone();
-                    div()
+                    h_flex()
                         .id(ElementId::NamedInteger(
                             "rendered-code-fence-open".into(),
                             index as u64,
@@ -423,6 +433,9 @@ impl<B: Hooks> RenderedEditor<B> {
                         .relative()
                         .flex_1()
                         .min_w_0()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
                         .px_3()
                         .pt(px(4.))
                         .min_h(lh)
@@ -440,20 +453,26 @@ impl<B: Hooks> RenderedEditor<B> {
                         .border_l_1()
                         .border_r_1()
                         .border_color(code_border)
-                        .child(StyledText::new(source))
+                        .child(div().flex_1().min_w_0().child(self.styled_raw_text(
+                            unit.range.start,
+                            source,
+                            Vec::new(),
+                            cx,
+                        )))
+                        .child(copy_btn)
                         .into_any_element()
                 } else {
-                    let cap_h = if *has_body || language.is_empty() {
-                        px(10.)
-                    } else {
-                        px(22.)
-                    };
-                    div()
+                    let mono = cx.theme().mono_font_family.clone();
+                    h_flex()
                         .relative()
                         .flex_1()
                         .min_w_0()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
                         .px_3()
-                        .h(cap_h)
+                        .py(px(1.))
+                        .min_h(px(22.))
                         .rounded_t(cx.theme().radius)
                         .when(!has_body && !has_close, |this| {
                             this.rounded_b(cx.theme().radius).border_b_1()
@@ -463,17 +482,16 @@ impl<B: Hooks> RenderedEditor<B> {
                         .border_l_1()
                         .border_r_1()
                         .border_color(code_border)
-                        .when(!language.is_empty(), |this| {
-                            this.child(
-                                div()
-                                    .absolute()
-                                    .top(px(4.))
-                                    .right_3()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(language.clone()),
-                            )
-                        })
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .font_family(mono)
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(language.clone()),
+                        )
+                        .child(copy_btn)
                         .into_any_element()
                 };
                 return h_flex()
@@ -488,7 +506,6 @@ impl<B: Hooks> RenderedEditor<B> {
                     .pl_2()
                     .border_l_2()
                     .border_color(transparent_black())
-                    .when(row_selected, |this| this.bg(visual_bg))
                     .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                         this.edit_unit_at_point(index, event.position(), window, cx);
                     }))
@@ -530,7 +547,6 @@ impl<B: Hooks> RenderedEditor<B> {
                     .pl_2()
                     .border_l_2()
                     .border_color(transparent_black())
-                    .when(row_selected, |this| this.bg(visual_bg))
                     .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                         this.edit_unit_at_point(index, event.position(), window, cx);
                     }))
@@ -575,11 +591,16 @@ impl<B: Hooks> RenderedEditor<B> {
                                         ))
                                         .test_support()
                                         .w_full()
-                                        .child(
-                                            StyledText::new(source.clone())
-                                                .with_highlights(line_highlights),
-                                        ),
+                                        .child(self.styled_raw_text(
+                                            unit.range.start,
+                                            source.clone(),
+                                            line_highlights,
+                                            cx,
+                                        )),
                                 )
+                            })
+                            .when(source.is_empty() && blank_selected, |this| {
+                                this.child(div().w(px(8.)).h(lh).rounded(px(2.)).bg(visual_bg))
                             })
                             .children(self.render_remote_carets_overlay(
                                 &source,
@@ -621,7 +642,7 @@ impl<B: Hooks> RenderedEditor<B> {
                         .border_l_1()
                         .border_r_1()
                         .border_color(code_border)
-                        .child(StyledText::new(source))
+                        .child(self.styled_raw_text(unit.range.start, source, Vec::new(), cx))
                         .into_any_element()
                 } else {
                     div()
@@ -649,7 +670,6 @@ impl<B: Hooks> RenderedEditor<B> {
                     .pl_2()
                     .border_l_2()
                     .border_color(transparent_black())
-                    .when(row_selected, |this| this.bg(visual_bg))
                     .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                         this.edit_unit_at_point(index, event.position(), window, cx);
                     }))
@@ -760,7 +780,7 @@ impl<B: Hooks> RenderedEditor<B> {
                 let muted = cx.theme().muted_foreground;
                 let radius = cx.theme().radius;
                 if let Some(safe_url) = allowed {
-                    let mut img_el = img(safe_url)
+                    let mut img_el = img(safe_url.clone())
                         .rounded(radius)
                         .max_w_full()
                         .object_fit(ObjectFit::Contain);
@@ -770,6 +790,12 @@ impl<B: Hooks> RenderedEditor<B> {
                     if let Some(h) = image.height {
                         img_el = img_el.h(px(h as f32));
                     }
+                    let lb_title = if image.alt.is_empty() {
+                        image.url.clone()
+                    } else {
+                        image.alt.clone()
+                    };
+                    let lb_img = safe_url.clone();
                     v_flex()
                         .id(ElementId::NamedInteger(
                             "rendered-image".into(),
@@ -779,7 +805,30 @@ impl<B: Hooks> RenderedEditor<B> {
                         .w_full()
                         .py_1()
                         .gap_1()
-                        .child(img_el)
+                        .child(
+                            div()
+                                .id(ElementId::NamedInteger(
+                                    "rendered-image-open".into(),
+                                    index as u64,
+                                ))
+                                .test_support()
+                                .cursor_pointer()
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation();
+                                })
+                                .on_click(move |_, window, cx| {
+                                    cx.stop_propagation();
+                                    crate::shared::preview::open_image_lightbox(
+                                        lb_img.clone(),
+                                        None,
+                                        lb_title.clone(),
+                                        None,
+                                        window,
+                                        cx,
+                                    );
+                                })
+                                .child(img_el),
+                        )
                         .when(!image.alt.is_empty(), |this| {
                             this.child(div().text_xs().text_color(muted).child(image.alt.clone()))
                         })
@@ -936,6 +985,9 @@ impl<B: Hooks> RenderedEditor<B> {
                                 .cursor_pointer()
                                 .text_xs()
                                 .hover(|s| s.bg(accent.opacity(0.15)))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation();
+                                })
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
                                     this.toggle_callout_fold(start_offset, default_collapsed, cx);
@@ -978,18 +1030,47 @@ impl<B: Hooks> RenderedEditor<B> {
                                 let code_text = code_buf.join("\n");
                                 code_buf.clear();
                                 in_fence = false;
+                                let copy_val = code_text.clone();
                                 card = card.child(
-                                    div()
+                                    h_flex()
                                         .w_full()
+                                        .items_start()
+                                        .justify_between()
+                                        .gap_2()
                                         .px_2p5()
                                         .py_1p5()
                                         .rounded(px(4.))
                                         .bg(code_bg)
-                                        .font_family(mono.clone())
-                                        .text_xs()
-                                        .line_height(rems(1.4))
-                                        .text_color(fg)
-                                        .child(code_text),
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .font_family(mono.clone())
+                                                .text_xs()
+                                                .line_height(rems(1.4))
+                                                .text_color(fg)
+                                                .child(code_text),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                    cx.stop_propagation();
+                                                })
+                                                .child(
+                                                    gpui_kit::component::clipboard::Clipboard::new(
+                                                        ElementId::NamedInteger(
+                                                            "callout-code-copy".into(),
+                                                            ((index as u64) << 16)
+                                                                | (line_idx as u64),
+                                                        ),
+                                                    )
+                                                    .value(copy_val)
+                                                    .accessibility_label(crate::i18n::tr(
+                                                        "common.copy",
+                                                    )),
+                                                ),
+                                        ),
                                 );
                             } else {
                                 in_fence = true;
@@ -1078,18 +1159,45 @@ impl<B: Hooks> RenderedEditor<B> {
                         }
                     }
                     if in_fence && !code_buf.is_empty() {
+                        let code_text = code_buf.join("\n");
+                        let copy_val = code_text.clone();
                         card = card.child(
-                            div()
+                            h_flex()
                                 .w_full()
+                                .items_start()
+                                .justify_between()
+                                .gap_2()
                                 .px_2p5()
                                 .py_1p5()
                                 .rounded(px(4.))
                                 .bg(code_bg)
-                                .font_family(mono)
-                                .text_xs()
-                                .line_height(rems(1.4))
-                                .text_color(fg)
-                                .child(code_buf.join("\n")),
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .font_family(mono)
+                                        .text_xs()
+                                        .line_height(rems(1.4))
+                                        .text_color(fg)
+                                        .child(code_text),
+                                )
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation();
+                                        })
+                                        .child(
+                                            gpui_kit::component::clipboard::Clipboard::new(
+                                                ElementId::NamedInteger(
+                                                    "callout-code-copy-tail".into(),
+                                                    index as u64,
+                                                ),
+                                            )
+                                            .value(copy_val)
+                                            .accessibility_label(crate::i18n::tr("common.copy")),
+                                        ),
+                                ),
                         );
                     }
                 }
@@ -1165,7 +1273,7 @@ impl<B: Hooks> RenderedEditor<B> {
                         index,
                         unit,
                         &table,
-                        row_selected,
+                        block_selected,
                         visual_bg,
                         cx,
                     );
@@ -1197,7 +1305,8 @@ impl<B: Hooks> RenderedEditor<B> {
                         .pl_2()
                         .border_l_2()
                         .border_color(transparent_black())
-                        .when(row_selected, |this| this.bg(visual_bg))
+                        .when(block_selected, |this| this.bg(visual_bg))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .child(card)
                         .into_any_element();
                 }
@@ -1238,7 +1347,7 @@ impl<B: Hooks> RenderedEditor<B> {
                     .line_height(lh)
                     .font_weight(fw)
                     .font_family(mono)
-                    .child(StyledText::new(source).with_highlights(hl))
+                    .child(self.styled_raw_text(unit.range.start, source, hl, cx))
                     .into_any_element()
             }
             LiveUnitKind::Code { .. } => {
@@ -1277,7 +1386,21 @@ impl<B: Hooks> RenderedEditor<B> {
                             &source,
                             &unit.range,
                             cx,
-                        )));
+                        )))
+                        .code_block_actions(move |block, _, _| {
+                            let code = block.code();
+                            let key = ((index as u64) << 16)
+                                | block.span.as_ref().map_or(0, |s| s.start as u64);
+                            div()
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .child(
+                                    gpui_kit::component::clipboard::Clipboard::new(
+                                        ElementId::NamedInteger("textview-code-copy".into(), key),
+                                    )
+                                    .value(code)
+                                    .accessibility_label(crate::i18n::tr("common.copy")),
+                                )
+                        });
                         theme_parts::text_view(tv, &content_parts, cx).into_any_element()
                     }
                 };
@@ -1310,20 +1433,7 @@ impl<B: Hooks> RenderedEditor<B> {
             .py(px(1.))
             .border_l_2()
             .border_color(transparent_black())
-            .when(row_selected, |this| this.bg(visual_bg))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                    this.begin_unit_drag_select(index, event.modifiers.shift, window, cx);
-                }),
-            )
-            .on_mouse_move(
-                cx.listener(move |this, event: &MouseMoveEvent, window, cx| {
-                    if event.pressed_button == Some(MouseButton::Left) {
-                        this.update_unit_drag_select(index, window, cx);
-                    }
-                }),
-            )
+            .when(use_block_bg && block_selected, |this| this.bg(visual_bg))
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 this.edit_unit_at_point(index, event.position(), window, cx);
             }))
@@ -1361,6 +1471,9 @@ impl<B: Hooks> RenderedEditor<B> {
                             s.group_hover("rendered-unit", |s| s.text_color(muted))
                         })
                         .hover(|s| s.text_color(cx.theme().foreground))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                            cx.stop_propagation();
+                        })
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
                             this.toggle_fold(fold_start, cx);
@@ -1392,7 +1505,7 @@ impl<B: Hooks> RenderedEditor<B> {
         start_char: usize,
         here: &[Caret],
         code_highlights: &CodeBlockHighlights,
-        row_selected: bool,
+        blank_selected: bool,
         visual_bg: Hsla,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -1403,11 +1516,24 @@ impl<B: Hooks> RenderedEditor<B> {
 
         match &unit.kind {
             LiveUnitKind::CodeFenceOpen {
+                block_start,
                 has_body,
                 has_close,
                 ..
             } => {
                 let (fs, lh, fw) = unit_typography(ActiveBlockStyle::Code);
+                let code_body = self.code_block_body(*block_start);
+                let copy_btn = div()
+                    .flex_shrink_0()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        gpui_kit::component::clipboard::Clipboard::new(ElementId::NamedInteger(
+                            "code-block-copy".into(),
+                            *block_start as u64,
+                        ))
+                        .value(code_body)
+                        .accessibility_label(crate::i18n::tr("common.copy")),
+                    );
                 return h_flex()
                     .id(ElementId::NamedInteger(
                         "rendered-block".into(),
@@ -1420,7 +1546,6 @@ impl<B: Hooks> RenderedEditor<B> {
                     .pl_2()
                     .border_l_2()
                     .border_color(transparent_black())
-                    .when(row_selected, |this| this.bg(visual_bg))
                     .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                         this.edit_unit_at_point(index, event.position(), window, cx);
                     }))
@@ -1435,10 +1560,13 @@ impl<B: Hooks> RenderedEditor<B> {
                         },
                     ))
                     .child(
-                        div()
+                        h_flex()
                             .relative()
                             .flex_1()
                             .min_w_0()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
                             .px_3()
                             .pt(px(4.))
                             .min_h(lh)
@@ -1456,15 +1584,27 @@ impl<B: Hooks> RenderedEditor<B> {
                             .border_l_1()
                             .border_r_1()
                             .border_color(code_border)
-                            .child(StyledText::new(source.to_owned()))
-                            .children(self.render_remote_carets_overlay(
-                                source,
-                                source.to_owned(),
-                                start_char,
-                                0,
-                                here,
-                                cx,
-                            )),
+                            .child(
+                                div()
+                                    .relative()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(self.styled_raw_text(
+                                        unit.range.start,
+                                        source.to_owned(),
+                                        Vec::new(),
+                                        cx,
+                                    ))
+                                    .children(self.render_remote_carets_overlay(
+                                        source,
+                                        source.to_owned(),
+                                        start_char,
+                                        0,
+                                        here,
+                                        cx,
+                                    )),
+                            )
+                            .child(copy_btn),
                     )
                     .into_any_element();
             }
@@ -1490,7 +1630,6 @@ impl<B: Hooks> RenderedEditor<B> {
                     .pl_2()
                     .border_l_2()
                     .border_color(transparent_black())
-                    .when(row_selected, |this| this.bg(visual_bg))
                     .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                         this.edit_unit_at_point(index, event.position(), window, cx);
                     }))
@@ -1527,10 +1666,15 @@ impl<B: Hooks> RenderedEditor<B> {
                                     .border_b_1()
                             })
                             .when(!source.is_empty(), |this| {
-                                this.child(
-                                    StyledText::new(source.to_owned())
-                                        .with_highlights(line_highlights),
-                                )
+                                this.child(self.styled_raw_text(
+                                    unit.range.start,
+                                    source.to_owned(),
+                                    line_highlights,
+                                    cx,
+                                ))
+                            })
+                            .when(source.is_empty() && blank_selected, |this| {
+                                this.child(div().w(px(8.)).h(lh).rounded(px(2.)).bg(visual_bg))
                             })
                             .children(self.render_remote_carets_overlay(
                                 source,
@@ -1557,7 +1701,6 @@ impl<B: Hooks> RenderedEditor<B> {
                     .pl_2()
                     .border_l_2()
                     .border_color(transparent_black())
-                    .when(row_selected, |this| this.bg(visual_bg))
                     .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                         this.edit_unit_at_point(index, event.position(), window, cx);
                     }))
@@ -1590,7 +1733,12 @@ impl<B: Hooks> RenderedEditor<B> {
                             .border_l_1()
                             .border_r_1()
                             .border_color(code_border)
-                            .child(StyledText::new(source.to_owned()))
+                            .child(self.styled_raw_text(
+                                unit.range.start,
+                                source.to_owned(),
+                                Vec::new(),
+                                cx,
+                            ))
                             .children(self.render_remote_carets_overlay(
                                 source,
                                 source.to_owned(),
@@ -1673,13 +1821,16 @@ impl<B: Hooks> RenderedEditor<B> {
                     .map(|(range, tag)| (range, format!("#tag:{tag}")))
                     .collect()
             };
-            row_content = row_content.child(self.render_inline_styled_segment(
+            row_content = row_content.child(self.render_inline_styled_segment_mapped(
                 ElementId::NamedInteger("source-inline".into(), index as u64),
                 source.to_owned(),
                 highlights,
                 tag_links,
+                Some((unit.range.start, source)),
                 cx,
             ));
+        } else if blank_selected {
+            row_content = row_content.child(div().w(px(8.)).h(lh).rounded(px(2.)).bg(visual_bg));
         }
         row_content = row_content.children(self.render_remote_carets_overlay(
             source,
@@ -1704,20 +1855,6 @@ impl<B: Hooks> RenderedEditor<B> {
             .when(!is_fm, |this| this.py(px(1.)))
             .border_l_2()
             .border_color(left_border_color)
-            .when(row_selected, |this| this.bg(visual_bg))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                    this.begin_unit_drag_select(index, event.modifiers.shift, window, cx);
-                }),
-            )
-            .on_mouse_move(
-                cx.listener(move |this, event: &MouseMoveEvent, window, cx| {
-                    if event.pressed_button == Some(MouseButton::Left) {
-                        this.update_unit_drag_select(index, window, cx);
-                    }
-                }),
-            )
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 this.edit_unit_at_point(index, event.position(), window, cx);
             }))

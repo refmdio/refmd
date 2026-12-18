@@ -144,6 +144,41 @@ enum EmbedCacheEntry {
     Missing,
 }
 
+/// Recorded text layout segment inside a rendered unit for character-accurate
+/// mouse hit-testing (Shift+Click and single/multi-line drag selection).
+#[derive(Clone)]
+pub(super) struct TextHitSegment {
+    pub layout: gpui_kit::TextLayout,
+    /// Starting byte offset in `RenderedEditor::text` corresponding to byte 0 of `raw`.
+    pub source_start: usize,
+    /// Raw Markdown slice corresponding to this segment.
+    pub raw: String,
+    /// Displayed text held by `layout` (identical to `raw` in Source / CodeLine).
+    pub display: String,
+}
+
+/// Recorded vertical bounds and optional text segments of one rendered row in
+/// the latest painted frame.
+pub(super) struct UnitHitEntry {
+    pub range: Range<usize>,
+    pub bounds: Bounds<Pixels>,
+    pub is_active: bool,
+    pub segments: Vec<TextHitSegment>,
+}
+
+/// Active pointer drag-selection state.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct MouseDragSelection {
+    /// Fixed selection anchor in document UTF-8 bytes.
+    pub anchor: usize,
+    /// Window pointer position where `MouseDown` occurred.
+    pub start_pos: Point<Pixels>,
+    /// True if the press started inside the active `Textarea` (`render_input`).
+    pub started_in_input: bool,
+    /// True once pointer movement (or Shift+Click) activated `doc_selection`.
+    pub activated: bool,
+}
+
 /// Tracks an active continuous typing/deleting burst so consecutive keystrokes
 /// within a short window coalesce into a single document undo step.
 #[derive(Clone, Copy)]
@@ -200,14 +235,33 @@ pub struct RenderedEditor<B: Hooks> {
     /// Remembered horizontal character column while stepping across lines
     /// (including empty lines) with Up/Down.
     preferred_col: Option<usize>,
-    /// Cross-line document selection `(anchor_byte, head_byte)` in non-Neovim
-    /// mode (Shift+Up/Down/Left/Right across lines, mouse drag, or Ctrl/Cmd+A).
+    /// Cross-line / mouse document selection `(anchor_byte, head_byte)`.
     doc_selection: Option<(usize, usize)>,
-    /// Mouse-drag multi-block selection anchor `(unit_index, start_byte, end_byte)`.
-    drag_select_anchor: Option<(usize, usize, usize)>,
-    /// Set when a pointer drag across multiple blocks updated `doc_selection`,
-    /// so the trailing `on_click` on release does not collapse the selection.
+    /// Active pointer drag-selection state (supports both intra-line and
+    /// cross-line drags, including promotion from the active `Textarea`).
+    mouse_drag: Option<MouseDragSelection>,
+    /// Last document byte offset clicked by the user (fallback anchor for
+    /// Shift+Click in Preview mode or when no block is currently active).
+    last_click_offset: Option<usize>,
+    /// Latest window pointer position while dragging a selection (used by the
+    /// edge auto-scroll timer to keep extending `doc_selection`).
+    last_drag_pos: Option<Point<Pixels>>,
+    /// Shared auto-scroll delta (px per ~16ms tick; positive = down, negative = up).
+    drag_scroll_delta: std::sync::Arc<std::sync::Mutex<Option<Pixels>>>,
+    /// Running background timer task for drag edge auto-scrolling.
+    _drag_scroll_task: Option<Task<()>>,
+    /// Set when a pointer drag or Shift+Click updated `doc_selection`, so the
+    /// trailing `on_click` on release does not collapse the selection.
     drag_selected: bool,
+    /// When true, the next paint of the unit containing `doc_selection`'s head
+    /// scrolls the viewport so keyboard selection extension stays visible.
+    scroll_to_selection_head: Rc<Cell<bool>>,
+    /// Painted per-frame hit-test geometry for every visible unit.
+    unit_hits: Rc<std::cell::RefCell<Vec<UnitHitEntry>>>,
+    /// Temporary collector populated while building a single unit's text segments.
+    current_unit_segments: Rc<std::cell::RefCell<Vec<TextHitSegment>>>,
+    /// Painted bounds of the document body container (excluding title / properties).
+    body_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// Set during render when an inline `$...$` expression is waiting for the
     /// math block renderer to finish producing its SVG.
     inline_math_pending: Rc<Cell<bool>>,
@@ -400,8 +454,16 @@ impl<B: Hooks> RenderedEditor<B> {
             last_block: 0,
             preferred_col: None,
             doc_selection: None,
-            drag_select_anchor: None,
+            mouse_drag: None,
+            last_click_offset: None,
+            last_drag_pos: None,
+            drag_scroll_delta: std::sync::Arc::new(std::sync::Mutex::new(None)),
+            _drag_scroll_task: None,
             drag_selected: false,
+            scroll_to_selection_head: Rc::new(Cell::new(false)),
+            unit_hits: Rc::new(std::cell::RefCell::new(Vec::new())),
+            current_unit_segments: Rc::new(std::cell::RefCell::new(Vec::new())),
+            body_bounds: Rc::new(Cell::new(None)),
             inline_math_pending: Rc::new(Cell::new(false)),
             _inline_math_watch: None,
             pending_click: Rc::new(Cell::new(None)),
@@ -538,6 +600,23 @@ impl<B: Hooks> RenderedEditor<B> {
             | LiveUnitKind::CodeFenceClose { block_start } => Some(block_start),
             _ => None,
         }
+    }
+
+    /// Returns the raw code body (excluding opening/closing fences) for the
+    /// fenced code block starting at `block_start`.
+    pub(super) fn code_block_body(&self, block_start: usize) -> String {
+        let mut lines = Vec::new();
+        for unit in &self.units {
+            if let LiveUnitKind::CodeLine {
+                block_start: bs, ..
+            } = unit.kind
+                && bs == block_start
+                && unit.range.end <= self.text.len()
+            {
+                lines.push(&self.text[unit.range.clone()]);
+            }
+        }
+        lines.join("\n")
     }
 
     /// Computes syntax highlights for a single `CodeLine` by highlighting its
@@ -696,6 +775,7 @@ impl<B: Hooks> RenderedEditor<B> {
         self.props_edit = None;
         self.props_menu = None;
         self.doc_selection = None;
+        self.finish_mouse_drag();
         self.last_undo_typing = None;
         self.pending_click.set(None);
         cx.notify();
@@ -1469,5 +1549,66 @@ mod tests {
             None
         );
         assert_eq!(resolve_hover_document_url("#テーブル", ws, &docs), None);
+    }
+
+    #[test]
+    fn selection_byte_mapping_overlays_word_bounds_and_auto_scroll() {
+        use super::{compute_drag_scroll_delta, overlay_background_highlights, word_range_at};
+        use crate::shared::rendered_markdown::{
+            map_display_byte_to_source_byte, map_source_byte_to_display_byte,
+        };
+        use gpui_kit::{Bounds, HighlightStyle, Hsla, point, px, size};
+
+        let raw = "Hello **world**!";
+        let display = "Hello world!";
+        assert_eq!(map_source_byte_to_display_byte(raw, display, 0), 0);
+        assert_eq!(map_source_byte_to_display_byte(raw, display, 8), 6);
+        assert_eq!(map_source_byte_to_display_byte(raw, display, 13), 11);
+        assert_eq!(map_display_byte_to_source_byte(raw, display, 0), 0);
+        assert_eq!(map_display_byte_to_source_byte(raw, display, 6), 6);
+        assert_eq!(map_display_byte_to_source_byte(raw, display, 11), 13);
+        assert_eq!(
+            map_display_byte_to_source_byte(raw, display, display.len()),
+            raw.len()
+        );
+
+        let bg = Hsla {
+            h: 0.5,
+            s: 0.5,
+            l: 0.5,
+            a: 0.25,
+        };
+        let fg = Hsla {
+            h: 0.1,
+            s: 0.5,
+            l: 0.5,
+            a: 1.0,
+        };
+        let base = vec![(
+            0..10,
+            HighlightStyle {
+                color: Some(fg),
+                ..Default::default()
+            },
+        )];
+        let merged = overlay_background_highlights(12, base, &[(4..8, bg)]);
+        assert_eq!(merged.len(), 3);
+        assert_eq!(merged[0].0, 0..4);
+        assert_eq!(merged[0].1.background_color, None);
+        assert_eq!(merged[1].0, 4..8);
+        assert_eq!(merged[1].1.color, Some(fg));
+        assert_eq!(merged[1].1.background_color, Some(bg));
+        assert_eq!(merged[2].0, 8..10);
+        assert_eq!(merged[2].1.background_color, None);
+
+        assert_eq!(word_range_at("alpha beta_1 gamma", 8), 6..12);
+        assert_eq!(word_range_at("alpha\nbeta", 7), 6..10);
+
+        let viewport = Bounds::new(point(px(0.), px(100.)), size(px(400.), px(300.)));
+        assert!(compute_drag_scroll_delta(px(250.), viewport).is_none());
+        let up = compute_drag_scroll_delta(px(90.), viewport).unwrap();
+        assert!(up < px(0.));
+        let down = compute_drag_scroll_delta(px(420.), viewport).unwrap();
+        assert!(down > px(0.));
     }
 }

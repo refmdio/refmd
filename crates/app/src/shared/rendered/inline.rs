@@ -7,9 +7,12 @@ use gpui_kit::component::{ActiveTheme as _, h_flex};
 use gpui_kit::*;
 
 use super::helpers::*;
-use super::{BlockText, RenderedEditor};
+use super::{BlockText, RenderedEditor, TextHitSegment};
 use crate::shared::presence::{self, Caret};
-use crate::shared::rendered_markdown::{map_source_char_to_display_byte, render_inline_styled};
+use crate::shared::rendered_markdown::{
+    map_display_byte_to_source_byte, map_source_byte_to_display_byte,
+    map_source_char_to_display_byte, render_inline_styled,
+};
 use crate::shared::workbench::Hooks;
 
 impl<B: Hooks> RenderedEditor<B> {
@@ -147,6 +150,7 @@ impl<B: Hooks> RenderedEditor<B> {
                                 (base + cursor) as u64,
                             ),
                             seg,
+                            Some(base + cursor),
                             strike_all,
                             cx,
                         ));
@@ -303,6 +307,7 @@ impl<B: Hooks> RenderedEditor<B> {
                             (base + cursor) as u64,
                         ),
                         &source[cursor..],
+                        Some(base + cursor),
                         strike_all,
                         cx,
                     ));
@@ -315,13 +320,14 @@ impl<B: Hooks> RenderedEditor<B> {
                     .into_any_element();
             }
         }
-        self.render_inline_plain(id, source, strike_all, cx)
+        self.render_inline_plain(id, source, source_offset, strike_all, cx)
     }
 
     pub(super) fn render_inline_plain(
         &self,
         id: ElementId,
         source: &str,
+        source_offset: Option<usize>,
         strike_all: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -370,11 +376,12 @@ impl<B: Hooks> RenderedEditor<B> {
         chips.sort_by_key(|(r, _)| r.start);
 
         if chips.is_empty() {
-            return self.render_inline_styled_segment(
+            return self.render_inline_styled_segment_mapped(
                 id,
                 rendered.text,
                 rendered.highlights,
                 rendered.links,
+                source_offset.map(|start| (start, source)),
                 cx,
             );
         }
@@ -412,7 +419,14 @@ impl<B: Hooks> RenderedEditor<B> {
                         &rendered.highlights,
                         &non_tag_links,
                     );
-                    children.push(self.render_inline_styled_segment(
+                    let seg_map = source_offset.map(|base| {
+                        let raw_s = map_display_byte_to_source_byte(source, &rendered.text, cursor);
+                        let raw_e =
+                            map_display_byte_to_source_byte(source, &rendered.text, range.start)
+                                .max(raw_s);
+                        (base + raw_s, &source[raw_s..raw_e])
+                    });
+                    children.push(self.render_inline_styled_segment_mapped(
                         ElementId::NamedInteger(
                             format!("{id}-prechip-{chip_idx}").into(),
                             cursor as u64,
@@ -420,6 +434,7 @@ impl<B: Hooks> RenderedEditor<B> {
                         seg_text.to_owned(),
                         seg_hl,
                         seg_links,
+                        seg_map,
                         cx,
                     ));
                 }
@@ -511,7 +526,21 @@ impl<B: Hooks> RenderedEditor<B> {
                                 &rendered.highlights,
                                 &non_tag_links,
                             );
-                            children.push(self.render_inline_styled_segment(
+                            let seg_map = source_offset.map(|base| {
+                                let raw_s = map_display_byte_to_source_byte(
+                                    source,
+                                    &rendered.text,
+                                    range.start,
+                                );
+                                let raw_e = map_display_byte_to_source_byte(
+                                    source,
+                                    &rendered.text,
+                                    range.end,
+                                )
+                                .max(raw_s);
+                                (base + raw_s, &source[raw_s..raw_e])
+                            });
+                            children.push(self.render_inline_styled_segment_mapped(
                                 ElementId::NamedInteger(
                                     format!("{id}-mathfallback-{chip_idx}").into(),
                                     range.start as u64,
@@ -519,6 +548,7 @@ impl<B: Hooks> RenderedEditor<B> {
                                 rendered.text[range.clone()].to_owned(),
                                 seg_hl,
                                 seg_links,
+                                seg_map,
                                 cx,
                             ));
                         }
@@ -536,11 +566,16 @@ impl<B: Hooks> RenderedEditor<B> {
                     &rendered.highlights,
                     &non_tag_links,
                 );
-                children.push(self.render_inline_styled_segment(
+                let tail_map = source_offset.map(|base| {
+                    let raw_s = map_display_byte_to_source_byte(source, &rendered.text, cursor);
+                    (base + raw_s, &source[raw_s..])
+                });
+                children.push(self.render_inline_styled_segment_mapped(
                     ElementId::NamedInteger(format!("{id}-posttag").into(), cursor as u64),
                     tail_text.to_owned(),
                     tail_hl,
                     tail_links,
+                    tail_map,
                     cx,
                 ));
             }
@@ -554,12 +589,67 @@ impl<B: Hooks> RenderedEditor<B> {
             .into_any_element()
     }
 
-    pub(super) fn render_inline_styled_segment(
+    /// Builds a `StyledText` for a raw source slice (e.g. code lines, fences,
+    /// frontmatter, or table lines), overlaying character-accurate selection
+    /// highlights and registering its `TextLayout` for mouse hit-testing.
+    pub(super) fn styled_raw_text(
+        &self,
+        source_start: usize,
+        text: String,
+        highlights: Vec<(Range<usize>, HighlightStyle)>,
+        cx: &App,
+    ) -> StyledText {
+        let overlays = self.selection_display_overlays(source_start, &text, &text, cx);
+        let highlights = overlay_background_highlights(text.len(), highlights, &overlays);
+        let styled = StyledText::new(text.clone()).with_highlights(highlights);
+        self.current_unit_segments
+            .borrow_mut()
+            .push(TextHitSegment {
+                layout: styled.layout().clone(),
+                source_start,
+                raw: text.clone(),
+                display: text,
+            });
+        styled
+    }
+
+    /// Computes display-byte selection highlight overlays for a text segment
+    /// whose raw source slice begins at `source_start` in `self.text`.
+    pub(super) fn selection_display_overlays(
+        &self,
+        source_start: usize,
+        raw: &str,
+        display: &str,
+        cx: &App,
+    ) -> Vec<(Range<usize>, Hsla)> {
+        if raw.is_empty() || display.is_empty() {
+            return Vec::new();
+        }
+        let seg_end = source_start + raw.len();
+        let bg = cx.theme().primary.opacity(0.24);
+        let doc_ranges = self.active_selection_byte_ranges(cx);
+        let mut out = Vec::new();
+        for range in doc_ranges {
+            let s = range.start.max(source_start);
+            let e = range.end.min(seg_end);
+            if s < e {
+                let ds = map_source_byte_to_display_byte(raw, display, s - source_start);
+                let de = map_source_byte_to_display_byte(raw, display, e - source_start);
+                if ds < de {
+                    out.push((ds..de, bg));
+                }
+            }
+        }
+        out
+    }
+
+    pub(super) fn render_inline_styled_segment_mapped(
         &self,
         id: ElementId,
         text: String,
         highlights: Vec<(Range<usize>, HighlightStyle)>,
         links: Vec<(Range<usize>, String)>,
+        source_map: Option<(usize, &str)>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let highlights = if let Some((query, case_sensitive)) = self.find_query_for_highlight() {
@@ -576,7 +666,23 @@ impl<B: Hooks> RenderedEditor<B> {
         } else {
             highlights
         };
-        let styled = StyledText::new(text).with_highlights(highlights);
+        let highlights = if let Some((source_start, raw)) = source_map {
+            let overlays = self.selection_display_overlays(source_start, raw, &text, cx);
+            overlay_background_highlights(text.len(), highlights, &overlays)
+        } else {
+            highlights
+        };
+        let styled = StyledText::new(text.clone()).with_highlights(highlights);
+        if let Some((source_start, raw)) = source_map {
+            self.current_unit_segments
+                .borrow_mut()
+                .push(TextHitSegment {
+                    layout: styled.layout().clone(),
+                    source_start,
+                    raw: raw.to_owned(),
+                    display: text,
+                });
+        }
         if links.is_empty() {
             styled.into_any_element()
         } else {
@@ -603,6 +709,10 @@ impl<B: Hooks> RenderedEditor<B> {
                 .on_mouse_down(
                     MouseButton::Left,
                     move |event: &MouseDownEvent, _window, cx| {
+                        if event.modifiers.shift {
+                            *pending_down.borrow_mut() = None;
+                            return;
+                        }
                         let hit = text_layout_down
                             .index_for_position(event.position)
                             .ok()

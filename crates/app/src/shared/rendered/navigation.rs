@@ -498,9 +498,10 @@ impl<B: Hooks> RenderedEditor<B> {
         self.table_menu = None;
         self.props_edit = None;
         self.props_menu = None;
+        let caret = if at_end { source.len() } else { 0 };
+        self.last_click_offset = Some(range.start + caret);
         self.active = Some(range);
         self.scroll_to_caret.set(true);
-        let caret = if at_end { source.len() } else { 0 };
         self.input.update(cx, |input, cx| {
             input.set_value(source.clone(), window, cx);
             let (line, column) = line_and_column(&source, caret);
@@ -1103,6 +1104,7 @@ impl<B: Hooks> RenderedEditor<B> {
         self.props_edit = None;
         self.props_menu = None;
         let doc_cursor = range.start + caret;
+        self.last_click_offset = Some(doc_cursor);
         self.active = Some(range);
         self.scroll_to_caret.set(true);
         self.input.update(cx, |input, cx| {

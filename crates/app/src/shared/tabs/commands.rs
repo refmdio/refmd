@@ -251,7 +251,12 @@ impl<B: Hooks> Workbench<B> {
         let rendered = self
             .active_tab()
             .and_then(|open| open.rendered.clone())
-            .filter(|_| matches!(self.mode(), Some(Mode::Rendered | Mode::Source)));
+            .filter(|_| {
+                matches!(
+                    self.mode(),
+                    Some(Mode::Rendered | Mode::Source | Mode::Preview)
+                )
+            });
         if let Some(rendered) = rendered {
             let nvim_enabled = self.nvim.enabled;
             return rendered.update(cx, |rendered, cx| {

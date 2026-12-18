@@ -305,3 +305,125 @@ pub(super) fn resolve_hover_document_url(
     docs.get(&title.to_lowercase())
         .map(|id| crate::shared::links::document_link(workspace, *id))
 }
+
+/// Overlays background highlight spans (such as character-accurate selection
+/// ranges) on top of existing non-overlapping `StyledText` highlights without
+/// violating GPUI's sorted, non-overlapping highlight invariant.
+pub(super) fn overlay_background_highlights(
+    text_len: usize,
+    base: Vec<(Range<usize>, gpui_kit::HighlightStyle)>,
+    overlays: &[(Range<usize>, gpui_kit::Hsla)],
+) -> Vec<(Range<usize>, gpui_kit::HighlightStyle)> {
+    if overlays.is_empty() || text_len == 0 {
+        return base;
+    }
+    let mut cuts: Vec<usize> = vec![0, text_len];
+    for (r, _) in &base {
+        cuts.push(r.start.min(text_len));
+        cuts.push(r.end.min(text_len));
+    }
+    for (r, _) in overlays {
+        cuts.push(r.start.min(text_len));
+        cuts.push(r.end.min(text_len));
+    }
+    cuts.sort_unstable();
+    cuts.dedup();
+
+    let mut out: Vec<(Range<usize>, gpui_kit::HighlightStyle)> = Vec::new();
+    for pair in cuts.windows(2) {
+        let (s, e) = (pair[0], pair[1]);
+        if s >= e {
+            continue;
+        }
+        let mut style = base
+            .iter()
+            .find(|(r, _)| r.start <= s && r.end >= e)
+            .map(|(_, st)| *st)
+            .unwrap_or_default();
+        let mut touched = base.iter().any(|(r, _)| r.start <= s && r.end >= e);
+        for (r, bg) in overlays {
+            if r.start <= s && r.end >= e {
+                style.background_color = Some(*bg);
+                touched = true;
+            }
+        }
+        if touched {
+            if let Some((prev_r, prev_st)) = out.last_mut()
+                && prev_r.end == s
+                && *prev_st == style
+            {
+                prev_r.end = e;
+            } else {
+                out.push((s..e, style));
+            }
+        }
+    }
+    out
+}
+
+/// Computes the edge auto-scroll speed (pixels per ~16ms tick; positive scrolls
+/// down, negative scrolls up) when a drag pointer enters the top or bottom edge
+/// zone of `viewport`.
+pub(super) fn compute_drag_scroll_delta(y: Pixels, viewport: Bounds<Pixels>) -> Option<Pixels> {
+    if viewport.size.height <= px(1.) {
+        return None;
+    }
+    const MIN_SPEED: f32 = 10.0;
+    const MAX_SPEED: f32 = 52.0;
+    const INNER_ZONE: f32 = 24.0;
+    const OUTER_RAMP: f32 = 80.0;
+
+    let bottom_trigger = viewport.bottom() - px(INNER_ZONE);
+    let top_trigger = viewport.top() + px(INNER_ZONE);
+
+    if y > bottom_trigger {
+        let t = ((y - bottom_trigger) / px(INNER_ZONE + OUTER_RAMP)).min(1.0);
+        Some(px(MIN_SPEED + t * (MAX_SPEED - MIN_SPEED)))
+    } else if y < top_trigger {
+        let t = ((top_trigger - y) / px(INNER_ZONE + OUTER_RAMP)).min(1.0);
+        Some(px(-(MIN_SPEED + t * (MAX_SPEED - MIN_SPEED))))
+    } else {
+        None
+    }
+}
+
+/// Finds the UTF-8 byte bounds `(start, end)` of the word at byte `offset` in
+/// `text` (used for double-click word selection).
+pub(super) fn word_range_at(text: &str, offset: usize) -> Range<usize> {
+    let offset = boundary(text, offset);
+    if text.is_empty() {
+        return 0..0;
+    }
+    let class = |ch: char| -> u8 {
+        if ch.is_whitespace() {
+            0
+        } else if ch.is_alphanumeric() || ch == '_' {
+            1
+        } else {
+            2
+        }
+    };
+    let (pivot_start, pivot_ch) = if let Some(ch) = text[offset..].chars().next() {
+        (offset, ch)
+    } else if let Some((idx, ch)) = text[..offset].char_indices().next_back() {
+        (idx, ch)
+    } else {
+        return offset..offset;
+    };
+    let target = class(pivot_ch);
+    let mut start = pivot_start;
+    for (idx, ch) in text[..pivot_start].char_indices().rev() {
+        if ch == '\n' || class(ch) != target {
+            break;
+        }
+        start = idx;
+    }
+    let mut end = pivot_start + pivot_ch.len_utf8();
+    for (rel, ch) in text[end..].char_indices() {
+        if ch == '\n' || class(ch) != target {
+            break;
+        }
+        end = pivot_start + pivot_ch.len_utf8() + rel + ch.len_utf8();
+    }
+    start..end
+}

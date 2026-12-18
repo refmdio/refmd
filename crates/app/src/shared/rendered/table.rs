@@ -27,6 +27,10 @@ impl<B: Hooks> RenderedEditor<B> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.drag_selected {
+            self.drag_selected = false;
+            return;
+        }
         if self.read_only || !self.editor.read(cx).editable() {
             return;
         }

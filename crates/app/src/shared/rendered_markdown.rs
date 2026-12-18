@@ -2082,6 +2082,57 @@ pub fn map_source_char_to_display_byte(raw: &str, display: &str, source_char: us
     disp_indices.peek().map_or(display.len(), |&(b, _)| b)
 }
 
+/// Maps a UTF-8 byte offset in raw inline Markdown `raw` to the corresponding
+/// byte offset in its syntax-stripped `display` text.
+pub fn map_source_byte_to_display_byte(raw: &str, display: &str, source_byte: usize) -> usize {
+    let clamped = source_byte.min(raw.len());
+    let mut boundary = clamped;
+    while boundary > 0 && !raw.is_char_boundary(boundary) {
+        boundary -= 1;
+    }
+    if raw == display {
+        return boundary;
+    }
+    let source_char = raw[..boundary].chars().count();
+    map_source_char_to_display_byte(raw, display, source_char)
+}
+
+/// Maps a UTF-8 byte offset in syntax-stripped `display` text back to the
+/// corresponding byte offset in the raw inline Markdown `raw`.
+pub fn map_display_byte_to_source_byte(raw: &str, display: &str, display_byte: usize) -> usize {
+    if display_byte == 0 {
+        return 0;
+    }
+    let clamped = display_byte.min(display.len());
+    let mut boundary = clamped;
+    while boundary > 0 && !display.is_char_boundary(boundary) {
+        boundary -= 1;
+    }
+    if raw == display {
+        return boundary;
+    }
+    if boundary >= display.len() {
+        return raw.len();
+    }
+    let target_chars = display[..boundary].chars().count();
+    let mut disp_chars = display.chars().take(target_chars).peekable();
+    let mut last_matched_end = 0usize;
+    for (idx, rc) in raw.char_indices() {
+        let Some(&dc) = disp_chars.peek() else {
+            break;
+        };
+        if rc == dc {
+            disp_chars.next();
+            last_matched_end = idx + rc.len_utf8();
+        }
+    }
+    if disp_chars.peek().is_none() {
+        last_matched_end
+    } else {
+        raw.len()
+    }
+}
+
 /// Column text alignment in a GFM pipe table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TableAlign {

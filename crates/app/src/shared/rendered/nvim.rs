@@ -22,6 +22,52 @@ impl<B: Hooks> RenderedEditor<B> {
         cx: &mut Context<Self>,
     ) -> bool {
         if self.read_only {
+            if !self.is_focused(window, cx) {
+                return false;
+            }
+            let plain = keystroke.modifiers == Modifiers::default();
+            let shift_only = keystroke.modifiers.shift
+                && !keystroke.modifiers.control
+                && !keystroke.modifiers.alt
+                && !keystroke.modifiers.platform;
+            let secondary = keystroke.modifiers.secondary(cx)
+                && !keystroke.modifiers.alt
+                && !keystroke.modifiers.shift;
+            if secondary && keystroke.key == "a" {
+                return self.select_all(window, cx);
+            }
+            if shift_only {
+                match keystroke.key.as_str() {
+                    "up" | "down" => {
+                        return self.extend_selection_vertical(keystroke.key == "up", window, cx);
+                    }
+                    "left" | "right" => {
+                        return self.extend_selection_horizontal(
+                            keystroke.key == "left",
+                            window,
+                            cx,
+                        );
+                    }
+                    "home" | "end" => {
+                        return self.extend_selection_line_edge(
+                            keystroke.key == "home",
+                            window,
+                            cx,
+                        );
+                    }
+                    _ => {}
+                }
+            }
+            if self.has_doc_selection() {
+                if secondary && keystroke.key == "c" {
+                    return self.copy_doc_selection(cx);
+                }
+                if plain && keystroke.key == "escape" {
+                    self.doc_selection = None;
+                    cx.notify();
+                    return true;
+                }
+            }
             return false;
         }
         if self.handle_title_keystroke(keystroke, window, cx) {
@@ -37,7 +83,22 @@ impl<B: Hooks> RenderedEditor<B> {
             return self.handle_prop_input_keystroke(keystroke, window, cx);
         }
         let plain = keystroke.modifiers == Modifiers::default();
-        // Cross-line selection handling in Rendered mode (when Neovim is off).
+        // Mouse-created `doc_selection` remains copyable / dismissible even
+        // when Neovim mode is active.
+        if nvim_enabled && self.has_doc_selection() && self.is_focused(window, cx) {
+            let secondary = keystroke.modifiers.secondary(cx)
+                && !keystroke.modifiers.alt
+                && !keystroke.modifiers.shift;
+            if secondary && keystroke.key == "c" {
+                return self.copy_doc_selection(cx);
+            }
+            if plain && keystroke.key == "escape" {
+                self.doc_selection = None;
+                cx.notify();
+                return true;
+            }
+        }
+        // Cross-line selection handling in Rendered/Source mode (when Neovim is off).
         if !nvim_enabled && self.is_focused(window, cx) {
             let shift_only = keystroke.modifiers.shift
                 && !keystroke.modifiers.control
@@ -63,6 +124,12 @@ impl<B: Hooks> RenderedEditor<B> {
                             return true;
                         }
                     }
+                    "home" | "end" => {
+                        let to_start = keystroke.key == "home";
+                        if self.extend_selection_line_edge(to_start, window, cx) {
+                            return true;
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -71,6 +138,7 @@ impl<B: Hooks> RenderedEditor<B> {
                     match keystroke.key.as_str() {
                         "c" => return self.copy_doc_selection(cx),
                         "x" => return self.replace_doc_selection("", true, window, cx),
+                        "v" => return self.paste_over_doc_selection(window, cx),
                         _ => {}
                     }
                 }
@@ -199,6 +267,9 @@ impl<B: Hooks> RenderedEditor<B> {
         }
         if !self.editor.read(cx).nvim_active() {
             return;
+        }
+        if self.doc_selection.take().is_some() {
+            cx.notify();
         }
         let composing = self.input.read(cx).is_composing();
         if self.editor.read(cx).nvim_is_insert()

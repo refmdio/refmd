@@ -3070,3 +3070,270 @@ fn inline_tag_and_plugin_completion_triggers_respect_boundaries() {
     assert!(!typed_plugin_trigger("note ::", 7..7, ":"));
     assert!(!typed_plugin_trigger("word", 4..4, "word"));
 }
+
+#[gpui_kit::test]
+fn code_block_copy_button_copies_body_without_entering_edit_mode(cx: &mut TestAppContext) {
+    init(cx);
+    let (backend, _) = Memory::new();
+    backend.texts.borrow_mut().insert(
+        ALPHA,
+        "Intro\n\n```rust\nfn main() {\n    println!(\"hi\");\n}\n```".to_owned(),
+    );
+    let (handle, workbench) = open(cx, &backend);
+    act(cx, handle, &workbench, |wb, window, cx| {
+        wb.set_open_mode(super::layout::OpenMode::Rendered, cx);
+        wb.open_document(ALPHA, window, cx);
+    });
+    let rendered = cx.read(|cx| {
+        workbench
+            .read(cx)
+            .active_tab()
+            .unwrap()
+            .rendered
+            .clone()
+            .unwrap()
+    });
+    let block_start = "Intro\n\n".len() as u64;
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(
+            ElementId::NamedInteger("code-block-copy".into(), block_start),
+            cx,
+        );
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.read(|cx| {
+        assert_eq!(
+            cx.read_from_clipboard().and_then(|c| c.text()).as_deref(),
+            Some("fn main() {\n    println!(\"hi\");\n}")
+        );
+        assert!(
+            rendered.read(cx).active_range().is_none(),
+            "clicking copy button should not switch code fence into edit mode"
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn shift_click_drag_and_preview_selection_work_accurately(cx: &mut TestAppContext) {
+    use gpui_kit::{
+        Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, point, px,
+    };
+
+    init(cx);
+    let (backend, _) = Memory::new();
+    backend.texts.borrow_mut().insert(
+        ALPHA,
+        "First line here\nSecond line here\n```rust\nlet x = 1;\n```".to_owned(),
+    );
+    let (handle, workbench) = open(cx, &backend);
+    act(cx, handle, &workbench, |wb, window, cx| {
+        wb.set_open_mode(super::layout::OpenMode::Rendered, cx);
+        wb.open_document(ALPHA, window, cx);
+    });
+    let rendered = cx.read(|cx| {
+        workbench
+            .read(cx)
+            .active_tab()
+            .unwrap()
+            .rendered
+            .clone()
+            .unwrap()
+    });
+
+    // Place caret at byte 6 ("First |line here") on unit 0.
+    act(cx, handle, &workbench, |wb, window, cx| {
+        let r = wb.active_tab().unwrap().rendered.clone().unwrap();
+        r.update(cx, |r, cx| {
+            r.edit_unit(0, false, window, cx);
+            r.input().update(cx, |input, cx| {
+                input.set_selected_range(6..6, cx);
+            });
+        });
+    });
+
+    // Shift+Click on unit 1 ("Second line here") extends selection from byte 6
+    // into line 2 without highlighting from column 0 of line 1.
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let u1 = window
+            .find(ElementId::NamedInteger("rendered-block".into(), 1))
+            .bounds();
+        let target = point(u1.origin.x + px(40.), u1.center().y);
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: target,
+                modifiers: Modifiers {
+                    shift: true,
+                    ..Default::default()
+                },
+                click_count: 1,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseUp(MouseUpEvent {
+                button: MouseButton::Left,
+                position: target,
+                modifiers: Modifiers {
+                    shift: true,
+                    ..Default::default()
+                },
+                click_count: 1,
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let first_sel = cx.read(|cx| rendered.read(cx).doc_selection_range());
+    let first_sel = first_sel.expect("Shift+Click should create a doc_selection");
+    assert_eq!(
+        first_sel.start, 6,
+        "anchor must stay at exact caret offset 6"
+    );
+    assert!(
+        first_sel.end > "First line here\n".len(),
+        "selection head must land inside line 2 (got {first_sel:?})"
+    );
+
+    // Shift+Click again onto the code line (unit 3) keeps the same anchor 6.
+    cx.update_window(handle, |_, window, cx| {
+        let u3 = window
+            .find(ElementId::NamedInteger("rendered-block".into(), 3))
+            .bounds();
+        let target = point(u3.origin.x + px(60.), u3.center().y);
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: target,
+                modifiers: Modifiers {
+                    shift: true,
+                    ..Default::default()
+                },
+                click_count: 1,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseUp(MouseUpEvent {
+                button: MouseButton::Left,
+                position: target,
+                modifiers: Modifiers {
+                    shift: true,
+                    ..Default::default()
+                },
+                click_count: 1,
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let sel = rendered
+            .read(cx)
+            .doc_selection_range()
+            .expect("Shift+Click on code block should extend selection");
+        assert_eq!(sel.start, 6);
+        assert!(sel.end > "First line here\nSecond line here\n```rust\n".len());
+    });
+
+    // Dragging from an active Textarea vertically into the next line promotes
+    // seamlessly into doc_selection.
+    act(cx, handle, &workbench, |wb, window, cx| {
+        let r = wb.active_tab().unwrap().rendered.clone().unwrap();
+        r.update(cx, |r, cx| r.edit_unit(0, false, window, cx));
+    });
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let active_bounds = window.find("rendered-source").bounds();
+        let u1 = window
+            .find(ElementId::NamedInteger("rendered-block".into(), 1))
+            .bounds();
+        let start = point(active_bounds.origin.x + px(24.), active_bounds.center().y);
+        let end = point(u1.origin.x + px(48.), u1.center().y);
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: start,
+                modifiers: Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseMove(MouseMoveEvent {
+                position: end,
+                pressed_button: Some(MouseButton::Left),
+                modifiers: Modifiers::default(),
+            }),
+            cx,
+        );
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseUp(MouseUpEvent {
+                button: MouseButton::Left,
+                position: end,
+                modifiers: Modifiers::default(),
+                click_count: 1,
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let sel = rendered
+            .read(cx)
+            .doc_selection_range()
+            .expect("dragging out of active line should promote to doc_selection");
+        assert!(sel.start < "First line here".len());
+        assert!(sel.end > "First line here\n".len());
+    });
+
+    // Paste replaces an active doc_selection cleanly.
+    cx.update(|cx| {
+        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("REPLACED".to_owned()));
+    });
+    press(cx, handle, "secondary-v");
+    cx.read(|cx| {
+        assert!(rendered.read(cx).text().contains("REPLACED"));
+        assert!(!rendered.read(cx).has_doc_selection());
+    });
+
+    // Preview (read-only) mode supports Select All, Copy, and Escape.
+    act(cx, handle, &workbench, |wb, window, cx| {
+        wb.set_mode(super::layout::Mode::Preview, window, cx);
+    });
+    cx.update_window(handle, |_, window, cx| {
+        use gpui_kit::Focusable as _;
+        let focus = rendered.focus_handle(cx);
+        window.focus(&focus, cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    press(cx, handle, "secondary-a");
+    cx.read(|cx| {
+        assert!(rendered.read(cx).has_doc_selection());
+    });
+    press(cx, handle, "secondary-c");
+    cx.read(|cx| {
+        assert_eq!(
+            cx.read_from_clipboard().and_then(|c| c.text()).as_deref(),
+            Some(rendered.read(cx).text())
+        );
+    });
+    press(cx, handle, "escape");
+    cx.read(|cx| {
+        assert!(!rendered.read(cx).has_doc_selection());
+    });
+}

@@ -72,6 +72,7 @@ impl<B: Hooks> Render for RenderedEditor<B> {
             .map(|r| line_number_at(&self.text, r.start))
             .unwrap_or(active_line);
         let active_find_match = self.active_find_match();
+        let selection_head = self.doc_selection.map(|(_, h)| h);
         let mut hidden_until: Option<usize> = None;
         for (index, unit) in units.iter().enumerate() {
             let overlaps = active
@@ -79,7 +80,11 @@ impl<B: Hooks> Render for RenderedEditor<B> {
                 .is_some_and(|active| unit_overlaps_active(unit, active));
             if overlaps {
                 if !input_shown {
+                    self.current_unit_segments.borrow_mut().clear();
+                    let active_range = active.clone().unwrap_or_else(|| unit.range.clone());
                     let row = self.render_input(window, cx);
+                    let row =
+                        self.wrap_unit_hit_recorder(row, active_range, true, Vec::new(), false);
                     children.push(wrap_line_gutter(
                         row,
                         active_start_line,
@@ -101,7 +106,9 @@ impl<B: Hooks> Render for RenderedEditor<B> {
                 && !input_shown
                 && unit.range.start >= active.end
             {
+                self.current_unit_segments.borrow_mut().clear();
                 let row = self.render_input(window, cx);
+                let row = self.wrap_unit_hit_recorder(row, active.clone(), true, Vec::new(), false);
                 children.push(wrap_line_gutter(
                     row,
                     active_start_line,
@@ -113,6 +120,7 @@ impl<B: Hooks> Render for RenderedEditor<B> {
                 input_shown = true;
             }
             let unit_line = line_number_at(&self.text, unit.range.start);
+            self.current_unit_segments.borrow_mut().clear();
             let mut row = self.render_unit(
                 index,
                 unit,
@@ -120,6 +128,19 @@ impl<B: Hooks> Render for RenderedEditor<B> {
                 &code_highlights,
                 window,
                 cx,
+            );
+            let segments = std::mem::take(&mut *self.current_unit_segments.borrow_mut());
+            let has_selection_head = selection_head.is_some_and(|head| {
+                head >= unit.range.start
+                    && (head <= unit.range.end
+                        || (unit.range.is_empty() && head == unit.range.start))
+            });
+            row = self.wrap_unit_hit_recorder(
+                row,
+                unit.range.clone(),
+                false,
+                segments,
+                has_selection_head,
             );
             if let Some(find_match) = &active_find_match
                 && unit.range.start <= find_match.start
@@ -181,8 +202,13 @@ impl<B: Hooks> Render for RenderedEditor<B> {
                 hidden_until = Some(hidden_until.map_or(end_idx, |cur| cur.max(end_idx)));
             }
         }
-        if active.is_some() && !input_shown {
+        if let Some(active_range) = &active
+            && !input_shown
+        {
+            self.current_unit_segments.borrow_mut().clear();
             let row = self.render_input(window, cx);
+            let row =
+                self.wrap_unit_hit_recorder(row, active_range.clone(), true, Vec::new(), false);
             children.push(wrap_line_gutter(
                 row,
                 active_start_line,
@@ -241,6 +267,55 @@ impl<B: Hooks> Render for RenderedEditor<B> {
         let empty = self.units.is_empty() && active.is_none();
         let title = self.editor.read(cx).title_input().clone();
         let editor = self.editor.clone();
+        let unit_hits_clear = self.unit_hits.clone();
+        let entity_for_drag = cx.entity().downgrade();
+        let drag_listener_canvas = canvas(
+            |_, _, _| {},
+            move |_, _, window, _| {
+                unit_hits_clear.borrow_mut().clear();
+                let entity_move = entity_for_drag.clone();
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                    if event.pressed_button == Some(MouseButton::Left) {
+                        if phase.bubble() {
+                            let _ = entity_move.update(cx, |this, cx| {
+                                this.handle_window_drag_move(event.position, window, cx);
+                            });
+                        }
+                    } else if phase.capture() {
+                        let _ = entity_move.update(cx, |this, _| {
+                            this.finish_mouse_drag();
+                        });
+                    }
+                });
+                let entity_up = entity_for_drag.clone();
+                window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
+                    if phase.bubble() {
+                        let _ = entity_up.update(cx, |this, _| {
+                            this.finish_mouse_drag();
+                        });
+                    }
+                });
+                let entity_exit = entity_for_drag.clone();
+                window.on_mouse_event(move |_: &MouseExitEvent, phase, _, cx| {
+                    if phase.capture() {
+                        let _ = entity_exit.update(cx, |this, _| {
+                            this.finish_mouse_drag();
+                        });
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_0();
+        let body_bounds_slot = self.body_bounds.clone();
+        let body_bounds_canvas = canvas(
+            |_, _, _| {},
+            move |bounds, _, _, _| {
+                body_bounds_slot.set(Some(bounds));
+            },
+        )
+        .absolute()
+        .inset_0();
         let scroll_area = div()
             .id("rendered-editor")
             .test_support()
@@ -268,22 +343,29 @@ impl<B: Hooks> Render for RenderedEditor<B> {
             .on_scroll(cx.listener(|_, _, window, cx| {
                 cx.defer_in(window, |_, _, cx| cx.emit(Scrolled));
             }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    this.begin_pointer_selection(event, window, cx);
+                }),
+            )
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _, _, _| {
-                    this.finish_unit_drag_select();
+                    this.finish_mouse_drag();
                 }),
             )
             .on_mouse_up_out(
                 MouseButton::Left,
                 cx.listener(|this, _, _, _| {
-                    this.finish_unit_drag_select();
+                    this.finish_mouse_drag();
                 }),
             )
             .flex()
             .flex_col()
             .items_center()
             .themed(&editor_chain(chain_name), cx)
+            .child(drag_listener_canvas)
             .child(
                 v_flex()
                     .id(if self.read_only {
@@ -314,6 +396,7 @@ impl<B: Hooks> Render for RenderedEditor<B> {
                     .child(
                         div()
                             .pb_3()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .capture_action(cx.listener(move |this, action: &Enter, window, cx| {
                                 if action.secondary || title.read(cx).is_composing() {
                                     return;
@@ -379,8 +462,10 @@ impl<B: Hooks> Render for RenderedEditor<B> {
                             })
                             .test_support()
                             .aria_label(tr("editor.text"))
+                            .relative()
                             .w_full()
                             .gap_0()
+                            .child(body_bounds_canvas)
                             .children(children),
                     )
                     // Empty canvas below the last block: clicking it appends a
@@ -392,6 +477,10 @@ impl<B: Hooks> Render for RenderedEditor<B> {
                                 .h(rems(8.))
                                 .w_full()
                                 .on_click(cx.listener(|this, _, window, cx| {
+                                    if this.drag_selected {
+                                        this.drag_selected = false;
+                                        return;
+                                    }
                                     this.append_block(window, cx);
                                 })),
                         )
@@ -417,6 +506,65 @@ impl<B: Hooks> Render for RenderedEditor<B> {
 }
 
 impl<B: Hooks> RenderedEditor<B> {
+    /// Wraps a rendered row (or active input row) with a paint-phase geometry
+    /// recorder for character-accurate mouse hit-testing and keyboard-selection
+    /// auto-scrolling.
+    fn wrap_unit_hit_recorder(
+        &self,
+        row: AnyElement,
+        range: Range<usize>,
+        is_active: bool,
+        segments: Vec<TextHitSegment>,
+        has_selection_head: bool,
+    ) -> AnyElement {
+        let unit_hits = self.unit_hits.clone();
+        let scroll_flag = has_selection_head.then(|| self.scroll_to_selection_head.clone());
+        let scroll_handle = has_selection_head.then(|| self.scroll.clone());
+        let recorder = canvas(
+            |_, _, _| {},
+            move |bounds, _, window, _| {
+                unit_hits.borrow_mut().push(UnitHitEntry {
+                    range: range.clone(),
+                    bounds,
+                    is_active,
+                    segments: segments.clone(),
+                });
+                if let (Some(flag), Some(scroll)) = (&scroll_flag, &scroll_handle)
+                    && flag.get()
+                {
+                    let viewport = scroll.bounds();
+                    if viewport.size.height <= px(1.) {
+                        window.refresh();
+                    } else {
+                        flag.set(false);
+                        let margin = px(48.).min(viewport.size.height / 3.);
+                        let offset = scroll.offset();
+                        let max_y = scroll.max_offset().y;
+                        let mut next_y = offset.y;
+                        if bounds.bottom() + margin > viewport.bottom() {
+                            next_y -= (bounds.bottom() + margin) - viewport.bottom();
+                        } else if bounds.top() - margin < viewport.top() {
+                            next_y += viewport.top() - (bounds.top() - margin);
+                        }
+                        let clamped_y = next_y.clamp(-max_y, px(0.));
+                        if (f32::from(clamped_y) - f32::from(offset.y)).abs() > 0.5 {
+                            scroll.set_offset(point(offset.x, clamped_y));
+                            window.refresh();
+                        }
+                    }
+                }
+            },
+        )
+        .absolute()
+        .inset_0();
+        div()
+            .relative()
+            .w_full()
+            .child(row)
+            .child(recorder)
+            .into_any_element()
+    }
+
     /// Resolves a `[[Title]]` or `[[Title#Heading]]` wikilink against the
     /// current workspace's documents and opens the matching document.
     pub(super) fn open_wikilink(
@@ -555,6 +703,7 @@ impl<B: Hooks> RenderedEditor<B> {
         let input_for_click = self.input.clone();
         let editor_for_click = self.editor.clone();
         let focus_for_click = self.focus.clone();
+        let rendered_for_click = cx.entity().downgrade();
         let click_resolver = canvas(
             |_, _, _| {},
             move |bounds, _, window, cx| {
@@ -609,6 +758,7 @@ impl<B: Hooks> RenderedEditor<B> {
                 let input = input_for_click.clone();
                 let editor = editor_for_click.clone();
                 let focus = focus_for_click.clone();
+                let rendered = rendered_for_click.clone();
                 window.defer(cx, move |window, cx| {
                     let doc_offset = if let Some(offset) = offset {
                         input.update(cx, |input, cx| {
@@ -618,6 +768,9 @@ impl<B: Hooks> RenderedEditor<B> {
                     } else {
                         unit_start + input.read(cx).cursor()
                     };
+                    let _ = rendered.update(cx, |this, _| {
+                        this.last_click_offset = Some(doc_offset);
+                    });
                     if editor.read(cx).nvim_ready() {
                         editor.update(cx, |ed, cx| {
                             ed.set_nvim_cursor_at_offset(doc_offset, cx);
@@ -637,6 +790,9 @@ impl<B: Hooks> RenderedEditor<B> {
             ActiveBlockStyle::Code | ActiveBlockStyle::FrontMatter
         );
         field = field
+            .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                this.begin_input_pointer_selection(event, cx);
+            }))
             .when(allow_active_tag_click, |this| {
                 this.capture_any_mouse_down(move |event: &MouseDownEvent, window, cx| {
                     let accel = event.button == MouseButton::Left
@@ -676,33 +832,52 @@ impl<B: Hooks> RenderedEditor<B> {
         let (container, child) = match (&active_kind, style) {
             (
                 Some(LiveUnitKind::CodeFenceOpen {
+                    block_start,
                     has_body,
                     has_close,
                     ..
                 }),
                 _,
-            ) => (
-                container
-                    .mt(px(4.))
-                    .pl_2()
-                    .border_l_2()
-                    .border_color(transparent_black()),
-                div()
-                    .w_full()
-                    .px_3()
-                    .pt(px(4.))
-                    .rounded_t(cx.theme().radius)
-                    .when(!has_body && !has_close, |this| {
-                        this.pb(px(4.)).rounded_b(cx.theme().radius).border_b_1()
-                    })
-                    .bg(code_bg)
-                    .border_t_1()
-                    .border_l_1()
-                    .border_r_1()
-                    .border_color(code_border)
-                    .child(field)
-                    .into_any_element(),
-            ),
+            ) => {
+                let code_body = self.code_block_body(*block_start);
+                let copy_btn = div()
+                    .flex_shrink_0()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        gpui_kit::component::clipboard::Clipboard::new(ElementId::NamedInteger(
+                            "code-block-copy".into(),
+                            *block_start as u64,
+                        ))
+                        .value(code_body)
+                        .accessibility_label(tr("common.copy")),
+                    );
+                (
+                    container
+                        .mt(px(4.))
+                        .pl_2()
+                        .border_l_2()
+                        .border_color(transparent_black()),
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .px_3()
+                        .pt(px(4.))
+                        .rounded_t(cx.theme().radius)
+                        .when(!has_body && !has_close, |this| {
+                            this.pb(px(4.)).rounded_b(cx.theme().radius).border_b_1()
+                        })
+                        .bg(code_bg)
+                        .border_t_1()
+                        .border_l_1()
+                        .border_r_1()
+                        .border_color(code_border)
+                        .child(div().flex_1().min_w_0().child(field))
+                        .child(copy_btn)
+                        .into_any_element(),
+                )
+            }
             (
                 Some(LiveUnitKind::CodeLine {
                     is_last_unclosed, ..
