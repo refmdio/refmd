@@ -324,6 +324,7 @@ impl<B: Manage> AccountPanel<B> {
                         "invalid_email" => tr("email_change.invalid_email"),
                         "same_email" => tr("email_change.same_email"),
                         "email_taken" => tr("email_change.email_taken"),
+                        "rate_limited" => tr("account.rate_limited"),
                         _ => SharedString::from(code),
                     };
                     this.email_change_status = Some((msg, true));
@@ -393,6 +394,7 @@ impl<B: Manage> AccountPanel<B> {
                             "email_taken" => tr("email_change.email_taken"),
                             "invalid_code" => tr("account.invalid_code"),
                             "current_password_invalid" => tr("account.current_password_invalid"),
+                            "rate_limited" => tr("account.rate_limited"),
                             _ => SharedString::from(code),
                         };
                         this.email_change_status = Some((msg, true));

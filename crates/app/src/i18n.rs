@@ -447,4 +447,84 @@ mod tests {
             }
         }
     }
+
+    /// Every static `tr("...")`, `tr_with("...")`, `tr_aliases("...")`, and
+    /// `count("...")` key in `crates/app/src` exists in `en.yml` (and therefore
+    /// in every catalog checked by [`every_catalog_has_every_message`]).
+    #[test]
+    fn every_used_app_key_exists_in_english_catalog() {
+        fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    walk(&path, out);
+                } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
+                    out.push(path);
+                }
+            }
+        }
+
+        let english = read("en");
+        let src_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        walk(&src_dir, &mut files);
+        let mut missing = Vec::new();
+
+        for file in files {
+            if file.file_name().and_then(|n| n.to_str()) == Some("i18n.rs") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&file).unwrap();
+            for (needle, is_count) in [
+                ("tr(", false),
+                ("tr_with(", false),
+                ("tr_aliases(", false),
+                ("count(", true),
+            ] {
+                let mut offset = 0;
+                while let Some(pos) = text[offset..].find(needle) {
+                    let start = offset + pos;
+                    offset = start + needle.len();
+                    let prev = text[..start].chars().next_back();
+                    if prev.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.') {
+                        continue;
+                    }
+                    let rest = text[offset..].trim_start();
+                    let Some(after_quote) = rest.strip_prefix('"') else {
+                        continue;
+                    };
+                    let Some(end_quote) = after_quote.find('"') else {
+                        continue;
+                    };
+                    let key = &after_quote[..end_quote];
+                    if key.is_empty()
+                        || !key.contains('.')
+                        || key.starts_with('.')
+                        || key.ends_with('.')
+                        || key.contains("..")
+                        || !key.bytes().all(|b| {
+                            b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'.'
+                        })
+                    {
+                        continue;
+                    }
+                    let found = if is_count {
+                        english.contains_key(&format!("{key}.other"))
+                    } else {
+                        english.contains_key(key)
+                    };
+                    if !found {
+                        let line = text[..start].bytes().filter(|b| *b == b'\n').count() + 1;
+                        missing.push(format!("{}:{line}: {needle}\"{key}\")", file.display()));
+                    }
+                }
+            }
+        }
+
+        assert!(
+            missing.is_empty(),
+            "missing i18n keys in en.yml:\n{}",
+            missing.join("\n")
+        );
+    }
 }
