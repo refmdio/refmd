@@ -3096,6 +3096,14 @@ fn code_block_copy_button_copies_body_without_entering_edit_mode(cx: &mut TestAp
     let block_start = "Intro\n\n".len() as u64;
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
+        let fence_open_bounds = window
+            .find(ElementId::NamedInteger("rendered-block".into(), 2))
+            .bounds();
+        assert!(
+            fence_open_bounds.size.height <= gpui_kit::px(12.),
+            "inactive code fence cap must stay compact without button inflation, got {:?}",
+            fence_open_bounds.size.height
+        );
         window.click(
             ElementId::NamedInteger("code-block-copy".into(), block_start),
             cx,

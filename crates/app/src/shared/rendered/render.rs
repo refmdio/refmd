@@ -74,6 +74,114 @@ impl<B: Hooks> Render for RenderedEditor<B> {
         let active_find_match = self.active_find_match();
         let selection_head = self.doc_selection.map(|(_, h)| h);
         let mut hidden_until: Option<usize> = None;
+        struct CodeBlockGroup {
+            block_start: usize,
+            language: String,
+            rows: Vec<AnyElement>,
+        }
+        fn code_block_info(kind: &LiveUnitKind) -> Option<(usize, Option<&str>)> {
+            match kind {
+                LiveUnitKind::CodeFenceOpen {
+                    block_start,
+                    language,
+                    ..
+                } => Some((*block_start, Some(language.as_str()))),
+                LiveUnitKind::CodeLine { block_start, .. }
+                | LiveUnitKind::CodeFenceClose { block_start } => Some((*block_start, None)),
+                _ => None,
+            }
+        }
+        let active_code_block = self.active_code_block_start();
+        let mut code_group: Option<CodeBlockGroup> = None;
+        let flush_code_group = |group: &mut Option<CodeBlockGroup>,
+                                children: &mut Vec<AnyElement>,
+                                this: &Self,
+                                cx: &App| {
+            let Some(group) = group.take() else {
+                return;
+            };
+            let block_active = active_code_block == Some(group.block_start);
+            let show_language = !is_source && !block_active && !group.language.is_empty();
+            let code_body = this.code_block_body(group.block_start);
+            let copy_btn = div()
+                .flex_shrink_0()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(
+                    gpui_kit::component::clipboard::Clipboard::new(ElementId::NamedInteger(
+                        "code-block-copy".into(),
+                        group.block_start as u64,
+                    ))
+                    .value(code_body)
+                    .accessibility_label(tr("common.copy")),
+                );
+            let overlay = h_flex()
+                .absolute()
+                .top(px(8.))
+                .right(px(6.))
+                .items_center()
+                .gap_1()
+                .when(show_language, |this| {
+                    this.child(
+                        div()
+                            .font_family(cx.theme().mono_font_family.clone())
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(group.language),
+                    )
+                })
+                .child(copy_btn);
+            children.push(
+                v_flex()
+                    .relative()
+                    .w_full()
+                    .gap_0()
+                    .children(group.rows)
+                    .child(overlay)
+                    .into_any_element(),
+            );
+        };
+        let push_row = |row: AnyElement,
+                        info: Option<(usize, Option<&str>)>,
+                        code_group: &mut Option<CodeBlockGroup>,
+                        children: &mut Vec<AnyElement>,
+                        this: &Self,
+                        cx: &App| {
+            match info {
+                Some((block_start, language)) => {
+                    if code_group
+                        .as_ref()
+                        .is_some_and(|g| g.block_start != block_start)
+                    {
+                        flush_code_group(code_group, children, this, cx);
+                    }
+                    let group = code_group.get_or_insert_with(|| CodeBlockGroup {
+                        block_start,
+                        language: String::new(),
+                        rows: Vec::new(),
+                    });
+                    if let Some(lang) = language
+                        && group.language.is_empty()
+                    {
+                        group.language = lang.to_owned();
+                    }
+                    group.rows.push(row);
+                }
+                None => {
+                    flush_code_group(code_group, children, this, cx);
+                    children.push(row);
+                }
+            }
+        };
+        let active_code_info = self.active_unit().and_then(|u| match &u.kind {
+            LiveUnitKind::CodeFenceOpen {
+                block_start,
+                language,
+                ..
+            } => Some((*block_start, Some(language.clone()))),
+            LiveUnitKind::CodeLine { block_start, .. }
+            | LiveUnitKind::CodeFenceClose { block_start } => Some((*block_start, None)),
+            _ => None,
+        });
         for (index, unit) in units.iter().enumerate() {
             let overlaps = active
                 .as_ref()
@@ -85,14 +193,19 @@ impl<B: Hooks> Render for RenderedEditor<B> {
                     let row = self.render_input(window, cx);
                     let row =
                         self.wrap_unit_hit_recorder(row, active_range, true, Vec::new(), false);
-                    children.push(wrap_line_gutter(
+                    let wrapped = wrap_line_gutter(
                         row,
                         active_start_line,
                         active_line,
                         show_rel,
                         show_abs,
                         cx,
-                    ));
+                    );
+                    let info = active_code_info
+                        .as_ref()
+                        .map(|(s, l)| (*s, l.as_deref()))
+                        .or_else(|| code_block_info(&unit.kind));
+                    push_row(wrapped, info, &mut code_group, &mut children, self, cx);
                     input_shown = true;
                 }
                 continue;
@@ -109,14 +222,10 @@ impl<B: Hooks> Render for RenderedEditor<B> {
                 self.current_unit_segments.borrow_mut().clear();
                 let row = self.render_input(window, cx);
                 let row = self.wrap_unit_hit_recorder(row, active.clone(), true, Vec::new(), false);
-                children.push(wrap_line_gutter(
-                    row,
-                    active_start_line,
-                    active_line,
-                    show_rel,
-                    show_abs,
-                    cx,
-                ));
+                let wrapped =
+                    wrap_line_gutter(row, active_start_line, active_line, show_rel, show_abs, cx);
+                let info = active_code_info.as_ref().map(|(s, l)| (*s, l.as_deref()));
+                push_row(wrapped, info, &mut code_group, &mut children, self, cx);
                 input_shown = true;
             }
             let unit_line = line_number_at(&self.text, unit.range.start);
@@ -188,14 +297,15 @@ impl<B: Hooks> Render for RenderedEditor<B> {
                     .child(reveal_canvas)
                     .into_any_element();
             }
-            children.push(wrap_line_gutter(
-                row,
-                unit_line,
-                active_line,
-                show_rel,
-                show_abs,
+            let wrapped = wrap_line_gutter(row, unit_line, active_line, show_rel, show_abs, cx);
+            push_row(
+                wrapped,
+                code_block_info(&unit.kind),
+                &mut code_group,
+                &mut children,
+                self,
                 cx,
-            ));
+            );
             if self.folded_starts.contains(&unit.range.start)
                 && let Some(end_idx) = fold_end_index(&units, index)
             {
@@ -209,15 +319,12 @@ impl<B: Hooks> Render for RenderedEditor<B> {
             let row = self.render_input(window, cx);
             let row =
                 self.wrap_unit_hit_recorder(row, active_range.clone(), true, Vec::new(), false);
-            children.push(wrap_line_gutter(
-                row,
-                active_start_line,
-                active_line,
-                show_rel,
-                show_abs,
-                cx,
-            ));
+            let wrapped =
+                wrap_line_gutter(row, active_start_line, active_line, show_rel, show_abs, cx);
+            let info = active_code_info.as_ref().map(|(s, l)| (*s, l.as_deref()));
+            push_row(wrapped, info, &mut code_group, &mut children, self, cx);
         }
+        flush_code_group(&mut code_group, &mut children, self, cx);
         // Views of blocks that are gone are dropped.
         let mut sources: std::collections::HashSet<String> = units
             .iter()
@@ -832,52 +939,34 @@ impl<B: Hooks> RenderedEditor<B> {
         let (container, child) = match (&active_kind, style) {
             (
                 Some(LiveUnitKind::CodeFenceOpen {
-                    block_start,
                     has_body,
                     has_close,
                     ..
                 }),
                 _,
-            ) => {
-                let code_body = self.code_block_body(*block_start);
-                let copy_btn = div()
-                    .flex_shrink_0()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(
-                        gpui_kit::component::clipboard::Clipboard::new(ElementId::NamedInteger(
-                            "code-block-copy".into(),
-                            *block_start as u64,
-                        ))
-                        .value(code_body)
-                        .accessibility_label(tr("common.copy")),
-                    );
-                (
-                    container
-                        .mt(px(4.))
-                        .pl_2()
-                        .border_l_2()
-                        .border_color(transparent_black()),
-                    h_flex()
-                        .w_full()
-                        .items_center()
-                        .justify_between()
-                        .gap_2()
-                        .px_3()
-                        .pt(px(4.))
-                        .rounded_t(cx.theme().radius)
-                        .when(!has_body && !has_close, |this| {
-                            this.pb(px(4.)).rounded_b(cx.theme().radius).border_b_1()
-                        })
-                        .bg(code_bg)
-                        .border_t_1()
-                        .border_l_1()
-                        .border_r_1()
-                        .border_color(code_border)
-                        .child(div().flex_1().min_w_0().child(field))
-                        .child(copy_btn)
-                        .into_any_element(),
-                )
-            }
+            ) => (
+                container
+                    .mt(px(4.))
+                    .pl_2()
+                    .border_l_2()
+                    .border_color(transparent_black()),
+                div()
+                    .w_full()
+                    .pl_3()
+                    .pr_9()
+                    .pt(px(4.))
+                    .rounded_t(cx.theme().radius)
+                    .when(!has_body && !has_close, |this| {
+                        this.pb(px(4.)).rounded_b(cx.theme().radius).border_b_1()
+                    })
+                    .bg(code_bg)
+                    .border_t_1()
+                    .border_l_1()
+                    .border_r_1()
+                    .border_color(code_border)
+                    .child(field)
+                    .into_any_element(),
+            ),
             (
                 Some(LiveUnitKind::CodeLine {
                     is_last_unclosed, ..

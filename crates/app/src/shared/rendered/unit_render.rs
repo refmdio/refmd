@@ -402,29 +402,17 @@ impl<B: Hooks> RenderedEditor<B> {
             }
             LiveUnitKind::CodeFenceOpen {
                 block_start,
-                language,
                 has_body,
                 has_close,
+                ..
             } => {
                 let code_bg = cx.theme().muted.opacity(0.45);
                 let code_border = cx.theme().border;
                 let block_active = self.active_code_block_start() == Some(*block_start);
-                let code_body = self.code_block_body(*block_start);
-                let copy_btn = div()
-                    .flex_shrink_0()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(
-                        gpui_kit::component::clipboard::Clipboard::new(ElementId::NamedInteger(
-                            "code-block-copy".into(),
-                            *block_start as u64,
-                        ))
-                        .value(code_body)
-                        .accessibility_label(crate::i18n::tr("common.copy")),
-                    );
                 let card = if block_active {
                     let (fs, lh, fw) = unit_typography(ActiveBlockStyle::Code);
                     let mono = cx.theme().mono_font_family.clone();
-                    h_flex()
+                    div()
                         .id(ElementId::NamedInteger(
                             "rendered-code-fence-open".into(),
                             index as u64,
@@ -433,10 +421,8 @@ impl<B: Hooks> RenderedEditor<B> {
                         .relative()
                         .flex_1()
                         .min_w_0()
-                        .items_center()
-                        .justify_between()
-                        .gap_2()
-                        .px_3()
+                        .pl_3()
+                        .pr_9()
                         .pt(px(4.))
                         .min_h(lh)
                         .text_size(fs)
@@ -453,26 +439,22 @@ impl<B: Hooks> RenderedEditor<B> {
                         .border_l_1()
                         .border_r_1()
                         .border_color(code_border)
-                        .child(div().flex_1().min_w_0().child(self.styled_raw_text(
-                            unit.range.start,
-                            source,
-                            Vec::new(),
-                            cx,
-                        )))
-                        .child(copy_btn)
+                        .child(self.styled_raw_text(unit.range.start, source, Vec::new(), cx))
                         .into_any_element()
                 } else {
-                    let mono = cx.theme().mono_font_family.clone();
-                    h_flex()
+                    let cap_h = if *has_body {
+                        px(10.)
+                    } else if *has_close {
+                        px(18.)
+                    } else {
+                        px(28.)
+                    };
+                    div()
                         .relative()
                         .flex_1()
                         .min_w_0()
-                        .items_center()
-                        .justify_between()
-                        .gap_2()
                         .px_3()
-                        .py(px(1.))
-                        .min_h(px(22.))
+                        .h(cap_h)
                         .rounded_t(cx.theme().radius)
                         .when(!has_body && !has_close, |this| {
                             this.rounded_b(cx.theme().radius).border_b_1()
@@ -482,16 +464,6 @@ impl<B: Hooks> RenderedEditor<B> {
                         .border_l_1()
                         .border_r_1()
                         .border_color(code_border)
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .font_family(mono)
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(language.clone()),
-                        )
-                        .child(copy_btn)
                         .into_any_element()
                 };
                 return h_flex()
@@ -1032,19 +1004,17 @@ impl<B: Hooks> RenderedEditor<B> {
                                 in_fence = false;
                                 let copy_val = code_text.clone();
                                 card = card.child(
-                                    h_flex()
+                                    div()
+                                        .relative()
                                         .w_full()
-                                        .items_start()
-                                        .justify_between()
-                                        .gap_2()
-                                        .px_2p5()
+                                        .pl_2p5()
+                                        .pr_8()
                                         .py_1p5()
                                         .rounded(px(4.))
                                         .bg(code_bg)
                                         .child(
                                             div()
-                                                .flex_1()
-                                                .min_w_0()
+                                                .w_full()
                                                 .font_family(mono.clone())
                                                 .text_xs()
                                                 .line_height(rems(1.4))
@@ -1053,7 +1023,9 @@ impl<B: Hooks> RenderedEditor<B> {
                                         )
                                         .child(
                                             div()
-                                                .flex_shrink_0()
+                                                .absolute()
+                                                .top(px(4.))
+                                                .right(px(4.))
                                                 .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                                     cx.stop_propagation();
                                                 })
@@ -1162,19 +1134,17 @@ impl<B: Hooks> RenderedEditor<B> {
                         let code_text = code_buf.join("\n");
                         let copy_val = code_text.clone();
                         card = card.child(
-                            h_flex()
+                            div()
+                                .relative()
                                 .w_full()
-                                .items_start()
-                                .justify_between()
-                                .gap_2()
-                                .px_2p5()
+                                .pl_2p5()
+                                .pr_8()
                                 .py_1p5()
                                 .rounded(px(4.))
                                 .bg(code_bg)
                                 .child(
                                     div()
-                                        .flex_1()
-                                        .min_w_0()
+                                        .w_full()
                                         .font_family(mono)
                                         .text_xs()
                                         .line_height(rems(1.4))
@@ -1183,7 +1153,9 @@ impl<B: Hooks> RenderedEditor<B> {
                                 )
                                 .child(
                                     div()
-                                        .flex_shrink_0()
+                                        .absolute()
+                                        .top(px(4.))
+                                        .right(px(4.))
                                         .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                             cx.stop_propagation();
                                         })
@@ -1516,24 +1488,11 @@ impl<B: Hooks> RenderedEditor<B> {
 
         match &unit.kind {
             LiveUnitKind::CodeFenceOpen {
-                block_start,
                 has_body,
                 has_close,
                 ..
             } => {
                 let (fs, lh, fw) = unit_typography(ActiveBlockStyle::Code);
-                let code_body = self.code_block_body(*block_start);
-                let copy_btn = div()
-                    .flex_shrink_0()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(
-                        gpui_kit::component::clipboard::Clipboard::new(ElementId::NamedInteger(
-                            "code-block-copy".into(),
-                            *block_start as u64,
-                        ))
-                        .value(code_body)
-                        .accessibility_label(crate::i18n::tr("common.copy")),
-                    );
                 return h_flex()
                     .id(ElementId::NamedInteger(
                         "rendered-block".into(),
@@ -1560,14 +1519,12 @@ impl<B: Hooks> RenderedEditor<B> {
                         },
                     ))
                     .child(
-                        h_flex()
+                        div()
                             .relative()
                             .flex_1()
                             .min_w_0()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .px_3()
+                            .pl_3()
+                            .pr_9()
                             .pt(px(4.))
                             .min_h(lh)
                             .text_size(fs)
@@ -1584,27 +1541,20 @@ impl<B: Hooks> RenderedEditor<B> {
                             .border_l_1()
                             .border_r_1()
                             .border_color(code_border)
-                            .child(
-                                div()
-                                    .relative()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(self.styled_raw_text(
-                                        unit.range.start,
-                                        source.to_owned(),
-                                        Vec::new(),
-                                        cx,
-                                    ))
-                                    .children(self.render_remote_carets_overlay(
-                                        source,
-                                        source.to_owned(),
-                                        start_char,
-                                        0,
-                                        here,
-                                        cx,
-                                    )),
-                            )
-                            .child(copy_btn),
+                            .child(self.styled_raw_text(
+                                unit.range.start,
+                                source.to_owned(),
+                                Vec::new(),
+                                cx,
+                            ))
+                            .children(self.render_remote_carets_overlay(
+                                source,
+                                source.to_owned(),
+                                start_char,
+                                0,
+                                here,
+                                cx,
+                            )),
                     )
                     .into_any_element();
             }
