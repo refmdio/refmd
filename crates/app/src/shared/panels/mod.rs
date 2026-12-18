@@ -57,8 +57,7 @@ pub fn usage_bar(used: u64, limit: Option<u64>, cx: &App) -> AnyElement {
                     .h(px(6.))
                     .rounded_full()
                     .bg(theme.muted)
-                    .overflow_hidden()
-                    .child(div().h_full().w(relative(r)).bg(bar_color)),
+                    .child(div().h_full().w(relative(r)).rounded_full().bg(bar_color)),
             )
         })
         .into_any_element()

@@ -138,89 +138,83 @@ fn mini_wireframe(mode: OpenMode, selected: bool, cx: &App) -> AnyElement {
         .rounded(px(4.))
         .bg(canvas_bg)
         .border_1()
-        .border_color(border.opacity(0.7))
-        .overflow_hidden();
+        .border_color(border.opacity(0.7));
 
-    match mode {
-        OpenMode::Rendered => frame
+    let body: AnyElement = match mode {
+        OpenMode::Rendered => v_flex()
+            .gap_1()
+            .child(div().h(px(5.)).w(px(44.)).rounded_sm().bg(fg.opacity(0.75)))
+            .child(
+                div()
+                    .px_1()
+                    .rounded(px(2.))
+                    .bg(accent.opacity(0.14))
+                    .font_family(PINNED_MONO)
+                    .text_size(px(8.))
+                    .line_height(px(11.))
+                    .text_color(accent)
+                    .child("**bold**"),
+            )
+            .child(
+                div()
+                    .h(px(3.))
+                    .w(px(56.))
+                    .rounded_sm()
+                    .bg(muted.opacity(0.5)),
+            )
+            .into_any_element(),
+        OpenMode::Plain | OpenMode::View => v_flex()
+            .gap_0p5()
+            .font_family(PINNED_MONO)
+            .text_size(px(8.))
+            .line_height(px(10.))
+            .text_color(muted)
+            .child(div().text_color(accent).child("# Heading"))
+            .child("- item")
+            .child("**bold**")
+            .into_any_element(),
+        OpenMode::Split => h_flex()
+            .size_full()
+            .gap_1()
             .child(
                 v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_0p5()
+                    .font_family(PINNED_MONO)
+                    .text_size(px(7.5))
+                    .line_height(px(10.))
+                    .text_color(muted)
+                    .child(div().text_color(accent).child("# H1"))
+                    .child("- text"),
+            )
+            .child(div().w(px(1.)).h_full().bg(border))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
                     .gap_1()
-                    .child(div().h(px(5.)).w(px(44.)).rounded_sm().bg(fg.opacity(0.75)))
+                    .pt(px(2.))
+                    .child(div().h(px(5.)).w(px(24.)).rounded_sm().bg(fg.opacity(0.75)))
                     .child(
                         div()
-                            .px_1()
-                            .rounded(px(2.))
-                            .bg(accent.opacity(0.14))
-                            .font_family(PINNED_MONO)
-                            .text_size(px(8.))
-                            .line_height(px(11.))
-                            .text_color(accent)
-                            .child("**bold**"),
+                            .h(px(3.))
+                            .w(px(30.))
+                            .rounded_sm()
+                            .bg(muted.opacity(0.55)),
                     )
                     .child(
                         div()
                             .h(px(3.))
-                            .w(px(56.))
+                            .w(px(22.))
                             .rounded_sm()
-                            .bg(muted.opacity(0.5)),
+                            .bg(muted.opacity(0.4)),
                     ),
             )
             .into_any_element(),
-        OpenMode::Plain | OpenMode::View => frame
-            .child(
-                v_flex()
-                    .gap_0p5()
-                    .font_family(PINNED_MONO)
-                    .text_size(px(8.))
-                    .line_height(px(10.))
-                    .text_color(muted)
-                    .child(div().text_color(accent).child("# Heading"))
-                    .child("- item")
-                    .child("**bold**"),
-            )
-            .into_any_element(),
-        OpenMode::Split => frame
-            .child(
-                h_flex()
-                    .size_full()
-                    .gap_1()
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .gap_0p5()
-                            .font_family(PINNED_MONO)
-                            .text_size(px(7.5))
-                            .line_height(px(10.))
-                            .text_color(muted)
-                            .child(div().text_color(accent).child("# H1"))
-                            .child("- text"),
-                    )
-                    .child(div().w(px(1.)).h_full().bg(border))
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .gap_1()
-                            .pt(px(2.))
-                            .child(div().h(px(5.)).w(px(24.)).rounded_sm().bg(fg.opacity(0.75)))
-                            .child(
-                                div()
-                                    .h(px(3.))
-                                    .w(px(30.))
-                                    .rounded_sm()
-                                    .bg(muted.opacity(0.55)),
-                            )
-                            .child(
-                                div()
-                                    .h(px(3.))
-                                    .w(px(22.))
-                                    .rounded_sm()
-                                    .bg(muted.opacity(0.4)),
-                            ),
-                    ),
-            )
-            .into_any_element(),
-    }
+    };
+
+    frame
+        .child(div().size_full().overflow_hidden().child(body))
+        .into_any_element()
 }

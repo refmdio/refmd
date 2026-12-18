@@ -1749,14 +1749,23 @@ impl PluginView {
             .text_color(theme.popover_foreground)
             .shadow_md()
             .role(Role::Dialog)
-            .children(children);
+            // Keep hard clip bounds on an unrounded inner wrapper so `rounded`
+            // and `overflow_hidden` never trigger `gpui-fast`'s `Rgba32Float`
+            // rounded-clip mask while still enforcing C10 / N20 bounds.
+            .child(
+                div()
+                    .w_full()
+                    .max_w(px(max_w))
+                    .max_h(px(max_h))
+                    .overflow_hidden()
+                    .children(children),
+            );
         card.style().refine(&refinement);
-        // Enforce hard dimension & clip bounds AFTER CSS refinement so no
-        // untrusted popover can occlude host chrome (C10 / N20).
+        // Enforce hard dimension bounds AFTER CSS refinement so no untrusted
+        // popover can occlude host chrome (C10 / N20).
         card = card
             .max_w(px(max_w))
             .max_h(px(max_h))
-            .overflow_hidden()
             .track_focus(&self.popover_focus)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 if event.keystroke.key == "escape"

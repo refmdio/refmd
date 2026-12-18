@@ -596,13 +596,15 @@ impl<B: History> Render for HistoryPanel<B> {
                         ),
                 )
                 .child(
+                    // Keep `rounded` and `overflow_hidden` off the same node so
+                    // `gpui-fast` doesn't emit an `Rgba32Float` rounded-clip
+                    // mask that discards the diff/text in browser renderers.
                     div()
                         .w_full()
                         .min_w_0()
                         .rounded(radius)
                         .border_1()
                         .border_color(border)
-                        .overflow_hidden()
                         .child(
                             div()
                                 .id("version-text")

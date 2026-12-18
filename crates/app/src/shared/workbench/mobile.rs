@@ -1163,7 +1163,6 @@ impl<B: Hooks> Workbench<B> {
                 .when(!selected, |this| this.border_1())
                 .border_color(border_color)
                 .bg(theme.background)
-                .overflow_hidden()
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, event: &MouseDownEvent, _, _| {
