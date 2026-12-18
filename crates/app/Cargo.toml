@@ -74,8 +74,8 @@ jiff = "1.1.0"
 sys-locale = "0.3.2"
 zeroize = "1.9.2"
 # Optional Neovim mode: runs the pinned nvim-wasm WASI binary on desktop.
-wasmtime = { version = "51.0.1", default-features = false, features = ["cache", "cranelift", "gc", "gc-drc", "parallel-compilation", "runtime", "std"] }
-wasmtime-wasi = { version = "51.0.1", default-features = false, features = ["p1"] }
+wasmtime = { version = "51.0.2", default-features = false, features = ["cache", "cranelift", "gc", "gc-drc", "parallel-compilation", "runtime", "std"] }
+wasmtime-wasi = { version = "51.0.2", default-features = false, features = ["p1"] }
 tokio = { workspace = true, features = ["io-util", "sync", "time"] }
 bytes = "1"
 flate2 = "1.1.11"
