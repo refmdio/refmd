@@ -564,4 +564,13 @@ pub trait Manage: Backend {
     fn mark_notifications_read(&self, _ids: Vec<String>) -> Reply<()> {
         unsupported()
     }
+    /// Dispatches a platform notification (OS notification on Desktop, Browser
+    /// Notification on Web when the tab is hidden).
+    fn send_platform_notification(&self, _title: &str, _body: &str) {}
+    /// Whether this client supports Web Push subscription enrollment.
+    fn supports_web_push(&self) -> bool {
+        false
+    }
+    /// Requests browser notification permission and enrolls Web Push.
+    fn enable_web_push(&self) {}
 }

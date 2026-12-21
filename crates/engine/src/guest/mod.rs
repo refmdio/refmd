@@ -109,22 +109,22 @@ impl LinkSecret {
 
 /// The guest of one share link.
 pub struct GuestEngine {
-    pub(super) store: Store,
-    pub(super) workspace: Id,
-    pub(super) link: Id,
-    pub(super) wrapping_key: Zeroizing<[u8; 32]>,
+    store: Store,
+    workspace: Id,
+    link: Id,
+    wrapping_key: Zeroizing<[u8; 32]>,
     access_token: Zeroizing<[u8; 32]>,
-    pub(super) certificate: GuestCertificate,
-    pub(super) certificate_hash: Hash,
-    pub(super) signing: signature::SigningKey,
-    pub(super) encryption: kem::DecapsulationKey,
-    pub(super) accounts: BTreeMap<Id, AccountLog>,
-    pub(super) view: Option<FederatedWorkspaceView>,
+    certificate: GuestCertificate,
+    certificate_hash: Hash,
+    signing: signature::SigningKey,
+    encryption: kem::DecapsulationKey,
+    accounts: BTreeMap<Id, AccountLog>,
+    view: Option<FederatedWorkspaceView>,
     /// Whether link keys of this link that open under the wrapping key
     /// derived from the link secret, and match their key checks, are
     /// accepted in the view. Until then the view may be one the server made
     /// up, so nothing is shown and no key delivery is trusted.
-    pub(super) anchored: bool,
+    anchored: bool,
 }
 
 impl GuestEngine {
@@ -336,7 +336,7 @@ impl GuestEngine {
         Ok(position.unwrap_or(0) as u64)
     }
 
-    pub(super) fn objects_with_status(
+    fn objects_with_status(
         &self,
         status: Status,
         object_type: Option<u16>,
@@ -365,7 +365,7 @@ impl GuestEngine {
         Ok(objects)
     }
 
-    pub(super) fn content_objects(&self, resource: Id) -> Result<Vec<(u64, Object)>, Error> {
+    fn content_objects(&self, resource: Id) -> Result<Vec<(u64, Object)>, Error> {
         let (kind, id) = Scope::Workspace(self.workspace).key();
         let mut statement = self.store.connection().prepare(
             "SELECT position, object FROM objects

@@ -110,6 +110,10 @@ fn invited(
 }
 
 impl Manage for Backend {
+    fn send_platform_notification(&self, title: &str, body: &str) {
+        crate::desktop::notifications::send_os_notification(title, body);
+    }
+
     fn members(&self, workspace: ItemId) -> Reply<Members> {
         let engine = self.engine();
         let workspace = Id::from(workspace);

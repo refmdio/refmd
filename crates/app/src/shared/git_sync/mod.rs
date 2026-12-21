@@ -24,11 +24,11 @@ use crate::shared::workbench::{Hooks, Workbench, notify};
 /// saved Git repository configuration, sync state, and credentials.
 pub const GIT_SYNC_DATA_KEY: &str = "org.refmd.git";
 
-pub(super) const MAX_SHOWN_CHANGES: usize = 20;
-pub(super) const MAX_SHOWN_HISTORY: usize = 10;
+const MAX_SHOWN_CHANGES: usize = 20;
+const MAX_SHOWN_HISTORY: usize = 10;
 
 /// Formats a Unix timestamp (seconds) as `YYYY-MM-DD HH:MM` in local time.
-pub(super) fn format_timestamp(unix_secs: i64, tz_offset_minutes: i64) -> String {
+fn format_timestamp(unix_secs: i64, tz_offset_minutes: i64) -> String {
     let local = unix_secs.saturating_add(tz_offset_minutes.saturating_mul(60));
     let days = local.div_euclid(86_400);
     let secs_of_day = local.rem_euclid(86_400);

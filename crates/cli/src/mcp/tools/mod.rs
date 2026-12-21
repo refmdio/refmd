@@ -68,7 +68,7 @@ pub struct Output {
 
 impl Output {
     /// Structured data, with its JSON as the text content.
-    pub(super) fn data(value: Value) -> Self {
+    fn data(value: Value) -> Self {
         Self {
             content: vec![text(&value.to_string())],
             structured: Some(value),
@@ -77,37 +77,31 @@ impl Output {
         }
     }
 
-    pub(super) fn with_presence(
-        mut self,
-        workspace: Id,
-        resource: Id,
-        anchor: usize,
-        head: usize,
-    ) -> Self {
+    fn with_presence(mut self, workspace: Id, resource: Id, anchor: usize, head: usize) -> Self {
         self.presence = Some((workspace, resource, anchor, head));
         self
     }
 
-    pub(super) fn with_updated_uri(mut self, uri: String) -> Self {
+    fn with_updated_uri(mut self, uri: String) -> Self {
         self.updated_uri = Some(uri);
         self
     }
 }
 
-pub(super) fn text(text: &str) -> Value {
+fn text(text: &str) -> Value {
     json!({ "type": "text", "text": text })
 }
 
 /// Arguments of a tool call.
-pub(super) struct Arguments<'a>(pub(super) &'a Map<String, Value>);
+struct Arguments<'a>(&'a Map<String, Value>);
 
 impl Arguments<'_> {
-    pub(super) fn string(&self, name: &str) -> Result<String, CliError> {
+    fn string(&self, name: &str) -> Result<String, CliError> {
         self.optional_string(name)?
             .ok_or_else(|| CliError::usage(format!("`{name}` is required")))
     }
 
-    pub(super) fn optional_string(&self, name: &str) -> Result<Option<String>, CliError> {
+    fn optional_string(&self, name: &str) -> Result<Option<String>, CliError> {
         match self.0.get(name) {
             None | Some(Value::Null) => Ok(None),
             Some(Value::String(value)) => Ok(Some(value.clone())),
@@ -115,7 +109,7 @@ impl Arguments<'_> {
         }
     }
 
-    pub(super) fn boolean(&self, name: &str, default: bool) -> Result<bool, CliError> {
+    fn boolean(&self, name: &str, default: bool) -> Result<bool, CliError> {
         match self.0.get(name) {
             None | Some(Value::Null) => Ok(default),
             Some(Value::Bool(value)) => Ok(*value),
@@ -123,7 +117,7 @@ impl Arguments<'_> {
         }
     }
 
-    pub(super) fn limit(&self, default: u64, maximum: u64) -> Result<usize, CliError> {
+    fn limit(&self, default: u64, maximum: u64) -> Result<usize, CliError> {
         match self.0.get("limit") {
             None | Some(Value::Null) => Ok(default as usize),
             Some(value) => match value.as_u64() {
@@ -197,7 +191,7 @@ impl Runner<'_> {
 
     /// The description of an item after a change, with the warnings of
     /// sending it.
-    pub(super) fn changed(
+    fn changed(
         &mut self,
         workspace: Id,
         resource: Id,
@@ -221,7 +215,7 @@ impl Runner<'_> {
     }
 
     /// Checks a change to an item that a share link may expose.
-    pub(super) fn check_shared_item(
+    fn check_shared_item(
         &self,
         engine: &Engine,
         workspace: Id,
@@ -235,7 +229,7 @@ impl Runner<'_> {
 
     /// Checks creating an item at `path`, in the deepest folder on it that
     /// exists, which a share link may expose.
-    pub(super) fn check_shared_place(
+    fn check_shared_place(
         &self,
         engine: &Engine,
         workspace: Id,

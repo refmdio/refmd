@@ -58,10 +58,7 @@ impl<B: Manage> NotificationsPanel<B> {
                     for item in &items {
                         if !item.read && this.seen_ids.insert(item.id.clone()) {
                             let body = describe_notification(item);
-                            #[cfg(not(target_arch = "wasm32"))]
-                            crate::desktop::notifications::send_os_notification("RefMD", &body);
-                            #[cfg(target_arch = "wasm32")]
-                            crate::web::notifications::send_browser_notification("RefMD", &body);
+                            this.backend.send_platform_notification("RefMD", &body);
                         }
                     }
                 } else {
@@ -189,16 +186,15 @@ impl<B: Manage> Render for NotificationsPanel<B> {
                         h_flex()
                             .items_center()
                             .gap_1()
-                            .when(cfg!(target_arch = "wasm32"), |this| {
+                            .when(self.backend.supports_web_push(), |this| {
                                 this.child(
                                     Button::new("enable-web-push")
                                         .ghost()
                                         .small()
                                         .label(tr("notifications.enable_push"))
-                                        .on_click(|_, _, _| {
-                                            #[cfg(target_arch = "wasm32")]
-                                            crate::web::notifications::enable_web_push();
-                                        }),
+                                        .on_click(cx.listener(|this, _, _, _| {
+                                            this.backend.enable_web_push();
+                                        })),
                                 )
                             })
                             .when(unread > 0, |this| {

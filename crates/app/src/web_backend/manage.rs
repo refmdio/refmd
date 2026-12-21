@@ -10,6 +10,22 @@ use crate::shared::manage::{
 use crate::shared::{Backend, DocumentItem, ItemId, Reply};
 
 impl<T: Transport> Manage for WebBackend<T> {
+    fn send_platform_notification(&self, title: &str, body: &str) {
+        #[cfg(target_arch = "wasm32")]
+        crate::web::notifications::send_browser_notification(title, body);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = (title, body);
+    }
+
+    fn supports_web_push(&self) -> bool {
+        cfg!(target_arch = "wasm32")
+    }
+
+    fn enable_web_push(&self) {
+        #[cfg(target_arch = "wasm32")]
+        crate::web::notifications::enable_web_push();
+    }
+
     fn members(&self, workspace: ItemId) -> Reply<Members> {
         let call = Call::Members {
             workspace: workspace.encode(),

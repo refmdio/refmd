@@ -31,34 +31,34 @@ pub use grants::{verify_federated_invite, verify_federated_invite_against_state}
 /// with a frozen legacy v1 view shim for pre-upgrade v1 workspaces.
 #[derive(Clone, Debug)]
 pub struct FederatedWorkspaceView {
-    pub(super) dag: AuthorizationDag,
-    pub(super) current_state: ResolvedWorkspaceState,
-    pub(super) directory: Verified,
+    dag: AuthorizationDag,
+    current_state: ResolvedWorkspaceState,
+    directory: Verified,
     /// Present only for workspaces created as legacy v1 while they have not yet
     /// crossed the one-way `ProtocolUpgrade` ratchet.
-    pub(super) legacy_v1: Option<LegacyV1View>,
-    pub(super) resource_dags: BTreeMap<Id, ResourceKeyDag>,
+    legacy_v1: Option<LegacyV1View>,
+    resource_dags: BTreeMap<Id, ResourceKeyDag>,
     /// Legacy v1 resource key_check lookup: `(resource, version) -> key_check`.
-    pub(super) legacy_resource_key_checks: BTreeMap<(Id, u64), Hash>,
+    legacy_resource_key_checks: BTreeMap<(Id, u64), Hash>,
     /// Content deduplication table: `(resource, signer_certificate, sequence) -> sha384(object)`.
-    pub(super) sequences: BTreeMap<(Id, Hash, u64), Hash>,
-    pub(super) track_sequences: bool,
-    pub(super) excerpts: bool,
+    sequences: BTreeMap<(Id, Hash, u64), Hash>,
+    track_sequences: bool,
+    excerpts: bool,
     /// Resources permanently purged by a signed `ResourcePurgeTombstone`.
-    pub(super) purged_resources: BTreeSet<Id>,
+    purged_resources: BTreeSet<Id>,
     /// Accepted trash event hashes per resource for causal parent validation.
-    pub(super) trash_events: BTreeMap<Id, BTreeSet<Hash>>,
+    trash_events: BTreeMap<Id, BTreeSet<Hash>>,
     /// Maximal (frontier) trash event hashes per resource.
-    pub(super) trash_event_heads: BTreeMap<Id, BTreeSet<Hash>>,
+    trash_event_heads: BTreeMap<Id, BTreeSet<Hash>>,
 }
 
 /// Resolved signer details for a v2 object.
-pub(super) struct ResolvedSigner {
-    pub(super) signing_key: SignaturePublicKey,
-    pub(super) principal: SignerPrincipal,
+struct ResolvedSigner {
+    signing_key: SignaturePublicKey,
+    principal: SignerPrincipal,
 }
 
-pub(super) enum SignerPrincipal {
+enum SignerPrincipal {
     Member { permissions: Permissions },
     Guest { link: Id, level: ShareLevel },
 }
@@ -306,17 +306,17 @@ impl FederatedWorkspaceView {
     }
 }
 
-pub(super) fn content_summary_v2(summary: &mut Summary, header: &ContentHeaderV2) {
+fn content_summary_v2(summary: &mut Summary, header: &ContentHeaderV2) {
     summary.resources = vec![header.resource];
     summary.signer_certificate = Some(header.signer.certificate);
     summary.header_sequence = Some(header.sequence);
 }
 
-pub(super) fn object_hash(object: &Object) -> Hash {
+fn object_hash(object: &Object) -> Hash {
     Hash(crate::suite::hash::sha384(&[&encode(object)]))
 }
 
-pub(super) fn dag_rejection(error: DagError) -> Rejection {
+fn dag_rejection(error: DagError) -> Rejection {
     match error {
         DagError::MissingParent(_)
         | DagError::UnknownAccount(_)
@@ -335,7 +335,7 @@ pub(super) fn dag_rejection(error: DagError) -> Rejection {
     }
 }
 
-pub(super) fn resource_dag_rejection(error: ResourceKeyDagError) -> Rejection {
+fn resource_dag_rejection(error: ResourceKeyDagError) -> Rejection {
     match error {
         ResourceKeyDagError::UnknownParent => Rejection::Pending,
         ResourceKeyDagError::DuplicateKeyId
