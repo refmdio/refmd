@@ -1410,6 +1410,7 @@ impl<B: Hooks> Workbench<B> {
                         &host,
                         &info,
                         section.clone(),
+                        None,
                         window,
                         cx,
                     ));
@@ -1461,17 +1462,23 @@ impl<B: Hooks> Workbench<B> {
         host: &Rc<dyn super::plugins::PluginHost>,
         info: &super::plugins::PluginInfo,
         section: SharedString,
+        workspace: Option<super::ItemId>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> SettingsPage {
+        let workspace_id = workspace.map(|ws| ws.encode());
+        let element_id = match &workspace_id {
+            Some(ws) => format!("plugin-settings-{}-{ws}", info.id),
+            None => format!("plugin-settings-{}", info.id),
+        };
         let view = cx.new(|cx| {
-            super::plugins::view::PluginView::open(
+            super::plugins::view::PluginView::open_own(
                 host.clone(),
                 info.id.clone(),
                 "settings",
                 "settings",
-                None,
-                format!("plugin-settings-{}", info.id),
+                workspace_id,
+                element_id,
                 cx,
             )
         });
@@ -1561,6 +1568,7 @@ impl<B: Hooks> Workbench<B> {
                         &host,
                         &info,
                         section.clone(),
+                        Some(workspace),
                         window,
                         cx,
                     ));

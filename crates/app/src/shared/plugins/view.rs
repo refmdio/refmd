@@ -1244,6 +1244,11 @@ impl PluginView {
         self.document.as_deref()
     }
 
+    #[cfg(test)]
+    pub fn workspace(&self) -> Option<&str> {
+        self.workspace.as_deref()
+    }
+
     pub fn instance(&self) -> &str {
         &self.instance
     }

@@ -2971,6 +2971,61 @@ fn personal_plugin_settings_shows_inline_permission_and_server_bars(cx: &mut Tes
     }));
 }
 
+/// Opening a workspace-scoped plugin's settings page from the workspace dialog
+/// supplies that workspace's encoded identifier to the mounted `PluginView`.
+#[gpui_kit::test]
+fn workspace_plugin_settings_passes_workspace_id_to_plugin_view(cx: &mut TestAppContext) {
+    use crate::shared::backend::Backend as _;
+
+    init(cx);
+    let (backend, engine) = local_backend();
+    let workspace = engine
+        .lock()
+        .unwrap()
+        .create_workspace("Engineering", 1)
+        .unwrap();
+    let ws_id = refmd_engine::session::auth::encode_id(&workspace);
+    let outline = manifest_module(
+        r#"{"id":"org.example.ws-outline","name":"Outline Sync","version":"1.0.0","publisher":"Example","format":1,"scope":"workspace","capabilities":["documents:read","credentials","network:user"],"contributes":{"settings":true}}"#,
+    );
+    let candidate = backend.plugins().inspect(outline).unwrap();
+    backend.plugins().install_for(candidate, false).unwrap();
+    let _ = futures::executor::block_on(backend.set_workspace_plugins(
+        workspace.into(),
+        r#"{"plugins":{"org.example.ws-outline":true}}"#.to_owned(),
+    ))
+    .unwrap();
+    backend.changed();
+
+    let (handle, workbench) = {
+        let backend = Rc::clone(&backend);
+        crate::shared::open_test_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| Workbench::new(backend, window, cx))
+        })
+        .expect("open test window")
+    };
+    cx.run_until_parked();
+
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |wb, cx| {
+            wb.open_workspace_dialog(Some("plugin:org.example.ws-outline"), window, cx)
+                .expect("workspace dialog should open");
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    cx.read(|cx| {
+        let wb = workbench.read(cx);
+        let view = wb
+            .all_plugin_views()
+            .into_iter()
+            .find(|v| v.read(cx).plugin() == "org.example.ws-outline")
+            .expect("workspace plugin settings view should be mounted");
+        assert_eq!(view.read(cx).workspace(), Some(ws_id.as_str()));
+    });
+}
+
 /// A device whose data was written by an incompatible version shows so,
 /// rather than an unclear error, and removes the data after a protected
 /// confirmation, returning to signing in.

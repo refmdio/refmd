@@ -970,7 +970,7 @@ impl<B: Hooks> Workbench<B> {
     }
 
     /// Every plugin view currently shown in the workbench.
-    pub(super) fn all_plugin_views(&self) -> Vec<Entity<PluginView>> {
+    pub(crate) fn all_plugin_views(&self) -> Vec<Entity<PluginView>> {
         self.plugins
             .tab_views
             .values()
