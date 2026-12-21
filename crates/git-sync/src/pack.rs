@@ -13,6 +13,14 @@ use crate::object::{Kind, Object, ObjectId, Store};
 const OFS_DELTA: u8 = 6;
 const REF_DELTA: u8 = 7;
 
+/// Upper bound on any single unpacked or deltified Git object (128 MiB,
+/// comfortably above RefMD's 100 MiB single-attachment requirement while
+/// preventing remote OOM DoS from forged pack/delta size headers).
+const MAX_OBJECT_SIZE: usize = 128 * 1024 * 1024;
+
+/// Maximum eager pre-allocation before streaming output bytes.
+const INITIAL_CAPACITY_CAP: usize = 64 * 1024;
+
 /// An entry before its deltas are resolved.
 enum Entry {
     Whole(Object),
@@ -33,6 +41,9 @@ pub fn read(pack: &[u8]) -> Result<Store, GitError> {
     }
     let count = u32::from_be_bytes(pack[8..12].try_into().expect("4 bytes")) as usize;
     let (body, checksum) = pack.split_at(pack.len() - 20);
+    if count > body.len().saturating_sub(12) {
+        return Err(GitError::corrupt("entry count exceeds pack size"));
+    }
     if Sha1::digest(body).as_slice() != checksum {
         return Err(GitError::corrupt("packfile checksum mismatch"));
     }
@@ -162,19 +173,39 @@ fn base_distance(body: &[u8], position: usize) -> Result<(usize, usize), GitErro
 /// Inflates a zlib stream that must produce exactly `size` bytes, and returns
 /// them with the number of compressed bytes read.
 fn decompress(body: &[u8], position: usize, size: usize) -> Result<(Vec<u8>, usize), GitError> {
+    if size > MAX_OBJECT_SIZE {
+        return Err(GitError::corrupt("compressed entry exceeds size limit"));
+    }
     let input = body
         .get(position..)
         .ok_or_else(|| GitError::corrupt("truncated entry"))?;
     let mut state = InflateState::new_boxed(DataFormat::Zlib);
-    // One spare byte detects data longer than declared.
-    let mut output = vec![0; size + 1];
-    let result = inflate(&mut state, input, &mut output, MZFlush::Finish);
-    match result.status {
-        Ok(MZStatus::StreamEnd) if result.bytes_written == size => {
-            output.truncate(size);
-            Ok((output, result.bytes_consumed))
+    let mut output = Vec::with_capacity(size.min(INITIAL_CAPACITY_CAP));
+    let mut chunk = [0u8; 16 * 1024];
+    let mut consumed = 0usize;
+    loop {
+        let result = inflate(&mut state, &input[consumed..], &mut chunk, MZFlush::None);
+        consumed += result.bytes_consumed;
+        if result.bytes_written > 0 {
+            if output.len().saturating_add(result.bytes_written) > size {
+                return Err(GitError::corrupt("invalid compressed entry"));
+            }
+            output.extend_from_slice(&chunk[..result.bytes_written]);
         }
-        _ => Err(GitError::corrupt("invalid compressed entry")),
+        match result.status {
+            Ok(MZStatus::StreamEnd) => {
+                if output.len() == size {
+                    return Ok((output, consumed));
+                }
+                return Err(GitError::corrupt("invalid compressed entry"));
+            }
+            Ok(MZStatus::Ok) => {
+                if result.bytes_consumed == 0 && result.bytes_written == 0 {
+                    return Err(GitError::corrupt("invalid compressed entry"));
+                }
+            }
+            _ => return Err(GitError::corrupt("invalid compressed entry")),
+        }
     }
 }
 
@@ -204,7 +235,10 @@ pub fn apply_delta(base: &[u8], delta: &[u8]) -> Result<Vec<u8>, GitError> {
     if source_size != base.len() {
         return Err(GitError::corrupt("delta base size mismatch"));
     }
-    let mut out = Vec::with_capacity(target_size);
+    if target_size > MAX_OBJECT_SIZE {
+        return Err(GitError::corrupt("delta target exceeds size limit"));
+    }
+    let mut out = Vec::with_capacity(target_size.min(INITIAL_CAPACITY_CAP));
     while position < delta.len() {
         let op = delta[position];
         position += 1;
@@ -231,12 +265,19 @@ pub fn apply_delta(base: &[u8], delta: &[u8]) -> Result<Vec<u8>, GitError> {
                 .checked_add(size)
                 .filter(|end| *end <= base.len())
                 .ok_or_else(|| GitError::corrupt("delta copy outside its base"))?;
+            if out.len().saturating_add(size) > target_size {
+                return Err(GitError::corrupt("delta output exceeds target size"));
+            }
             out.extend_from_slice(&base[offset..end]);
         } else if op != 0 {
-            let end = position + usize::from(op);
+            let len = usize::from(op);
+            let end = position + len;
             let data = delta
                 .get(position..end)
                 .ok_or_else(|| GitError::corrupt("truncated delta insert"))?;
+            if out.len().saturating_add(len) > target_size {
+                return Err(GitError::corrupt("delta output exceeds target size"));
+            }
             out.extend_from_slice(data);
             position = end;
         } else {
@@ -387,5 +428,27 @@ mod tests {
             base_distance(&[0x91, 0x2e], 0).unwrap(),
             (((0x11 + 1) << 7) | 0x2e, 2)
         );
+    }
+
+    #[test]
+    fn forged_delta_and_pack_sizes_are_rejected_without_oom() {
+        // Regression from cargo-fuzz `git_codec`: 8-byte base with forged huge
+        // target_size varint must fail cleanly instead of OOMing.
+        let base = b"ethor \x04\x01";
+        let delta = [0x08, 0xd4, 0xd4, 0xd4, 0xcf, 0x09, 0x00, 0xd4, 0xd4];
+        assert!(apply_delta(base, &delta).is_err());
+
+        // Packfile declaring an entry larger than MAX_OBJECT_SIZE must fail
+        // cleanly without allocating.
+        let mut pack = Vec::new();
+        pack.extend_from_slice(b"PACK");
+        pack.extend_from_slice(&2u32.to_be_bytes());
+        pack.extend_from_slice(&1u32.to_be_bytes());
+        // Type 3 (blob), declared size = 1 << 40.
+        pack.extend_from_slice(&[0xb0, 0x80, 0x80, 0x80, 0x80, 0x80, 0x02]);
+        pack.extend_from_slice(&miniz_oxide::deflate::compress_to_vec_zlib(b"x", 6));
+        let checksum = Sha1::digest(&pack);
+        pack.extend_from_slice(checksum.as_slice());
+        assert!(read(&pack).is_err());
     }
 }

@@ -209,10 +209,14 @@ impl<'a> Reader<'a> {
         let mut inner = Reader::new(self.opaque(floor, ceiling)?);
         let mut elements = Vec::new();
         while !inner.is_empty() {
+            let before = inner.bytes.len();
             elements.push(T::decode(&mut inner).map_err(|error| match error {
                 Error::Truncated => Error::InvalidLength,
                 other => other,
             })?);
+            if inner.bytes.len() == before {
+                return Err(Error::InvalidLength);
+            }
         }
         Ok(elements)
     }

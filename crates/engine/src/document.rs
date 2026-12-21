@@ -505,7 +505,11 @@ impl Document {
             .doc
             .import(update)
             .map_err(|_| Error::Internal("import"))?;
-        let foreign = status.success.iter().any(|(other, _)| *other != peer);
+        let foreign = status.success.iter().any(|(other, _)| *other != peer)
+            || status
+                .pending
+                .as_ref()
+                .is_some_and(|pending| pending.iter().any(|(other, _)| *other != peer));
         if foreign {
             return Err(Error::Internal("update with operations of another peer"));
         }
