@@ -55,6 +55,7 @@ erl_crash.dump
 /target/
 /dist/
 /plugins/target/
+/fuzz/
 /priv/storage/
 /prebuilt-ctx/
 /.nix-mix/
