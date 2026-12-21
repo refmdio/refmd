@@ -1,0 +1,270 @@
+//! Per-view runtime state and host workspace/document operations for Bases.
+
+use refmd_sdk::host::{self, CreateDocument, DocumentQuery, EditDocument, OpenTarget};
+use serde_json::{Value, json};
+
+use crate::frontmatter;
+use crate::model::{
+    BaseConfig, ComputedIndex, DocRow, FilterOp, UiState, build_view_data, is_builtin_property,
+};
+
+#[derive(Default)]
+pub(crate) struct ViewState {
+    pub document: String,
+    pub workspace: Option<String>,
+    pub editable: bool,
+    pub config: BaseConfig,
+    pub rows: Vec<DocRow>,
+    pub needs_grant: bool,
+    pub ui: UiState,
+    pub index: ComputedIndex,
+}
+
+impl ViewState {
+    pub(crate) fn load_document(&mut self, document: &str) {
+        self.document = document.to_owned();
+        if let Ok(got) = host::document_get(document) {
+            if !got.workspace.is_empty() {
+                self.workspace = Some(got.workspace);
+            }
+            self.config = BaseConfig::from_document(&got.text);
+        }
+    }
+
+    pub(crate) fn save_config(&self) {
+        if self.editable && !self.ui.embedded && !self.document.is_empty() {
+            let _ = refmd_sdk::save_document_if_changed(&self.document, &self.config.to_document());
+        }
+    }
+
+    pub(crate) fn query_workspace(&mut self, language: &str) {
+        let query = DocumentQuery {
+            workspace: self.workspace.clone(),
+            fields: Some(vec![
+                "tags".into(),
+                "front_matter".into(),
+                "tasks".into(),
+                "modified".into(),
+            ]),
+            ..Default::default()
+        };
+        match host::documents_query(&query) {
+            Ok(items) => {
+                self.needs_grant = false;
+                self.rows = items
+                    .into_iter()
+                    .filter_map(|item| {
+                        let val = serde_json::to_value(item).ok()?;
+                        DocRow::from_query_item_in(&val, language)
+                    })
+                    .filter(|row| {
+                        row.document != self.document && row.doc_type != "org.refmd.bases/base"
+                    })
+                    .collect();
+                self.resolve_attachment_covers();
+            }
+            Err(_) => {
+                self.needs_grant = true;
+                self.rows.clear();
+            }
+        }
+    }
+
+    /// Resolves the engine folder document ID matching `folder_path`, if any.
+    fn resolve_folder_parent(&self, ws: &str, folder_path: &str) -> Option<String> {
+        let wanted = folder_path.trim();
+        if wanted.is_empty() {
+            return None;
+        }
+        if let Some(parent) = self
+            .rows
+            .iter()
+            .find(|r| r.folder.eq_ignore_ascii_case(wanted) && r.parent.is_some())
+            .and_then(|r| r.parent.clone())
+        {
+            return Some(parent);
+        }
+        let folders = host::folders_list(Some(ws)).ok()?;
+        folders
+            .into_iter()
+            .find(|f| f.path.eq_ignore_ascii_case(wanted))
+            .map(|f| f.folder)
+    }
+
+    /// Resolves relative attachment cover paths (`./attachments/...` or
+    /// `attachments/...`) configured in the active view's `card_image_prop`
+    /// into inline `data:<mime>;base64,...` URIs for Cards rendering.
+    pub(crate) fn resolve_attachment_covers(&mut self) {
+        let prop = self.config.active().card_image_prop.clone();
+        if prop.is_empty() {
+            return;
+        }
+        for row in &mut self.rows {
+            let raw = row.property(&prop).trim().to_owned();
+            let rel = raw
+                .strip_prefix("./attachments/")
+                .or_else(|| raw.strip_prefix("attachments/"))
+                .map(|s| s.split(['#', '?']).next().unwrap_or(s).to_owned());
+            let Some(wanted_name) = rel.filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            let Ok(list) = host::attachments_list(&row.document) else {
+                continue;
+            };
+            let Some(info) = list.into_iter().find(|a| {
+                a.name == wanted_name
+                    || a.name
+                        .rsplit('/')
+                        .next()
+                        .is_some_and(|base| base == wanted_name)
+            }) else {
+                continue;
+            };
+            if let Ok(content) = host::attachment_get(&info.attachment)
+                && !content.content.is_empty()
+            {
+                let mime = if content.media_type.starts_with("image/") {
+                    content.media_type
+                } else {
+                    "image/png".to_owned()
+                };
+                row.resolved_covers.insert(
+                    prop.clone(),
+                    format!("data:{mime};base64,{}", content.content),
+                );
+            }
+        }
+    }
+
+    /// Writes a frontmatter property on `target_doc` without re-querying.
+    pub(crate) fn write_property_no_query(
+        &mut self,
+        target_doc: &str,
+        key: &str,
+        value: &str,
+    ) -> bool {
+        if !self.editable
+            || self.ui.embedded
+            || target_doc.is_empty()
+            || key.trim().is_empty()
+            || is_builtin_property(key.trim())
+        {
+            return false;
+        }
+        let Ok(got) = host::document_get(target_doc) else {
+            self.ui.notice = Some("write_failed".to_owned());
+            return false;
+        };
+        let current = got.text.as_str();
+        let updated = frontmatter::set_property(current, key, value);
+        if updated != current
+            && host::document_edit(&EditDocument::replace_range(
+                target_doc,
+                0,
+                current.len(),
+                &updated,
+            ))
+            .is_err()
+        {
+            self.ui.notice = Some("write_failed".to_owned());
+            return false;
+        }
+        self.ui.notice = None;
+        true
+    }
+
+    /// Writes a frontmatter property on `target_doc` and re-queries the workspace.
+    pub(crate) fn write_property(
+        &mut self,
+        target_doc: &str,
+        key: &str,
+        value: &str,
+        language: &str,
+    ) {
+        if self.write_property_no_query(target_doc, key, value) {
+            self.query_workspace(language);
+        }
+    }
+
+    /// Immediately creates a new note inheriting the active view's folder (or
+    /// `folder_override`), tag, `Equals` filter properties, and optional extra
+    /// property (e.g. Kanban lane), then opens it in a new tab.
+    pub(crate) fn create_note(
+        &mut self,
+        extra_prop: Option<(String, String)>,
+        folder_override: Option<String>,
+        language: &str,
+    ) {
+        if !self.editable || self.ui.embedded {
+            return;
+        }
+        let Some(ws) = self.workspace.clone() else {
+            return;
+        };
+        let title = crate::locale::t(language, "untitled_note");
+        let view = self.config.active().clone();
+        let mut initial_props: Vec<(String, String)> = Vec::new();
+        for f in &view.filters {
+            if f.op == FilterOp::Equals
+                && !is_builtin_property(&f.field)
+                && !f.value.trim().is_empty()
+            {
+                initial_props.push((f.field.clone(), f.value.clone()));
+            }
+        }
+        if let Some((k, v)) = extra_prop
+            && !is_builtin_property(&k)
+            && !v.trim().is_empty()
+        {
+            if let Some(existing) = initial_props.iter_mut().find(|(ek, _)| ek == &k) {
+                existing.1 = v;
+            } else {
+                initial_props.push((k, v));
+            }
+        }
+        let body = frontmatter::build_new_document(&title, &initial_props, &view.tag);
+        let target_folder = folder_override.as_deref().unwrap_or(&view.folder);
+        let parent = self.resolve_folder_parent(&ws, target_folder);
+        let req = CreateDocument {
+            workspace: ws,
+            title,
+            kind: None,
+            parent,
+            text: Some(body),
+        };
+        if let Ok(created) = host::document_create(&req) {
+            self.ui.notice = None;
+            self.query_workspace(language);
+            let _ = host::workspace_open(&OpenTarget {
+                document: Some(created.document),
+                place: Some("new_tab".into()),
+                ..Default::default()
+            });
+        } else {
+            self.ui.notice = Some("write_failed".to_owned());
+        }
+    }
+
+    pub(crate) fn materialize_columns(&mut self) {
+        let cols = &mut self.config.active_mut().columns;
+        if cols.is_empty() {
+            *cols = self.index.columns.clone();
+        }
+    }
+
+    pub(crate) fn render(&mut self, language: &str) -> Value {
+        let (data, index) = build_view_data(
+            &self.config,
+            &self.rows,
+            &self.ui,
+            self.editable,
+            self.needs_grant,
+            language,
+        );
+        self.index = index;
+        json!({
+            "template": "base",
+            "data": data,
+        })
+    }
+}
