@@ -149,7 +149,18 @@ charon-args = [
   "--start-from", "refmd_protocol::policy::unpack_recovery_280",
   "--start-from", "refmd_protocol::policy::is_ascii_lower_alnum",
   "--start-from", "refmd_protocol::policy::is_valid_handle_localpart_syntax",
+  "--start-from", "refmd_protocol::policy::is_valid_server_port_bytes",
+  "--start-from", "refmd_protocol::policy::is_valid_server_host_bytes",
+  "--start-from", "refmd_protocol::policy::is_valid_server_name_bytes",
+  "--start-from", "refmd_protocol::policy::can_admit_after_purge",
+  "--start-from", "refmd_protocol::policy::can_purge_resource_decision",
+  "--start-from", "refmd_protocol::policy::hash_eq",
+  "--start-from", "refmd_protocol::policy::is_maximal_key",
+  "--start-from", "refmd_protocol::policy::select_dominant_key_id",
+  "--start-from", "refmd_protocol::policy::can_accept_federated_invite_decision",
   # Wire codec scalar framing.
   "--start-from", "refmd_protocol::wire::codec::Writer::u8",
   "--start-from", "refmd_protocol::wire::codec::Reader::u8",
+  "--start-from", "refmd_protocol::wire::codec::Writer::u16",
+  "--start-from", "refmd_protocol::wire::codec::Reader::u16",
 ]

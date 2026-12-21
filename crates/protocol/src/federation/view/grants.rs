@@ -43,7 +43,8 @@ impl FederatedWorkspaceView {
         if self.current_state.deleted {
             return Err(AcceptError::Deleted);
         }
-        if self.is_resource_purged(&content.resource) {
+        if !crate::policy::can_admit_after_purge(self.is_resource_purged(&content.resource), false)
+        {
             return Err(AcceptError::Forbidden);
         }
         let (account, cert) = self.find_active_member_cert(

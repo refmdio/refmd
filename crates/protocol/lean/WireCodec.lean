@@ -193,4 +193,128 @@ theorem u8_encode_decode_round_trip (b : Std.U8) :
   rintro w ⟨hw_val, _⟩
   exact reader_u8_single_byte w.bytes b hw_val
 
+/-- `Reader::u16` rejects any truncated buffer (`bytes.length < 2`) with
+    `Err(Truncated)` leaving the reader unchanged. -/
+theorem reader_u16_rejects_truncated (r : wire.codec.Reader)
+    (hlt : r.bytes.length < 2) :
+    wire.codec.Reader.u16 r ⦃ res r' =>
+      res = core.result.Result.Err wire.Error.Truncated ∧ r' = r ⦄ := by
+  unfold wire.codec.Reader.u16
+  apply WP.spec_bind (reader_take_total_and_exact r 2#usize)
+  rintro ⟨res, r'⟩ ⟨hshort, _⟩
+  rcases hshort hlt with ⟨hres, hr'⟩
+  subst hres; subst hr'
+  simp [CoreModels.core.result.Result.Insts.CoreOpsTry_traitTry.branch,
+    CoreModels.core.result.Result.Insts.CoreOpsTry_traitTryTResultInfallibleE.branch,
+    CoreModels.core.result.Result.Insts.CoreOpsTry_traitFromResidualResultNeverE.from_residual,
+    CoreModels.core.result.Result.Insts.CoreOpsTry_traitFromResidualResultInfallibleE.from_residual,
+    CoreModels.core.convert.From.Blanket.from]
+
+private theorem bv16_be_round_trip (x : BitVec 16) :
+    ((BitVec.setWidth 16 (BitVec.setWidth 8 (x >>> 8))) <<< 8) |||
+      (BitVec.setWidth 16 (BitVec.setWidth 8 x)) = x := by
+  bv_decide
+
+private theorem reader_u16_two_bytes (bs : Slice Std.U8) (v : Std.U16) (hi lo : Std.U8)
+    (hhi : hi.bv = BitVec.setWidth 8 (v.bv >>> 8)) (hlo : lo.bv = BitVec.setWidth 8 v.bv)
+    (hval : bs.val = [hi, lo]) :
+    (do
+      let (res, r') ← wire.codec.Reader.u16 { bytes := bs }
+      let fin ← wire.codec.Reader.finish r'
+      ok (res, fin)) ⦃ res fin =>
+        res = core.result.Result.Ok v ∧ fin = core.result.Result.Ok () ⦄ := by
+  have htake : wire.codec.Reader.take { bytes := bs } 2#usize ⦃ p =>
+      ∃ taken rest, p = (core.result.Result.Ok taken, { bytes := rest }) ∧
+        taken.val = [hi, lo] ∧ rest.val = [] ⦄ := by
+    unfold wire.codec.Reader.take CoreModels.core.slice.Slice.len
+      CoreModels.rust_primitives.slice.slice_length
+      CoreModels.core.slice.Slice.split_at CoreModels.rust_primitives.slice.slice_split_at
+    simp only [bind_ok]
+    have hlen : bs.length = 2 := by simp [Slice.length, hval]
+    have hne : ¬(bs.len < 2#usize) := by scalar_tac
+    simp only [hne, ↓reduceIte]
+    step as ⟨taken, rest, _, _, hx1, hx2⟩
+    exact ⟨taken, rest, by simp [hval, hx1, hx2]⟩
+  have hread : wire.codec.Reader.u16 { bytes := bs } ⦃ p =>
+      p.1 = core.result.Result.Ok v ∧ p.2.bytes.val = [] ⦄ := by
+    unfold wire.codec.Reader.u16
+    apply WP.spec_bind htake
+    rintro ⟨r, self1⟩ ⟨taken, rest, hpeq, htaken, hrest⟩
+    injection hpeq with hr hself
+    subst hr; subst hself
+    simp only [CoreModels.core.result.Result.Insts.CoreOpsTry_traitTry.branch,
+      CoreModels.core.result.Result.Insts.CoreOpsTry_traitTryTResultInfallibleE.branch]
+    have ht_len : taken.length = 2 := by simp [Slice.length, htaken]
+    step as ⟨b0, _, hb0⟩
+    step as ⟨c0, hc0⟩
+    step as ⟨shifted, _, hsh_bv⟩
+    step as ⟨b1, _, hb1⟩
+    step as ⟨c1, hc1⟩
+    step as ⟨comb, _, hcomb_bv⟩
+    refine ⟨?_, hrest⟩
+    congr 1
+    have hb0_eq : b0 = hi := by simpa [htaken] using hb0
+    have hb1_eq : b1 = lo := by simpa [htaken] using hb1
+    rw [hb0_eq] at hc0
+    rw [hb1_eq] at hc1
+    have hc0_bv : c0.bv = BitVec.setWidth 16 hi.bv := by rw [hc0]; rfl
+    have hc1_bv : c1.bv = BitVec.setWidth 16 lo.bv := by rw [hc1]; rfl
+    have hbv : comb.bv = v.bv := by
+      calc comb.bv = shifted.bv ||| c1.bv := hcomb_bv
+        _ = (c0.bv <<< 8) ||| c1.bv := congrArg (· ||| c1.bv) hsh_bv
+        _ = ((BitVec.setWidth 16 hi.bv) <<< 8) ||| (BitVec.setWidth 16 lo.bv) := by
+          rw [hc0_bv, hc1_bv]
+        _ = ((BitVec.setWidth 16 (BitVec.setWidth 8 (v.bv >>> 8))) <<< 8) |||
+            (BitVec.setWidth 16 (BitVec.setWidth 8 v.bv)) := by
+          rw [hhi, hlo]
+        _ = v.bv := bv16_be_round_trip v.bv
+    cases comb; cases v; congr 1
+  apply WP.spec_bind hread
+  rintro ⟨res, r'⟩ ⟨hres, hrem⟩
+  dsimp at hres hrem
+  unfold wire.codec.Reader.finish CoreModels.core.slice.Slice.is_empty
+    CoreModels.core.slice.Slice.len CoreModels.rust_primitives.slice.slice_length
+  simp only [bind_ok]
+  have hr0 : r'.bytes.len = 0#usize := by
+    have : r'.bytes.length = 0 := by simp [Slice.length, hrem]
+    scalar_tac
+  simp [hr0, hres]
+
+/-- Canonical round-trip for `u16`: encoding `v` big-endian with `Writer::u16`
+    into an empty `Writer` and decoding with `Reader::u16` followed by
+    `Reader::finish` succeeds without panic and recovers the exact `v`. -/
+theorem u16_encode_decode_round_trip (v : Std.U16) :
+    (do
+      let empty_vec ← alloc.vec.Vec.new Std.U8
+      let w ← wire.codec.Writer.u16 { bytes := empty_vec } v
+      let (res, r') ← wire.codec.Reader.u16 { bytes := w.bytes }
+      let fin ← wire.codec.Reader.finish r'
+      ok (res, fin)) ⦃ res fin =>
+        res = core.result.Result.Ok v ∧ fin = core.result.Result.Ok () ⦄ := by
+  apply WP.spec_bind (vec_new_spec Std.U8)
+  rintro empty_vec ⟨hempty_val, hempty_len⟩
+  have hw : wire.codec.Writer.u16 { bytes := empty_vec } v ⦃ w =>
+      ∃ hi lo : Std.U8,
+        hi.bv = BitVec.setWidth 8 (v.bv >>> 8) ∧ lo.bv = BitVec.setWidth 8 v.bv ∧
+        (w.bytes : Slice Std.U8).val = [hi, lo] ∧
+        (w.bytes : Slice Std.U8).length = 2 ⦄ := by
+    unfold wire.codec.Writer.u16
+    step as ⟨i, _, hi_bv⟩
+    have hhi_cast : (UScalar.cast .U8 i).bv = BitVec.setWidth 8 (v.bv >>> 8) :=
+      congrArg (BitVec.setWidth 8) hi_bv
+    have hlo_cast : (UScalar.cast .U8 v).bv = BitVec.setWidth 8 v.bv := rfl
+    simp only [Aeneas.Std.lift, bind_ok]
+    have h1 : empty_vec.length + 1 ≤ Usize.max := by scalar_tac
+    apply WP.spec_bind (vec_push_spec empty_vec (UScalar.cast .U8 i) h1)
+    rintro v1 ⟨hv1_val, hv1_len⟩
+    have h2 : v1.length + 1 ≤ Usize.max := by scalar_tac
+    apply WP.spec_bind (vec_push_spec v1 (UScalar.cast .U8 v) h2)
+    rintro v2 ⟨hv2_val, hv2_len⟩
+    simp only [WP.spec_ok]
+    refine ⟨UScalar.cast .U8 i, UScalar.cast .U8 v, hhi_cast, hlo_cast, ?_, by omega⟩
+    simp [hv2_val, hv1_val, hempty_val]
+  apply WP.spec_bind hw
+  rintro w ⟨hi, lo, hhi, hlo, hw_val, _⟩
+  exact reader_u16_two_bytes w.bytes v hi lo hhi hlo hw_val
+
 end RefmdInvariants.WireCodec

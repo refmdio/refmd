@@ -183,9 +183,55 @@ fn extract_into_lean_project(lean_dir: &Path) {
     let _ = fs::remove_dir_all(&work);
 }
 
+/// Extracts all `import Invariants.Verification.<Module>` names from
+/// `ProofObligations.lean` (ignoring comments).
+fn extract_imported_verification_modules(source: &str) -> Vec<String> {
+    let stripped = strip_lean_comments(source);
+    let prefix = "Invariants.Verification.";
+    let mut modules = Vec::new();
+    for line in stripped.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("import ") {
+            let target = rest.trim();
+            if let Some(module) = target.strip_prefix(prefix)
+                && !module.is_empty()
+            {
+                modules.push(module.to_owned());
+            }
+        }
+    }
+    modules
+}
+
+/// Checks that every `.lean` proof module in `proof_dir` (except
+/// `ProofObligations.lean`) is imported by `ProofObligations.lean`.
+fn check_all_proof_modules_imported(proof_dir: &Path) -> Vec<String> {
+    let root_path = proof_dir.join("ProofObligations.lean");
+    let root_source = fs::read_to_string(&root_path)
+        .expect("crates/protocol/lean/ProofObligations.lean must exist");
+    let imported = extract_imported_verification_modules(&root_source);
+    let mut missing = Vec::new();
+    for entry in fs::read_dir(proof_dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|ext| ext == "lean") {
+            let stem = path.file_stem().unwrap().to_string_lossy();
+            if stem == "ProofObligations" {
+                continue;
+            }
+            if !imported.iter().any(|m| m == stem.as_ref()) {
+                missing.push(format!(
+                    "ProofObligations.lean does not import `Invariants.Verification.{stem}`"
+                ));
+            }
+        }
+    }
+    missing.sort();
+    missing
+}
+
 fn run_lake_build(lean_dir: &Path, timeout: Duration) -> Result<String, String> {
     let mut child = command(&tool("REFMD_LAKE", "lake"))
-        .arg("build")
+        .args(["build", "Invariants.Verification.ProofObligations"])
         .current_dir(lean_dir)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -290,5 +336,16 @@ fn proof_sources_forbid_sorry_and_custom_axioms() {
         )
         .is_empty(),
         "detector ignores comments"
+    );
+}
+
+#[test]
+fn proof_obligations_imports_all_lean_modules() {
+    let proof_dir = crate_dir().join("lean");
+    let missing = check_all_proof_modules_imported(&proof_dir);
+    assert!(
+        missing.is_empty(),
+        "Orphaned Lean 4 proof modules detected:\n{}",
+        missing.join("\n")
     );
 }

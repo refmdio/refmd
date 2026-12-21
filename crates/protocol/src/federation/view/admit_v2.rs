@@ -125,7 +125,10 @@ impl FederatedWorkspaceView {
         sender_cert: &DeviceCertificate,
         item: &ResourceKeyItemV2,
     ) -> Result<(), Rejection> {
-        if self.purged_resources.contains(&item.resource) {
+        if !crate::policy::can_admit_after_purge(
+            self.purged_resources.contains(&item.resource),
+            false,
+        ) {
             return Err(Rejection::Forbidden);
         }
         let hist_p = state
@@ -394,7 +397,10 @@ impl FederatedWorkspaceView {
         {
             return Err(Rejection::Invalid);
         }
-        if self.purged_resources.contains(&header.resource) {
+        if !crate::policy::can_admit_after_purge(
+            self.purged_resources.contains(&header.resource),
+            false,
+        ) {
             return Err(Rejection::Forbidden);
         }
 
@@ -546,7 +552,10 @@ impl FederatedWorkspaceView {
         if content.workspace != self.dag.workspace() {
             return Err(Rejection::Invalid);
         }
-        if self.purged_resources.contains(&content.resource) {
+        if !crate::policy::can_admit_after_purge(
+            self.purged_resources.contains(&content.resource),
+            false,
+        ) {
             return Err(Rejection::Forbidden);
         }
         let known_events = self.trash_events.get(&content.resource);
@@ -576,7 +585,7 @@ impl FederatedWorkspaceView {
         let state = self.resolve_state(&content.signer.authorization)?;
         let (_, sender_cert, perms) =
             self.verify_member_signer(&content.signer, &state, false, Some(content.resource))?;
-        if !perms.contains(Permission::Purge) {
+        if !crate::policy::can_purge_resource_decision(perms, false) {
             return Err(Rejection::Forbidden);
         }
         verify_signed(

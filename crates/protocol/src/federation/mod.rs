@@ -49,64 +49,7 @@ const RESERVED_LOCALPARTS: &[&str] = &[
 /// empty labels, whitespace, userinfo, paths, and any port other than `443` or
 /// `1024..=65535`.
 pub fn is_valid_server_name(bytes: &[u8]) -> bool {
-    if bytes.is_empty() || bytes.len() > MAX_SERVER_NAME {
-        return false;
-    }
-    let Ok(text) = core::str::from_utf8(bytes) else {
-        return false;
-    };
-    let host = match text.split_once(':') {
-        Some((h, p)) => {
-            if p.contains(':') || p.is_empty() || p.len() > 5 || p.starts_with('0') {
-                return false;
-            }
-            if !p.bytes().all(|b| b.is_ascii_digit()) {
-                return false;
-            }
-            let Ok(port_num) = p.parse::<u16>() else {
-                return false;
-            };
-            if port_num != 443 && port_num < 1024 {
-                return false;
-            }
-            h
-        }
-        None => text,
-    };
-    if host.is_empty() || host.len() > 253 || host.starts_with('.') || host.ends_with('.') {
-        return false;
-    }
-    // Reject bare IPv4 literals, non-decimal IPv4 (e.g. 0x7f.0.0.1), all-numeric
-    // TLDs, and bracketed IPv6.
-    if host.contains('[') || host.contains(']') {
-        return false;
-    }
-    let labels: Vec<&str> = host.split('.').collect();
-    if labels.len() < 2 {
-        return false;
-    }
-    if labels
-        .last()
-        .is_some_and(|tld| tld.bytes().all(|b| b.is_ascii_digit()))
-    {
-        return false;
-    }
-    for label in labels {
-        if label.is_empty() || label.len() > 63 {
-            return false;
-        }
-        let b = label.as_bytes();
-        if b[0] == b'-' || b[b.len() - 1] == b'-' {
-            return false;
-        }
-        if !b
-            .iter()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
-        {
-            return false;
-        }
-    }
-    true
+    crate::policy::is_valid_server_name_bytes(bytes)
 }
 
 /// Validates a canonical lowercase handle localpart (`[a-z0-9._-]`, 3..=32 chars,

@@ -803,6 +803,170 @@ pub fn is_valid_handle_localpart_syntax(bytes: &[u8]) -> bool {
     true
 }
 
+// ---------------------------------------------------------------------------
+// Canonical server name syntax validator (federation, S2S)
+// ---------------------------------------------------------------------------
+
+/// Validates a canonical server-name port suffix (`1..=5` ASCII digits, no
+/// leading `'0'`, numeric value `443` or `1024..=65535`).
+pub fn is_valid_server_port_bytes(port: &[u8]) -> bool {
+    if port.is_empty() || port.len() > 5 {
+        return false;
+    }
+    if port[0] == b'0' {
+        return false;
+    }
+    let mut value: u32 = 0;
+    let mut i: usize = 0;
+    while i < port.len() {
+        let b = port[i];
+        if b < b'0' || b > b'9' {
+            return false;
+        }
+        value = value * 10 + ((b - b'0') as u32);
+        i += 1;
+    }
+    value == 443 || (value >= 1024 && value <= 65535)
+}
+
+/// Validates a canonical lowercase server host (`example.com`, `1..=253` bytes,
+/// at least 2 dot-separated labels, each label `1..=63` bytes of `[a-z0-9-]`,
+/// no leading/trailing `-`, and TLD not all digits).
+pub fn is_valid_server_host_bytes(host: &[u8]) -> bool {
+    if host.is_empty() || host.len() > 253 {
+        return false;
+    }
+    if host[0] == b'.' || host[host.len() - 1] == b'.' {
+        return false;
+    }
+    let mut i: usize = 0;
+    let mut label_len: usize = 0;
+    let mut dot_count: usize = 0;
+    let mut label_all_digits: bool = true;
+    let mut prev_was_hyphen: bool = false;
+    while i < host.len() {
+        let b = host[i];
+        if b == b'.' {
+            if label_len == 0 || label_len > 63 || prev_was_hyphen {
+                return false;
+            }
+            dot_count += 1;
+            label_len = 0;
+            label_all_digits = true;
+            prev_was_hyphen = false;
+        } else {
+            if !(is_ascii_lower_alnum(b) || b == b'-') {
+                return false;
+            }
+            if label_len == 0 && b == b'-' {
+                return false;
+            }
+            if b < b'0' || b > b'9' {
+                label_all_digits = false;
+            }
+            prev_was_hyphen = b == b'-';
+            label_len += 1;
+            if label_len > 63 {
+                return false;
+            }
+        }
+        i += 1;
+    }
+    dot_count >= 1 && label_len >= 1 && label_len <= 63 && !prev_was_hyphen && !label_all_digits
+}
+
+/// Validates a canonical lowercase server name (`example.com` or
+/// `example.com:8448`, `1..=255` bytes).
+///
+/// Rejects empty strings, overlong names, uppercase ASCII, whitespace/control
+/// bytes, userinfo (`@`), paths (`/`), brackets (`[`, `]`), IP literals,
+/// all-numeric TLDs, and ports outside `{443} ∪ 1024..=65535`.
+pub fn is_valid_server_name_bytes(bytes: &[u8]) -> bool {
+    if bytes.is_empty() || bytes.len() > 255 {
+        return false;
+    }
+    match scan_colons(bytes) {
+        ColonScan::Multiple => false,
+        ColonScan::Single(pos) => {
+            is_valid_server_port_bytes(&bytes[pos + 1..])
+                && is_valid_server_host_bytes(&bytes[..pos])
+        }
+        ColonScan::None => is_valid_server_host_bytes(bytes),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Resource purge tombstone permanent-refusal policy
+// ---------------------------------------------------------------------------
+
+/// Whether a resource object may be admitted given whether the resource has
+/// been permanently purged by a verified `ResourcePurgeTombstone`.
+///
+/// Once purged, all content, resource-key, and trash admissions
+/// (`is_control_tombstone == false`) are permanently rejected; only control
+/// purge tombstones (`is_control_tombstone == true`) may still be processed.
+pub fn can_admit_after_purge(purged: bool, is_control_tombstone: bool) -> bool {
+    !purged || is_control_tombstone
+}
+
+/// Whether an actor is authorized to issue a `ResourcePurgeTombstone`.
+///
+/// Requires either workspace ownership (`is_owner`) or the explicit
+/// `Permission::Purge` permission bit.
+pub fn can_purge_resource_decision(actor_perms: Permissions, is_owner: bool) -> bool {
+    is_owner || actor_perms.contains(Permission::Purge)
+}
+
+// ---------------------------------------------------------------------------
+// DAG maximal-key dominance, tie-break, and federated invite admission
+// ---------------------------------------------------------------------------
+
+/// Byte-wise equality for two 48-byte SHA-384 hashes.
+pub fn hash_eq(a: &Hash, b: &Hash) -> bool {
+    let mut i: usize = 0;
+    while i < 48 {
+        if a.0[i] != b.0[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Whether `key_id` is maximal (not superseded by any parent reference in
+/// `parents`).
+pub fn is_maximal_key(key_id: &Hash, parents: &[Hash]) -> bool {
+    let mut i: usize = 0;
+    while i < parents.len() {
+        if hash_eq(&parents[i], key_id) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Deterministic, commutative, associative tie-break between two competing key
+/// IDs: selects the lexicographically greater 48-byte hash so every replica
+/// converges to the same dominant key independent of arrival order.
+pub fn select_dominant_key_id(a: &Hash, b: &Hash) -> Hash {
+    if hash_lt(a, b) { *b } else { *a }
+}
+
+/// Whether a federated `AcceptInvite` operation may be accepted during DAG
+/// state resolution.
+///
+/// Consumed (replayed), expired, unauthorized, or improperly signed invites
+/// are always rejected.
+pub fn can_accept_federated_invite_decision(
+    invite_consumed: bool,
+    expired: bool,
+    inviter_can_invite: bool,
+    sigs_valid: bool,
+) -> bool {
+    !invite_consumed && !expired && inviter_can_invite && sigs_valid
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -970,5 +1134,63 @@ mod tests {
             assert!(s.is_power_of_two());
             assert!(s < n && n <= s * 2);
         }
+    }
+
+    #[test]
+    fn server_name_purge_maximal_key_and_invite_policies() {
+        assert!(is_valid_server_name_bytes(b"example.com"));
+        assert!(is_valid_server_name_bytes(b"example.com:443"));
+        assert!(is_valid_server_name_bytes(b"sub.example.com:8448"));
+        for bad in [
+            b"".as_slice(),
+            b"EXAMPLE.COM",
+            b"example.com/path",
+            b"user@example.com",
+            b"example.com:80",
+            b"example.com:0443",
+            b"127.0.0.1",
+            b"[::1]",
+            b"localhost",
+        ] {
+            assert!(!is_valid_server_name_bytes(bad));
+        }
+
+        assert!(!can_admit_after_purge(true, false));
+        assert!(can_admit_after_purge(true, true));
+        assert!(can_admit_after_purge(false, false));
+        assert!(!can_purge_resource_decision(Permissions::of(&[]), false));
+        assert!(can_purge_resource_decision(Permissions::of(&[]), true));
+        assert!(can_purge_resource_decision(
+            Permissions::of(&[Permission::Purge]),
+            false
+        ));
+
+        let a = Hash([1u8; 48]);
+        let b = Hash([2u8; 48]);
+        let c = Hash([3u8; 48]);
+        assert!(is_maximal_key(&c, &[a, b]));
+        assert!(!is_maximal_key(&a, &[a, b]));
+        assert_eq!(select_dominant_key_id(&a, &b), b);
+        assert_eq!(select_dominant_key_id(&b, &a), b);
+        assert_eq!(
+            select_dominant_key_id(&select_dominant_key_id(&a, &b), &c),
+            select_dominant_key_id(&a, &select_dominant_key_id(&b, &c))
+        );
+
+        assert!(!can_accept_federated_invite_decision(
+            true, false, true, true
+        ));
+        assert!(!can_accept_federated_invite_decision(
+            false, true, true, true
+        ));
+        assert!(!can_accept_federated_invite_decision(
+            false, false, false, true
+        ));
+        assert!(!can_accept_federated_invite_decision(
+            false, false, true, false
+        ));
+        assert!(can_accept_federated_invite_decision(
+            false, false, true, true
+        ));
     }
 }

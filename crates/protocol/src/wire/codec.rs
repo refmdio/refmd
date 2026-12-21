@@ -66,7 +66,8 @@ impl Writer {
     }
 
     pub fn u16(&mut self, value: u16) {
-        self.bytes.extend_from_slice(&value.to_be_bytes());
+        self.bytes.push((value >> 8) as u8);
+        self.bytes.push(value as u8);
     }
 
     pub fn u32(&mut self, value: u32) {
@@ -172,7 +173,8 @@ impl<'a> Reader<'a> {
     }
 
     pub fn u16(&mut self) -> Result<u16, Error> {
-        Ok(u16::from_be_bytes(self.fixed()?))
+        let bytes = self.take(2)?;
+        Ok(((bytes[0] as u16) << 8) | (bytes[1] as u16))
     }
 
     pub fn u32(&mut self) -> Result<u32, Error> {
