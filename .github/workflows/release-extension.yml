@@ -18,7 +18,6 @@ on:
           - all
           - chrome
           - firefox
-          - release
         default: all
       dry_run:
         description: "Validate and package without uploading to stores"
@@ -49,7 +48,7 @@ jobs:
           node --check extension/popup.js
 
       - name: Set up Erlang and Elixir
-        uses: erlef/setup-beam@54075bcc5e249e475825da76410c181273ba90b1 # v1
+        uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1
         with:
           otp-version: "29"
           elixir-version: "1.20"

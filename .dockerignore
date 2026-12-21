@@ -42,14 +42,26 @@ erl_crash.dump
 # Static artifacts - These should be fetched and built inside the Docker image
 # https://phoenix.hexdocs.pm/Mix.Tasks.Phx.Gen.Release.html#module-docker
 /assets/node_modules/
+/priv/native/
 /priv/static/assets/
 /priv/static/cache_manifest.json
+/priv/static/fonts/web/
+/priv/static/fonts/ibm-plex-sans-*.ttf
+/priv/static/plugins/web/
+/priv/static/nvim/
+/priv/static/rekindle/
 
 # Rust build output and local caches
 /target/
+/dist/
 /plugins/target/
 /priv/storage/
 /prebuilt-ctx/
+/.nix-mix/
+/.nix-hex/
+/sdk/rust/target/
 /sdk/ts/node_modules/
 /sdk/ts/dist/
 /sdk/ts/runtime/target/
+/sdk/zig/.zig-cache/
+/sdk/zig/zig-out/

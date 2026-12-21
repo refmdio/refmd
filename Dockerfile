@@ -81,7 +81,6 @@ COPY lib lib
 RUN --mount=type=cache,id=cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=cargo-git,target=/usr/local/cargo/git,sharing=locked \
     --mount=type=cache,id=cargo-target-${TARGETARCH},target=/app/target,sharing=locked \
-    --mount=type=cache,id=nif-target-${TARGETARCH},target=/app/native/refmd_nif/target,sharing=locked \
     mix compile
 
 # Overlay prebuilt web assets when provided by CI, otherwise compile WASM and
