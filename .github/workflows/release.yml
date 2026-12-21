@@ -263,42 +263,6 @@ jobs:
             dist/*.zip
           if-no-files-found: error
 
-  plugins:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Install Rust toolchain
-        run: |
-          rustup toolchain install
-          rustup target add wasm32-wasip1
-
-      - name: Cache Rust build artifacts
-        uses: Swatinem/rust-cache@v2
-        with:
-          key: release-plugins
-          workspaces: |
-            plugins -> plugins/target
-            sdk/ts/runtime -> sdk/ts/runtime/target
-
-      - name: Build the official plugins and script runtimes
-        working-directory: plugins
-        run: |
-          cargo build --workspace --release --locked --target wasm32-wasip1
-          mkdir -p ../dist/plugins
-          cp target/wasm32-wasip1/release/refmd_plugin_*.wasm ../dist/plugins/
-          cargo build --manifest-path ../sdk/ts/runtime/Cargo.toml --release --locked --target wasm32-wasip1
-          cp ../sdk/ts/runtime/target/wasm32-wasip1/release/refmd_js_runtime.wasm ../dist/plugins/refmd-js-runtime.wasm
-          cp ../sdk/c/refmd_plugin.h ../dist/plugins/refmd_plugin.h
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: plugins
-          path: |
-            dist/plugins/*.wasm
-            dist/plugins/refmd_plugin.h
-          if-no-files-found: error
-
   extension:
     runs-on: ubuntu-24.04
     steps:
@@ -467,7 +431,7 @@ jobs:
           cosign sign --yes "ghcr.io/${repo}@${index_digest}"
 
   publish:
-    needs: [desktop, cli, plugins, extension, image]
+    needs: [desktop, cli, extension, image]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -490,11 +454,6 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: release
-          name: plugins
-
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          path: release
           name: extension
 
       - name: Sign checksums and publish the release
@@ -506,33 +465,3 @@ jobs:
           cosign sign-blob --yes --bundle SHA256SUMS.sigstore.json SHA256SUMS
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
             --verify-tag --title "RefMD ${GITHUB_REF_NAME#v}" --generate-notes -- *
-
-  publish-sdk:
-    needs: [publish]
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: read
-      id-token: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Install Rust toolchain
-        run: rustup toolchain install
-
-      - name: Authenticate with crates.io via OIDC (Trusted Publishing)
-        id: crates_auth
-        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
-        continue-on-error: true
-
-      - name: Publish refmd-plugin-sdk to crates.io
-        env:
-          FALLBACK_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-          OIDC_TOKEN: ${{ steps.crates_auth.outputs.token }}
-        run: |
-          TOKEN="${FALLBACK_TOKEN:-$OIDC_TOKEN}"
-          if [ -z "$TOKEN" ]; then
-            echo "Neither CARGO_REGISTRY_TOKEN nor OIDC token available; running dry-run verification only."
-            (cd sdk/rust && cargo publish --dry-run)
-            exit 0
-          fi
-          (cd sdk/rust && CARGO_REGISTRY_TOKEN="$TOKEN" cargo publish)

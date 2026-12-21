@@ -1,0 +1,195 @@
+name: Release Plugin SDKs
+
+# Independent release pipeline for all 6 RefMD plugin SDKs under `sdk/`:
+#   - Rust (`crates.io`: `refmd-sdk`)
+#   - TypeScript (`npm`: `@refmdio/sdk` + `refmd-js-runtime.wasm`)
+#   - Go (submodule Git tag `sdk/go/vX.Y.Z` for `go get github.com/refmdio/refmd/sdk/go@vX.Y.Z`)
+#   - Zig (`refmd-zig-sdk-vX.Y.Z.tar.gz` with `build.zig.zon` at archive root)
+#   - C (`refmd_plugin.h`)
+#   - MoonBit (`refmd-moonbit-sdk-vX.Y.Z.tar.gz`)
+#
+# Triggered by pushing an `sdk-v*` tag (e.g. `sdk-v0.1.0`) or manually.
+on:
+  push:
+    tags:
+      - "sdk-v*"
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "Which SDK target to publish"
+        type: choice
+        options:
+          - all
+          - rust
+          - npm
+          - go
+          - artifacts
+        default: all
+      dry_run:
+        description: "Build, test, and dry-run package without uploading"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish-crates-io:
+    name: Publish refmd-sdk (crates.io)
+    if: ${{ github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'rust' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Rust toolchain
+        run: rustup toolchain install
+
+      - name: Test refmd-sdk
+        working-directory: sdk/rust
+        run: |
+          cargo clippy --all-targets -- -D warnings
+          cargo test
+
+      - name: Authenticate with crates.io via OIDC (Trusted Publishing)
+        if: ${{ github.event_name == 'push' || !inputs.dry_run }}
+        id: crates_auth
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+        continue-on-error: true
+
+      - name: Publish refmd-sdk
+        working-directory: sdk/rust
+        env:
+          FALLBACK_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+          OIDC_TOKEN: ${{ steps.crates_auth.outputs.token }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+        run: |
+          if [ "$DRY_RUN" = "true" ]; then
+            cargo publish --dry-run
+            exit 0
+          fi
+
+          TOKEN="${FALLBACK_TOKEN:-$OIDC_TOKEN}"
+          if [ -z "$TOKEN" ]; then
+            echo "::error::Neither CARGO_REGISTRY_TOKEN nor crates.io OIDC Trusted Publishing token is available."
+            exit 1
+          fi
+
+          CARGO_REGISTRY_TOKEN="$TOKEN" cargo publish
+
+  publish-npm:
+    name: Publish @refmdio/sdk (npm)
+    if: ${{ github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'npm' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          registry-url: "https://registry.npmjs.org"
+
+      - name: Build and test @refmdio/sdk
+        working-directory: sdk/ts
+        run: |
+          npm ci
+          npm test
+
+      - name: Publish @refmdio/sdk
+        working-directory: sdk/ts
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+        run: |
+          if [ "$DRY_RUN" = "true" ]; then
+            npm publish --access public --dry-run
+            exit 0
+          fi
+          if [ -n "$NODE_AUTH_TOKEN" ]; then
+            npm publish --access public --provenance
+          else
+            # npm Trusted Publishing (OIDC) on npm >= 11.5 (bundled with Node 24)
+            unset NODE_AUTH_TOKEN
+            npm publish --access public --provenance
+          fi
+
+  tag-go-sdk:
+    name: Tag Go submodule (sdk/go/v*)
+    if: ${{ github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'go' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+
+      - name: Test Go SDK
+        working-directory: sdk/go
+        run: go test ./...
+
+      - name: Push Go submodule tag (sdk/go/v*)
+        if: ${{ github.event_name == 'push' }}
+        run: |
+          version="${GITHUB_REF_NAME#sdk-}"
+          go_tag="sdk/go/${version}"
+          git tag -f "$go_tag" "$GITHUB_SHA"
+          git push origin "refs/tags/${go_tag}"
+
+  sdk-artifacts:
+    name: Package and publish SDK Release assets (JS runtime, Zig, C, MoonBit)
+    if: ${{ github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'artifacts' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Rust toolchain
+        run: |
+          rustup toolchain install
+          rustup target add wasm32-wasip1
+
+      - name: Cache JS runtime build artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: release-sdk-js-runtime
+          workspaces: |
+            sdk/ts/runtime -> sdk/ts/runtime/target
+
+      - name: Test C SDK
+        working-directory: sdk/c
+        run: cc -std=c11 -Wall -Wextra -Werror test_sdk.c -o /tmp/test_sdk && /tmp/test_sdk
+
+      - name: Build JS runtime and package Zig, C, and MoonBit SDK assets
+        run: |
+          version="${GITHUB_REF_NAME#sdk-}"
+          if [ "$GITHUB_EVENT_NAME" != "push" ]; then
+            version="v0.0.0-dryrun"
+          fi
+          mkdir -p dist/sdk
+          cargo build --manifest-path sdk/ts/runtime/Cargo.toml --release --locked --target wasm32-wasip1
+          cp sdk/ts/runtime/target/wasm32-wasip1/release/refmd_js_runtime.wasm dist/sdk/refmd-js-runtime.wasm
+          cp sdk/c/refmd_plugin.h dist/sdk/refmd_plugin.h
+          tar -czf "dist/sdk/refmd-zig-sdk-${version}.tar.gz" -C sdk/zig build.zig build.zig.zon src README.md
+          tar -czf "dist/sdk/refmd-moonbit-sdk-${version}.tar.gz" -C sdk/moonbit moon.mod.json src README.md
+
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        if: ${{ github.event_name == 'push' }}
+
+      - name: Sign checksums and publish SDK GitHub Release
+        if: ${{ github.event_name == 'push' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cd dist/sdk
+          sha256sum -- * > SHA256SUMS
+          cosign sign-blob --yes --bundle SHA256SUMS.sigstore.json SHA256SUMS
+          version="${GITHUB_REF_NAME#sdk-}"
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --title "RefMD Plugin SDK ${version}" --generate-notes -- *

@@ -211,44 +211,6 @@ jobs:
             dist/*.zip
           if-no-files-found: error
 
-  plugins:
-    needs: [meta]
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Install Rust toolchain
-        run: |
-          rustup toolchain install
-          rustup target add wasm32-wasip1
-
-      - name: Cache Rust build artifacts
-        uses: Swatinem/rust-cache@v2
-        with:
-          key: prerelease-plugins
-          workspaces: |
-            plugins -> plugins/target
-            sdk/ts/runtime -> sdk/ts/runtime/target
-          cache-on-failure: false
-
-      - name: Build official WASM plugins and script runtimes
-        working-directory: plugins
-        run: |
-          cargo build --workspace --release --locked --target wasm32-wasip1
-          mkdir -p ../dist/plugins
-          cp target/wasm32-wasip1/release/refmd_plugin_*.wasm ../dist/plugins/
-          cargo build --manifest-path ../sdk/ts/runtime/Cargo.toml --release --locked --target wasm32-wasip1
-          cp ../sdk/ts/runtime/target/wasm32-wasip1/release/refmd_js_runtime.wasm ../dist/plugins/refmd-js-runtime.wasm
-          cp ../sdk/c/refmd_plugin.h ../dist/plugins/refmd_plugin.h
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: plugins
-          path: |
-            dist/plugins/*.wasm
-            dist/plugins/refmd_plugin.h
-          if-no-files-found: error
-
   extension:
     needs: [meta]
     runs-on: ubuntu-24.04
@@ -274,7 +236,7 @@ jobs:
           if-no-files-found: error
 
   publish:
-    needs: [meta, desktop, cli, plugins, extension]
+    needs: [meta, desktop, cli, extension]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -296,5 +258,5 @@ jobs:
             --target "$GITHUB_SHA" \
             --prerelease \
             --title "RefMD ${TAG} (Pre-release)" \
-            --notes "Unsigned pre-release build for staging and continuous testing (Desktop with bundled CLI, standalone CLI, official WASM plugins, and RefMD Companion browser extension)." \
+            --notes "Unsigned pre-release build for staging and continuous testing (Desktop with bundled CLI, standalone CLI, and RefMD Companion browser extension)." \
             -- *

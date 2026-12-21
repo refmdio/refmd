@@ -1,0 +1,62 @@
+name: Release Official Plugins
+
+# Independent release pipeline for the official Micro-WASI plugins in `plugins/`.
+# Triggered by pushing a `plugins-v*` tag (e.g. `plugins-v0.1.0`) or manually.
+on:
+  push:
+    tags:
+      - "plugins-v*"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Build and verify official plugins without publishing a GitHub Release"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  release-plugins:
+    name: Build and publish official WASM plugins
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Rust toolchain
+        run: |
+          rustup toolchain install
+          rustup target add wasm32-wasip1
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: release-plugins
+          workspaces: |
+            plugins -> plugins/target
+
+      - name: Test and build official WASM plugins
+        working-directory: plugins
+        run: |
+          cargo test --workspace --locked
+          cargo build --workspace --release --locked --target wasm32-wasip1
+          mkdir -p ../dist/plugins
+          cp target/wasm32-wasip1/release/refmd_plugin_*.wasm ../dist/plugins/
+
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        if: ${{ github.event_name == 'push' }}
+
+      - name: Sign checksums and publish GitHub Release
+        if: ${{ github.event_name == 'push' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cd dist/plugins
+          sha256sum -- * > SHA256SUMS
+          cosign sign-blob --yes --bundle SHA256SUMS.sigstore.json SHA256SUMS
+          version="${GITHUB_REF_NAME#plugins-}"
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --title "RefMD Official Plugins ${version}" --generate-notes -- *

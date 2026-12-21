@@ -24,7 +24,7 @@ Builds use the locked dependencies and the Rust release pinned in
 | Desktop client | Windows 10 (22H2) and 11, x86-64 | Installer (`.msi`) |
 | Desktop client | Linux x86-64 | Debian package (`.deb`) and tarball (`.tar.gz`) |
 | Command-line client | macOS (ARM64, x86-64), Windows (x86-64), Linux (x86-64) | Archive (`.zip` / `.tar.gz`) with the `refmd` executable |
-| Official plugins & runtimes | All | Official `refmd_plugin_*.wasm` modules (also bundled with clients), `refmd-js-runtime.wasm`, and `refmd_plugin.h` |
+| Browser extension | Chromium & Firefox | RefMD Companion `.zip` archives |
 
 The web client is part of the server image. Desktop packages are made with
 cargo-packager from `crates/app/packager.json` and bundle both the
@@ -32,10 +32,19 @@ cargo-packager from `crates/app/packager.json` and bundle both the
 workflow adds the release's version and the platform's signing identity to that
 configuration.
 
-In addition to tagged `vX.Y.Z` releases (`.github/workflows/release.yml`, which
-also publishes `refmd-plugin-sdk` to crates.io), additional workflows publish
-builds and documentation:
+In addition to core `vX.Y.Z` releases (`.github/workflows/release.yml`),
+independent workflows publish official plugins, SDKs, container images, and
+documentation:
 
+- **Official Plugins** (`.github/workflows/release-plugins.yml`, on `plugins-v*`
+  tags or `workflow_dispatch`): builds and tests the official `refmd_plugin_*.wasm`
+  modules and publishes a Cosign-signed GitHub Release (`RefMD Official Plugins vX.Y.Z`).
+- **Plugin SDKs** (`.github/workflows/release-sdk.yml`, on `sdk-v*` tags or
+  `workflow_dispatch`): publishes `refmd-sdk` to crates.io,
+  `@refmdio/sdk` to npm with `--provenance`, pushes the Go submodule tag
+  `sdk/go/vX.Y.Z`, and publishes `refmd-js-runtime.wasm`, `refmd_plugin.h`,
+  `refmd-zig-sdk-vX.Y.Z.tar.gz`, and `refmd-moonbit-sdk-vX.Y.Z.tar.gz` as a
+  Cosign-signed GitHub Release (`RefMD Plugin SDK vX.Y.Z`).
 - **Container Image** (`.github/workflows/container.yml`, on pushes to `main`
   excluding docs/workflow-only paths, and `workflow_dispatch` with an optional
   `tag` input): builds multi-arch (`linux/amd64`, `linux/arm64`) images, runs
@@ -43,12 +52,9 @@ builds and documentation:
   GHCR (`latest`, `v0.0.0-<short8>`, `sha-<short12>`) under Sigstore identity
   `https://github.com/refmdio/refmd/.github/workflows/container.yml@refs/heads/main`.
 - **Pre-release** (`.github/workflows/prerelease.yml`, `workflow_dispatch`):
-  publishes unsigned Desktop, CLI, and WASM plugin/runtime artifacts with an
-  unsigned `SHA256SUMS` file as a GitHub Pre-release (default tag
-  `v0.0.0-<short8>`).
-- **Plugin SDKs** (`.github/workflows/publish-sdk.yml`, on `release: [published]`
-  or `workflow_dispatch`): publishes `refmd-plugin-sdk` to crates.io and
-  `@refmdio/plugin-sdk` to npm with `--provenance`.
+  publishes unsigned Desktop, CLI, and RefMD Companion browser extension
+  artifacts with an unsigned `SHA256SUMS` file as a GitHub Pre-release (default
+  tag `v0.0.0-<short8>`).
 - **HexDocs** (`.github/workflows/hexdocs.yml`, on non-prerelease
   `release: [published]` or `workflow_dispatch`): publishes the Hex package and
   ExDoc documentation to `https://refmd.hexdocs.pm`.
