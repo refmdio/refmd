@@ -599,7 +599,44 @@ impl WebPlugins {
                     "personal plugins with network access are not permitted in this workspace",
                 ));
             }
-            return json!({ "result": null });
+            return json!({
+                "result": {
+                    "extension": super::extension_bridge::is_available(),
+                }
+            });
+        }
+        if method == "network.fetch" {
+            if access.personal && !self.active_workspace_allows_personal.get() {
+                return failed(PluginError::denied(
+                    "personal plugins with network access are not permitted in this workspace",
+                ));
+            }
+            let Some(url) = call["params"]["url"].as_str() else {
+                return failed(PluginError::invalid("no url"));
+            };
+            let Some(cap) = refmd_plugins::capability::Capability::network_for(url) else {
+                return failed(PluginError::invalid(
+                    "not an HTTPS URL without user information",
+                ));
+            };
+            if !access.grants.allows(&cap) {
+                return failed(PluginError::denied(format!(
+                    "{} is not granted",
+                    String::from(cap)
+                )));
+            }
+            let own_origin = web_sys::window()
+                .and_then(|w| w.location().origin().ok())
+                .unwrap_or_default();
+            if String::from(cap).strip_prefix("network:") == Some(own_origin.as_str()) {
+                return failed(PluginError::denied(
+                    "plugins cannot reach the client's server",
+                ));
+            }
+            return match super::extension_bridge::fetch(&call["params"]).await {
+                Ok(value) => json!({ "result": value }),
+                Err(error) => failed(error),
+            };
         }
         if matches!(
             method.as_str(),

@@ -9,6 +9,7 @@ pub(crate) mod appearance;
 mod bridge;
 mod browser;
 mod enroll;
+mod extension_bridge;
 pub(crate) mod fonts;
 mod git_relay;
 pub(crate) mod git_sync;

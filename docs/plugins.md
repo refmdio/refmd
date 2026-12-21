@@ -1245,12 +1245,17 @@ Both desktop and web hosts share the same engine host-function implementation
   encrypted store.
 - **Web:** Each enabled plugin runs in a dedicated Web Worker, blocking on a
   `SharedArrayBuffer` for page/engine host calls (requiring cross-origin
-  isolation). The worker handles `time.now`, `time.offset`, and browser-direct
-  CORS `network.fetch` (first checking `Permission::PersonalPlugins` via
-  `network.check`, sending no cookies, never using RefMD's Git relay, and
-  refusing same-origin requests). Official plugins are published at
-  `/plugins/web/{prefix}.wasm`, fetched on demand, verified against their full
-  SHA-384 hash, and cached by the browser/service worker.
+  isolation). The worker handles `time.now`, `time.offset`, and `network.fetch`
+  (first checking `Permission::PersonalPlugins` via `network.check`, sending no
+  cookies, never using RefMD's Git relay, and refusing same-origin requests).
+  When the optional **RefMD Companion** browser extension (`extension/`) is
+  active on the current origin, validated `network.fetch` calls are bridged via
+  the main thread (`window.postMessage`) to the extension's background worker so
+  plugins can reach non-CORS HTTPS APIs directly from the user's browser;
+  otherwise the worker falls back to browser-direct CORS `XmlHttpRequest`.
+  Official plugins are published at `/plugins/web/{prefix}.wasm`, fetched on
+  demand, verified against their full SHA-384 hash, and cached by the
+  browser/service worker.
 
 ## 9. Development
 
@@ -1282,11 +1287,13 @@ they cannot spawn local processes, open listening sockets (use `refmd` CLI /
 End-to-end encrypted synchronization and backup belong to the client, and
 appearance customization belongs to [Themes](themes.md).
 
-In the web client, `network.fetch` reaches only servers that permit the client's
-origin via CORS (non-CORS HTTP APIs require the desktop client), and background
-tasks run only while the workbench tab is open. Built-in Git synchronization is
-unaffected because it uses RefMD's native transport and zero-knowledge relay
-([Git](plugins/git.md)).
+In the web client without the companion extension, `network.fetch` reaches only
+servers that permit the client's origin via CORS; installing the **RefMD
+Companion** browser extension (`extension/`, zero-knowledge direct browser
+`fetch` with cookies omitted) or using the desktop client enables non-CORS
+HTTPS APIs. Background tasks run only while the workbench tab is open. Built-in
+Git synchronization is unaffected because it uses RefMD's native transport and
+zero-knowledge relay ([Git](plugins/git.md)).
 
 ## 11. Rationale
 

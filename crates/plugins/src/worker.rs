@@ -494,6 +494,7 @@ impl WorkerServices {
             Some("invalid") => "invalid",
             Some("not_found") => "not_found",
             Some("limit") => "limit",
+            Some("unavailable") => "unavailable",
             Some("untrusted_host_key") => "untrusted_host_key",
             Some("host_key_mismatch") => "host_key_mismatch",
             Some("auth_failed") => "auth_failed",
@@ -531,23 +532,60 @@ impl Services for WorkerServices {
         Ok(Value::from(-(west as i64)))
     }
 
-    /// One HTTPS request by section 2.5, made synchronously from the plugin
-    /// worker via browser-direct CORS `XmlHttpRequest`. The browser sends no
-    /// cookies to other origins, and only reaches servers that allow it by
-    /// CORS; RefMD's Git relay is never exposed to third-party plugins.
+    /// One HTTPS request by section 2.5. When the optional RefMD Companion
+    /// browser extension is active on the page, routes the validated request
+    /// through the main thread to the extension (avoiding CORS limits directly
+    /// from the user's browser, with cookies omitted). Otherwise falls back to
+    /// synchronous browser-direct CORS `XmlHttpRequest`. RefMD's Git relay is
+    /// never exposed to third-party plugins.
     fn fetch(&mut self, request: &Value) -> Result<Value, PluginError> {
-        // Enforce active-workspace `Permission::PersonalPlugins` policy on the
-        // main thread before issuing any outbound request.
-        self.page("network.check", json!({}))?;
         let origin = self.origin.clone();
-        self.paused(|_| fetch(request, &origin))
+        let validated = validate_fetch(request, &origin)?;
+        // Enforce active-workspace `Permission::PersonalPlugins` policy on the
+        // main thread before issuing any outbound request, and detect whether
+        // the RefMD Companion extension is active on the page.
+        let check = self.page("network.check", json!({}))?;
+        if check.get("extension").and_then(Value::as_bool) == Some(true) {
+            match self.page("network.fetch", validated.to_extension_json()) {
+                Ok(response) => return validate_extension_response(response),
+                Err(error) if error.code == "unavailable" => {
+                    // Extension became unavailable mid-session; fall back to
+                    // browser-direct CORS XHR.
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        self.paused(|_| fetch_xhr(&validated))
     }
 }
 
 const MAX_BODY: usize = 64 << 20;
 const FETCH_TIMEOUT: u32 = 30_000;
 
-fn fetch(request: &Value, own_origin: &str) -> Result<Value, PluginError> {
+struct ValidatedFetch {
+    url: String,
+    method: String,
+    headers: serde_json::Map<String, Value>,
+    body: Option<Vec<u8>>,
+    body_b64: Option<String>,
+}
+
+impl ValidatedFetch {
+    fn to_extension_json(&self) -> Value {
+        let mut obj = serde_json::Map::new();
+        obj.insert("url".into(), Value::String(self.url.clone()));
+        obj.insert("method".into(), Value::String(self.method.clone()));
+        if !self.headers.is_empty() {
+            obj.insert("headers".into(), Value::Object(self.headers.clone()));
+        }
+        if let Some(body) = &self.body_b64 {
+            obj.insert("body".into(), Value::String(body.clone()));
+        }
+        Value::Object(obj)
+    }
+}
+
+fn validate_fetch(request: &Value, own_origin: &str) -> Result<ValidatedFetch, PluginError> {
     use base64ct::{Base64, Encoding as _};
     let url = request["url"]
         .as_str()
@@ -563,34 +601,77 @@ fn fetch(request: &Value, own_origin: &str) -> Result<Value, PluginError> {
     if !["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"].contains(&method) {
         return Err(PluginError::invalid("unsupported method"));
     }
-    let body = match request["body"].as_str() {
-        Some(body) => {
-            Some(Base64::decode_vec(body).map_err(|_| PluginError::invalid("body is not base64"))?)
+    let (body, body_b64) = match request["body"].as_str() {
+        Some(raw) => {
+            let decoded =
+                Base64::decode_vec(raw).map_err(|_| PluginError::invalid("body is not base64"))?;
+            if decoded.len() > MAX_BODY {
+                return Err(PluginError::limit("request body larger than 64 MiB"));
+            }
+            (Some(decoded), Some(raw.to_owned()))
         }
-        None => None,
+        None => (None, None),
     };
-    if body.as_ref().is_some_and(|body| body.len() > MAX_BODY) {
-        return Err(PluginError::limit("request body larger than 64 MiB"));
-    }
-    let xhr = XmlHttpRequest::new().map_err(js_error)?;
-    xhr.open_with_async(method, url, false).map_err(js_error)?;
-    xhr.set_response_type(XmlHttpRequestResponseType::Arraybuffer);
-    // A worker's synchronous request may have a timeout, unlike a page's.
-    xhr.set_timeout(FETCH_TIMEOUT);
-    if let Some(headers) = request["headers"].as_object() {
-        for (name, value) in headers {
+    let mut headers = serde_json::Map::new();
+    if let Some(raw_headers) = request["headers"].as_object() {
+        for (name, value) in raw_headers {
             let lower = name.to_ascii_lowercase();
             if ["host", "content-length", "connection", "cookie"].contains(&lower.as_str()) {
                 continue;
             }
             if let Some(value) = value.as_str() {
-                // Headers the browser forbids are refused by it; the
-                // request goes on without them.
-                let _ = xhr.set_request_header(name, value);
+                headers.insert(name.clone(), Value::String(value.to_owned()));
             }
         }
     }
-    let sent = match &body {
+    Ok(ValidatedFetch {
+        url: url.to_owned(),
+        method: method.to_owned(),
+        headers,
+        body,
+        body_b64,
+    })
+}
+
+fn validate_extension_response(response: Value) -> Result<Value, PluginError> {
+    use base64ct::{Base64, Encoding as _};
+    let status = response["status"]
+        .as_u64()
+        .and_then(|n| u16::try_from(n).ok())
+        .filter(|&n| (100..=599).contains(&n))
+        .ok_or_else(|| PluginError::failed("RefMD Companion returned an invalid status"))?;
+    let headers = response["headers"].as_object().cloned().unwrap_or_default();
+    let body_b64 = response["body"].as_str().unwrap_or("");
+    if !body_b64.is_empty() {
+        let decoded = Base64::decode_vec(body_b64)
+            .map_err(|_| PluginError::failed("RefMD Companion returned invalid base64 body"))?;
+        if decoded.len() > MAX_BODY {
+            return Err(PluginError::limit("response body larger than 64 MiB"));
+        }
+    }
+    Ok(json!({
+        "status": status,
+        "headers": headers,
+        "body": body_b64,
+    }))
+}
+
+fn fetch_xhr(validated: &ValidatedFetch) -> Result<Value, PluginError> {
+    use base64ct::{Base64, Encoding as _};
+    let xhr = XmlHttpRequest::new().map_err(js_error)?;
+    xhr.open_with_async(&validated.method, &validated.url, false)
+        .map_err(js_error)?;
+    xhr.set_response_type(XmlHttpRequestResponseType::Arraybuffer);
+    // A worker's synchronous request may have a timeout, unlike a page's.
+    xhr.set_timeout(FETCH_TIMEOUT);
+    for (name, value) in &validated.headers {
+        if let Some(value) = value.as_str() {
+            // Headers the browser forbids are refused by it; the
+            // request goes on without them.
+            let _ = xhr.set_request_header(name, value);
+        }
+    }
+    let sent = match &validated.body {
         Some(body) => xhr.send_with_opt_u8_array(Some(body)),
         None => xhr.send(),
     };
@@ -604,14 +685,14 @@ fn fetch(request: &Value, own_origin: &str) -> Result<Value, PluginError> {
     let status = xhr.status().map_err(js_error)?;
     if status == 0 {
         return Err(PluginError::failed(
-            "the request failed, or the server does not allow it from a browser",
+            "the request failed, or the server does not allow it from a browser (install the RefMD Companion extension or use the desktop app for non-CORS APIs)",
         ));
     }
     // The browser follows redirects itself. One to another origin was made,
     // but its answer is withheld: the plugin gets a redirect to it, as on
     // the desktop, and needs a grant for that origin to follow it.
     let final_url = xhr.response_url();
-    if crate::browser::redirected_away(url, &final_url) {
+    if crate::browser::redirected_away(&validated.url, &final_url) {
         return Ok(json!({
             "status": 302,
             "headers": { "location": final_url },

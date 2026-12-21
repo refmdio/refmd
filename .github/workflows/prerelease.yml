@@ -248,8 +248,32 @@ jobs:
             dist/plugins/refmd_plugin.h
           if-no-files-found: error
 
+  extension:
+    needs: [meta]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Erlang and Elixir
+        uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1
+        with:
+          otp-version: "29"
+          elixir-version: "1.20"
+
+      - name: Package RefMD Companion browser extension (Chromium & Firefox)
+        env:
+          TAG: ${{ needs.meta.outputs.tag }}
+        run: |
+          elixir -e 'Mix.start(); Code.require_file("lib/mix/tasks/refmd.extension.ex"); Mix.Tasks.Refmd.Extension.package!("dist/extension", System.fetch_env!("TAG"))'
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: extension
+          path: dist/extension/*.zip
+          if-no-files-found: error
+
   publish:
-    needs: [meta, desktop, cli, plugins]
+    needs: [meta, desktop, cli, plugins, extension]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -271,5 +295,5 @@ jobs:
             --target "$GITHUB_SHA" \
             --prerelease \
             --title "RefMD ${TAG} (Pre-release)" \
-            --notes "Unsigned pre-release build for staging and continuous testing (Desktop with bundled CLI, standalone CLI, and official WASM plugins)." \
+            --notes "Unsigned pre-release build for staging and continuous testing (Desktop with bundled CLI, standalone CLI, official WASM plugins, and RefMD Companion browser extension)." \
             -- *

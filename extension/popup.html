@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>RefMD Companion</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <main class="panel">
+      <header class="header">
+        <img class="logo" src="icons/32x32.png" alt="" width="24" height="24" />
+        <div>
+          <h1>RefMD Companion</h1>
+          <p class="subtitle">Zero-knowledge HTTPS bridge for plugins</p>
+        </div>
+      </header>
+
+      <section id="https-banner" class="card warning hidden">
+        <p class="card-text">
+          Grant HTTPS access so RefMD Web plugins can reach non-CORS servers directly from your browser.
+        </p>
+        <button id="grant-https" class="btn primary" type="button">
+          Grant HTTPS access
+        </button>
+      </section>
+
+      <section class="card">
+        <div class="row">
+          <span class="label">Current site</span>
+          <span id="site-badge" class="badge">Checking…</span>
+        </div>
+        <p id="current-origin" class="mono"></p>
+        <button id="toggle-site" class="btn hidden" type="button"></button>
+      </section>
+
+      <section class="card">
+        <h2 class="section-title">Allowed RefMD origins</h2>
+        <ul id="origins-list" class="origins"></ul>
+      </section>
+
+      <p id="error-box" class="error hidden"></p>
+
+      <footer class="footnote">
+        Requests run directly from your browser with cookies omitted. Traffic never passes through RefMD servers.
+      </footer>
+    </main>
+    <script src="popup.js" type="module"></script>
+  </body>
+</html>
