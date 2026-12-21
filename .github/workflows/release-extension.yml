@@ -1,0 +1,183 @@
+name: Release Browser Extension
+
+# Independent release pipeline for the RefMD Companion browser extension (`extension/`):
+#   - Packages Chromium & Firefox Manifest V3 ZIPs via `mix refmd.extension`
+#   - Uploads & publishes to Chrome Web Store (when OAuth2 secrets are configured)
+#   - Submits to Firefox Add-ons / AMO via `web-ext` (when AMO JWT secrets are configured)
+#   - Publishes Cosign-signed GitHub Release (`RefMD Companion vX.Y.Z`) on `extension-v*` tags
+on:
+  push:
+    tags:
+      - "extension-v*"
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "Which store target to publish"
+        type: choice
+        options:
+          - all
+          - chrome
+          - firefox
+          - release
+        default: all
+      dry_run:
+        description: "Validate and package without uploading to stores"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  package:
+    name: Validate and package RefMD Companion
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Check extension JS syntax
+        run: |
+          node --check extension/background.js
+          node --check extension/content.js
+          node --check extension/popup.js
+
+      - name: Set up Erlang and Elixir
+        uses: erlef/setup-beam@54075bcc5e249e475825da76410c181273ba90b1 # v1
+        with:
+          otp-version: "29"
+          elixir-version: "1.20"
+
+      - name: Resolve version and package Chromium & Firefox ZIPs
+        id: meta
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = "push" ]; then
+            ver="${GITHUB_REF_NAME#extension-}"
+          else
+            ver="v$(node -p 'require("./extension/manifest.json").version')"
+          fi
+          echo "version=$ver" >> "$GITHUB_OUTPUT"
+          VER="$ver" elixir -e 'Mix.start(); Code.require_file("lib/mix/tasks/refmd.extension.ex"); Mix.Tasks.Refmd.Extension.package!("dist/extension", System.fetch_env!("VER"))'
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: extension-zips
+          path: dist/extension/*.zip
+          if-no-files-found: error
+
+  publish-chrome:
+    name: Publish to Chrome Web Store
+    needs: [package]
+    if: ${{ github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'chrome' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: extension-zips
+          path: dist/extension
+
+      - name: Upload and publish to Chrome Web Store
+        env:
+          CHROME_EXTENSION_ID: ${{ vars.CHROME_EXTENSION_ID || 'iicffcahloghagglpipjgdnegbefpeod' }}
+          CHROME_CLIENT_ID: ${{ secrets.CHROME_CLIENT_ID }}
+          CHROME_CLIENT_SECRET: ${{ secrets.CHROME_CLIENT_SECRET }}
+          CHROME_REFRESH_TOKEN: ${{ secrets.CHROME_REFRESH_TOKEN }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+        run: |
+          zip_file=$(ls dist/extension/refmd-extension-chromium-*.zip | head -n 1)
+          echo "Packaged Chromium archive: $zip_file"
+          if [ "$DRY_RUN" = "true" ]; then
+            echo "Dry-run mode: skipping Chrome Web Store upload."
+            exit 0
+          fi
+          if [ -z "$CHROME_CLIENT_ID" ] || [ -z "$CHROME_CLIENT_SECRET" ] || [ -z "$CHROME_REFRESH_TOKEN" ]; then
+            echo "::notice::Chrome Web Store OAuth2 secrets are not configured; skipping automated upload."
+            exit 0
+          fi
+          access_token=$(curl -fsSL -X POST https://oauth2.googleapis.com/token \
+            -d "client_id=${CHROME_CLIENT_ID}" \
+            -d "client_secret=${CHROME_CLIENT_SECRET}" \
+            -d "refresh_token=${CHROME_REFRESH_TOKEN}" \
+            -d "grant_type=refresh_token" | jq -r '.access_token')
+          curl -fsSL -X PUT \
+            -H "Authorization: Bearer ${access_token}" \
+            -H "x-goog-api-version: 2" \
+            -T "$zip_file" \
+            "https://www.googleapis.com/upload/chromewebstore/v1.1/items/${CHROME_EXTENSION_ID}"
+          curl -fsSL -X POST \
+            -H "Authorization: Bearer ${access_token}" \
+            -H "x-goog-api-version: 2" \
+            -H "Content-Length: 0" \
+            "https://www.googleapis.com/chromewebstore/v1.1/items/${CHROME_EXTENSION_ID}/publish"
+
+  publish-firefox:
+    name: Submit to Firefox Add-ons (AMO)
+    needs: [package]
+    if: ${{ github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'firefox' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: extension-zips
+          path: dist/extension
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Submit listed version to Firefox AMO
+        env:
+          AMO_JWT_ISSUER: ${{ secrets.AMO_JWT_ISSUER }}
+          AMO_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+        run: |
+          zip_file=$(ls dist/extension/refmd-extension-firefox-*.zip | head -n 1)
+          echo "Packaged Firefox archive: $zip_file"
+          if [ "$DRY_RUN" = "true" ]; then
+            echo "Dry-run mode: skipping Firefox AMO submission."
+            exit 0
+          fi
+          if [ -z "$AMO_JWT_ISSUER" ] || [ -z "$AMO_JWT_SECRET" ]; then
+            echo "::notice::AMO_JWT_ISSUER / AMO_JWT_SECRET are not configured; skipping automated submission."
+            exit 0
+          fi
+          mkdir -p unpacked-firefox
+          unzip -q "$zip_file" -d unpacked-firefox
+          npx --yes web-ext sign \
+            --source-dir unpacked-firefox \
+            --channel listed \
+            --api-key "$AMO_JWT_ISSUER" \
+            --api-secret "$AMO_JWT_SECRET"
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [package]
+    if: ${{ github.event_name == 'push' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: extension-zips
+          path: release
+
+      - name: Sign checksums and publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.package.outputs.version }}
+        run: |
+          cd release
+          sha256sum -- * > SHA256SUMS
+          cosign sign-blob --yes --bundle SHA256SUMS.sigstore.json SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --title "RefMD Companion ${VERSION}" --generate-notes -- *

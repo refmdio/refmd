@@ -24,7 +24,6 @@ Builds use the locked dependencies and the Rust release pinned in
 | Desktop client | Windows 10 (22H2) and 11, x86-64 | Installer (`.msi`) |
 | Desktop client | Linux x86-64 | Debian package (`.deb`) and tarball (`.tar.gz`) |
 | Command-line client | macOS (ARM64, x86-64), Windows (x86-64), Linux (x86-64) | Archive (`.zip` / `.tar.gz`) with the `refmd` executable |
-| Browser extension | Chromium & Firefox | RefMD Companion `.zip` archives |
 
 The web client is part of the server image. Desktop packages are made with
 cargo-packager from `crates/app/packager.json` and bundle both the
@@ -33,8 +32,8 @@ workflow adds the release's version and the platform's signing identity to that
 configuration.
 
 In addition to core `vX.Y.Z` releases (`.github/workflows/release.yml`),
-independent workflows publish official plugins, SDKs, container images, and
-documentation:
+independent workflows publish official plugins, SDKs, the browser extension,
+container images, and documentation:
 
 - **Official Plugins** (`.github/workflows/release-plugins.yml`, on `plugins-v*`
   tags or `workflow_dispatch`): builds and tests the official `refmd_plugin_*.wasm`
@@ -45,6 +44,11 @@ documentation:
   `sdk/go/vX.Y.Z`, and publishes `refmd-js-runtime.wasm`, `refmd_plugin.h`,
   `refmd-zig-sdk-vX.Y.Z.tar.gz`, and `refmd-moonbit-sdk-vX.Y.Z.tar.gz` as a
   Cosign-signed GitHub Release (`RefMD Plugin SDK vX.Y.Z`).
+- **Browser Extension** (`.github/workflows/release-extension.yml`, on
+  `extension-v*` tags or `workflow_dispatch`): validates and packages the
+  Chromium and Firefox Manifest V3 archives of RefMD Companion, uploads updates
+  to the Chrome Web Store and Firefox Add-ons (AMO), and publishes a
+  Cosign-signed GitHub Release (`RefMD Companion vX.Y.Z`).
 - **Container Image** (`.github/workflows/container.yml`, on pushes to `main`
   excluding docs/workflow-only paths, and `workflow_dispatch` with an optional
   `tag` input): builds multi-arch (`linux/amd64`, `linux/arm64`) images, runs

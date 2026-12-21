@@ -27,6 +27,7 @@ on:
       - ".github/workflows/release.yml"
       - ".github/workflows/release-plugins.yml"
       - ".github/workflows/release-sdk.yml"
+      - ".github/workflows/release-extension.yml"
       - ".github/workflows/hexdocs.yml"
   workflow_dispatch:
     inputs:
