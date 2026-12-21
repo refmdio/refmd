@@ -1003,7 +1003,8 @@ impl<B: Backend> DocumentEditor<B> {
                 .text_color(cx.theme().popover_foreground)
                 .text_xs()
                 .shadow_sm()
-                .child(div().min_w_0().truncate().child(text))
+                .truncate()
+                .child(text)
                 .into_any_element(),
         )
     }

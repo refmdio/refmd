@@ -1424,6 +1424,7 @@ impl Render for ThemeBrowserDialog {
                                 v_flex()
                                     .id(ElementId::NamedInteger("theme-card".into(), i as u64))
                                     .rounded(radius)
+                                    .overflow_hidden()
                                     .border_1()
                                     .border_color(if is_active { primary } else { border })
                                     .bg(cx.theme().background)

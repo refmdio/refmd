@@ -17,6 +17,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::label::Label;
+use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
@@ -1201,25 +1202,23 @@ impl<B: Manage> Render for SharingPanel<B> {
         };
         let tabs = self.can_publish.then(|| {
             let this = cx.entity().downgrade();
-            crate::shared::workbench::segmented_tabs(
-                "share-pages",
-                vec![tr("share.tab_links"), tr("share.publish_section")],
-                match page {
+            TabBar::new("share-pages")
+                .segmented()
+                .w_full()
+                .selected_index(match page {
                     SharePage::Links => 0,
                     SharePage::Publish => 1,
-                },
-                true,
-                false,
-                move |index, _, cx| {
-                    let page = if index == 1 {
+                })
+                .on_click(move |index: &usize, _, cx| {
+                    let page = if *index == 1 {
                         SharePage::Publish
                     } else {
                         SharePage::Links
                     };
                     this.update(cx, |this, cx| this.show_page(page, cx)).ok();
-                },
-                cx,
-            )
+                })
+                .child(Tab::new().flex_1().label(tr("share.tab_links")))
+                .child(Tab::new().flex_1().label(tr("share.publish_section")))
         });
         let body = match page {
             SharePage::Links => v_flex()

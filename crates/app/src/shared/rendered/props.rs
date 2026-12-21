@@ -1061,6 +1061,7 @@ impl<B: Hooks> RenderedEditor<B> {
                 .px_1()
                 .py(px(1.))
                 .rounded(px(4.))
+                .truncate()
                 .text_color(muted)
                 .when(editable, |this| {
                     this.cursor_text()
@@ -1070,7 +1071,7 @@ impl<B: Hooks> RenderedEditor<B> {
                             this.start_prop_key_edit(key_for_edit.clone(), window, cx);
                         }))
                 })
-                .child(div().min_w_0().truncate().child(key.clone()))
+                .child(key.clone())
                 .into_any_element()
         };
 

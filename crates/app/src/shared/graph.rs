@@ -489,7 +489,8 @@ impl Render for GraphView {
                                 theme.foreground
                             })
                             .max_w(px(140.))
-                            .child(div().min_w_0().truncate().child(label)),
+                            .truncate()
+                            .child(label),
                     )
                     .into_any_element()
             })

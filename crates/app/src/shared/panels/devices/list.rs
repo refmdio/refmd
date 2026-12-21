@@ -7,6 +7,7 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::label::Label;
+use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
@@ -289,34 +290,31 @@ impl<B: Manage> AccountPanel<B> {
                                     ),
                                 )
                                 .when(show_access_filter, |row| {
-                                    row.child(crate::shared::workbench::segmented_tabs(
-                                        "device-filter",
-                                        vec![
-                                            tr("account.filter_all"),
-                                            tr("account.filter_full"),
-                                            tr("account.filter_limited"),
-                                        ],
-                                        match self.device_filter {
-                                            DeviceFilter::All => 0,
-                                            DeviceFilter::Full => 1,
-                                            DeviceFilter::Limited => 2,
-                                        },
-                                        false,
-                                        true,
-                                        move |index, _, cx| {
-                                            let next = match index {
-                                                1 => DeviceFilter::Full,
-                                                2 => DeviceFilter::Limited,
-                                                _ => DeviceFilter::All,
-                                            };
-                                            this.update(cx, |this, cx| {
-                                                this.device_filter = next;
-                                                cx.notify();
+                                    row.child(
+                                        TabBar::new("device-filter")
+                                            .segmented()
+                                            .small()
+                                            .selected_index(match self.device_filter {
+                                                DeviceFilter::All => 0,
+                                                DeviceFilter::Full => 1,
+                                                DeviceFilter::Limited => 2,
                                             })
-                                            .ok();
-                                        },
-                                        cx,
-                                    ))
+                                            .on_click(move |index: &usize, _, cx| {
+                                                let next = match *index {
+                                                    1 => DeviceFilter::Full,
+                                                    2 => DeviceFilter::Limited,
+                                                    _ => DeviceFilter::All,
+                                                };
+                                                this.update(cx, |this, cx| {
+                                                    this.device_filter = next;
+                                                    cx.notify();
+                                                })
+                                                .ok();
+                                            })
+                                            .child(Tab::new().label(tr("account.filter_all")))
+                                            .child(Tab::new().label(tr("account.filter_full")))
+                                            .child(Tab::new().label(tr("account.filter_limited"))),
+                                    )
                                 }),
                         )
                     })

@@ -633,24 +633,18 @@ impl Render for ImageLightbox {
             }))
             .child(controls)
             .child(
-                // Separate `rounded` from `overflow_scroll` so browser WebGPU/WebGL2
-                // renderers don't discard the lightbox image via `FastRoundedClip`.
                 div()
+                    .id("image-lightbox-canvas")
                     .w_full()
                     .h(px(canvas_h))
+                    .overflow_scroll()
                     .rounded(cx.theme().radius)
                     .bg(cx.theme().muted.opacity(0.35))
-                    .child(
-                        div()
-                            .id("image-lightbox-canvas")
-                            .size_full()
-                            .overflow_scroll()
-                            .p_3()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(media),
-                    ),
+                    .p_3()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(media),
             )
     }
 }

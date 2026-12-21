@@ -598,7 +598,6 @@ impl<B: Hooks> QuickOpenView<B> {
                 .h(panel_height)
                 .border_l_1()
                 .border_color(border)
-                .rounded_r(cx.theme().radius_lg)
                 .bg(surface)
                 .items_center()
                 .justify_center()
@@ -714,7 +713,6 @@ impl<B: Hooks> QuickOpenView<B> {
             .h(panel_height)
             .border_l_1()
             .border_color(border)
-            .rounded_r(cx.theme().radius_lg)
             .bg(surface)
             .child(header)
             .child(
@@ -886,7 +884,6 @@ impl<B: Hooks> Render for QuickOpenView<B> {
         let palette = Palette::new(&self.command)
             .themed(&chain(&["window", "dialog", "command-palette"]), cx)
             .bordered(false)
-            .bg(cx.theme().transparent)
             .large()
             .h_full()
             .placeholder(tr("tabs.type_document"))
