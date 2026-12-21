@@ -7,7 +7,7 @@ RAW ?= target/wasm/release/build/moonbit.wasm
 
 all: $(OUT)
 
-$(RAW): src/lib.mbt src/moon.pkg.json
+$(RAW): src/lib.mbt src/moon.pkg
 	$(MOON) build --target wasm --release
 
 $(OUT): $(RAW) manifest.json

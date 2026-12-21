@@ -4,7 +4,7 @@ Lightweight linear-memory SDK for writing RefMD Micro-WASI plugins in [MoonBit](
 
 ## Setup
 
-Add `refmdio/sdk` (path or dependency) to your `moon.mod.json`, and configure your plugin package's `src/moon.pkg.json`:
+Add `refmdio/sdk` (path or dependency) to your `moon.mod`, and configure your plugin package's `src/moon.pkg`:
 
 ```json
 {

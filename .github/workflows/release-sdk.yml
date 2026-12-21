@@ -56,7 +56,7 @@ jobs:
           check "sdk/ts/package.json" "$(sed -n 's/^[[:space:]]*"version":[[:space:]]*"\([^"]*\)".*/\1/p' sdk/ts/package.json | head -n 1)"
           check "sdk/ts/runtime/Cargo.toml" "$(sed -n 's/^version = "\([^"]*\)"/\1/p' sdk/ts/runtime/Cargo.toml | head -n 1)"
           check "sdk/zig/build.zig.zon" "$(sed -n 's/^[[:space:]]*\.version = "\([^"]*\)".*/\1/p' sdk/zig/build.zig.zon | head -n 1)"
-          check "sdk/moonbit/moon.mod.json" "$(sed -n 's/^[[:space:]]*"version":[[:space:]]*"\([^"]*\)".*/\1/p' sdk/moonbit/moon.mod.json | head -n 1)"
+          check "sdk/moonbit/moon.mod" "$(sed -n 's/^version = "\([^"]*\)"/\1/p' sdk/moonbit/moon.mod | head -n 1)"
 
   publish-crates-io:
     name: Publish refmd-sdk (crates.io)
@@ -230,7 +230,7 @@ jobs:
           cp sdk/ts/runtime/target/wasm32-wasip1/release/refmd_js_runtime.wasm dist/sdk/refmd-js-runtime.wasm
           cp sdk/c/refmd_plugin.h dist/sdk/refmd_plugin.h
           tar -czf "dist/sdk/refmd-zig-sdk-${version}.tar.gz" -C sdk/zig build.zig build.zig.zon src README.md
-          tar -czf "dist/sdk/refmd-moonbit-sdk-${version}.tar.gz" -C sdk/moonbit moon.mod.json src README.md
+          tar -czf "dist/sdk/refmd-moonbit-sdk-${version}.tar.gz" -C sdk/moonbit moon.mod src README.md
 
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         if: ${{ github.event_name == 'push' }}

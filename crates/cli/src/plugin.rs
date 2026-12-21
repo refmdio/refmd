@@ -33,8 +33,8 @@ const EXAMPLE_ZIG_MAIN: &str = include_str!("../templates/plugins/zig/src/main.z
 const EXAMPLE_ZIG_MAKEFILE: &str = include_str!("../templates/plugins/zig/Makefile");
 const EXAMPLE_C_PLUGIN: &str = include_str!("../templates/plugins/c/src/plugin.c");
 const EXAMPLE_C_MAKEFILE: &str = include_str!("../templates/plugins/c/Makefile");
-const EXAMPLE_MOONBIT_MOD: &str = include_str!("../templates/plugins/moonbit/moon.mod.json");
-const EXAMPLE_MOONBIT_PKG: &str = include_str!("../templates/plugins/moonbit/src/moon.pkg.json");
+const EXAMPLE_MOONBIT_MOD: &str = include_str!("../templates/plugins/moonbit/moon.mod");
+const EXAMPLE_MOONBIT_PKG: &str = include_str!("../templates/plugins/moonbit/src/moon.pkg");
 const EXAMPLE_MOONBIT_LIB: &str = include_str!("../templates/plugins/moonbit/src/lib.mbt");
 const EXAMPLE_MOONBIT_MAKEFILE: &str = include_str!("../templates/plugins/moonbit/Makefile");
 
@@ -525,10 +525,10 @@ fn scaffold_moonbit(dir: &Path, slug: &str) -> Result<(), CliError> {
     fs::create_dir_all(dir.join("src")).map_err(|e| CliError::usage(e.to_string()))?;
     let pkg_name = slug.replace('-', "_");
     write_file(
-        &dir.join("moon.mod.json"),
+        &dir.join("moon.mod"),
         &EXAMPLE_MOONBIT_MOD.replace("example/moonbit", &format!("example/{pkg_name}")),
     )?;
-    write_file(&dir.join("src/moon.pkg.json"), EXAMPLE_MOONBIT_PKG)?;
+    write_file(&dir.join("src/moon.pkg"), EXAMPLE_MOONBIT_PKG)?;
     write_file(&dir.join("src/lib.mbt"), EXAMPLE_MOONBIT_LIB)?;
     write_file(
         &dir.join("Makefile"),

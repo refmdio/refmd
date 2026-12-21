@@ -64,6 +64,10 @@ npm-debug.log
 /sdk/ts/dist/
 /sdk/zig/.zig-cache/
 /sdk/zig/zig-out/
+/sdk/moonbit/_build/
+/sdk/moonbit/target/
+/examples/plugins/moonbit/_build/
+/examples/plugins/moonbit/target/
 /deploy/refmd.env
 /dist/
 
