@@ -113,7 +113,8 @@ jobs:
             export PERL="C:/Strawberry/perl/bin/perl.exe"
           fi
           (cd plugins && cargo build --release --locked --target wasm32-wasip1)
-          cargo build --release --locked -p app --features desktop --bin desktop
+          REFMD_BUNDLED_PLUGINS_DIR="$PWD/plugins/target/wasm32-wasip1/release" \
+            cargo build --release --locked -p app --features desktop --bin desktop
           cargo build --release --locked -p refmd-cli --bin refmd
           mkdir -p target/package-stage
           cp "target/release/desktop${{ matrix.exe }}" "target/package-stage/refmd-desktop${{ matrix.exe }}"
@@ -531,7 +532,7 @@ jobs:
           TOKEN="${FALLBACK_TOKEN:-$OIDC_TOKEN}"
           if [ -z "$TOKEN" ]; then
             echo "Neither CARGO_REGISTRY_TOKEN nor OIDC token available; running dry-run verification only."
-            cargo publish -p refmd-plugin-sdk --dry-run --locked
+            (cd sdk/rust && cargo publish --dry-run)
             exit 0
           fi
-          CARGO_REGISTRY_TOKEN="$TOKEN" cargo publish -p refmd-plugin-sdk --locked
+          (cd sdk/rust && CARGO_REGISTRY_TOKEN="$TOKEN" cargo publish)

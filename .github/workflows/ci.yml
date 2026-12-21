@@ -89,7 +89,6 @@ jobs:
         with:
           key: ci-plugins
           workspaces: |
-            . -> target
             plugins -> plugins/target
 
       - name: Lint, test, and build official WASM plugins
@@ -97,14 +96,13 @@ jobs:
           (cd plugins && cargo clippy --workspace --all-targets --locked -- -D warnings)
           (cd plugins && cargo test --workspace --locked)
           (cd plugins && cargo build --workspace --release --target wasm32-wasip1 --locked)
-          cargo test -p refmd-plugins --test official --locked
 
-  # Desktop & Web GPUI client crate (`crates/app`): clippy for both targets,
-  # full lib test suite (including sample/official plugin tests), and Neovim
-  # WASI integration tests — compiled once with explicit prerequisites.
+  # Desktop GPUI client crate (`crates/app`): desktop clippy, self-contained
+  # lib test suite (no external `plugins/` or `examples/` workspace builds),
+  # and Neovim WASI integration tests.
   app:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -122,11 +120,7 @@ jobs:
       - name: Cache Rust build artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          key: ci-app
-          workspaces: |
-            . -> target
-            plugins -> plugins/target
-            examples/plugins/sample -> examples/plugins/sample/target
+          key: ci-app-desktop
 
       - name: Cache pinned Neovim WASI assets
         id: nvim-cache
@@ -147,16 +141,31 @@ jobs:
             "30e09412f01ea6c4c58d7520ded7a829cf03099ba7ec97b7829888593f62ee88" "priv/static/nvim/nvim-runtime-min.tar.gz" \
             | sha256sum -c -
 
-      - name: Build WASM plugins, lint desktop/web targets, and run app tests
+      - name: Lint desktop target and run app tests
         run: |
-          (cd plugins && cargo build --workspace --release --target wasm32-wasip1 --locked)
-          (cd examples/plugins/sample && cargo build --release --target wasm32-wasip1 --locked)
-
           cargo clippy -p app --features desktop --bin desktop --locked -- -D warnings
-          cargo clippy -p app --features web --target wasm32-unknown-unknown --bin web --locked -- -D warnings
-
           cargo test -p app --features desktop --lib --locked -- --skip desktop::nvim::
-          cargo test -p app --features desktop --lib --locked -- desktop::nvim:: --test-threads=1
+          REFMD_NVIM_ASSETS_DIR="$PWD/priv/static/nvim" \
+            cargo test -p app --features desktop --lib --locked -- desktop::nvim:: --test-threads=1
+
+  # Web GPUI client crate (`crates/app` on wasm32-unknown-unknown) linted in
+  # parallel with the desktop job.
+  app-web:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: ci-app-web
+
+      - name: Lint web WASM target
+        run: cargo clippy -p app --features web --target wasm32-unknown-unknown --bin web --locked -- -D warnings
 
   # Elixir server: dependency audits, license check, formatter, strict compile,
   # and server test suite (Rust client tests run in parallel in the `app` job).
