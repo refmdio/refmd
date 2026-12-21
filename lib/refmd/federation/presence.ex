@@ -86,7 +86,7 @@ defmodule Refmd.Federation.Presence do
   Best-effort asynchronous fan-out of a local `ResourceChannel` presence message
   to participating remote homeservers via `PUT /_refmd/federation/v1/presence`.
 
-  Fire-and-forget under `Refmd.Federation.TaskSupervisor`: never persisted to DB
+  Fire-and-forget under the federation task supervisor: never persisted to DB
   or `federation_outbox`, uses an isolated HTTP semaphore so slow peers can never
   starve durable sync, and rescues transient DB errors so local presence channels
   are never disrupted.

@@ -6,6 +6,8 @@ defmodule Refmd.Accounts.Token do
 
   use Ecto.Schema
 
+  @type t :: %__MODULE__{}
+
   @primary_key {:jti, :string, autogenerate: false}
 
   schema "tokens" do

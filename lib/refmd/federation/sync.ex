@@ -12,6 +12,7 @@ defmodule Refmd.Federation.Sync do
   defdelegate list_peers(workspace), to: Peers
   defdelegate reconcile_peers_and_leave(workspace, view, opts \\ []), to: Peers
 
+  @doc false
   defdelegate handle_last_local_member_left(workspace), to: RemovalProofs
   defdelegate stored_removal_proof(workspace, account), to: RemovalProofs
 

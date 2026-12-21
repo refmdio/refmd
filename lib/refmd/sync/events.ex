@@ -1,7 +1,8 @@
 defmodule Refmd.Sync.Events do
   @moduledoc """
   Pure scope naming, PubSub topic helpers, and membership projection utilities
-  shared across `Refmd.Sync` without pulling in `ScopeServer` or `Scopes`.
+  shared across `Refmd.Sync.*` without pulling in `Refmd.Sync.ScopeServer` or
+  `Refmd.Sync.Scopes`.
   """
 
   @registry Refmd.Sync.Registry

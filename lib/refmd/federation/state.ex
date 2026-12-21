@@ -5,8 +5,8 @@ defmodule Refmd.Federation.State do
   `:refmd_federation_semaphore`, `:refmd_federation_cooldowns`,
   `:refmd_federation_presence_nonces`, `:refmd_federation_peer_cache`).
 
-  Owning these tables inside a permanent GenServer started after `Refmd.PubSub`
-  and before `Oban` and `RefmdWeb.Endpoint` guarantees that transient HTTP
+  Owning these tables inside a permanent GenServer started after the PubSub
+  process and before `Oban` and `RefmdWeb.Endpoint` guarantees that transient HTTP
   handler or task exits can never destroy caches, semaphores, or circuit
   breakers, and allows cluster-wide peer-cache invalidation via PubSub.
   """

@@ -21,8 +21,12 @@ defmodule Refmd.Federation.Blocklist do
   @refresh_interval_ms 15_000
 
   defmodule Entry do
+    @moduledoc "Database record for a dynamically blocked federation server."
+
     use Ecto.Schema
     import Ecto.Changeset
+
+    @type t :: %__MODULE__{}
 
     @primary_key {:server_name, :string, autogenerate: false}
     @timestamps_opts [type: :utc_datetime_usec]

@@ -1,7 +1,7 @@
 defmodule Refmd.Federation.Config do
   @moduledoc """
   Runtime configuration and policy checks for decentralized E2EE
-  federation (`Refmd.Federation`).
+  federation (`Refmd.Federation.*`).
   """
 
   alias Refmd.Protocol
