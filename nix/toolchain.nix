@@ -80,7 +80,7 @@
         path: _type:
         (builtins.match ".*\\.(css|json|svg|ttf|otf|woff2|yml|yaml|md|html|txt|pv|sql)$" path != null)
         || (builtins.match ".*/crates/app/(assets|locales)/.*" path != null)
-        || (builtins.match ".*/examples/plugins/(rust|go|ts|as|zig|c|moonbit)/.*" path != null);
+        || (builtins.match ".*/crates/cli/templates/.*" path != null);
 
       workspaceSrc = lib.cleanSourceWith {
         src = ../.;
@@ -94,7 +94,7 @@
           let
             rel = lib.removePrefix (toString ../. + "/") (toString path);
           in
-          (rel == "Cargo.toml" || lib.hasPrefix "plugins" rel || lib.hasPrefix "sdk/rust" rel || rel == "sdk")
+          (lib.hasPrefix "plugins" rel || lib.hasPrefix "sdk/rust" rel || rel == "sdk")
           && ((craneLib.filterCargoSources path type) || (extraAssetFilter path type));
       };
     in

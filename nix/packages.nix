@@ -94,10 +94,7 @@
         desktopCommonArgs
         // {
           cargoArtifacts = desktopCargoArtifacts;
-          preBuild = ''
-            mkdir -p plugins/target/wasm32-wasip1/release
-            cp -f ${refmd-plugins}/lib/refmd/plugins/*.wasm plugins/target/wasm32-wasip1/release/
-          '';
+          REFMD_BUNDLED_PLUGINS_DIR = "${refmd-plugins}/lib/refmd/plugins";
           postInstall = lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
             wrapProgram "$out/bin/desktop" \
               --prefix LD_LIBRARY_PATH : "${runtimeLibPath}"
