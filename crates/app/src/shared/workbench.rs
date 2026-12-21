@@ -212,6 +212,8 @@ pub struct Workbench<B: Hooks> {
         Option<(Entity<super::plugins::view::PluginView>, String, usize)>,
     /// Active attachment upload progress shown as a floating indicator.
     pub(crate) uploading_attachment: Option<UploadingAttachment>,
+    /// Active plugin-reported background progress shown in the same floating indicator.
+    pub(crate) plugin_progress: Option<(String, super::plugins::client::PluginProgress)>,
     /// Monotonic counter incremented on every remote [`BackendEvent::Changed`],
     /// allowing open settings views (e.g. Git sync) to reload synced state live.
     pub(crate) sync_revision: u64,
@@ -328,6 +330,7 @@ impl<B: Hooks> Workbench<B> {
             pending_plugin_attach: None,
             pending_plugin_wikilink: None,
             uploading_attachment: None,
+            plugin_progress: None,
             sync_revision: 0,
             pending_handle: None,
             pending_handle_in_flight: false,

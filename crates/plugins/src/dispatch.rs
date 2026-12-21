@@ -388,9 +388,8 @@ impl Dispatcher {
                 }
                 services.client(method, &params, reads)
             }
-            "workspace.tabs" | "commands.list" | "settings.get" | "settings.set" => {
-                services.client(method, &params, reads)
-            }
+            "workspace.tabs" | "commands.list" | "settings.get" | "settings.set"
+            | "progress.set" => services.client(method, &params, reads),
             other => Err(PluginError::new(
                 "not_found",
                 format!("unknown method {other}"),

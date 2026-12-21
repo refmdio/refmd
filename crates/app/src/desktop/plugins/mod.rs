@@ -396,6 +396,7 @@ impl PluginManager {
                     };
                     running.services().context = job.documents.iter().cloned().collect();
                     let result = running.request(&job.method, job.params, job.documents, job.limit);
+                    client_calls.clear_progress(&id);
                     let new_logs = running.drain_logs();
                     if !new_logs.is_empty() {
                         let mut map = logs.lock().unwrap_or_else(|poisoned| poisoned.into_inner());

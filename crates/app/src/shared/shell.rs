@@ -469,23 +469,29 @@ impl<B: Hooks> Workbench<B> {
             .into_any_element()
     }
 
-    /// Floating progress pill shown while encrypting and uploading attachments.
+    /// Floating progress pill shown while encrypting/uploading attachments or
+    /// while a plugin reports live progress via `progress.set`.
     fn render_uploading_indicator(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let uploading = self.uploading_attachment.as_ref()?;
-        let label = if uploading.total > 1 {
-            tr_with(
-                "attach.uploading",
-                &[
-                    ("name", uploading.name.as_str()),
-                    ("current", &uploading.current.to_string()),
-                    ("total", &uploading.total.to_string()),
-                ],
-            )
+        let label: SharedString = if let Some(uploading) = self.uploading_attachment.as_ref() {
+            if uploading.total > 1 {
+                tr_with(
+                    "attach.uploading",
+                    &[
+                        ("name", uploading.name.as_str()),
+                        ("current", &uploading.current.to_string()),
+                        ("total", &uploading.total.to_string()),
+                    ],
+                )
+            } else {
+                tr_with(
+                    "attach.uploading_single",
+                    &[("name", uploading.name.as_str())],
+                )
+            }
+        } else if let Some((_, progress)) = self.plugin_progress.as_ref() {
+            progress.display_label().into()
         } else {
-            tr_with(
-                "attach.uploading_single",
-                &[("name", uploading.name.as_str())],
-            )
+            return None;
         };
         let theme = cx.theme();
         Some(

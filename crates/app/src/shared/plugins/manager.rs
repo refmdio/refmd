@@ -680,6 +680,7 @@ impl Registry {
         record
             .workspace_grants
             .retain(|_, grants| !grants.0.is_empty());
+        record = migrate_record(record, &candidate.manifest, false);
         record.source = candidate.source.clone();
         if let Some(old) = record.module.replace(candidate.hash.clone())
             && old != candidate.hash
@@ -791,16 +792,16 @@ impl Registry {
             Some(true) => {
                 if let Some(ws_id) = active_ws {
                     // Workspace-scoped execution: strictly isolated to `ws_id`
-                    // with this workspace's own grants.
+                    // with this workspace's own grants. Never borrow personal
+                    // grants from another workspace or unscoped personal grants,
+                    // and never overwrite `workspaces` with another workspace's ID.
                     let mut grants = plugin.workspace_grants(&ws_id);
-                    let mut workspaces = BTreeSet::from([ws_id]);
-                    // Backward compatibility for tests/callers that granted via
-                    // legacy `set_grant` / `set_workspace` without a workspace grant.
-                    if grants.0.is_empty() && !plugin.record.grants.0.is_empty() {
+                    let workspaces = BTreeSet::from([ws_id.clone()]);
+                    if grants.0.is_empty()
+                        && !plugin.record.grants.0.is_empty()
+                        && plugin.record.workspaces.contains(&ws_id)
+                    {
                         grants = plugin.record.grants.clone();
-                        if !plugin.record.workspaces.is_empty() {
-                            workspaces = plugin.record.workspaces.clone();
-                        }
                     }
                     EffectiveAccess {
                         grants,
@@ -897,11 +898,14 @@ fn effective_enabled(plugin: &Installed, workspace_plugins: &BTreeMap<String, bo
 /// membership and per-workspace grants while enforcing `manifest.scope`.
 fn migrate_record(mut record: Record, manifest: &Manifest, default_personal: bool) -> Record {
     if !manifest.scope.allows_personal() {
-        if record.workspace_grants.is_empty() && !record.grants.0.is_empty() {
-            for ws in &record.workspaces {
-                record
-                    .workspace_grants
-                    .insert(ws.clone(), record.grants.clone());
+        if !record.grants.0.is_empty() || !record.workspaces.is_empty() {
+            if !record.grants.0.is_empty() {
+                for ws in &record.workspaces {
+                    record
+                        .workspace_grants
+                        .entry(ws.clone())
+                        .or_insert_with(|| record.grants.clone());
+                }
             }
             record.grants.0.clear();
             record.workspaces.clear();
@@ -1442,6 +1446,99 @@ mod tests {
                 .workspace_grants
                 .get("WS_B")
                 .is_some_and(|grants| grants.allows(&Capability::ReadDocuments))
+        );
+    }
+
+    fn module_from_json(json: &[u8]) -> Vec<u8> {
+        let mut section = vec![b"refmd-plugin".len() as u8];
+        section.extend_from_slice(b"refmd-plugin");
+        section.extend_from_slice(json);
+        let mut module = b"\0asm\x01\0\0\0".to_vec();
+        module.push(0);
+        let mut length = section.len();
+        loop {
+            let byte = (length & 0x7f) as u8;
+            length >>= 7;
+            if length == 0 {
+                module.push(byte);
+                break;
+            }
+            module.push(byte | 0x80);
+        }
+        module.extend_from_slice(&section);
+        module
+    }
+
+    #[test]
+    fn upgrading_to_workspace_scope_never_leaks_personal_grants_or_other_workspaces() {
+        let registry = Registry::load(
+            Box::new(Memory::default()),
+            Vec::new(),
+            HashMap::new(),
+            |_| None,
+        );
+
+        // 1. Install v1 (`scope: "both"`) in personal scope and grant permissions in WS_PERSONAL.
+        let v1_module = module_from_json(
+            br#"{"id":"org.example.outline","name":"Outline","version":"0.1.1","publisher":"Example","format":1,"scope":"both","capabilities":["documents:read","documents:write","credentials","network:user"]}"#,
+        );
+        let mut cand_v1 = registry.inspect(v1_module).unwrap();
+        cand_v1.source = Some("https://plugins.example.com/outline.wasm".into());
+        registry.install_for(cand_v1, true).unwrap();
+        registry
+            .grant_capabilities(
+                "org.example.outline",
+                Some("WS_PERSONAL"),
+                &[
+                    Capability::ReadDocuments,
+                    Capability::WriteDocuments,
+                    Capability::Credentials,
+                    Capability::user_origin("https://memo.example.com").unwrap(),
+                ],
+            )
+            .unwrap();
+
+        // Even before upgrading, enabling the same plugin in WS_OTHER must NOT
+        // borrow WS_PERSONAL's grants or workspaces.
+        registry.set_active_workspace(
+            Some("WS_OTHER".into()),
+            [("org.example.outline".to_owned(), true)]
+                .into_iter()
+                .collect(),
+        );
+        let pre_upgrade_other = registry.effective_access("org.example.outline");
+        assert!(!pre_upgrade_other.personal);
+        assert!(pre_upgrade_other.grants.0.is_empty());
+        assert_eq!(
+            pre_upgrade_other.workspaces,
+            ["WS_OTHER".to_owned()].into_iter().collect()
+        );
+
+        // 2. Upgrade to v2 (`scope: "workspace"`) in WS_OTHER.
+        let v2_module = module_from_json(
+            br#"{"id":"org.example.outline","name":"Outline","version":"0.1.2","publisher":"Example","format":1,"scope":"workspace","capabilities":["documents:read","documents:write","credentials","network:user"]}"#,
+        );
+        let mut cand_v2 = registry.inspect(v2_module).unwrap();
+        cand_v2.source = Some("https://plugins.example.com/outline.wasm".into());
+        registry.install_for(cand_v2, false).unwrap();
+
+        let installed = registry.plugin("org.example.outline").unwrap();
+        assert!(!installed.in_personal());
+        assert!(installed.record.grants.0.is_empty());
+        assert!(installed.record.workspaces.is_empty());
+        assert!(
+            installed
+                .workspace_grants("WS_PERSONAL")
+                .allows(&Capability::ReadDocuments)
+        );
+        assert!(installed.workspace_grants("WS_OTHER").0.is_empty());
+
+        let access_other = registry.effective_access("org.example.outline");
+        assert!(!access_other.personal);
+        assert!(access_other.grants.0.is_empty());
+        assert_eq!(
+            access_other.workspaces,
+            ["WS_OTHER".to_owned()].into_iter().collect()
         );
     }
 }

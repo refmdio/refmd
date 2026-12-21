@@ -514,6 +514,7 @@ impl WebPlugins {
             running.activity.set(ticket);
             let instance = this.instance(&entry, &running).await?;
             let result = instance.request(&method, &params, &documents, limit).await;
+            this.client_calls.clear_progress(&plugin);
             if instance.dead.get() {
                 running.instance.borrow_mut().take();
             } else if method == "render" && entry.manifest.contributes.document_types.is_empty() {
@@ -646,6 +647,7 @@ impl WebPlugins {
                 | "commands.run"
                 | "settings.get"
                 | "settings.set"
+                | "progress.set"
         ) {
             let types = entry.document_types();
             let context: std::collections::BTreeSet<String> = context.into_iter().collect();

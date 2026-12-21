@@ -965,6 +965,23 @@ impl<B: Hooks> Workbench<B> {
                 super::client::Asked::Settings { plugin, value } => {
                     host.save_settings(&plugin, value);
                 }
+                super::client::Asked::Progress { plugin, progress } => {
+                    match progress {
+                        Some(progress) => {
+                            self.plugin_progress = Some((plugin, progress));
+                        }
+                        None => {
+                            if self
+                                .plugin_progress
+                                .as_ref()
+                                .is_some_and(|(active, _)| active == &plugin)
+                            {
+                                self.plugin_progress = None;
+                            }
+                        }
+                    }
+                    cx.notify();
+                }
             }
         }
     }

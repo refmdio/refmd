@@ -101,20 +101,28 @@ impl<B: Hooks> Workbench<B> {
     /// actively uploading encrypted attachments.
     fn render_mobile_status_strip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let theme = cx.theme().clone();
-        let uploading = self.uploading_attachment.as_ref().map(|u| {
-            if u.total > 1 {
-                tr_with(
-                    "attach.uploading",
-                    &[
-                        ("name", u.name.as_str()),
-                        ("current", &u.current.to_string()),
-                        ("total", &u.total.to_string()),
-                    ],
-                )
-            } else {
-                tr_with("attach.uploading_single", &[("name", u.name.as_str())])
-            }
-        });
+        let uploading: Option<SharedString> = self
+            .uploading_attachment
+            .as_ref()
+            .map(|u| {
+                if u.total > 1 {
+                    tr_with(
+                        "attach.uploading",
+                        &[
+                            ("name", u.name.as_str()),
+                            ("current", &u.current.to_string()),
+                            ("total", &u.total.to_string()),
+                        ],
+                    )
+                } else {
+                    tr_with("attach.uploading_single", &[("name", u.name.as_str())])
+                }
+            })
+            .or_else(|| {
+                self.plugin_progress
+                    .as_ref()
+                    .map(|(_, p)| p.display_label().into())
+            });
         let status_info: Option<(SharedString, Hsla, Hsla)> = match &self.status {
             Status::Online => None,
             Status::Connecting => {

@@ -28,6 +28,26 @@ pub struct ShownTab {
     pub active: bool,
 }
 
+/// Live progress reported by a running plugin request (`progress.set`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PluginProgress {
+    pub label: String,
+    pub current: Option<u64>,
+    pub total: Option<u64>,
+}
+
+impl PluginProgress {
+    /// Formats the progress indicator label for the floating pill / status strip.
+    pub fn display_label(&self) -> String {
+        match (self.current, self.total) {
+            (Some(current), Some(total)) if total > 0 => {
+                format!("{} ({current}/{total})", self.label)
+            }
+            _ => self.label.clone(),
+        }
+    }
+}
+
 /// What a plugin asked the interface to do.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Asked {
@@ -37,6 +57,11 @@ pub enum Asked {
     Run { command: Command },
     /// Its settings on the device, to keep.
     Settings { plugin: String, value: Value },
+    /// Live progress reported during a long-running operation, or `None` to clear.
+    Progress {
+        plugin: String,
+        progress: Option<PluginProgress>,
+    },
 }
 
 /// What the client knows of the plugin calling.
@@ -149,6 +174,21 @@ impl ClientCalls {
         self.state().settings.insert(plugin.to_owned(), value);
     }
 
+    /// Clears any floating progress indicator left by `plugin` once its
+    /// request finishes (including on error or timeout).
+    pub fn clear_progress(&self, plugin: &str) {
+        let mut state = self.state();
+        state.asked.retain(|asked| {
+            !matches!(asked, Asked::Progress { plugin: existing, .. } if existing == plugin)
+        });
+        state.asked.push(Asked::Progress {
+            plugin: plugin.to_owned(),
+            progress: None,
+        });
+        drop(state);
+        let _ = self.wake.unbounded_send(());
+    }
+
     /// Performs a host function for `caller`, after the dispatcher checked
     /// its grants and that `commands.run` answers the user.
     pub fn call(
@@ -246,6 +286,38 @@ impl ClientCalls {
                 });
                 Ok(Value::Null)
             }
+            "progress.set" => {
+                let raw_label = params["label"]
+                    .as_str()
+                    .map(|text| {
+                        text.split_whitespace()
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                            .chars()
+                            .take(160)
+                            .collect::<String>()
+                    })
+                    .unwrap_or_default();
+                let progress = (!raw_label.is_empty()).then(|| PluginProgress {
+                    label: raw_label,
+                    current: params["current"].as_u64(),
+                    total: params["total"].as_u64(),
+                });
+                let mut state = self.state();
+                state.asked.retain(|asked| {
+                    !matches!(
+                        asked,
+                        Asked::Progress { plugin, .. } if plugin == caller.plugin
+                    )
+                });
+                state.asked.push(Asked::Progress {
+                    plugin: caller.plugin.to_owned(),
+                    progress,
+                });
+                drop(state);
+                let _ = self.wake.unbounded_send(());
+                Ok(Value::Null)
+            }
             other => Err(PluginError::new(
                 "not_found",
                 format!("unknown method {other}"),
@@ -261,7 +333,7 @@ mod tests {
     use futures::StreamExt as _;
     use serde_json::json;
 
-    use super::{Asked, Caller, ClientCalls, ShownTab};
+    use super::{Asked, Caller, ClientCalls, PluginProgress, ShownTab};
     use crate::shared::commands::Command;
 
     fn tab(document: &str, workspace: &str, kind: &str, active: bool) -> ShownTab {
@@ -387,6 +459,41 @@ mod tests {
                 .unwrap()
                 .iter()
                 .any(|command| command["command"] == "new_tab")
+        );
+
+        // `progress.set` coalesces per plugin and `clear_progress` clears it.
+        calls
+            .call(
+                &caller,
+                "progress.set",
+                &json!({ "label": "Outline: syncing", "current": 1, "total": 5 }),
+            )
+            .unwrap();
+        calls
+            .call(
+                &caller,
+                "progress.set",
+                &json!({ "label": "Outline: syncing", "current": 2, "total": 5 }),
+            )
+            .unwrap();
+        assert_eq!(
+            calls.take_asked(),
+            vec![Asked::Progress {
+                plugin: "org.example.board".into(),
+                progress: Some(PluginProgress {
+                    label: "Outline: syncing".into(),
+                    current: Some(2),
+                    total: Some(5),
+                }),
+            }]
+        );
+        calls.clear_progress("org.example.board");
+        assert_eq!(
+            calls.take_asked(),
+            vec![Asked::Progress {
+                plugin: "org.example.board".into(),
+                progress: None,
+            }]
         );
     }
 }
