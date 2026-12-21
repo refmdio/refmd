@@ -24,6 +24,11 @@ const VERSION: u32 = 1;
 const READY_ATTR: &str = "data-refmd-extension";
 const TIMEOUT_MS: i32 = 35_000;
 
+pub(super) const CHROME_WEB_STORE_URL: &str =
+    "https://chromewebstore.google.com/detail/iicffcahloghagglpipjgdnegbefpeod";
+pub(super) const FIREFOX_AMO_URL: &str =
+    "https://addons.mozilla.org/firefox/addon/refmd-companion/";
+
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
 /// Returns `true` when the RefMD Companion content script has marked this
@@ -59,6 +64,14 @@ impl Drop for BridgeGuard {
 /// Forwards a validated `network.fetch` request to the RefMD Companion
 /// extension and awaits its response.
 pub(super) async fn fetch(request: &Value) -> Result<Value, PluginError> {
+    if !is_available() {
+        return Err(PluginError::new(
+            "unavailable",
+            format!(
+                "RefMD Companion browser extension is not installed or not enabled for this site (Chrome Web Store: {CHROME_WEB_STORE_URL} / Firefox Add-ons: {FIREFOX_AMO_URL})"
+            ),
+        ));
+    }
     let window =
         web_sys::window().ok_or_else(|| PluginError::new("unavailable", "no browser window"))?;
     let origin = window

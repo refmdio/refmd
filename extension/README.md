@@ -2,6 +2,11 @@
 
 Zero-knowledge HTTPS bridge that lets RefMD Web plugins call non-CORS HTTPS APIs directly from your browser, without routing traffic through RefMD servers.
 
+## Install
+
+- **Chrome / Helium / Edge / Brave / Vivaldi / Arc**: [Chrome Web Store](https://chromewebstore.google.com/detail/iicffcahloghagglpipjgdnegbefpeod)
+- **Firefox**: [Firefox Add-ons (AMO)](https://addons.mozilla.org/firefox/addon/refmd-companion/)
+
 ## Security Model
 
 - **Allowed callers only**: Responds only to `https://app.refmd.io` by default, plus self-hosted RefMD origins you explicitly enable in the extension popup. Arbitrary websites cannot invoke the extension.
