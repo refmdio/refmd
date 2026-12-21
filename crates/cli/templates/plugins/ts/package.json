@@ -1,0 +1,16 @@
+{
+  "name": "ts",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@refmdio/plugin-sdk": "^0.2.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0",
+    "typescript": "^5.8.0"
+  },
+  "scripts": {
+    "build": "esbuild src/index.ts --bundle --format=iife --target=es2022 --outfile=dist/bundle.js && refmd-pack runtime/refmd-js-runtime.wasm -o dist/ts.wasm --manifest manifest.json --script dist/bundle.js --locales-dir locales"
+  }
+}

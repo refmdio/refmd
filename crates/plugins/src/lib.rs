@@ -18,6 +18,9 @@ pub mod wasi;
 #[cfg(all(target_arch = "wasm32", feature = "plugin-worker"))]
 pub mod worker;
 
+/// JSON Schema for RefMD plugin manifests (`manifest.json`).
+pub const MANIFEST_SCHEMA: &str = include_str!("../assets/manifest.schema.json");
+
 /// A failure reported to a plugin or to the client.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PluginError {

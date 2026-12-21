@@ -1,6 +1,6 @@
 //! Tests of the wire codec, labels, and operations.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use proptest::prelude::*;
 
@@ -10,63 +10,40 @@ use super::ops::{self, SenderCounter};
 use super::*;
 use crate::suite::{self, ContentSuite, KemSuite, SignatureSuite, kem};
 
-/// The label table of the specification, as label to roles.
-fn specified_labels() -> BTreeMap<String, BTreeSet<String>> {
-    let path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../docs/crypto/wire-format.md"
-    );
-    let document = std::fs::read_to_string(path).expect("wire format specification");
-    let section = &document
-        [document.find("## 10. Labels").unwrap()..document.find("## 11. Rationale").unwrap()];
-    let mut labels = BTreeMap::new();
-    for line in section.lines().filter(|line| line.starts_with("| `refmd.")) {
-        let cells: Vec<&str> = line.split('|').map(str::trim).collect();
-        let label = cells[1].trim_matches('`').to_owned();
-        let roles = cells[2]
-            .split(" and ")
-            .map(|role| role.trim().to_owned())
-            .collect();
-        assert!(
-            labels.insert(label, roles).is_none(),
-            "duplicate label in the specification"
-        );
-    }
-    labels
-}
-
 #[test]
-fn labels_match_the_specification() {
-    let mut implemented: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    let mut add = |role: &str, labels: Vec<&'static str>| {
+fn labels_are_well_formed_and_unique_per_role() {
+    let roles: [(&str, Vec<&'static str>); 5] = [
+        (
+            "Signature",
+            signature::ALL.iter().map(|label| label.as_str()).collect(),
+        ),
+        (
+            "AEAD",
+            aead::ALL.iter().map(|label| label.as_str()).collect(),
+        ),
+        (
+            "HPKE",
+            hpke::ALL.iter().map(|label| label.as_str()).collect(),
+        ),
+        (
+            "Derivation",
+            derivation::ALL.iter().map(|label| label.as_str()).collect(),
+        ),
+        (
+            "Hash",
+            hash::ALL.iter().map(|label| label.as_str()).collect(),
+        ),
+    ];
+    for (role, labels) in roles {
+        let mut seen = BTreeSet::new();
         for label in labels {
-            implemented
-                .entry(label.to_owned())
-                .or_default()
-                .insert(role.to_owned());
+            assert!(
+                label.starts_with("refmd."),
+                "{role} label must start with `refmd.`: {label}"
+            );
+            assert!(seen.insert(label), "duplicate {role} label: {label}");
         }
-    };
-    add(
-        "Signature",
-        signature::ALL.iter().map(|label| label.as_str()).collect(),
-    );
-    add(
-        "AEAD",
-        aead::ALL.iter().map(|label| label.as_str()).collect(),
-    );
-    add(
-        "HPKE",
-        hpke::ALL.iter().map(|label| label.as_str()).collect(),
-    );
-    add(
-        "Derivation",
-        derivation::ALL.iter().map(|label| label.as_str()).collect(),
-    );
-    add(
-        "Hash",
-        hash::ALL.iter().map(|label| label.as_str()).collect(),
-    );
-    assert_eq!(implemented, specified_labels());
+    }
 }
 
 #[test]

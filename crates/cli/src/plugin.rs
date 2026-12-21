@@ -15,29 +15,28 @@ use sha2::{Digest as _, Sha384};
 use crate::commands::Report;
 use crate::error::CliError;
 
-const MANIFEST_SCHEMA: &str = include_str!("../../../docs/plugins/manifest.schema.json");
-const EXAMPLE_RUST_CARGO: &str = include_str!("../../../examples/plugins/rust/Cargo.toml");
-const EXAMPLE_RUST_LIB: &str = include_str!("../../../examples/plugins/rust/src/lib.rs");
-const EXAMPLE_GO_MOD: &str = include_str!("../../../examples/plugins/go/go.mod");
-const EXAMPLE_GO_MAIN: &str = include_str!("../../../examples/plugins/go/main.go");
-const EXAMPLE_GO_PACK: &str = include_str!("../../../examples/plugins/go/cmd/pack/main.go");
-const EXAMPLE_GO_README: &str = include_str!("../../../examples/plugins/go/README.md");
-const EXAMPLE_TS_PACKAGE: &str = include_str!("../../../examples/plugins/ts/package.json");
-const EXAMPLE_TS_CONFIG: &str = include_str!("../../../examples/plugins/ts/tsconfig.json");
-const EXAMPLE_TS_INDEX: &str = include_str!("../../../examples/plugins/ts/src/index.ts");
-const EXAMPLE_TS_README: &str = include_str!("../../../examples/plugins/ts/README.md");
-const EXAMPLE_AS_PACKAGE: &str = include_str!("../../../examples/plugins/as/package.json");
-const EXAMPLE_AS_CONFIG: &str = include_str!("../../../examples/plugins/as/asconfig.json");
-const EXAMPLE_AS_INDEX: &str = include_str!("../../../examples/plugins/as/assembly/index.ts");
-const EXAMPLE_ZIG_MAIN: &str = include_str!("../../../examples/plugins/zig/src/main.zig");
-const EXAMPLE_ZIG_MAKEFILE: &str = include_str!("../../../examples/plugins/zig/Makefile");
-const EXAMPLE_C_PLUGIN: &str = include_str!("../../../examples/plugins/c/src/plugin.c");
-const EXAMPLE_C_MAKEFILE: &str = include_str!("../../../examples/plugins/c/Makefile");
-const EXAMPLE_MOONBIT_MOD: &str = include_str!("../../../examples/plugins/moonbit/moon.mod.json");
-const EXAMPLE_MOONBIT_PKG: &str =
-    include_str!("../../../examples/plugins/moonbit/src/moon.pkg.json");
-const EXAMPLE_MOONBIT_LIB: &str = include_str!("../../../examples/plugins/moonbit/src/lib.mbt");
-const EXAMPLE_MOONBIT_MAKEFILE: &str = include_str!("../../../examples/plugins/moonbit/Makefile");
+const MANIFEST_SCHEMA: &str = refmd_plugins::MANIFEST_SCHEMA;
+const EXAMPLE_RUST_CARGO: &str = include_str!("../templates/plugins/rust/Cargo.toml");
+const EXAMPLE_RUST_LIB: &str = include_str!("../templates/plugins/rust/src/lib.rs");
+const EXAMPLE_GO_MOD: &str = include_str!("../templates/plugins/go/go.mod");
+const EXAMPLE_GO_MAIN: &str = include_str!("../templates/plugins/go/main.go");
+const EXAMPLE_GO_PACK: &str = include_str!("../templates/plugins/go/cmd/pack/main.go");
+const EXAMPLE_GO_README: &str = include_str!("../templates/plugins/go/README.md");
+const EXAMPLE_TS_PACKAGE: &str = include_str!("../templates/plugins/ts/package.json");
+const EXAMPLE_TS_CONFIG: &str = include_str!("../templates/plugins/ts/tsconfig.json");
+const EXAMPLE_TS_INDEX: &str = include_str!("../templates/plugins/ts/src/index.ts");
+const EXAMPLE_TS_README: &str = include_str!("../templates/plugins/ts/README.md");
+const EXAMPLE_AS_PACKAGE: &str = include_str!("../templates/plugins/as/package.json");
+const EXAMPLE_AS_CONFIG: &str = include_str!("../templates/plugins/as/asconfig.json");
+const EXAMPLE_AS_INDEX: &str = include_str!("../templates/plugins/as/assembly/index.ts");
+const EXAMPLE_ZIG_MAIN: &str = include_str!("../templates/plugins/zig/src/main.zig");
+const EXAMPLE_ZIG_MAKEFILE: &str = include_str!("../templates/plugins/zig/Makefile");
+const EXAMPLE_C_PLUGIN: &str = include_str!("../templates/plugins/c/src/plugin.c");
+const EXAMPLE_C_MAKEFILE: &str = include_str!("../templates/plugins/c/Makefile");
+const EXAMPLE_MOONBIT_MOD: &str = include_str!("../templates/plugins/moonbit/moon.mod.json");
+const EXAMPLE_MOONBIT_PKG: &str = include_str!("../templates/plugins/moonbit/src/moon.pkg.json");
+const EXAMPLE_MOONBIT_LIB: &str = include_str!("../templates/plugins/moonbit/src/lib.mbt");
+const EXAMPLE_MOONBIT_MAKEFILE: &str = include_str!("../templates/plugins/moonbit/Makefile");
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
 pub enum PluginLanguage {

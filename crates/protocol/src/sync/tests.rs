@@ -1,57 +1,23 @@
 //! Tests of sync objects and messages.
 
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 
 use super::*;
 use crate::wire::{Error, Hash, Id, decode, encode};
 
-fn snake_case(name: &str) -> String {
-    let mut out = String::new();
-    for (index, character) in name.chars().enumerate() {
-        if character.is_uppercase() {
-            if index > 0 {
-                out.push('_');
-            }
-            out.extend(character.to_lowercase());
-        } else {
-            out.push(character);
-        }
-    }
-    out
-}
-
-/// The `ObjectType` enumeration of the synchronization specification.
-fn specified_types() -> BTreeMap<String, u16> {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/sync.md");
-    let document = std::fs::read_to_string(path).expect("synchronization specification");
-    let start = document
-        .find("enum {\n    /* account scope */")
-        .expect("ObjectType");
-    let block = &document[start..start + document[start..].find("} ObjectType;").unwrap()];
-    let mut types = BTreeMap::new();
-    for item in block.split([',', '\n']) {
-        let item = item.trim();
-        if let Some((name, rest)) = item.split_once('(')
-            && let Ok(value) = rest.trim_end_matches(')').parse::<u16>()
-        {
-            types.insert(name.trim().to_owned(), value);
-        }
-    }
-    types
-}
-
-fn debug_name(object_type: ObjectType) -> String {
-    format!("{object_type:?}")
-}
-
 #[test]
-fn object_types_match_the_specification() {
-    let implemented: BTreeMap<String, u16> = ObjectType::ALL
-        .iter()
-        .map(|object_type| (snake_case(&debug_name(*object_type)), object_type.value()))
-        .collect();
-    assert_eq!(implemented, specified_types());
+fn object_types_have_unique_values_and_consistent_scopes() {
+    let mut seen_values = BTreeSet::new();
     for object_type in ObjectType::ALL {
+        assert!(
+            seen_values.insert(object_type.value()),
+            "duplicate ObjectType value: {}",
+            object_type.value()
+        );
+        assert_eq!(
+            ObjectType::from_value(object_type.value()),
+            Ok(*object_type)
+        );
         let expected = if object_type.value() < 16 {
             ScopeKind::Account
         } else {

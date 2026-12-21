@@ -35,6 +35,9 @@ pub mod plugins;
 pub mod preferences;
 pub mod presence;
 pub mod publication;
+
+/// Embedded AI coding agent skill (`SKILL.md`) shared by the CLI and desktop app.
+pub const AGENT_SKILL_MD: &str = include_str!("../assets/SKILL.md");
 mod queries;
 mod references;
 mod restricted;
