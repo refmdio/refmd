@@ -8,26 +8,26 @@ pub mod deck;
 use std::collections::HashMap;
 
 use base64ct::{Base64, Encoding as _};
-use refmd_plugin_sdk::{Error, Plugin};
+use refmd_sdk::{Error, Plugin};
 use serde_json::{Value, json};
 
 use deck::Deck;
 
-refmd_plugin_sdk::manifest!(include_str!("../manifest.json"));
+refmd_sdk::manifest!(include_str!("../manifest.json"));
 
-refmd_plugin_sdk::locales! {
+refmd_sdk::locales! {
     "en" => include_str!("../locales/en.json"),
     "ja" => include_str!("../locales/ja.json"),
 }
 
-refmd_plugin_sdk::templates! {
+refmd_sdk::templates! {
     "slides" => include_str!("../templates/slides.html"),
     "settings" => include_str!("../templates/settings.html"),
 }
 
-refmd_plugin_sdk::style!(include_str!("../style.css"));
+refmd_sdk::style!(include_str!("../style.css"));
 
-refmd_plugin_sdk::plugin!(crate::SlidesPlugin);
+refmd_sdk::plugin!(crate::SlidesPlugin);
 
 struct ViewState {
     document: Option<String>,
@@ -108,7 +108,7 @@ impl ViewState {
 
     fn timer_label(&self) -> String {
         let elapsed = if let Some(start) = self.timer_start_ms {
-            let now = refmd_plugin_sdk::host::time_now().unwrap_or(start);
+            let now = refmd_sdk::host::time_now().unwrap_or(start);
             self.timer_elapsed_sec + now.saturating_sub(start) / 1000
         } else {
             self.timer_elapsed_sec
@@ -295,7 +295,7 @@ pub struct SlidesPlugin {
 
 impl SlidesPlugin {
     fn persist_settings(&self) {
-        let _ = refmd_plugin_sdk::host::settings_set(&self.settings.to_value());
+        let _ = refmd_sdk::host::settings_set(&self.settings.to_value());
     }
 
     fn handle_settings_event(&mut self, event: &Value) -> Value {
@@ -354,7 +354,7 @@ impl SlidesPlugin {
                 state.follow_cursor = !state.follow_cursor;
             }
             ("toggle-timer", "click") => {
-                let now = refmd_plugin_sdk::host::time_now().unwrap_or(0);
+                let now = refmd_sdk::host::time_now().unwrap_or(0);
                 if let Some(start) = state.timer_start_ms.take() {
                     state.timer_elapsed_sec += now.saturating_sub(start) / 1000;
                 } else {
@@ -367,8 +367,8 @@ impl SlidesPlugin {
             }
             ("present", "click") => {
                 if !state.fullscreen {
-                    let _ = refmd_plugin_sdk::host::workspace_open(
-                        &refmd_plugin_sdk::host::OpenTarget {
+                    let _ = refmd_sdk::host::workspace_open(
+                        &refmd_sdk::host::OpenTarget {
                             document: state.document.clone(),
                             view: Some(state.view_id.clone()),
                             place: Some("fullscreen".to_owned()),
@@ -417,8 +417,8 @@ impl SlidesPlugin {
                     }
                     "f" | "F" => {
                         if !state.fullscreen {
-                            let _ = refmd_plugin_sdk::host::workspace_open(
-                                &refmd_plugin_sdk::host::OpenTarget {
+                            let _ = refmd_sdk::host::workspace_open(
+                                &refmd_sdk::host::OpenTarget {
                                     document: state.document.clone(),
                                     view: Some(state.view_id.clone()),
                                     place: Some("fullscreen".to_owned()),
@@ -443,7 +443,7 @@ impl Plugin for SlidesPlugin {
     fn handle(&mut self, method: &str, params: Value) -> Result<Value, Error> {
         let is_settings = params["view"].as_str() == Some("settings")
             || params["place"].as_str() == Some("settings");
-        let key = refmd_plugin_sdk::view_key(&params);
+        let key = refmd_sdk::view_key(&params);
         match method {
             "plugin.activate" => {
                 if !params["settings"].is_null() {
@@ -556,11 +556,11 @@ fn resolve_bg_image(document: Option<&str>, raw: &str) -> Option<String> {
         .map(|s| s.split(['#', '?']).next().unwrap_or(s))
         .filter(|s| !s.is_empty())?;
     let doc = document?;
-    let list = refmd_plugin_sdk::host::attachments_list(doc).ok()?;
+    let list = refmd_sdk::host::attachments_list(doc).ok()?;
     let info = list
         .into_iter()
         .find(|a| a.name == rel || a.name.rsplit('/').next().is_some_and(|base| base == rel))?;
-    let content = refmd_plugin_sdk::host::attachment_get(&info.attachment).ok()?;
+    let content = refmd_sdk::host::attachment_get(&info.attachment).ok()?;
     if content.content.is_empty() {
         return None;
     }

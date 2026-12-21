@@ -1,6 +1,6 @@
 [package]
-name = "refmd-plugin-sdk"
-version = "0.1.0"
+name = "refmd-sdk"
+version = "0.0.0"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT OR Apache-2.0"
@@ -9,7 +9,7 @@ description = "Rust SDK for writing RefMD Micro-WASI WebAssembly plugins"
 readme = "README.md"
 homepage = "https://refmd.io"
 repository = "https://github.com/refmdio/refmd"
-documentation = "https://docs.rs/refmd-plugin-sdk"
+documentation = "https://docs.rs/refmd-sdk"
 keywords = ["refmd", "plugin", "wasm", "wasi", "markdown"]
 categories = ["wasm", "api-bindings"]
 

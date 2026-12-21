@@ -59,6 +59,8 @@ npm-debug.log
 /examples/plugins/*/node_modules/
 /sdk/ts/node_modules/
 /sdk/ts/dist/
+/sdk/zig/.zig-cache/
+/sdk/zig/zig-out/
 /deploy/refmd.env
 /dist/
 

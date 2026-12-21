@@ -17,7 +17,7 @@ pub struct CanvasDoc {
 
 impl CanvasDoc {
     pub fn from_document(text: &str) -> Self {
-        let mut doc = refmd_plugin_sdk::parse_fenced_json::<Self>(text).unwrap_or_else(|| Self {
+        let mut doc = refmd_sdk::parse_fenced_json::<Self>(text).unwrap_or_else(|| Self {
             version: 2,
             nodes: Vec::new(),
             edges: Vec::new(),
@@ -51,7 +51,7 @@ impl CanvasDoc {
             edges: self.edges.clone(),
             shapes: self.shapes.clone(),
         };
-        refmd_plugin_sdk::format_fenced_json(&doc)
+        refmd_sdk::format_fenced_json(&doc)
     }
 
     /// Migrates legacy v1 (`version < 2`) `card-N` (`rect` + `card-text-N`)

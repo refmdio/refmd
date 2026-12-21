@@ -14,7 +14,7 @@ crate-type = ["cdylib", "rlib"]
 base64ct.workspace = true
 hayro = "0.10"
 png = "0.18"
-refmd-plugin-sdk = { path = "../../sdk/rust" }
+refmd-sdk = { path = "../../sdk/rust" }
 serde_json.workspace = true
 
 [lints]

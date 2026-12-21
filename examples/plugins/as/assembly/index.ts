@@ -5,7 +5,7 @@ import {
   readRequest,
   refmdAlloc,
   refmdDealloc,
-} from "@refmdio/plugin-sdk/assembly";
+} from "@refmdio/sdk/assembly";
 
 export function refmd_alloc(size: usize): usize {
   return refmdAlloc(size);

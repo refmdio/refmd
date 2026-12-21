@@ -2,7 +2,7 @@
 
 This plugin bundles TypeScript with `esbuild` and packs the bundle into
 the `refmd-script` custom section of `refmd-js-runtime.wasm` (RefMD's sandboxed
-Boa Micro-WASI JavaScript runtime) using `@refmdio/plugin-sdk`'s `refmd-pack`.
+Boa Micro-WASI JavaScript runtime) using `@refmdio/sdk`'s `refmd-pack`.
 
 ## Setup
 

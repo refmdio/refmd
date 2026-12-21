@@ -3,18 +3,18 @@
 //! source is its only input.
 
 use merman::{OperationControl, RenderOutput, RenderRequest, Renderer, SvgRequest};
-use refmd_plugin_sdk::{Error, Plugin, params};
+use refmd_sdk::{Error, Plugin, params};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-refmd_plugin_sdk::manifest!(include_str!("../manifest.json"));
+refmd_sdk::manifest!(include_str!("../manifest.json"));
 
-refmd_plugin_sdk::locales! {
+refmd_sdk::locales! {
     "en" => include_str!("../locales/en.json"),
     "ja" => include_str!("../locales/ja.json"),
 }
 
-refmd_plugin_sdk::plugin!(crate::Mermaid);
+refmd_sdk::plugin!(crate::Mermaid);
 
 #[derive(Default)]
 pub struct Mermaid;

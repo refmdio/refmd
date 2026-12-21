@@ -262,13 +262,204 @@ pub fn host_call(payload : String) -> String {
   read_utf8(rptr, rlen)
 }
 
+/// Build `{"method":"<method>","params":<params_json>}` and invoke `host_call`.
+pub fn call_method(method : String, params_json : String) -> String {
+  host_call(
+    "{\"method\":\"" + json_escape(method) + "\",\"params\":" + params_json + "}",
+  )
+}
+
 /// Show a toast notification in RefMD via `notify`.
 pub fn host_notify(title : String, body : String) -> String {
-  host_call(
-    "{\"method\":\"notify\",\"params\":{\"title\":\"" +
+  call_method(
+    "notify",
+    "{\"title\":\"" +
     json_escape(title) +
     "\",\"body\":\"" +
     json_escape(body) +
-    "\"}}",
+    "\"}",
   )
+}
+
+// Time
+
+pub fn time_now() -> String {
+  call_method("time.now", "{}")
+}
+
+pub fn time_offset() -> String {
+  call_method("time.offset", "{}")
+}
+
+// Documents
+
+pub fn documents_list(params_json : String) -> String {
+  call_method("documents.list", params_json)
+}
+
+pub fn documents_query(params_json : String) -> String {
+  call_method("documents.query", params_json)
+}
+
+pub fn document_get(document : String) -> String {
+  call_method("document.get", "{\"document\":\"" + json_escape(document) + "\"}")
+}
+
+pub fn document_create(params_json : String) -> String {
+  call_method("document.create", params_json)
+}
+
+pub fn document_edit(params_json : String) -> String {
+  call_method("document.edit", params_json)
+}
+
+pub fn document_rename(document : String, title : String) -> String {
+  call_method(
+    "document.rename",
+    "{\"document\":\"" +
+    json_escape(document) +
+    "\",\"title\":\"" +
+    json_escape(title) +
+    "\"}",
+  )
+}
+
+pub fn document_move(params_json : String) -> String {
+  call_method("document.move", params_json)
+}
+
+pub fn document_delete(document : String) -> String {
+  call_method(
+    "document.delete",
+    "{\"document\":\"" + json_escape(document) + "\"}",
+  )
+}
+
+pub fn search(params_json : String) -> String {
+  call_method("search", params_json)
+}
+
+// Folders
+
+pub fn folders_list(params_json : String) -> String {
+  call_method("folders.list", params_json)
+}
+
+pub fn folder_create(params_json : String) -> String {
+  call_method("folder.create", params_json)
+}
+
+pub fn folder_rename(folder : String, title : String) -> String {
+  call_method(
+    "folder.rename",
+    "{\"folder\":\"" +
+    json_escape(folder) +
+    "\",\"title\":\"" +
+    json_escape(title) +
+    "\"}",
+  )
+}
+
+pub fn folder_move(params_json : String) -> String {
+  call_method("folder.move", params_json)
+}
+
+pub fn folder_delete(folder : String) -> String {
+  call_method("folder.delete", "{\"folder\":\"" + json_escape(folder) + "\"}")
+}
+
+// Attachments
+
+pub fn attachments_list(document : String) -> String {
+  call_method(
+    "attachments.list",
+    "{\"document\":\"" + json_escape(document) + "\"}",
+  )
+}
+
+pub fn attachment_get(attachment : String) -> String {
+  call_method(
+    "attachment.get",
+    "{\"attachment\":\"" + json_escape(attachment) + "\"}",
+  )
+}
+
+pub fn attachment_create(params_json : String) -> String {
+  call_method("attachment.create", params_json)
+}
+
+pub fn attachment_delete(attachment : String) -> String {
+  call_method(
+    "attachment.delete",
+    "{\"attachment\":\"" + json_escape(attachment) + "\"}",
+  )
+}
+
+// Data & Credentials
+
+pub fn data_get(params_json : String) -> String {
+  call_method("data.get", params_json)
+}
+
+pub fn data_set(params_json : String) -> String {
+  call_method("data.set", params_json)
+}
+
+pub fn credential_get(name : String) -> String {
+  call_method("credentials.get", "{\"name\":\"" + json_escape(name) + "\"}")
+}
+
+pub fn credential_set(params_json : String) -> String {
+  call_method("credentials.set", params_json)
+}
+
+// Network
+
+pub fn network_fetch(params_json : String) -> String {
+  call_method("network.fetch", params_json)
+}
+
+// Settings
+
+pub fn settings_get() -> String {
+  call_method("settings.get", "{}")
+}
+
+pub fn settings_set(params_json : String) -> String {
+  call_method("settings.set", params_json)
+}
+
+// Workspace & Commands
+
+pub fn workspace_open(params_json : String) -> String {
+  call_method("workspace.open", params_json)
+}
+
+pub fn workspace_tabs() -> String {
+  call_method("workspace.tabs", "{}")
+}
+
+pub fn commands_list() -> String {
+  call_method("commands.list", "{}")
+}
+
+pub fn commands_run(command : String) -> String {
+  call_method(
+    "commands.run",
+    "{\"command\":\"" + json_escape(command) + "\"}",
+  )
+}
+
+// UI & Progress
+
+pub fn view_update(params_json : String) -> String {
+  call_method("view.update", params_json)
+}
+
+pub fn progress_set(params_json : String) -> String {
+  call_method("progress.set", params_json)
+}
+
+pub fn progress_clear() -> String {
+  progress_set("{\"label\":\"\",\"current\":null,\"total\":null}")
 }

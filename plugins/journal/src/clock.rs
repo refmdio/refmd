@@ -35,7 +35,7 @@ impl Local {
 
 /// `YYYY-MM-DD` of a day since 1970-01-01.
 pub fn date(days: i64) -> String {
-    let (year, month, day) = refmd_plugin_sdk::civil_from_days(days);
+    let (year, month, day) = refmd_sdk::civil_from_days(days);
     format!("{year:04}-{month:02}-{day:02}")
 }
 
@@ -47,7 +47,7 @@ pub fn days(date: &str) -> Option<i64> {
     if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
         return None;
     }
-    Some(refmd_plugin_sdk::days_from_civil(year, month, day))
+    Some(refmd_sdk::days_from_civil(year, month, day))
 }
 
 /// The day of the week of a day since 1970-01-01: 0 for Sunday.

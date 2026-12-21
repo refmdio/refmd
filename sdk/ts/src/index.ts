@@ -1,5 +1,5 @@
 /**
- * RefMD Micro-WASI TypeScript / JavaScript Plugin SDK (`@refmdio/plugin-sdk`).
+ * RefMD Micro-WASI TypeScript / JavaScript Plugin SDK (`@refmdio/sdk`).
  *
  * Works inside RefMD's sandboxed `refmd-js-runtime.wasm` (Boa on Micro-WASI)
  * across Desktop and Web clients.
@@ -28,17 +28,125 @@ export type PluginHandler = (
 export interface DocumentSummary {
   document: string;
   workspace: string;
+  title: string;
+  path?: string;
+  type?: string;
+  parent?: string | null;
+  [key: string]: unknown;
+}
+
+export interface FolderSummary {
+  folder: string;
+  workspace: string;
   title?: string;
   path?: string;
+  parent?: string | null;
   [key: string]: unknown;
+}
+
+export interface DocumentFilter {
+  folder?: string;
+  tag?: string;
+  type?: string;
+  front_matter?: Record<string, unknown>;
+}
+
+export interface DocumentQuery {
+  workspace?: string;
+  fields?: string[];
+  filter?: DocumentFilter;
+}
+
+export interface DocumentMetadata {
+  document: string;
+  workspace: string;
+  title: string;
+  type?: string;
+  parent?: string | null;
+  path?: string;
+  tags?: string[];
+  front_matter?: unknown;
+  headings?: unknown[];
+  links?: unknown[];
+  embeds?: unknown[];
+  block_ids?: unknown[];
+  tasks?: unknown[];
+  created?: number | null;
+  modified?: number | null;
+  length?: number | null;
+  [key: string]: unknown;
+}
+
+export interface SearchQuery {
+  query: string;
+  workspace?: string;
+  limit?: number;
+}
+
+export interface SearchHit {
+  document: string;
+  workspace: string;
+  title: string;
+  path?: string;
+  excerpt?: string;
 }
 
 export interface DocumentContent {
   document: string;
   workspace?: string;
   title?: string;
+  type?: string;
   text: string;
   [key: string]: unknown;
+}
+
+export interface CreateDocumentRequest {
+  workspace: string;
+  title: string;
+  type?: string;
+  parent?: string | null;
+  text?: string;
+}
+
+export interface CreatedDocument {
+  document: string;
+}
+
+export interface EditDocumentRequest {
+  document: string;
+  text?: string;
+  start?: number;
+  end?: number;
+  insert?: string;
+}
+
+export interface CreatedFolder {
+  folder: string;
+}
+
+export interface AttachmentInfo {
+  attachment: string;
+  name: string;
+  type?: string;
+  size?: number | null;
+}
+
+export interface AttachmentContent {
+  name?: string;
+  type?: string;
+  content: string;
+}
+
+export interface CreateAttachmentRequest {
+  document: string;
+  name: string;
+  type: string;
+  content: string;
+}
+
+export interface CreatedAttachment {
+  attachment: string;
+  link: string;
 }
 
 export type DataPlace =
@@ -55,8 +163,40 @@ export interface FetchRequest {
 
 export interface FetchResponse {
   status: number;
-  headers: Record<string, string>;
-  body: string;
+  headers: Record<string, string> | [string, string][];
+  body?: string | null;
+}
+
+export interface SelectionRange {
+  start: number;
+  end: number;
+}
+
+export interface OpenPosition {
+  offset?: number;
+  line?: number;
+  heading?: string;
+  select?: SelectionRange;
+}
+
+export interface OpenTarget {
+  document?: string;
+  view?: string;
+  place?: string;
+  position?: OpenPosition;
+}
+
+export interface OpenTab {
+  pane: string;
+  document?: string | null;
+  view?: string | null;
+  title: string;
+  active: boolean;
+}
+
+export interface ClientCommand {
+  command: string;
+  title: string;
 }
 
 function bridge(): RefmdHostBridge {
@@ -69,7 +209,7 @@ function bridge(): RefmdHostBridge {
   return g;
 }
 
-/** Calls any RefMD host function declared in `docs/plugins.md`. */
+/** Calls any RefMD host function declared in `sdk/host-api.json`. */
 export function call<T = unknown>(
   method: string,
   params: Record<string, unknown> = {},
@@ -92,33 +232,161 @@ export function definePlugin(handler: PluginHandler): PluginHandler {
   return handler;
 }
 
-/** Typed wrappers for common RefMD host calls. */
+/** Typed wrappers for every RefMD host API method. */
 export const host = {
-  notify(title: string, body = ""): void {
-    call("notify", { title, body });
-  },
+  // Time
   timeNow(): number {
     return call<number>("time.now");
   },
   timeOffset(): number {
     return call<number>("time.offset");
   },
-  documentGet(document: string): DocumentContent {
-    return call<DocumentContent>("document.get", { document });
-  },
+
+  // Documents
   documentsList(workspace?: string): DocumentSummary[] {
     return call<DocumentSummary[]>(
       "documents.list",
       workspace ? { workspace } : {},
     );
   },
+  documentsQuery(query: DocumentQuery = {}): DocumentMetadata[] {
+    return call<DocumentMetadata[]>(
+      "documents.query",
+      query as Record<string, unknown>,
+    );
+  },
+  documentGet(document: string): DocumentContent {
+    return call<DocumentContent>("document.get", { document });
+  },
+  documentCreate(request: CreateDocumentRequest): CreatedDocument {
+    return call<CreatedDocument>(
+      "document.create",
+      request as unknown as Record<string, unknown>,
+    );
+  },
+  documentEdit(request: EditDocumentRequest): void {
+    call("document.edit", request as unknown as Record<string, unknown>);
+  },
+  documentRename(document: string, title: string): void {
+    call("document.rename", { document, title });
+  },
+  documentMove(document: string, parent: string | null = null): void {
+    call("document.move", { document, parent });
+  },
+  documentDelete(document: string): void {
+    call("document.delete", { document });
+  },
+  search(query: SearchQuery): SearchHit[] {
+    return call<SearchHit[]>(
+      "search",
+      query as unknown as Record<string, unknown>,
+    );
+  },
+
+  // Folders
+  foldersList(workspace?: string): FolderSummary[] {
+    return call<FolderSummary[]>(
+      "folders.list",
+      workspace ? { workspace } : {},
+    );
+  },
+  folderCreate(
+    workspace: string,
+    title: string,
+    parent: string | null = null,
+  ): CreatedFolder {
+    return call<CreatedFolder>("folder.create", { workspace, title, parent });
+  },
+  folderRename(folder: string, title: string): void {
+    call("folder.rename", { folder, title });
+  },
+  folderMove(folder: string, parent: string | null = null): void {
+    call("folder.move", { folder, parent });
+  },
+  folderDelete(folder: string): void {
+    call("folder.delete", { folder });
+  },
+
+  // Attachments
+  attachmentsList(document: string): AttachmentInfo[] {
+    return call<AttachmentInfo[]>("attachments.list", { document });
+  },
+  attachmentGet(attachment: string): AttachmentContent {
+    return call<AttachmentContent>("attachment.get", { attachment });
+  },
+  attachmentCreate(request: CreateAttachmentRequest): CreatedAttachment {
+    return call<CreatedAttachment>(
+      "attachment.create",
+      request as unknown as Record<string, unknown>,
+    );
+  },
+  attachmentDelete(attachment: string): boolean {
+    const res = call<{ deleted?: boolean }>("attachment.delete", {
+      attachment,
+    });
+    return Boolean(res?.deleted);
+  },
+
+  // Data & Credentials
   dataGet<T = unknown>(place: DataPlace): T | null {
     return call<T | null>("data.get", { place });
   },
   dataSet(place: DataPlace, value: unknown): void {
     call("data.set", { place, value });
   },
+  credentialGet(name: string): string | null {
+    return call<string | null>("credentials.get", { name });
+  },
+  credentialSet(name: string, value: string | null): void {
+    call("credentials.set", { name, value });
+  },
+
+  // Network
   fetch(request: FetchRequest): FetchResponse {
     return call<FetchResponse>("network.fetch", { ...request });
+  },
+
+  // Settings
+  settingsGet<T = unknown>(): T | null {
+    return call<T | null>("settings.get");
+  },
+  settingsSet(value: unknown): void {
+    call("settings.set", { value });
+  },
+
+  // Workspace & Commands
+  workspaceOpen(target: OpenTarget): void {
+    call("workspace.open", target as Record<string, unknown>);
+  },
+  workspaceTabs(): OpenTab[] {
+    return call<OpenTab[]>("workspace.tabs");
+  },
+  commandsList(): ClientCommand[] {
+    return call<ClientCommand[]>("commands.list");
+  },
+  commandsRun(command: string): void {
+    call("commands.run", { command });
+  },
+
+  // UI & Progress
+  viewUpdate(instance: string, updates: unknown[]): void {
+    call("view.update", { instance, updates });
+  },
+  notify(title: string, body = ""): void {
+    call("notify", { title, body });
+  },
+  progressSet(
+    label: string,
+    current?: number | null,
+    total?: number | null,
+  ): void {
+    call("progress.set", {
+      label,
+      current: current ?? null,
+      total: total ?? null,
+    });
+  },
+  progressClear(): void {
+    host.progressSet("", null, null);
   },
 };

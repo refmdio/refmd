@@ -517,6 +517,21 @@ pub fn notify(title: &str, body: &str) -> Result<(), Error> {
     Ok(())
 }
 
+/// Reports live progress for the active plugin request via `progress.set`.
+/// Pass an empty `label` (or call [`progress_clear`]) to hide the progress indicator.
+pub fn progress_set(label: &str, current: Option<u64>, total: Option<u64>) -> Result<(), Error> {
+    let _: Value = call(
+        "progress.set",
+        &json!({ "label": label, "current": current, "total": total }),
+    )?;
+    Ok(())
+}
+
+/// Clears any active progress indicator reported by this plugin.
+pub fn progress_clear() -> Result<(), Error> {
+    progress_set("", None, None)
+}
+
 pub fn workspace_open(target: &OpenTarget) -> Result<(), Error> {
     let _: Value = call("workspace.open", target)?;
     Ok(())

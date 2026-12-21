@@ -13,18 +13,18 @@ use ratex_parser::parser::parse;
 use ratex_svg::{SvgColorSyntax, SvgOptions, render_to_svg_with_color_syntax};
 use ratex_types::color::Color;
 use ratex_types::display_item::{DisplayItem, DisplayList};
-use refmd_plugin_sdk::{Error, Plugin, params};
+use refmd_sdk::{Error, Plugin, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-refmd_plugin_sdk::manifest!(include_str!("../manifest.json"));
+refmd_sdk::manifest!(include_str!("../manifest.json"));
 
-refmd_plugin_sdk::locales! {
+refmd_sdk::locales! {
     "en" => include_str!("../locales/en.json"),
     "ja" => include_str!("../locales/ja.json"),
 }
 
-refmd_plugin_sdk::plugin!(crate::Math);
+refmd_sdk::plugin!(crate::Math);
 
 #[derive(Default)]
 pub struct Math {

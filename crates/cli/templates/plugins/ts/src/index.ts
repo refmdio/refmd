@@ -1,4 +1,4 @@
-import { definePlugin, host, log } from "@refmdio/plugin-sdk";
+import { definePlugin, host, log } from "@refmdio/sdk";
 
 definePlugin((method, params) => {
   switch (method) {

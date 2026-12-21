@@ -1,17 +1,27 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { definePlugin, host } from "../dist/index.js";
 import { packPlugin } from "../dist/pack.js";
 
-test("definePlugin registers handler and host.notify bridges to RefMD.call", () => {
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const hostApiSpec = JSON.parse(
+  fs.readFileSync(path.join(__dirname, "../../host-api.json"), "utf8"),
+);
+
+test("definePlugin registers handler and host wrappers cover every host API method", () => {
   const calls = [];
   globalThis.RefMD = {
     call(method, params) {
       calls.push({ method, params });
-      return { ok: true };
+      if (method === "attachment.delete") return { deleted: true };
+      return null;
     },
     log() {},
   };
+
   definePlugin((method, params) => {
     if (method === "command.run") {
       host.notify("Hello", String(params.command ?? ""));
@@ -19,11 +29,47 @@ test("definePlugin registers handler and host.notify bridges to RefMD.call", () 
     }
     return null;
   });
-  const out = globalThis.__refmd_handle("command.run", { command: "demo" });
-  assert.deepEqual(out, { ok: true });
-  assert.equal(calls.length, 1);
-  assert.equal(calls[0].method, "notify");
-  assert.deepEqual(calls[0].params, { title: "Hello", body: "demo" });
+  assert.deepEqual(globalThis.__refmd_handle("command.run", { command: "demo" }), { ok: true });
+
+  host.timeNow();
+  host.timeOffset();
+  host.documentsList("ws1");
+  host.documentsQuery({ workspace: "ws1" });
+  host.documentGet("doc1");
+  host.documentCreate({ workspace: "ws1", title: "Note" });
+  host.documentEdit({ document: "doc1", text: "updated" });
+  host.documentRename("doc1", "Renamed");
+  host.documentMove("doc1", "f1");
+  host.documentDelete("doc1");
+  host.search({ query: "hello" });
+  host.foldersList("ws1");
+  host.folderCreate("ws1", "Folder");
+  host.folderRename("f1", "Renamed");
+  host.folderMove("f1", null);
+  host.folderDelete("f1");
+  host.attachmentsList("doc1");
+  host.attachmentGet("att1");
+  host.attachmentCreate({ document: "doc1", name: "a.png", type: "image/png", content: "AA==" });
+  assert.equal(host.attachmentDelete("att1"), true);
+  host.dataGet({ workspace: "ws1" });
+  host.dataSet({ workspace: "ws1" }, { count: 1 });
+  host.credentialGet("token");
+  host.credentialSet("token", "secret");
+  host.fetch({ url: "https://example.com" });
+  host.settingsGet();
+  host.settingsSet({ enabled: true });
+  host.workspaceOpen({ document: "doc1" });
+  host.workspaceTabs();
+  host.commandsList();
+  host.commandsRun("new_tab");
+  host.viewUpdate("inst1", []);
+  host.progressSet("Syncing", 1, 5);
+  host.progressClear();
+
+  const calledMethods = new Set(calls.map((c) => c.method));
+  for (const { name } of hostApiSpec.methods) {
+    assert.ok(calledMethods.has(name), `expected host wrapper for ${name}`);
+  }
 });
 
 test("packPlugin appends refmd-plugin and refmd-script custom sections", () => {

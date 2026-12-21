@@ -532,7 +532,7 @@ impl BaseConfig {
     /// Parses a Base configuration from the document text (accepts raw JSON or
     /// a fenced ```json block, v1 or v2). Falls back to defaults on invalid text.
     pub fn from_document(text: &str) -> Self {
-        if let Some(raw) = refmd_plugin_sdk::parse_fenced_json::<Value>(text) {
+        if let Some(raw) = refmd_sdk::parse_fenced_json::<Value>(text) {
             if raw.get("views").and_then(Value::as_array).is_some()
                 && let Ok(cfg) = serde_json::from_value::<Self>(raw.clone())
             {
@@ -569,7 +569,7 @@ impl BaseConfig {
     }
 
     pub fn to_document(&self) -> String {
-        refmd_plugin_sdk::format_fenced_json(&self.clone().normalized())
+        refmd_sdk::format_fenced_json(&self.clone().normalized())
     }
 
     pub fn normalized(mut self) -> Self {
@@ -613,7 +613,7 @@ pub fn format_epoch_date(raw: u64) -> String {
         raw
     };
     let days = (secs / 86_400) as i64;
-    let (y, m, d) = refmd_plugin_sdk::civil_from_days(days);
+    let (y, m, d) = refmd_sdk::civil_from_days(days);
     format!("{y:04}-{m:02}-{d:02}")
 }
 

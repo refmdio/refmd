@@ -72,7 +72,7 @@ pub fn set_property(markdown: &str, key: &str, value: &str) -> String {
         Some(format!("{key}: {}", yaml_scalar(trimmed_val)))
     };
 
-    let split = refmd_plugin_sdk::split_frontmatter(markdown);
+    let split = refmd_sdk::split_frontmatter(markdown);
     let bom = split.bom;
     let content = &markdown[bom.len()..];
     let line_end = split.line_ending;

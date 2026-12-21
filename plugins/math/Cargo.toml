@@ -19,7 +19,7 @@ ratex-parser = "0.1.16"
 # interfaces that plugins cannot import; glyphs are outlined here instead.
 ratex-svg = { version = "0.1.16", default-features = false }
 ratex-types = "0.1.16"
-refmd-plugin-sdk = { path = "../../sdk/rust" }
+refmd-sdk = { path = "../../sdk/rust" }
 serde.workspace = true
 serde_json.workspace = true
 

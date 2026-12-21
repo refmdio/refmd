@@ -7,5 +7,5 @@ edition = "2024"
 crate-type = ["cdylib"]
 
 [dependencies]
-refmd-plugin-sdk = "0.1"
+refmd-sdk = "0.0"
 serde_json = "1"

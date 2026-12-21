@@ -10,23 +10,23 @@ use hayro::hayro_interpret::InterpreterSettings;
 use hayro::hayro_syntax::Pdf;
 use hayro::vello_cpu::color::palette::css::WHITE;
 use hayro::{PixmapSettings, RenderCache, RenderSettings};
-use refmd_plugin_sdk::{Error, Plugin};
+use refmd_sdk::{Error, Plugin};
 use serde_json::{Value, json};
 
-refmd_plugin_sdk::manifest!(include_str!("../manifest.json"));
+refmd_sdk::manifest!(include_str!("../manifest.json"));
 
-refmd_plugin_sdk::locales! {
+refmd_sdk::locales! {
     "en" => include_str!("../locales/en.json"),
     "ja" => include_str!("../locales/ja.json"),
 }
 
-refmd_plugin_sdk::templates!(
+refmd_sdk::templates!(
     "viewer" => include_str!("../templates/viewer.html"),
 );
 
-refmd_plugin_sdk::style!(include_str!("../style.css"));
+refmd_sdk::style!(include_str!("../style.css"));
 
-refmd_plugin_sdk::plugin!(crate::PdfViewer);
+refmd_sdk::plugin!(crate::PdfViewer);
 
 const ZOOM_LEVELS: [u32; 5] = [75, 100, 125, 150, 200];
 const DEFAULT_ZOOM_INDEX: usize = 1;
@@ -248,7 +248,7 @@ impl Plugin for PdfViewer {
         if let Some(language) = params["language"].as_str() {
             self.language = language.to_owned();
         }
-        let key = refmd_plugin_sdk::view_key(&params);
+        let key = refmd_sdk::view_key(&params);
         match method {
             "plugin.activate" => Ok(Value::Null),
             "view.close" => {
@@ -260,7 +260,7 @@ impl Plugin for PdfViewer {
                 state.start_page = 1;
                 state.apply_fragment(params["fragment"].as_str());
                 if let Some(attachment) = params["attachment"].as_str() {
-                    let reply = refmd_plugin_sdk::host::attachment_get(attachment)?;
+                    let reply = refmd_sdk::host::attachment_get(attachment)?;
                     let name = if reply.name.is_empty() {
                         "document.pdf".to_owned()
                     } else {

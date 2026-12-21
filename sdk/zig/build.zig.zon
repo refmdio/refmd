@@ -1,7 +1,7 @@
 .{
-    .name = .refmd_plugin_sdk,
-    .version = "0.1.0",
-    .fingerprint = 0x7a4f3b92c1e05d81,
+    .name = .refmd_sdk,
+    .version = "0.0.0",
+    .fingerprint = 0x8ec13a7a2a3edf49,
     .minimum_zig_version = "0.14.0",
     .paths = .{
         "build.zig",

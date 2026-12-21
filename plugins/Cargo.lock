@@ -1817,7 +1817,7 @@ name = "refmd-plugin-bases"
 version = "0.1.0"
 dependencies = [
  "base64ct",
- "refmd-plugin-sdk",
+ "refmd-sdk",
  "serde",
  "serde_json",
 ]
@@ -1827,7 +1827,7 @@ name = "refmd-plugin-canvas"
 version = "0.1.0"
 dependencies = [
  "base64ct",
- "refmd-plugin-sdk",
+ "refmd-sdk",
  "serde",
  "serde_json",
 ]
@@ -1837,7 +1837,7 @@ name = "refmd-plugin-converter"
 version = "0.1.0"
 dependencies = [
  "base64ct",
- "refmd-plugin-sdk",
+ "refmd-sdk",
  "serde_json",
  "weavon",
  "weavon-ast",
@@ -1851,7 +1851,7 @@ dependencies = [
 name = "refmd-plugin-journal"
 version = "0.1.0"
 dependencies = [
- "refmd-plugin-sdk",
+ "refmd-sdk",
  "serde_json",
 ]
 
@@ -1866,7 +1866,7 @@ dependencies = [
  "ratex-parser",
  "ratex-svg",
  "ratex-types",
- "refmd-plugin-sdk",
+ "refmd-sdk",
  "serde",
  "serde_json",
 ]
@@ -1876,7 +1876,7 @@ name = "refmd-plugin-mermaid"
 version = "0.1.0"
 dependencies = [
  "merman",
- "refmd-plugin-sdk",
+ "refmd-sdk",
  "serde",
  "serde_json",
 ]
@@ -1888,15 +1888,7 @@ dependencies = [
  "base64ct",
  "hayro",
  "png",
- "refmd-plugin-sdk",
- "serde_json",
-]
-
-[[package]]
-name = "refmd-plugin-sdk"
-version = "0.1.0"
-dependencies = [
- "serde",
+ "refmd-sdk",
  "serde_json",
 ]
 
@@ -1905,7 +1897,15 @@ name = "refmd-plugin-slides"
 version = "0.1.0"
 dependencies = [
  "base64ct",
- "refmd-plugin-sdk",
+ "refmd-sdk",
+ "serde_json",
+]
+
+[[package]]
+name = "refmd-sdk"
+version = "0.0.0"
+dependencies = [
+ "serde",
  "serde_json",
 ]
 

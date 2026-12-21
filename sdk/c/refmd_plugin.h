@@ -35,16 +35,50 @@
 extern "C" {
 #endif
 
+/* Canonical host API method names (kept in parity with sdk/host-api.json). */
+#define REFMD_METHOD_TIME_NOW           "time.now"
+#define REFMD_METHOD_TIME_OFFSET        "time.offset"
+#define REFMD_METHOD_DOCUMENTS_LIST     "documents.list"
+#define REFMD_METHOD_DOCUMENTS_QUERY    "documents.query"
+#define REFMD_METHOD_DOCUMENT_GET       "document.get"
+#define REFMD_METHOD_DOCUMENT_CREATE    "document.create"
+#define REFMD_METHOD_DOCUMENT_EDIT      "document.edit"
+#define REFMD_METHOD_DOCUMENT_RENAME    "document.rename"
+#define REFMD_METHOD_DOCUMENT_MOVE      "document.move"
+#define REFMD_METHOD_DOCUMENT_DELETE    "document.delete"
+#define REFMD_METHOD_SEARCH             "search"
+#define REFMD_METHOD_FOLDERS_LIST       "folders.list"
+#define REFMD_METHOD_FOLDER_CREATE      "folder.create"
+#define REFMD_METHOD_FOLDER_RENAME      "folder.rename"
+#define REFMD_METHOD_FOLDER_MOVE        "folder.move"
+#define REFMD_METHOD_FOLDER_DELETE      "folder.delete"
+#define REFMD_METHOD_ATTACHMENTS_LIST   "attachments.list"
+#define REFMD_METHOD_ATTACHMENT_GET     "attachment.get"
+#define REFMD_METHOD_ATTACHMENT_CREATE  "attachment.create"
+#define REFMD_METHOD_ATTACHMENT_DELETE  "attachment.delete"
+#define REFMD_METHOD_DATA_GET           "data.get"
+#define REFMD_METHOD_DATA_SET           "data.set"
+#define REFMD_METHOD_CREDENTIALS_GET    "credentials.get"
+#define REFMD_METHOD_CREDENTIALS_SET    "credentials.set"
+#define REFMD_METHOD_NETWORK_FETCH      "network.fetch"
+#define REFMD_METHOD_SETTINGS_GET       "settings.get"
+#define REFMD_METHOD_SETTINGS_SET       "settings.set"
+#define REFMD_METHOD_WORKSPACE_OPEN     "workspace.open"
+#define REFMD_METHOD_WORKSPACE_TABS     "workspace.tabs"
+#define REFMD_METHOD_COMMANDS_LIST      "commands.list"
+#define REFMD_METHOD_COMMANDS_RUN       "commands.run"
+#define REFMD_METHOD_VIEW_UPDATE        "view.update"
+#define REFMD_METHOD_NOTIFY             "notify"
+#define REFMD_METHOD_PROGRESS_SET       "progress.set"
+
 #if defined(__wasm__)
 __attribute__((import_module("refmd"), import_name("call")))
 extern uint64_t refmd_host_call_raw(uint32_t ptr, uint32_t len);
 #define REFMD_EXPORT(name) __attribute__((export_name(name)))
 #else
-static inline uint64_t refmd_host_call_raw(uint32_t ptr, uint32_t len) {
-    (void)ptr;
-    (void)len;
-    return 0;
-}
+#if defined(REFMD_TEST_HOST_HOOK)
+extern char *refmd_test_host_call(const char *request_json, size_t len, size_t *out_len);
+#endif
 #define REFMD_EXPORT(name)
 #endif
 
@@ -52,7 +86,32 @@ uint32_t refmd_alloc(uint32_t size);
 void refmd_dealloc(uint32_t ptr, uint32_t size);
 uint64_t refmd_return_json(const char *json);
 char *refmd_call(const char *request_json, size_t *out_len);
+char *refmd_call_method(const char *method, const char *params_json, size_t *out_len);
 void refmd_log(const char *message);
+
+/* Convenience wrappers */
+static inline char *refmd_time_now(size_t *out_len) {
+    return refmd_call_method(REFMD_METHOD_TIME_NOW, "{}", out_len);
+}
+static inline char *refmd_time_offset(size_t *out_len) {
+    return refmd_call_method(REFMD_METHOD_TIME_OFFSET, "{}", out_len);
+}
+static inline char *refmd_settings_get(size_t *out_len) {
+    return refmd_call_method(REFMD_METHOD_SETTINGS_GET, "{}", out_len);
+}
+static inline char *refmd_workspace_tabs(size_t *out_len) {
+    return refmd_call_method(REFMD_METHOD_WORKSPACE_TABS, "{}", out_len);
+}
+static inline char *refmd_commands_list(size_t *out_len) {
+    return refmd_call_method(REFMD_METHOD_COMMANDS_LIST, "{}", out_len);
+}
+static inline char *refmd_progress_clear(size_t *out_len) {
+    return refmd_call_method(
+        REFMD_METHOD_PROGRESS_SET,
+        "{\"label\":\"\",\"current\":null,\"total\":null}",
+        out_len
+    );
+}
 
 /* Implemented by the plugin author. */
 uint64_t refmd_on_request(const char *request_json, size_t request_len);
@@ -81,6 +140,17 @@ uint64_t refmd_return_json(const char *json) {
 
 char *refmd_call(const char *request_json, size_t *out_len) {
     size_t len = strlen(request_json);
+#if !defined(__wasm__)
+#if defined(REFMD_TEST_HOST_HOOK)
+    return refmd_test_host_call(request_json, len, out_len);
+#else
+    (void)len;
+    if (out_len) *out_len = 0;
+    char *empty = (char *)malloc(1);
+    if (empty) empty[0] = '\0';
+    return empty;
+#endif
+#else
     uint32_t req_ptr = refmd_alloc((uint32_t)len);
     if (req_ptr == 0) return NULL;
     memcpy((void *)(uintptr_t)req_ptr, request_json, len);
@@ -99,6 +169,19 @@ char *refmd_call(const char *request_json, size_t *out_len) {
     if (r_ptr != 0) refmd_dealloc(r_ptr, r_len);
     if (out_len) *out_len = (size_t)r_len;
     return copy;
+#endif
+}
+
+char *refmd_call_method(const char *method, const char *params_json, size_t *out_len) {
+    if (!method) return NULL;
+    const char *params = params_json ? params_json : "{}";
+    size_t needed = strlen("{\"method\":\"\",\"params\":}") + strlen(method) + strlen(params) + 1;
+    char *buf = (char *)malloc(needed);
+    if (!buf) return NULL;
+    snprintf(buf, needed, "{\"method\":\"%s\",\"params\":%s}", method, params);
+    char *reply = refmd_call(buf, out_len);
+    free(buf);
+    return reply;
 }
 
 void refmd_log(const char *message) {

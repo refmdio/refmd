@@ -1,6 +1,6 @@
 {
-  "name": "@refmdio/plugin-sdk",
-  "version": "0.2.0",
+  "name": "@refmdio/sdk",
+  "version": "0.0.0",
   "description": "TypeScript, JavaScript, and AssemblyScript SDK + custom-section packer for RefMD Micro-WASI plugins.",
   "type": "module",
   "license": "MIT OR Apache-2.0",

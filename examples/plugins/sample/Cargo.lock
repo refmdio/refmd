@@ -43,13 +43,13 @@ name = "refmd-plugin-sample"
 version = "0.1.0"
 dependencies = [
  "base64",
- "refmd-plugin-sdk",
+ "refmd-sdk",
  "serde_json",
 ]
 
 [[package]]
-name = "refmd-plugin-sdk"
-version = "0.1.0"
+name = "refmd-sdk"
+version = "0.0.0"
 dependencies = [
  "serde",
  "serde_json",

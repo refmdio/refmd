@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "dependencies": {
-    "@refmdio/plugin-sdk": "^0.2.0"
+    "@refmdio/sdk": "^0.0.0"
   },
   "devDependencies": {
     "esbuild": "^0.25.0",

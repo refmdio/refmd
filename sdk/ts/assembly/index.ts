@@ -1,4 +1,4 @@
-// AssemblyScript helpers for RefMD native WebAssembly plugins (`@refmdio/plugin-sdk/assembly`).
+// AssemblyScript helpers for RefMD native WebAssembly plugins (`@refmdio/sdk/assembly`).
 
 @external("refmd", "call")
 declare function refmdHostCall(ptr: usize, len: usize): u64;

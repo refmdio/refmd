@@ -359,10 +359,10 @@ my-plugin/
    }
    ```
 
-3. **Embedding in Rust (`refmd-plugin-sdk`):**
+3. **Embedding in Rust (`refmd-sdk`):**
    ```rust
-   refmd_plugin_sdk::manifest!(include_str!("../manifest.json"));
-   refmd_plugin_sdk::locales! {
+   refmd_sdk::manifest!(include_str!("../manifest.json"));
+   refmd_sdk::locales! {
        "en" => include_str!("../locales/en.json"),
        "ja" => include_str!("../locales/ja.json"),
    }
@@ -1274,7 +1274,7 @@ also offer **Check for update** in their card.
 
 ### 9.3 SDKs
 
-`refmd-plugin-sdk` (Rust) provides `manifest!`, `templates!`, `locales!`,
+`refmd-sdk` (Rust) provides `manifest!`, `templates!`, `locales!`,
 `style!`, `plugin!`, and typed `host::*` wrappers. SDKs for Go, TypeScript,
 AssemblyScript, Zig, C/C++, and MoonBit live under `sdk/` (see `sdk/README.md`
 and `examples/plugins/README.md`).

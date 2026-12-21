@@ -12,8 +12,8 @@ pub mod view;
 
 use std::collections::HashMap;
 
-use refmd_plugin_sdk::host::{self, DataPlace, EditDocument};
-use refmd_plugin_sdk::{Error, Plugin};
+use refmd_sdk::host::{self, DataPlace, EditDocument};
+use refmd_sdk::{Error, Plugin};
 use serde_json::{Value, json};
 
 use view::{
@@ -21,21 +21,21 @@ use view::{
     TableSort, TrashedEntry,
 };
 
-refmd_plugin_sdk::manifest!(include_str!("../manifest.json"));
+refmd_sdk::manifest!(include_str!("../manifest.json"));
 
-refmd_plugin_sdk::locales! {
+refmd_sdk::locales! {
     "en" => include_str!("../locales/en.json"),
     "ja" => include_str!("../locales/ja.json"),
 }
 
-refmd_plugin_sdk::templates! {
+refmd_sdk::templates! {
     "journal" => include_str!("../templates/journal.html"),
     "entry" => include_str!("../templates/entry.html"),
 }
 
-refmd_plugin_sdk::style!(include_str!("../style.css"));
+refmd_sdk::style!(include_str!("../style.css"));
 
-refmd_plugin_sdk::plugin!(crate::Journal);
+refmd_sdk::plugin!(crate::Journal);
 
 /// The view of each journal shown, keyed by unique `instance_key`.
 #[derive(Default)]
@@ -1037,7 +1037,7 @@ fn parse_embed_state(source: &str) -> State {
 impl Plugin for Journal {
     fn handle(&mut self, method: &str, params: Value) -> Result<Value, Error> {
         let view_name = params["view"].as_str().unwrap_or_default();
-        let instance_key = refmd_plugin_sdk::view_key(&params);
+        let instance_key = refmd_sdk::view_key(&params);
         let document = text_of(&params["document"]);
         match method {
             "plugin.activate" => {

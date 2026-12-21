@@ -26,14 +26,14 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use refmd_plugin_sdk::{Error, Plugin, call};
+use refmd_sdk::{Error, Plugin, call};
 use serde_json::{Value, json};
 
-refmd_plugin_sdk::manifest!(
+refmd_sdk::manifest!(
     r#"{"id":"org.example.sample","name":{"en":"Sample","ja":"サンプル"},"version":"0.1.0","publisher":"RefMD","description":"Exercises every kind of contribution.","format":1,"capabilities":["documents:read","documents:write","network:user","credentials","notifications"],"contributes":{"commands":[{"id":"greet","title":{"en":"Insert greeting","ja":"あいさつを挿入"}},{"id":"fetch","title":{"en":"Fetch address","ja":"アドレスを取得"}},{"id":"secret","title":{"en":"Keep a secret","ja":"秘密を保存"}},{"id":"busy","title":{"en":"Run forever","ja":"終わらない処理"}},{"id":"clock","title":{"en":"Ask the time","ja":"時刻を尋ねる"}},{"id":"board","title":{"en":"Show board","ja":"ボードを表示"}},{"id":"open-dashboard","title":{"en":"Open the dashboard","ja":"ダッシュボードを開く（コマンド）"},"icon":"list-tree","ribbon":true},{"id":"stamp","title":{"en":"Stamp","ja":"スタンプ"},"menus":["file","document","editor"]},{"id":"mark-folder","title":{"en":"Mark folder","ja":"フォルダに印"},"menus":["folder"]}],"views":[{"id":"dashboard","title":{"en":"Dashboard","ja":"ダッシュボード"},"icon":"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><rect x='3' y='3' width='8' height='8' rx='1' fill='currentColor'/><rect x='13' y='13' width='8' height='8' rx='1' fill='currentColor'/></svg>"},{"id":"notes","title":{"en":"Sample notes","ja":"サンプルのメモ"},"icon":"tags","place":"sidebar"}],"events":["document.opened","document.saved","documents.changed"],"document_types":[{"id":"counter","name":{"en":"Counter","ja":"カウンター"},"extension":"counter"}],"editor":{"panes":[{"id":"outline","title":{"en":"Outline","ja":"見出し"}}],"decorations":true,"insertions":true},"processing":[{"id":"shout","title":{"en":"Shout","ja":"大文字にする"}},{"id":"import-csv","kind":"import","extensions":["csv"]},{"id":"export-txt","kind":"export","extension":"txt"}],"tasks":[{"id":"tick","interval_minutes":1}]}}"#
 );
 
-refmd_plugin_sdk::templates! {
+refmd_sdk::templates! {
     "board" => include_str!("../templates/board.html"),
     "counter" => include_str!("../templates/counter.html"),
     "dashboard" => include_str!("../templates/dashboard.html"),
@@ -41,9 +41,9 @@ refmd_plugin_sdk::templates! {
     "notes" => include_str!("../templates/notes.html"),
 }
 
-refmd_plugin_sdk::style!(include_str!("../style.css"));
+refmd_sdk::style!(include_str!("../style.css"));
 
-refmd_plugin_sdk::plugin!(crate::Sample);
+refmd_sdk::plugin!(crate::Sample);
 
 /// A card of the board: identifier, title, and whether it is done.
 type Card = (String, String, bool);

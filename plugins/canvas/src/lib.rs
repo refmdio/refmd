@@ -8,26 +8,26 @@ pub mod board;
 use std::collections::HashMap;
 
 use base64ct::{Base64, Encoding as _};
-use refmd_plugin_sdk::host::{self, CreateDocument, DocumentQuery, OpenTarget};
-use refmd_plugin_sdk::{Error, Plugin};
+use refmd_sdk::host::{self, CreateDocument, DocumentQuery, OpenTarget};
+use refmd_sdk::{Error, Plugin};
 use serde_json::{Value, json};
 
 use board::CanvasDoc;
 
-refmd_plugin_sdk::manifest!(include_str!("../manifest.json"));
+refmd_sdk::manifest!(include_str!("../manifest.json"));
 
-refmd_plugin_sdk::locales! {
+refmd_sdk::locales! {
     "en" => include_str!("../locales/en.json"),
     "ja" => include_str!("../locales/ja.json"),
 }
 
-refmd_plugin_sdk::templates! {
+refmd_sdk::templates! {
     "canvas" => include_str!("../templates/canvas.html"),
 }
 
-refmd_plugin_sdk::style!(include_str!("../style.css"));
+refmd_sdk::style!(include_str!("../style.css"));
 
-refmd_plugin_sdk::plugin!(crate::CanvasPlugin);
+refmd_sdk::plugin!(crate::CanvasPlugin);
 
 const MAX_UNDO: usize = 50;
 const MIN_ZOOM: f64 = 0.25;
@@ -229,7 +229,7 @@ impl ViewState {
 
     fn save(&self) {
         if self.editable && !self.document.is_empty() {
-            let _ = refmd_plugin_sdk::save_document_if_changed(
+            let _ = refmd_sdk::save_document_if_changed(
                 &self.document,
                 &self.board.to_document(),
             );
@@ -688,7 +688,7 @@ fn svg_polyline(pts: &[Value], map: impl Fn(f64, f64) -> (f64, f64)) -> Option<S
 }
 
 fn excerpt(markdown: &str) -> String {
-    let body = refmd_plugin_sdk::split_frontmatter(markdown)
+    let body = refmd_sdk::split_frontmatter(markdown)
         .body
         .trim_start();
     body.chars().take(600).collect()
@@ -711,7 +711,7 @@ impl Plugin for CanvasPlugin {
         if let Some(language) = params["language"].as_str() {
             self.language = language.to_owned();
         }
-        let key = refmd_plugin_sdk::view_key(&params);
+        let key = refmd_sdk::view_key(&params);
         match method {
             "plugin.activate" | "plugin.deactivate" | "event" => Ok(Value::Null),
             "command.run" if params["command"] == "new-canvas" => {

@@ -1,4 +1,4 @@
-use refmd_plugin_sdk::{Error, Plugin, host};
+use refmd_sdk::{Error, Plugin, host};
 use serde_json::{Value, json};
 
 #[derive(Default)]
@@ -8,7 +8,7 @@ impl Plugin for MyPlugin {
     fn handle(&mut self, method: &str, params: Value) -> Result<Value, Error> {
         match method {
             "plugin.activate" => {
-                refmd_plugin_sdk::log!("Rust Micro-WASI plugin activated!");
+                refmd_sdk::log!("Rust Micro-WASI plugin activated!");
                 Ok(Value::Null)
             }
             "command.run" => {
@@ -21,9 +21,9 @@ impl Plugin for MyPlugin {
     }
 }
 
-refmd_plugin_sdk::manifest!(include_str!("../manifest.json"));
-refmd_plugin_sdk::locales! {
+refmd_sdk::manifest!(include_str!("../manifest.json"));
+refmd_sdk::locales! {
     "en" => include_str!("../locales/en.json"),
     "ja" => include_str!("../locales/ja.json"),
 }
-refmd_plugin_sdk::plugin!(crate::MyPlugin);
+refmd_sdk::plugin!(crate::MyPlugin);

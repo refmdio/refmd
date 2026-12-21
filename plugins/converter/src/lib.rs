@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::io;
 
 use base64ct::{Base64, Encoding as _};
-use refmd_plugin_sdk::{Error, Plugin};
+use refmd_sdk::{Error, Plugin};
 use serde_json::{Value, json};
 use weavon::charts::{ChartOptions, expand_charts};
 use weavon::diagrams::{DiagramOptions, DiagramOutput, expand_diagrams};
@@ -52,7 +52,7 @@ impl Plugin for Converter {
         };
         if let Err(err) = &result {
             let processor = params["processor"].as_str().unwrap_or("-");
-            refmd_plugin_sdk::log!(
+            refmd_sdk::log!(
                 "[converter] {method} ({processor}) failed ({}): {}",
                 err.code,
                 err.message
@@ -1163,13 +1163,13 @@ fn extract_error(data: &[u8]) -> String {
         .unwrap_or_else(|| String::from_utf8_lossy(data).into_owned())
 }
 
-refmd_plugin_sdk::manifest!(include_str!("../manifest.json"));
+refmd_sdk::manifest!(include_str!("../manifest.json"));
 
-refmd_plugin_sdk::locales! {
+refmd_sdk::locales! {
     "en" => include_str!("../locales/en.json"),
     "ja" => include_str!("../locales/ja.json"),
 }
-refmd_plugin_sdk::plugin!(crate::Converter);
+refmd_sdk::plugin!(crate::Converter);
 
 #[cfg(test)]
 mod tests {

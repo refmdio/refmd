@@ -4,28 +4,41 @@
 //! `refmd_dealloc`, and `refmd_handle` when compiling for `wasm32-wasi`.
 
 const std = @import("std");
+const builtin = @import("builtin");
 
-pub const allocator = std.heap.wasm_allocator;
+const is_wasm = builtin.target.cpu.arch.isWasm();
 
-extern "refmd" fn call(ptr: u32, len: u32) u64;
+pub const allocator: std.mem.Allocator = if (is_wasm)
+    std.heap.wasm_allocator
+else
+    std.heap.page_allocator;
 
-const Ciovec = extern struct {
-    buf: [*]const u8,
-    len: usize,
+/// Optional host call hook used in native `zig build test` runs.
+pub var test_host_fn: ?*const fn (payload: []const u8) []u8 = null;
+
+const WasmImports = struct {
+    extern "refmd" fn call(ptr: u32, len: u32) u64;
+
+    const Ciovec = extern struct {
+        buf: [*]const u8,
+        len: usize,
+    };
+
+    extern "wasi_snapshot_preview1" fn fd_write(
+        fd: u32,
+        iovs: [*]const Ciovec,
+        iovs_len: usize,
+        nwritten: *usize,
+    ) u32;
 };
-
-extern "wasi_snapshot_preview1" fn fd_write(
-    fd: u32,
-    iovs: [*]const Ciovec,
-    iovs_len: usize,
-    nwritten: *usize,
-) u32;
 
 /// Writes a diagnostic message to Micro-WASI stderr (captured in Settings -> Plugins).
 pub fn log(msg: []const u8) void {
-    const iov = [1]Ciovec{.{ .buf = msg.ptr, .len = msg.len }};
-    var written: usize = 0;
-    _ = fd_write(2, &iov, 1, &written);
+    if (is_wasm) {
+        const iov = [1]WasmImports.Ciovec{.{ .buf = msg.ptr, .len = msg.len }};
+        var written: usize = 0;
+        _ = WasmImports.fd_write(2, &iov, 1, &written);
+    }
 }
 
 /// Allocates `size` bytes inside linear memory for the RefMD host ABI.
@@ -54,11 +67,17 @@ pub fn returnJson(json_bytes: []const u8) u64 {
 /// Invokes a RefMD host call (`refmd.call`) and returns the newly allocated reply slice.
 /// Caller owns the returned slice and must free it with `allocator.free`.
 pub fn hostCall(payload: []const u8) ![]u8 {
+    if (!is_wasm) {
+        if (test_host_fn) |hook| {
+            return hook(payload);
+        }
+        return allocator.dupe(u8, "{\"error\":{\"code\":\"failed\",\"message\":\"no host outside wasm\"}}");
+    }
     const req_ptr = alloc(@intCast(payload.len));
     if (req_ptr == 0) return error.OutOfMemory;
     const dst: [*]u8 = @ptrFromInt(req_ptr);
     @memcpy(dst[0..payload.len], payload);
-    const packed_reply = call(req_ptr, @intCast(payload.len));
+    const packed_reply = WasmImports.call(req_ptr, @intCast(payload.len));
     dealloc(req_ptr, @intCast(payload.len));
     const reply_ptr: u32 = @truncate(packed_reply >> 32);
     const reply_len: u32 = @truncate(packed_reply);
@@ -72,4 +91,216 @@ pub fn requestSlice(ptr: u32, len: u32) []const u8 {
     if (ptr == 0 or len == 0) return &[_]u8{};
     const raw: [*]const u8 = @ptrFromInt(ptr);
     return raw[0..len];
+}
+
+/// Builds `{"method":"<method>","params":<params_json>}` and invokes `hostCall`.
+pub fn callMethod(method: []const u8, params_json: []const u8) ![]u8 {
+    const payload = try std.fmt.allocPrint(
+        allocator,
+        "{{\"method\":\"{s}\",\"params\":{s}}}",
+        .{ method, params_json },
+    );
+    defer allocator.free(payload);
+    return hostCall(payload);
+}
+
+// ============================================================================
+// Typed / Named Host API wrappers (all 34 methods from sdk/host-api.json)
+// ============================================================================
+
+pub fn timeNow() ![]u8 {
+    return callMethod("time.now", "{}");
+}
+
+pub fn timeOffset() ![]u8 {
+    return callMethod("time.offset", "{}");
+}
+
+pub fn documentsList(params_json: []const u8) ![]u8 {
+    return callMethod("documents.list", params_json);
+}
+
+pub fn documentsQuery(params_json: []const u8) ![]u8 {
+    return callMethod("documents.query", params_json);
+}
+
+pub fn documentGet(params_json: []const u8) ![]u8 {
+    return callMethod("document.get", params_json);
+}
+
+pub fn documentCreate(params_json: []const u8) ![]u8 {
+    return callMethod("document.create", params_json);
+}
+
+pub fn documentEdit(params_json: []const u8) ![]u8 {
+    return callMethod("document.edit", params_json);
+}
+
+pub fn documentRename(params_json: []const u8) ![]u8 {
+    return callMethod("document.rename", params_json);
+}
+
+pub fn documentMove(params_json: []const u8) ![]u8 {
+    return callMethod("document.move", params_json);
+}
+
+pub fn documentDelete(params_json: []const u8) ![]u8 {
+    return callMethod("document.delete", params_json);
+}
+
+pub fn search(params_json: []const u8) ![]u8 {
+    return callMethod("search", params_json);
+}
+
+pub fn foldersList(params_json: []const u8) ![]u8 {
+    return callMethod("folders.list", params_json);
+}
+
+pub fn folderCreate(params_json: []const u8) ![]u8 {
+    return callMethod("folder.create", params_json);
+}
+
+pub fn folderRename(params_json: []const u8) ![]u8 {
+    return callMethod("folder.rename", params_json);
+}
+
+pub fn folderMove(params_json: []const u8) ![]u8 {
+    return callMethod("folder.move", params_json);
+}
+
+pub fn folderDelete(params_json: []const u8) ![]u8 {
+    return callMethod("folder.delete", params_json);
+}
+
+pub fn attachmentsList(params_json: []const u8) ![]u8 {
+    return callMethod("attachments.list", params_json);
+}
+
+pub fn attachmentGet(params_json: []const u8) ![]u8 {
+    return callMethod("attachment.get", params_json);
+}
+
+pub fn attachmentCreate(params_json: []const u8) ![]u8 {
+    return callMethod("attachment.create", params_json);
+}
+
+pub fn attachmentDelete(params_json: []const u8) ![]u8 {
+    return callMethod("attachment.delete", params_json);
+}
+
+pub fn dataGet(params_json: []const u8) ![]u8 {
+    return callMethod("data.get", params_json);
+}
+
+pub fn dataSet(params_json: []const u8) ![]u8 {
+    return callMethod("data.set", params_json);
+}
+
+pub fn credentialGet(params_json: []const u8) ![]u8 {
+    return callMethod("credentials.get", params_json);
+}
+
+pub fn credentialSet(params_json: []const u8) ![]u8 {
+    return callMethod("credentials.set", params_json);
+}
+
+pub fn fetch(params_json: []const u8) ![]u8 {
+    return callMethod("network.fetch", params_json);
+}
+
+pub fn settingsGet() ![]u8 {
+    return callMethod("settings.get", "{}");
+}
+
+pub fn settingsSet(params_json: []const u8) ![]u8 {
+    return callMethod("settings.set", params_json);
+}
+
+pub fn workspaceOpen(params_json: []const u8) ![]u8 {
+    return callMethod("workspace.open", params_json);
+}
+
+pub fn workspaceTabs() ![]u8 {
+    return callMethod("workspace.tabs", "{}");
+}
+
+pub fn commandsList() ![]u8 {
+    return callMethod("commands.list", "{}");
+}
+
+pub fn commandsRun(params_json: []const u8) ![]u8 {
+    return callMethod("commands.run", params_json);
+}
+
+pub fn viewUpdate(params_json: []const u8) ![]u8 {
+    return callMethod("view.update", params_json);
+}
+
+pub fn notify(params_json: []const u8) ![]u8 {
+    return callMethod("notify", params_json);
+}
+
+pub fn progressSet(params_json: []const u8) ![]u8 {
+    return callMethod("progress.set", params_json);
+}
+
+pub fn progressClear() ![]u8 {
+    return progressSet("{\"label\":\"\",\"current\":null,\"total\":null}");
+}
+
+test "all 34 host API wrappers build valid JSON envelopes" {
+    const State = struct {
+        var count: usize = 0;
+        fn mock(payload: []const u8) []u8 {
+            count += 1;
+            return allocator.dupe(u8, payload) catch unreachable;
+        }
+    };
+    State.count = 0;
+    test_host_fn = &State.mock;
+    defer test_host_fn = null;
+
+    const replies = [_][]u8{
+        try timeNow(),
+        try timeOffset(),
+        try documentsList("{}"),
+        try documentsQuery("{}"),
+        try documentGet("{\"document\":\"d1\"}"),
+        try documentCreate("{\"workspace\":\"w1\",\"title\":\"T\"}"),
+        try documentEdit("{\"document\":\"d1\",\"text\":\"hi\"}"),
+        try documentRename("{\"document\":\"d1\",\"title\":\"T2\"}"),
+        try documentMove("{\"document\":\"d1\",\"parent\":null}"),
+        try documentDelete("{\"document\":\"d1\"}"),
+        try search("{\"query\":\"q\"}"),
+        try foldersList("{}"),
+        try folderCreate("{\"workspace\":\"w1\",\"title\":\"F\"}"),
+        try folderRename("{\"folder\":\"f1\",\"title\":\"F2\"}"),
+        try folderMove("{\"folder\":\"f1\",\"parent\":null}"),
+        try folderDelete("{\"folder\":\"f1\"}"),
+        try attachmentsList("{\"document\":\"d1\"}"),
+        try attachmentGet("{\"attachment\":\"a1\"}"),
+        try attachmentCreate("{\"document\":\"d1\",\"name\":\"a.png\",\"type\":\"image/png\",\"content\":\"AA==\"}"),
+        try attachmentDelete("{\"attachment\":\"a1\"}"),
+        try dataGet("{\"place\":{\"workspace\":\"w1\"}}"),
+        try dataSet("{\"place\":{\"workspace\":\"w1\"},\"value\":1}"),
+        try credentialGet("{\"name\":\"tok\"}"),
+        try credentialSet("{\"name\":\"tok\",\"value\":\"s\"}"),
+        try fetch("{\"url\":\"https://example.com\"}"),
+        try settingsGet(),
+        try settingsSet("{\"value\":{}}"),
+        try workspaceOpen("{\"document\":\"d1\"}"),
+        try workspaceTabs(),
+        try commandsList(),
+        try commandsRun("{\"command\":\"new_tab\"}"),
+        try viewUpdate("{\"instance\":\"v1\",\"updates\":[]}"),
+        try notify("{\"title\":\"Hi\",\"body\":\"\"}"),
+        try progressSet("{\"label\":\"Sync\",\"current\":1,\"total\":2}"),
+    };
+    defer for (replies) |r| allocator.free(r);
+
+    try std.testing.expectEqual(@as(usize, 34), State.count);
+    for (replies) |r| {
+        try std.testing.expect(std.mem.indexOf(u8, r, "\"method\":\"") != null);
+        try std.testing.expect(std.mem.indexOf(u8, r, "\"params\":") != null);
+    }
 }

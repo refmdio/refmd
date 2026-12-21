@@ -11,7 +11,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 base64ct.workspace = true
-refmd-plugin-sdk = { path = "../../sdk/rust" }
+refmd-sdk = { path = "../../sdk/rust" }
 serde_json.workspace = true
 weavon = { version = "0.3.0", default-features = false, features = ["all-formats"] }
 weavon-ast = "0.3.0"

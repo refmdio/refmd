@@ -5,7 +5,7 @@
 //! TypeScript/JavaScript into `dist/bundle.js` (e.g., via `esbuild`) and pack
 //! `manifest.json`, `locales/`, and `dist/bundle.js` (as the `refmd-script`
 //! custom section) into a single `.wasm` using `refmd plugin pack --script` or
-//! `@refmdio/plugin-sdk`'s `refmd-pack`.
+//! `@refmdio/sdk`'s `refmd-pack`.
 //!
 //! At runtime (both Desktop Wasmtime and Web Worker), the runtime loads the
 //! plugin's own verified `refmd-script` source via the `runtime.script` host
@@ -17,7 +17,7 @@ use boa_engine::property::Attribute;
 use boa_engine::{
     Context, JsArgs, JsNativeError, JsResult, JsString, JsValue, NativeFunction, Source, js_string,
 };
-use refmd_plugin_sdk::{Error, Plugin, call};
+use refmd_sdk::{Error, Plugin, call};
 use serde_json::{Value, json};
 
 #[derive(Default)]
@@ -180,4 +180,4 @@ fn js_console_error(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsR
     Ok(JsValue::undefined())
 }
 
-refmd_plugin_sdk::plugin!(crate::JsRuntime);
+refmd_sdk::plugin!(crate::JsRuntime);

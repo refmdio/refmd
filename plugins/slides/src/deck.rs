@@ -131,7 +131,7 @@ pub fn slide_for_offset(deck: &Deck, cursor: usize) -> usize {
 }
 
 fn split_front_matter(source: &str) -> (usize, Option<&str>) {
-    let split = refmd_plugin_sdk::split_frontmatter(source);
+    let split = refmd_sdk::split_frontmatter(source);
     if split.frontmatter.is_some() {
         (split.body_offset, split.frontmatter)
     } else {
