@@ -17,7 +17,7 @@ defmodule Refmd.Accounts.Dbsc do
   alias Refmd.Repo
 
   @cookie_salt "dbsc_bound_cookie"
-  @cookie_max_age 600
+  @cookie_max_age 1800
   @reg_challenge_ttl 600
   @refresh_challenge_ttl 300
   @allowed_algs ~w(ES384 ES256 RS256)

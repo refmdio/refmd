@@ -199,8 +199,18 @@ async fn send_with_bearer(
 }
 
 /// Obtains a socket token with the session cookie of the page's origin.
+///
+/// Retries once after a brief delay on `SignedOut` (401/403) so an in-flight
+/// browser DBSC cookie refresh or rolling server restart does not spuriously
+/// sign out a live tab.
 pub async fn socket_token() -> Result<SocketToken, TokenError> {
-    let reply = request("POST", "/api/socket-token", None).await?;
+    let reply = match request("POST", "/api/socket-token", None).await {
+        Err(TokenError::SignedOut) => {
+            gloo_timers::future::TimeoutFuture::new(500).await;
+            request("POST", "/api/socket-token", None).await?
+        }
+        other => other?,
+    };
     let status = reply.status;
     let json = reply
         .json()
