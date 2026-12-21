@@ -435,6 +435,7 @@ impl<B: Hooks> Workbench<B> {
     pub(crate) fn render_frame(
         &self,
         main: AnyElement,
+        safe_bottom: Pixels,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -443,9 +444,11 @@ impl<B: Hooks> Workbench<B> {
             .flex_1()
             .min_h_0()
             .w_full()
-            .when(ribbon_shown(cx), |this| this.child(self.render_ribbon(cx)))
+            .when(ribbon_shown(cx), |this| {
+                this.child(self.render_ribbon(safe_bottom, cx))
+            })
             .when(self.shell.left_open, |this| {
-                this.child(self.render_left_sidebar(window, cx))
+                this.child(self.render_left_sidebar(safe_bottom, window, cx))
             })
             .child(
                 v_flex()
@@ -465,7 +468,7 @@ impl<B: Hooks> Workbench<B> {
             .when_some(self.render_uploading_indicator(cx), |this, badge| {
                 this.child(badge)
             })
-            .child(self.render_status(cx))
+            .child(self.render_status(safe_bottom, cx))
             .into_any_element()
     }
 
@@ -743,7 +746,7 @@ impl<B: Hooks> Workbench<B> {
     /// The ribbon: a narrow bar at the window's left edge with the left
     /// sidebar's toggle at its top and commands under it, which the
     /// appearance settings, or its own menu, hide.
-    fn render_ribbon(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_ribbon(&self, safe_bottom: Pixels, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let action = |id: &'static str, icon: Lucide, command: Command, cx: &mut Context<Self>| {
             ribbon_button(
@@ -888,7 +891,8 @@ impl<B: Hooks> Workbench<B> {
                     .flex_1()
                     .justify_between()
                     .items_center()
-                    .py_2()
+                    .pt_2()
+                    .pb(px(8.) + safe_bottom)
                     .child(
                         div()
                             .absolute()
@@ -1077,8 +1081,13 @@ impl<B: Hooks> Workbench<B> {
         self.left_sidebar(true, inset_top, inset_bottom, window, cx)
     }
 
-    fn render_left_sidebar(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        self.left_sidebar(false, px(0.), px(0.), window, cx)
+    fn render_left_sidebar(
+        &self,
+        safe_bottom: Pixels,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        self.left_sidebar(false, px(0.), safe_bottom, window, cx)
     }
 
     fn left_sidebar(
@@ -1191,7 +1200,9 @@ impl<B: Hooks> Workbench<B> {
             .children(header)
             .child(div().flex_1().min_h_0().child(body))
             .children(mobile_pill)
-            .when(!full, |this| this.child(self.render_workspace_profile(cx)));
+            .when(!full, |this| {
+                this.child(self.render_workspace_profile(inset_bottom, cx))
+            });
         // A theme's image is drawn behind the sidebar (themes section 7).
         match area_layer(&chain(&["window", "sidebar"]), window, cx) {
             Some(layer) => div()
@@ -1207,7 +1218,7 @@ impl<B: Hooks> Workbench<B> {
 
     /// The status bar in the window's bottom corner: the active document's
     /// words and characters, and the connection's state.
-    pub(crate) fn render_status(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn render_status(&self, safe_bottom: Pixels, cx: &mut Context<Self>) -> AnyElement {
         let (icon, text) = match &self.status {
             Status::Connecting => (IconName::LoaderCircle, tr("status.connecting").to_string()),
             Status::Online => (IconName::CircleCheck, tr("status.synced").to_string()),
@@ -1281,7 +1292,8 @@ impl<B: Hooks> Workbench<B> {
             .gap_2()
             .pl_2()
             .pr_2()
-            .py_1()
+            .pt_1()
+            .pb(px(4.) + safe_bottom)
             .items_center()
             .rounded_tl(rems(0.5))
             .border_t_1()

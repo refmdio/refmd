@@ -144,9 +144,9 @@ impl<B: Hooks> Render for Workbench<B> {
             .size_full()
             .when(!narrow, |this| {
                 this.pt(inset_top)
-                    .pb(inset_bottom)
                     .pl(inset_left)
                     .pr(inset_right)
+                    .when(keyboard_open, |this| this.pb(inset_bottom))
             })
             .when(narrow, |this| {
                 this.pl(inset_left)
@@ -167,7 +167,8 @@ impl<B: Hooks> Render for Workbench<B> {
             return element.child(fullscreen);
         }
         if !narrow {
-            return element.child(self.render_frame(main, window, cx));
+            let safe_bottom = if keyboard_open { px(0.) } else { inset_bottom };
+            return element.child(self.render_frame(main, safe_bottom, window, cx));
         }
         element.child(self.render_mobile_shell(
             main,

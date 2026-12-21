@@ -935,7 +935,11 @@ impl<B: Hooks> Workbench<B> {
 
     /// The foot of the left sidebar: the workspace switcher, with the
     /// workspace's commands in its menu, and the settings.
-    pub(super) fn render_workspace_profile(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_workspace_profile(
+        &self,
+        inset_bottom: Pixels,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let this = cx.entity().downgrade();
         let name = self
             .workspace
@@ -1051,7 +1055,9 @@ impl<B: Hooks> Workbench<B> {
             .id("workspace-profile")
             .flex_none()
             .min_h(rems(2.625))
-            .p_2()
+            .pt_2()
+            .px_2()
+            .pb(px(8.) + inset_bottom)
             .gap_1()
             .items_center()
             .border_t_1()
