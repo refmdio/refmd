@@ -89,21 +89,108 @@ char *refmd_call(const char *request_json, size_t *out_len);
 char *refmd_call_method(const char *method, const char *params_json, size_t *out_len);
 void refmd_log(const char *message);
 
-/* Convenience wrappers */
+/* Convenience wrappers covering all 34 host API methods */
 static inline char *refmd_time_now(size_t *out_len) {
     return refmd_call_method(REFMD_METHOD_TIME_NOW, "{}", out_len);
 }
 static inline char *refmd_time_offset(size_t *out_len) {
     return refmd_call_method(REFMD_METHOD_TIME_OFFSET, "{}", out_len);
 }
+static inline char *refmd_documents_list(const char *params_json, size_t *out_len) {
+    return refmd_call_method(REFMD_METHOD_DOCUMENTS_LIST, params_json, out_len);
+}
+static inline char *refmd_documents_query(const char *params_json, size_t *out_len) {
+    return refmd_call_method(REFMD_METHOD_DOCUMENTS_QUERY, params_json, out_len);
+}
+static inline char *refmd_document_get(const char *params_json, size_t *out_len) {
+    return refmd_call_method(REFMD_METHOD_DOCUMENT_GET, params_json, out_len);
+}
+static inline char *refmd_document_create(const char *params_json, size_t *out_len) {
+    return refmd_call_method(REFMD_METHOD_DOCUMENT_CREATE, params_json, out_len);
+}
+static inline char *refmd_document_edit(const char *params_json, size_t *out_len) {
+    return refmd_call_method(REFMD_METHOD_DOCUMENT_EDIT, params_json, out_len);
+}
+static inline char *refmd_document_rename(const char *params_json, size_t *out_len) {
+    return refmd_call_method(REFMD_METHOD_DOCUMENT_RENAME, params_json, out_len);
+}
+static inline char *refmd_document_move(const char *params_json, size_t *out_len) {
+    return refmd_call_method(REFMD_METHOD_DOCUMENT_MOVE, params_json, out_len);
+}
+static inline char *refmd_document_delete(const char *params_json, size_t *out_len) {
+    return refmd_call_method(REFMD_METHOD_DOCUMENT_DELETE, params_json, out_len);
+}
+static inline char *refmd_search(const char *params_json, size_t *out_len) {
+    return refmd_call_method(REFMD_METHOD_SEARCH, params_json, out_len);
+}
+static inline char *refmd_folders_list(const char *params_json, size_t *out_len) {
+    return refmd_call_method(REFMD_METHOD_FOLDERS_LIST, params_json, out_len);
+}
+static inline char *refmd_folder_create(const char *params_json, size_t *out_len) {
+    return refmd_call_method(REFMD_METHOD_FOLDER_CREATE, params_json, out_len);
+}
+static inline char *refmd_folder_rename(const char *params_json, size_t *out_len) {
+    return refmd_call_method(REFMD_METHOD_FOLDER_RENAME, params_json, out_len);
+}
+static inline char *refmd_folder_move(const char *params_json, size_t *out_len) {
+    return refmd_call_method(REFMD_METHOD_FOLDER_MOVE, params_json, out_len);
+}
+static inline char *refmd_folder_delete(const char *params_json, size_t *out_len) {
+    return refmd_call_method(REFMD_METHOD_FOLDER_DELETE, params_json, out_len);
+}
+static inline char *refmd_attachments_list(const char *params_json, size_t *out_len) {
+    return refmd_call_method(REFMD_METHOD_ATTACHMENTS_LIST, params_json, out_len);
+}
+static inline char *refmd_attachment_get(const char *params_json, size_t *out_len) {
+    return refmd_call_method(REFMD_METHOD_ATTACHMENT_GET, params_json, out_len);
+}
+static inline char *refmd_attachment_create(const char *params_json, size_t *out_len) {
+    return refmd_call_method(REFMD_METHOD_ATTACHMENT_CREATE, params_json, out_len);
+}
+static inline char *refmd_attachment_delete(const char *params_json, size_t *out_len) {
+    return refmd_call_method(REFMD_METHOD_ATTACHMENT_DELETE, params_json, out_len);
+}
+static inline char *refmd_data_get(const char *params_json, size_t *out_len) {
+    return refmd_call_method(REFMD_METHOD_DATA_GET, params_json, out_len);
+}
+static inline char *refmd_data_set(const char *params_json, size_t *out_len) {
+    return refmd_call_method(REFMD_METHOD_DATA_SET, params_json, out_len);
+}
+static inline char *refmd_credentials_get(const char *params_json, size_t *out_len) {
+    return refmd_call_method(REFMD_METHOD_CREDENTIALS_GET, params_json, out_len);
+}
+static inline char *refmd_credentials_set(const char *params_json, size_t *out_len) {
+    return refmd_call_method(REFMD_METHOD_CREDENTIALS_SET, params_json, out_len);
+}
+static inline char *refmd_network_fetch(const char *params_json, size_t *out_len) {
+    return refmd_call_method(REFMD_METHOD_NETWORK_FETCH, params_json, out_len);
+}
 static inline char *refmd_settings_get(size_t *out_len) {
     return refmd_call_method(REFMD_METHOD_SETTINGS_GET, "{}", out_len);
+}
+static inline char *refmd_settings_set(const char *params_json, size_t *out_len) {
+    return refmd_call_method(REFMD_METHOD_SETTINGS_SET, params_json, out_len);
+}
+static inline char *refmd_workspace_open(const char *params_json, size_t *out_len) {
+    return refmd_call_method(REFMD_METHOD_WORKSPACE_OPEN, params_json, out_len);
 }
 static inline char *refmd_workspace_tabs(size_t *out_len) {
     return refmd_call_method(REFMD_METHOD_WORKSPACE_TABS, "{}", out_len);
 }
 static inline char *refmd_commands_list(size_t *out_len) {
     return refmd_call_method(REFMD_METHOD_COMMANDS_LIST, "{}", out_len);
+}
+static inline char *refmd_commands_run(const char *params_json, size_t *out_len) {
+    return refmd_call_method(REFMD_METHOD_COMMANDS_RUN, params_json, out_len);
+}
+static inline char *refmd_view_update(const char *params_json, size_t *out_len) {
+    return refmd_call_method(REFMD_METHOD_VIEW_UPDATE, params_json, out_len);
+}
+static inline char *refmd_notify(const char *params_json, size_t *out_len) {
+    return refmd_call_method(REFMD_METHOD_NOTIFY, params_json, out_len);
+}
+static inline char *refmd_progress_set(const char *params_json, size_t *out_len) {
+    return refmd_call_method(REFMD_METHOD_PROGRESS_SET, params_json, out_len);
 }
 static inline char *refmd_progress_clear(size_t *out_len) {
     return refmd_call_method(

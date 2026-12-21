@@ -36,14 +36,12 @@ pub fn reset_arena() -> Unit {
 }
 
 /// Allocate `size` bytes from the linear-memory scratch arena for host FFI.
-/// Returns `0` if `size <= 0` or `size` exceeds the total scratch arena capacity.
+/// Returns `0` if `size <= 0` or the scratch arena does not have enough
+/// remaining space (call `reset_arena` at each request boundary).
 pub fn alloc(size : Int) -> Int {
   let aligned = (size + 7) & -8
-  if size <= 0 || aligned > arena_end - arena_start {
+  if size <= 0 || arena_head.val + aligned > arena_end {
     return 0
-  }
-  if arena_head.val + aligned > arena_end {
-    arena_head.val = arena_start
   }
   let ptr = arena_head.val
   arena_head.val = ptr + aligned
@@ -175,7 +173,8 @@ fn hex_digit(n : Int) -> Char {
 pub fn json_escape(text : String) -> String {
   let buf = StringBuilder::new()
   let n = text.length()
-  for i = 0; i < n; i = i + 1 {
+  let mut i = 0
+  while i < n {
     let cu = text.code_unit_at(i).to_int()
     if cu == 34 {
       buf.write_string("\\\"")
@@ -195,9 +194,30 @@ pub fn json_escape(text : String) -> String {
       buf.write_string("\\u00")
       buf.write_char(hex_digit(cu >> 4))
       buf.write_char(hex_digit(cu))
+    } else if cu >= 0xd800 && cu <= 0xdbff && i + 1 < n {
+      let lo = text.code_unit_at(i + 1).to_int()
+      if lo >= 0xdc00 && lo <= 0xdfff {
+        let cp = 0x10000 + ((cu - 0xd800) << 10) + (lo - 0xdc00)
+        buf.write_char(Int::unsafe_to_char(cp))
+        i = i + 2
+        continue
+      } else {
+        buf.write_string("\\u")
+        buf.write_char(hex_digit(cu >> 12))
+        buf.write_char(hex_digit(cu >> 8))
+        buf.write_char(hex_digit(cu >> 4))
+        buf.write_char(hex_digit(cu))
+      }
+    } else if cu >= 0xd800 && cu <= 0xdfff {
+      buf.write_string("\\u")
+      buf.write_char(hex_digit(cu >> 12))
+      buf.write_char(hex_digit(cu >> 8))
+      buf.write_char(hex_digit(cu >> 4))
+      buf.write_char(hex_digit(cu))
     } else {
       buf.write_char(Int::unsafe_to_char(cu))
     }
+    i = i + 1
   }
   buf.to_string()
 }

@@ -43,3 +43,43 @@ export function hostCall(jsonPayload: string): string {
   refmdDealloc(rPtr, rLen);
   return reply;
 }
+
+export function hostCallMethod(method: string, paramsJson: string = "{}"): string {
+  return hostCall(`{"method":"${method}","params":${paramsJson}}`);
+}
+
+// 34 canonical host API wrappers (kept in parity with sdk/host-api.json).
+export function hostTimeNow(): string { return hostCallMethod("time.now"); }
+export function hostTimeOffset(): string { return hostCallMethod("time.offset"); }
+export function hostDocumentsList(paramsJson: string = "{}"): string { return hostCallMethod("documents.list", paramsJson); }
+export function hostDocumentsQuery(paramsJson: string = "{}"): string { return hostCallMethod("documents.query", paramsJson); }
+export function hostDocumentGet(paramsJson: string): string { return hostCallMethod("document.get", paramsJson); }
+export function hostDocumentCreate(paramsJson: string): string { return hostCallMethod("document.create", paramsJson); }
+export function hostDocumentEdit(paramsJson: string): string { return hostCallMethod("document.edit", paramsJson); }
+export function hostDocumentRename(paramsJson: string): string { return hostCallMethod("document.rename", paramsJson); }
+export function hostDocumentMove(paramsJson: string): string { return hostCallMethod("document.move", paramsJson); }
+export function hostDocumentDelete(paramsJson: string): string { return hostCallMethod("document.delete", paramsJson); }
+export function hostSearch(paramsJson: string): string { return hostCallMethod("search", paramsJson); }
+export function hostFoldersList(paramsJson: string = "{}"): string { return hostCallMethod("folders.list", paramsJson); }
+export function hostFolderCreate(paramsJson: string): string { return hostCallMethod("folder.create", paramsJson); }
+export function hostFolderRename(paramsJson: string): string { return hostCallMethod("folder.rename", paramsJson); }
+export function hostFolderMove(paramsJson: string): string { return hostCallMethod("folder.move", paramsJson); }
+export function hostFolderDelete(paramsJson: string): string { return hostCallMethod("folder.delete", paramsJson); }
+export function hostAttachmentsList(paramsJson: string): string { return hostCallMethod("attachments.list", paramsJson); }
+export function hostAttachmentGet(paramsJson: string): string { return hostCallMethod("attachment.get", paramsJson); }
+export function hostAttachmentCreate(paramsJson: string): string { return hostCallMethod("attachment.create", paramsJson); }
+export function hostAttachmentDelete(paramsJson: string): string { return hostCallMethod("attachment.delete", paramsJson); }
+export function hostDataGet(paramsJson: string): string { return hostCallMethod("data.get", paramsJson); }
+export function hostDataSet(paramsJson: string): string { return hostCallMethod("data.set", paramsJson); }
+export function hostCredentialsGet(paramsJson: string): string { return hostCallMethod("credentials.get", paramsJson); }
+export function hostCredentialsSet(paramsJson: string): string { return hostCallMethod("credentials.set", paramsJson); }
+export function hostNetworkFetch(paramsJson: string): string { return hostCallMethod("network.fetch", paramsJson); }
+export function hostSettingsGet(): string { return hostCallMethod("settings.get"); }
+export function hostSettingsSet(paramsJson: string): string { return hostCallMethod("settings.set", paramsJson); }
+export function hostWorkspaceOpen(paramsJson: string): string { return hostCallMethod("workspace.open", paramsJson); }
+export function hostWorkspaceTabs(): string { return hostCallMethod("workspace.tabs"); }
+export function hostCommandsList(): string { return hostCallMethod("commands.list"); }
+export function hostCommandsRun(paramsJson: string): string { return hostCallMethod("commands.run", paramsJson); }
+export function hostViewUpdate(paramsJson: string): string { return hostCallMethod("view.update", paramsJson); }
+export function hostNotify(paramsJson: string): string { return hostCallMethod("notify", paramsJson); }
+export function hostProgressSet(paramsJson: string): string { return hostCallMethod("progress.set", paramsJson); }

@@ -15,11 +15,14 @@ defmodule Mix.Tasks.Refmd.SdkParity do
   @targets [
     {"rust", ["sdk/rust/src/host.rs"]},
     {"ts", ["sdk/ts/src/index.ts"]},
+    {"as", ["sdk/ts/assembly/index.ts"]},
     {"go", ["sdk/go/refmd.go", "sdk/go/host.go"]},
     {"zig", ["sdk/zig/src/root.zig"]},
     {"moonbit", ["sdk/moonbit/src/sdk.mbt"]},
     {"c", ["sdk/c/refmd_plugin.h"]}
   ]
+  @templates_dir "crates/cli/templates/plugins"
+  @examples_dir "examples/plugins"
 
   @impl true
   def run(_args) do
@@ -72,5 +75,43 @@ defmodule Mix.Tasks.Refmd.SdkParity do
     if failures != [] do
       Mix.raise("SDK host API parity check failed")
     end
+
+    check_template_example_parity!()
+  end
+
+  defp check_template_example_parity! do
+    template_files =
+      Path.wildcard(Path.join(@templates_dir, "**/*"))
+      |> Enum.filter(&File.regular?/1)
+      |> Enum.map(&Path.relative_to(&1, @templates_dir))
+      |> Enum.sort()
+
+    drifted =
+      Enum.flat_map(template_files, fn rel ->
+        tpl_path = Path.join(@templates_dir, rel)
+        ex_path = Path.join(@examples_dir, rel)
+
+        cond do
+          not File.exists?(ex_path) ->
+            []
+
+          File.read!(tpl_path) != File.read!(ex_path) ->
+            [rel]
+
+          true ->
+            []
+        end
+      end)
+
+    if drifted != [] do
+      Mix.raise(
+        "CLI templates (#{@templates_dir}) drifted from examples (#{@examples_dir}): " <>
+          Enum.join(drifted, ", ")
+      )
+    end
+
+    Mix.shell().info(
+      "OK   [templates]: #{length(template_files)} files checked against #{@examples_dir}"
+    )
   end
 end

@@ -1,3 +1,5 @@
+import { normalizeAllowedOrigin } from "./origins.js";
+
 const api = globalThis.browser ?? globalThis.chrome;
 
 const httpsBanner = document.getElementById("https-banner");
@@ -20,30 +22,6 @@ function showError(msg) {
   }
   errorBox.textContent = msg;
   errorBox.classList.remove("hidden");
-}
-
-function parseEligibleOrigin(rawUrl) {
-  if (!rawUrl) {
-    return null;
-  }
-  try {
-    const parsed = new URL(rawUrl);
-    if (parsed.username || parsed.password) {
-      return null;
-    }
-    if (parsed.protocol === "https:") {
-      return parsed.origin;
-    }
-    if (
-      parsed.protocol === "http:" &&
-      (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1")
-    ) {
-      return parsed.origin;
-    }
-  } catch {
-    return null;
-  }
-  return null;
 }
 
 function render() {
@@ -112,7 +90,7 @@ async function refresh() {
   showError("");
   const tabs = await api.tabs.query({ active: true, currentWindow: true });
   activeTab = tabs[0] ?? null;
-  currentOrigin = parseEligibleOrigin(activeTab?.url);
+  currentOrigin = normalizeAllowedOrigin(activeTab?.url);
   const reply = await api.runtime.sendMessage({ kind: "get_status" });
   if (!reply?.ok) {
     showError(reply?.error || "Could not read extension status.");

@@ -297,6 +297,19 @@ jobs:
             _build
           key: container-mix-prod-${{ runner.os }}-otp-29-elixir-1.20-${{ hashFiles('mix.lock', 'mix.exs') }}
 
+      - name: Cache Rekindle tools (wasm-bindgen)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/rekindle
+          key: container-rekindle-${{ runner.os }}-${{ hashFiles('mix.lock', 'crates/app/Cargo.toml') }}
+
+      - name: Cache prebuilt official web plugins
+        id: web-plugins-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: priv/static/plugins/web
+          key: container-web-plugins-${{ hashFiles('plugins/**', 'sdk/rust/**', 'lib/mix/tasks/refmd.web_plugins.ex') }}
+
       - name: Cache downloaded static fonts and Neovim assets
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -306,6 +319,8 @@ jobs:
           key: container-static-${{ hashFiles('lib/mix/tasks/refmd.web_fonts.ex', 'lib/mix/tasks/refmd.nvim_assets.ex') }}
 
       - name: Build Web WASM, official plugins, and digested static assets
+        env:
+          REFMD_PREBUILT_PLUGINS: ${{ steps.web-plugins-cache.outputs.cache-hit == 'true' && '1' || '0' }}
         run: |
           mix deps.get --only prod
           mix assets.setup
@@ -355,8 +370,8 @@ jobs:
             --platform "${{ matrix.platform }}" \
             --build-arg PREBUILT_ASSETS=true \
             --build-context prebuilt=./prebuilt-ctx \
-            --cache-from "type=gha,scope=container-${{ matrix.arch }}" \
-            --cache-to "type=gha,scope=container-${{ matrix.arch }},mode=max" \
+            --cache-from "type=registry,ref=ghcr.io/${repo}-cache:container-${{ matrix.arch }}" \
+            --cache-to "type=registry,ref=ghcr.io/${repo}-cache:container-${{ matrix.arch }},mode=max" \
             --output "type=image,name=ghcr.io/${repo},push-by-digest=true,name-canonical=true,push=true" \
             --metadata-file "$RUNNER_TEMP/metadata.json" \
             .

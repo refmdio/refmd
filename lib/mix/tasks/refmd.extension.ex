@@ -20,6 +20,7 @@ defmodule Mix.Tasks.Refmd.Extension do
   @assets [
     "background.js",
     "content.js",
+    "origins.js",
     "popup.html",
     "popup.css",
     "popup.js",
