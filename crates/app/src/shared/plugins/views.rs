@@ -1029,21 +1029,4 @@ impl<B: Hooks> Workbench<B> {
             }))
             .collect()
     }
-
-    /// The entity of a plugin's view shown in a tab or the sidebar.
-    #[cfg(test)]
-    pub fn own_view_entity(&self, plugin: &str, view: &str) -> Option<Entity<PluginView>> {
-        self.plugins
-            .tab_views
-            .iter()
-            .find(|((_, own_plugin, own_view), _)| own_plugin == plugin && own_view == view)
-            .map(|(_, view)| view.clone())
-            .or_else(|| {
-                self.plugins
-                    .side_view
-                    .as_ref()
-                    .filter(|((own_plugin, own_view), _)| own_plugin == plugin && own_view == view)
-                    .map(|(_, view)| view.clone())
-            })
-    }
 }

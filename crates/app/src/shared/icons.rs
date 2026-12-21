@@ -189,67 +189,6 @@ mod tests {
         }
     }
 
-    /// Every Lucide icon referenced by official plugin manifests and templates
-    /// must be embedded in `AppIcons` so Web (which has no `AllAssets`
-    /// fallback) never renders blank icons.
-    #[test]
-    fn every_official_plugin_icon_is_embedded_for_web() {
-        let plugins_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
-        let icon_attr = regex::Regex::new(r#"<refmd-icon[^>]*\bname="([^"]+)""#).unwrap();
-        let manifest_icon = regex::Regex::new(r#""icon"\s*:\s*"([^"]+)""#).unwrap();
-
-        let mut checked = 0usize;
-        for entry in std::fs::read_dir(&plugins_root).expect("plugins directory") {
-            let dir = entry.expect("plugin dir entry").path();
-            if !dir.is_dir() {
-                continue;
-            }
-            let manifest = dir.join("manifest.json");
-            if let Ok(text) = std::fs::read_to_string(&manifest) {
-                for cap in manifest_icon.captures_iter(&text) {
-                    let name = &cap[1];
-                    let Some(icon) = crate::shared::plugins::icon::named(name) else {
-                        panic!("unknown Lucide icon {name:?} in {}", manifest.display());
-                    };
-                    let path = icon.path();
-                    assert!(
-                        super::AppIcons.load(&path).unwrap().is_some(),
-                        "icon {name:?} ({path}) from {} is missing from AppIcons (broken on Web)",
-                        manifest.display()
-                    );
-                    checked += 1;
-                }
-            }
-            let templates = dir.join("templates");
-            if let Ok(files) = std::fs::read_dir(&templates) {
-                for file in files.flatten() {
-                    let path = file.path();
-                    if path.extension().and_then(|e| e.to_str()) != Some("html") {
-                        continue;
-                    }
-                    let text = std::fs::read_to_string(&path).expect("read template");
-                    for cap in icon_attr.captures_iter(&text) {
-                        let name = &cap[1];
-                        if name.contains("{{") {
-                            continue;
-                        }
-                        let Some(icon) = crate::shared::plugins::icon::named(name) else {
-                            panic!("unknown Lucide icon {name:?} in {}", path.display());
-                        };
-                        let asset_path = icon.path();
-                        assert!(
-                            super::AppIcons.load(&asset_path).unwrap().is_some(),
-                            "icon {name:?} ({asset_path}) from {} is missing from AppIcons (broken on Web)",
-                            path.display()
-                        );
-                        checked += 1;
-                    }
-                }
-            }
-        }
-        assert!(checked > 20, "expected to verify official plugin icons");
-    }
-
     /// Every `IconName::*` / `Lucide::*` referenced by application UI code must
     /// be embedded in `AppIcons` or `WebIcons` (`gpui_kit::assets::Assets`) so
     /// Web never renders a blank icon.

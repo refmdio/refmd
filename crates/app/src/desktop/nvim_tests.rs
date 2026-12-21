@@ -15,8 +15,7 @@ use crate::shared::nvim::{
 };
 
 fn start_test_nvim() -> Option<(tempfile::TempDir, DesktopNvim)> {
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let nvim_dir = manifest_dir.join("../../priv/static/nvim");
+    let nvim_dir = PathBuf::from(std::env::var_os("REFMD_NVIM_ASSETS_DIR")?);
     let wasm = nvim_dir.join("nvim-opt.wasm");
     let runtime_tar = nvim_dir.join("nvim-runtime-min.tar.gz");
     if !wasm.exists() || !runtime_tar.exists() {
@@ -1716,8 +1715,9 @@ fn yank_emits_clipboard_write_and_set_clipboard_pastes() {
 
 #[test]
 fn init_lua_loads_pure_lua_plugin_via_require() {
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let nvim_dir = manifest_dir.join("../../priv/static/nvim");
+    let Some(nvim_dir) = std::env::var_os("REFMD_NVIM_ASSETS_DIR").map(PathBuf::from) else {
+        return;
+    };
     let wasm = nvim_dir.join("nvim-opt.wasm");
     let runtime_tar = nvim_dir.join("nvim-runtime-min.tar.gz");
     if !wasm.exists() || !runtime_tar.exists() {

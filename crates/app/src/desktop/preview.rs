@@ -44,8 +44,8 @@ pub(crate) fn set_rendered_languages(languages: impl IntoIterator<Item = String>
     }
 }
 
-/// The module of a preinstalled plugin: from `REFMD_PLUGIN_DIR`, embedded at
-/// build time, or for development builds from the plugins' build directory.
+/// The module of a preinstalled plugin: from `REFMD_PLUGIN_DIR` or embedded at
+/// build time via `REFMD_BUNDLED_PLUGINS_DIR`.
 pub(crate) fn module(name: &str) -> Option<Vec<u8>> {
     if let Ok(directory) = std::env::var("REFMD_PLUGIN_DIR")
         && let Ok(bytes) =
@@ -53,17 +53,10 @@ pub(crate) fn module(name: &str) -> Option<Vec<u8>> {
     {
         return Some(bytes);
     }
-    if let Some((_, bytes)) = official::EMBEDDED
+    official::EMBEDDED
         .iter()
         .find(|(embedded, _)| *embedded == name)
-    {
-        return Some(bytes.to_vec());
-    }
-    std::fs::read(format!(
-        "{}/../../plugins/target/wasm32-wasip1/release/{name}.wasm",
-        env!("CARGO_MANIFEST_DIR")
-    ))
-    .ok()
+        .map(|(_, bytes)| bytes.to_vec())
 }
 
 type Key = RenderKey;

@@ -1354,11 +1354,7 @@ fn previews_documents_with_rendered_math(cx: &mut TestAppContext) {
         assert!(std::time::Instant::now() < deadline, "no rendering");
         std::thread::sleep(Duration::from_millis(50));
     };
-    let built = std::path::Path::new(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../plugins/target/wasm32-wasip1/release/refmd_plugin_math.wasm"
-    ))
-    .exists();
+    let built = super::preview::module("refmd_plugin_math").is_some();
     match outcome {
         Ok((width, height)) => assert!(width > 10. && height > 5., "{width}×{height}"),
         Err(error) if !built => assert!(error.contains("build the official plugins"), "{error}"),
@@ -2720,13 +2716,15 @@ fn recommends_a_plugin_and_installs_it_only_with_its_hash(cx: &mut TestAppContex
 /// bar that grants in place and reloads immediately.
 #[gpui_kit::test]
 fn pending_workspace_plugin_grants_prompt_in_banner_and_document(cx: &mut TestAppContext) {
+    use crate::shared::backend::Backend as _;
+
     init(cx);
     let (backend, engine) = local_backend();
     let (workspace, base_doc) = {
         let mut engine = engine.lock().unwrap();
         let workspace = engine.create_workspace("Team", 1).unwrap();
         let base_doc = engine
-            .create_document(workspace, "Project Base", "org.refmd.bases/base", None, 2)
+            .create_document(workspace, "Project Base", "org.example.bases/base", None, 2)
             .unwrap();
         engine
             .set_document_text(
@@ -2738,6 +2736,21 @@ fn pending_workspace_plugin_grants_prompt_in_banner_and_document(cx: &mut TestAp
             .unwrap();
         (workspace, base_doc)
     };
+    let bases_mod = manifest_module(
+        r#"{"id":"org.example.bases","name":"Bases","version":"1.0.0","publisher":"Example","format":1,"scope":"workspace","capabilities":["documents:read","documents:write"],"contributes":{"document_types":[{"id":"base","title":"Base","icon":"table"}]}}"#,
+    );
+    let canvas_mod = manifest_module(
+        r#"{"id":"org.example.canvas","name":"Canvas","version":"1.0.0","publisher":"Example","format":1,"scope":"workspace","capabilities":["documents:read","documents:write"],"contributes":{"document_types":[{"id":"canvas","title":"Canvas","icon":"layout-grid"}]}}"#,
+    );
+    for raw in [bases_mod, canvas_mod] {
+        let cand = backend.plugins().inspect(raw).unwrap();
+        backend.plugins().install_for(cand, false).unwrap();
+    }
+    let _ = futures::executor::block_on(backend.set_workspace_plugins(
+        workspace.into(),
+        r#"{"plugins":{"org.example.bases":true,"org.example.canvas":true}}"#.to_owned(),
+    ))
+    .unwrap();
     backend.changed();
     let ws_id = refmd_engine::session::auth::encode_id(&workspace);
 
@@ -2750,8 +2763,8 @@ fn pending_workspace_plugin_grants_prompt_in_banner_and_document(cx: &mut TestAp
     };
     cx.run_until_parked();
 
-    // Default workspace plugins (Bases, Canvas) are enabled but ungranted on
-    // this device, so the top banner lists them.
+    // Workspace plugins (Bases, Canvas) are enabled but ungranted on this
+    // device, so the top banner lists them.
     let pending: Vec<String> = cx.read(|cx| {
         workbench
             .read(cx)
@@ -2760,8 +2773,8 @@ fn pending_workspace_plugin_grants_prompt_in_banner_and_document(cx: &mut TestAp
             .map(|info| info.id)
             .collect()
     });
-    assert!(pending.iter().any(|id| id == "org.refmd.bases"));
-    assert!(pending.iter().any(|id| id == "org.refmd.canvas"));
+    assert!(pending.iter().any(|id| id == "org.example.bases"));
+    assert!(pending.iter().any(|id| id == "org.example.canvas"));
 
     // Opening the Bases document shows the inline client-owned permission bar.
     cx.update_window(handle, |_, window, cx| {
@@ -2773,7 +2786,7 @@ fn pending_workspace_plugin_grants_prompt_in_banner_and_document(cx: &mut TestAp
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        window.click("grant-plugin-inline-org.refmd.bases", cx);
+        window.click("grant-plugin-inline-org.example.bases", cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -2782,7 +2795,7 @@ fn pending_workspace_plugin_grants_prompt_in_banner_and_document(cx: &mut TestAp
     // workspace immediately without navigating to Settings.
     let bases_grants = backend
         .plugins()
-        .plugin("org.refmd.bases")
+        .plugin("org.example.bases")
         .unwrap()
         .workspace_grants(&ws_id);
     assert!(bases_grants.allows(&refmd_plugins::capability::Capability::ReadDocuments));
@@ -2792,7 +2805,7 @@ fn pending_workspace_plugin_grants_prompt_in_banner_and_document(cx: &mut TestAp
             .read(cx)
             .pending_workspace_plugin_grants()
             .iter()
-            .any(|info| info.id == "org.refmd.bases")
+            .any(|info| info.id == "org.example.bases")
     }));
 
     // Clicking the top banner's Review button opens the protected confirmation
@@ -2813,7 +2826,7 @@ fn pending_workspace_plugin_grants_prompt_in_banner_and_document(cx: &mut TestAp
 
     let canvas_grants = backend
         .plugins()
-        .plugin("org.refmd.canvas")
+        .plugin("org.example.canvas")
         .unwrap()
         .workspace_grants(&ws_id);
     assert!(canvas_grants.allows(&refmd_plugins::capability::Capability::ReadDocuments));

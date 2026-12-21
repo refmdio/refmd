@@ -1,14 +1,13 @@
-//! Embeds the official plugins in the desktop client when they have been
-//! built (docs/plugins.md, section 8): `cargo build --release --target
-//! wasm32-wasip1` in `plugins/`. Without them the client still
-//! builds, and looks for the modules at run time instead.
+//! Embeds prebuilt official plugins in the desktop client when
+//! `REFMD_BUNDLED_PLUGINS_DIR` is set to a directory containing their
+//! `wasm32-wasip1` `.wasm` modules. Without it the client still builds cleanly
+//! with no bundled plugins and looks up `REFMD_PLUGIN_DIR` at run time.
 //!
-//! Also embeds the manifest of the web client's font subsets when they have
-//! been built (`mix refmd.web_fonts`, docs/technology.md, section 3.2),
-//! from `REFMD_WEB_FONTS` or `priv/static/fonts/web`. Without it the web
-//! client shows Latin text only. Likewise the manifest of the official
-//! plugins the web client fetches (`mix refmd.web_plugins`), from
-//! `REFMD_WEB_PLUGINS` or `priv/static/plugins/web`.
+//! Also embeds the manifest of the web client's font subsets when
+//! `REFMD_WEB_FONTS` is set (`mix refmd.web_fonts`, docs/technology.md,
+//! section 3.2). Without it the web client shows Latin text only. Likewise
+//! the manifest of the official plugins the web client fetches
+//! (`mix refmd.web_plugins`) when `REFMD_WEB_PLUGINS` is set.
 
 use std::path::PathBuf;
 
@@ -24,18 +23,20 @@ const PLUGINS: [&str; 8] = [
 ];
 
 fn main() {
-    let root = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("manifest directory"))
-        .join("../../plugins/target/wasm32-wasip1/release");
+    println!("cargo::rerun-if-env-changed=REFMD_BUNDLED_PLUGINS_DIR");
     let out = PathBuf::from(std::env::var("OUT_DIR").expect("output directory"));
     let mut code = String::from("pub const EMBEDDED: &[(&str, &[u8])] = &[\n");
-    for name in PLUGINS {
-        let path = root.join(format!("{name}.wasm"));
-        println!("cargo::rerun-if-changed={}", path.display());
-        if path.exists() {
-            code.push_str(&format!(
-                "    ({name:?}, include_bytes!({:?})),\n",
-                path.canonicalize().expect("plugin path")
-            ));
+    if let Some(root) = std::env::var_os("REFMD_BUNDLED_PLUGINS_DIR").filter(|v| !v.is_empty()) {
+        let root = PathBuf::from(root);
+        for name in PLUGINS {
+            let path = root.join(format!("{name}.wasm"));
+            println!("cargo::rerun-if-changed={}", path.display());
+            if path.exists() {
+                code.push_str(&format!(
+                    "    ({name:?}, include_bytes!({:?})),\n",
+                    path.canonicalize().expect("plugin path")
+                ));
+            }
         }
     }
     code.push_str("];\n");
@@ -43,14 +44,12 @@ fn main() {
     embed_manifest(
         &out,
         "REFMD_WEB_FONTS",
-        "fonts/web",
         "web_fonts.json",
         b"{\"subsets\":[]}",
     );
     embed_manifest(
         &out,
         "REFMD_WEB_PLUGINS",
-        "plugins/web",
         "web_plugins.json",
         b"{\"plugins\":[]}",
     );
@@ -82,18 +81,17 @@ fn main() {
     }
 }
 
-/// Copies a manifest of files published for the web client to `name`, or
-/// writes `empty` if they have not been built.
-fn embed_manifest(out: &std::path::Path, variable: &str, path: &str, name: &str, empty: &[u8]) {
+/// Copies a manifest of files published for the web client to `name` when
+/// `variable` is set, or writes `empty` otherwise.
+fn embed_manifest(out: &std::path::Path, variable: &str, name: &str, empty: &[u8]) {
     println!("cargo::rerun-if-env-changed={variable}");
-    let directory = match std::env::var_os(variable) {
-        Some(directory) => PathBuf::from(directory),
-        None => PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("manifest directory"))
-            .join("../../priv/static")
-            .join(path),
+    let contents = match std::env::var_os(variable) {
+        Some(directory) if !directory.is_empty() => {
+            let manifest = PathBuf::from(directory).join("manifest.json");
+            println!("cargo::rerun-if-changed={}", manifest.display());
+            std::fs::read(&manifest).unwrap_or_else(|_| empty.to_vec())
+        }
+        _ => empty.to_vec(),
     };
-    let manifest = directory.join("manifest.json");
-    println!("cargo::rerun-if-changed={}", manifest.display());
-    let contents = std::fs::read(&manifest).unwrap_or_else(|_| empty.to_vec());
     std::fs::write(out.join(name), contents).expect("write a manifest");
 }

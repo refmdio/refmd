@@ -501,14 +501,6 @@ impl<B: Backend> DocumentEditor<B> {
             .unwrap_or_default()
     }
 
-    #[cfg(test)]
-    pub fn plugin_ranges(&self, cx: &App) -> Vec<std::ops::Range<usize>> {
-        self.plugin_marks
-            .as_ref()
-            .map(|layer| layer.get_ranges(cx))
-            .unwrap_or_default()
-    }
-
     /// Marks the ranges threads comment on, in characters: a background
     /// and an underline in the `warning` token, stronger for the thread the
     /// reader is on.

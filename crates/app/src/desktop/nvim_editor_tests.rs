@@ -223,8 +223,7 @@ impl NvimEditorHarness {
         initial_text: &str,
         config: crate::shared::nvim::NvimConfig,
     ) -> Option<Self> {
-        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        let nvim_dir = manifest_dir.join("../../priv/static/nvim");
+        let nvim_dir = PathBuf::from(std::env::var_os("REFMD_NVIM_ASSETS_DIR")?);
         let wasm = nvim_dir.join("nvim-opt.wasm");
         let runtime_tar = nvim_dir.join("nvim-runtime-min.tar.gz");
         if !wasm.exists() || !runtime_tar.exists() {

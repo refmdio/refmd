@@ -41,29 +41,56 @@ defmodule Mix.Tasks.Refmd.WebPlugins do
       "the web client renders no diagrams or formulas",
       &publish/0
     )
+
+    System.put_env("REFMD_WEB_PLUGINS", Path.expand(@out))
   end
 
   defp publish do
-    with :ok <- build(),
-         {:ok, entries} <- entries() do
-      File.mkdir_p!(@out)
-
-      files =
-        Enum.flat_map(entries, fn {entry, module} ->
-          File.write!(Path.join(@out, entry.file), module)
-          File.write!(Path.join(@out, entry.file <> ".gz"), :zlib.gzip(module))
-          [entry.file, entry.file <> ".gz"]
-        end)
-
-      manifest = %{plugins: Enum.map(entries, fn {entry, _} -> entry end)}
-      File.write!(Path.join(@out, "manifest.json"), Jason.encode!(manifest))
-
-      for name <- File.ls!(@out), name not in ["manifest.json" | files] do
-        File.rm!(Path.join(@out, name))
-      end
-
+    if prebuilt_ready?() do
       :ok
+    else
+      with :ok <- build(),
+           {:ok, entries} <- entries() do
+        File.mkdir_p!(@out)
+
+        files =
+          Enum.flat_map(entries, fn {entry, module} ->
+            File.write!(Path.join(@out, entry.file), module)
+            File.write!(Path.join(@out, entry.file <> ".gz"), :zlib.gzip(module))
+            [entry.file, entry.file <> ".gz"]
+          end)
+
+        manifest = %{plugins: Enum.map(entries, fn {entry, _} -> entry end)}
+        File.write!(Path.join(@out, "manifest.json"), Jason.encode!(manifest))
+
+        for name <- File.ls!(@out), name not in ["manifest.json" | files] do
+          File.rm!(Path.join(@out, name))
+        end
+
+        :ok
+      end
     end
+  end
+
+  defp prebuilt_ready? do
+    System.get_env("REFMD_PREBUILT_PLUGINS") == "1" and
+      case File.read(Path.join(@out, "manifest.json")) do
+        {:ok, json} ->
+          case Jason.decode(json) do
+            {:ok, %{"plugins" => plugins}} when is_list(plugins) ->
+              length(plugins) == length(@packages) and
+                Enum.all?(plugins, fn %{"file" => file} ->
+                  File.regular?(Path.join(@out, file)) and
+                    File.regular?(Path.join(@out, file <> ".gz"))
+                end)
+
+            _ ->
+              false
+          end
+
+        _ ->
+          false
+      end
   end
 
   defp build do

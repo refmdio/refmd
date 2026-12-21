@@ -68,6 +68,8 @@ defmodule Mix.Tasks.Refmd.WebFonts do
       "it shows Latin text only",
       &build/0
     )
+
+    System.put_env("REFMD_WEB_FONTS", Path.expand(@out))
   end
 
   # The server's own pages use the clients' bundled face, served as

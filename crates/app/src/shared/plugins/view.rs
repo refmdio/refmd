@@ -1454,11 +1454,6 @@ impl PluginView {
         self.error.as_deref()
     }
 
-    #[cfg(test)]
-    pub fn busy(&self) -> bool {
-        self.busy
-    }
-
     /// Fills `template` with `data`, and reads the markup.
     fn fill(&mut self, template: &str, data: &Value, cx: &App) -> Option<Vec<Node>> {
         let theme = super::view_theme(cx);

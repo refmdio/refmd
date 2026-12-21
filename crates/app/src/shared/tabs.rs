@@ -1533,11 +1533,6 @@ impl<B: Hooks> Workbench<B> {
         self.layout_changed(cx);
     }
 
-    #[cfg(test)]
-    pub fn close_active_tab_for_test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_active_tab(window, cx);
-    }
-
     fn close_active_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let pane = self.editing.layout.focused_pane();
         if pane.active_tab().is_some() {
