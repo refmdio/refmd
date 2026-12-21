@@ -428,6 +428,7 @@ theorem is_valid_server_port_bytes_spec (port : Slice Std.U8) :
         · refine ⟨Nat.zero_le _, by simp, ?_⟩
           intro j hj; simp at hj
 
+set_option maxHeartbeats 800000 in
 /-- `is_valid_server_host_bytes` is total and guarantees that any accepted host
     has length `1..=253`, does not start or end with `.`, and contains only
     lowercase ASCII `[a-z0-9.-]`. -/

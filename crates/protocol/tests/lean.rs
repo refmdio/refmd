@@ -259,12 +259,45 @@ fn run_lake_build(lean_dir: &Path, timeout: Duration) -> Result<String, String> 
         }
         std::thread::sleep(Duration::from_millis(200));
     };
-    let output = stdout.join().unwrap() + &stderr.join().unwrap();
+    let stdout_text = stdout.join().unwrap();
+    let stderr_text = stderr.join().unwrap();
     if status.success() {
-        Ok(output)
+        Ok(stdout_text + &stderr_text)
     } else {
-        let tail: Vec<&str> = output.lines().rev().take(40).collect();
-        Err(tail.into_iter().rev().collect::<Vec<_>>().join("\n"))
+        let stdout_tail: Vec<&str> = stdout_text
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .rev()
+            .take(60)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        let stderr_tail: Vec<&str> = stderr_text
+            .lines()
+            .filter(|line| {
+                let trimmed = line.trim();
+                !trimmed.is_empty() && !trimmed.starts_with("Downloaded:")
+            })
+            .rev()
+            .take(30)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        let mut msg = String::new();
+        if !stdout_tail.is_empty() {
+            msg.push_str("--- lake stdout ---\n");
+            msg.push_str(&stdout_tail.join("\n"));
+        }
+        if !stderr_tail.is_empty() {
+            if !msg.is_empty() {
+                msg.push('\n');
+            }
+            msg.push_str("--- lake stderr ---\n");
+            msg.push_str(&stderr_tail.join("\n"));
+        }
+        Err(msg)
     }
 }
 
