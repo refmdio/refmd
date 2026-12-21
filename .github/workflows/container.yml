@@ -13,9 +13,20 @@ on:
     paths-ignore:
       - "README.md"
       - "docs/**"
+      - "examples/**"
+      - "extension/**"
+      - "sdk/README.md"
+      - "sdk/host-api.json"
+      - "sdk/c/**"
+      - "sdk/go/**"
+      - "sdk/moonbit/**"
+      - "sdk/ts/**"
+      - "sdk/zig/**"
       - ".github/workflows/ci.yml"
       - ".github/workflows/prerelease.yml"
       - ".github/workflows/release.yml"
+      - ".github/workflows/release-plugins.yml"
+      - ".github/workflows/release-sdk.yml"
       - ".github/workflows/hexdocs.yml"
   workflow_dispatch:
     inputs:
@@ -79,7 +90,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: priv/static/plugins/web
-          key: container-web-plugins-${{ hashFiles('plugins/**', 'lib/mix/tasks/refmd.web_plugins.ex') }}
+          key: container-web-plugins-${{ hashFiles('plugins/**', 'sdk/rust/**', 'lib/mix/tasks/refmd.web_plugins.ex') }}
 
       - name: Cache downloaded static fonts and Neovim assets
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
