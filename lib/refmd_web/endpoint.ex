@@ -21,6 +21,7 @@ defmodule RefmdWeb.Endpoint do
     signing_salt: "Tvf3/7Iz",
     encryption_salt: "q9vN2xUe",
     same_site: "Lax",
+    max_age: 14 * 24 * 60 * 60,
     # Production sends the cookie over HTTPS only.
     secure: Application.compile_env(:refmd, :secure_cookies, false)
   ]
