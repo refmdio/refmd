@@ -12,7 +12,7 @@ defmodule Refmd.Federation.ServerKeyStore do
     new document with the retiring key for seamless TOFU chain verification.
   - Remote server keys are fetched with per-domain 60s refresh cooldown (blocking
     random-`key_id` outbound reflection DoS), verified cryptographically via
-    `Protocol.server_key_document_verify/4` against the most recently pinned key,
+    `Refmd.Protocol.server_key_document_verify/4` against the most recently pinned key,
     and persisted atomically.
   """
 

@@ -10,7 +10,7 @@ defmodule Refmd.Federation.Accounts do
     `Refmd.Sync.Scopes.submit_federated/5`, and caches the verified remote
     account routing row in `remote_accounts` (never overwriting local users).
   - Incremental `AccountRecord` ingestion filters by embedded sequence number
-    (`Protocol.account_record_kind/1`) so `DeviceRevocation` / `Authority`
+    (`Refmd.Protocol.account_record_kind/1`) so `DeviceRevocation` / `Authority`
     slices are never silently dropped.
   """
 

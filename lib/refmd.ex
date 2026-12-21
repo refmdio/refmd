@@ -1,9 +1,6 @@
 defmodule Refmd do
   @moduledoc """
-  Refmd keeps the contexts that define your domain
-  and business logic.
-
-  Contexts are also responsible for managing your data, regardless
-  if it comes from the database, an external API or others.
+  RefMD server application: zero-knowledge encrypted sync, accounts,
+  federation, and public page rendering.
   """
 end

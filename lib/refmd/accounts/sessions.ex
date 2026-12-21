@@ -100,7 +100,7 @@ defmodule Refmd.Accounts.Sessions do
 
   @doc """
   Deletes all browser sessions and revokes/removes all OAuth grants, codes, and
-  refresh tokens belonging to `user_id`. Safe to call inside a `Repo.transaction/1`.
+  refresh tokens belonging to `user_id`. Safe to call inside a `Refmd.Repo.transaction/1`.
   """
   def delete_all_for_user(user_id) when is_binary(user_id) do
     browser_subject = browser_subject(user_id)

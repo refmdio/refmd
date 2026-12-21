@@ -5,7 +5,7 @@ defmodule Refmd.MixProject do
     [
       app: :refmd,
       version: "0.1.0",
-      elixir: "~> 1.17",
+      elixir: "~> 1.18",
       description:
         "End-to-end encrypted, local-first, decentralized collaborative Markdown workspace with post-quantum cryptography.",
       source_url: "https://github.com/refmdio/refmd",
@@ -61,7 +61,7 @@ defmodule Refmd.MixProject do
       {:phoenix_html, "~> 4.1"},
       {:phoenix_live_reload, "~> 1.2", only: :dev},
       {:phoenix_live_view, "~> 1.2.0"},
-      {:phoenix_live_dashboard, "~> 0.9"},
+      {:phoenix_live_dashboard, "~> 0.9", only: :dev},
       {:swoosh, "~> 1.16"},
       {:gen_smtp, "~> 1.3"},
       {:req, "~> 0.5"},
@@ -86,7 +86,7 @@ defmodule Refmd.MixProject do
         "Homepage" => "https://refmd.io"
       },
       files:
-        ~w(lib native/refmd_nif native/refmd_renderer priv/gettext priv/repo mix.exs README.md LICENSE-APACHE LICENSE-MIT docs)
+        ~w(lib Cargo.toml Cargo.lock crates/protocol crates/markdown native/refmd_nif native/refmd_renderer priv/gettext priv/repo mix.exs README.md LICENSE-APACHE LICENSE-MIT docs)
     ]
   end
 
