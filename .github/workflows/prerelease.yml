@@ -1,8 +1,8 @@
 name: Pre-release
 
 # Builds unsigned Desktop (with bundled CLI and official plugins), standalone
-# CLI archives, and official WASM plugins, then publishes a GitHub Pre-release
-# (e.g. v0.0.0-<commit>) for staging / continuous testing.
+# CLI archives, and browser extension packages, then publishes a GitHub
+# Pre-release (e.g. v0.0.0-<commit>) for staging / continuous testing.
 on:
   workflow_dispatch:
     inputs:
@@ -56,7 +56,7 @@ jobs:
           rustup target add wasm32-unknown-unknown
 
       - name: Cache Rust build artifacts
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: prerelease-desktop-${{ matrix.name }}
           cache-on-failure: false
@@ -166,7 +166,7 @@ jobs:
         run: rustup toolchain install
 
       - name: Cache Rust build artifacts
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: prerelease-cli-${{ matrix.name }}
           cache-on-failure: false

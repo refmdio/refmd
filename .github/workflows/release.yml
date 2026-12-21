@@ -35,7 +35,7 @@ jobs:
           rustup target add wasm32-unknown-unknown
 
       - name: Cache Rust build artifacts
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: release-desktop-${{ matrix.name }}
           workspaces: |
@@ -195,7 +195,7 @@ jobs:
         run: rustup toolchain install
 
       - name: Cache Rust build artifacts
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: release-cli-${{ matrix.name }}
 

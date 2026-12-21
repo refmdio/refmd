@@ -35,9 +35,33 @@ permissions:
   id-token: write
 
 jobs:
+  verify-versions:
+    name: Verify SDK manifest versions match tag
+    if: ${{ github.event_name == 'push' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Check all SDK manifests match sdk-v* tag
+        run: |
+          expected="${GITHUB_REF_NAME#sdk-v}"
+          check() {
+            local label="$1" actual="$2"
+            if [ "$actual" != "$expected" ]; then
+              echo "::error::${label} version (${actual}) does not match tag ${GITHUB_REF_NAME} (expected ${expected})"
+              exit 1
+            fi
+          }
+          check "sdk/rust/Cargo.toml" "$(sed -n 's/^version = "\([^"]*\)"/\1/p' sdk/rust/Cargo.toml | head -n 1)"
+          check "sdk/ts/package.json" "$(sed -n 's/^[[:space:]]*"version":[[:space:]]*"\([^"]*\)".*/\1/p' sdk/ts/package.json | head -n 1)"
+          check "sdk/ts/runtime/Cargo.toml" "$(sed -n 's/^version = "\([^"]*\)"/\1/p' sdk/ts/runtime/Cargo.toml | head -n 1)"
+          check "sdk/zig/build.zig.zon" "$(sed -n 's/^[[:space:]]*\.version = "\([^"]*\)".*/\1/p' sdk/zig/build.zig.zon | head -n 1)"
+          check "sdk/moonbit/moon.mod.json" "$(sed -n 's/^[[:space:]]*"version":[[:space:]]*"\([^"]*\)".*/\1/p' sdk/moonbit/moon.mod.json | head -n 1)"
+
   publish-crates-io:
     name: Publish refmd-sdk (crates.io)
-    if: ${{ github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'rust' }}
+    needs: [verify-versions]
+    if: ${{ always() && (needs.verify-versions.result == 'success' || needs.verify-versions.result == 'skipped') && (github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'rust') }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -85,12 +109,13 @@ jobs:
 
   publish-npm:
     name: Publish @refmdio/sdk (npm)
-    if: ${{ github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'npm' }}
+    needs: [verify-versions]
+    if: ${{ always() && (needs.verify-versions.result == 'success' || needs.verify-versions.result == 'skipped') && (github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'npm') }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "24"
           registry-url: "https://registry.npmjs.org"
@@ -126,7 +151,8 @@ jobs:
 
   tag-go-sdk:
     name: Tag Go submodule (sdk/go/v*)
-    if: ${{ github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'go' }}
+    needs: [verify-versions]
+    if: ${{ always() && (needs.verify-versions.result == 'success' || needs.verify-versions.result == 'skipped') && (github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'go') }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -135,9 +161,10 @@ jobs:
         with:
           fetch-depth: 0
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: "1.24"
+          cache: false
 
       - name: Test Go SDK
         working-directory: sdk/go
@@ -153,7 +180,8 @@ jobs:
 
   sdk-artifacts:
     name: Package and publish SDK Release assets (JS runtime, Zig, C, MoonBit)
-    if: ${{ github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'artifacts' }}
+    needs: [verify-versions]
+    if: ${{ always() && (needs.verify-versions.result == 'success' || needs.verify-versions.result == 'skipped') && (github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'artifacts') }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -176,6 +204,20 @@ jobs:
       - name: Test C SDK
         working-directory: sdk/c
         run: cc -std=c11 -Wall -Wextra -Werror test_sdk.c -o /tmp/test_sdk && /tmp/test_sdk
+
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2
+        with:
+          version: 0.14.0
+
+      - name: Test Zig SDK
+        working-directory: sdk/zig
+        run: zig build test
+
+      - name: Test MoonBit SDK
+        run: |
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+          export PATH="$HOME/.moon/bin:$PATH"
+          (cd sdk/moonbit && moon test)
 
       - name: Build JS runtime and package Zig, C, and MoonBit SDK assets
         run: |

@@ -1,5 +1,5 @@
 # Official plugins, built for wasm32-wasip1 (Micro-WASI) and bundled with the
-# clients (docs/plugins.md, section 7).
+# clients (docs/plugins.md, section 8).
 [workspace]
 resolver = "3"
 members = ["bases", "canvas", "converter", "journal", "math", "mermaid", "pdf", "slides"]
