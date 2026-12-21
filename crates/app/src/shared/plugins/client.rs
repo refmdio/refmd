@@ -105,6 +105,8 @@ struct State {
     views: BTreeMap<String, String>,
     /// Each plugin's settings on the device.
     settings: BTreeMap<String, Value>,
+    /// Plugins that currently have an active progress pill.
+    active_progress: BTreeSet<String>,
     asked: Vec<Asked>,
 }
 
@@ -175,9 +177,13 @@ impl ClientCalls {
     }
 
     /// Clears any floating progress indicator left by `plugin` once its
-    /// request finishes (including on error or timeout).
+    /// request finishes (including on error or timeout). No-op when `plugin`
+    /// never reported progress.
     pub fn clear_progress(&self, plugin: &str) {
         let mut state = self.state();
+        if !state.active_progress.remove(plugin) {
+            return;
+        }
         state.asked.retain(|asked| {
             !matches!(asked, Asked::Progress { plugin: existing, .. } if existing == plugin)
         });
@@ -304,6 +310,11 @@ impl ClientCalls {
                     total: params["total"].as_u64(),
                 });
                 let mut state = self.state();
+                if progress.is_some() {
+                    state.active_progress.insert(caller.plugin.to_owned());
+                } else {
+                    state.active_progress.remove(caller.plugin);
+                }
                 state.asked.retain(|asked| {
                     !matches!(
                         asked,
@@ -495,5 +506,8 @@ mod tests {
                 progress: None,
             }]
         );
+        // Subsequent clear when no progress is active is a no-op.
+        calls.clear_progress("org.example.board");
+        assert!(calls.take_asked().is_empty());
     }
 }
