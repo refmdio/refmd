@@ -852,7 +852,7 @@ dependencies = [
 
 [[package]]
 name = "refmd-js-runtime"
-version = "0.1.0"
+version = "0.0.0"
 dependencies = [
  "boa_engine",
  "refmd-sdk",

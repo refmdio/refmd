@@ -61,7 +61,7 @@ defmodule Refmd.MixProject do
       {:phoenix_html, "~> 4.1"},
       {:phoenix_live_reload, "~> 1.2", only: :dev},
       {:phoenix_live_view, "~> 1.2.0"},
-      {:phoenix_live_dashboard, "~> 0.9", only: :dev},
+      {:phoenix_live_dashboard, "~> 0.9"},
       {:swoosh, "~> 1.16"},
       {:gen_smtp, "~> 1.3"},
       {:req, "~> 0.5"},
