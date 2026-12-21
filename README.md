@@ -44,9 +44,9 @@ Full architecture, cryptography, and operations documentation is published on **
 
 - **Overview**: [Requirements](docs/requirements.md) · [Technology](docs/technology.md) · [Accessibility](docs/accessibility.md)
 - **Security & Cryptography**: [Threat model](docs/security/threat-model.md) · [Authorization](docs/security/authorization.md) · [Cryptographic algorithms](docs/crypto/algorithms.md) · [Key hierarchy](docs/crypto/key-hierarchy.md) · [Wire format](docs/crypto/wire-format.md)
-- **Architecture**: [Synchronization](docs/sync.md) · [Local storage](docs/storage.md)
+- **Architecture**: [Synchronization](docs/sync.md) · [Local storage](docs/storage.md) · [Git synchronization](docs/git-sync.md)
 - **Clients & Automation**: [Command-line client](docs/cli.md) · [Model Context Protocol server](docs/mcp.md)
-- **Extensibility**: [Plugins](docs/plugins.md) · [Themes](docs/themes.md) · [Git synchronization](docs/plugins/git.md) · [Journal plugin](docs/plugins/journal.md)
+- **Extensibility**: [Plugins](docs/plugins.md) · [Themes](docs/themes.md)
 - **Operations**: [Operating a server](docs/operations.md) · [Releases](docs/release.md)
 
 ## Development

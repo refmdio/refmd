@@ -1,4 +1,4 @@
-//! The mapping between document titles and file names (docs/plugins/git.md,
+//! The mapping between document titles and file names (docs/git-sync.md,
 //! "File names").
 
 use std::collections::BTreeSet;

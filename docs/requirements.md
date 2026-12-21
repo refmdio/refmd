@@ -139,7 +139,7 @@ product does and the qualities it must have.
 - **F-EXT-2** A plugin's network access is an explicit transfer of plaintext
   outside end-to-end encryption and requires the user's grant for each origin.
 - **F-EXT-3** Synchronization with Git repositories over HTTPS and SSH is
-  provided as a built-in client feature ([Git Synchronization](plugins/git.md)).
+  provided as a built-in client feature ([Git Synchronization](git-sync.md)).
 - **F-EXT-4** AI tools integrate through the Model Context Protocol with the
   command-line client, which acts as a server for them as a device with
   restricted permissions (F-EXT-5).

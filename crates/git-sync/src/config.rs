@@ -1,4 +1,4 @@
-//! Configuration, settings, and synchronization state (docs/plugins/git.md).
+//! Configuration, settings, and synchronization state (docs/git-sync.md).
 
 use std::collections::{BTreeMap, BTreeSet};
 

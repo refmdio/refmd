@@ -109,12 +109,11 @@ defmodule Refmd.MixProject do
         "docs/crypto/wire-format.md": [title: "Wire Format"],
         "docs/sync.md": [title: "Synchronization"],
         "docs/storage.md": [title: "Local Storage"],
+        "docs/git-sync.md": [title: "Git Synchronization"],
         "docs/cli.md": [title: "Command-Line Client"],
         "docs/mcp.md": [title: "Model Context Protocol Server"],
         "docs/plugins.md": [title: "Plugins"],
         "docs/themes.md": [title: "Themes"],
-        "docs/plugins/git.md": [title: "Git Synchronization"],
-        "docs/plugins/journal.md": [title: "Journal Plugin"],
         "docs/operations.md": [title: "Operating a Server"],
         "docs/release.md": [title: "Releases"]
       ],
@@ -134,7 +133,8 @@ defmodule Refmd.MixProject do
         ],
         Architecture: [
           "docs/sync.md",
-          "docs/storage.md"
+          "docs/storage.md",
+          "docs/git-sync.md"
         ],
         "Clients & Automation": [
           "docs/cli.md",
@@ -142,9 +142,7 @@ defmodule Refmd.MixProject do
         ],
         Extensibility: [
           "docs/plugins.md",
-          "docs/themes.md",
-          "docs/plugins/git.md",
-          "docs/plugins/journal.md"
+          "docs/themes.md"
         ],
         Operations: [
           "docs/operations.md",

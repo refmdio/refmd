@@ -33,7 +33,7 @@ A plugin is one WebAssembly module, which runs unchanged on every platform:
 - Language-agnostic packing & JSON Schema: authors in any language can use
   `refmd plugin init --lang rust|go|ts|as|zig|c|moonbit`, `refmd plugin pack`,
   `refmd plugin inspect`, and `refmd plugin schema` against
-  `docs/plugins/manifest.schema.json`. Language-specific SDK setup and build
+  `refmd plugin schema` (source: `crates/plugins/assets/manifest.schema.json`). Language-specific SDK setup and build
   recipes live in `sdk/README.md` and `examples/plugins/README.md`.
 - It carries these custom sections:
 
@@ -1195,14 +1195,14 @@ offers to save it or open it in another application.
     attachment viewer), `org.refmd.converter` (document import/export).
   - Workspace-scope defaults (enabled): `org.refmd.slides` (Markdown slide deck
     preview), `org.refmd.journal` (timestamped micro-journal timeline;
-    [Journal](plugins/journal.md)), `org.refmd.bases` (Table/Cards/Kanban
+    `org.refmd.journal` (see `plugins/journal/README.md`), `org.refmd.bases` (Table/Cards/Kanban
     database views over front matter and tags), `org.refmd.canvas` (infinite
     whiteboard built on standard SVG, positioned cards, and pointer events).
   Separately, the client ships 14 toggleable built-in **Features** (backlinks,
   outgoing links, outline, hover page preview, front-matter properties,
   bookmarks, daily notes, temporary notes, note composer, slash commands,
   templates, workspace presets, Neovim mode, and Git repository
-  synchronization; [Git](plugins/git.md)) in **Settings → Features**. The
+  synchronization; [Git](git-sync.md)) in **Settings → Features**. The
   desktop client embeds the modules built in `plugins/` (`cargo build --release
   --target wasm32-wasip1`) when present at build time, or loads them at run
   time from `REFMD_PLUGIN_DIR`.
@@ -1293,7 +1293,7 @@ Companion** browser extension (`extension/`, zero-knowledge direct browser
 `fetch` with cookies omitted) or using the desktop client enables non-CORS
 HTTPS APIs. Background tasks run only while the workbench tab is open. Built-in
 Git synchronization is unaffected because it uses RefMD's native transport and
-zero-knowledge relay ([Git](plugins/git.md)).
+zero-knowledge relay ([Git](git-sync.md)).
 
 ## 11. Rationale
 

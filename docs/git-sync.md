@@ -4,7 +4,7 @@ Git synchronization is a built-in client feature (**Settings → Features → Gi
 synchronization**, implemented natively in `crates/git-sync` and
 `crates/git-transport`) that synchronizes Markdown documents of a workspace
 with a branch of a Git repository over HTTPS or SSH
-([Requirements](../requirements.md), F-EXT-3). It runs inside the client—using
+([Requirements](requirements.md), F-EXT-3). It runs inside the client—using
 direct TLS 1.3 / SSHv2 on desktop and an on-demand WebAssembly worker over
 RefMD's zero-knowledge tunnel relay on the web—so a repository receives
 plaintext only from devices where a user has enabled and configured Git
@@ -22,7 +22,7 @@ The repository URL, branch, folder, user name, pinned SSH host key fingerprint,
 and selective target filters are stored in the workspace's encrypted data so
 members synchronize against the same repository. Enabling Git synchronization
 sends document plaintext to the configured Git server
-([Threat Model](../security/threat-model.md), N13).
+([Threat Model](security/threat-model.md), N13).
 
 ## 2. Configuration
 

@@ -1,4 +1,4 @@
-//! Synchronizing a workspace with a branch (docs/plugins/git.md,
+//! Synchronizing a workspace with a branch (docs/git-sync.md,
 //! "Synchronization").
 
 use std::collections::{BTreeMap, BTreeSet};
