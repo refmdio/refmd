@@ -13,89 +13,9 @@ defmodule Refmd.Federation.Sync.RemovalProofs do
 
   @doc false
   def handle_last_local_member_left(workspace) do
-    still_no_local? =
-      case Scopes.view(:workspace, workspace) do
-        {:ok, view} when view != nil ->
-          state = Protocol.federated_workspace_view_state(view)
-          member_ids = Enum.map(state.members, &elem(&1, 0))
-
-          not state.deleted and
-            not (member_ids != [] and
-                   from(u in Refmd.Accounts.User,
-                     where: u.account_id in ^member_ids and is_nil(u.disabled_at),
-                     select: 1,
-                     limit: 1
-                   )
-                   |> Repo.exists?())
-
-        _ ->
-          false
-      end
-
-    if still_no_local? do
-      expires_at = DateTime.add(DateTime.utc_now(), @proof_ttl_days * 86_400, :second)
-      now = DateTime.utc_now()
-      auth_entries = Objects.workspace_auth_entries(workspace)
-
-      account_ids =
-        auth_entries
-        |> Enum.flat_map(fn {_, _, _, _, ids} -> ids || [] end)
-        |> Enum.uniq()
-
-      local_removed =
-        if account_ids == [] do
-          []
-        else
-          from(u in Refmd.Accounts.User,
-            where: u.account_id in ^account_ids,
-            select: u.account_id
-          )
-          |> Repo.all()
-        end
-
-      if auth_entries != [] and local_removed != [] do
-        entries_batch =
-          auth_entries
-          |> Enum.map(fn {pos, stored, type, bytes, _} ->
-            {pos, Objects.to_unix_ms(stored), type, bytes}
-          end)
-          |> Codec.encode_batch(true)
-
-        accounts_json =
-          account_ids
-          |> Enum.map(fn id ->
-            %{
-              "account" => Base.url_encode64(id, padding: false),
-              "records" => Base.encode64(Objects.account_log_batch(id))
-            }
-          end)
-          |> JSON.encode!()
-
-        rows =
-          Enum.map(local_removed, fn acct ->
-            %{
-              id: Ecto.UUID.bingenerate(),
-              workspace: workspace,
-              account: acct,
-              entries_batch: entries_batch,
-              accounts_json: accounts_json,
-              expires_at: expires_at,
-              inserted_at: now,
-              updated_at: now
-            }
-          end)
-
-        Repo.insert_all("removed_workspace_proofs", rows,
-          on_conflict: {:replace, [:entries_batch, :accounts_json, :expires_at, :updated_at]},
-          conflict_target: [:workspace, :account]
-        )
-      end
-
-      from(p in "workspace_federation_peers", where: p.workspace == ^workspace)
-      |> Repo.delete_all()
-
-      Refmd.Federation.State.invalidate_cached_peers(workspace)
-      Refmd.Sync.Retention.purge_workspace(workspace)
+    if still_no_local_members?(workspace) do
+      persist_removal_proofs(workspace)
+      purge_local_workspace_state(workspace)
     end
 
     :ok
@@ -124,5 +44,107 @@ defmodule Refmd.Federation.Sync.RemovalProofs do
       nil ->
         nil
     end
+  end
+
+  defp still_no_local_members?(workspace) do
+    case Scopes.view(:workspace, workspace) do
+      {:ok, view} when view != nil ->
+        state = Protocol.federated_workspace_view_state(view)
+        member_ids = Enum.map(state.members, &elem(&1, 0))
+
+        not state.deleted and not has_active_local_member?(member_ids)
+
+      _ ->
+        false
+    end
+  end
+
+  defp has_active_local_member?([]), do: false
+
+  defp has_active_local_member?(member_ids) do
+    from(u in Refmd.Accounts.User,
+      where: u.account_id in ^member_ids and is_nil(u.disabled_at),
+      select: 1,
+      limit: 1
+    )
+    |> Repo.exists?()
+  end
+
+  defp persist_removal_proofs(workspace) do
+    auth_entries = Objects.workspace_auth_entries(workspace)
+
+    account_ids =
+      auth_entries
+      |> Enum.flat_map(fn {_, _, _, _, ids} -> ids || [] end)
+      |> Enum.uniq()
+
+    local_removed = local_account_ids(account_ids)
+
+    if auth_entries != [] and local_removed != [] do
+      now = DateTime.utc_now()
+      expires_at = DateTime.add(now, @proof_ttl_days * 86_400, :second)
+      entries_batch = encode_entries_batch(auth_entries)
+      accounts_json = encode_accounts_json(account_ids)
+
+      rows =
+        build_proof_rows(workspace, local_removed, entries_batch, accounts_json, expires_at, now)
+
+      Repo.insert_all("removed_workspace_proofs", rows,
+        on_conflict: {:replace, [:entries_batch, :accounts_json, :expires_at, :updated_at]},
+        conflict_target: [:workspace, :account]
+      )
+    end
+  end
+
+  defp local_account_ids([]), do: []
+
+  defp local_account_ids(account_ids) do
+    from(u in Refmd.Accounts.User,
+      where: u.account_id in ^account_ids,
+      select: u.account_id
+    )
+    |> Repo.all()
+  end
+
+  defp encode_entries_batch(auth_entries) do
+    auth_entries
+    |> Enum.map(fn {pos, stored, type, bytes, _} ->
+      {pos, Objects.to_unix_ms(stored), type, bytes}
+    end)
+    |> Codec.encode_batch(true)
+  end
+
+  defp encode_accounts_json(account_ids) do
+    account_ids
+    |> Enum.map(fn id ->
+      %{
+        "account" => Base.url_encode64(id, padding: false),
+        "records" => Base.encode64(Objects.account_log_batch(id))
+      }
+    end)
+    |> JSON.encode!()
+  end
+
+  defp build_proof_rows(workspace, local_removed, entries_batch, accounts_json, expires_at, now) do
+    Enum.map(local_removed, fn acct ->
+      %{
+        id: Ecto.UUID.bingenerate(),
+        workspace: workspace,
+        account: acct,
+        entries_batch: entries_batch,
+        accounts_json: accounts_json,
+        expires_at: expires_at,
+        inserted_at: now,
+        updated_at: now
+      }
+    end)
+  end
+
+  defp purge_local_workspace_state(workspace) do
+    from(p in "workspace_federation_peers", where: p.workspace == ^workspace)
+    |> Repo.delete_all()
+
+    Refmd.Federation.State.invalidate_cached_peers(workspace)
+    Refmd.Sync.Retention.purge_workspace(workspace)
   end
 end

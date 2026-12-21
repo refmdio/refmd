@@ -203,14 +203,7 @@ defmodule Refmd.Federation.Sync.Replication do
         peers = Enum.uniq([Config.server_name() | Peers.list_peers(workspace)])
         principal_ids = Objects.workspace_principals(workspace)
 
-        accounts =
-          Enum.map(principal_ids, fn id ->
-            %{
-              "account" => Base.url_encode64(id, padding: false),
-              "home_server" => account_home_server(id),
-              "records" => Accounts.export_account_records_b64(id)
-            }
-          end)
+        accounts = export_accounts(principal_ids)
 
         {auth_rows, content_rows} = Objects.workspace_export_rows(workspace, @max_join_objects)
 
@@ -249,57 +242,53 @@ defmodule Refmd.Federation.Sync.Replication do
         missing_hashes =
           Protocol.federated_workspace_view_missing_entries(view, known_heads, capped_limit)
 
-        rows =
-          if missing_hashes == [] do
-            []
-          else
-            by_hash = Objects.workspace_entries_by_hashes(workspace, missing_hashes)
-
-            Enum.reduce_while(missing_hashes, {[], 0, MapSet.new()}, fn hash,
-                                                                        {acc, bytes_so_far,
-                                                                         accts_acc} ->
-              case Map.get(by_hash, hash) do
-                {type, bytes, accts}
-                when bytes_so_far + byte_size(bytes) <= @max_backfill_bytes ->
-                  {:cont,
-                   {[
-                      %{
-                        "type" => type,
-                        "bytes" => Base.encode64(bytes),
-                        "entry_hash" => Base.encode64(hash)
-                      }
-                      | acc
-                    ], bytes_so_far + byte_size(bytes),
-                    MapSet.union(accts_acc, MapSet.new(accts || []))}}
-
-                _ ->
-                  {:halt, {acc, bytes_so_far, accts_acc}}
-              end
-            end)
-          end
-
-        {objects, accts_set} =
-          case rows do
-            [] -> {[], MapSet.new()}
-            {objs, _total, set} -> {Enum.reverse(objs), set}
-          end
-
-        accounts =
-          accts_set
-          |> MapSet.to_list()
-          |> Enum.map(fn id ->
-            %{
-              "account" => Base.url_encode64(id, padding: false),
-              "home_server" => account_home_server(id),
-              "records" => Accounts.export_account_records_b64(id)
-            }
-          end)
+        {objects, accts_set} = collect_missing_entries(workspace, missing_hashes)
+        accounts = accts_set |> MapSet.to_list() |> export_accounts()
 
         {:ok, %{"objects" => objects, "accounts" => accounts}}
 
       _ ->
         {:error, :not_found}
     end
+  end
+
+  defp collect_missing_entries(_workspace, []), do: {[], MapSet.new()}
+
+  defp collect_missing_entries(workspace, missing_hashes) do
+    by_hash = Objects.workspace_entries_by_hashes(workspace, missing_hashes)
+
+    {objs, _bytes, accts_set} =
+      Enum.reduce_while(missing_hashes, {[], 0, MapSet.new()}, fn hash,
+                                                                  {acc, bytes_so_far, accts_acc} ->
+        case Map.get(by_hash, hash) do
+          {type, bytes, accts}
+          when bytes_so_far + byte_size(bytes) <= @max_backfill_bytes ->
+            entry = %{
+              "type" => type,
+              "bytes" => Base.encode64(bytes),
+              "entry_hash" => Base.encode64(hash)
+            }
+
+            {:cont,
+             {[entry | acc], bytes_so_far + byte_size(bytes),
+              MapSet.union(accts_acc, MapSet.new(accts || []))}}
+
+          _ ->
+            {:halt, {acc, bytes_so_far, accts_acc}}
+        end
+      end)
+
+    {Enum.reverse(objs), accts_set}
+  end
+
+  defp export_accounts(account_ids) do
+    Enum.map(account_ids, fn id ->
+      %{
+        "account" => Base.url_encode64(id, padding: false),
+        "home_server" => account_home_server(id),
+        "records" => Accounts.export_account_records_b64(id)
+      }
+    end)
   end
 
   @spec backfill_from_peer(binary(), String.t()) :: :ok | {:error, term()}

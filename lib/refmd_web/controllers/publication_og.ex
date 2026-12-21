@@ -46,56 +46,14 @@ defmodule RefmdWeb.PublicationOG do
 
   defp render_svg(publication, public_url) do
     palette = resolve_palette(publication.theme)
-    title_text = sanitize_text(publication.title)
-    title_text = if title_text == "", do: "RefMD", else: title_text
-    desc_text = sanitize_text(publication.description)
-
-    title_lines = wrap_text(title_text, 34.0, 3)
-    max_desc_lines = if length(title_lines) >= 3, do: 2, else: 3
-    desc_lines = if desc_text != "", do: wrap_text(desc_text, 64.0, max_desc_lines), else: []
-
+    {title_lines, desc_lines} = layout_lines(publication)
     title_start_y = if desc_lines == [], do: 255, else: 222
-    title_line_height = 68
+    desc_start_y = title_start_y + length(title_lines) * 68 + 24
 
-    title_svg =
-      title_lines
-      |> Enum.with_index()
-      |> Enum.map_join("\n", fn {line, idx} ->
-        y = title_start_y + idx * title_line_height
-
-        ~s(  <text x="88" y="#{y}" font-family="IBM Plex Sans, Noto Sans JP, sans-serif" font-size="52" font-weight="600" fill="#{palette["fg"]}">#{escape_xml(line)}</text>)
-      end)
-
-    desc_start_y = title_start_y + length(title_lines) * title_line_height + 24
-    desc_line_height = 40
-
-    desc_svg =
-      desc_lines
-      |> Enum.with_index()
-      |> Enum.map_join("\n", fn {line, idx} ->
-        y = desc_start_y + idx * desc_line_height
-
-        ~s(  <text x="88" y="#{y}" font-family="IBM Plex Sans, Noto Sans JP, sans-serif" font-size="26" font-weight="400" fill="#{palette["muted"]}">#{escape_xml(line)}</text>)
-      end)
-
-    host =
-      case URI.parse(public_url) do
-        %URI{host: h} when is_binary(h) and h != "" -> h
-        _ -> "RefMD"
-      end
-
-    date_text =
-      case publication.updated_at do
-        %mod{} = dt when mod in [DateTime, NaiveDateTime] -> Calendar.strftime(dt, "%Y-%m-%d")
-        _ -> ""
-      end
-
-    date_svg =
-      if date_text != "" do
-        ~s(  <text x="88" y="556" font-family="IBM Plex Sans, Noto Sans JP, sans-serif" font-size="21" font-weight="400" fill="#{palette["muted"]}">#{escape_xml(date_text)}</text>)
-      else
-        ""
-      end
+    title_svg = render_text_lines(title_lines, title_start_y, 68, 52, 600, palette["fg"])
+    desc_svg = render_text_lines(desc_lines, desc_start_y, 40, 26, 400, palette["muted"])
+    date_svg = render_date_svg(publication.updated_at, palette["muted"])
+    host = extract_host(public_url)
 
     """
     <svg xmlns="http://www.w3.org/2000/svg" width="#{@width}" height="#{@height}" viewBox="0 0 #{@width} #{@height}">
@@ -124,6 +82,45 @@ defmodule RefmdWeb.PublicationOG do
     </svg>
     """
   end
+
+  defp layout_lines(publication) do
+    title_text =
+      case sanitize_text(publication.title) do
+        "" -> "RefMD"
+        text -> text
+      end
+
+    desc_text = sanitize_text(publication.description)
+    title_lines = wrap_text(title_text, 34.0, 3)
+    max_desc_lines = if length(title_lines) >= 3, do: 2, else: 3
+    desc_lines = if desc_text != "", do: wrap_text(desc_text, 64.0, max_desc_lines), else: []
+    {title_lines, desc_lines}
+  end
+
+  defp render_text_lines(lines, start_y, line_height, font_size, font_weight, fill) do
+    lines
+    |> Enum.with_index()
+    |> Enum.map_join("\n", fn {line, idx} ->
+      y = start_y + idx * line_height
+
+      ~s(  <text x="88" y="#{y}" font-family="IBM Plex Sans, Noto Sans JP, sans-serif" font-size="#{font_size}" font-weight="#{font_weight}" fill="#{fill}">#{escape_xml(line)}</text>)
+    end)
+  end
+
+  defp extract_host(public_url) do
+    case URI.parse(public_url) do
+      %URI{host: h} when is_binary(h) and h != "" -> h
+      _ -> "RefMD"
+    end
+  end
+
+  defp render_date_svg(%mod{} = dt, fill) when mod in [DateTime, NaiveDateTime] do
+    date_text = Calendar.strftime(dt, "%Y-%m-%d")
+
+    ~s(  <text x="88" y="556" font-family="IBM Plex Sans, Noto Sans JP, sans-serif" font-size="21" font-weight="400" fill="#{fill}">#{escape_xml(date_text)}</text>)
+  end
+
+  defp render_date_svg(_, _fill), do: ""
 
   defp resolve_palette(theme) do
     sanitized = Publishing.sanitize_theme(theme) || %{}
