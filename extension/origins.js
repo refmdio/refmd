@@ -22,3 +22,17 @@ export function normalizeAllowedOrigin(raw) {
   }
   return null;
 }
+
+/**
+ * Converts an origin or URL into a WebExtensions match pattern (`scheme://host/*`).
+ * Ports are omitted because Chromium and Firefox reject ports in match patterns.
+ */
+export function originToMatchPattern(raw) {
+  let parsed;
+  try {
+    parsed = raw instanceof URL ? raw : new URL(raw);
+  } catch {
+    return null;
+  }
+  return `${parsed.protocol}//${parsed.hostname}/*`;
+}

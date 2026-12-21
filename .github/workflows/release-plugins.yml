@@ -38,6 +38,23 @@ jobs:
           workspaces: |
             plugins -> plugins/target
 
+      - name: Verify plugin versions match tag
+        if: ${{ github.event_name == 'push' }}
+        run: |
+          expected="${GITHUB_REF_NAME#plugins-v}"
+          ws_ver=$(sed -n 's/^version = "\([^"]*\)"/\1/p' plugins/Cargo.toml | head -n 1)
+          if [ "$ws_ver" != "$expected" ]; then
+            echo "::error::plugins/Cargo.toml version (${ws_ver}) does not match tag ${GITHUB_REF_NAME}"
+            exit 1
+          fi
+          for m in plugins/*/manifest.json; do
+            mv=$(sed -n 's/^[[:space:]]*"version":[[:space:]]*"\([^"]*\)".*/\1/p' "$m" | head -n 1)
+            if [ "$mv" != "$expected" ]; then
+              echo "::error::${m} version (${mv}) does not match tag ${GITHUB_REF_NAME}"
+              exit 1
+            fi
+          done
+
       - name: Test and build official WASM plugins
         working-directory: plugins
         run: |

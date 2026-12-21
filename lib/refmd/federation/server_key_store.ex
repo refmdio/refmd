@@ -26,6 +26,8 @@ defmodule Refmd.Federation.ServerKeyStore do
   alias Refmd.Sync.Objects
 
   @ets_table :refmd_federation_keys
+  @doc false
+  def ets_table, do: @ets_table
   # 6 days leaves 24h clock-skew headroom inside protocol MAX_SERVER_KEY_VALIDITY_MS (7 days).
   @key_ttl_ms 6 * 24 * 60 * 60 * 1000
   @proactive_rotate_window_ms 24 * 60 * 60 * 1000

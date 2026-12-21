@@ -60,6 +60,9 @@ jobs:
         with:
           key: prerelease-desktop-${{ matrix.name }}
           cache-on-failure: false
+          workspaces: |
+            . -> target
+            plugins -> plugins/target
 
       - name: Cache cargo-packager binary
         id: packager-cache

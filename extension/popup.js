@@ -1,4 +1,4 @@
-import { normalizeAllowedOrigin } from "./origins.js";
+import { normalizeAllowedOrigin, originToMatchPattern } from "./origins.js";
 
 const api = globalThis.browser ?? globalThis.chrome;
 
@@ -142,7 +142,11 @@ toggleSiteBtn.addEventListener("click", async () => {
   }
 
   try {
-    const pattern = `${currentOrigin}/*`;
+    const pattern = originToMatchPattern(currentOrigin);
+    if (!pattern) {
+      showError("Invalid origin.");
+      return;
+    }
     const hasPerm = await api.permissions.contains({ origins: [pattern] });
     if (!hasPerm) {
       const granted = await api.permissions.request({ origins: [pattern] });

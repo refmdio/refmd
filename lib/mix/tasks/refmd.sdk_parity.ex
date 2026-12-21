@@ -1,9 +1,10 @@
 defmodule Mix.Tasks.Refmd.SdkParity do
-  @shortdoc "Verifies host API parity across dispatch.rs, sdk/host-api.json, and all 6 language SDKs"
+  @shortdoc "Verifies host API parity across dispatch.rs, sdk/host-api.json, and all 7 SDK targets"
   @moduledoc """
   Verifies that:
     1. Every method in `sdk/host-api.json` is handled by `crates/plugins/src/dispatch.rs`.
-    2. All 6 official language SDKs under `sdk/` expose every method in `sdk/host-api.json`.
+    2. All 7 official SDK targets under `sdk/` (Rust, TypeScript, AssemblyScript, Go, Zig, C, MoonBit) expose every method in `sdk/host-api.json`.
+    3. CLI plugin templates (`crates/cli/templates/plugins/`) match `examples/plugins/`.
 
       mix refmd.sdk_parity
   """

@@ -43,6 +43,7 @@ jobs:
 
       - name: Check extension JS syntax
         run: |
+          node --check extension/origins.js
           node --check extension/background.js
           node --check extension/content.js
           node --check extension/popup.js
@@ -56,10 +57,15 @@ jobs:
       - name: Resolve version and package Chromium & Firefox ZIPs
         id: meta
         run: |
+          manifest_ver=$(node -p 'require("./extension/manifest.json").version')
           if [ "$GITHUB_EVENT_NAME" = "push" ]; then
             ver="${GITHUB_REF_NAME#extension-}"
+            if [ "$ver" != "v${manifest_ver}" ]; then
+              echo "::error::extension/manifest.json version (${manifest_ver}) does not match tag ${GITHUB_REF_NAME}"
+              exit 1
+            fi
           else
-            ver="v$(node -p 'require("./extension/manifest.json").version')"
+            ver="v${manifest_ver}"
           fi
           echo "version=$ver" >> "$GITHUB_OUTPUT"
           VER="$ver" elixir -e 'Mix.start(); Code.require_file("lib/mix/tasks/refmd.extension.ex"); Mix.Tasks.Refmd.Extension.package!("dist/extension", System.fetch_env!("VER"))'
@@ -148,7 +154,7 @@ jobs:
           fi
           mkdir -p unpacked-firefox
           unzip -q "$zip_file" -d unpacked-firefox
-          npx --yes web-ext sign \
+          npx --yes web-ext@8.6.0 sign \
             --source-dir unpacked-firefox \
             --channel listed \
             --api-key "$AMO_JWT_ISSUER" \

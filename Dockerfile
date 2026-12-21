@@ -96,7 +96,7 @@ RUN --mount=type=cache,id=cargo-registry,target=/usr/local/cargo/registry,sharin
 COPY config/runtime.exs config/
 
 RUN mix release \
-  && strip --strip-unneeded /app/_build/${MIX_ENV}/rel/refmd/lib/refmd-*/priv/native/*.so 2>/dev/null || true \
+  && { strip --strip-unneeded /app/_build/${MIX_ENV}/rel/refmd/lib/refmd-*/priv/native/*.so 2>/dev/null || true; } \
   && rm -rf /app/_build/${MIX_ENV}/rel/refmd/erts-*/include \
             /app/_build/${MIX_ENV}/rel/refmd/erts-*/src \
             /app/_build/${MIX_ENV}/rel/refmd/erts-*/doc \

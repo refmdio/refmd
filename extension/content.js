@@ -1,5 +1,6 @@
 (() => {
   if (globalThis.__refmdCompanionInjected) {
+    globalThis.__refmdCompanionMarkReady?.();
     return;
   }
   globalThis.__refmdCompanionInjected = true;
@@ -27,6 +28,10 @@
     );
   }
 
+  globalThis.__refmdCompanionMarkReady = () => {
+    markReady();
+    postToPage({ kind: "ready" });
+  };
   postToPage({ kind: "ready" });
 
   window.addEventListener("message", (event) => {

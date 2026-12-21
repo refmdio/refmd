@@ -17,7 +17,7 @@
         src = pluginsSrc;
         strictDeps = true;
         pname = "refmd-plugins-wasm";
-        version = "0.0.0";
+        version = "0.1.0";
         cargoToml = ../plugins/Cargo.toml;
         cargoLock = ../plugins/Cargo.lock;
         cargoExtraArgs = "--manifest-path plugins/Cargo.toml --target wasm32-wasip1";

@@ -114,11 +114,14 @@ jobs:
           (cd sdk/ts && npm ci && npm run build && npm test)
 
       - name: Install pinned Rust toolchain
-        run: rustup toolchain install
-
-      - name: Test Rust SDK
         run: |
-          (cd sdk/rust && cargo clippy --all-targets -- -D warnings && cargo test)
+          rustup toolchain install
+          rustup target add wasm32-wasip1
+
+      - name: Test Rust SDK and JS Runtime
+        run: |
+          (cd sdk/rust && cargo clippy --all-targets --locked -- -D warnings && cargo test --locked)
+          (cd sdk/ts/runtime && cargo clippy --all-targets --locked -- -D warnings && cargo build --release --locked --target wasm32-wasip1)
 
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:

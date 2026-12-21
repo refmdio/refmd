@@ -1,4 +1,4 @@
-import { normalizeAllowedOrigin } from "./origins.js";
+import { normalizeAllowedOrigin, originToMatchPattern } from "./origins.js";
 
 const api = globalThis.browser ?? globalThis.chrome;
 
@@ -46,10 +46,16 @@ async function syncDynamicContentScripts() {
   if (customOrigins.length === 0) {
     return;
   }
+  const matches = [
+    ...new Set(customOrigins.map(originToMatchPattern).filter(Boolean)),
+  ];
+  if (matches.length === 0) {
+    return;
+  }
   await api.scripting.registerContentScripts([
     {
       id: DYNAMIC_SCRIPT_ID,
-      matches: customOrigins.map((origin) => `${origin}/*`),
+      matches,
       js: ["content.js"],
       runAt: "document_start",
       persistAcrossSessions: true,
@@ -213,9 +219,12 @@ async function handlePluginFetch(sender, request) {
     throw { code: "invalid", message: "unsupported method" };
   }
 
-  const hasPermission = await api.permissions.contains({
-    origins: [`${target.origin}/*`],
-  });
+  const targetPattern = originToMatchPattern(target);
+  const hasPermission =
+    targetPattern !== null &&
+    (await api.permissions.contains({
+      origins: [targetPattern],
+    }));
   if (!hasPermission) {
     throw {
       code: "denied",
