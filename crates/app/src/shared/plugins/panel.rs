@@ -346,6 +346,10 @@ impl PluginsPanel {
         cx.notify();
     }
 
+    pub(crate) fn reload_from_registry(&mut self, cx: &mut Context<Self>) {
+        self.reload(cx);
+    }
+
     fn set_enabled(&mut self, id: &str, enabled: bool, cx: &mut Context<Self>) {
         match &mut self.scope {
             PanelScope::Personal { .. } => {

@@ -2825,6 +2825,152 @@ fn pending_workspace_plugin_grants_prompt_in_banner_and_document(cx: &mut TestAp
     }));
 }
 
+/// Personal plugins with missing or partially missing capabilities (such as
+/// `credentials` and `network:user`) receive the same top-banner and inline
+/// permission / server-origin grant UX directly inside their settings page.
+#[gpui_kit::test]
+fn personal_plugin_settings_shows_inline_permission_and_server_bars(cx: &mut TestAppContext) {
+    use refmd_plugins::capability::Capability;
+
+    init(cx);
+    let (backend, engine) = local_backend();
+    let workspace = engine
+        .lock()
+        .unwrap()
+        .create_workspace("Personal", 1)
+        .unwrap();
+    let ws_id = refmd_engine::session::auth::encode_id(&workspace);
+    backend.changed();
+
+    let outline = manifest_module(
+        r#"{"id":"org.example.outline","name":"Outline Sync","version":"1.0.0","publisher":"Example","format":1,"scope":"personal","capabilities":["documents:read","credentials","network:user"],"contributes":{"settings":true}}"#,
+    );
+    let candidate = backend.plugins().inspect(outline).unwrap();
+    backend.plugins().install(candidate).unwrap();
+    backend.plugins().set_enabled("org.example.outline", true);
+    // Grant only documents:read in this workspace (partial grant): credentials
+    // and network:user are still missing.
+    backend
+        .plugins()
+        .set_grant("org.example.outline", Capability::ReadDocuments, true)
+        .unwrap();
+    backend
+        .plugins()
+        .set_workspace("org.example.outline", &ws_id, true);
+
+    let (handle, workbench) = {
+        let backend = Rc::clone(&backend);
+        crate::shared::open_test_window(window_options(), cx, |window, cx| {
+            cx.new(|cx| Workbench::new(backend, window, cx))
+        })
+        .expect("open test window")
+    };
+    cx.run_until_parked();
+
+    // Partially granted personal plugin still prompts in the top banner and inline.
+    cx.read(|cx| {
+        let wb = workbench.read(cx);
+        assert!(
+            wb.pending_workspace_plugin_grants()
+                .iter()
+                .any(|info| info.id == "org.example.outline")
+        );
+        let (_, missing) = wb
+            .pending_grants_for("org.example.outline")
+            .expect("missing credentials should be reported");
+        assert_eq!(missing, vec![Capability::Credentials]);
+        assert!(
+            wb.pending_server_origin_for("org.example.outline")
+                .is_some()
+        );
+    });
+
+    // Opening the plugin's settings page renders both client-owned bars in place.
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |wb, cx| {
+            wb.open_settings(Some("plugin:org.example.outline"), window, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window
+                .try_find("plugin-permission-bar-org.example.outline")
+                .is_some()
+        );
+        assert!(
+            window
+                .try_find("plugin-server-bar-org.example.outline")
+                .is_some()
+        );
+        window.click("grant-plugin-inline-org.example.outline", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    // Credentials are granted in place without leaving the plugin settings page.
+    let grants = backend
+        .plugins()
+        .plugin("org.example.outline")
+        .unwrap()
+        .record
+        .grants;
+    assert!(grants.allows(&Capability::Credentials));
+    assert!(cx.read(|cx| {
+        workbench
+            .read(cx)
+            .pending_grants_for("org.example.outline")
+            .is_none()
+    }));
+
+    // Granting a server origin when documents:read is granted prompts N13 confirmation,
+    // then stores the origin and clears the server bar.
+    cx.update_window(handle, |_, window, cx| {
+        workbench.update(cx, |wb, cx| {
+            assert!(
+                wb.grant_plugin_server_origin(
+                    "org.example.outline",
+                    "http://bad.example",
+                    window,
+                    cx
+                )
+                .is_err()
+            );
+            wb.grant_plugin_server_origin(
+                "org.example.outline",
+                "https://memo.forse.tokyo",
+                window,
+                cx,
+            )
+            .expect("valid HTTPS origin should open N13 confirmation");
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("ok", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    let grants_after = backend
+        .plugins()
+        .plugin("org.example.outline")
+        .unwrap()
+        .record
+        .grants;
+    assert!(grants_after.allows(&Capability::user_origin("https://memo.forse.tokyo").unwrap()));
+    assert!(cx.read(|cx| {
+        workbench
+            .read(cx)
+            .pending_server_origin_for("org.example.outline")
+            .is_none()
+    }));
+}
+
 /// A device whose data was written by an incompatible version shows so,
 /// rather than an unclear error, and removes the data after a protected
 /// confirmation, returning to signing in.

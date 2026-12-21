@@ -123,6 +123,9 @@ pub struct PluginUi {
     )>,
     /// The view a plugin's command showed last, in a dialog.
     pub dialog: Option<Entity<PluginView>>,
+    /// Plugin settings views mounted inside open settings dialogs, kept as
+    /// weak handles so granting permissions reloads them in place.
+    pub settings_views: Vec<WeakEntity<PluginView>>,
     /// The decorations of the active document, with the text they are for.
     pub decorations: Option<((ItemId, ItemId), String, Vec<Decoration>)>,
     decorating: Option<Task<()>>,
@@ -832,9 +835,10 @@ impl<B: Hooks> Workbench<B> {
         cx.notify();
     }
 
-    /// Returns enabled shared plugins in the active workspace that declare
-    /// capabilities and have not been granted any permissions yet on this
-    /// device (excluding workspaces where the banner was dismissed).
+    /// Returns enabled plugins (workspace shared plugins and permitted personal
+    /// plugins) in the active workspace that still have missing declared
+    /// capabilities on this device (excluding workspaces where the banner was
+    /// dismissed).
     pub fn pending_workspace_plugin_grants(&self) -> Vec<PluginInfo> {
         if self.is_guest() {
             return Vec::new();
@@ -852,13 +856,13 @@ impl<B: Hooks> Workbench<B> {
             return Vec::new();
         }
         let config = self.shared_plugins_for(workspace);
+        let allow_personal = self.can_personal_plugins_in(workspace);
         host.installed()
             .into_iter()
             .filter(|info| {
-                info.enabled
-                    && config.is_enabled(&info.id)
-                    && info.grants.0.is_empty()
-                    && !info.missing_capabilities().is_empty()
+                let active = (info.enabled && config.is_enabled(&info.id))
+                    || (info.personal_enabled && allow_personal);
+                active && !info.missing_capabilities().is_empty()
             })
             .collect()
     }
@@ -870,8 +874,7 @@ impl<B: Hooks> Workbench<B> {
     }
 
     /// Returns `(info, missing_capabilities)` if `plugin_id` is enabled in the
-    /// active workspace, has not been granted any permissions yet on this
-    /// device, and can meaningfully be granted permissions here.
+    /// active context and still lacks declared capabilities on this device.
     pub fn pending_grants_for(
         &self,
         plugin_id: &str,
@@ -879,7 +882,6 @@ impl<B: Hooks> Workbench<B> {
         if self.is_guest() {
             return None;
         }
-        let workspace = self.workspace?;
         let host = self.plugin_host()?;
         if !host.is_loaded() {
             return None;
@@ -888,14 +890,114 @@ impl<B: Hooks> Workbench<B> {
             .installed()
             .into_iter()
             .find(|info| info.id == plugin_id)?;
-        if !info.enabled || !info.grants.0.is_empty() {
-            return None;
-        }
-        if !info.workspace_scoped && !self.can_personal_plugins_in(workspace) {
+        let workspace_enabled = self
+            .workspace
+            .is_some_and(|ws| info.enabled && self.shared_plugins_for(ws).is_enabled(&info.id));
+        let personal_enabled = info.personal_enabled
+            && self
+                .workspace
+                .is_none_or(|ws| self.can_personal_plugins_in(ws));
+        if !workspace_enabled && !personal_enabled {
             return None;
         }
         let missing = info.missing_capabilities();
         (!missing.is_empty()).then_some((info, missing))
+    }
+
+    /// Returns `Some(info)` when `plugin_id` is active and declares
+    /// `network:user` without any allowed server origin yet.
+    pub fn pending_server_origin_for(&self, plugin_id: &str) -> Option<PluginInfo> {
+        if self.is_guest() {
+            return None;
+        }
+        let host = self.plugin_host()?;
+        if !host.is_loaded() {
+            return None;
+        }
+        let info = host
+            .installed()
+            .into_iter()
+            .find(|info| info.id == plugin_id)?;
+        let workspace_enabled = self
+            .workspace
+            .is_some_and(|ws| info.enabled && self.shared_plugins_for(ws).is_enabled(&info.id));
+        let personal_enabled = info.personal_enabled
+            && self
+                .workspace
+                .is_none_or(|ws| self.can_personal_plugins_in(ws));
+        if !workspace_enabled && !personal_enabled {
+            return None;
+        }
+        info.needs_user_network().then_some(info)
+    }
+
+    /// Validates and grants a user-entered `network:{origin}` capability for
+    /// `plugin_id`, prompting with a protected confirmation dialog first when
+    /// it would expose document plaintext (threat model, N13).
+    pub fn grant_plugin_server_origin(
+        &mut self,
+        plugin_id: &str,
+        raw_origin: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), SharedString> {
+        let Some(capability) = refmd_plugins::capability::Capability::user_origin(raw_origin)
+        else {
+            return Err(tr("plugins.enter_server"));
+        };
+        let Some(host) = self.plugin_host() else {
+            return Err(tr("plugins.not_installed"));
+        };
+        let Some(info) = host
+            .installed()
+            .into_iter()
+            .find(|item| item.id == plugin_id)
+        else {
+            return Err(tr("plugins.not_installed"));
+        };
+        let ws_id = self.workspace.map(|ws| ws.encode());
+        let exposed = info.exposed_origins_after(std::slice::from_ref(&capability));
+        if !exposed.is_empty() {
+            let name = info.name();
+            let plugin_id = info.id.clone();
+            let this = cx.entity().downgrade();
+            window.open_alert_dialog(
+                cx,
+                protected_alert(true, move |alert, _, cx| {
+                    let this = this.clone();
+                    let plugin_id = plugin_id.clone();
+                    let capability = capability.clone();
+                    let ws_id = ws_id.clone();
+                    alert
+                        .title(tr("plugins.grant"))
+                        .description(safe_text(
+                            tr_with(
+                                "plugins.exposes_hint",
+                                &[("name", &name), ("origins", &exposed.join(", "))],
+                            ),
+                            SafeTone::Danger,
+                            cx,
+                        ))
+                        .confirm()
+                        .ok_text(tr("plugins.grant"))
+                        .ok_variant(ButtonVariant::Danger)
+                        .on_ok(move |_, _, cx| {
+                            this.update(cx, |this, cx| {
+                                this.apply_plugin_grants(
+                                    &[(plugin_id.clone(), vec![capability.clone()])],
+                                    ws_id.as_deref(),
+                                    cx,
+                                );
+                            })
+                            .ok();
+                            true
+                        })
+                }),
+            );
+            return Ok(());
+        }
+        self.apply_plugin_grants(&[(info.id, vec![capability])], ws_id.as_deref(), cx);
+        Ok(())
     }
 
     /// Grants `grants` on this device for `workspace` (encoded workspace ID),
@@ -922,11 +1024,20 @@ impl<B: Hooks> Workbench<B> {
                 updated.push(plugin_id.clone());
             }
         }
+        self.plugins
+            .settings_views
+            .retain(|weak| weak.upgrade().is_some());
         for plugin_id in &updated {
             self.reopen_plugin_views(plugin_id, cx);
         }
         if let Some(ws) = self.workspace {
             self.sync_open_workspace_plugins_panel(ws, cx);
+        }
+        if let Some(panel) = &self.panels.plugins {
+            panel.update(cx, |panel, cx| panel.reload_from_registry(cx));
+        }
+        if let Some(settings) = self.settings_view.as_ref().and_then(WeakEntity::upgrade) {
+            settings.update(cx, |_, cx| cx.notify());
         }
         self.sync_plugin_previews(cx);
         for view in self.all_plugin_views() {
@@ -971,17 +1082,6 @@ impl<B: Hooks> Workbench<B> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(workspace) = self.workspace else {
-            return;
-        };
-        let ws_id = workspace.encode();
-        let ws_name = self
-            .workspaces
-            .iter()
-            .find(|item| item.workspace == workspace)
-            .and_then(|item| item.name.clone())
-            .filter(|name| !name.is_empty())
-            .unwrap_or_else(|| ws_id.clone());
         let items: Vec<(PluginInfo, Vec<refmd_plugins::capability::Capability>)> = plugins
             .into_iter()
             .filter_map(|info| {
@@ -992,8 +1092,24 @@ impl<B: Hooks> Workbench<B> {
         if items.is_empty() {
             return;
         }
+        let any_workspace_scoped = items.iter().any(|(info, _)| info.workspace_scoped);
+        let ws_id = self.workspace.map(|ws| ws.encode());
+        if any_workspace_scoped && ws_id.is_none() {
+            return;
+        }
+        let ws_name = self
+            .workspace
+            .and_then(|workspace| {
+                self.workspaces
+                    .iter()
+                    .find(|item| item.workspace == workspace)
+                    .and_then(|item| item.name.clone())
+                    .filter(|name| !name.is_empty())
+            })
+            .or_else(|| ws_id.clone());
         let mut exposed: Vec<(String, Vec<String>)> = Vec::new();
         let mut any_user_network = false;
+        let mut any_workspace_user_network = false;
         for (info, missing) in &items {
             let origins = info.exposed_origins_after(missing);
             if !origins.is_empty() {
@@ -1001,6 +1117,9 @@ impl<B: Hooks> Workbench<B> {
             }
             if info.needs_user_network() {
                 any_user_network = true;
+                if info.workspace_scoped {
+                    any_workspace_user_network = true;
+                }
             }
         }
         let exposes_any = !exposed.is_empty();
@@ -1011,6 +1130,22 @@ impl<B: Hooks> Workbench<B> {
             )
         } else {
             tr("plugins.grant_dialog_title")
+        };
+        let intro: SharedString = match &ws_name {
+            Some(name) if any_workspace_scoped => {
+                tr_with("plugins.grant_dialog_intro", &[("workspace", name)])
+            }
+            _ => tr("plugins.grant_dialog_intro_personal"),
+        };
+        let ok_label: SharedString = if any_workspace_scoped {
+            tr("plugins.grant_for_workspace")
+        } else {
+            tr("plugins.grant")
+        };
+        let servers_hint: SharedString = if any_workspace_user_network {
+            tr("plugins.grant_dialog_servers_hint")
+        } else {
+            tr("plugins.grant_dialog_servers_hint_personal")
         };
         let entries: Vec<(String, Vec<String>)> = items
             .iter()
@@ -1042,11 +1177,7 @@ impl<B: Hooks> Workbench<B> {
                 let then_run = then_run.clone();
                 let description = v_flex()
                     .gap_3()
-                    .child(safe_text(
-                        tr_with("plugins.grant_dialog_intro", &[("workspace", &ws_name)]),
-                        SafeTone::Muted,
-                        cx,
-                    ))
+                    .child(safe_text(intro.clone(), SafeTone::Muted, cx))
                     .children(entries.iter().map(|(header, caps)| {
                         v_flex()
                             .gap_1()
@@ -1074,17 +1205,13 @@ impl<B: Hooks> Workbench<B> {
                         )
                     }))
                     .when(any_user_network, |this| {
-                        this.child(safe_text(
-                            tr("plugins.grant_dialog_servers_hint"),
-                            SafeTone::Muted,
-                            cx,
-                        ))
+                        this.child(safe_text(servers_hint.clone(), SafeTone::Muted, cx))
                     });
                 let alert = alert
                     .title(title.clone())
                     .description(description)
                     .confirm()
-                    .ok_text(tr("plugins.grant_for_workspace"));
+                    .ok_text(ok_label.clone());
                 let alert = if exposes_any {
                     alert.ok_variant(ButtonVariant::Danger)
                 } else {
@@ -1092,7 +1219,7 @@ impl<B: Hooks> Workbench<B> {
                 };
                 alert.on_ok(move |_, window, cx| {
                     this.update(cx, |this, cx| {
-                        this.apply_plugin_grants(&grants_to_apply, Some(&ws_id), cx);
+                        this.apply_plugin_grants(&grants_to_apply, ws_id.as_deref(), cx);
                         if let Some((plugin, command, target)) = then_run.clone() {
                             this.run_plugin_command_now(
                                 &plugin, &command, target, false, window, cx,
@@ -1107,15 +1234,14 @@ impl<B: Hooks> Workbench<B> {
     }
 
     /// Renders a client-owned permission bar directly above an open plugin
-    /// document or view when that plugin needs capability grants in the active
-    /// workspace.
+    /// document, view, or settings page when that plugin needs capability
+    /// grants in the active context.
     pub(crate) fn render_plugin_permission_bar(
         &self,
         plugin_id: &str,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let workspace = self.workspace?;
-        let ws_id = workspace.encode();
+        let ws_id = self.workspace.map(|ws| ws.encode());
         let (info, missing) = self.pending_grants_for(plugin_id)?;
         let exposes = !info.exposed_origins_after(&missing).is_empty();
         let capabilities = missing
@@ -1180,8 +1306,10 @@ impl<B: Hooks> Workbench<B> {
                             .small()
                             .label(if exposes {
                                 tr("plugins.review_permissions_ellipsis")
-                            } else {
+                            } else if workspace_scoped {
                                 tr("plugins.grant_for_workspace")
+                            } else {
+                                tr("plugins.grant")
                             })
                             .on_click(cx.listener(
                                 move |this, _, window, cx| {
@@ -1193,7 +1321,11 @@ impl<B: Hooks> Workbench<B> {
                                             cx,
                                         );
                                     } else {
-                                        this.apply_plugin_grants(&inline_grants, Some(&ws_id), cx);
+                                        this.apply_plugin_grants(
+                                            &inline_grants,
+                                            ws_id.as_deref(),
+                                            cx,
+                                        );
                                     }
                                 },
                             )),
@@ -1214,7 +1346,7 @@ impl<B: Hooks> Workbench<B> {
                                             cx,
                                         );
                                     } else {
-                                        this.open_settings(Some("plugins"), window, cx);
+                                        this.open_feature_settings("plugins", window, cx);
                                     }
                                 },
                             )),

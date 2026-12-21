@@ -641,6 +641,7 @@ impl<B: Hooks> Workbench<B> {
             .join(", ");
         let theme = cx.theme().clone();
         let review_plugins = pending.clone();
+        let any_workspace_scoped = pending.iter().any(|info| info.workspace_scoped);
         Some(
             h_flex()
                 .id("pending-plugin-grants-banner")
@@ -700,9 +701,21 @@ impl<B: Hooks> Workbench<B> {
                             Button::new("banner-open-shared-plugins-grants")
                                 .ghost()
                                 .small()
-                                .label(tr("plugins.shared_title"))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.open_workspace_dialog(Some("shared-plugins"), window, cx);
+                                .label(if any_workspace_scoped {
+                                    tr("plugins.shared_title")
+                                } else {
+                                    tr("plugins.personal_title")
+                                })
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    if any_workspace_scoped {
+                                        this.open_workspace_dialog(
+                                            Some("shared-plugins"),
+                                            window,
+                                            cx,
+                                        );
+                                    } else {
+                                        this.open_settings(Some("plugins"), window, cx);
+                                    }
                                 })),
                         )
                         .child(

@@ -1406,7 +1406,13 @@ impl<B: Hooks> Workbench<B> {
             let section = tr("plugins.title");
             for info in host.installed() {
                 if info.personal_enabled && super::plugins::has_settings(&info) {
-                    pages.push(self.plugin_settings_page(&host, &info, section.clone(), cx));
+                    pages.push(self.plugin_settings_page(
+                        &host,
+                        &info,
+                        section.clone(),
+                        window,
+                        cx,
+                    ));
                 }
             }
         }
@@ -1448,12 +1454,14 @@ impl<B: Hooks> Workbench<B> {
     }
 
     /// Builds a [`SettingsPage`] backed by a plugin's `"settings"` view
-    /// (docs/plugins.md, section 6.16).
+    /// (docs/plugins.md, section 6.16), framed with client-owned permission
+    /// and user-server grant bars when capabilities are still missing.
     fn plugin_settings_page(
         &mut self,
         host: &Rc<dyn super::plugins::PluginHost>,
         info: &super::plugins::PluginInfo,
         section: SharedString,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> SettingsPage {
         let view = cx.new(|cx| {
@@ -1468,11 +1476,31 @@ impl<B: Hooks> Workbench<B> {
             )
         });
         self.watch_view(&view, cx);
+        self.plugins
+            .settings_views
+            .retain(|weak| weak.upgrade().is_some());
+        self.plugins.settings_views.push(view.downgrade());
+        let declares_user_network = info
+            .manifest
+            .capabilities
+            .contains(&refmd_plugins::capability::Capability::UserNetwork);
+        let workbench = cx.entity().downgrade();
+        let plugin_id = info.id.clone();
+        let host_view = cx.new(|cx| {
+            PluginSettingsHostView::new(
+                workbench,
+                plugin_id,
+                view,
+                declares_user_network,
+                window,
+                cx,
+            )
+        });
         SettingsPage::view(
             format!("plugin:{}", info.id),
             Icon::new(gpui_kit::assets::IconName::Puzzle),
             info.name(),
-            view,
+            host_view,
         )
         .in_section(section)
     }
@@ -1529,7 +1557,13 @@ impl<B: Hooks> Workbench<B> {
             let section = tr("plugins.shared_title");
             for info in super::plugins::enabled(host.as_ref()) {
                 if super::plugins::has_settings(&info) && shared_cfg.is_enabled(&info.id) {
-                    pages.push(self.plugin_settings_page(&host, &info, section.clone(), cx));
+                    pages.push(self.plugin_settings_page(
+                        &host,
+                        &info,
+                        section.clone(),
+                        window,
+                        cx,
+                    ));
                 }
             }
         }
@@ -1537,5 +1571,185 @@ impl<B: Hooks> Workbench<B> {
             return None;
         }
         Some(open_paged_dialog(name, None, pages, page, window, cx))
+    }
+}
+
+/// Hosts a plugin's `"settings"` [`PluginView`](super::plugins::view::PluginView)
+/// inside a Settings or Workspace dialog alongside client-owned inline
+/// permission and `network:user` server-origin grant bars.
+struct PluginSettingsHostView<B: Hooks> {
+    workbench: WeakEntity<Workbench<B>>,
+    plugin_id: String,
+    view: Entity<super::plugins::view::PluginView>,
+    server_input: Option<Entity<gpui_kit::component::input::InputState>>,
+    server_error: Option<SharedString>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl<B: Hooks> PluginSettingsHostView<B> {
+    fn new(
+        workbench: WeakEntity<Workbench<B>>,
+        plugin_id: String,
+        view: Entity<super::plugins::view::PluginView>,
+        declares_user_network: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        use gpui_kit::component::input::{InputEvent, InputState};
+
+        let mut subscriptions = Vec::new();
+        if let Some(wb) = workbench.upgrade() {
+            subscriptions.push(cx.observe(&wb, |_, _, cx| cx.notify()));
+        }
+        let server_input = if declares_user_network {
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder("https://example.com"));
+            subscriptions.push(
+                cx.subscribe_in(&input, window, |this, _, event, window, cx| match event {
+                    InputEvent::PressEnter { .. } => this.submit_server_origin(window, cx),
+                    InputEvent::Change if this.server_error.take().is_some() => {
+                        cx.notify();
+                    }
+                    _ => {}
+                }),
+            );
+            Some(input)
+        } else {
+            None
+        };
+
+        Self {
+            workbench,
+            plugin_id,
+            view,
+            server_input,
+            server_error: None,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    fn submit_server_origin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(input) = self.server_input.clone() else {
+            return;
+        };
+        let Some(wb) = self.workbench.upgrade() else {
+            return;
+        };
+        let raw = input.read(cx).value().to_string();
+        let plugin_id = self.plugin_id.clone();
+        match wb.update(cx, |wb, cx| {
+            wb.grant_plugin_server_origin(&plugin_id, &raw, window, cx)
+        }) {
+            Ok(()) => {
+                self.server_error = None;
+                input.update(cx, |input, cx| input.set_value("", window, cx));
+                cx.notify();
+            }
+            Err(error) => {
+                self.server_error = Some(error);
+                cx.notify();
+            }
+        }
+    }
+}
+
+impl<B: Hooks> Render for PluginSettingsHostView<B> {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use gpui_kit::component::input::Input;
+
+        let theme = cx.theme().clone();
+        let (permission_bar, pending_server) = self
+            .workbench
+            .upgrade()
+            .map(|wb| {
+                let bar = wb.update(cx, |wb, cx| {
+                    wb.render_plugin_permission_bar(&self.plugin_id, cx)
+                });
+                let server = wb.read(cx).pending_server_origin_for(&self.plugin_id);
+                (bar, server)
+            })
+            .unwrap_or((None, None));
+
+        v_flex()
+            .size_full()
+            .gap_3()
+            .when_some(permission_bar, |this, bar| {
+                this.child(
+                    div()
+                        .rounded_md()
+                        .overflow_hidden()
+                        .border_1()
+                        .border_color(theme.border)
+                        .child(bar),
+                )
+            })
+            .when_some(
+                pending_server.zip(self.server_input.clone()),
+                |this, (info, input)| {
+                    let plugin_key = info.id.clone();
+                    let name = info.name();
+                    this.child(
+                        v_flex()
+                            .id(SharedString::from(format!(
+                                "plugin-server-bar-{plugin_key}"
+                            )))
+                            .test_support()
+                            .w_full()
+                            .px_3()
+                            .py_2()
+                            .gap_2()
+                            .rounded_md()
+                            .bg(theme.muted)
+                            .border_1()
+                            .border_color(theme.border)
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .items_center()
+                                    .child(
+                                        Icon::new(gpui_kit::assets::IconName::Shield)
+                                            .size_4()
+                                            .text_color(theme.muted_foreground),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .text_xs()
+                                            .text_color(theme.foreground)
+                                            .child(tr_with(
+                                                "plugins.inline_server_prompt",
+                                                &[("name", &name)],
+                                            )),
+                                    ),
+                            )
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .gap_2()
+                                    .items_center()
+                                    .child(
+                                        div().flex_1().min_w_0().child(Input::new(&input).small()),
+                                    )
+                                    .child(
+                                        Button::new(SharedString::from(format!(
+                                            "grant-plugin-server-inline-{plugin_key}"
+                                        )))
+                                        .primary()
+                                        .small()
+                                        .label(tr("plugins.grant"))
+                                        .on_click(
+                                            cx.listener(|this, _, window, cx| {
+                                                this.submit_server_origin(window, cx);
+                                            }),
+                                        ),
+                                    ),
+                            )
+                            .when_some(self.server_error.clone(), |this, err| {
+                                this.child(div().text_xs().text_color(theme.danger).child(err))
+                            }),
+                    )
+                },
+            )
+            .child(div().flex_1().min_h_0().child(self.view.clone()))
     }
 }

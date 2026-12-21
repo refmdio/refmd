@@ -994,6 +994,12 @@ impl<B: Hooks> Workbench<B> {
             )
             .chain(self.plugins.dialog.iter().cloned())
             .chain(
+                self.plugins
+                    .settings_views
+                    .iter()
+                    .filter_map(WeakEntity::upgrade),
+            )
+            .chain(
                 self.editing
                     .open
                     .values()
