@@ -94,6 +94,7 @@ gpui-kit = { version = "1.0.0", default-features = false, features = ["x11"] }
 embed-resource = "3.0.12"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+proptest.workspace = true
 refmd-engine = { path = "../engine", features = ["platform-keys", "test-support"] }
 tempfile.workspace = true
 

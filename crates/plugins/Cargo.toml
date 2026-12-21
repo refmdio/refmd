@@ -50,6 +50,7 @@ path = "src/plugin_worker.rs"
 required-features = ["plugin-worker"]
 
 [dev-dependencies]
+proptest.workspace = true
 wat = "1.264.0"
 
 [lints]

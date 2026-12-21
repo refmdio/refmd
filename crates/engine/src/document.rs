@@ -557,6 +557,44 @@ impl Document {
     }
 }
 
+#[cfg(feature = "fuzzing")]
+impl Document {
+    /// Constructs a fresh document for `fuzz/` targets.
+    pub fn fuzz_new(peer: u64) -> Result<Self, Error> {
+        Self::new(peer)
+    }
+
+    /// Exposes `Document::import_from` to standalone `cargo-fuzz` targets.
+    pub fn fuzz_import_from(&mut self, update: &[u8], peer: u64) -> Result<bool, Error> {
+        self.import_from(update, peer)
+    }
+
+    /// Exposes `Document::import_state` to standalone `cargo-fuzz` targets.
+    pub fn fuzz_import_state(&mut self, state: &[u8]) -> Result<bool, Error> {
+        self.import_state(state)
+    }
+
+    /// Exposes `Document::load` to standalone `cargo-fuzz` targets.
+    pub fn fuzz_load(state: &[u8], updates: &[Vec<u8>], peer: u64) -> Result<Self, Error> {
+        Self::load(state, updates, peer)
+    }
+
+    /// Returns every peer identifier present in the document's oplog.
+    pub fn fuzz_oplog_peers(&self) -> Vec<u64> {
+        self.doc.oplog_vv().keys().copied().collect()
+    }
+
+    /// Exports a snapshot to verify document consistency after fuzzed imports.
+    pub fn fuzz_snapshot(&self) -> Result<Vec<u8>, Error> {
+        self.snapshot()
+    }
+
+    /// Exports pending local edits as a Loro update blob for corpus seeding.
+    pub fn fuzz_take_update(&mut self) -> Result<Option<Vec<u8>>, Error> {
+        self.take_update()
+    }
+}
+
 /// Imports an accepted update batch of another sender.
 pub(crate) fn import(
     connection: &Connection,
@@ -1336,3 +1374,7 @@ impl Engine {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "document_tests.rs"]
 mod tests;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "document_fuzz_tests.rs"]
+mod fuzz_tests;

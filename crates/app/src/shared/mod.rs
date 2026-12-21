@@ -81,6 +81,8 @@ pub(crate) mod zip;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod editing_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
+mod parser_fuzz_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
 
 pub use backend::{Backend, Features, Reply, settle_in};

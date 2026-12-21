@@ -60,6 +60,8 @@ zbus-secret-service-keyring-store = { version = "1.0.1", features = ["crypto-rus
 [features]
 # A server held in memory, for tests of applications built on the engine.
 test-support = []
+# Exposes internal CRDT import entrypoints to the standalone `fuzz/` crate.
+fuzzing = []
 # The web client's engine worker binary.
 web-worker = []
 # Stores database keys in the Keychain, the Windows Credential Manager, or the
@@ -114,6 +116,7 @@ wasm-bindgen-test = "0.3.80"
 
 # The native tests use files and sockets.
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+proptest.workspace = true
 refmd-web-api = { path = "../web-api" }
 tempfile.workspace = true
 

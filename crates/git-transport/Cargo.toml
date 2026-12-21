@@ -72,6 +72,7 @@ path = "src/git_transport_worker.rs"
 required-features = ["web-worker"]
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+proptest.workspace = true
 rustls = { workspace = true, features = ["std"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net", "io-util", "time"] }
 

@@ -16,5 +16,8 @@ default = ["html"]
 # without it.
 html = ["dep:comrak", "dep:syntect"]
 
+[dev-dependencies]
+proptest.workspace = true
+
 [lints]
 workspace = true
