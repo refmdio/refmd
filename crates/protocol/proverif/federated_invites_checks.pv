@@ -1,0 +1,83 @@
+(*****************************************************************)
+(* Negative controls for federated_invites.pv:                   *)
+(* 1. Without the `consumed_invites` replay restriction, an      *)
+(*    active attacker can replay a valid `AcceptInvite` and      *)
+(*    break injective agreement.                                 *)
+(* 2. Without verifying `InviteAcceptance`'s signature (skipping *)
+(*    Stage 2 consent), an attacker can unilaterally enroll BOB  *)
+(*    from ALICE's invite without BOB's consent.                 *)
+(*****************************************************************)
+
+(* SCENARIO: protocol *)
+(* EXPECT: false false *)
+
+free WORKSPACE_A, INVITE_ID_1, ALICE, BOB, FP_BOB, ROLE_EDITOR: bitstring.
+free CERT_ALICE, CERT_BOB, SEQ_ALICE, SEQ_BOB, AUTH_HEAD, CREATED, EXPIRES: bitstring.
+
+free SK_ALICE: bitstring [private].
+free SK_BOB: bitstring [private].
+
+event Consented(bitstring, bitstring, bitstring).
+event MembershipAcceptedNoReplay(bitstring, bitstring, bitstring, bitstring, bitstring).
+event MembershipAcceptedNoConsent(bitstring, bitstring, bitstring, bitstring, bitstring).
+
+letfun authRef() =
+  refmd_protocol__federation__dag__AuthorizationRefV2__AuthorizationRefV2(
+    rust_primitives__hax__array_cons(AUTH_HEAD, rust_primitives__hax__array_nil())).
+
+letfun aliceSigner() =
+  refmd_protocol__federation__dag__SignerV2__SignerV2(CERT_ALICE, SEQ_ALICE, authRef()).
+
+(* 1. Without consumed-invite-hash replay cache, injective agreement MUST fail (false). *)
+query w: bitstring, r: bitstring, h: bitstring;
+  inj-event(MembershipAcceptedNoReplay(w, ALICE, BOB, r, h)) ==> inj-event(Consented(w, BOB, h)).
+
+(* 2. Without Stage-2 InviteAcceptance verification, BOB is enrolled without consent (false). *)
+query w: bitstring, inv: bitstring, r: bitstring, h: bitstring;
+  event(MembershipAcceptedNoConsent(w, inv, BOB, r, h)) ==> event(Consented(w, BOB, h)).
+
+let InviterAlice() =
+  let invContent = refmd_protocol__federation__dag__FederatedInviteContent__FederatedInviteContent(
+    WORKSPACE_A, INVITE_ID_1, ALICE, BOB, FP_BOB, None(), ROLE_EDITOR,
+    CREATED, EXPIRES, aliceSigner(), None()) in
+  out(c, refmd_protocol__federation__dag__sign_federated_invite(invContent, SK_ALICE)).
+
+let InviteeBob() =
+  in(c, invite: bitstring);
+  let invHash = refmd_protocol__federation__dag__federated_invite_hash(invite) in
+  event Consented(WORKSPACE_A, BOB, invHash);
+  let accContent = refmd_protocol__federation__dag__InviteAcceptanceContent__InviteAcceptanceContent(
+    invHash, WORKSPACE_A, BOB, CERT_BOB, SEQ_BOB, CREATED) in
+  let acceptance = refmd_protocol__federation__dag__sign_invite_acceptance(accContent, SK_BOB) in
+  out(c, refmd_protocol__federation__dag__AcceptInvite__AcceptInvite(invite, acceptance)).
+
+(* Verifies both signatures, but OMITS `InviteConsumed` replay check. *)
+let VerifierNoReplayCache() =
+  in(c, accept: bitstring);
+  let invHash = refmd_protocol__federation__dag__verify_accept_invite(
+    accept, WORKSPACE_A,
+    refmd_protocol__wire__types__SignaturePublicKey__SignaturePublicKey(crypto__vk_of(SK_ALICE)),
+    refmd_protocol__wire__types__SignaturePublicKey__SignaturePublicKey(crypto__vk_of(SK_BOB))) in
+  let invite = refmd_protocol__federation__dag__AcceptInvite__AcceptInvite__invite(accept) in
+  let invTbs = refmd_protocol__wire__types__Signed__Signed__tbs(invite) in
+  let role = refmd_protocol__federation__dag__FederatedInviteContent__FederatedInviteContent__role(invTbs) in
+  event MembershipAcceptedNoReplay(WORKSPACE_A, ALICE, BOB, role, invHash).
+
+(* Verifies only Stage-1 FederatedInvite, OMITS Stage-2 InviteAcceptance signature check. *)
+let VerifierNoConsentCheck() =
+  in(c, invite: bitstring);
+  let u = refmd_protocol__wire__ops__verify_signed(
+    refmd_protocol__wire__types__SignaturePublicKey__SignaturePublicKey(crypto__vk_of(SK_ALICE)),
+    refmd_protocol__wire__label__signature__FEDERATED_INVITE(),
+    invite) in
+  let invHash = refmd_protocol__federation__dag__federated_invite_hash(invite) in
+  let invTbs = refmd_protocol__wire__types__Signed__Signed__tbs(invite) in
+  let role = refmd_protocol__federation__dag__FederatedInviteContent__FederatedInviteContent__role(invTbs) in
+  event MembershipAcceptedNoConsent(WORKSPACE_A, ALICE, BOB, role, invHash).
+
+process
+  out(c, (crypto__vk_of(SK_ALICE), crypto__vk_of(SK_BOB)));
+  ( InviterAlice()
+  | InviteeBob()
+  | !VerifierNoReplayCache()
+  | !VerifierNoConsentCheck() )

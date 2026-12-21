@@ -22,7 +22,7 @@
 (*****************************************************************)
 
 (* SCENARIO: protocol *)
-(* EXPECT: false false false true true true false false false *)
+(* EXPECT: false false false true true true true false false false *)
 
 free WORKSPACE, ACCOUNT_R, ACCOUNT_M, ACCOUNT_E, GENERATION: bitstring.
 free CERT_S, SEQ_S, AUTH_0, AUTH_A, AUTH_B, AUTH_M: bitstring.
@@ -83,16 +83,18 @@ query id: bitstring, k: bitstring; event(Accepted(AUTH_M, id, k)).
 query pId: bitstring, pk: bitstring; event(VerifiedParentA(pId, pk)).
 query pId: bitstring, pk: bitstring; event(VerifiedParentB(pId, pk)).
 
-(* 4-5. Key-ID Commitment for deliveries and BOTH unchained parents *)
+(* 4-6. Key-ID Commitment for deliveries and BOTH unchained parents *)
 query auth: bitstring, id: bitstring, k: bitstring;
   event(Accepted(auth, id, k)) ==> event(Committed(id, k)).
 query pId: bitstring, pk: bitstring;
   event(VerifiedParentA(pId, pk)) ==> event(Committed(pId, pk)).
+query pId: bitstring, pk: bitstring;
+  event(VerifiedParentB(pId, pk)) ==> event(Committed(pId, pk)).
 
-(* 6. Dual-Compromise PCS: even with BOTH WK_A and WK_B compromised, WK_M is secret! *)
+(* 7. Dual-Compromise PCS: even with BOTH WK_A and WK_B compromised, WK_M is secret! *)
 query attacker(WK_M).
 
-(* 7-9. Sanity: attacker knows WK_0, WK_A (via Eve), AND WK_B (via Mallory) *)
+(* 8-10. Sanity: attacker knows WK_0, WK_A (via Eve), AND WK_B (via Mallory) *)
 query attacker(WK_0).
 query attacker(WK_A).
 query attacker(WK_B).

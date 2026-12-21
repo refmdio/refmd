@@ -14,7 +14,7 @@
 (*****************************************************************)
 
 (* SCENARIO: protocol *)
-(* EXPECT: false false false true true true true true true true *)
+(* EXPECT: false false false true true true true true true true true *)
 
 free WORKSPACE, RESOURCE_A, RESOURCE_B, WK_ID_1, WK_ID_2: bitstring.
 free ACCOUNT_R, DEVICE_R, CERT_S, CERT_R, SEQ_S, GENERATION: bitstring.
@@ -33,6 +33,7 @@ event CommittedRK(bitstring, bitstring, bitstring).
 event AcceptedRK(bitstring, bitstring, bitstring).
 event UnchainedRK(bitstring, bitstring, bitstring).
 event CrossResourceDecrypted(bitstring).
+event ScopedSent(bitstring).
 event ScopedAccepted(bitstring).
 
 letfun rkIdCtx(res: bitstring, wkId: bitstring, parents: bitstring) =
@@ -63,7 +64,10 @@ query res: bitstring, id: bitstring, k: bitstring;
 (* 5. Non-vacuous cross-resource AAD isolation (NO key_id guard!) *)
 query s: bitstring; event(CrossResourceDecrypted(s)).
 
-(* 6-10. Secrecy: post-removal RK_A1, RK_B1, WK_2, SCOPED_KEY, SECRET_CROSS *)
+(* 6. ScopedKeysDeliveryV2 authentication *)
+query k: bitstring; event(ScopedAccepted(k)) ==> event(ScopedSent(k)).
+
+(* 7-11. Secrecy: post-removal RK_A1, RK_B1, WK_2, SCOPED_KEY, SECRET_CROSS *)
 query attacker(RK_A1).
 query attacker(RK_B1).
 query attacker(WK_2).
@@ -123,6 +127,7 @@ let ScopedSender() =
     WORKSPACE, None(), WK_ID_2, SCOPED_KEY) in
   let scopedKeys = refmd_protocol__federation__keys__ScopedKeysV2__ScopedKeysV2(
     rust_primitives__hax__array_cons(scopedItem, rust_primitives__hax__array_nil())) in
+  event ScopedSent(scopedKeys);
   out(c, refmd_protocol__federation__keys__deliver_scoped_keys_v2(
     scopedCtx(), scopedKeys,
     refmd_protocol__wire__types__KemPublicKey__KemPublicKey(crypto__kem_pk(DK_R)),

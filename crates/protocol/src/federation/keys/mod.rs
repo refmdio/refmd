@@ -662,6 +662,39 @@ pub struct LinkKeysContentV2 {
 
 pub type LinkKeysV2 = Signed<LinkKeysContentV2>;
 
+/// Wraps a single v2 resource key for a share link under `refmd.v2.link-key`.
+#[allow(clippy::too_many_arguments)]
+pub fn wrap_link_key_v2(
+    workspace: Id,
+    link: Id,
+    wrapping_key: &[u8; 32],
+    resource: Id,
+    resource_key_id: Hash,
+    key: &[u8; 32],
+    sender_certificate: &Hash,
+    generation: u32,
+) -> Result<LinkKeyItemV2, Error> {
+    let ctx = LinkKeyWrapContextV2 {
+        workspace,
+        link,
+        resource,
+        resource_key_id,
+    };
+    let wrapped = encrypt_v2(
+        wrapping_key,
+        aead::LINK_KEY_V2,
+        &ctx,
+        key,
+        sender_certificate,
+        generation,
+    )?;
+    Ok(LinkKeyItemV2 {
+        resource,
+        resource_key_id,
+        wrapped,
+    })
+}
+
 /// Wraps one or more v2 resource keys for a share link.
 pub fn wrap_link_keys_v2(
     workspace: Id,
@@ -681,25 +714,16 @@ pub fn wrap_link_keys_v2(
         if !seen.insert((*resource, *key_id)) {
             return Err(Error::InvalidValue);
         }
-        let ctx = LinkKeyWrapContextV2 {
+        items.push(wrap_link_key_v2(
             workspace,
             link,
-            resource: *resource,
-            resource_key_id: *key_id,
-        };
-        let wrapped = encrypt_v2(
             wrapping_key,
-            aead::LINK_KEY_V2,
-            &ctx,
-            *key,
+            *resource,
+            *key_id,
+            key,
             &signer.certificate,
             generation,
-        )?;
-        items.push(LinkKeyItemV2 {
-            resource: *resource,
-            resource_key_id: *key_id,
-            wrapped,
-        });
+        )?);
     }
     signed(
         sender_key,

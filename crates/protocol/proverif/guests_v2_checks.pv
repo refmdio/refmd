@@ -1,0 +1,100 @@
+(*****************************************************************)
+(* Negative control for guests_v2.pv:                            *)
+(* 1. If a guest calls `unwrap_link_key_v2` WITHOUT verifying    *)
+(*    `resource_key_id` (`unwrap_link_key_v2_verified`), an      *)
+(*    attacker holding leaked LS_L can wrap a forged key under   *)
+(*    LINK_L and inject an uncommitted resource key.             *)
+(* 2. If a guest opens a `GuestKeyDeliveryV2` signed by former   *)
+(*    member M without checking `resource_key_id`, M can inject  *)
+(*    an uncommitted resource key into LINK_P's guest.           *)
+(*****************************************************************)
+
+(* SCENARIO: protocol *)
+(* EXPECT: false false *)
+
+free WORKSPACE, LINK_P, LINK_L, RESOURCE_P, RESOURCE_L, WK_ID_1: bitstring.
+free CERT_S, CERT_M, SEQ_S, AUTH_1, GENERATION: bitstring.
+free GUEST_P, LEVEL, EXPIRES: bitstring.
+
+free SK_S: bitstring [private].
+free SK_M: bitstring.
+free LS_P: bitstring [private].
+free LS_L: bitstring.
+free RK_L: bitstring [private].
+
+table memberDevice(bitstring, bitstring).
+
+event CommittedRK(bitstring, bitstring, bitstring).
+event UnwrappedUnchecked(bitstring, bitstring, bitstring, bitstring).
+event DeliveredUnchecked(bitstring, bitstring, bitstring).
+
+letfun rkIdCtx(res: bitstring) =
+  refmd_protocol__federation__dag__ResourceKeyIdContext__ResourceKeyIdContext(
+    WORKSPACE, res, WK_ID_1, rust_primitives__hax__array_nil(), CERT_S).
+
+letfun secrets(linkSecret: bitstring, link: bitstring) =
+  refmd_protocol__keys__derived__Impl_1__derive(linkSecret,
+    refmd_protocol__keys__derived__LinkId__LinkId(WORKSPACE, link)).
+
+letfun wrappingKey(linkSecret: bitstring, link: bitstring) =
+  refmd_protocol__keys__derived__LinkSecrets__LinkSecrets__wrapping_key(secrets(linkSecret, link)).
+
+letfun grantKey(linkSecret: bitstring, link: bitstring) =
+  refmd_protocol__keys__derived__LinkSecrets__LinkSecrets__grant_key(secrets(linkSecret, link)).
+
+(* 1. Without `resource_key_id` check on unwrap, attacker injects forged key. *)
+query l: bitstring, r: bitstring, id: bitstring, k: bitstring;
+  event(UnwrappedUnchecked(l, r, id, k)) ==> event(CommittedRK(r, id, k)).
+
+(* 2. Without `resource_key_id` check on guest delivery from M, M injects forged key. *)
+query r: bitstring, id: bitstring, k: bitstring;
+  event(DeliveredUnchecked(r, id, k)) ==> event(CommittedRK(r, id, k)).
+
+let Creator() =
+  let idL = refmd_protocol__federation__dag__resource_key_id(rkIdCtx(RESOURCE_L), RK_L) in
+  event CommittedRK(RESOURCE_L, idL, RK_L);
+  out(c, idL);
+  out(c, refmd_protocol__federation__keys__wrap_link_key_v2(
+    WORKSPACE, LINK_L, wrappingKey(LS_L, LINK_L), RESOURCE_L, idL, RK_L, CERT_S, GENERATION)).
+
+let GuestUnchecked(linkSecret: bitstring, link: bitstring) =
+  new guestSigning: bitstring;
+  new guestEncryption: bitstring;
+  let vk = refmd_protocol__wire__types__SignaturePublicKey__SignaturePublicKey(crypto__vk_of(guestSigning)) in
+  let ek = refmd_protocol__wire__types__KemPublicKey__KemPublicKey(crypto__kem_pk(guestEncryption)) in
+  let certificate = refmd_protocol__keys__link__Impl_3__sign(
+    refmd_protocol__keys__link__GuestCertificateContent__GuestCertificateContent(
+      WORKSPACE, link, GUEST_P, vk, ek, LEVEL, EXPIRES),
+    grantKey(linkSecret, link)) in
+  let certHash = refmd_protocol__keys__link__guest_certificate_hash(certificate) in
+  out(c, certificate);
+  (
+    in(c, item: bitstring);
+    let res = refmd_protocol__federation__keys__LinkKeyItemV2__LinkKeyItemV2__resource(item) in
+    let rkId = refmd_protocol__federation__keys__LinkKeyItemV2__LinkKeyItemV2__resource_key_id(item) in
+    (* OMITS resource_key_id verification *)
+    let key = refmd_protocol__federation__keys__unwrap_link_key_v2(
+      WORKSPACE, link, item, wrappingKey(linkSecret, link)) in
+    event UnwrappedUnchecked(link, res, rkId, key)
+  |
+    in(c, delivery: bitstring);
+    get memberDevice(cert, signing) in
+    let ctx = refmd_protocol__federation__keys__guest__GuestKeyContextV2__GuestKeyContextV2(
+      WORKSPACE, link, certHash) in
+    let keys = refmd_protocol__federation__keys__guest__open_guest_delivery_v2(
+      delivery, ctx,
+      refmd_protocol__wire__types__SignaturePublicKey__SignaturePublicKey(signing),
+      guestEncryption) in
+    let rust_primitives__hax__array_cons(gItem, rest) =
+      refmd_protocol__federation__keys__guest__GuestKeysV2__GuestKeysV2__items(keys) in
+    (* OMITS resource_key_id verification *)
+    event DeliveredUnchecked(
+      refmd_protocol__federation__keys__guest__GuestKeyItemV2__GuestKeyItemV2__resource(gItem),
+      refmd_protocol__federation__keys__guest__GuestKeyItemV2__GuestKeyItemV2__resource_key_id(gItem),
+      refmd_protocol__federation__keys__guest__GuestKeyItemV2__GuestKeyItemV2__key(gItem))
+  ).
+
+process
+  insert memberDevice(CERT_S, crypto__vk_of(SK_S));
+  insert memberDevice(CERT_M, crypto__vk_of(SK_M));
+  ( Creator() | !GuestUnchecked(LS_P, LINK_P) | !GuestUnchecked(LS_L, LINK_L) )

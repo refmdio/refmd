@@ -1,12 +1,15 @@
 //! Content-Addressed Key DAG structures, frontier references, federated
 //! consent invites, and persistent trash/purge workspace objects (v2).
 
+use zeroize::Zeroizing;
+
 use crate::authorization::{
     ChangeMemberRole, ChangeShareLink, DeleteRole, Permissions, RemoveMember, RevokeShareLink,
     ShareLevel,
 };
-use crate::wire::label::hash as hash_label;
-use crate::wire::ops::hash;
+use crate::suite::{kem, signature};
+use crate::wire::label::{hash as hash_label, hpke as hpke_label, signature as sig_label};
+use crate::wire::ops::{hash, open, seal, signed, verify_signed};
 use crate::wire::{
     AeadCiphertext, Decode, Encode, Error, Hash, HpkeCiphertext, Id, KemPublicKey, Reader,
     SignaturePublicKey, Signed, Timestamp, Writer,
@@ -270,6 +273,99 @@ pub type InviteAcceptance = Signed<InviteAcceptanceContent>;
 pub struct AcceptInvite {
     pub invite: FederatedInvite,
     pub acceptance: InviteAcceptance,
+}
+
+/// Context binding an HPKE-sealed invite preview (`refmd.v2.invite-preview`)
+/// to a specific workspace, invite, and invitee.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InvitePreviewContext {
+    pub workspace: Id,
+    pub invite_id: Id,
+    pub invitee_account: Id,
+}
+
+impl Encode for InvitePreviewContext {
+    fn encode(&self, writer: &mut Writer) {
+        self.workspace.encode(writer);
+        self.invite_id.encode(writer);
+        self.invitee_account.encode(writer);
+    }
+}
+
+/// Seals an optional workspace preview to the invitee's KEM public key under
+/// `refmd.v2.invite-preview`.
+pub fn seal_invite_preview(
+    context: &InvitePreviewContext,
+    preview: &[u8],
+    invitee_encryption_key: &KemPublicKey,
+) -> Result<HpkeCiphertext, Error> {
+    seal(
+        &invitee_encryption_key.0,
+        hpke_label::INVITE_PREVIEW,
+        context,
+        preview,
+    )
+}
+
+/// Opens an HPKE-sealed invite preview with the invitee's KEM decapsulation key.
+pub fn open_invite_preview(
+    context: &InvitePreviewContext,
+    ciphertext: &HpkeCiphertext,
+    invitee_decapsulation_key: &kem::DecapsulationKey,
+) -> Result<Zeroizing<Vec<u8>>, Error> {
+    open(
+        invitee_decapsulation_key,
+        hpke_label::INVITE_PREVIEW,
+        context,
+        ciphertext,
+    )
+}
+
+/// Signs Stage 1 (`FederatedInvite`) under `refmd.v2.federated-invite`.
+pub fn sign_federated_invite(
+    content: FederatedInviteContent,
+    inviter_key: &signature::SigningKey,
+) -> Result<FederatedInvite, Error> {
+    signed(inviter_key, sig_label::FEDERATED_INVITE, content)
+}
+
+/// Signs Stage 2 (`InviteAcceptance`) under `refmd.v2.invite-acceptance`.
+pub fn sign_invite_acceptance(
+    content: InviteAcceptanceContent,
+    invitee_key: &signature::SigningKey,
+) -> Result<InviteAcceptance, Error> {
+    signed(invitee_key, sig_label::INVITE_ACCEPTANCE, content)
+}
+
+/// Verifies both signatures and cross-stage bindings of an `AcceptInvite`
+/// payload, returning the canonical `federated_invite_hash` for replay tracking.
+pub fn verify_accept_invite(
+    accept: &AcceptInvite,
+    expected_workspace: Id,
+    inviter_signing_key: &SignaturePublicKey,
+    invitee_signing_key: &SignaturePublicKey,
+) -> Result<Hash, Error> {
+    let inv = &accept.invite.tbs;
+    let acc = &accept.acceptance.tbs;
+    let invite_hash = federated_invite_hash(&accept.invite);
+    if inv.workspace != expected_workspace
+        || acc.workspace != expected_workspace
+        || acc.invitee_account != inv.invitee_account
+        || acc.invite_hash != invite_hash
+    {
+        return Err(Error::InvalidValue);
+    }
+    verify_signed(
+        inviter_signing_key,
+        sig_label::FEDERATED_INVITE,
+        &accept.invite,
+    )?;
+    verify_signed(
+        invitee_signing_key,
+        sig_label::INVITE_ACCEPTANCE,
+        &accept.acceptance,
+    )?;
+    Ok(invite_hash)
 }
 
 /// `OperationV2`: all DAG authorization operations.

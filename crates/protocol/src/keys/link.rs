@@ -439,6 +439,81 @@ const PASSWORD_PAYLOAD_LEN: usize =
     PASSWORD_SALT_LEN + PASSWORD_NONCE_LEN + PASSWORD_CIPHERTEXT_LEN;
 const PASSWORD_AAD_DOMAIN: &[u8] = b"refmd:share-link-password:v1";
 
+/// Password-wrapped share-link secret (`salt || nonce || ciphertext`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PasswordWrappedSecret {
+    pub salt: [u8; PASSWORD_SALT_LEN],
+    pub nonce: [u8; PASSWORD_NONCE_LEN],
+    pub ciphertext: Vec<u8>,
+}
+
+/// Encrypts a share-link secret under a key derived from `password` via
+/// PBKDF2-HMAC-SHA256 and AES-256-GCM bound to `(PASSWORD_AAD_DOMAIN, workspace, link)`.
+#[cfg_attr(
+    hax,
+    hax_lib::proverif::replace_body(
+        "new salt: bitstring; new nonce: bitstring; refmd_protocol__keys__link__PasswordWrappedSecret__PasswordWrappedSecret(salt, nonce, crypto__aead_enc_n(crypto__kdf(password, refmd__labeled(refmd__password_pbkdf2_label, salt)), nonce, link_secret, refmd__labeled(refmd__password_aad_domain, rust_primitives__hax__Tuple2__Tuple2(workspace, link))))"
+    )
+)]
+pub fn seal_password_link_secret(
+    workspace: Id,
+    link: Id,
+    link_secret: &[u8; 32],
+    password: &[u8],
+) -> Result<PasswordWrappedSecret, Error> {
+    let salt: [u8; PASSWORD_SALT_LEN] =
+        crate::suite::random::bytes().map_err(|_| Error::InvalidValue)?;
+    let key = crate::suite::hash::pbkdf2_hmac_sha256(password, &salt, PASSWORD_PBKDF2_ITERATIONS);
+    let aad = password_aad(workspace, link);
+    let encrypted = crate::suite::content::encrypt(
+        crate::suite::ContentSuite::Aes256Gcm,
+        key.as_slice(),
+        &aad,
+        link_secret.as_slice(),
+    )
+    .map_err(|_| Error::InvalidValue)?;
+    if encrypted.ciphertext.len() != PASSWORD_CIPHERTEXT_LEN {
+        return Err(Error::InvalidLength);
+    }
+    Ok(PasswordWrappedSecret {
+        salt,
+        nonce: encrypted.nonce,
+        ciphertext: encrypted.ciphertext,
+    })
+}
+
+/// Decrypts a password-wrapped share-link secret bound to
+/// `(PASSWORD_AAD_DOMAIN, workspace, link)`.
+#[cfg_attr(
+    hax,
+    hax_lib::proverif::replace_body(
+        "let refmd_protocol__keys__link__PasswordWrappedSecret__PasswordWrappedSecret(salt, nonce, ciphertext) = wrapped in crypto__aead_dec_n(crypto__kdf(password, refmd__labeled(refmd__password_pbkdf2_label, salt)), nonce, ciphertext, refmd__labeled(refmd__password_aad_domain, rust_primitives__hax__Tuple2__Tuple2(workspace, link)))"
+    )
+)]
+pub fn open_password_link_secret(
+    workspace: Id,
+    link: Id,
+    wrapped: &PasswordWrappedSecret,
+    password: &[u8],
+) -> Result<zeroize::Zeroizing<[u8; 32]>, Error> {
+    let key =
+        crate::suite::hash::pbkdf2_hmac_sha256(password, &wrapped.salt, PASSWORD_PBKDF2_ITERATIONS);
+    let aad = password_aad(workspace, link);
+    let plaintext = crate::suite::content::decrypt(
+        crate::suite::ContentSuite::Aes256Gcm,
+        key.as_slice(),
+        &wrapped.nonce,
+        &aad,
+        &wrapped.ciphertext,
+    )
+    .map_err(|_| Error::InvalidValue)?;
+    let secret: [u8; 32] = plaintext
+        .as_slice()
+        .try_into()
+        .map_err(|_| Error::InvalidLength)?;
+    Ok(zeroize::Zeroizing::new(secret))
+}
+
 impl ShareLinkUrl {
     /// The URL text.
     pub fn to_url(&self) -> zeroize::Zeroizing<String> {
@@ -456,29 +531,17 @@ impl ShareLinkUrl {
     /// from `password` (PBKDF2-HMAC-SHA256 + AES-256-GCM), bound to this
     /// workspace and link.
     pub fn to_password_url(&self, password: &str) -> Result<zeroize::Zeroizing<String>, Error> {
-        let salt: [u8; PASSWORD_SALT_LEN] =
-            crate::suite::random::bytes().map_err(|_| Error::InvalidValue)?;
-        let key = crate::suite::hash::pbkdf2_hmac_sha256(
+        let wrapped = seal_password_link_secret(
+            self.workspace,
+            self.link,
+            &self.secret,
             password.as_bytes(),
-            &salt,
-            PASSWORD_PBKDF2_ITERATIONS,
-        );
-        let aad = password_aad(self.workspace, self.link);
-        let encrypted = crate::suite::content::encrypt(
-            crate::suite::ContentSuite::Aes256Gcm,
-            key.as_slice(),
-            &aad,
-            self.secret.as_slice(),
-        )
-        .map_err(|_| Error::InvalidValue)?;
-        if encrypted.ciphertext.len() != PASSWORD_CIPHERTEXT_LEN {
-            return Err(Error::InvalidLength);
-        }
+        )?;
         let mut payload = [0u8; PASSWORD_PAYLOAD_LEN];
-        payload[..PASSWORD_SALT_LEN].copy_from_slice(&salt);
+        payload[..PASSWORD_SALT_LEN].copy_from_slice(&wrapped.salt);
         payload[PASSWORD_SALT_LEN..PASSWORD_SALT_LEN + PASSWORD_NONCE_LEN]
-            .copy_from_slice(&encrypted.nonce);
-        payload[PASSWORD_SALT_LEN + PASSWORD_NONCE_LEN..].copy_from_slice(&encrypted.ciphertext);
+            .copy_from_slice(&wrapped.nonce);
+        payload[PASSWORD_SALT_LEN + PASSWORD_NONCE_LEN..].copy_from_slice(&wrapped.ciphertext);
         Ok(zeroize::Zeroizing::new(format!(
             "{}://{}/s/{}/{}#{PASSWORD_FRAGMENT_PREFIX}{}",
             if self.loopback_http { "http" } else { "https" },
@@ -518,34 +581,22 @@ impl ShareLinkUrl {
             .strip_prefix(PASSWORD_FRAGMENT_PREFIX)
             .ok_or(Error::InvalidValue)?;
         let payload = decode_fixed::<PASSWORD_PAYLOAD_LEN>(encoded)?;
-        let salt = &payload[..PASSWORD_SALT_LEN];
-        let nonce_bytes = &payload[PASSWORD_SALT_LEN..PASSWORD_SALT_LEN + PASSWORD_NONCE_LEN];
-        let ciphertext = &payload[PASSWORD_SALT_LEN + PASSWORD_NONCE_LEN..];
-
-        let key = crate::suite::hash::pbkdf2_hmac_sha256(
-            password.as_bytes(),
+        let mut salt = [0u8; PASSWORD_SALT_LEN];
+        salt.copy_from_slice(&payload[..PASSWORD_SALT_LEN]);
+        let mut nonce = [0u8; PASSWORD_NONCE_LEN];
+        nonce.copy_from_slice(&payload[PASSWORD_SALT_LEN..PASSWORD_SALT_LEN + PASSWORD_NONCE_LEN]);
+        let wrapped = PasswordWrappedSecret {
             salt,
-            PASSWORD_PBKDF2_ITERATIONS,
-        );
-        let aad = password_aad(workspace, link);
-        let plaintext = crate::suite::content::decrypt(
-            crate::suite::ContentSuite::Aes256Gcm,
-            key.as_slice(),
-            nonce_bytes,
-            &aad,
-            ciphertext,
-        )
-        .map_err(|_| Error::InvalidValue)?;
-        let secret: [u8; 32] = plaintext
-            .as_slice()
-            .try_into()
-            .map_err(|_| Error::InvalidLength)?;
+            nonce,
+            ciphertext: payload[PASSWORD_SALT_LEN + PASSWORD_NONCE_LEN..].to_vec(),
+        };
+        let secret = open_password_link_secret(workspace, link, &wrapped, password.as_bytes())?;
         Ok(Self {
             host: host.to_owned(),
             loopback_http,
             workspace,
             link,
-            secret: zeroize::Zeroizing::new(secret),
+            secret,
         })
     }
 }

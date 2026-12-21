@@ -1,0 +1,208 @@
+(*****************************************************************)
+(* Share links and guests (v2, Content-Addressed Key DAG).       *)
+(*                                                               *)
+(* Honest member device S creates two v2 share links:            *)
+(*   - LINK_P: secret LS_P kept private to its honest guest      *)
+(*   - LINK_L: secret LS_L leaked to the attacker                *)
+(* Later, LINK_L is revoked and RESOURCE_L rotates to            *)
+(* RK_POST_REVOKE (not wrapped for LINK_L and not delivered to   *)
+(* LINK_L's guests).                                             *)
+(*                                                               *)
+(* Proves:                                                       *)
+(* 1. Reachability: guests of LINK_P and LINK_L unwrap link keys *)
+(*    via `unwrap_link_key_v2_verified`, and the guest of LINK_P *)
+(*    opens a later-version `deliver_guest_keys_v2` delivery.    *)
+(* 2. Key-ID commitment & authentication: even with former       *)
+(*    member M holding SK_M and leaked LS_L, every unwrapped or  *)
+(*    delivered key verified against `resource_key_id` matches a *)
+(*    key S committed, and deliveries opened under SK_S were     *)
+(*    sent by S for the same GuestKeyContextV2.                  *)
+(* 3. NON-VACUOUS cross-link AAD isolation: even under the SAME  *)
+(*    wrapping key WK_SHARED and WITHOUT any `resource_key_id`   *)
+(*    guard, a `LinkKeyItemV2` wrapped for LINK_P NEVER decrypts *)
+(*    under LINK_OTHER (`LinkKeyWrapContextV2` binds `link`).    *)
+(* 4. Secrecy & post-revocation secrecy: RK_P, RK_P2,            *)
+(*    RK_POST_REVOKE, and SECRET_CROSS remain secret.            *)
+(* 5. Sanity: attacker holding leaked LS_L recovers RK_L.        *)
+(*****************************************************************)
+
+(* SCENARIO: protocol *)
+(* EXPECT: false false false true true true true true true true true false *)
+
+free WORKSPACE, LINK_P, LINK_L, LINK_OTHER: bitstring.
+free RESOURCE_P, RESOURCE_L, WK_ID_1, WK_ID_2: bitstring.
+free CERT_S, CERT_M, SEQ_S, AUTH_1, AUTH_2, GENERATION: bitstring.
+free GUEST_P, LEVEL, EXPIRES: bitstring.
+
+free SK_S: bitstring [private].
+free SK_M: bitstring.
+
+(* Link secrets: LS_P kept by honest guest, LS_L leaked to attacker. *)
+free LS_P: bitstring [private].
+free LS_L: bitstring.
+
+(* Resource keys. *)
+free RK_P: bitstring [private].
+free RK_L: bitstring [private].
+free RK_P2: bitstring [private].
+free RK_POST_REVOKE: bitstring [private].
+free WK_SHARED: bitstring [private].
+free SECRET_CROSS: bitstring [private].
+
+table memberDevice(bitstring, bitstring).
+table committedId(bitstring, bitstring, bitstring).
+
+event CommittedRK(bitstring, bitstring, bitstring).
+event Unwrapped(bitstring, bitstring, bitstring, bitstring).
+event DeliverySent(bitstring, bitstring).
+event DeliveryOpened(bitstring, bitstring).
+event Delivered(bitstring, bitstring, bitstring).
+event CrossLinkDecrypted(bitstring).
+
+letfun authRef(h: bitstring) =
+  refmd_protocol__federation__dag__AuthorizationRefV2__AuthorizationRefV2(
+    rust_primitives__hax__array_cons(h, rust_primitives__hax__array_nil())).
+
+letfun signerV2(cert: bitstring, auth: bitstring) =
+  refmd_protocol__federation__dag__SignerV2__SignerV2(cert, SEQ_S, authRef(auth)).
+
+letfun rkIdCtx(res: bitstring, wkId: bitstring, parents: bitstring) =
+  refmd_protocol__federation__dag__ResourceKeyIdContext__ResourceKeyIdContext(
+    WORKSPACE, res, wkId, parents, CERT_S).
+
+letfun secrets(linkSecret: bitstring, link: bitstring) =
+  refmd_protocol__keys__derived__Impl_1__derive(linkSecret,
+    refmd_protocol__keys__derived__LinkId__LinkId(WORKSPACE, link)).
+
+letfun wrappingKey(linkSecret: bitstring, link: bitstring) =
+  refmd_protocol__keys__derived__LinkSecrets__LinkSecrets__wrapping_key(secrets(linkSecret, link)).
+
+letfun grantKey(linkSecret: bitstring, link: bitstring) =
+  refmd_protocol__keys__derived__LinkSecrets__LinkSecrets__grant_key(secrets(linkSecret, link)).
+
+(* 1-3. Reachability *)
+query r: bitstring, id: bitstring, k: bitstring; event(Unwrapped(LINK_P, r, id, k)).
+query r: bitstring, id: bitstring, k: bitstring; event(Unwrapped(LINK_L, r, id, k)).
+query r: bitstring, id: bitstring, k: bitstring; event(Delivered(r, id, k)).
+
+(* 4-6. Authentication & Key-ID commitment *)
+query l: bitstring, r: bitstring, id: bitstring, k: bitstring;
+  event(Unwrapped(l, r, id, k)) ==> event(CommittedRK(r, id, k)).
+query r: bitstring, id: bitstring, k: bitstring;
+  event(Delivered(r, id, k)) ==> event(CommittedRK(r, id, k)).
+query ctx: bitstring, ks: bitstring;
+  event(DeliveryOpened(ctx, ks)) ==> event(DeliverySent(ctx, ks)).
+
+(* 7. Non-vacuous cross-link AAD isolation (NO resource_key_id guard!) *)
+query s: bitstring; event(CrossLinkDecrypted(s)).
+
+(* 8-11. Secrecy & post-revocation secrecy *)
+query attacker(RK_P).
+query attacker(RK_P2).
+query attacker(RK_POST_REVOKE).
+query attacker(SECRET_CROSS).
+
+(* 12. Sanity: leaked link secret LS_L exposes RK_L *)
+query attacker(RK_L).
+
+let Creator() =
+  let idP = refmd_protocol__federation__dag__resource_key_id(
+    rkIdCtx(RESOURCE_P, WK_ID_1, rust_primitives__hax__array_nil()), RK_P) in
+  let idL = refmd_protocol__federation__dag__resource_key_id(
+    rkIdCtx(RESOURCE_L, WK_ID_1, rust_primitives__hax__array_nil()), RK_L) in
+  let pP = rust_primitives__hax__array_cons(idP, rust_primitives__hax__array_nil()) in
+  let idP2 = refmd_protocol__federation__dag__resource_key_id(
+    rkIdCtx(RESOURCE_P, WK_ID_2, pP), RK_P2) in
+  let pL = rust_primitives__hax__array_cons(idL, rust_primitives__hax__array_nil()) in
+  let idPost = refmd_protocol__federation__dag__resource_key_id(
+    rkIdCtx(RESOURCE_L, WK_ID_2, pL), RK_POST_REVOKE) in
+  event CommittedRK(RESOURCE_P, idP, RK_P);
+  event CommittedRK(RESOURCE_L, idL, RK_L);
+  event CommittedRK(RESOURCE_P, idP2, RK_P2);
+  event CommittedRK(RESOURCE_L, idPost, RK_POST_REVOKE);
+  insert committedId(RESOURCE_P, idP, rkIdCtx(RESOURCE_P, WK_ID_1, rust_primitives__hax__array_nil()));
+  insert committedId(RESOURCE_L, idL, rkIdCtx(RESOURCE_L, WK_ID_1, rust_primitives__hax__array_nil()));
+  insert committedId(RESOURCE_P, idP2, rkIdCtx(RESOURCE_P, WK_ID_2, pP));
+  insert committedId(RESOURCE_L, idPost, rkIdCtx(RESOURCE_L, WK_ID_2, pL));
+  out(c, (idP, idL, idP2, idPost));
+  out(c, refmd_protocol__federation__keys__wrap_link_key_v2(
+    WORKSPACE, LINK_P, wrappingKey(LS_P, LINK_P), RESOURCE_P, idP, RK_P, CERT_S, GENERATION));
+  out(c, refmd_protocol__federation__keys__wrap_link_key_v2(
+    WORKSPACE, LINK_L, wrappingKey(LS_L, LINK_L), RESOURCE_L, idL, RK_L, CERT_S, GENERATION));
+  (* Post-revocation: LINK_L is revoked; RK_POST_REVOKE is NOT wrapped for LINK_L. *)
+  (* Cross-link AAD test: wrap SECRET_CROSS under WK_SHARED for LINK_P, try unwrapping as LINK_OTHER. *)
+  out(c, refmd_protocol__federation__keys__wrap_link_key_v2(
+    WORKSPACE, LINK_P, WK_SHARED, RESOURCE_P, idP, SECRET_CROSS, CERT_S, GENERATION)).
+
+let CrossLinkOracle() =
+  in(c, forgedItem: bitstring);
+  let leaked = refmd_protocol__federation__keys__unwrap_link_key_v2(
+    WORKSPACE, LINK_OTHER, forgedItem, WK_SHARED) in
+  event CrossLinkDecrypted(leaked).
+
+let MemberDeliver() =
+  in(c, certificate: bitstring);
+  let u = refmd_protocol__keys__link__verify_guest_certificate(certificate,
+    refmd_protocol__wire__types__SignaturePublicKey__SignaturePublicKey(
+      crypto__vk_of(grantKey(LS_P, LINK_P)))) in
+  let content = refmd_protocol__wire__types__Signed__Signed__tbs(certificate) in
+  let guestEk = refmd_protocol__keys__link__GuestCertificateContent__GuestCertificateContent__encryption_key(content) in
+  let certHash = refmd_protocol__keys__link__guest_certificate_hash(certificate) in
+  let ctx = refmd_protocol__federation__keys__guest__GuestKeyContextV2__GuestKeyContextV2(
+    WORKSPACE, LINK_P, certHash) in
+  get committedId(=RESOURCE_P, idP2, idCtx) in
+  let item = refmd_protocol__federation__keys__guest__GuestKeyItemV2__GuestKeyItemV2(
+    RESOURCE_P, idP2, RK_P2) in
+  let keys = refmd_protocol__federation__keys__guest__GuestKeysV2__GuestKeysV2(
+    rust_primitives__hax__array_cons(item, rust_primitives__hax__array_nil())) in
+  event DeliverySent(ctx, keys);
+  out(c, refmd_protocol__federation__keys__guest__deliver_guest_keys_v2(
+    ctx, keys, guestEk, signerV2(CERT_S, AUTH_2), SK_S)).
+
+let Guest(linkSecret: bitstring, link: bitstring) =
+  new guestSigning: bitstring;
+  new guestEncryption: bitstring;
+  let vk = refmd_protocol__wire__types__SignaturePublicKey__SignaturePublicKey(crypto__vk_of(guestSigning)) in
+  let ek = refmd_protocol__wire__types__KemPublicKey__KemPublicKey(crypto__kem_pk(guestEncryption)) in
+  let certificate = refmd_protocol__keys__link__Impl_3__sign(
+    refmd_protocol__keys__link__GuestCertificateContent__GuestCertificateContent(
+      WORKSPACE, link, GUEST_P, vk, ek, LEVEL, EXPIRES),
+    grantKey(linkSecret, link)) in
+  let certHash = refmd_protocol__keys__link__guest_certificate_hash(certificate) in
+  out(c, certificate);
+  (
+    in(c, item: bitstring);
+    let res = refmd_protocol__federation__keys__LinkKeyItemV2__LinkKeyItemV2__resource(item) in
+    let rkId = refmd_protocol__federation__keys__LinkKeyItemV2__LinkKeyItemV2__resource_key_id(item) in
+    get committedId(=res, =rkId, idCtx) in
+    let key = refmd_protocol__federation__keys__unwrap_link_key_v2_verified(
+      WORKSPACE, link, item, wrappingKey(linkSecret, link), idCtx) in
+    event Unwrapped(link, res, rkId, key)
+  |
+    in(c, delivery: bitstring);
+    let ctx = refmd_protocol__federation__keys__guest__GuestKeyContextV2__GuestKeyContextV2(
+      WORKSPACE, link, certHash) in
+    let keys = refmd_protocol__federation__keys__guest__open_guest_delivery_v2(
+      delivery, ctx,
+      refmd_protocol__wire__types__SignaturePublicKey__SignaturePublicKey(crypto__vk_of(SK_S)),
+      guestEncryption) in
+    event DeliveryOpened(ctx, keys);
+    let rust_primitives__hax__array_cons(gItem, rest) =
+      refmd_protocol__federation__keys__guest__GuestKeysV2__GuestKeysV2__items(keys) in
+    let res = refmd_protocol__federation__keys__guest__GuestKeyItemV2__GuestKeyItemV2__resource(gItem) in
+    let rkId = refmd_protocol__federation__keys__guest__GuestKeyItemV2__GuestKeyItemV2__resource_key_id(gItem) in
+    let k = refmd_protocol__federation__keys__guest__GuestKeyItemV2__GuestKeyItemV2__key(gItem) in
+    get committedId(=res, =rkId, idCtx) in
+    if refmd_protocol__federation__dag__resource_key_id(idCtx, k) = rkId then
+    event Delivered(res, rkId, k)
+  ).
+
+process
+  out(c, crypto__vk_of(SK_S));
+  insert memberDevice(CERT_S, crypto__vk_of(SK_S));
+  insert memberDevice(CERT_M, crypto__vk_of(SK_M));
+  ( Creator()
+  | !CrossLinkOracle()
+  | !MemberDeliver()
+  | !Guest(LS_P, LINK_P)
+  | !Guest(LS_L, LINK_L) )

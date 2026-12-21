@@ -1,0 +1,78 @@
+(*****************************************************************)
+(* Negative control for workspace_keys.pv:                       *)
+(* If a recipient opens a workspace key delivery without         *)
+(* checking `workspace_key_check` against the epoch's committed  *)
+(* key check in the authorization log, former member M (whose    *)
+(* device signing key is still in `memberDevice`) can deliver a  *)
+(* forged workspace key for EPOCH_2, breaking key authenticity.  *)
+(*****************************************************************)
+
+(* SCENARIO: protocol *)
+(* EXPECT: false *)
+
+free WORKSPACE, EPOCH_1, EPOCH_2, ACCOUNT_R, ACCOUNT_M, GENERATION: bitstring.
+free CERTIFICATE_S, SEQUENCE_S, AUTHORIZATION_S: bitstring.
+
+free SK_S: bitstring [private].
+free AK_R: bitstring [private].
+free SK_M: bitstring.
+free AK_M: bitstring.
+
+free WK_1: bitstring [private].
+free WK_2: bitstring [private].
+
+table memberDevice(bitstring).
+
+event Committed(bitstring, bitstring, bitstring).
+event Accepted(bitstring, bitstring, bitstring).
+
+letfun context(epoch: bitstring, account: bitstring) =
+  refmd_protocol__keys__workspace__WorkspaceKeyContext__WorkspaceKeyContext(
+    WORKSPACE, epoch, account, GENERATION).
+
+letfun signer() =
+  refmd_protocol__wire__types__Signer__Signer(CERTIFICATE_S, SEQUENCE_S, AUTHORIZATION_S).
+
+(* Without checking `workspace_key_check`, M can inject an uncommitted key for EPOCH_2. *)
+query w: bitstring, e: bitstring, a: bitstring, g: bitstring, vk: bitstring, k: bitstring;
+  event(Accepted(vk, refmd_protocol__keys__workspace__WorkspaceKeyContext__WorkspaceKeyContext(w, e, a, g), k))
+  ==> event(Committed(w, e, k)).
+
+let Creator() =
+  event Committed(WORKSPACE, EPOCH_1, WK_1);
+  event Committed(WORKSPACE, EPOCH_2, WK_2);
+  (
+    out(c, refmd_protocol__keys__workspace__deliver_workspace_key(
+      context(EPOCH_1, ACCOUNT_M), WK_1,
+      refmd_protocol__wire__types__KemPublicKey__KemPublicKey(crypto__kem_pk(AK_M)),
+      signer(), SK_S))
+  | out(c, refmd_protocol__keys__workspace__deliver_workspace_key(
+      context(EPOCH_2, ACCOUNT_R), WK_2,
+      refmd_protocol__wire__types__KemPublicKey__KemPublicKey(crypto__kem_pk(AK_R)),
+      signer(), SK_S))
+  ).
+
+(* Opens the delivery and verifies its signature, but omits `workspace_key_check`. *)
+let RecipientUnchecked() =
+  in(c, delivery: bitstring);
+  get memberDevice(vk) in
+  let ctx = context(EPOCH_2, ACCOUNT_R) in
+  let u = refmd_protocol__wire__ops__verify_signed(
+    refmd_protocol__wire__types__SignaturePublicKey__SignaturePublicKey(vk),
+    refmd_protocol__wire__label__signature__WORKSPACE_KEY(),
+    delivery) in
+  let tbs = refmd_protocol__wire__types__Signed__Signed__tbs(delivery) in
+  if refmd_protocol__keys__workspace__WorkspaceKeyDeliveryContent__WorkspaceKeyDeliveryContent__context(tbs) = ctx then
+  let sealed = refmd_protocol__keys__workspace__WorkspaceKeyDeliveryContent__WorkspaceKeyDeliveryContent__sealed(tbs) in
+  let key = refmd_protocol__wire__ops__open(
+    AK_R,
+    refmd_protocol__wire__label__hpke__WORKSPACE_KEY(),
+    ctx,
+    sealed) in
+  event Accepted(vk, ctx, key).
+
+process
+  insert memberDevice(crypto__vk_of(SK_S));
+  insert memberDevice(crypto__vk_of(SK_M));
+  out(c, crypto__kem_pk(AK_R));
+  ( Creator() | !RecipientUnchecked() )

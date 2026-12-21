@@ -1,0 +1,160 @@
+(*****************************************************************)
+(* 2-stage FederatedInvite / InviteAcceptance consent protocol.  *)
+(*                                                               *)
+(* Honest inviter ALICE signs a `FederatedInvite` inviting:      *)
+(*   - Honest BOB to WORKSPACE_A as ROLE_EDITOR (with HPKE-      *)
+(*     sealed PREVIEW_SECRET)                                    *)
+(*   - Honest BOB to WORKSPACE_B as ROLE_VIEWER                  *)
+(*   - Compromised MALLORY to WORKSPACE_A as ROLE_ADMIN          *)
+(*                                                               *)
+(* Honest invitee BOB verifies the invite, opens the preview,    *)
+(* and signs `InviteAcceptance` binding `federated_invite_hash`, *)
+(* workspace, and invitee account. The DAG verifier runs         *)
+(* `verify_accept_invite` and enforces consumed-invite-hash      *)
+(* replay prevention.                                            *)
+(*                                                               *)
+(* Proves:                                                       *)
+(* 1. Reachability: BOB's membership is accepted and BOB opens   *)
+(*    PREVIEW_SECRET.                                            *)
+(* 2. Mutual consent authenticity: every accepted membership for *)
+(*    BOB was BOTH invited by ALICE for that exact (workspace,   *)
+(*    role) AND explicitly consented to by BOB for that exact    *)
+(*    invite hash.                                               *)
+(* 3. Role/workspace/invitee binding: attacker cannot splice     *)
+(*    BOB's consent onto MALLORY's ROLE_ADMIN invite or swap     *)
+(*    WORKSPACE_B/ROLE_VIEWER into WORKSPACE_A/ROLE_ADMIN.       *)
+(* 4. Consumed-invite-hash replay prevention: injective          *)
+(*    agreement between MembershipAccepted and Consented.        *)
+(* 5. Invite preview secrecy: PREVIEW_SECRET remains secret.     *)
+(*****************************************************************)
+
+(* SCENARIO: protocol *)
+(* EXPECT: false false true true true true true *)
+
+free WORKSPACE_A, WORKSPACE_B, INVITE_ID_1, INVITE_ID_2, INVITE_ID_M: bitstring.
+free ALICE, BOB, MALLORY: bitstring.
+free FP_BOB, FP_MALLORY, ROLE_EDITOR, ROLE_VIEWER, ROLE_ADMIN: bitstring.
+free CERT_ALICE, CERT_BOB, SEQ_ALICE, SEQ_BOB, AUTH_HEAD, CREATED, EXPIRES: bitstring.
+
+free SK_ALICE: bitstring [private].
+free SK_BOB: bitstring [private].
+free EK_BOB: bitstring [private].
+free SK_MALLORY: bitstring.
+
+free PREVIEW_SECRET: bitstring [private].
+
+event Invited(bitstring, bitstring, bitstring, bitstring).
+event Consented(bitstring, bitstring, bitstring).
+event InviteConsumed(bitstring, bitstring).
+event MembershipAccepted(bitstring, bitstring, bitstring, bitstring, bitstring).
+event PreviewOpened(bitstring).
+
+(* DAG state invariant: each `federated_invite_hash` can be consumed at most once. *)
+restriction h: bitstring, r1: bitstring, r2: bitstring;
+  event(InviteConsumed(h, r1)) && event(InviteConsumed(h, r2)) ==> r1 = r2.
+
+letfun authRef() =
+  refmd_protocol__federation__dag__AuthorizationRefV2__AuthorizationRefV2(
+    rust_primitives__hax__array_cons(AUTH_HEAD, rust_primitives__hax__array_nil())).
+
+letfun aliceSigner() =
+  refmd_protocol__federation__dag__SignerV2__SignerV2(CERT_ALICE, SEQ_ALICE, authRef()).
+
+letfun previewCtx(ws: bitstring, invId: bitstring, invitee: bitstring) =
+  refmd_protocol__federation__dag__InvitePreviewContext__InvitePreviewContext(ws, invId, invitee).
+
+(* 1-2. Reachability *)
+query w: bitstring, inv: bitstring, iee: bitstring, r: bitstring, h: bitstring;
+  event(MembershipAccepted(w, inv, iee, r, h)).
+query p: bitstring; event(PreviewOpened(p)).
+
+(* 3. Stage-1 authenticity: accepted membership for (w, ALICE, BOB, r) was invited by ALICE *)
+query w: bitstring, r: bitstring, h: bitstring;
+  event(MembershipAccepted(w, ALICE, BOB, r, h)) ==> event(Invited(w, ALICE, BOB, r)).
+
+(* 4. Stage-2 mutual consent: BOB is never added without BOB's explicit InviteAcceptance *)
+query w: bitstring, inv: bitstring, r: bitstring, h: bitstring;
+  event(MembershipAccepted(w, inv, BOB, r, h)) ==> event(Consented(w, BOB, h)).
+
+(* 5. Role & invitee binding: BOB is NEVER accepted as ROLE_ADMIN in WORKSPACE_A *)
+query h: bitstring;
+  event(MembershipAccepted(WORKSPACE_A, ALICE, BOB, ROLE_ADMIN, h)) ==> false.
+
+(* 6. Consumed-invite-hash replay prevention (injective agreement) *)
+query w: bitstring, r: bitstring, h: bitstring;
+  inj-event(MembershipAccepted(w, ALICE, BOB, r, h)) ==> inj-event(Consented(w, BOB, h)).
+
+(* 7. Preview secrecy: HPKE-sealed workspace preview is hidden from network/servers *)
+query attacker(PREVIEW_SECRET).
+
+let InviterAlice() =
+  (
+    (* Invite BOB to WORKSPACE_A as ROLE_EDITOR with sealed preview *)
+    let pCtx = previewCtx(WORKSPACE_A, INVITE_ID_1, BOB) in
+    let sealedPreview = refmd_protocol__federation__dag__seal_invite_preview(
+      pCtx, PREVIEW_SECRET,
+      refmd_protocol__wire__types__KemPublicKey__KemPublicKey(crypto__kem_pk(EK_BOB))) in
+    let invContent = refmd_protocol__federation__dag__FederatedInviteContent__FederatedInviteContent(
+      WORKSPACE_A, INVITE_ID_1, ALICE, BOB, FP_BOB, None(), ROLE_EDITOR,
+      CREATED, EXPIRES, aliceSigner(), Some(sealedPreview)) in
+    event Invited(WORKSPACE_A, ALICE, BOB, ROLE_EDITOR);
+    out(c, refmd_protocol__federation__dag__sign_federated_invite(invContent, SK_ALICE))
+  |
+    (* Invite BOB to WORKSPACE_B as ROLE_VIEWER (tests cross-workspace/role binding) *)
+    let invB = refmd_protocol__federation__dag__FederatedInviteContent__FederatedInviteContent(
+      WORKSPACE_B, INVITE_ID_2, ALICE, BOB, FP_BOB, None(), ROLE_VIEWER,
+      CREATED, EXPIRES, aliceSigner(), None()) in
+    event Invited(WORKSPACE_B, ALICE, BOB, ROLE_VIEWER);
+    out(c, refmd_protocol__federation__dag__sign_federated_invite(invB, SK_ALICE))
+  |
+    (* Invite compromised MALLORY to WORKSPACE_A as ROLE_ADMIN (tests cross-invitee splice) *)
+    let invM = refmd_protocol__federation__dag__FederatedInviteContent__FederatedInviteContent(
+      WORKSPACE_A, INVITE_ID_M, ALICE, MALLORY, FP_MALLORY, None(), ROLE_ADMIN,
+      CREATED, EXPIRES, aliceSigner(), None()) in
+    event Invited(WORKSPACE_A, ALICE, MALLORY, ROLE_ADMIN);
+    out(c, refmd_protocol__federation__dag__sign_federated_invite(invM, SK_ALICE))
+  ).
+
+let InviteeBob() =
+  in(c, invite: bitstring);
+  let u = refmd_protocol__wire__ops__verify_signed(
+    refmd_protocol__wire__types__SignaturePublicKey__SignaturePublicKey(crypto__vk_of(SK_ALICE)),
+    refmd_protocol__wire__label__signature__FEDERATED_INVITE(),
+    invite) in
+  let tbs = refmd_protocol__wire__types__Signed__Signed__tbs(invite) in
+  let ws = refmd_protocol__federation__dag__FederatedInviteContent__FederatedInviteContent__workspace(tbs) in
+  let invId = refmd_protocol__federation__dag__FederatedInviteContent__FederatedInviteContent__invite_id(tbs) in
+  let invitee = refmd_protocol__federation__dag__FederatedInviteContent__FederatedInviteContent__invitee_account(tbs) in
+  if invitee = BOB then
+  let Some(ct) = refmd_protocol__federation__dag__FederatedInviteContent__FederatedInviteContent__preview(tbs) in
+  let preview = refmd_protocol__federation__dag__open_invite_preview(
+    previewCtx(ws, invId, BOB), ct, EK_BOB) in
+  event PreviewOpened(preview);
+  let invHash = refmd_protocol__federation__dag__federated_invite_hash(invite) in
+  event Consented(ws, BOB, invHash);
+  let accContent = refmd_protocol__federation__dag__InviteAcceptanceContent__InviteAcceptanceContent(
+    invHash, ws, BOB, CERT_BOB, SEQ_BOB, CREATED) in
+  let acceptance = refmd_protocol__federation__dag__sign_invite_acceptance(accContent, SK_BOB) in
+  out(c, refmd_protocol__federation__dag__AcceptInvite__AcceptInvite(invite, acceptance)).
+
+let DagVerifier(expectedWs: bitstring) =
+  in(c, accept: bitstring);
+  let invHash = refmd_protocol__federation__dag__verify_accept_invite(
+    accept, expectedWs,
+    refmd_protocol__wire__types__SignaturePublicKey__SignaturePublicKey(crypto__vk_of(SK_ALICE)),
+    refmd_protocol__wire__types__SignaturePublicKey__SignaturePublicKey(crypto__vk_of(SK_BOB))) in
+  new run: bitstring;
+  event InviteConsumed(invHash, run);
+  let invite = refmd_protocol__federation__dag__AcceptInvite__AcceptInvite__invite(accept) in
+  let invTbs = refmd_protocol__wire__types__Signed__Signed__tbs(invite) in
+  let inviter = refmd_protocol__federation__dag__FederatedInviteContent__FederatedInviteContent__inviter_account(invTbs) in
+  let invitee = refmd_protocol__federation__dag__FederatedInviteContent__FederatedInviteContent__invitee_account(invTbs) in
+  let role = refmd_protocol__federation__dag__FederatedInviteContent__FederatedInviteContent__role(invTbs) in
+  event MembershipAccepted(expectedWs, inviter, invitee, role, invHash).
+
+process
+  out(c, (crypto__vk_of(SK_ALICE), crypto__vk_of(SK_BOB), crypto__kem_pk(EK_BOB), SK_MALLORY));
+  ( InviterAlice()
+  | !InviteeBob()
+  | !DagVerifier(WORKSPACE_A)
+  | !DagVerifier(WORKSPACE_B) )

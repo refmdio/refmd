@@ -1,0 +1,70 @@
+(*****************************************************************)
+(* Negative control for resource_keys.pv:                        *)
+(* 1. If a guest verifies a resource key excerpt without binding *)
+(*    the signer to the batch's epoch (accepting former member   *)
+(*    M's key SK_M for EPOCH_2), M can forge an excerpt for      *)
+(*    EPOCH_2 with an uncommitted key check.                     *)
+(* 2. If a resource key is wrapped under the compromised epoch-1 *)
+(*    workspace key WK_1 (which removed member M holds), M       *)
+(*    recovers the resource key.                                 *)
+(*****************************************************************)
+
+(* SCENARIO: protocol *)
+(* EXPECT: false false *)
+
+free WORKSPACE, EPOCH_1, EPOCH_2, RESOURCE_A, VERSION_1: bitstring.
+free CERTIFICATE_S, CERTIFICATE_M, ACCOUNT_SEQUENCE, AUTHORIZATION, GENERATION: bitstring.
+
+free SK_S: bitstring [private].
+free SK_M: bitstring.
+free WK_1: bitstring.
+free RK_A0: bitstring.
+free RK_EXPOSED: bitstring [private].
+
+table anyDevice(bitstring, bitstring).
+
+event CommittedCheck(bitstring, bitstring, bitstring, bitstring).
+event Included(bitstring, bitstring, bitstring, bitstring).
+
+letfun signer(certificate: bitstring) =
+  refmd_protocol__wire__types__Signer__Signer(certificate, ACCOUNT_SEQUENCE, AUTHORIZATION).
+
+letfun newKey(resource: bitstring, version: bitstring, key: bitstring, previous: bitstring) =
+  refmd_protocol__keys__resource__NewResourceKey__NewResourceKey(resource, version, key, Some(previous)).
+
+(* 1. Without epoch-scoped signer authorization, M forges an EPOCH_2 excerpt. *)
+query r: bitstring, v: bitstring, h: bitstring;
+  event(Included(EPOCH_2, r, v, h)) ==> event(CommittedCheck(EPOCH_2, r, v, h)).
+
+(* 2. Under compromised WK_1, RK_EXPOSED is NOT secret. *)
+query attacker(RK_EXPOSED).
+
+let ExposedBatch() =
+  let request = refmd_protocol__keys__resource__NewResourceKeys__NewResourceKeys(
+    WORKSPACE, EPOCH_1, WK_1, signer(CERTIFICATE_S),
+    rust_primitives__hax__array_cons(newKey(RESOURCE_A, VERSION_1, RK_EXPOSED, RK_A0),
+      rust_primitives__hax__array_nil()),
+    GENERATION, GENERATION) in
+  out(c, refmd_protocol__keys__resource__Impl__sign(request, SK_S)).
+
+(* Accepts excerpts signed by ANY known device, ignoring which epoch authorized it. *)
+let GuestUnscoped() =
+  in(c, excerpt: bitstring);
+  let content = refmd_protocol__wire__types__Signed__Signed__tbs(
+    refmd_protocol__keys__resource__ResourceKeyExcerpt__ResourceKeyExcerpt__batch(excerpt)) in
+  let epoch = refmd_protocol__keys__resource__ResourceKeyBatchContent__ResourceKeyBatchContent__epoch(content) in
+  let certificate = refmd_protocol__wire__types__Signer__Signer__certificate(
+    refmd_protocol__keys__resource__ResourceKeyBatchContent__ResourceKeyBatchContent__signer(content)) in
+  get anyDevice(=certificate, vk) in
+  let u = refmd_protocol__keys__resource__Impl_3__verify(
+    excerpt, refmd_protocol__wire__types__SignaturePublicKey__SignaturePublicKey(vk)) in
+  let item = refmd_protocol__keys__resource__ResourceKeyExcerpt__ResourceKeyExcerpt__item(excerpt) in
+  event Included(epoch,
+    refmd_protocol__keys__resource__ResourceKeyItem__ResourceKeyItem__resource(item),
+    refmd_protocol__keys__resource__ResourceKeyItem__ResourceKeyItem__version(item),
+    refmd_protocol__keys__resource__ResourceKeyItem__ResourceKeyItem__key_check(item)).
+
+process
+  insert anyDevice(CERTIFICATE_S, crypto__vk_of(SK_S));
+  insert anyDevice(CERTIFICATE_M, crypto__vk_of(SK_M));
+  ( ExposedBatch() | !GuestUnscoped() )
