@@ -321,3 +321,14 @@ impl WebShell {
         self._file_drop = Some((on_dragenter, on_dragover, on_dragleave, on_drop, task));
     }
 }
+
+/// Broadcasts a `localStorage` timestamp so sibling browser tabs reload
+/// device-local temporary notes.
+pub(crate) fn notify_scratch_saved() {
+    if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
+        let _ = storage.set_item(
+            "refmd.sync.scratch",
+            &crate::shared::text::now_millis().to_string(),
+        );
+    }
+}

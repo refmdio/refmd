@@ -1,57 +1,9 @@
-//! Cross-platform OS notifications (Desktop) and Browser Notification / Web Push
-//! subscription helpers (Web).
+//! Browser Notification API and Web Push subscription helpers for the web
+//! client.
 
-/// Dispatches an OS-level notification (Desktop) or Browser Notification (Web
-/// when permission is granted and the tab is hidden). Never blocks the UI thread.
-pub fn send(title: &str, body: &str) {
-    #[cfg(test)]
-    {
-        let _ = (title, body);
-    }
-
-    #[cfg(all(not(test), not(target_arch = "wasm32")))]
-    send_desktop(title, body);
-
-    #[cfg(all(not(test), target_arch = "wasm32"))]
-    send_web(title, body);
-}
-
-#[cfg(all(not(test), not(target_arch = "wasm32")))]
-fn send_desktop(title: &str, body: &str) {
-    let title = title.chars().take(120).collect::<String>();
-    let body = body.chars().take(320).collect::<String>();
-    std::thread::spawn(move || {
-        #[cfg(target_os = "linux")]
-        {
-            let _ = std::process::Command::new("notify-send")
-                .args(["-a", "RefMD", "--", &title, &body])
-                .status();
-        }
-        #[cfg(target_os = "macos")]
-        {
-            let _ = std::process::Command::new("osascript")
-                .args([
-                    "-e",
-                    "on run argv",
-                    "-e",
-                    "display notification (item 2 of argv) with title (item 1 of argv)",
-                    "-e",
-                    "end run",
-                    "--",
-                    &title,
-                    &body,
-                ])
-                .status();
-        }
-        #[cfg(target_os = "windows")]
-        {
-            let _ = (title, body);
-        }
-    });
-}
-
-#[cfg(all(not(test), target_arch = "wasm32"))]
-fn send_web(title: &str, body: &str) {
+/// Dispatches a Browser Notification when permission is granted and the tab is
+/// hidden.
+pub(crate) fn send_browser_notification(title: &str, body: &str) {
     use js_sys::{Array, Object, Reflect};
     use wasm_bindgen::{JsCast as _, JsValue};
 
@@ -95,8 +47,8 @@ fn send_web(title: &str, body: &str) {
 /// Requests browser Notification permission and, when VAPID Web Push is enabled
 /// on the server, registers this browser's `PushSubscription` with
 /// `POST /api/push/subscriptions`.
-#[cfg(target_arch = "wasm32")]
-pub fn enable_web_push() {
+pub(crate) fn enable_web_push() {
+    use base64ct::Encoding as _;
     use js_sys::{Function, Object, Promise, Reflect, Uint8Array};
     use wasm_bindgen::{JsCast as _, JsValue};
     use wasm_bindgen_futures::JsFuture;
@@ -120,7 +72,6 @@ pub fn enable_web_push() {
                 return;
             }
         }
-        // Fetch server VAPID public key.
         let Ok(fetch_val) = Reflect::get(&window, &JsValue::from_str("fetch")) else {
             return;
         };
@@ -161,7 +112,6 @@ pub fn enable_web_push() {
         let Ok(key_bytes) = base64ct::Base64UrlUnpadded::decode_vec(&vapid_b64) else {
             return;
         };
-        use base64ct::Encoding as _;
 
         let sw_container = window.navigator().service_worker();
         let Ok(ready_p) = sw_container.ready() else {

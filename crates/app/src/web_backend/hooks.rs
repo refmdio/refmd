@@ -68,6 +68,11 @@ impl<T: Transport> Hooks for WebBackend<T> {
         transfer::picker::start_pick_file(&extensions)
     }
 
+    fn notify_scratch_saved(&self) {
+        #[cfg(target_arch = "wasm32")]
+        crate::web::browser::notify_scratch_saved();
+    }
+
     /// The preview, with the blocks the renderer plugins draw.
     fn markdown_view(
         backend: &Rc<Self>,

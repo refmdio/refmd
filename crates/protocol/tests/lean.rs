@@ -29,7 +29,9 @@ fn crate_dir() -> PathBuf {
 }
 
 fn workspace_root() -> PathBuf {
-    crate_dir().join("../..")
+    std::env::var_os("REFMD_WORKSPACE_ROOT")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| crate_dir().join("../.."))
 }
 
 fn tool(variable: &str, default: &str) -> String {

@@ -44,16 +44,10 @@ impl<B: Hooks> Workbench<B> {
             crate::shared::scratch::SETTING,
             self.editing.scratch.to_json(),
         );
-        crate::shared::backend::settle(self, cx, reply, |_, result, _| {
-            #[cfg(target_arch = "wasm32")]
-            if result.is_ok()
-                && let Some(storage) =
-                    web_sys::window().and_then(|w| w.local_storage().ok().flatten())
-            {
-                let _ = storage.set_item("refmd.sync.scratch", &now_millis().to_string());
+        crate::shared::backend::settle(self, cx, reply, |this, result, _| {
+            if result.is_ok() {
+                this.backend.notify_scratch_saved();
             }
-            #[cfg(not(target_arch = "wasm32"))]
-            let _ = result;
         });
     }
 

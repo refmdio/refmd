@@ -11,10 +11,10 @@ flate2 = "1.1.11"
 tar = "0.4"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-js-sys = { version = "0.3.107", optional = true }
-wasm-bindgen = { version = "=0.2.130", optional = true }
-wasm-bindgen-futures = { version = "0.4.80", optional = true }
-web-sys = { version = "0.3.107", optional = true, features = [
+js-sys = { workspace = true, optional = true }
+wasm-bindgen = { workspace = true, optional = true }
+wasm-bindgen-futures = { workspace = true, optional = true }
+web-sys = { workspace = true, optional = true, features = [
     "Cache",
     "CacheStorage",
     "DedicatedWorkerGlobalScope",

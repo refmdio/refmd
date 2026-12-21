@@ -572,7 +572,7 @@ impl<B: Hooks> Workbench<B> {
 
     /// Records a federated handle localpart chosen during onboarding and claims
     /// it once the session is online and the account is bound on the server.
-    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    #[cfg(target_arch = "wasm32")]
     pub fn set_pending_handle(
         &mut self,
         handle: String,

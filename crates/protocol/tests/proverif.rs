@@ -79,7 +79,9 @@ fn rewrite(path: &Path, edit: impl Fn(&str) -> Option<String>) {
 /// workspace's pinned release, so the crate is extracted from a copy outside
 /// the repository whose manifests omit `rust-version`; nothing else changes.
 fn extract(output: &Path) -> Vec<String> {
-    let root = crate_dir().join("../..");
+    let root = std::env::var_os("REFMD_WORKSPACE_ROOT")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| crate_dir().join("../.."));
     let work = std::env::temp_dir().join(format!("refmd-proverif-{}", std::process::id()));
     let _ = fs::remove_dir_all(&work);
     let protocol = work.join("crates/protocol");

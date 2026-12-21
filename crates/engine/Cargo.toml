@@ -7,12 +7,12 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-base64ct = { version = "1.8.3", features = ["alloc"] }
+base64ct.workspace = true
 crc32fast = "1.5.6"
-futures = "0.3.34"
-getrandom = "0.4.3"
+futures.workspace = true
+getrandom.workspace = true
 loro = "1.19.1"
-miniz_oxide = { version = "0.9.1", default-features = false, features = ["with-alloc"] }
+miniz_oxide.workspace = true
 phoenix-channel-client = "0.1.2"
 phoenix-channel-runtime = "0.1.2"
 # Front matter, headings, and tasks for plugins' queries of metadata.
@@ -22,7 +22,7 @@ refmd-protocol = { path = "../protocol" }
 refmd-model = { path = "../model" }
 regex = "1.13.2"
 serde.workspace = true
-serde_json = "1.0.154"
+serde_json.workspace = true
 zeroize = "1.9.2"
 
 # SQLCipher: bundled with vendored OpenSSL on native targets, and compiled to
@@ -33,12 +33,12 @@ ml-dsa = { version = "0.1.2", default-features = false, features = ["zeroize"] }
 p384 = { version = "0.14.0", default-features = false, features = ["ecdsa"] }
 phoenix-channel-runtime-native = "0.1.2"
 rusqlite = { version = "0.43.0", features = ["bundled-sqlcipher-vendored-openssl"] }
-rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
+rustls = { workspace = true, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
 rustls-native-certs = "0.8.5"
-sha2 = { version = "0.11.3", default-features = false }
-tokio = { version = "1.54.1", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+sha2.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "time"] }
 tokio-rustls = { version = "0.26.6", default-features = false }
-url = "2.5.9"
+url.workspace = true
 webpki-roots = "1.0.12"
 
 # The platform credential store for database keys (docs/storage.md, section 2).
@@ -78,14 +78,14 @@ sqlite-wasm-rs = { version = "0.6.3", features = ["wasm-bindgen", "sqlcipher"] }
 # private file system, keys wrapped with WebCrypto, and the server connection
 # from a dedicated worker.
 gloo-timers = { version = "0.4.1", features = ["futures"] }
-js-sys = "0.3.107"
+js-sys.workspace = true
 phoenix-channel-runtime-web = "0.1.2"
 refmd-web-api = { path = "../web-api" }
 rsqlite-vfs = "0.2.0"
 sqlite-wasm-vfs = { version = "0.3.0", features = ["sahpool"] }
-wasm-bindgen = "=0.2.130"
-wasm-bindgen-futures = "0.4.80"
-web-sys = { version = "0.3.107", features = [
+wasm-bindgen.workspace = true
+wasm-bindgen-futures.workspace = true
+web-sys = { workspace = true, features = [
     "CryptoKey",
     "DedicatedWorkerGlobalScope",
     "DomException",

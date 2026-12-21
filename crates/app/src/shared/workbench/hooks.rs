@@ -316,6 +316,10 @@ pub trait Hooks:
             crate::shared::graph::WorkspaceGraphData::default(),
         )))
     }
+
+    /// Notifies sibling client contexts (e.g., other browser tabs on Web) that
+    /// device-local temporary notes were persisted.
+    fn notify_scratch_saved(&self) {}
 }
 
 /// Callback executed when a client-supplied palette command runs.

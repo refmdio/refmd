@@ -7,13 +7,14 @@
 
 pub(crate) mod appearance;
 mod bridge;
-mod browser;
+pub(crate) mod browser;
 mod enroll;
 mod extension_bridge;
 pub(crate) mod fonts;
 mod git_relay;
 pub(crate) mod git_sync;
 mod language;
+pub(crate) mod notifications;
 pub(crate) mod nvim;
 mod passkeys;
 mod plugins;
