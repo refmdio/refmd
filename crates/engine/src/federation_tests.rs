@@ -163,17 +163,17 @@ fn high_availability_key_delivery_supplies_key_after_accept_invite() {
     // Stage 1: Alice signs off-DAG FederatedInvite.
     let auth_ref = alice.workspace(&workspace).unwrap().dag().current_heads();
     let invite = alice
-        .create_federated_invite(
+        .create_federated_invite(crate::federation::FederatedInviteParams {
             workspace,
-            bob_id,
-            &bob_log,
-            None,
-            editor,
-            "Federated Team",
-            auth_ref.clone(),
-            1_000_000,
-            3,
-        )
+            invitee_account: bob_id,
+            invitee_log: &bob_log,
+            invitee_home_server: None,
+            role: editor,
+            workspace_name_preview: "Federated Team",
+            authorization: auth_ref.clone(),
+            expires: 1_000_000,
+            created: 3,
+        })
         .unwrap();
     // Stage 2: Bob accepts the invite (no WorkspaceKeyDeliveryV2 yet!).
     let accept_entry = bob

@@ -24,18 +24,18 @@ web-worker = [
 ]
 
 [dependencies]
-aes-gcm = { version = "0.11.1", default-features = false, features = ["aes", "alloc"] }
+aes-gcm = { workspace = true, features = ["aes", "alloc"] }
 base64ct.workspace = true
 ed25519-dalek = { version = "3.0.0", default-features = false, features = ["fast", "zeroize", "rand_core", "alloc"] }
 getrandom = { workspace = true, features = ["sys_rng"] }
 ml-kem = { workspace = true, features = ["alloc", "getrandom", "zeroize"] }
 p256 = { version = "0.14.0", default-features = false, features = ["ecdsa"] }
-p384 = { version = "0.14.0", default-features = false, features = ["ecdsa", "alloc"] }
+p384 = { workspace = true, features = ["ecdsa", "alloc"] }
 rsa = { version = "0.10.0", default-features = false, features = ["std", "pkcs1v15"] }
 serde_json.workspace = true
 sha2 = { workspace = true, features = ["oid"] }
 x25519-dalek = { version = "3.0.0", default-features = false, features = ["static_secrets", "zeroize"] }
-zeroize = { version = "1.9.2", features = ["derive"] }
+zeroize = { workspace = true, features = ["derive"] }
 
 # Optional TLS 1.3 (X25519MLKEM768) + WebPKI stack, enabled ONLY for Web's
 # on-demand `git-transport-worker` (and unit tests), never linked into the
@@ -43,7 +43,7 @@ zeroize = { version = "1.9.2", features = ["derive"] }
 rustls = { workspace = true, features = ["tls12"], optional = true }
 rustls-pki-types = { version = "1.16.0", default-features = false, features = ["alloc"], optional = true }
 rustls-pq-rustcrypto = { version = "0.1.10", default-features = false, features = ["alloc", "tls12", "zeroize"], optional = true }
-webpki-roots = { version = "1.0.12", optional = true }
+webpki-roots = { workspace = true, optional = true }
 
 # Optional Web Worker runtime deps (used only by `git-transport-worker`).
 futures = { workspace = true, default-features = false, features = ["std"], optional = true }

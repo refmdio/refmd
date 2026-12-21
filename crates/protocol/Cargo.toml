@@ -7,15 +7,15 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-aes-gcm = { version = "0.11.1", default-features = false, features = ["aes", "alloc"] }
+aes-gcm = { workspace = true, features = ["aes", "alloc"] }
 base64ct.workspace = true
 getrandom.workspace = true
 hkdf = "0.13.0"
 hmac = "0.13.0"
 hpke = { version = "0.15.2", default-features = false, features = ["alloc", "aes", "hkdfsha2", "mlkem"] }
-ml-dsa = { version = "0.1.2", default-features = false, features = ["rand_core", "zeroize"] }
+ml-dsa = { workspace = true, features = ["rand_core", "zeroize"] }
 sha2.workspace = true
-zeroize = { version = "1.9.2", features = ["derive"] }
+zeroize = { workspace = true, features = ["derive"] }
 
 # The browser is the only target of RefMD without an operating system random
 # number generator; it provides crypto.getRandomValues.

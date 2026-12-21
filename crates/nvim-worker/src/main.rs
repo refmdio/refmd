@@ -546,6 +546,12 @@ mod wasm {
     }
 
     fn register_fd_ops(wasi: &Object, state: Rc<RefCell<WasiState>>) {
+        register_fd_stat_ops(wasi, state.clone());
+        register_fd_io_ops(wasi, state.clone());
+        register_fd_control_ops(wasi, state);
+    }
+
+    fn register_fd_stat_ops(wasi: &Object, state: Rc<RefCell<WasiState>>) {
         // fd_prestat_get
         {
             let s = state.clone();
@@ -655,6 +661,9 @@ mod wasm {
             let _ = Reflect::set(&wasi, &"fd_filestat_set_size".into(), f.as_ref());
             f.forget();
         }
+    }
+
+    fn register_fd_io_ops(wasi: &Object, state: Rc<RefCell<WasiState>>) {
         // fd_read
         {
             let s = state.clone();
@@ -840,6 +849,9 @@ mod wasm {
             let _ = Reflect::set(&wasi, &"fd_pwrite".into(), f.as_ref());
             f.forget();
         }
+    }
+
+    fn register_fd_control_ops(wasi: &Object, state: Rc<RefCell<WasiState>>) {
         // fd_seek
         {
             let s = state.clone();

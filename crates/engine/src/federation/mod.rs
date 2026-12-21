@@ -19,6 +19,7 @@ use zeroize::Zeroizing;
 
 use crate::Error;
 
+pub use invites::FederatedInviteParams;
 pub(crate) use keys::{load_resource_key_in, store_resource_key_in};
 
 /// Parsed invite destination from user input (UI / CLI).

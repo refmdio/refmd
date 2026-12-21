@@ -831,17 +831,17 @@ mod federation_endpoints {
             let auth_ref = eng.workspace_auth_ref(workspace)?;
             let preview = eng.workspace_name(workspace).unwrap_or_default();
             let expires = now.saturating_add(7 * 24 * 60 * 60 * 1000);
-            let invite = eng.create_federated_invite(
+            let invite = eng.create_federated_invite(crate::federation::FederatedInviteParams {
                 workspace,
-                account,
-                &invitee_log,
-                Some(&home_server),
+                invitee_account: account,
+                invitee_log: &invitee_log,
+                invitee_home_server: Some(&home_server),
                 role,
-                &preview,
-                auth_ref,
+                workspace_name_preview: &preview,
+                authorization: auth_ref,
                 expires,
-                now,
-            )?;
+                created: now,
+            })?;
             Ok(Some(encode(&invite)))
         })?;
         let Some(raw_invite) = raw_invite else {

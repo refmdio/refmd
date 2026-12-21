@@ -233,12 +233,14 @@ impl FederatedWorkspaceView {
 
             AnyObject::UpdateBatchV2(batch) => {
                 existing = self.admit_content_v2(
-                    &batch.tbs.header,
-                    Some(&batch.tbs.ciphertext.sender_certificate),
-                    object,
-                    Permission::Edit,
-                    ShareLevel::Edit,
-                    sig_label::UPDATE_BATCH_V2,
+                    super::admit_v2::ContentAdmissionV2 {
+                        header: &batch.tbs.header,
+                        ciphertext_sender: Some(&batch.tbs.ciphertext.sender_certificate),
+                        object,
+                        required_member_perm: Permission::Edit,
+                        required_guest_level: ShareLevel::Edit,
+                        label: sig_label::UPDATE_BATCH_V2,
+                    },
                     batch,
                 )?;
                 content_summary_v2(&mut summary, &batch.tbs.header);
@@ -246,12 +248,14 @@ impl FederatedWorkspaceView {
 
             AnyObject::SnapshotV2(snapshot) => {
                 existing = self.admit_content_v2(
-                    &snapshot.tbs.header,
-                    Some(&snapshot.tbs.ciphertext.sender_certificate),
-                    object,
-                    Permission::Edit,
-                    ShareLevel::Edit,
-                    sig_label::SNAPSHOT_V2,
+                    super::admit_v2::ContentAdmissionV2 {
+                        header: &snapshot.tbs.header,
+                        ciphertext_sender: Some(&snapshot.tbs.ciphertext.sender_certificate),
+                        object,
+                        required_member_perm: Permission::Edit,
+                        required_guest_level: ShareLevel::Edit,
+                        label: sig_label::SNAPSHOT_V2,
+                    },
                     snapshot,
                 )?;
                 content_summary_v2(&mut summary, &snapshot.tbs.header);
@@ -259,12 +263,14 @@ impl FederatedWorkspaceView {
 
             AnyObject::AttachmentManifestV2(manifest) => {
                 existing = self.admit_content_v2(
-                    &manifest.tbs.header,
-                    None,
-                    object,
-                    Permission::Edit,
-                    ShareLevel::Edit,
-                    sig_label::ATTACHMENT_V2,
+                    super::admit_v2::ContentAdmissionV2 {
+                        header: &manifest.tbs.header,
+                        ciphertext_sender: None,
+                        object,
+                        required_member_perm: Permission::Edit,
+                        required_guest_level: ShareLevel::Edit,
+                        label: sig_label::ATTACHMENT_V2,
+                    },
                     manifest,
                 )?;
                 content_summary_v2(&mut summary, &manifest.tbs.header);
@@ -272,12 +278,14 @@ impl FederatedWorkspaceView {
 
             AnyObject::CommentEventV2(event) => {
                 existing = self.admit_content_v2(
-                    &event.tbs.header,
-                    Some(&event.tbs.ciphertext.sender_certificate),
-                    object,
-                    Permission::Comment,
-                    ShareLevel::Comment,
-                    sig_label::COMMENT_EVENT_V2,
+                    super::admit_v2::ContentAdmissionV2 {
+                        header: &event.tbs.header,
+                        ciphertext_sender: Some(&event.tbs.ciphertext.sender_certificate),
+                        object,
+                        required_member_perm: Permission::Comment,
+                        required_guest_level: ShareLevel::Comment,
+                        label: sig_label::COMMENT_EVENT_V2,
+                    },
                     event,
                 )?;
                 content_summary_v2(&mut summary, &event.tbs.header);

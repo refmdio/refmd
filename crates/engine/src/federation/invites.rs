@@ -77,23 +77,40 @@ impl Engine {
         let view = self.workspace(&workspace).ok_or(Error::NoWorkspace)?;
         Ok(view.dag().current_heads())
     }
+}
 
+/// Parameters for creating a Stage-1 off-DAG signed `FederatedInvite`.
+pub struct FederatedInviteParams<'a> {
+    pub workspace: Id,
+    pub invitee_account: Id,
+    pub invitee_log: &'a AccountLog,
+    pub invitee_home_server: Option<&'a str>,
+    pub role: Id,
+    pub workspace_name_preview: &'a str,
+    pub authorization: AuthorizationRefV2,
+    pub expires: Timestamp,
+    pub created: Timestamp,
+}
+
+impl Engine {
     /// Creates a Stage-1 off-DAG signed `FederatedInvite` addressed to
     /// `invitee_account`, encrypting `workspace_name_preview` to the invitee's
     /// verified `AccountLog.encryption_key`.
-    #[allow(clippy::too_many_arguments)]
     pub fn create_federated_invite(
         &self,
-        workspace: Id,
-        invitee_account: Id,
-        invitee_log: &AccountLog,
-        invitee_home_server: Option<&str>,
-        role: Id,
-        workspace_name_preview: &str,
-        authorization: AuthorizationRefV2,
-        expires: Timestamp,
-        created: Timestamp,
+        params: FederatedInviteParams<'_>,
     ) -> Result<FederatedInvite, Error> {
+        let FederatedInviteParams {
+            workspace,
+            invitee_account,
+            invitee_log,
+            invitee_home_server,
+            role,
+            workspace_name_preview,
+            authorization,
+            expires,
+            created,
+        } = params;
         let inviter_account = self.account()?.ok_or(Error::NoAccount)?;
         if invitee_log.account() != invitee_account {
             return Err(Error::Refused("account log mismatch"));

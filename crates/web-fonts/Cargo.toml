@@ -12,9 +12,9 @@ name = "web-fonts"
 path = "src/main.rs"
 
 [dependencies]
-allsorts = { version = "0.17.0", default-features = false, features = ["flate2_rust"] }
+allsorts = { workspace = true, features = ["flate2_rust"] }
 encoding_rs = "0.8.44"
-flate2 = "1.1.11"
+flate2.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 

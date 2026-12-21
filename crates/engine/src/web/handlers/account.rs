@@ -4,6 +4,53 @@ use super::*;
 
 pub(super) async fn handle(call: Call, tab_changes: &mut TabChanges) -> Result<Reply, String> {
     match call {
+        Call::RestoreWithRecoveryKey { .. }
+        | Call::Devices
+        | Call::RequestEnrollment
+        | Call::ApproveEnrollment { .. }
+        | Call::DenyEnrollment { .. }
+        | Call::ChangeDeviceWorkspaces { .. }
+        | Call::RemoveDevice { .. } => handle_device_call(call, tab_changes),
+        Call::SignOutEverywhere
+        | Call::AuthMethods
+        | Call::SetPassword { .. }
+        | Call::RequestPasswordResetCode
+        | Call::RemovePassword
+        | Call::RenamePasskey { .. }
+        | Call::DeletePasskey { .. }
+        | Call::UnlinkProvider { .. }
+        | Call::RequestEmailChange { .. }
+        | Call::ConfirmEmailChange { .. }
+        | Call::AccountUsage
+        | Call::Sessions
+        | Call::RevokeSession { .. }
+        | Call::AccountDeletionPreview
+        | Call::SendDeleteAccountCode
+        | Call::DeleteAccount { .. } => handle_auth_call(call, tab_changes).await,
+        Call::ReceivedInvitations
+        | Call::DeclineInvitation { .. }
+        | Call::AccountHandle
+        | Call::ClaimHandle { .. }
+        | Call::FederatedInvites
+        | Call::AcceptFederatedInvite { .. }
+        | Call::DeclineFederatedInvite { .. }
+        | Call::ResendInvitation { .. }
+        | Call::WorkspacePublications { .. } => handle_federation_call(call, tab_changes).await,
+        Call::Notifications
+        | Call::MarkNotificationsRead { .. }
+        | Call::WorkspaceAttachments { .. }
+        | Call::DeleteAttachment { .. }
+        | Call::GcAttachmentCache { .. }
+        | Call::WorkspaceGraph { .. }
+        | Call::SkippedObjects
+        | Call::MemberDisplayName
+        | Call::SetMemberDisplayName { .. } => handle_workspace_meta_call(call, tab_changes),
+        other => Err(format!("unsupported request: {other:?}")),
+    }
+}
+
+fn handle_device_call(call: Call, tab_changes: &mut TabChanges) -> Result<Reply, String> {
+    match call {
         Call::RestoreWithRecoveryKey { key } => {
             let restored = with_engine(|engine| {
                 match engine.restore_with_recovery_key_named(
@@ -98,6 +145,12 @@ pub(super) async fn handle(call: Call, tab_changes: &mut TabChanges) -> Result<R
             tab_changes.account();
             Ok(Reply::Done)
         }
+        other => Err(format!("unsupported request: {other:?}")),
+    }
+}
+
+async fn handle_auth_call(call: Call, tab_changes: &mut TabChanges) -> Result<Reply, String> {
+    match call {
         Call::SignOutEverywhere => {
             api_client::sign_out_everywhere(&WebTransport)
                 .await
@@ -198,6 +251,27 @@ pub(super) async fn handle(call: Call, tab_changes: &mut TabChanges) -> Result<R
             tab_changes.account();
             Ok(Reply::Done)
         }
+        Call::AccountDeletionPreview => api_client::deletion_preview(&WebTransport)
+            .await
+            .map(|preview| Reply::AccountDeletionPreview { preview })
+            .map_err(map_web_ui_error),
+        Call::SendDeleteAccountCode => api_client::send_delete_account_code(&WebTransport)
+            .await
+            .map(|()| Reply::Done)
+            .map_err(map_web_ui_error),
+        Call::DeleteAccount { password, code } => {
+            api_client::delete_account(&WebTransport, password.as_deref(), code.as_deref())
+                .await
+                .map_err(map_web_ui_error)?;
+            tab_changes.account();
+            Ok(Reply::Done)
+        }
+        other => Err(format!("unsupported request: {other:?}")),
+    }
+}
+
+async fn handle_federation_call(call: Call, tab_changes: &mut TabChanges) -> Result<Reply, String> {
+    match call {
         Call::ReceivedInvitations => api_client::received_invitations(&WebTransport)
             .await
             .map(|invitations| Reply::ReceivedInvitations { invitations })
@@ -274,54 +348,13 @@ pub(super) async fn handle(call: Call, tab_changes: &mut TabChanges) -> Result<R
                 .map(|publications| Reply::WorkspacePublications { publications })
                 .map_err(map_web_ui_error)
         }
-        Call::Notifications => with_engine(|engine| {
-            let own = engine.account().ok().flatten();
-            let items = engine
-                .notifications()?
-                .into_iter()
-                .map(|item| {
-                    let kind = match item.kind {
-                        crate::NotificationKind::Mention => "mention",
-                        crate::NotificationKind::Reply => "reply",
-                        crate::NotificationKind::Share => "share",
-                        crate::NotificationKind::DeviceAdded => "device_added",
-                        crate::NotificationKind::DeviceRemoved => "device_removed",
-                        crate::NotificationKind::KeysReplaced => "keys_replaced",
-                        crate::NotificationKind::RemovedFromWorkspace => "removed_from_workspace",
-                        crate::NotificationKind::WorkspaceDeleted => "workspace_deleted",
-                    }
-                    .to_owned();
-                    let is_own = item.account.is_some() && item.account == own;
-                    let who = item.account.and_then(|acc| engine.person_name(acc));
-                    let subject = match (item.workspace, item.resource) {
-                        (Some(ws), Some(res)) if res == ws => engine
-                            .workspace_name(ws)
-                            .unwrap_or_else(|| item.excerpt.clone()),
-                        (Some(ws), Some(res)) => engine
-                            .documents(ws)
-                            .ok()
-                            .and_then(|docs| docs.into_iter().find(|d| d.resource == res))
-                            .map(|d| d.title)
-                            .unwrap_or_default(),
-                        _ => String::new(),
-                    };
-                    refmd_web_api::NotificationItem {
-                        id: item.id,
-                        kind,
-                        workspace: item.workspace.map(|w| encode_id(&w)),
-                        resource: item.resource.map(|r| encode_id(&r)),
-                        has_comment: item.comment.is_some(),
-                        who,
-                        is_own,
-                        subject,
-                        excerpt: item.excerpt,
-                        at: item.at,
-                        read: item.read,
-                    }
-                })
-                .collect();
-            Ok(Reply::Notifications { items })
-        }),
+        other => Err(format!("unsupported request: {other:?}")),
+    }
+}
+
+fn handle_workspace_meta_call(call: Call, tab_changes: &mut TabChanges) -> Result<Reply, String> {
+    match call {
+        Call::Notifications => handle_notifications(),
         Call::MarkNotificationsRead { ids } => {
             with_engine(|engine| engine.mark_notifications_read(&ids))?;
             tab_changes.account();
@@ -386,21 +419,6 @@ pub(super) async fn handle(call: Call, tab_changes: &mut TabChanges) -> Result<R
                 Ok(Reply::WorkspaceGraph { nodes, edges })
             })
         }
-        Call::AccountDeletionPreview => api_client::deletion_preview(&WebTransport)
-            .await
-            .map(|preview| Reply::AccountDeletionPreview { preview })
-            .map_err(map_web_ui_error),
-        Call::SendDeleteAccountCode => api_client::send_delete_account_code(&WebTransport)
-            .await
-            .map(|()| Reply::Done)
-            .map_err(map_web_ui_error),
-        Call::DeleteAccount { password, code } => {
-            api_client::delete_account(&WebTransport, password.as_deref(), code.as_deref())
-                .await
-                .map_err(map_web_ui_error)?;
-            tab_changes.account();
-            Ok(Reply::Done)
-        }
         Call::SkippedObjects => with_engine(|engine| {
             Ok(Reply::SkippedObjects {
                 count: engine.skipped_objects()?,
@@ -416,4 +434,55 @@ pub(super) async fn handle(call: Call, tab_changes: &mut TabChanges) -> Result<R
         }
         other => Err(format!("unsupported request: {other:?}")),
     }
+}
+
+fn handle_notifications() -> Result<Reply, String> {
+    with_engine(|engine| {
+        let own = engine.account().ok().flatten();
+        let items = engine
+            .notifications()?
+            .into_iter()
+            .map(|item| {
+                let kind = match item.kind {
+                    crate::NotificationKind::Mention => "mention",
+                    crate::NotificationKind::Reply => "reply",
+                    crate::NotificationKind::Share => "share",
+                    crate::NotificationKind::DeviceAdded => "device_added",
+                    crate::NotificationKind::DeviceRemoved => "device_removed",
+                    crate::NotificationKind::KeysReplaced => "keys_replaced",
+                    crate::NotificationKind::RemovedFromWorkspace => "removed_from_workspace",
+                    crate::NotificationKind::WorkspaceDeleted => "workspace_deleted",
+                }
+                .to_owned();
+                let is_own = item.account.is_some() && item.account == own;
+                let who = item.account.and_then(|acc| engine.person_name(acc));
+                let subject = match (item.workspace, item.resource) {
+                    (Some(ws), Some(res)) if res == ws => engine
+                        .workspace_name(ws)
+                        .unwrap_or_else(|| item.excerpt.clone()),
+                    (Some(ws), Some(res)) => engine
+                        .documents(ws)
+                        .ok()
+                        .and_then(|docs| docs.into_iter().find(|d| d.resource == res))
+                        .map(|d| d.title)
+                        .unwrap_or_default(),
+                    _ => String::new(),
+                };
+                refmd_web_api::NotificationItem {
+                    id: item.id,
+                    kind,
+                    workspace: item.workspace.map(|w| encode_id(&w)),
+                    resource: item.resource.map(|r| encode_id(&r)),
+                    has_comment: item.comment.is_some(),
+                    who,
+                    is_own,
+                    subject,
+                    excerpt: item.excerpt,
+                    at: item.at,
+                    read: item.read,
+                }
+            })
+            .collect();
+        Ok(Reply::Notifications { items })
+    })
 }

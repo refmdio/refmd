@@ -10,21 +10,39 @@ license = "MIT OR Apache-2.0"
 publish = false
 
 [workspace.dependencies]
+aes-gcm = { version = "0.11.1", default-features = false }
+allsorts = { version = "0.17.0", default-features = false }
 base64ct = { version = "1.8.3", default-features = false, features = ["alloc"] }
+crc32fast = "1.5.6"
+dirs = "7.0.0"
+flate2 = "1.1.11"
 futures = "0.3.34"
 getrandom = "0.4.4"
+jiff = "1.1.0"
 js-sys = "0.3.107"
 miniz_oxide = { version = "0.9.1", default-features = false, features = ["with-alloc"] }
+ml-dsa = { version = "0.1.2", default-features = false }
 ml-kem = { version = "0.3.7", default-features = false }
+p384 = { version = "0.14.0", default-features = false }
+regex = "1.13.2"
+resvg = { version = "0.51.0", default-features = false }
+rustler = "0.38.0"
 rustls = { version = "0.23.49", default-features = false }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 sha2 = { version = "0.11.3", default-features = false }
+syntect = { version = "5.3.0", default-features = false }
+tar = "0.4"
+tempfile = "3.23.0"
 tokio = { version = "1.54.1", default-features = false }
 url = "2.5.9"
+usvg = { version = "0.51.0", default-features = false }
 wasm-bindgen = "=0.2.130"
 wasm-bindgen-futures = "0.4.80"
+wasmtime = { version = "51.0.2", default-features = false }
 web-sys = "0.3.107"
+webpki-roots = "1.0.12"
+zeroize = "1.9.2"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

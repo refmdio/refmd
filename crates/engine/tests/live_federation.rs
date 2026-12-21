@@ -232,17 +232,17 @@ fn two_server_federated_invite_sync_and_removal() {
         let heads = engine.workspace(&workspace).unwrap().dag().current_heads();
         let created = now();
         let invite = engine
-            .create_federated_invite(
+            .create_federated_invite(refmd_engine::federation::FederatedInviteParams {
                 workspace,
-                bob_account,
-                &bob_log,
-                Some(&bob_server),
-                editor_role,
-                "Cross-Server Alpha",
-                heads,
-                created + 24 * 60 * 60 * 1000,
+                invitee_account: bob_account,
+                invitee_log: &bob_log,
+                invitee_home_server: Some(&bob_server),
+                role: editor_role,
+                workspace_name_preview: "Cross-Server Alpha",
+                authorization: heads,
+                expires: created + 24 * 60 * 60 * 1000,
                 created,
-            )
+            })
             .expect("sign federated invite");
         refmd_protocol::wire::encode(&invite)
     };

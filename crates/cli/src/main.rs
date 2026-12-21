@@ -256,125 +256,12 @@ fn run(cli: Cli) -> Result<Report, CliError> {
             recovery_key,
             restricted,
         } => auth::login(&context, &browser, recovery_key, restricted),
-        Command::Account(AccountCommand::Create(browser)) => {
-            auth::create_account(&context, &browser)
-        }
-        Command::Account(AccountCommand::Usage) => auth::account_usage(&context),
-        Command::Account(AccountCommand::Handle { set }) => {
-            auth::account_handle(&context, set.as_deref())
-        }
-        Command::Account(AccountCommand::Invites) => auth::account_invites(&context),
-        Command::Account(AccountCommand::AcceptInvite { id }) => {
-            auth::account_accept_invite(&context, &id)
-        }
-        Command::Account(AccountCommand::DeclineInvite { id }) => {
-            auth::account_decline_invite(&context, &id)
-        }
-        Command::Account(AccountCommand::SignOutEverywhere { yes }) => {
-            auth::account_sign_out_everywhere(&context, yes)
-        }
-        Command::Account(AccountCommand::Delete {
-            send_code,
-            password,
-            code,
-            yes,
-        }) => auth::account_delete(
-            &context,
-            send_code,
-            password.as_deref(),
-            code.as_deref(),
-            yes,
-        ),
+        Command::Account(command) => run_account_command(&context, command),
         Command::Logout { force } => auth::logout(&context, force),
-        Command::Device(DeviceCommand::List) => auth::device_list(&context),
-        Command::Device(DeviceCommand::Add {
-            emoji,
-            restricted,
-            workspaces,
-            edit,
-        }) => {
-            let scope = restricted.then_some(auth::RestrictedScope { workspaces, edit });
-            auth::device_add(&context, emoji.as_deref(), scope.as_ref())
-        }
-        Command::Device(DeviceCommand::Revoke {
-            device,
-            recovery_key,
-        }) => auth::device_revoke(&context, &device, recovery_key.as_deref()),
+        Command::Device(command) => run_device_command(&context, command),
         Command::Status => auth::status(&context),
-        Command::Sync => {
-            let mut online = context.open_online(&context.profile()?)?;
-            let warnings = online.sync()?;
-            let pending = online.lock()?.scopes_with_outbox()?.len();
-            let mut report = Report {
-                text: "Synchronized".into(),
-                json: json!({ "synchronized": true, "waiting_scopes": pending }),
-                ..Report::default()
-            };
-            report.warnings = warnings;
-            Ok(report)
-        }
-        Command::Workspace(WorkspaceCommand::List { read }) => {
-            context.read_with(&read, commands::workspace_list)
-        }
-        Command::Workspace(WorkspaceCommand::Create {
-            name,
-            change: options,
-        }) => change(&context, &options, |remote| {
-            commands::workspace_create(remote, &name)
-        }),
-        Command::Workspace(WorkspaceCommand::Delete { workspace, yes }) => {
-            if !yes {
-                return Err(CliError::usage(
-                    "pass --yes to confirm permanent workspace deletion",
-                ));
-            }
-            change(&context, &Change { offline: false }, |remote| {
-                commands::workspace_delete(remote, &workspace)
-            })
-        }
-        Command::Workspace(WorkspaceCommand::Leave { workspace, yes }) => {
-            if !yes {
-                return Err(CliError::usage(
-                    "pass --yes to confirm leaving the workspace",
-                ));
-            }
-            change(&context, &Change { offline: false }, |remote| {
-                commands::workspace_leave(remote, &workspace)
-            })
-        }
-        Command::Workspace(WorkspaceCommand::Members { workspace, read }) => context
-            .read_with(&read, |remote| {
-                commands::workspace_members(remote, &workspace)
-            }),
-        Command::Workspace(WorkspaceCommand::PromoteOwner { workspace, account }) => {
-            change(&context, &Change { offline: false }, |remote| {
-                commands::workspace_promote_owner(remote, &workspace, &account)
-            })
-        }
-        Command::Workspace(WorkspaceCommand::TransferOwner {
-            workspace,
-            account,
-            demote_role,
-        }) => change(&context, &Change { offline: false }, |remote| {
-            commands::workspace_transfer_owner(remote, &workspace, &account, demote_role.as_deref())
-        }),
-        Command::Workspace(WorkspaceCommand::Invite {
-            workspace,
-            target,
-            role,
-        }) => auth::workspace_invite(&context, &workspace, &target, &role),
-        Command::Workspace(WorkspaceCommand::RemoveMember { workspace, account }) => {
-            change(&context, &Change { offline: false }, |remote| {
-                commands::workspace_remove_member(remote, &workspace, &account)
-            })
-        }
-        Command::Workspace(WorkspaceCommand::SetRole {
-            workspace,
-            account,
-            role,
-        }) => change(&context, &Change { offline: false }, |remote| {
-            commands::workspace_set_role(remote, &workspace, &account, &role)
-        }),
+        Command::Sync => run_sync_command(&context),
+        Command::Workspace(command) => run_workspace_command(&context, command),
         Command::Ls {
             path,
             long,
@@ -398,25 +285,14 @@ fn run(cli: Cli) -> Result<Report, CliError> {
             doc_type,
             parents,
             change: options,
-        } => {
-            let text = match file {
-                Some(file) => std::fs::read_to_string(&file)
-                    .map_err(|error| CliError::failure(format!("{}: {error}", file.display())))?,
-                None => {
-                    if std::io::stdin().is_terminal() {
-                        eprintln!(
-                            "refmd: reading the text from standard input; end it with Ctrl-D"
-                        );
-                    }
-                    let mut text = String::new();
-                    std::io::stdin().read_to_string(&mut text)?;
-                    text
-                }
-            };
-            change(&context, &options, |remote| {
-                commands::write_typed(remote, &path, &text, doc_type.as_deref(), parents)
-            })
-        }
+        } => run_write_command(
+            &context,
+            &path,
+            file,
+            doc_type.as_deref(),
+            parents,
+            &options,
+        ),
         Command::Mkdir {
             path,
             parents,
@@ -450,38 +326,7 @@ fn run(cli: Cli) -> Result<Report, CliError> {
             path,
             change: options,
         } => change(&context, &options, |remote| commands::rm(remote, &path)),
-        Command::Trash(TrashCommand::List { workspace, read }) => context
-            .read_with(&read, |remote| {
-                commands::trash_list(remote, workspace.as_deref())
-            }),
-        Command::Trash(TrashCommand::Restore {
-            path,
-            change: options,
-        }) => change(&context, &options, |remote| {
-            commands::trash_restore(remote, &path)
-        }),
-        Command::Trash(TrashCommand::Purge {
-            path,
-            yes,
-            change: options,
-        }) => {
-            if !yes {
-                if !std::io::stdin().is_terminal() {
-                    return Err(CliError::usage(
-                        "purging deletes permanently; confirm with --yes",
-                    ));
-                }
-                eprint!("refmd: delete {path} permanently, for every member? [y/N] ");
-                let mut answer = String::new();
-                std::io::stdin().read_line(&mut answer)?;
-                if !matches!(answer.trim(), "y" | "Y" | "yes" | "Yes") {
-                    return Err(CliError::failure("nothing was deleted"));
-                }
-            }
-            change(&context, &options, |remote| {
-                commands::trash_purge(remote, &path)
-            })
-        }
+        Command::Trash(command) => run_trash_command(&context, command),
         Command::Search {
             query,
             workspace,
@@ -511,131 +356,12 @@ fn run(cli: Cli) -> Result<Report, CliError> {
             file,
             name,
             change: options,
-        } => {
-            let bytes = std::fs::read(&file)
-                .map_err(|error| CliError::failure(format!("{}: {error}", file.display())))?;
-            let filename = name
-                .filter(|value| !value.trim().is_empty())
-                .or_else(|| file.file_name().and_then(|s| s.to_str()).map(str::to_owned))
-                .ok_or_else(|| CliError::usage("give an attachment filename with --name"))?;
-            change(&context, &options, |remote| {
-                commands::attach(remote, &document, &filename, &bytes)
-            })
-        }
-        Command::Attachments(AttachmentsCommand::List { document, read }) => context
-            .read_with(&read, |remote| {
-                commands::attachments_list(remote, &document)
-            }),
-        Command::Attachments(AttachmentsCommand::Get {
-            document,
-            attachment,
-            output,
-            read,
-        }) => context.read_with(&read, |remote| {
-            commands::attachments_get(remote, &document, &attachment, &output)
-        }),
-        Command::Attachments(AttachmentsCommand::Add {
-            document,
-            file,
-            name,
-            change: options,
-        }) => {
-            let bytes = std::fs::read(&file)
-                .map_err(|error| CliError::failure(format!("{}: {error}", file.display())))?;
-            let filename = name
-                .filter(|value| !value.trim().is_empty())
-                .or_else(|| file.file_name().and_then(|s| s.to_str()).map(str::to_owned))
-                .ok_or_else(|| CliError::usage("give an attachment filename with --name"))?;
-            change(&context, &options, |remote| {
-                commands::attach(remote, &document, &filename, &bytes)
-            })
-        }
-        Command::Attachments(AttachmentsCommand::Delete {
-            document,
-            attachment,
-            change: options,
-        }) => change(&context, &options, |remote| {
-            commands::attachments_delete(remote, &document, &attachment)
-        }),
-        Command::Tags(TagsCommand::List { workspace, read }) => context
-            .read_with(&read, |remote| {
-                commands::tags_list(remote, workspace.as_deref())
-            }),
-        Command::Tags(TagsCommand::Get { document, read }) => {
-            context.read_with(&read, |remote| commands::tags_get(remote, &document))
-        }
-        Command::Tags(TagsCommand::Set {
-            document,
-            tags,
-            change: options,
-        }) => change(&context, &options, |remote| {
-            commands::tags_set(remote, &document, &tags)
-        }),
-        Command::Comments(CommentsCommand::List { document, read }) => {
-            context.read_with(&read, |remote| commands::comments_list(remote, &document))
-        }
-        Command::Comments(CommentsCommand::Post {
-            document,
-            text,
-            thread,
-            change: options,
-        }) => change(&context, &options, |remote| {
-            commands::comments_post(remote, &document, &text, thread.as_deref())
-        }),
-        Command::Comments(CommentsCommand::Resolve {
-            document,
-            thread,
-            reopen,
-            change: options,
-        }) => change(&context, &options, |remote| {
-            commands::comments_resolve(remote, &document, &thread, !reopen)
-        }),
-        Command::History(HistoryCommand::List {
-            document,
-            limit,
-            read,
-        }) => context.read_with(&read, |remote| {
-            commands::history_list(remote, &document, limit)
-        }),
-        Command::History(HistoryCommand::Show {
-            document,
-            version,
-            read,
-        }) => context.read_with(&read, |remote| {
-            commands::history_show(remote, &document, &version)
-        }),
-        Command::History(HistoryCommand::Restore {
-            document,
-            version,
-            change: options,
-        }) => change(&context, &options, |remote| {
-            commands::history_restore(remote, &document, &version)
-        }),
-        Command::Links(LinksCommand::List { workspace, read }) => {
-            let server = context.profile()?.server;
-            context.read_with(&read, |remote| {
-                commands::links_list(remote, &workspace, &server)
-            })
-        }
-        Command::Links(LinksCommand::Create {
-            path,
-            level,
-            expires_hours,
-            guest_limit,
-            change: options,
-        }) => {
-            let server = context.profile()?.server;
-            change(&context, &options, |remote| {
-                commands::links_create(remote, &path, &level, expires_hours, guest_limit, &server)
-            })
-        }
-        Command::Links(LinksCommand::Revoke {
-            workspace,
-            link,
-            change: options,
-        }) => change(&context, &options, |remote| {
-            commands::links_revoke(remote, &workspace, &link)
-        }),
+        } => run_attach_file(&context, &document, &file, name, &options),
+        Command::Attachments(command) => run_attachments_command(&context, command),
+        Command::Tags(command) => run_tags_command(&context, command),
+        Command::Comments(command) => run_comments_command(&context, command),
+        Command::History(command) => run_history_command(&context, command),
+        Command::Links(command) => run_links_command(&context, command),
         Command::Watch {
             workspace,
             interval,
@@ -680,6 +406,337 @@ fn run(cli: Cli) -> Result<Report, CliError> {
                 http,
             },
         ),
+    }
+}
+
+fn run_account_command(context: &Context, command: AccountCommand) -> Result<Report, CliError> {
+    match command {
+        AccountCommand::Create(browser) => auth::create_account(context, &browser),
+        AccountCommand::Usage => auth::account_usage(context),
+        AccountCommand::Handle { set } => auth::account_handle(context, set.as_deref()),
+        AccountCommand::Invites => auth::account_invites(context),
+        AccountCommand::AcceptInvite { id } => auth::account_accept_invite(context, &id),
+        AccountCommand::DeclineInvite { id } => auth::account_decline_invite(context, &id),
+        AccountCommand::SignOutEverywhere { yes } => {
+            auth::account_sign_out_everywhere(context, yes)
+        }
+        AccountCommand::Delete {
+            send_code,
+            password,
+            code,
+            yes,
+        } => auth::account_delete(
+            context,
+            send_code,
+            password.as_deref(),
+            code.as_deref(),
+            yes,
+        ),
+    }
+}
+
+fn run_device_command(context: &Context, command: DeviceCommand) -> Result<Report, CliError> {
+    match command {
+        DeviceCommand::List => auth::device_list(context),
+        DeviceCommand::Add {
+            emoji,
+            restricted,
+            workspaces,
+            edit,
+        } => {
+            let scope = restricted.then_some(auth::RestrictedScope { workspaces, edit });
+            auth::device_add(context, emoji.as_deref(), scope.as_ref())
+        }
+        DeviceCommand::Revoke {
+            device,
+            recovery_key,
+        } => auth::device_revoke(context, &device, recovery_key.as_deref()),
+    }
+}
+
+fn run_sync_command(context: &Context) -> Result<Report, CliError> {
+    let mut online = context.open_online(&context.profile()?)?;
+    let warnings = online.sync()?;
+    let pending = online.lock()?.scopes_with_outbox()?.len();
+    let mut report = Report {
+        text: "Synchronized".into(),
+        json: json!({ "synchronized": true, "waiting_scopes": pending }),
+        ..Report::default()
+    };
+    report.warnings = warnings;
+    Ok(report)
+}
+
+fn run_workspace_command(context: &Context, command: WorkspaceCommand) -> Result<Report, CliError> {
+    match command {
+        WorkspaceCommand::List { read } => context.read_with(&read, commands::workspace_list),
+        WorkspaceCommand::Create {
+            name,
+            change: options,
+        } => change(context, &options, |remote| {
+            commands::workspace_create(remote, &name)
+        }),
+        WorkspaceCommand::Delete { workspace, yes } => {
+            if !yes {
+                return Err(CliError::usage(
+                    "pass --yes to confirm permanent workspace deletion",
+                ));
+            }
+            change(context, &Change { offline: false }, |remote| {
+                commands::workspace_delete(remote, &workspace)
+            })
+        }
+        WorkspaceCommand::Leave { workspace, yes } => {
+            if !yes {
+                return Err(CliError::usage(
+                    "pass --yes to confirm leaving the workspace",
+                ));
+            }
+            change(context, &Change { offline: false }, |remote| {
+                commands::workspace_leave(remote, &workspace)
+            })
+        }
+        WorkspaceCommand::Members { workspace, read } => context.read_with(&read, |remote| {
+            commands::workspace_members(remote, &workspace)
+        }),
+        WorkspaceCommand::PromoteOwner { workspace, account } => {
+            change(context, &Change { offline: false }, |remote| {
+                commands::workspace_promote_owner(remote, &workspace, &account)
+            })
+        }
+        WorkspaceCommand::TransferOwner {
+            workspace,
+            account,
+            demote_role,
+        } => change(context, &Change { offline: false }, |remote| {
+            commands::workspace_transfer_owner(remote, &workspace, &account, demote_role.as_deref())
+        }),
+        WorkspaceCommand::Invite {
+            workspace,
+            target,
+            role,
+        } => auth::workspace_invite(context, &workspace, &target, &role),
+        WorkspaceCommand::RemoveMember { workspace, account } => {
+            change(context, &Change { offline: false }, |remote| {
+                commands::workspace_remove_member(remote, &workspace, &account)
+            })
+        }
+        WorkspaceCommand::SetRole {
+            workspace,
+            account,
+            role,
+        } => change(context, &Change { offline: false }, |remote| {
+            commands::workspace_set_role(remote, &workspace, &account, &role)
+        }),
+    }
+}
+
+fn run_write_command(
+    context: &Context,
+    path: &str,
+    file: Option<PathBuf>,
+    doc_type: Option<&str>,
+    parents: bool,
+    options: &Change,
+) -> Result<Report, CliError> {
+    let text = match file {
+        Some(file) => std::fs::read_to_string(&file)
+            .map_err(|error| CliError::failure(format!("{}: {error}", file.display())))?,
+        None => {
+            if std::io::stdin().is_terminal() {
+                eprintln!("refmd: reading the text from standard input; end it with Ctrl-D");
+            }
+            let mut text = String::new();
+            std::io::stdin().read_to_string(&mut text)?;
+            text
+        }
+    };
+    change(context, options, |remote| {
+        commands::write_typed(remote, path, &text, doc_type, parents)
+    })
+}
+
+fn run_trash_command(context: &Context, command: TrashCommand) -> Result<Report, CliError> {
+    match command {
+        TrashCommand::List { workspace, read } => context.read_with(&read, |remote| {
+            commands::trash_list(remote, workspace.as_deref())
+        }),
+        TrashCommand::Restore {
+            path,
+            change: options,
+        } => change(context, &options, |remote| {
+            commands::trash_restore(remote, &path)
+        }),
+        TrashCommand::Purge {
+            path,
+            yes,
+            change: options,
+        } => {
+            if !yes {
+                if !std::io::stdin().is_terminal() {
+                    return Err(CliError::usage(
+                        "purging deletes permanently; confirm with --yes",
+                    ));
+                }
+                eprint!("refmd: delete {path} permanently, for every member? [y/N] ");
+                let mut answer = String::new();
+                std::io::stdin().read_line(&mut answer)?;
+                if !matches!(answer.trim(), "y" | "Y" | "yes" | "Yes") {
+                    return Err(CliError::failure("nothing was deleted"));
+                }
+            }
+            change(context, &options, |remote| {
+                commands::trash_purge(remote, &path)
+            })
+        }
+    }
+}
+
+fn run_attach_file(
+    context: &Context,
+    document: &str,
+    file: &std::path::Path,
+    name: Option<String>,
+    options: &Change,
+) -> Result<Report, CliError> {
+    let bytes = std::fs::read(file)
+        .map_err(|error| CliError::failure(format!("{}: {error}", file.display())))?;
+    let filename = name
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| file.file_name().and_then(|s| s.to_str()).map(str::to_owned))
+        .ok_or_else(|| CliError::usage("give an attachment filename with --name"))?;
+    change(context, options, |remote| {
+        commands::attach(remote, document, &filename, &bytes)
+    })
+}
+
+fn run_attachments_command(
+    context: &Context,
+    command: AttachmentsCommand,
+) -> Result<Report, CliError> {
+    match command {
+        AttachmentsCommand::List { document, read } => context.read_with(&read, |remote| {
+            commands::attachments_list(remote, &document)
+        }),
+        AttachmentsCommand::Get {
+            document,
+            attachment,
+            output,
+            read,
+        } => context.read_with(&read, |remote| {
+            commands::attachments_get(remote, &document, &attachment, &output)
+        }),
+        AttachmentsCommand::Add {
+            document,
+            file,
+            name,
+            change: options,
+        } => run_attach_file(context, &document, &file, name, &options),
+        AttachmentsCommand::Delete {
+            document,
+            attachment,
+            change: options,
+        } => change(context, &options, |remote| {
+            commands::attachments_delete(remote, &document, &attachment)
+        }),
+    }
+}
+
+fn run_tags_command(context: &Context, command: TagsCommand) -> Result<Report, CliError> {
+    match command {
+        TagsCommand::List { workspace, read } => context.read_with(&read, |remote| {
+            commands::tags_list(remote, workspace.as_deref())
+        }),
+        TagsCommand::Get { document, read } => {
+            context.read_with(&read, |remote| commands::tags_get(remote, &document))
+        }
+        TagsCommand::Set {
+            document,
+            tags,
+            change: options,
+        } => change(context, &options, |remote| {
+            commands::tags_set(remote, &document, &tags)
+        }),
+    }
+}
+
+fn run_comments_command(context: &Context, command: CommentsCommand) -> Result<Report, CliError> {
+    match command {
+        CommentsCommand::List { document, read } => {
+            context.read_with(&read, |remote| commands::comments_list(remote, &document))
+        }
+        CommentsCommand::Post {
+            document,
+            text,
+            thread,
+            change: options,
+        } => change(context, &options, |remote| {
+            commands::comments_post(remote, &document, &text, thread.as_deref())
+        }),
+        CommentsCommand::Resolve {
+            document,
+            thread,
+            reopen,
+            change: options,
+        } => change(context, &options, |remote| {
+            commands::comments_resolve(remote, &document, &thread, !reopen)
+        }),
+    }
+}
+
+fn run_history_command(context: &Context, command: HistoryCommand) -> Result<Report, CliError> {
+    match command {
+        HistoryCommand::List {
+            document,
+            limit,
+            read,
+        } => context.read_with(&read, |remote| {
+            commands::history_list(remote, &document, limit)
+        }),
+        HistoryCommand::Show {
+            document,
+            version,
+            read,
+        } => context.read_with(&read, |remote| {
+            commands::history_show(remote, &document, &version)
+        }),
+        HistoryCommand::Restore {
+            document,
+            version,
+            change: options,
+        } => change(context, &options, |remote| {
+            commands::history_restore(remote, &document, &version)
+        }),
+    }
+}
+
+fn run_links_command(context: &Context, command: LinksCommand) -> Result<Report, CliError> {
+    match command {
+        LinksCommand::List { workspace, read } => {
+            let server = context.profile()?.server;
+            context.read_with(&read, |remote| {
+                commands::links_list(remote, &workspace, &server)
+            })
+        }
+        LinksCommand::Create {
+            path,
+            level,
+            expires_hours,
+            guest_limit,
+            change: options,
+        } => {
+            let server = context.profile()?.server;
+            change(context, &options, |remote| {
+                commands::links_create(remote, &path, &level, expires_hours, guest_limit, &server)
+            })
+        }
+        LinksCommand::Revoke {
+            workspace,
+            link,
+            change: options,
+        } => change(context, &options, |remote| {
+            commands::links_revoke(remote, &workspace, &link)
+        }),
     }
 }
 

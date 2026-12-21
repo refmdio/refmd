@@ -20,8 +20,19 @@ const MAX_POLL_SLEEP: Duration = Duration::from_millis(50);
 
 /// Registers the strictly sandboxed Micro-WASI imports on `linker`.
 pub(super) fn add_to_linker<S: 'static>(linker: &mut Linker<State<S>>) -> Result<(), PluginError> {
-    let err = |e: wasmtime::Error| PluginError::failed(e.to_string());
+    add_random_and_clocks(linker)?;
+    add_stdio(linker)?;
+    add_argv_and_env(linker)?;
+    add_proc_and_scheduler(linker)?;
+    add_denied_fs_and_sockets(linker)?;
+    Ok(())
+}
 
+fn link_err(e: wasmtime::Error) -> PluginError {
+    PluginError::failed(e.to_string())
+}
+
+fn add_random_and_clocks<S: 'static>(linker: &mut Linker<State<S>>) -> Result<(), PluginError> {
     // 1. OS CSPRNG (`random_get`).
     linker
         .func_wrap(
@@ -48,7 +59,7 @@ pub(super) fn add_to_linker<S: 'static>(linker: &mut Linker<State<S>>) -> Result
                 errno::SUCCESS
             },
         )
-        .map_err(err)?;
+        .map_err(link_err)?;
 
     // 2. Quantized clocks (`clock_time_get`, `clock_res_get`).
     linker
@@ -71,7 +82,7 @@ pub(super) fn add_to_linker<S: 'static>(linker: &mut Linker<State<S>>) -> Result
                 write_u64(&mut caller, time_out, quantize_ns(ns))
             },
         )
-        .map_err(err)?;
+        .map_err(link_err)?;
 
     linker
         .func_wrap(
@@ -84,8 +95,11 @@ pub(super) fn add_to_linker<S: 'static>(linker: &mut Linker<State<S>>) -> Result
                 write_u64(&mut caller, res_out, CLOCK_QUANTUM_NS)
             },
         )
-        .map_err(err)?;
+        .map_err(link_err)?;
+    Ok(())
+}
 
+fn add_stdio<S: 'static>(linker: &mut Linker<State<S>>) -> Result<(), PluginError> {
     // 3. Stdout/stderr diagnostic logging (`fd_write`, `fd_fdstat_get`).
     linker
         .func_wrap(
@@ -129,7 +143,7 @@ pub(super) fn add_to_linker<S: 'static>(linker: &mut Linker<State<S>>) -> Result
                 write_u32(&mut caller, nwritten_out, total_written)
             },
         )
-        .map_err(err)?;
+        .map_err(link_err)?;
 
     linker
         .func_wrap(
@@ -152,8 +166,11 @@ pub(super) fn add_to_linker<S: 'static>(linker: &mut Linker<State<S>>) -> Result
                 errno::SUCCESS
             },
         )
-        .map_err(err)?;
+        .map_err(link_err)?;
+    Ok(())
+}
 
+fn add_argv_and_env<S: 'static>(linker: &mut Linker<State<S>>) -> Result<(), PluginError> {
     // 4. Empty argv / env (zero host information leakage).
     linker
         .func_wrap(
@@ -167,14 +184,14 @@ pub(super) fn add_to_linker<S: 'static>(linker: &mut Linker<State<S>>) -> Result
                 write_u32(&mut caller, buf_size_out, 0)
             },
         )
-        .map_err(err)?;
+        .map_err(link_err)?;
     linker
         .func_wrap(
             MODULE,
             "args_get",
             |_caller: Caller<'_, State<S>>, _argv: i32, _argv_buf: i32| -> i32 { errno::SUCCESS },
         )
-        .map_err(err)?;
+        .map_err(link_err)?;
     linker
         .func_wrap(
             MODULE,
@@ -187,7 +204,7 @@ pub(super) fn add_to_linker<S: 'static>(linker: &mut Linker<State<S>>) -> Result
                 write_u32(&mut caller, buf_size_out, 0)
             },
         )
-        .map_err(err)?;
+        .map_err(link_err)?;
     linker
         .func_wrap(
             MODULE,
@@ -196,8 +213,11 @@ pub(super) fn add_to_linker<S: 'static>(linker: &mut Linker<State<S>>) -> Result
                 errno::SUCCESS
             },
         )
-        .map_err(err)?;
+        .map_err(link_err)?;
+    Ok(())
+}
 
+fn add_proc_and_scheduler<S: 'static>(linker: &mut Linker<State<S>>) -> Result<(), PluginError> {
     // 5. Process exit -> clean trap (never exits host process).
     linker
         .func_wrap(
@@ -209,7 +229,7 @@ pub(super) fn add_to_linker<S: 'static>(linker: &mut Linker<State<S>>) -> Result
                 )))
             },
         )
-        .map_err(err)?;
+        .map_err(link_err)?;
 
     // 6. Scheduler helpers (`sched_yield`, bounded clock-only `poll_oneoff`).
     linker
@@ -218,7 +238,7 @@ pub(super) fn add_to_linker<S: 'static>(linker: &mut Linker<State<S>>) -> Result
             "sched_yield",
             |_caller: Caller<'_, State<S>>| -> i32 { errno::SUCCESS },
         )
-        .map_err(err)?;
+        .map_err(link_err)?;
 
     linker
         .func_wrap(
@@ -267,8 +287,11 @@ pub(super) fn add_to_linker<S: 'static>(linker: &mut Linker<State<S>>) -> Result
                 write_u32(&mut caller, nevents_out, count as u32)
             },
         )
-        .map_err(err)?;
+        .map_err(link_err)?;
+    Ok(())
+}
 
+fn add_denied_fs_and_sockets<S: 'static>(linker: &mut Linker<State<S>>) -> Result<(), PluginError> {
     // 7. Explicit deny stubs for filesystem & socket probes (100% closed FS & network).
     linker
         .func_wrap(
@@ -276,21 +299,21 @@ pub(super) fn add_to_linker<S: 'static>(linker: &mut Linker<State<S>>) -> Result
             "fd_prestat_get",
             |_c: Caller<'_, State<S>>, _fd: i32, _buf: i32| -> i32 { errno::BADF },
         )
-        .map_err(err)?;
+        .map_err(link_err)?;
     linker
         .func_wrap(
             MODULE,
             "fd_prestat_dir_name",
             |_c: Caller<'_, State<S>>, _fd: i32, _path: i32, _len: i32| -> i32 { errno::BADF },
         )
-        .map_err(err)?;
+        .map_err(link_err)?;
     linker
         .func_wrap(
             MODULE,
             "fd_close",
             |_c: Caller<'_, State<S>>, _fd: i32| -> i32 { errno::BADF },
         )
-        .map_err(err)?;
+        .map_err(link_err)?;
     linker
         .func_wrap(
             MODULE,
@@ -299,7 +322,7 @@ pub(super) fn add_to_linker<S: 'static>(linker: &mut Linker<State<S>>) -> Result
                 errno::BADF
             },
         )
-        .map_err(err)?;
+        .map_err(link_err)?;
     linker
         .func_wrap(
             MODULE,
@@ -308,28 +331,28 @@ pub(super) fn add_to_linker<S: 'static>(linker: &mut Linker<State<S>>) -> Result
                 errno::SPIPE
             },
         )
-        .map_err(err)?;
+        .map_err(link_err)?;
     linker
         .func_wrap(
             MODULE,
             "fd_filestat_get",
             |_c: Caller<'_, State<S>>, _fd: i32, _buf: i32| -> i32 { errno::BADF },
         )
-        .map_err(err)?;
+        .map_err(link_err)?;
     linker
         .func_wrap(
             MODULE,
             "fd_fdstat_set_flags",
             |_c: Caller<'_, State<S>>, _fd: i32, _flags: i32| -> i32 { errno::NOSYS },
         )
-        .map_err(err)?;
+        .map_err(link_err)?;
     linker
         .func_wrap(
             MODULE,
             "fd_sync",
             |_c: Caller<'_, State<S>>, _fd: i32| -> i32 { errno::SUCCESS },
         )
-        .map_err(err)?;
+        .map_err(link_err)?;
     linker
         .func_wrap(
             MODULE,
@@ -342,7 +365,7 @@ pub(super) fn add_to_linker<S: 'static>(linker: &mut Linker<State<S>>) -> Result
              _bufused: i32|
              -> i32 { errno::BADF },
         )
-        .map_err(err)?;
+        .map_err(link_err)?;
     linker
         .func_wrap(
             MODULE,
@@ -359,7 +382,7 @@ pub(super) fn add_to_linker<S: 'static>(linker: &mut Linker<State<S>>) -> Result
              _opened_fd: i32|
              -> i32 { errno::ACCES },
         )
-        .map_err(err)?;
+        .map_err(link_err)?;
     linker
         .func_wrap(
             MODULE,
@@ -372,28 +395,28 @@ pub(super) fn add_to_linker<S: 'static>(linker: &mut Linker<State<S>>) -> Result
              _buf: i32|
              -> i32 { errno::ACCES },
         )
-        .map_err(err)?;
+        .map_err(link_err)?;
     linker
         .func_wrap(
             MODULE,
             "path_create_directory",
             |_c: Caller<'_, State<S>>, _fd: i32, _path: i32, _len: i32| -> i32 { errno::ACCES },
         )
-        .map_err(err)?;
+        .map_err(link_err)?;
     linker
         .func_wrap(
             MODULE,
             "path_unlink_file",
             |_c: Caller<'_, State<S>>, _fd: i32, _path: i32, _len: i32| -> i32 { errno::ACCES },
         )
-        .map_err(err)?;
+        .map_err(link_err)?;
     linker
         .func_wrap(
             MODULE,
             "path_remove_directory",
             |_c: Caller<'_, State<S>>, _fd: i32, _path: i32, _len: i32| -> i32 { errno::ACCES },
         )
-        .map_err(err)?;
+        .map_err(link_err)?;
     linker
         .func_wrap(
             MODULE,
@@ -407,7 +430,7 @@ pub(super) fn add_to_linker<S: 'static>(linker: &mut Linker<State<S>>) -> Result
              _new_len: i32|
              -> i32 { errno::ACCES },
         )
-        .map_err(err)?;
+        .map_err(link_err)?;
     linker
         .func_wrap(
             MODULE,
@@ -421,14 +444,14 @@ pub(super) fn add_to_linker<S: 'static>(linker: &mut Linker<State<S>>) -> Result
              _bufused: i32|
              -> i32 { errno::ACCES },
         )
-        .map_err(err)?;
+        .map_err(link_err)?;
     linker
         .func_wrap(
             MODULE,
             "sock_accept",
             |_c: Caller<'_, State<S>>, _fd: i32, _flags: i32, _out: i32| -> i32 { errno::NOSYS },
         )
-        .map_err(err)?;
+        .map_err(link_err)?;
     linker
         .func_wrap(
             MODULE,
@@ -442,7 +465,7 @@ pub(super) fn add_to_linker<S: 'static>(linker: &mut Linker<State<S>>) -> Result
              _ro_flags: i32|
              -> i32 { errno::NOSYS },
         )
-        .map_err(err)?;
+        .map_err(link_err)?;
     linker
         .func_wrap(
             MODULE,
@@ -455,14 +478,14 @@ pub(super) fn add_to_linker<S: 'static>(linker: &mut Linker<State<S>>) -> Result
              _so_len: i32|
              -> i32 { errno::NOSYS },
         )
-        .map_err(err)?;
+        .map_err(link_err)?;
     linker
         .func_wrap(
             MODULE,
             "sock_shutdown",
             |_c: Caller<'_, State<S>>, _fd: i32, _how: i32| -> i32 { errno::NOSYS },
         )
-        .map_err(err)?;
+        .map_err(link_err)?;
 
     Ok(())
 }

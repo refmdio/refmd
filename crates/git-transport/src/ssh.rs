@@ -131,6 +131,22 @@ pub fn format_git_exec_command(
     Ok(format!("{} '{}'", service.command_name(), trimmed))
 }
 
+struct HandshakeOutcome {
+    session_id: [u8; 32],
+    host_alg: String,
+    host_fp: String,
+    kex_name: &'static str,
+}
+
+struct ChannelIo {
+    remote_chan: u32,
+    remote_window: u32,
+    remote_max_pkt: u32,
+    local_window: u32,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+}
+
 /// Runs a single Git-over-SSH exec exchange (`git-upload-pack` or
 /// `git-receive-pack`) over `stream`.
 pub async fn ssh_git_exec<S: ByteStream>(
@@ -140,6 +156,61 @@ pub async fn ssh_git_exec<S: ByteStream>(
     let exec_cmd = format_git_exec_command(req.service, req.repo_path)?;
     let mut conn = SshTransport::new(stream);
 
+    // 1-5. Banner, KEXINIT, KEX, host-key verification, NEWKEYS & AEAD activation.
+    let handshake = perform_ssh_handshake(&mut conn, req.expected_host_fingerprint).await?;
+
+    // 6. Request `ssh-userauth` service.
+    let mut svc = vec![SSH_MSG_SERVICE_REQUEST];
+    put_string(&mut svc, b"ssh-userauth");
+    conn.send_packet(&svc).await?;
+    let svc_rep = conn.read_packet_skip_ignore().await?;
+    if svc_rep.first() != Some(&SSH_MSG_SERVICE_ACCEPT) {
+        return Err(TransportError::Ssh("ssh-userauth service rejected".into()));
+    }
+
+    // 7. Public-key user authentication.
+    authenticate_publickey(&mut conn, &handshake.session_id, req.username, req.key).await?;
+
+    // 8. Open `session` channel.
+    let mut io = open_session_channel(&mut conn).await?;
+
+    // 9. Optional `GIT_PROTOCOL=version=2` env request (best-effort, want_reply=false).
+    if req.protocol_v2 {
+        let mut env_pkt = vec![SSH_MSG_CHANNEL_REQUEST];
+        put_u32(&mut env_pkt, io.remote_chan);
+        put_string(&mut env_pkt, b"env");
+        env_pkt.push(0); // want_reply = false
+        put_string(&mut env_pkt, b"GIT_PROTOCOL");
+        put_string(&mut env_pkt, b"version=2");
+        conn.send_packet(&env_pkt).await?;
+    }
+
+    // 10. Send `exec` request with validated Git command and wait for confirmation.
+    send_exec_and_wait(&mut conn, &mut io, &exec_cmd).await?;
+
+    // 11. Send stdin payload (respecting remote flow-control window) then EOF.
+    send_channel_stdin(&mut conn, &mut io, req.stdin).await?;
+
+    // 12. Read stdout, stderr, and exit-status until CHANNEL_CLOSE or EOF.
+    let exit_status = read_channel_to_close(&mut conn, &mut io).await?;
+
+    let _ = conn.send_disconnect(11, "done").await;
+    let _ = conn.stream.close().await;
+
+    Ok(SshGitExecResponse {
+        stdout: io.stdout,
+        stderr: String::from_utf8_lossy(&io.stderr).into_owned(),
+        exit_status,
+        host_key_algorithm: handshake.host_alg,
+        host_key_fingerprint: handshake.host_fp,
+        kex_algorithm: handshake.kex_name.to_owned(),
+    })
+}
+
+async fn perform_ssh_handshake<S: ByteStream>(
+    conn: &mut SshTransport<'_, S>,
+    expected_host_fingerprint: Option<&str>,
+) -> Result<HandshakeOutcome, TransportError> {
     // 1. Version banner exchange (RFC 4253 §4.2).
     conn.send_raw(format!("{CLIENT_BANNER}\r\n").as_bytes())
         .await?;
@@ -158,7 +229,7 @@ pub async fn ssh_git_exec<S: ByteStream>(
     let kex_out = match negotiated.kex {
         KexMethod::MlKem768X25519 => {
             run_mlkem768_x25519_kex(
-                &mut conn,
+                conn,
                 CLIENT_BANNER.as_bytes(),
                 server_banner.as_bytes(),
                 &client_kexinit,
@@ -168,7 +239,7 @@ pub async fn ssh_git_exec<S: ByteStream>(
         }
         KexMethod::Curve25519 => {
             run_curve25519_kex(
-                &mut conn,
+                conn,
                 CLIENT_BANNER.as_bytes(),
                 server_banner.as_bytes(),
                 &client_kexinit,
@@ -185,7 +256,7 @@ pub async fn ssh_git_exec<S: ByteStream>(
         &kex_out.exchange_hash,
     )?;
 
-    match req.expected_host_fingerprint {
+    match expected_host_fingerprint {
         None => {
             let _ = conn
                 .send_disconnect(11, "host key verification required")
@@ -216,19 +287,17 @@ pub async fn ssh_git_exec<S: ByteStream>(
     let session_id = kex_out.exchange_hash;
     conn.activate_aead(negotiated.cipher, &kex_out.k_wire, &session_id)?;
 
-    // 6. Request `ssh-userauth` service.
-    let mut svc = vec![SSH_MSG_SERVICE_REQUEST];
-    put_string(&mut svc, b"ssh-userauth");
-    conn.send_packet(&svc).await?;
-    let svc_rep = conn.read_packet_skip_ignore().await?;
-    if svc_rep.first() != Some(&SSH_MSG_SERVICE_ACCEPT) {
-        return Err(TransportError::Ssh("ssh-userauth service rejected".into()));
-    }
+    Ok(HandshakeOutcome {
+        session_id,
+        host_alg,
+        host_fp,
+        kex_name: negotiated.kex.name(),
+    })
+}
 
-    // 7. Public-key user authentication.
-    authenticate_publickey(&mut conn, &session_id, req.username, req.key).await?;
-
-    // 8. Open `session` channel.
+async fn open_session_channel<S: ByteStream>(
+    conn: &mut SshTransport<'_, S>,
+) -> Result<ChannelIo, TransportError> {
     let local_chan: u32 = 0;
     let mut open = vec![SSH_MSG_CHANNEL_OPEN];
     put_string(&mut open, b"session");
@@ -237,7 +306,7 @@ pub async fn ssh_git_exec<S: ByteStream>(
     put_u32(&mut open, MAX_CHANNEL_PACKET);
     conn.send_packet(&open).await?;
 
-    let (remote_chan, mut remote_window, remote_max_pkt) = loop {
+    let (remote_chan, remote_window, remote_max_pkt) = loop {
         let pkt = conn.read_packet_skip_ignore().await?;
         match pkt.first().copied() {
             Some(SSH_MSG_CHANNEL_OPEN_CONFIRMATION) => {
@@ -254,46 +323,39 @@ pub async fn ssh_git_exec<S: ByteStream>(
                 ));
             }
             Some(SSH_MSG_GLOBAL_REQUEST) => {
-                let mut r = WireReader::new(&pkt[1..]);
-                let _name = r.read_str()?;
-                let want_reply = r.read_u8()? != 0;
-                if want_reply {
-                    conn.send_packet(&[SSH_MSG_REQUEST_FAILURE]).await?;
-                }
+                reply_global_request_failure(conn, &pkt[1..]).await?;
             }
             _ => continue,
         }
     };
 
-    // 9. Optional `GIT_PROTOCOL=version=2` env request (best-effort, want_reply=false).
-    if req.protocol_v2 {
-        let mut env_pkt = vec![SSH_MSG_CHANNEL_REQUEST];
-        put_u32(&mut env_pkt, remote_chan);
-        put_string(&mut env_pkt, b"env");
-        env_pkt.push(0); // want_reply = false
-        put_string(&mut env_pkt, b"GIT_PROTOCOL");
-        put_string(&mut env_pkt, b"version=2");
-        conn.send_packet(&env_pkt).await?;
-    }
+    Ok(ChannelIo {
+        remote_chan,
+        remote_window,
+        remote_max_pkt,
+        local_window: INITIAL_WINDOW,
+        stdout: Vec::new(),
+        stderr: Vec::new(),
+    })
+}
 
-    // 10. Send `exec` request with validated Git command.
+async fn send_exec_and_wait<S: ByteStream>(
+    conn: &mut SshTransport<'_, S>,
+    io: &mut ChannelIo,
+    exec_cmd: &str,
+) -> Result<(), TransportError> {
     let mut exec_pkt = vec![SSH_MSG_CHANNEL_REQUEST];
-    put_u32(&mut exec_pkt, remote_chan);
+    put_u32(&mut exec_pkt, io.remote_chan);
     put_string(&mut exec_pkt, b"exec");
     exec_pkt.push(1); // want_reply = true
     put_string(&mut exec_pkt, exec_cmd.as_bytes());
     conn.send_packet(&exec_pkt).await?;
 
     // Wait for CHANNEL_SUCCESS (also buffering any early stdout/stderr!).
-    let mut stdout = Vec::new();
-    let mut stderr = Vec::new();
-    let mut exit_status: u32 = 0;
-    let mut local_window = INITIAL_WINDOW;
-
     loop {
         let pkt = conn.read_packet_skip_ignore().await?;
         match pkt.first().copied() {
-            Some(SSH_MSG_CHANNEL_SUCCESS) => break,
+            Some(SSH_MSG_CHANNEL_SUCCESS) => return Ok(()),
             Some(SSH_MSG_CHANNEL_FAILURE) => {
                 return Err(TransportError::Ssh(format!(
                     "remote server rejected `{exec_cmd}`"
@@ -302,95 +364,105 @@ pub async fn ssh_git_exec<S: ByteStream>(
             Some(SSH_MSG_CHANNEL_WINDOW_ADJUST) => {
                 let mut r = WireReader::new(&pkt[1..]);
                 let _ = r.read_u32()?;
-                remote_window = remote_window.saturating_add(r.read_u32()?);
+                io.remote_window = io.remote_window.saturating_add(r.read_u32()?);
             }
             Some(SSH_MSG_CHANNEL_DATA) => {
                 consume_channel_data(
-                    &mut conn,
+                    conn,
                     &pkt[1..],
-                    remote_chan,
-                    &mut local_window,
-                    &mut stdout,
+                    io.remote_chan,
+                    &mut io.local_window,
+                    &mut io.stdout,
                 )
                 .await?;
             }
             Some(SSH_MSG_CHANNEL_EXTENDED_DATA) => {
                 consume_extended_data(
-                    &mut conn,
+                    conn,
                     &pkt[1..],
-                    remote_chan,
-                    &mut local_window,
-                    &mut stderr,
+                    io.remote_chan,
+                    &mut io.local_window,
+                    &mut io.stderr,
                 )
                 .await?;
             }
             Some(SSH_MSG_GLOBAL_REQUEST) => {
-                reply_global_request_failure(&mut conn, &pkt[1..]).await?;
+                reply_global_request_failure(conn, &pkt[1..]).await?;
             }
             _ => continue,
         }
     }
+}
 
-    // 11. Send stdin payload (respecting remote flow-control window) then EOF.
+async fn send_channel_stdin<S: ByteStream>(
+    conn: &mut SshTransport<'_, S>,
+    io: &mut ChannelIo,
+    stdin: &[u8],
+) -> Result<(), TransportError> {
     let mut stdin_pos = 0usize;
-    while stdin_pos < req.stdin.len() {
-        while remote_window == 0 {
+    while stdin_pos < stdin.len() {
+        while io.remote_window == 0 {
             let pkt = conn.read_packet_skip_ignore().await?;
             match pkt.first().copied() {
                 Some(SSH_MSG_CHANNEL_WINDOW_ADJUST) => {
                     let mut r = WireReader::new(&pkt[1..]);
                     let _ = r.read_u32()?;
-                    remote_window = remote_window.saturating_add(r.read_u32()?);
+                    io.remote_window = io.remote_window.saturating_add(r.read_u32()?);
                 }
                 Some(SSH_MSG_CHANNEL_DATA) => {
                     consume_channel_data(
-                        &mut conn,
+                        conn,
                         &pkt[1..],
-                        remote_chan,
-                        &mut local_window,
-                        &mut stdout,
+                        io.remote_chan,
+                        &mut io.local_window,
+                        &mut io.stdout,
                     )
                     .await?;
                 }
                 Some(SSH_MSG_CHANNEL_EXTENDED_DATA) => {
                     consume_extended_data(
-                        &mut conn,
+                        conn,
                         &pkt[1..],
-                        remote_chan,
-                        &mut local_window,
-                        &mut stderr,
+                        io.remote_chan,
+                        &mut io.local_window,
+                        &mut io.stderr,
                     )
                     .await?;
                 }
                 Some(SSH_MSG_CHANNEL_EOF | SSH_MSG_CHANNEL_CLOSE) => {
-                    stdin_pos = req.stdin.len();
+                    stdin_pos = stdin.len();
                     break;
                 }
                 Some(SSH_MSG_GLOBAL_REQUEST) => {
-                    reply_global_request_failure(&mut conn, &pkt[1..]).await?;
+                    reply_global_request_failure(conn, &pkt[1..]).await?;
                 }
                 _ => {}
             }
         }
-        if stdin_pos >= req.stdin.len() {
+        if stdin_pos >= stdin.len() {
             break;
         }
-        let chunk_len = (req.stdin.len() - stdin_pos)
-            .min(remote_window as usize)
-            .min(remote_max_pkt as usize);
+        let chunk_len = (stdin.len() - stdin_pos)
+            .min(io.remote_window as usize)
+            .min(io.remote_max_pkt as usize);
         let mut data_pkt = vec![SSH_MSG_CHANNEL_DATA];
-        put_u32(&mut data_pkt, remote_chan);
-        put_string(&mut data_pkt, &req.stdin[stdin_pos..stdin_pos + chunk_len]);
+        put_u32(&mut data_pkt, io.remote_chan);
+        put_string(&mut data_pkt, &stdin[stdin_pos..stdin_pos + chunk_len]);
         conn.send_packet(&data_pkt).await?;
         stdin_pos += chunk_len;
-        remote_window = remote_window.saturating_sub(chunk_len as u32);
+        io.remote_window = io.remote_window.saturating_sub(chunk_len as u32);
     }
 
     let mut eof_pkt = vec![SSH_MSG_CHANNEL_EOF];
-    put_u32(&mut eof_pkt, remote_chan);
-    conn.send_packet(&eof_pkt).await?;
+    put_u32(&mut eof_pkt, io.remote_chan);
+    conn.send_packet(&eof_pkt).await
+}
 
-    // 12. Read stdout, stderr, and exit-status until CHANNEL_CLOSE or EOF.
+async fn read_channel_to_close<S: ByteStream>(
+    conn: &mut SshTransport<'_, S>,
+    io: &mut ChannelIo,
+) -> Result<u32, TransportError> {
+    let mut exit_status: u32 = 0;
     let mut got_close = false;
     while !got_close {
         let pkt = match conn.read_packet_skip_ignore().await {
@@ -401,21 +473,21 @@ pub async fn ssh_git_exec<S: ByteStream>(
         match pkt.first().copied() {
             Some(SSH_MSG_CHANNEL_DATA) => {
                 consume_channel_data(
-                    &mut conn,
+                    conn,
                     &pkt[1..],
-                    remote_chan,
-                    &mut local_window,
-                    &mut stdout,
+                    io.remote_chan,
+                    &mut io.local_window,
+                    &mut io.stdout,
                 )
                 .await?;
             }
             Some(SSH_MSG_CHANNEL_EXTENDED_DATA) => {
                 consume_extended_data(
-                    &mut conn,
+                    conn,
                     &pkt[1..],
-                    remote_chan,
-                    &mut local_window,
-                    &mut stderr,
+                    io.remote_chan,
+                    &mut io.local_window,
+                    &mut io.stderr,
                 )
                 .await?;
             }
@@ -430,28 +502,17 @@ pub async fn ssh_git_exec<S: ByteStream>(
             }
             Some(SSH_MSG_CHANNEL_CLOSE) => {
                 let mut close_pkt = vec![SSH_MSG_CHANNEL_CLOSE];
-                put_u32(&mut close_pkt, remote_chan);
+                put_u32(&mut close_pkt, io.remote_chan);
                 let _ = conn.send_packet(&close_pkt).await;
                 got_close = true;
             }
             Some(SSH_MSG_GLOBAL_REQUEST) => {
-                reply_global_request_failure(&mut conn, &pkt[1..]).await?;
+                reply_global_request_failure(conn, &pkt[1..]).await?;
             }
             _ => {}
         }
     }
-
-    let _ = conn.send_disconnect(11, "done").await;
-    let _ = conn.stream.close().await;
-
-    Ok(SshGitExecResponse {
-        stdout,
-        stderr: String::from_utf8_lossy(&stderr).into_owned(),
-        exit_status,
-        host_key_algorithm: host_alg,
-        host_key_fingerprint: host_fp,
-        kex_algorithm: negotiated.kex.name().to_owned(),
-    })
+    Ok(exit_status)
 }
 
 async fn consume_channel_data<S: ByteStream>(

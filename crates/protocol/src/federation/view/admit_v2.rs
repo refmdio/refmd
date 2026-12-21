@@ -361,18 +361,31 @@ impl FederatedWorkspaceView {
         verify_signed(&sender_cert.signing_key, sig_label::GUEST_KEY_V2, delivery)
             .map_err(|_| Rejection::Invalid)
     }
+}
 
-    #[allow(clippy::too_many_arguments)]
+pub(super) struct ContentAdmissionV2<'a> {
+    pub header: &'a ContentHeaderV2,
+    pub ciphertext_sender: Option<&'a Hash>,
+    pub object: &'a Object,
+    pub required_member_perm: Permission,
+    pub required_guest_level: ShareLevel,
+    pub label: SignatureLabel,
+}
+
+impl FederatedWorkspaceView {
     pub(super) fn admit_content_v2<T: crate::wire::Encode>(
         &mut self,
-        header: &ContentHeaderV2,
-        ciphertext_sender: Option<&Hash>,
-        object: &Object,
-        required_member_perm: Permission,
-        required_guest_level: ShareLevel,
-        label: SignatureLabel,
+        req: ContentAdmissionV2<'_>,
         signed: &Signed<T>,
     ) -> Result<bool, Rejection> {
+        let ContentAdmissionV2 {
+            header,
+            ciphertext_sender,
+            object,
+            required_member_perm,
+            required_guest_level,
+            label,
+        } = req;
         if header.workspace != self.dag.workspace() {
             return Err(Rejection::Invalid);
         }

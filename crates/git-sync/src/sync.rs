@@ -451,22 +451,7 @@ async fn run(
     let mut remote = Remote::from_config(&config, secret)?;
     let (head, session) = remote.branch(host, &config.branch).await?;
 
-    // The workspace's Markdown documents within the configured sync scope.
-    let all_docs = host.documents(Some(workspace)).await?;
-    let scope = WorkspaceScope::load(host, Some(&config), workspace, &all_docs).await?;
-    let mut locals: BTreeMap<String, Local> = BTreeMap::new();
-    for info in all_docs {
-        if info.workspace != workspace
-            || !is_markdown_document(info.kind.as_deref())
-            || !scope.includes_local(&info.document)
-        {
-            continue;
-        }
-        let text = host.document_text(&info.document).await?;
-        let blob = blob_id(&text);
-        locals.insert(info.document.clone(), Local { info, text, blob });
-    }
-
+    let (scope, locals) = load_local_documents(host, workspace, &config).await?;
     let base_commit = state
         .commit
         .as_deref()
@@ -474,43 +459,27 @@ async fn run(
         .transpose()?;
     let remote_moved = head != base_commit;
     let local_moved = local_changes(&state, &locals, &scope);
-    let existing_conflict_docs: Vec<String> = locals
-        .values()
-        .filter(|l| has_conflict_markers(&l.text))
-        .map(|l| l.info.title.clone())
-        .collect();
+    let has_existing_conflicts = locals.values().any(|l| has_conflict_markers(&l.text));
     if options.mode == SyncMode::PullOnly && !remote_moved {
         return Ok(Outcome::default());
     }
     if !remote_moved && !local_moved {
-        if !existing_conflict_docs.is_empty() {
-            return Ok(Outcome {
-                push_held_for_conflicts: true,
-                ..Outcome::default()
-            });
-        }
-        return Ok(Outcome::default());
+        return Ok(Outcome {
+            push_held_for_conflicts: has_existing_conflicts,
+            ..Outcome::default()
+        });
     }
 
-    // The tip's trees, and with enough history to include the base.
-    let mut store = Store::new();
-    let mut head_tree = None;
-    let mut head_time = 0;
-    let mut pulled_commits = Vec::new();
-    if let Some(head) = head {
-        let depth = match base_commit {
-            Some(_) if remote_moved => Depth::Since(state.time.saturating_sub(1)),
-            _ => Depth::One,
-        };
-        store = remote.fetch(host, &session, head, depth).await?;
-        let commit = store
-            .get(&head)
-            .ok_or_else(|| GitError::corrupt("the fetched commit is missing"))?;
-        let commit = object::parse_commit(&commit.data)?;
-        head_tree = Some(commit.tree);
-        head_time = commit.time;
-        pulled_commits = collect_commit_history(&store, head, 10);
-    }
+    let (mut store, head_tree, head_time, pulled_commits) = fetch_head_state(
+        host,
+        &mut remote,
+        &session,
+        head,
+        base_commit,
+        remote_moved,
+        state.time,
+    )
+    .await?;
     let remote_files = match head_tree {
         Some(tree) => tree::files(&store, tree, &config.folder)?,
         None => BTreeMap::new(),
@@ -535,15 +504,148 @@ async fn run(
     })
     .await?;
 
-    // Check for any unresolved conflict markers (newly generated or pre-existing).
+    let (commit_id, commit_time, pushed_entry) = maybe_commit_and_push(
+        PushParams {
+            host,
+            settings,
+            config: &config,
+            options,
+            remote: &mut remote,
+            store: &store,
+            remote_files: &remote_files,
+            plan: &plan,
+            head,
+            head_tree,
+            head_time,
+        },
+        &mut outcome,
+    )
+    .await?;
+
+    let pushed_to_remote = outcome.pushed.is_some();
+    let new_files = apply_plan_to_workspace(
+        ApplyPlanParams {
+            host,
+            workspace,
+            locals: &locals,
+            remote_files: &remote_files,
+            pushed_to_remote,
+        },
+        plan.files,
+        plan.retained_state,
+        &mut outcome,
+    )
+    .await?;
+
+    let history = merge_history(pushed_entry, pulled_commits, state.history);
+    let synced_at = host.now().or(remote.server_time).or(Some(commit_time));
+    let state = State {
+        commit: commit_id.map(|id| id.to_hex()),
+        time: commit_time,
+        synced_at,
+        files: new_files,
+        excluded: plan.excluded,
+        history,
+    };
+    host.data_set(
+        workspace,
+        &serde_json::to_value(Data {
+            config: data.config,
+            state,
+        })
+        .expect("JSON"),
+    )
+    .await?;
+
+    notify_sync_outcome(host, &outcome).await?;
+    Ok(outcome)
+}
+
+async fn load_local_documents(
+    host: &mut dyn Host,
+    workspace: &str,
+    config: &Config,
+) -> Result<(WorkspaceScope, BTreeMap<String, Local>), GitError> {
+    let all_docs = host.documents(Some(workspace)).await?;
+    let scope = WorkspaceScope::load(host, Some(config), workspace, &all_docs).await?;
+    let mut locals: BTreeMap<String, Local> = BTreeMap::new();
+    for info in all_docs {
+        if info.workspace != workspace
+            || !is_markdown_document(info.kind.as_deref())
+            || !scope.includes_local(&info.document)
+        {
+            continue;
+        }
+        let text = host.document_text(&info.document).await?;
+        let blob = blob_id(&text);
+        locals.insert(info.document.clone(), Local { info, text, blob });
+    }
+    Ok((scope, locals))
+}
+
+async fn fetch_head_state(
+    host: &mut dyn Host,
+    remote: &mut Remote,
+    session: &UploadSession,
+    head: Option<ObjectId>,
+    base_commit: Option<ObjectId>,
+    remote_moved: bool,
+    state_time: i64,
+) -> Result<(Store, Option<ObjectId>, i64, Vec<HistoryEntry>), GitError> {
+    let Some(head) = head else {
+        return Ok((Store::new(), None, 0, Vec::new()));
+    };
+    let depth = match base_commit {
+        Some(_) if remote_moved => Depth::Since(state_time.saturating_sub(1)),
+        _ => Depth::One,
+    };
+    let store = remote.fetch(host, session, head, depth).await?;
+    let commit = store
+        .get(&head)
+        .ok_or_else(|| GitError::corrupt("the fetched commit is missing"))?;
+    let commit = object::parse_commit(&commit.data)?;
+    let pulled_commits = collect_commit_history(&store, head, 10);
+    Ok((store, Some(commit.tree), commit.time, pulled_commits))
+}
+
+struct PushParams<'a> {
+    host: &'a mut dyn Host,
+    settings: &'a Settings,
+    config: &'a Config,
+    options: &'a SyncOptions,
+    remote: &'a mut Remote,
+    store: &'a Store,
+    remote_files: &'a BTreeMap<String, File>,
+    plan: &'a Plan,
+    head: Option<ObjectId>,
+    head_tree: Option<ObjectId>,
+    head_time: i64,
+}
+
+async fn maybe_commit_and_push(
+    params: PushParams<'_>,
+    outcome: &mut Outcome,
+) -> Result<(Option<ObjectId>, i64, Option<HistoryEntry>), GitError> {
+    let PushParams {
+        host,
+        settings,
+        config,
+        options,
+        remote,
+        store,
+        remote_files,
+        plan,
+        head,
+        head_tree,
+        head_time,
+    } = params;
+
     let any_unresolved_conflicts = !outcome.conflicts.is_empty()
         || plan
             .files
             .values()
             .any(|planned| has_conflict_markers(&planned.text));
 
-    // The files of the new tree: everything that is not a document, remote
-    // Markdown files outside the selected scope, and the documents as planned.
     let mut files: BTreeMap<String, File> = remote_files
         .iter()
         .filter(|(path, _)| document_title(path).is_none() || plan.preserved_remote.contains(*path))
@@ -578,76 +680,95 @@ async fn run(
         })
         .count();
 
-    // Commit and push when allowed, needed, and no conflicts are unresolved.
-    let mut commit_id = head;
-    let mut commit_time = head_time;
-    let mut pushed_entry: Option<HistoryEntry> = None;
     let want_push = options.mode != SyncMode::PullOnly
         && (pending_exports > 0 || removed_files > 0 || (head.is_none() && !plan.files.is_empty()));
     if want_push && any_unresolved_conflicts {
         outcome.push_held_for_conflicts = true;
-    } else if want_push {
-        let root = tree::write(&store, head_tree, &config.folder, &files, &mut created)?;
-        if Some(root) != head_tree {
-            let (name, email) = settings.author();
-            let time = host
-                .now()
-                .or(remote.server_time)
-                .unwrap_or(head_time + 1)
-                .max(head_time);
-            let parents: Vec<ObjectId> = head.into_iter().collect();
-            let subject = options
-                .commit_message
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("Synchronize from RefMD");
-            let message = format!("{subject}\n");
-            let commit = Object::new(
-                Kind::Commit,
-                object::encode_commit(
-                    root,
-                    &parents,
-                    &Signature {
-                        name: name.clone(),
-                        email,
-                        time,
-                    },
-                    &message,
-                ),
-            );
-            let id = commit.id();
-            created.push(commit);
-            created.retain(|object| !store.contains_key(&object.id()));
-            remote
-                .push(
-                    host,
-                    &config.branch,
-                    head.unwrap_or(ObjectId::ZERO),
-                    id,
-                    &created,
-                )
-                .await?;
-            commit_id = Some(id);
-            commit_time = time;
-            outcome.exported = pending_exports;
-            outcome.pushed = Some(id.to_hex());
-            pushed_entry = Some(HistoryEntry {
-                commit: id.to_hex(),
-                subject: subject.to_owned(),
-                author: name,
-                time,
-            });
-        }
+        return Ok((head, head_time, None));
+    }
+    if !want_push {
+        return Ok((head, head_time, None));
     }
 
-    let pushed_to_remote = outcome.pushed.is_some();
+    let root = tree::write(store, head_tree, &config.folder, &files, &mut created)?;
+    if Some(root) == head_tree {
+        return Ok((head, head_time, None));
+    }
 
-    // Apply the repository's changes to the documents.
-    let mut new_files = plan.retained_state;
+    let (name, email) = settings.author();
+    let time = host
+        .now()
+        .or(remote.server_time)
+        .unwrap_or(head_time + 1)
+        .max(head_time);
+    let parents: Vec<ObjectId> = head.into_iter().collect();
+    let subject = options
+        .commit_message
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Synchronize from RefMD");
+    let message = format!("{subject}\n");
+    let commit = Object::new(
+        Kind::Commit,
+        object::encode_commit(
+            root,
+            &parents,
+            &Signature {
+                name: name.clone(),
+                email,
+                time,
+            },
+            &message,
+        ),
+    );
+    let id = commit.id();
+    created.push(commit);
+    created.retain(|object| !store.contains_key(&object.id()));
+    remote
+        .push(
+            host,
+            &config.branch,
+            head.unwrap_or(ObjectId::ZERO),
+            id,
+            &created,
+        )
+        .await?;
+    outcome.exported = pending_exports;
+    outcome.pushed = Some(id.to_hex());
+    let pushed_entry = HistoryEntry {
+        commit: id.to_hex(),
+        subject: subject.to_owned(),
+        author: name,
+        time,
+    };
+    Ok((Some(id), time, Some(pushed_entry)))
+}
+
+struct ApplyPlanParams<'a> {
+    host: &'a mut dyn Host,
+    workspace: &'a str,
+    locals: &'a BTreeMap<String, Local>,
+    remote_files: &'a BTreeMap<String, File>,
+    pushed_to_remote: bool,
+}
+
+async fn apply_plan_to_workspace(
+    params: ApplyPlanParams<'_>,
+    planned_files: BTreeMap<String, Planned>,
+    mut new_files: BTreeMap<String, FileState>,
+    outcome: &mut Outcome,
+) -> Result<BTreeMap<String, FileState>, GitError> {
+    let ApplyPlanParams {
+        host,
+        workspace,
+        locals,
+        remote_files,
+        pushed_to_remote,
+    } = params;
     let mut created_documents = Vec::new();
     let mut folders = Folders::default();
-    for (path, planned) in plan.files {
+    for (path, planned) in planned_files {
         let document = match planned.document {
             Some(document) => {
                 let local = &locals[&document];
@@ -706,7 +827,14 @@ async fn run(
             }
         }
     }
+    Ok(new_files)
+}
 
+fn merge_history(
+    pushed_entry: Option<HistoryEntry>,
+    pulled_commits: Vec<HistoryEntry>,
+    previous_history: Vec<HistoryEntry>,
+) -> Vec<HistoryEntry> {
     let mut history = Vec::new();
     if let Some(entry) = pushed_entry {
         history.push(entry);
@@ -716,32 +844,16 @@ async fn run(
             history.push(entry);
         }
     }
-    for entry in state.history {
+    for entry in previous_history {
         if !history.iter().any(|h| h.commit == entry.commit) {
             history.push(entry);
         }
     }
     history.truncate(MAX_HISTORY_ENTRIES);
+    history
+}
 
-    let synced_at = host.now().or(remote.server_time).or(Some(commit_time));
-    let state = State {
-        commit: commit_id.map(|id| id.to_hex()),
-        time: commit_time,
-        synced_at,
-        files: new_files,
-        excluded: plan.excluded,
-        history,
-    };
-    host.data_set(
-        workspace,
-        &serde_json::to_value(Data {
-            config: data.config,
-            state,
-        })
-        .expect("JSON"),
-    )
-    .await?;
-
+async fn notify_sync_outcome(host: &mut dyn Host, outcome: &Outcome) -> Result<(), GitError> {
     if !outcome.conflicts.is_empty() {
         let body = format!(
             "Changes made in RefMD and in Git overlap in: {}. Both versions are kept between conflict markers and pushing is paused until resolved.",
@@ -756,7 +868,7 @@ async fn run(
         );
         host.notify("Documents removed from Git", &body).await?;
     }
-    Ok(outcome)
+    Ok(())
 }
 
 fn collect_commit_history(store: &Store, tip: ObjectId, max: usize) -> Vec<HistoryEntry> {

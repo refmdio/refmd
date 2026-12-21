@@ -349,6 +349,47 @@ fn has_scheme(url: &str) -> bool {
     })
 }
 
+struct BackupPluginRestoreContext<'a> {
+    workspace: Id,
+    others: &'a [Vec<String>],
+    backup_by_path: &'a BTreeMap<String, BackupDocument>,
+    overwrite: bool,
+    created: Timestamp,
+}
+
+fn index_existing_markdown_docs(existing_docs: &[DocumentSummary], index: &mut Index) {
+    let by_id: BTreeMap<Id, &DocumentSummary> = existing_docs
+        .iter()
+        .map(|item| (item.resource, item))
+        .collect();
+    for item in existing_docs {
+        if item.kind != KIND_MARKDOWN {
+            continue;
+        }
+        let mut segments = vec![item.title.clone()];
+        let mut cursor = item.parent;
+        let mut depth = 0;
+        while let Some(parent_id) = cursor {
+            if depth > 64 {
+                break;
+            }
+            depth += 1;
+            if let Some(parent_item) = by_id.get(&parent_id) {
+                segments.push(parent_item.title.clone());
+                cursor = parent_item.parent;
+            } else {
+                break;
+            }
+        }
+        segments.reverse();
+        index.by_path.entry(key(&segments)).or_insert(item.resource);
+        let name_entries = index.by_name.entry(item.title.to_lowercase()).or_default();
+        if !name_entries.iter().any(|(_, id)| *id == item.resource) {
+            name_entries.push((segments, item.resource));
+        }
+    }
+}
+
 impl Engine {
     /// Imports a tree of files into a workspace, beneath the folder
     /// `parent` or at the top level. Existing documents with the same title
@@ -497,36 +538,7 @@ impl Engine {
 
         // Index pre-existing workspace Markdown documents as fallback targets
         // so incremental imports can link to already-present notes.
-        let by_id: BTreeMap<Id, &DocumentSummary> = existing_docs
-            .iter()
-            .map(|item| (item.resource, item))
-            .collect();
-        for item in &existing_docs {
-            if item.kind != KIND_MARKDOWN {
-                continue;
-            }
-            let mut segments = vec![item.title.clone()];
-            let mut cursor = item.parent;
-            let mut depth = 0;
-            while let Some(parent_id) = cursor {
-                if depth > 64 {
-                    break;
-                }
-                depth += 1;
-                if let Some(parent_item) = by_id.get(&parent_id) {
-                    segments.push(parent_item.title.clone());
-                    cursor = parent_item.parent;
-                } else {
-                    break;
-                }
-            }
-            segments.reverse();
-            index.by_path.entry(key(&segments)).or_insert(item.resource);
-            let name_entries = index.by_name.entry(item.title.to_lowercase()).or_default();
-            if !name_entries.iter().any(|(_, id)| *id == item.resource) {
-                name_entries.push((segments, item.resource));
-            }
-        }
+        index_existing_markdown_docs(&existing_docs, &mut index);
 
         // Their text, with links and embeds pointing at what was imported.
         let mut embedded: BTreeSet<String> = BTreeSet::new();
@@ -564,7 +576,47 @@ impl Engine {
                 .push(stem(path.last().expect("not empty")).to_owned());
         }
         // Restore non-Markdown plugin documents referenced by `refmd-backup.json`.
-        for path in &others {
+        self.restore_backup_plugin_documents(
+            BackupPluginRestoreContext {
+                workspace,
+                others: &others,
+                backup_by_path: &backup_by_path,
+                overwrite,
+                created,
+            },
+            source,
+            &mut folders,
+            &mut existing_items,
+            &mut embedded,
+            &mut summary,
+        )?;
+        for path in others {
+            if !embedded.contains(&key(&path)) {
+                summary
+                    .skipped
+                    .push((display(&path), "not a Markdown file".into()));
+            }
+        }
+        Ok(summary)
+    }
+
+    fn restore_backup_plugin_documents(
+        &mut self,
+        ctx: BackupPluginRestoreContext<'_>,
+        source: &mut dyn TreeSource,
+        folders: &mut BTreeMap<Vec<String>, Option<Id>>,
+        existing_items: &mut BTreeMap<(Option<Id>, String), (Id, String)>,
+        embedded: &mut BTreeSet<String>,
+        summary: &mut ImportSummary,
+    ) -> Result<(), Error> {
+        let BackupPluginRestoreContext {
+            workspace,
+            others,
+            backup_by_path,
+            overwrite,
+            created,
+        } = ctx;
+        for path in others {
             if path.len() == 1 && path[0] == BACKUP_MANIFEST {
                 embedded.insert(key(path));
                 continue;
@@ -592,9 +644,9 @@ impl Engine {
             let Some(folder) = self.import_folders(
                 workspace,
                 &directory,
-                &mut folders,
-                &mut existing_items,
-                &mut summary,
+                folders,
+                existing_items,
+                summary,
                 created,
             )?
             else {
@@ -650,14 +702,7 @@ impl Engine {
             embedded.insert(key(path));
             summary.documents.push(title);
         }
-        for path in others {
-            if !embedded.contains(&key(&path)) {
-                summary
-                    .skipped
-                    .push((display(&path), "not a Markdown file".into()));
-            }
-        }
-        Ok(summary)
+        Ok(())
     }
 
     fn restore_backup_metadata(
