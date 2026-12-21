@@ -3,7 +3,7 @@
 //! database (Table, Cards, List, and Kanban) with a unified toolbar, multi-rule
 //! sorting, inline filter editing, property checklist & reordering, per-column
 //! summaries, inline YAML frontmatter editing, Kanban lane drag-and-drop,
-//! 1-click note creation, and ```base code block embedding.
+//! and 1-click note creation.
 
 mod events;
 mod export;
@@ -69,7 +69,6 @@ impl Plugin for BasesPlugin {
             }
             "view.open" | "view.update" => {
                 let state = self.views.entry(key).or_default();
-                state.ui.embedded = false;
                 if let Some(editable) = params["editable"].as_bool() {
                     state.editable = editable;
                 }

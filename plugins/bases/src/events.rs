@@ -12,21 +12,6 @@ pub(crate) fn handle_view_event(state: &mut ViewState, event: &Value, lang: &str
     let target = event["target"].as_str().unwrap_or_default();
     let kind = event["type"].as_str().unwrap_or_default();
 
-    // Embedded ```base blocks are strictly read-only; only document links act.
-    if state.ui.embedded {
-        if kind == "click"
-            && let Some(idx_s) = target.strip_prefix("open:")
-            && let Ok(r_idx) = idx_s.parse::<usize>()
-            && let Some(doc_id) = state.index.row_docs.get(r_idx)
-        {
-            let _ = host::workspace_open(&OpenTarget {
-                document: Some(doc_id.clone()),
-                ..Default::default()
-            });
-        }
-        return state.render(lang);
-    }
-
     sync_event_fields(state, event);
 
     // Dismiss inline cell editor automatically when interacting with any other control.

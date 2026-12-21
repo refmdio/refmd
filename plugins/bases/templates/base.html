@@ -1,5 +1,4 @@
-<section class="bases-root{% if embedded %} embedded{% endif %}">
-  {% if not embedded %}
+<section class="bases-root">
   <header class="bases-toolbar">
     <div class="bases-toolbar-left">
       <button id="toggle-views" class="bases-ghost-btn bases-view-trigger{% if show_views %} active{% endif %}" title="{{ t('views') }}" aria-label="{{ t('views') }}">
@@ -56,15 +55,6 @@
       {% endif %}
     </div>
   </header>
-  {% else %}
-  <header class="bases-embed-header">
-    <div class="bases-embed-title">
-      <refmd-icon name="{{ layout_icon }}"></refmd-icon>
-      <span>{{ view_name }}</span>
-    </div>
-    <span class="bases-embed-count">{% if is_limited %}{{ count }} / {{ matched_count }}{% else %}{{ count }}{% endif %} {{ t('count') }}</span>
-  </header>
-  {% endif %}
 
   {% if show_views %}
   <div id="popover-panel" class="bases-popover bases-popover-left" data-keys="Escape">
@@ -442,26 +432,15 @@
   <div id="bases-table-scroll" class="bases-table-scroll">
     <div class="bases-table bases-density-{{ row_height }}">
       <div class="bases-row bases-header">
-        {% if not embedded %}
         <button id="sort:title" class="bases-col bases-col-title bases-sort">{{ t('title') }}{{ title_sort }}</button>
         {% for col in columns %}
         <button id="sort:{{ col.index }}" class="bases-col bases-sort">{{ col.label }}{{ col.sort_indicator }}</button>
         {% endfor %}
-        {% else %}
-        <span class="bases-col bases-col-title">{{ t('title') }}</span>
-        {% for col in columns %}
-        <span class="bases-col">{{ col.label }}</span>
-        {% endfor %}
-        {% endif %}
       </div>
 
       {% for row in rows %}
       <div class="bases-row bases-data-row">
-        {% if embedded %}
-        <a href="refmd:{{ row.document }}" class="bases-col bases-col-title bases-link">{{ row.title }}</a>
-        {% else %}
         <button id="open:{{ row.row_idx }}" class="bases-col bases-col-title bases-link">{{ row.title }}</button>
-        {% endif %}
 
         {% for cell in row.cells %}
           {% if cell.editing %}
@@ -541,11 +520,7 @@
       </div>
       {% endif %}
       <div class="bases-card-body">
-        {% if embedded %}
-        <a href="refmd:{{ row.document }}" class="bases-card-title">{{ row.title }}</a>
-        {% else %}
         <button id="open:{{ row.row_idx }}" class="bases-card-title">{{ row.title }}</button>
-        {% endif %}
         {% for cell in row.cells %}
           {% if cell.value or cell.editing %}
           <div class="bases-card-prop">
@@ -595,11 +570,7 @@
       {% for row in rows %}
       <li class="bases-list-item">
         <div class="bases-list-content{% if list_indent_properties %} indented{% endif %}">
-          {% if embedded %}
-          <a href="refmd:{{ row.document }}" class="bases-link bases-list-title">{{ row.title }}</a>
-          {% else %}
           <button id="open:{{ row.row_idx }}" class="bases-link bases-list-title">{{ row.title }}</button>
-          {% endif %}
           {% if row.non_empty_cells %}
           <div class="bases-list-props{% if list_indent_properties %} indented{% endif %}">
             {% for cell in row.non_empty_cells %}
@@ -632,11 +603,7 @@
       {% for row in rows %}
       <div class="bases-list-item">
         <div class="bases-list-content{% if list_indent_properties %} indented{% endif %}">
-          {% if embedded %}
-          <a href="refmd:{{ row.document }}" class="bases-link bases-list-title">{{ row.title }}</a>
-          {% else %}
           <button id="open:{{ row.row_idx }}" class="bases-link bases-list-title">{{ row.title }}</button>
-          {% endif %}
           {% if row.non_empty_cells %}
           <div class="bases-list-props{% if list_indent_properties %} indented{% endif %}">
             {% for cell in row.non_empty_cells %}
@@ -669,11 +636,7 @@
       {% for row in rows %}
       <li class="bases-list-item">
         <div class="bases-list-content{% if list_indent_properties %} indented{% endif %}">
-          {% if embedded %}
-          <a href="refmd:{{ row.document }}" class="bases-link bases-list-title">{{ row.title }}</a>
-          {% else %}
           <button id="open:{{ row.row_idx }}" class="bases-link bases-list-title">{{ row.title }}</button>
-          {% endif %}
           {% if row.non_empty_cells %}
           <div class="bases-list-props{% if list_indent_properties %} indented{% endif %}">
             {% for cell in row.non_empty_cells %}
@@ -736,11 +699,7 @@
       <div id="lane:{{ group.lane_idx }}" class="bases-lane-items" data-drop="card" aria-label="{{ group.name }}">
         {% for item in group.items %}
         <div id="kcard:{{ item.row_idx }}" class="bases-kanban-card" {% if kanban_draggable %}draggable="true" data-drag="card"{% endif %}>
-          {% if embedded %}
-          <a href="refmd:{{ item.document }}" class="bases-kanban-title">{{ item.title }}</a>
-          {% else %}
           <button id="open:{{ item.row_idx }}" class="bases-kanban-title">{{ item.title }}</button>
-          {% endif %}
           {% if item.kanban_cells %}
           <div class="bases-kanban-props">
             {% for cell in item.kanban_cells %}

@@ -21,7 +21,6 @@ pub fn build_view_data(
     language: &str,
 ) -> (Value, ComputedIndex) {
     let view = cfg.active();
-    let effective_editable = editable && !ui.embedded;
     let mut all_tags = BTreeSet::new();
     let mut all_folders = BTreeSet::new();
     let mut prop_counts: BTreeMap<String, usize> = BTreeMap::new();
@@ -156,7 +155,7 @@ pub fn build_view_data(
                     && !is_list
                     && !trimmed.is_empty()
                     && trimmed.parse::<f64>().is_ok_and(f64::is_finite);
-                let cell_editable = effective_editable && !is_builtin_property(col);
+                let cell_editable = editable && !is_builtin_property(col);
                 let editing = cell_editable
                     && ui
                         .editing_cell
@@ -305,7 +304,7 @@ pub fn build_view_data(
                 "items": lane.items,
                 "is_custom": is_custom,
                 "custom_idx": c_idx,
-                "renaming": effective_editable && is_custom && ui.renaming_lane == Some(c_idx),
+                "renaming": editable && is_custom && ui.renaming_lane == Some(c_idx),
                 "can_move_left": is_custom && c_idx > 0,
                 "can_move_right": is_custom && c_idx + 1 < custom_total,
             })
@@ -521,12 +520,11 @@ pub fn build_view_data(
 
     let card_image_ratio_slug = view.card_image_ratio.replace('/', "-");
 
-    let kanban_draggable = effective_editable && !is_builtin_property(&view.group_by);
+    let kanban_draggable = editable && !is_builtin_property(&view.group_by);
 
     let mut data = Map::new();
-    data.insert("editable".into(), json!(effective_editable));
+    data.insert("editable".into(), json!(editable));
     data.insert("kanban_draggable".into(), json!(kanban_draggable));
-    data.insert("embedded".into(), json!(ui.embedded));
     data.insert("views".into(), json!(views_json));
     data.insert("can_delete_view".into(), json!(cfg.views.len() > 1));
     data.insert("view".into(), json!(view.layout));
@@ -539,7 +537,7 @@ pub fn build_view_data(
     data.insert("search".into(), json!(view.search));
     data.insert(
         "show_search".into(),
-        json!((ui.show_search || !view.search.is_empty()) && !ui.embedded),
+        json!(ui.show_search || !view.search.is_empty()),
     );
     data.insert("tag".into(), json!(view.tag));
     data.insert("folder".into(), json!(view.folder));
@@ -603,37 +601,22 @@ pub fn build_view_data(
         }),
     );
     data.insert("needs_grant".into(), json!(needs_grant));
-    data.insert("show_views".into(), json!(ui.show_views && !ui.embedded));
-    data.insert(
-        "show_results".into(),
-        json!(ui.show_results && !ui.embedded),
-    );
-    data.insert("show_sort".into(), json!(ui.show_sort && !ui.embedded));
+    data.insert("show_views".into(), json!(ui.show_views));
+    data.insert("show_results".into(), json!(ui.show_results));
+    data.insert("show_sort".into(), json!(ui.show_sort));
     data.insert(
         "show_group".into(),
-        json!(ui.show_group && view.layout == "kanban" && !ui.embedded),
+        json!(ui.show_group && view.layout == "kanban"),
     );
-    data.insert(
-        "show_filters".into(),
-        json!(ui.show_filters && !ui.embedded),
-    );
-    data.insert(
-        "show_columns".into(),
-        json!(ui.show_columns && !ui.embedded),
-    );
-    data.insert(
-        "renaming_view".into(),
-        json!(ui.renaming_view && effective_editable),
-    );
+    data.insert("show_filters".into(), json!(ui.show_filters));
+    data.insert("show_columns".into(), json!(ui.show_columns));
+    data.insert("renaming_view".into(), json!(ui.renaming_view && editable));
     data.insert("rename_view_draft".into(), json!(ui.rename_view_draft));
     data.insert(
         "confirm_delete_view".into(),
-        json!(ui.confirm_delete_view && effective_editable && cfg.views.len() > 1),
+        json!(ui.confirm_delete_view && editable && cfg.views.len() > 1),
     );
-    data.insert(
-        "adding_lane".into(),
-        json!(ui.adding_lane && effective_editable),
-    );
+    data.insert("adding_lane".into(), json!(ui.adding_lane && editable));
     data.insert("draft_lane_name".into(), json!(ui.draft_lane_name));
     data.insert("rename_lane_draft".into(), json!(ui.rename_lane_draft));
     data.insert("prop_search".into(), json!(ui.prop_search));

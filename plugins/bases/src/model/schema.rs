@@ -625,7 +625,6 @@ pub struct UiState {
     pub editing_cell: Option<(String, String)>,
     pub edit_cell_value: String,
     pub notice: Option<String>,
-    pub embedded: bool,
 }
 
 impl UiState {

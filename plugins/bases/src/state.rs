@@ -32,7 +32,7 @@ impl ViewState {
     }
 
     pub(crate) fn save_config(&self) {
-        if self.editable && !self.ui.embedded && !self.document.is_empty() {
+        if self.editable && !self.document.is_empty() {
             let _ = refmd_sdk::save_document_if_changed(&self.document, &self.config.to_document());
         }
     }
@@ -144,7 +144,6 @@ impl ViewState {
         value: &str,
     ) -> bool {
         if !self.editable
-            || self.ui.embedded
             || target_doc.is_empty()
             || key.trim().is_empty()
             || is_builtin_property(key.trim())
@@ -195,7 +194,7 @@ impl ViewState {
         folder_override: Option<String>,
         language: &str,
     ) {
-        if !self.editable || self.ui.embedded {
+        if !self.editable {
             return;
         }
         let Some(ws) = self.workspace.clone() else {
