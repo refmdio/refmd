@@ -60,10 +60,7 @@ impl ViewState {
 
     fn save_config(&self) {
         if self.editable && !self.ui.embedded && !self.document.is_empty() {
-            let _ = refmd_sdk::save_document_if_changed(
-                &self.document,
-                &self.config.to_document(),
-            );
+            let _ = refmd_sdk::save_document_if_changed(&self.document, &self.config.to_document());
         }
     }
 

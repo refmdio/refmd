@@ -367,14 +367,12 @@ impl SlidesPlugin {
             }
             ("present", "click") => {
                 if !state.fullscreen {
-                    let _ = refmd_sdk::host::workspace_open(
-                        &refmd_sdk::host::OpenTarget {
-                            document: state.document.clone(),
-                            view: Some(state.view_id.clone()),
-                            place: Some("fullscreen".to_owned()),
-                            ..Default::default()
-                        },
-                    );
+                    let _ = refmd_sdk::host::workspace_open(&refmd_sdk::host::OpenTarget {
+                        document: state.document.clone(),
+                        view: Some(state.view_id.clone()),
+                        place: Some("fullscreen".to_owned()),
+                        ..Default::default()
+                    });
                 } else {
                     state.fullscreen = false;
                 }
@@ -417,14 +415,12 @@ impl SlidesPlugin {
                     }
                     "f" | "F" => {
                         if !state.fullscreen {
-                            let _ = refmd_sdk::host::workspace_open(
-                                &refmd_sdk::host::OpenTarget {
-                                    document: state.document.clone(),
-                                    view: Some(state.view_id.clone()),
-                                    place: Some("fullscreen".to_owned()),
-                                    ..Default::default()
-                                },
-                            );
+                            let _ = refmd_sdk::host::workspace_open(&refmd_sdk::host::OpenTarget {
+                                document: state.document.clone(),
+                                view: Some(state.view_id.clone()),
+                                place: Some("fullscreen".to_owned()),
+                                ..Default::default()
+                            });
                         } else {
                             state.fullscreen = false;
                         }

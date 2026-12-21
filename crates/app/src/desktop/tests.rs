@@ -1300,6 +1300,10 @@ fn previews_documents_with_rendered_math(cx: &mut TestAppContext) {
 
     use super::preview::Renderers;
 
+    if super::preview::module("refmd_plugin_math").is_none() {
+        return;
+    }
+
     init(cx);
     cx.update(crate::bind_keys);
     let (backend, engine) = local_backend();

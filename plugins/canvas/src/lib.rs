@@ -229,10 +229,7 @@ impl ViewState {
 
     fn save(&self) {
         if self.editable && !self.document.is_empty() {
-            let _ = refmd_sdk::save_document_if_changed(
-                &self.document,
-                &self.board.to_document(),
-            );
+            let _ = refmd_sdk::save_document_if_changed(&self.document, &self.board.to_document());
         }
     }
 
@@ -688,9 +685,7 @@ fn svg_polyline(pts: &[Value], map: impl Fn(f64, f64) -> (f64, f64)) -> Option<S
 }
 
 fn excerpt(markdown: &str) -> String {
-    let body = refmd_sdk::split_frontmatter(markdown)
-        .body
-        .trim_start();
+    let body = refmd_sdk::split_frontmatter(markdown).body.trim_start();
     body.chars().take(600).collect()
 }
 
