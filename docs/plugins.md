@@ -1195,7 +1195,7 @@ offers to save it or open it in another application.
     attachment viewer), `org.refmd.converter` (document import/export).
   - Workspace-scope defaults (enabled): `org.refmd.slides` (Markdown slide deck
     preview), `org.refmd.journal` (timestamped micro-journal timeline;
-    `org.refmd.journal` (see `plugins/journal/README.md`), `org.refmd.bases` (Table/Cards/Kanban
+    see `plugins/journal/README.md`), `org.refmd.bases` (Table/Cards/Kanban
     database views over front matter and tags), `org.refmd.canvas` (infinite
     whiteboard built on standard SVG, positioned cards, and pointer events).
   Separately, the client ships 14 toggleable built-in **Features** (backlinks,

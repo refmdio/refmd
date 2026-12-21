@@ -1,17 +1,17 @@
 # Journal Plugin
 
 The official journal plugin, `org.refmd.journal`, keeps timestamped short
-entries in documents of its `journal` type ([Requirements](../requirements.md),
+entries in documents of its `journal` type ([Requirements](../../docs/requirements.md),
 F-EXT-7). Its manifest declares `"scope": "both"`, and it is bundled and
 enabled by default in workspace scope on both desktop and web clients
-([Plugins](../plugins.md)).
+([Plugins](../../docs/plugins.md)).
 
 ## 1. Capabilities
 
 None. The journal operates only on documents of its own `journal` type in the
 active workspace (listing and creating journals for the workspace switcher and
 reading/editing the open journal) and requests local time and time zone offset
-from the host ([Plugins](../plugins.md), sections 2.4 and 3). It never accesses
+from the host ([Plugins](../../docs/plugins.md), sections 2.4 and 3). It never accesses
 other document types and makes no network requests.
 
 ## 2. Use

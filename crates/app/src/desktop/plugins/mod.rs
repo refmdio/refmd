@@ -1,9 +1,9 @@
 //! Plugins on the desktop (docs/plugins.md): the installed modules, the
 //! capabilities granted to each on this device and the workspaces whose
 //! documents it may use, its settings, and one instance of each enabled
-//! plugin running on its own thread. The official plugins are installed with
-//! the client: the Mermaid and mathematics renderers enabled, and Git
-//! disabled until the user turns it on and grants it what it needs.
+//! plugin running on its own thread. Official plugins are installed when
+//! bundled at build time (`REFMD_BUNDLED_PLUGINS_DIR`) or loaded from
+//! `REFMD_PLUGIN_DIR`.
 
 pub mod host;
 

@@ -686,7 +686,7 @@ pub fn search(
 /// `export PATH DIRECTORY`: writes documents as Markdown files, folders as
 /// directories, and attachments to an `attachments` directory, with links
 /// between them as relative paths.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub fn export(
     remote: &dyn Remote,
     target: &str,

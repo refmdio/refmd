@@ -1,15 +1,17 @@
 [package]
 name = "app"
-version = "0.1.0"
-edition = "2024"
-publish = false
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
 
 [features]
 desktop = []
 web = []
 
 [dependencies]
-gpui-kit = { version = "1.0.0", default-features = false, features = ["gpui-fast", "component", "assets", "x11", "syntect"] }
+gpui-kit = { version = "1.0.0", default-features = false, features = ["gpui-fast", "component", "assets", "syntect"] }
 # The interface shared by both clients (src/shared).
 futures.workspace = true
 # The types of GPUI Kit's completions in its editor (src/shared/suggestions.rs).
@@ -84,6 +86,9 @@ tar = "0.4"
 [dev-dependencies]
 gpui-kit = { version = "1.0.0", default-features = false, features = ["gpui-fast", "test-support"] }
 refmd-web-api = { path = "../web-api" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gpui-kit = { version = "1.0.0", default-features = false, features = ["x11"] }
 
 [target.'cfg(target_os = "windows")'.build-dependencies]
 embed-resource = "3.0.12"

@@ -2,7 +2,7 @@
   "$schema": "https://app.refmd.io/schemas/plugin-manifest-v1.json",
   "id": "org.refmd.pdf",
   "name": "$manifest.name",
-  "version": "0.2.0",
+  "version": "0.1.0",
   "publisher": "RefMD",
   "description": "$manifest.description",
   "format": 1,

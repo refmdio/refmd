@@ -3,7 +3,7 @@
 //! zero-knowledge WebSocket-to-TCP relay.
 //!
 //! Loaded ONLY when a Web user actually invokes Git sync or SSH keygen, so the
-//! main `app.wasm` bundle and non-Git plugins incur 0 KB of crypto/root-cert
+//! main `app.wasm` bundle and other Web features incur 0 KB of crypto/root-cert
 //! overhead.
 
 use std::sync::Arc;

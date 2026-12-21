@@ -430,12 +430,47 @@ fn gzip(path: &Path, data: &[u8]) -> Result<(), Failure> {
 mod tests {
     use super::{LineMetrics, checksum, records, sum, table_range};
 
+    /// Builds a minimal valid OpenType font with `head`, `hhea`, and `OS/2`
+    /// tables so tests stay self-contained without reading another crate's assets.
     fn latin() -> Vec<u8> {
-        std::fs::read(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../app/assets/fonts/IBMPlexSans-Regular.ttf"
-        ))
-        .unwrap()
+        let mut head = vec![0u8; 56]; // 54 bytes padded to 4-byte boundary
+        head[18..20].copy_from_slice(&1000u16.to_be_bytes()); // unitsPerEm = 1000
+
+        let mut hhea = vec![0u8; 36];
+        hhea[4..6].copy_from_slice(&1025i16.to_be_bytes()); // ascent
+        hhea[6..8].copy_from_slice(&(-275i16).to_be_bytes()); // descent
+        hhea[8..10].copy_from_slice(&0i16.to_be_bytes()); // lineGap
+
+        let mut os2 = vec![0u8; 96];
+        os2[68..70].copy_from_slice(&1025i16.to_be_bytes()); // sTypoAscender
+        os2[70..72].copy_from_slice(&(-275i16).to_be_bytes()); // sTypoDescender
+        os2[72..74].copy_from_slice(&0i16.to_be_bytes()); // sTypoLineGap
+        os2[74..76].copy_from_slice(&1025u16.to_be_bytes()); // usWinAscent
+        os2[76..78].copy_from_slice(&275u16.to_be_bytes()); // usWinDescent
+
+        let tables: [(&[u8; 4], &[u8]); 3] = [(b"OS/2", &os2), (b"head", &head), (b"hhea", &hhea)];
+        let num_tables = tables.len() as u16;
+        let header_len = 12 + tables.len() * 16;
+        let mut font = Vec::new();
+        font.extend_from_slice(&0x0001_0000u32.to_be_bytes());
+        font.extend_from_slice(&num_tables.to_be_bytes());
+        font.extend_from_slice(&0u16.to_be_bytes());
+        font.extend_from_slice(&0u16.to_be_bytes());
+        font.extend_from_slice(&0u16.to_be_bytes());
+
+        let mut offset = header_len as u32;
+        for (tag, data) in tables {
+            font.extend_from_slice(tag);
+            font.extend_from_slice(&0u32.to_be_bytes()); // checksum filled below
+            font.extend_from_slice(&offset.to_be_bytes());
+            font.extend_from_slice(&(data.len() as u32).to_be_bytes());
+            offset += data.len() as u32;
+        }
+        for (_, data) in tables {
+            font.extend_from_slice(data);
+        }
+        checksum(&mut font).unwrap();
+        font
     }
 
     /// Whether every table's checksum and the font's adjustment hold.
