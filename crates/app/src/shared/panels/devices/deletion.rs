@@ -259,6 +259,251 @@ impl<B: Manage> AccountPanel<B> {
         });
     }
 
+    fn render_blocking_workspace_card(
+        &self,
+        ws_idx: usize,
+        encoded: &str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let ws_name = self.workspace_label(encoded);
+        let ws_id = refmd_model::decode_id(encoded).map(ItemId);
+        let members_entry = ws_id.and_then(|id| self.blocking_members.get(&id).cloned());
+        let ws_name_for_del = ws_name.clone();
+        v_flex()
+            .id(("blocking-workspace", ws_idx))
+            .p_3()
+            .gap_2()
+            .rounded(cx.theme().radius)
+            .border_1()
+            .border_color(cx.theme().border)
+            .child(
+                Label::new(ws_name)
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD),
+            )
+            .when_some(ws_id.zip(members_entry), |this, (ws, (others, demote))| {
+                let transfer_buttons: Vec<AnyElement> = match demote {
+                    Some(demote_role) => others
+                        .into_iter()
+                        .enumerate()
+                        .map(|(m_idx, member)| {
+                            let m_name = member
+                                .name
+                                .clone()
+                                .or_else(|| member.email.clone())
+                                .unwrap_or_else(|| {
+                                    crate::shared::text::short_id(&member.account.0)
+                                });
+                            let target = member.account;
+                            Button::new(("transfer-blocking-ws", ws_idx * 1000 + m_idx))
+                                .small()
+                                .outline()
+                                .label(tr_with("account_delete.transfer_to", &[("name", &m_name)]))
+                                .disabled(self.deletion_busy)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.resolve_blocking_transfer(ws, target, demote_role, cx)
+                                }))
+                                .into_any_element()
+                        })
+                        .collect(),
+                    None => Vec::new(),
+                };
+                this.child(
+                    h_flex()
+                        .gap_2()
+                        .flex_wrap()
+                        .children(transfer_buttons)
+                        .child(
+                            Button::new(("delete-blocking-ws", ws_idx))
+                                .small()
+                                .danger()
+                                .label(tr("workspace_general.delete_action"))
+                                .disabled(self.deletion_busy)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.confirm_resolve_blocking_delete(
+                                        ws,
+                                        ws_name_for_del.clone(),
+                                        window,
+                                        cx,
+                                    )
+                                })),
+                        ),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn render_blocking_workspaces(
+        &self,
+        blocking: &[String],
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let items: Vec<AnyElement> = blocking
+            .iter()
+            .enumerate()
+            .map(|(ws_idx, encoded)| self.render_blocking_workspace_card(ws_idx, encoded, cx))
+            .collect();
+        v_flex()
+            .gap_2()
+            .child(safe_text(tr("account_delete.blocking_hint"), SafeTone::Danger, cx).text_sm())
+            .children(items)
+            .into_any_element()
+    }
+
+    fn render_deletion_verification(
+        &self,
+        email: &str,
+        has_password: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let muted = cx.theme().muted_foreground;
+        let use_password = has_password && !self.deletion_use_code;
+        let confirm_prompt = tr_with("account_delete.type_email", &[("email", email)]);
+        v_flex()
+            .gap_2()
+            .when(use_password, |this| {
+                this.child(
+                    v_flex()
+                        .gap_1()
+                        .child(
+                            Label::new(tr("account.current_password"))
+                                .text_xs()
+                                .text_color(muted),
+                        )
+                        .child(
+                            Input::new(&self.deletion_password)
+                                .id("delete-account-password")
+                                .aria_label(tr("account.current_password")),
+                        ),
+                )
+                .child(
+                    h_flex().child(
+                        Button::new("delete-use-code")
+                            .ghost()
+                            .small()
+                            .label(tr("account_delete.use_code_instead"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.deletion_use_code = true;
+                                cx.notify();
+                            })),
+                    ),
+                )
+            })
+            .when(!use_password, |this| {
+                this.child(
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .child(
+                            Button::new("send-delete-account-code")
+                                .outline()
+                                .small()
+                                .label(if self.deletion_code_sent {
+                                    tr("account_delete.resend_code")
+                                } else {
+                                    tr("account_delete.send_code")
+                                })
+                                .disabled(self.deletion_busy)
+                                .on_click(cx.listener(|this, _, _, cx| this.send_delete_code(cx))),
+                        )
+                        .when(has_password, |this| {
+                            this.child(
+                                Button::new("delete-use-password")
+                                    .ghost()
+                                    .small()
+                                    .label(tr("account_delete.use_password_instead"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.deletion_use_code = false;
+                                        cx.notify();
+                                    })),
+                            )
+                        }),
+                )
+                .child(
+                    Input::new(&self.deletion_code)
+                        .id("delete-account-code")
+                        .aria_label(tr("account_delete.code_placeholder")),
+                )
+            })
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(
+                        Label::new(confirm_prompt.clone())
+                            .text_xs()
+                            .text_color(muted),
+                    )
+                    .child(
+                        Input::new(&self.deletion_confirm)
+                            .id("delete-account-confirm")
+                            .aria_label(confirm_prompt),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn render_deletion_preview(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let preview = self.deletion_preview.clone()?;
+        let muted = cx.theme().muted_foreground;
+        let personal_names: Vec<String> = preview
+            .personal_workspaces
+            .iter()
+            .map(|id| self.workspace_label(id))
+            .collect();
+        let has_blocking = !preview.blocking_shared_workspaces.is_empty();
+        Some(
+            v_flex()
+                .gap_3()
+                .when(!personal_names.is_empty(), |this| {
+                    this.child(
+                        v_flex()
+                            .gap_1()
+                            .child(
+                                Label::new(tr("account_delete.personal_workspaces"))
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(muted),
+                            )
+                            .child(Label::new(personal_names.join(", ")).text_sm()),
+                    )
+                })
+                .when(has_blocking, |this| {
+                    this.child(
+                        self.render_blocking_workspaces(&preview.blocking_shared_workspaces, cx),
+                    )
+                })
+                .when(!has_blocking, |this| {
+                    this.child(self.render_deletion_verification(
+                        &preview.email,
+                        preview.has_password,
+                        cx,
+                    ))
+                })
+                .into_any_element(),
+        )
+    }
+
+    fn render_deletion_actions(&self, ready: bool, cx: &mut Context<Self>) -> AnyElement {
+        h_flex()
+            .gap_2()
+            .justify_end()
+            .child(
+                Button::new("cancel-delete-account")
+                    .outline()
+                    .label(tr("common.cancel"))
+                    .on_click(cx.listener(|this, _, _, cx| this.cancel_delete_account(cx))),
+            )
+            .child(
+                Button::new("confirm-delete-account")
+                    .danger()
+                    .label(tr("account_delete.confirm_button"))
+                    .disabled(!ready || !self.backend.connected())
+                    .loading(self.deletion_busy)
+                    .on_click(cx.listener(|this, _, _, cx| this.submit_delete_account(cx))),
+            )
+            .into_any_element()
+    }
+
     pub(super) fn render_delete_account(&self, cx: &mut Context<Self>) -> AnyElement {
         let muted = cx.theme().muted_foreground;
         let ready = self.delete_account_ready(cx);
@@ -277,9 +522,7 @@ impl<B: Manage> AccountPanel<B> {
                         safe_text(tr("account_delete.section"), SafeTone::Danger, cx)
                             .font_weight(FontWeight::SEMIBOLD),
                     )
-                    .child(
-                        safe_text(tr("account_delete.hint"), SafeTone::Normal, cx).text_sm(),
-                    )
+                    .child(safe_text(tr("account_delete.hint"), SafeTone::Normal, cx).text_sm())
                     .when(!self.deleting_account, |this| {
                         this.child(
                             h_flex().justify_end().child(
@@ -304,280 +547,8 @@ impl<B: Manage> AccountPanel<B> {
                                             .text_color(muted),
                                     )
                                 })
-                                .when_some(self.deletion_preview.clone(), |this, preview| {
-                                    let personal_names: Vec<String> = preview
-                                        .personal_workspaces
-                                        .iter()
-                                        .map(|id| self.workspace_label(id))
-                                        .collect();
-                                    let has_blocking =
-                                        !preview.blocking_shared_workspaces.is_empty();
-                                    let use_password =
-                                        preview.has_password && !self.deletion_use_code;
-                                    this.when(!personal_names.is_empty(), |this| {
-                                        this.child(
-                                            v_flex()
-                                                .gap_1()
-                                                .child(
-                                                    Label::new(tr(
-                                                        "account_delete.personal_workspaces",
-                                                    ))
-                                                    .text_xs()
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .text_color(muted),
-                                                )
-                                                .child(
-                                                    Label::new(personal_names.join(", "))
-                                                        .text_sm(),
-                                                ),
-                                        )
-                                    })
-                                    .when(has_blocking, |this| {
-                                        let items: Vec<AnyElement> = preview
-                                            .blocking_shared_workspaces
-                                            .iter()
-                                            .enumerate()
-                                            .map(|(ws_idx, encoded)| {
-                                                let ws_name = self.workspace_label(encoded);
-                                                let ws_id = refmd_model::decode_id(encoded)
-                                                    .map(ItemId);
-                                                let members_entry = ws_id.and_then(|id| {
-                                                    self.blocking_members.get(&id).cloned()
-                                                });
-                                                let ws_name_for_del = ws_name.clone();
-                                                v_flex()
-                                                    .id(("blocking-workspace", ws_idx))
-                                                    .p_3()
-                                                    .gap_2()
-                                                    .rounded(cx.theme().radius)
-                                                    .border_1()
-                                                    .border_color(cx.theme().border)
-                                                    .child(
-                                                        Label::new(ws_name)
-                                                            .text_sm()
-                                                            .font_weight(FontWeight::SEMIBOLD),
-                                                    )
-                                                    .when_some(
-                                                        ws_id.zip(members_entry),
-                                                        |this, (ws, (others, demote))| {
-                                                            let transfer_buttons: Vec<AnyElement> =
-                                                                match demote {
-                                                                    Some(demote_role) => others
-                                                                        .into_iter()
-                                                                        .enumerate()
-                                                                        .map(|(m_idx, member)| {
-                                                                            let m_name = member
-                                                                                .name
-                                                                                .clone()
-                                                                                .or_else(|| {
-                                                                                    member
-                                                                                        .email
-                                                                                        .clone()
-                                                                                })
-                                                                                .unwrap_or_else(
-                                                                                    || {
-                                                                                        crate::shared::text::short_id(
-                                                                                            &member.account.0,
-                                                                                        )
-                                                                                    },
-                                                                                );
-                                                                            let target =
-                                                                                member.account;
-                                                                            Button::new((
-                                                                                "transfer-blocking-ws",
-                                                                                ws_idx * 1000
-                                                                                    + m_idx,
-                                                                            ))
-                                                                            .small()
-                                                                            .outline()
-                                                                            .label(tr_with(
-                                                                                "account_delete.transfer_to",
-                                                                                &[("name", &m_name)],
-                                                                            ))
-                                                                            .disabled(
-                                                                                self.deletion_busy,
-                                                                            )
-                                                                            .on_click(cx.listener(
-                                                                                move |this,
-                                                                                      _,
-                                                                                      _,
-                                                                                      cx| {
-                                                                                    this.resolve_blocking_transfer(
-                                                                                        ws,
-                                                                                        target,
-                                                                                        demote_role,
-                                                                                        cx,
-                                                                                    )
-                                                                                },
-                                                                            ))
-                                                                            .into_any_element()
-                                                                        })
-                                                                        .collect(),
-                                                                    None => Vec::new(),
-                                                                };
-                                                            this.child(
-                                                                h_flex()
-                                                                    .gap_2()
-                                                                    .flex_wrap()
-                                                                    .children(transfer_buttons)
-                                                                    .child(
-                                                                        Button::new((
-                                                                            "delete-blocking-ws",
-                                                                            ws_idx,
-                                                                        ))
-                                                                        .small()
-                                                                        .danger()
-                                                                        .label(tr(
-                                                                            "workspace_general.delete_action",
-                                                                        ))
-                                                                        .disabled(self.deletion_busy)
-                                                                        .on_click(cx.listener(
-                                                                            move |this,
-                                                                                  _,
-                                                                                  window,
-                                                                                  cx| {
-                                                                                this.confirm_resolve_blocking_delete(
-                                                                                    ws,
-                                                                                    ws_name_for_del
-                                                                                        .clone(),
-                                                                                    window,
-                                                                                    cx,
-                                                                                )
-                                                                            },
-                                                                        )),
-                                                                    ),
-                                                            )
-                                                        },
-                                                    )
-                                                    .into_any_element()
-                                            })
-                                            .collect();
-                                        this.child(
-                                            v_flex()
-                                                .gap_2()
-                                                .child(
-                                                    safe_text(
-                                                        tr("account_delete.blocking_hint"),
-                                                        SafeTone::Danger,
-                                                        cx,
-                                                    )
-                                                    .text_sm(),
-                                                )
-                                                .children(items),
-                                        )
-                                    })
-                                    .when(!has_blocking, |this| {
-                                        let confirm_prompt = tr_with(
-                                            "account_delete.type_email",
-                                            &[("email", &preview.email)],
-                                        );
-                                        this.child(
-                                            v_flex()
-                                                .gap_2()
-                                                .when(use_password, |this| {
-                                                    this.child(
-                                                        v_flex()
-                                                            .gap_1()
-                                                            .child(
-                                                                Label::new(tr(
-                                                                    "account.current_password",
-                                                                ))
-                                                                .text_xs()
-                                                                .text_color(muted),
-                                                            )
-                                                            .child(
-                                                                Input::new(&self.deletion_password)
-                                                                    .id("delete-account-password")
-                                                                    .aria_label(tr(
-                                                                        "account.current_password",
-                                                                    )),
-                                                            ),
-                                                    )
-                                                    .child(
-                                                        h_flex().child(
-                                                            Button::new("delete-use-code")
-                                                                .ghost()
-                                                                .small()
-                                                                .label(tr(
-                                                                    "account_delete.use_code_instead",
-                                                                ))
-                                                                .on_click(cx.listener(
-                                                                    |this, _, _, cx| {
-                                                                        this.deletion_use_code =
-                                                                            true;
-                                                                        cx.notify();
-                                                                    },
-                                                                )),
-                                                        ),
-                                                    )
-                                                })
-                                                .when(!use_password, |this| {
-                                                    this.child(
-                                                        h_flex()
-                                                            .gap_2()
-                                                            .items_center()
-                                                            .child(
-                                                                Button::new(
-                                                                    "send-delete-account-code",
-                                                                )
-                                                                .outline()
-                                                                .small()
-                                                                .label(if self.deletion_code_sent {
-                                                                    tr("account_delete.resend_code")
-                                                                } else {
-                                                                    tr("account_delete.send_code")
-                                                                })
-                                                                .disabled(self.deletion_busy)
-                                                                .on_click(cx.listener(
-                                                                    |this, _, _, cx| {
-                                                                        this.send_delete_code(cx)
-                                                                    },
-                                                                )),
-                                                            )
-                                                            .when(preview.has_password, |this| {
-                                                                this.child(
-                                                                    Button::new(
-                                                                        "delete-use-password",
-                                                                    )
-                                                                    .ghost()
-                                                                    .small()
-                                                                    .label(tr(
-                                                                        "account_delete.use_password_instead",
-                                                                    ))
-                                                                    .on_click(cx.listener(
-                                                                        |this, _, _, cx| {
-                                                                            this.deletion_use_code =
-                                                                                false;
-                                                                            cx.notify();
-                                                                        },
-                                                                    )),
-                                                                )
-                                                            }),
-                                                    )
-                                                    .child(
-                                                        Input::new(&self.deletion_code)
-                                                            .id("delete-account-code")
-                                                            .aria_label(tr(
-                                                                "account_delete.code_placeholder",
-                                                            )),
-                                                    )
-                                                })
-                                                .child(
-                                                    v_flex()
-                                                        .gap_1()
-                                                        .child(
-                                                            Label::new(confirm_prompt.clone())
-                                                                .text_xs()
-                                                                .text_color(muted),
-                                                        )
-                                                        .child(
-                                                            Input::new(&self.deletion_confirm)
-                                                                .id("delete-account-confirm")
-                                                                .aria_label(confirm_prompt),
-                                                        ),
-                                                ),
-                                        )
-                                    })
+                                .when_some(self.render_deletion_preview(cx), |this, preview| {
+                                    this.child(preview)
                                 })
                                 .when_some(
                                     self.deletion_status.clone(),
@@ -597,29 +568,7 @@ impl<B: Manage> AccountPanel<B> {
                                         )
                                     },
                                 )
-                                .child(
-                                    h_flex()
-                                        .gap_2()
-                                        .justify_end()
-                                        .child(
-                                            Button::new("cancel-delete-account")
-                                                .outline()
-                                                .label(tr("common.cancel"))
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.cancel_delete_account(cx)
-                                                })),
-                                        )
-                                        .child(
-                                            Button::new("confirm-delete-account")
-                                                .danger()
-                                                .label(tr("account_delete.confirm_button"))
-                                                .disabled(!ready || !self.backend.connected())
-                                                .loading(self.deletion_busy)
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.submit_delete_account(cx)
-                                                })),
-                                        ),
-                                ),
+                                .child(self.render_deletion_actions(ready, cx)),
                         )
                     }),
             )

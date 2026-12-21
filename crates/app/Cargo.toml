@@ -33,7 +33,7 @@ refmd-markdown = { path = "../markdown", default-features = false }
 base64ct.workspace = true
 # Theme packages: ZIP entries stored or deflated, checked by CRC-32, and
 # recorded by their SHA-384 hash (src/shared/theme_package.rs).
-crc32fast = "1.5.6"
+crc32fast.workspace = true
 miniz_oxide.workspace = true
 sha2.workspace = true
 # The records of installed plugins and the addresses they come from
@@ -45,22 +45,22 @@ url.workspace = true
 cssparser = { version = "0.38.0", default-features = false }
 # Fonts of themes are read in full and written out again before any text
 # system sees them (src/shared/theme_fonts.rs).
-allsorts = { version = "0.17.0", default-features = false, features = ["flate2_rust"] }
+allsorts = { workspace = true, features = ["flate2_rust"] }
 # Publishing (src/shared/publish.rs): fenced blocks found as the preview
 # finds them, and drawings rasterized to PNG; GPUI already links both.
 markdown = "1.0.0"
-resvg = { version = "0.51.0", default-features = false, features = ["text"] }
-usvg = { version = "0.51.0", default-features = false, features = ["text", "fontdb"] }
+resvg = { workspace = true, features = ["text"] }
+usvg = { workspace = true, features = ["text", "fontdb"] }
 serde_json.workspace = true
 # Plugin views (src/shared/plugins/markup.rs): templates filled as Jinja
 # fills them, with a budget, and read as browsers read HTML.
 minijinja = { version = "3.1.0", default-features = false, features = ["builtins", "fuel", "json", "macros", "multi_template", "serde", "urlencode", "std_collections"] }
 html5ever = "0.40.1"
 markup5ever_rcdom = "0.40.1"
-regex = "1.13.2"
+regex.workspace = true
 # Syntax highlighting for line-native code blocks in RenderedEditor (same
 # crates and features GPUI Kit already links).
-syntect = { version = "5.3.0", default-features = false, features = ["parsing", "default-syntaxes", "regex-fancy"] }
+syntect = { workspace = true, features = ["parsing", "default-syntaxes", "regex-fancy"] }
 two-face = { version = "0.5.3", default-features = false, features = ["syntect-fancy"] }
 
 # The desktop client: sessions, local storage, synchronization, and the
@@ -72,16 +72,16 @@ refmd-engine = { path = "../engine", features = ["platform-keys"] }
 # on-demand `git-transport-worker` instead so `app.wasm` adds 0 KB.
 refmd-git-transport = { path = "../git-transport", default-features = false }
 # Local times in plugin views (src/shared/plugins/template.rs).
-jiff = "1.1.0"
+jiff.workspace = true
 sys-locale = "0.3.2"
-zeroize = "1.9.2"
+zeroize.workspace = true
 # Optional Neovim mode: runs the pinned nvim-wasm WASI binary on desktop.
-wasmtime = { version = "51.0.2", default-features = false, features = ["cache", "cranelift", "gc", "gc-drc", "parallel-compilation", "runtime", "std"] }
+wasmtime = { workspace = true, features = ["cache", "cranelift", "gc", "gc-drc", "parallel-compilation", "runtime", "std"] }
 wasmtime-wasi = { version = "51.0.2", default-features = false, features = ["p1"] }
 tokio = { workspace = true, features = ["io-util", "sync", "time"] }
 bytes = "1"
-flate2 = "1.1.11"
-tar = "0.4"
+flate2.workspace = true
+tar.workspace = true
 
 [dev-dependencies]
 gpui-kit = { version = "1.0.0", default-features = false, features = ["gpui-fast", "test-support"] }
@@ -95,7 +95,7 @@ embed-resource = "3.0.12"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 refmd-engine = { path = "../engine", features = ["platform-keys", "test-support"] }
-tempfile = "3.23.0"
+tempfile.workspace = true
 
 # The web client's user interface; its engine runs in a worker.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
@@ -103,7 +103,7 @@ js-sys.workspace = true
 refmd-web-api = { path = "../web-api" }
 # Turns the text of plugins' drawings into outlines with the fonts the page
 # loaded (src/web/fonts.rs); GPUI already links it.
-usvg = { version = "0.51.0", default-features = false, features = ["text", "fontdb", "writer"] }
+usvg = { workspace = true, features = ["text", "fontdb", "writer"] }
 wasm-bindgen.workspace = true
 wasm-bindgen-futures.workspace = true
 web-sys = { workspace = true, features = [

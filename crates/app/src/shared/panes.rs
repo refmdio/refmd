@@ -48,6 +48,14 @@ const TAB_GROUP: &str = "pane-tab";
 /// The height of a tab's header with its commands, in rem.
 pub(crate) const VIEW_HEADER: f32 = 2.375;
 
+struct TabItemContext<'a> {
+    active: usize,
+    count: usize,
+    empty: bool,
+    drop: Option<DropTarget>,
+    bar_chain: &'a [PartName],
+}
+
 impl<B: Hooks> Workbench<B> {
     pub(crate) fn render_pane(
         &self,
@@ -279,6 +287,235 @@ impl<B: Hooks> Workbench<B> {
         }
     }
 
+    fn render_tab_item(
+        &self,
+        id: PaneId,
+        index: usize,
+        title: &str,
+        pane_tabs: &[Tab],
+        tab_ctx: &TabItemContext<'_>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        let selected = index == tab_ctx.active;
+        // Where a dragged tab or document would go: a line before this
+        // tab, or after the last.
+        let insert_before = tab_ctx.drop
+            == Some(DropTarget::Tabs {
+                pane: id,
+                position: index,
+            });
+        let insert_after = index + 1 == tab_ctx.count
+            && tab_ctx.drop
+                == Some(DropTarget::Tabs {
+                    pane: id,
+                    position: tab_ctx.count,
+                });
+        let insertion = |left: bool| {
+            div()
+                .absolute()
+                .when(left, |this| this.left(px(-1.)))
+                .when(!left, |this| this.right(px(-1.)))
+                .top(px(6.))
+                .bottom(px(4.))
+                .w(px(2.))
+                .rounded_full()
+                .bg(theme.primary)
+        };
+        // A short line between two tabs neither of which is shown.
+        let separated = !selected && index + 1 < tab_ctx.count && index + 1 != tab_ctx.active;
+        let is_scratch = pane_tabs.get(index).is_some_and(Tab::is_scratch);
+        let decoration = pane_tabs
+            .get(index)
+            .and_then(|tab| tab.document())
+            .filter(|(ws, _)| !super::scratch::is_scratch_workspace(*ws))
+            .and_then(|(ws, res)| self.tree_decoration(ws, res))
+            .cloned();
+        let tab_color = decoration
+            .as_ref()
+            .and_then(|dec| dec.color.as_ref())
+            .map(|color| color.resolve(cx));
+        let tab_icon = decoration.as_ref().and_then(|dec| dec.icon.clone());
+        let tab_badge = decoration.and_then(|dec| dec.badge);
+        let label: SharedString = title.to_owned().into();
+        let part = PartName::new("tab").state(States::SELECTED, selected);
+        let empty = tab_ctx.empty;
+        let count = tab_ctx.count;
+        let close = Button::new(ElementId::NamedInteger(
+            format!("close-tab-{}", id.0).into(),
+            index as u64,
+        ))
+        .ghost()
+        .small()
+        .icon(IconName::Close)
+        .tooltip(tr_with("tabs.close_named", &[("title", title)]))
+        .accessibility_label(tr_with("tabs.close_named", &[("title", title)]))
+        // Other tabs show theirs while the pointer is over them; the
+        // keyboard closes the shown tab.
+        .when(!selected, |this| {
+            this.tab_stop(false)
+                .invisible()
+                .group_hover(TAB_GROUP, |style| style.visible())
+        })
+        .on_click(cx.listener(move |this, _, window, cx| {
+            cx.stop_propagation();
+            this.request_close_tab(id, index, window, cx)
+        }));
+        let tab = div()
+            .id(ElementId::NamedInteger(
+                format!("tab-{}", id.0).into(),
+                index as u64,
+            ))
+            .role(Role::Tab)
+            .aria_label(label.clone())
+            .aria_selected(selected)
+            .test_support()
+            .group(TAB_GROUP)
+            .flex()
+            .items_center()
+            .gap_1()
+            .relative()
+            .h(rems(TAB_HEIGHT))
+            .w(rems(TAB_WIDTH))
+            .min_w(rems(3.))
+            .flex_shrink(1.)
+            .pl_2p5()
+            .pr_1()
+            .rounded_t(rems(0.625))
+            .text_size(rems(0.8125))
+            .when(selected, |this| {
+                this.text_color(theme.foreground)
+                    .child(tab_shape(theme.background, theme.border))
+            })
+            .when(!selected, |this| {
+                this.text_color(theme.muted_foreground)
+                    .hover(|this| this.bg(theme.secondary_hover))
+            })
+            .when(separated, |this| {
+                this.child(
+                    div()
+                        .absolute()
+                        .right_0()
+                        .top(px(8.))
+                        .w(px(1.))
+                        .h(px(15.))
+                        .bg(theme.border),
+                )
+            })
+            .themed(&within(tab_ctx.bar_chain, part), cx)
+            .when_some(tab_icon, |this, icon| {
+                this.child(
+                    div()
+                        .flex_none()
+                        .when_some(tab_color, |this, color| this.text_color(color))
+                        .child(icon.icon().xsmall()),
+                )
+            })
+            .when(is_scratch, |this| {
+                this.child(
+                    div()
+                        .flex_none()
+                        .text_color(theme.muted_foreground)
+                        .child(Icon::new(Lucide::StickyNote).xsmall()),
+                )
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .when(is_scratch, |this| this.italic())
+                    .when_some(tab_color, |this, color| this.text_color(color))
+                    .child(label.clone()),
+            )
+            .when_some(tab_badge, |this, badge| {
+                this.child(
+                    div()
+                        .flex_none()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(badge),
+                )
+            })
+            .when(!empty, |this| this.child(close))
+            .when(insert_before, |this| this.child(insertion(true)))
+            .when(insert_after, |this| this.child(insertion(false)))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                if !empty {
+                    this.activate_tab(id, index, window, cx)
+                }
+            }))
+            .when(!empty, |this| {
+                this.on_drag(
+                    DraggedTab {
+                        pane: id,
+                        index,
+                        title: label.clone(),
+                    },
+                    |dragged, _, _, cx| DragChip::new(dragged.title.clone(), false, cx),
+                )
+            })
+            .on_drag_move(
+                cx.listener(move |this, event: &DragMoveEvent<DraggedTab>, _, cx| {
+                    this.hover_tab(id, index, event.bounds, event.event.position, cx)
+                }),
+            )
+            .on_drag_move(
+                cx.listener(move |this, event: &DragMoveEvent<DraggedItem>, _, cx| {
+                    this.hover_tab(id, index, event.bounds, event.event.position, cx)
+                }),
+            )
+            .on_drop(cx.listener(|this, dragged: &DraggedTab, window, cx| {
+                this.drop_tab(dragged, window, cx)
+            }))
+            .on_drop(cx.listener(|this, dragged: &DraggedItem, window, cx| {
+                this.drop_item(dragged, window, cx)
+            }));
+        if empty {
+            return tab.into_any_element();
+        }
+        let workbench = cx.entity().downgrade();
+        tab.context_menu(move |menu, _, cx| {
+            Workbench::<B>::tab_menu(&workbench, id, index, count, menu, cx)
+        })
+        .into_any_element()
+    }
+
+    fn render_tab_list_button(
+        &self,
+        id: PaneId,
+        titles: &[String],
+        active: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let this = cx.entity().downgrade();
+        let titles = titles.to_vec();
+        Button::new(ElementId::NamedInteger("tab-list".into(), u64::from(id.0)))
+            .ghost()
+            .small()
+            .icon(IconName::ChevronDown)
+            .tooltip(tr("tabs.list"))
+            .accessibility_label(tr("tabs.list"))
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |popup, _, _| {
+                let mut popup = popup;
+                for (index, title) in titles.iter().enumerate() {
+                    let this = this.clone();
+                    popup = popup.item(
+                        PopupMenuItem::new(title.clone())
+                            .checked(index == active)
+                            .on_click(move |_, window, cx| {
+                                this.update(cx, |this, cx| {
+                                    this.activate_tab(id, index, window, cx)
+                                })
+                                .ok();
+                            }),
+                    );
+                }
+                popup
+            })
+            .into_any_element()
+    }
+
     /// The tabs of a pane, like a browser's, with a new tab and the list of
     /// tabs after them; the sidebars' toggles sit in the outer corners.
     fn render_tab_header(
@@ -319,219 +556,20 @@ impl<B: Hooks> Workbench<B> {
         };
         let active = pane.active;
         let empty = pane.tabs.is_empty();
-        let count = titles.len();
-        let drop = self.drop_target();
-        let tabs = titles.iter().enumerate().map(|(index, title)| {
-            let selected = index == active;
-            // Where a dragged tab or document would go: a line before this
-            // tab, or after the last.
-            let insert_before = drop
-                == Some(DropTarget::Tabs {
-                    pane: id,
-                    position: index,
-                });
-            let insert_after = index + 1 == count
-                && drop
-                    == Some(DropTarget::Tabs {
-                        pane: id,
-                        position: count,
-                    });
-            let insertion = |left: bool| {
-                div()
-                    .absolute()
-                    .when(left, |this| this.left(px(-1.)))
-                    .when(!left, |this| this.right(px(-1.)))
-                    .top(px(6.))
-                    .bottom(px(4.))
-                    .w(px(2.))
-                    .rounded_full()
-                    .bg(theme.primary)
-            };
-            // A short line between two tabs neither of which is shown.
-            let separated = !selected && index + 1 < count && index + 1 != active;
-            let is_scratch = pane.tabs.get(index).is_some_and(Tab::is_scratch);
-            let decoration = pane
-                .tabs
-                .get(index)
-                .and_then(|tab| tab.document())
-                .filter(|(ws, _)| !super::scratch::is_scratch_workspace(*ws))
-                .and_then(|(ws, res)| self.tree_decoration(ws, res))
-                .cloned();
-            let tab_color = decoration
-                .as_ref()
-                .and_then(|dec| dec.color.as_ref())
-                .map(|color| color.resolve(cx));
-            let tab_icon = decoration.as_ref().and_then(|dec| dec.icon.clone());
-            let tab_badge = decoration.and_then(|dec| dec.badge);
-            let label: SharedString = title.clone().into();
-            let part = PartName::new("tab").state(States::SELECTED, selected);
-            let close = Button::new(ElementId::NamedInteger(
-                format!("close-tab-{}", id.0).into(),
-                index as u64,
-            ))
-            .ghost()
-            .small()
-            .icon(IconName::Close)
-            .tooltip(tr_with("tabs.close_named", &[("title", title)]))
-            .accessibility_label(tr_with("tabs.close_named", &[("title", title)]))
-            // Other tabs show theirs while the pointer is over them; the
-            // keyboard closes the shown tab.
-            .when(!selected, |this| {
-                this.tab_stop(false)
-                    .invisible()
-                    .group_hover(TAB_GROUP, |style| style.visible())
-            })
-            .on_click(cx.listener(move |this, _, window, cx| {
-                cx.stop_propagation();
-                this.request_close_tab(id, index, window, cx)
-            }));
-            let tab = div()
-                .id(ElementId::NamedInteger(
-                    format!("tab-{}", id.0).into(),
-                    index as u64,
-                ))
-                .role(Role::Tab)
-                .aria_label(label.clone())
-                .aria_selected(selected)
-                .test_support()
-                .group(TAB_GROUP)
-                .flex()
-                .items_center()
-                .gap_1()
-                .relative()
-                .h(rems(TAB_HEIGHT))
-                .w(rems(TAB_WIDTH))
-                .min_w(rems(3.))
-                .flex_shrink(1.)
-                .pl_2p5()
-                .pr_1()
-                .rounded_t(rems(0.625))
-                .text_size(rems(0.8125))
-                .when(selected, |this| {
-                    this.text_color(theme.foreground)
-                        .child(tab_shape(theme.background, theme.border))
-                })
-                .when(!selected, |this| {
-                    this.text_color(theme.muted_foreground)
-                        .hover(|this| this.bg(theme.secondary_hover))
-                })
-                .when(separated, |this| {
-                    this.child(
-                        div()
-                            .absolute()
-                            .right_0()
-                            .top(px(8.))
-                            .w(px(1.))
-                            .h(px(15.))
-                            .bg(theme.border),
-                    )
-                })
-                .themed(&within(&bar_chain, part), cx)
-                .when_some(tab_icon, |this, icon| {
-                    this.child(
-                        div()
-                            .flex_none()
-                            .when_some(tab_color, |this, color| this.text_color(color))
-                            .child(icon.icon().xsmall()),
-                    )
-                })
-                .when(is_scratch, |this| {
-                    this.child(
-                        div()
-                            .flex_none()
-                            .text_color(theme.muted_foreground)
-                            .child(Icon::new(Lucide::StickyNote).xsmall()),
-                    )
-                })
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .when(is_scratch, |this| this.italic())
-                        .when_some(tab_color, |this, color| this.text_color(color))
-                        .child(label.clone()),
-                )
-                .when_some(tab_badge, |this, badge| {
-                    this.child(
-                        div()
-                            .flex_none()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(badge),
-                    )
-                })
-                .when(!empty, |this| this.child(close))
-                .when(insert_before, |this| this.child(insertion(true)))
-                .when(insert_after, |this| this.child(insertion(false)))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    if !empty {
-                        this.activate_tab(id, index, window, cx)
-                    }
-                }))
-                .when(!empty, |this| {
-                    this.on_drag(
-                        DraggedTab {
-                            pane: id,
-                            index,
-                            title: label.clone(),
-                        },
-                        |dragged, _, _, cx| DragChip::new(dragged.title.clone(), false, cx),
-                    )
-                })
-                .on_drag_move(
-                    cx.listener(move |this, event: &DragMoveEvent<DraggedTab>, _, cx| {
-                        this.hover_tab(id, index, event.bounds, event.event.position, cx)
-                    }),
-                )
-                .on_drag_move(cx.listener(
-                    move |this, event: &DragMoveEvent<DraggedItem>, _, cx| {
-                        this.hover_tab(id, index, event.bounds, event.event.position, cx)
-                    },
-                ))
-                .on_drop(cx.listener(|this, dragged: &DraggedTab, window, cx| {
-                    this.drop_tab(dragged, window, cx)
-                }))
-                .on_drop(cx.listener(|this, dragged: &DraggedItem, window, cx| {
-                    this.drop_item(dragged, window, cx)
-                }));
-            if empty {
-                return tab.into_any_element();
-            }
-            let workbench = cx.entity().downgrade();
-            tab.context_menu(move |menu, _, cx| {
-                Workbench::<B>::tab_menu(&workbench, id, index, count, menu, cx)
-            })
-            .into_any_element()
-        });
         let real_count = pane.tabs.len();
-        let list = {
-            let this = cx.entity().downgrade();
-            let titles = titles.clone();
-            Button::new(ElementId::NamedInteger("tab-list".into(), u64::from(id.0)))
-                .ghost()
-                .small()
-                .icon(IconName::ChevronDown)
-                .tooltip(tr("tabs.list"))
-                .accessibility_label(tr("tabs.list"))
-                .dropdown_menu_with_anchor(Anchor::TopRight, move |popup, _, _| {
-                    let mut popup = popup;
-                    for (index, title) in titles.iter().enumerate() {
-                        let this = this.clone();
-                        popup = popup.item(
-                            PopupMenuItem::new(title.clone())
-                                .checked(index == active)
-                                .on_click(move |_, window, cx| {
-                                    this.update(cx, |this, cx| {
-                                        this.activate_tab(id, index, window, cx)
-                                    })
-                                    .ok();
-                                }),
-                        );
-                    }
-                    popup
-                })
+        let tab_ctx = TabItemContext {
+            active,
+            count: titles.len(),
+            empty,
+            drop: self.drop_target(),
+            bar_chain: &bar_chain,
         };
+        let tabs: Vec<AnyElement> = titles
+            .iter()
+            .enumerate()
+            .map(|(index, title)| self.render_tab_item(id, index, title, &pane.tabs, &tab_ctx, cx))
+            .collect();
+        let list = self.render_tab_list_button(id, &titles, active, cx);
         h_flex()
             .id(ElementId::NamedInteger(
                 "pane-header".into(),

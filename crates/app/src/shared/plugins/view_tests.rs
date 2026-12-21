@@ -14,7 +14,7 @@ use refmd_plugins::manifest::Manifest;
 use serde_json::{Value, json};
 
 use super::PluginView;
-use super::markup::element_by_id;
+use crate::shared::plugins::markup::element_by_id;
 use crate::shared::plugins::{PluginHost, PluginInfo, PluginReply};
 
 /// A plugin that records its requests and answers each with the answers

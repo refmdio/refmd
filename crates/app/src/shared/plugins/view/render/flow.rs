@@ -5,7 +5,7 @@ use gpui_kit::*;
 use serde_json::Value;
 
 use super::super::helpers::*;
-use super::super::{InteractiveStyles, PluginView, Step};
+use super::super::{InteractiveStyles, PluginView};
 use super::RenderCtx;
 use super::boxed::BoxSpec;
 use crate::shared::plugins::markup::{Element, Node};
@@ -14,9 +14,9 @@ use crate::shared::theme_values::Display as CssDisplay;
 
 /// Options controlling how [`PluginView::flow_in`] lays out child nodes.
 #[derive(Clone, Copy, Default)]
-pub(super) struct FlowOpts {
-    pub(super) items: bool,
-    pub(super) skip_summary: bool,
+pub(in super::super) struct FlowOpts {
+    pub(in super::super) items: bool,
+    pub(in super::super) skip_summary: bool,
 }
 
 /// Positional metadata for an element within its parent container.
@@ -28,72 +28,8 @@ pub(super) struct ElementPos {
 }
 
 impl PluginView {
-    /// Draws `nodes` as the content of a box: blocks one under the other,
-    /// and runs of text and inline elements as lines.
-    // Thin compatibility shim for callers outside `render/` (`view.rs`, `controls.rs`).
-    #[allow(clippy::too_many_arguments)]
-    pub(in super::super) fn flow_with(
-        &self,
-        nodes: &[Node],
-        steps: &mut Vec<Step>,
-        path: &mut Vec<usize>,
-        font: f32,
-        pre: bool,
-        scroll_ctx: Option<&ScrollHandle>,
-        cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
-        let mut rctx = RenderCtx::new(steps, path, font, pre, scroll_ctx);
-        self.flow_in(nodes, FlowOpts::default(), &mut rctx, cx)
-    }
-
-    /// Draws the body children of a `<details>` element (skipping `<summary>`)
-    /// without cloning nodes or shifting `path` child indices relative to
-    /// [`StructuralIndex`].
-    // Thin compatibility shim for `controls.rs`.
-    #[allow(clippy::too_many_arguments)]
-    pub(in super::super) fn flow_details_body(
-        &self,
-        nodes: &[Node],
-        steps: &mut Vec<Step>,
-        path: &mut Vec<usize>,
-        font: f32,
-        pre: bool,
-        scroll_ctx: Option<&ScrollHandle>,
-        cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
-        let mut rctx = RenderCtx::new(steps, path, font, pre, scroll_ctx);
-        let opts = FlowOpts {
-            items: false,
-            skip_summary: true,
-        };
-        self.flow_in(nodes, opts, &mut rctx, cx)
-    }
-
-    /// Draws `nodes` as the content of a box; in a flex container, each
-    /// element is an item of its own, as CSS lays them out.
-    // Thin compatibility shim for callers outside `render/` (`view.rs`, `controls.rs`).
-    #[allow(clippy::too_many_arguments)]
-    pub(in super::super) fn flow_as_with(
-        &self,
-        nodes: &[Node],
-        steps: &mut Vec<Step>,
-        path: &mut Vec<usize>,
-        font: f32,
-        pre: bool,
-        items: bool,
-        scroll_ctx: Option<&ScrollHandle>,
-        cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
-        let mut rctx = RenderCtx::new(steps, path, font, pre, scroll_ctx);
-        let opts = FlowOpts {
-            items,
-            skip_summary: false,
-        };
-        self.flow_in(nodes, opts, &mut rctx, cx)
-    }
-
     /// Draws `nodes` according to `opts` using the shared [`RenderCtx`].
-    pub(super) fn flow_in(
+    pub(in super::super) fn flow_in(
         &self,
         nodes: &[Node],
         opts: FlowOpts,
@@ -269,21 +205,20 @@ impl PluginView {
         let (hover, active) = self.interactive_refinements(rctx.steps, &style, parent_font, cx);
         let element_id = element_id_for(&self.id, element, rctx.path);
         let drawn = match element.tag.as_str() {
-            "button" => self.button(
-                element,
-                element_id,
-                InteractiveStyles {
-                    base: refinement,
-                    hover,
-                    active,
-                },
-                rctx.steps,
-                rctx.path,
-                font,
-                pre,
-                scroll_ctx,
-                cx,
-            ),
+            "button" => {
+                let mut child_ctx = rctx.child(font, pre, scroll_ctx);
+                self.button(
+                    element,
+                    element_id,
+                    InteractiveStyles {
+                        base: refinement,
+                        hover,
+                        active,
+                    },
+                    &mut child_ctx,
+                    cx,
+                )
+            }
             "input" => self.input(element, refinement, cx),
             "textarea" => self.textarea(element, refinement, cx),
             "select" => self.select(element, element_id, refinement, cx),
@@ -293,14 +228,16 @@ impl PluginView {
             "refmd-markdown" => {
                 self.markdown(element, element_id, refinement, rctx.steps, font, cx)
             }
-            "refmd-list" => self.list(
-                element, element_id, refinement, rctx.steps, rctx.path, font, pre, cx,
-            ),
+            "refmd-list" => {
+                let child_ctx = rctx.child(font, pre, None);
+                self.list(element, element_id, refinement, &child_ctx, cx)
+            }
             "refmd-timer" | "refmd-clock" => self.clock(element, refinement),
             "refmd-menu" => div().into_any_element(),
-            "details" => self.details(
-                element, element_id, refinement, rctx.steps, rctx.path, font, pre, scroll_ctx, cx,
-            ),
+            "details" => {
+                let mut child_ctx = rctx.child(font, pre, scroll_ctx);
+                self.details(element, element_id, refinement, &mut child_ctx, cx)
+            }
             "hr" => {
                 let mut rule = div().w_full();
                 rule.style().refine(&refinement);

@@ -10,19 +10,20 @@ mod styles;
 use gpui_kit::ScrollHandle;
 
 use super::Step;
+pub(super) use flow::FlowOpts;
 
 /// Mutable traversal and inherited formatting context threaded through
 /// [`PluginView`] rendering helpers.
-struct RenderCtx<'a> {
-    steps: &'a mut Vec<Step>,
-    path: &'a mut Vec<usize>,
-    font: f32,
-    pre: bool,
-    scroll_ctx: Option<&'a ScrollHandle>,
+pub(super) struct RenderCtx<'a> {
+    pub(super) steps: &'a mut Vec<Step>,
+    pub(super) path: &'a mut Vec<usize>,
+    pub(super) font: f32,
+    pub(super) pre: bool,
+    pub(super) scroll_ctx: Option<&'a ScrollHandle>,
 }
 
 impl<'a> RenderCtx<'a> {
-    fn new(
+    pub(super) fn new(
         steps: &'a mut Vec<Step>,
         path: &'a mut Vec<usize>,
         font: f32,
@@ -38,7 +39,7 @@ impl<'a> RenderCtx<'a> {
         }
     }
 
-    fn child<'b>(
+    pub(super) fn child<'b>(
         &'b mut self,
         font: f32,
         pre: bool,

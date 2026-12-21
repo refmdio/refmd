@@ -171,10 +171,12 @@ impl<B: Hooks> Render for Workbench<B> {
         }
         element.child(self.render_mobile_shell(
             main,
-            visible.size.width,
-            inset_top,
-            inset_bottom,
-            keyboard_open,
+            mobile::MobileShellViewport {
+                width: visible.size.width,
+                inset_top,
+                inset_bottom,
+                keyboard_open,
+            },
             window,
             cx,
         ))

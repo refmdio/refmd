@@ -254,14 +254,41 @@ const ROW_TOUCH: f32 = 2.625;
 const TEXT_INSET_TOUCH: f32 = 2.25;
 const LEVEL_TOUCH: f32 = 1.25;
 
-impl RenderOnce for KeyboardTree {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let state = self.state.read(cx);
-        // The row the keyboard is on is outlined while the keyboard moves
-        // through the tree, not after a click.
-        let focused = state.focus.contains_focused(window, cx) && window.last_input_was_keyboard();
-        let open = state.open.clone();
-        let cursor = state
+struct TreeMetrics {
+    touch: bool,
+    row_height: f32,
+    text_inset: f32,
+    level_step: f32,
+    guide_offset: f32,
+    font_size: Rems,
+    row_radius: Rems,
+}
+
+impl TreeMetrics {
+    fn for_touch(touch: bool) -> Self {
+        Self {
+            touch,
+            row_height: if touch { ROW_TOUCH } else { ROW },
+            text_inset: if touch { TEXT_INSET_TOUCH } else { TEXT_INSET },
+            level_step: if touch { LEVEL_TOUCH } else { LEVEL },
+            guide_offset: if touch { 1.0 } else { 0.75 },
+            font_size: if touch { rems(0.9375) } else { rems(0.8125) },
+            row_radius: if touch { rems(0.625) } else { rems(0.5) },
+        }
+    }
+}
+
+struct RowRenderContext<'a> {
+    focused: bool,
+    cursor: Option<ItemId>,
+    open: &'a BTreeSet<ItemId>,
+    metrics: &'a TreeMetrics,
+    count: usize,
+}
+
+impl KeyboardTree {
+    fn resolve_cursor(&self, state: &TreeState) -> Option<ItemId> {
+        state
             .cursor
             .filter(|cursor| self.rows.iter().any(|row| row.id == *cursor))
             .or_else(|| {
@@ -270,62 +297,343 @@ impl RenderOnce for KeyboardTree {
                     .find(|row| row.selected)
                     .or(self.rows.first())
                     .map(|row| row.id)
+            })
+    }
+
+    fn build_key_handler(
+        &self,
+        rows: Rc<Vec<TreeRow>>,
+        open: BTreeSet<ItemId>,
+        cursor: Option<ItemId>,
+        typing: bool,
+    ) -> impl Fn(&KeyDownEvent, &mut Window, &mut App) + 'static {
+        let state = self.state.clone();
+        let activate = self.open.clone();
+        move |event: &KeyDownEvent, window: &mut Window, cx: &mut App| {
+            let keystroke = &event.keystroke;
+            let modifiers = &keystroke.modifiers;
+            if typing {
+                return;
+            }
+            if modifiers.control || modifiers.alt || modifiers.platform || modifiers.shift {
+                return;
+            }
+            let current = state.read(cx).cursor.or(cursor);
+            let Some(step) = key_move(&keystroke.key, &rows, &open, current) else {
+                return;
+            };
+            cx.stop_propagation();
+            match step {
+                Move::To(id) => state.update(cx, |state, cx| {
+                    state.cursor = Some(id);
+                    cx.notify();
+                }),
+                Move::Open(id) => state.update(cx, |state, cx| {
+                    state.open.insert(id);
+                    cx.notify();
+                }),
+                Move::Close(id) => state.update(cx, |state, cx| {
+                    state.open.remove(&id);
+                    cx.notify();
+                }),
+                Move::Activate(id) => {
+                    state.update(cx, |state, _| state.cursor = Some(id));
+                    activate(id, window, cx);
+                }
+            }
+        }
+    }
+
+    fn render_row_toggle(
+        &self,
+        id: ItemId,
+        open_row: bool,
+        touch: bool,
+        cx: &App,
+    ) -> Stateful<Div> {
+        let toggle_state = self.state.clone();
+        let icon_name = if open_row {
+            IconName::ChevronDown
+        } else {
+            IconName::ChevronRight
+        };
+        let icon = if touch {
+            Icon::new(icon_name).with_size(px(18.))
+        } else {
+            Icon::new(icon_name).xsmall()
+        };
+        div()
+            .id("toggle")
+            .absolute()
+            .when(touch, |this| this.left(px(4.)).w(px(32.)).justify_center())
+            .when(!touch, |this| this.left(rems(0.25)))
+            .top_0()
+            .bottom_0()
+            .flex()
+            .items_center()
+            .text_color(cx.theme().muted_foreground)
+            .child(icon)
+            .on_click(move |_, _, cx| {
+                cx.stop_propagation();
+                toggle_state.update(cx, |state, cx| {
+                    if !state.open.remove(&id) {
+                        state.open.insert(id);
+                    }
+                    cx.notify();
+                });
+            })
+    }
+
+    fn render_row_content(
+        &self,
+        row: &TreeRow,
+        index: usize,
+        field: Option<Entity<InputState>>,
+        editing: bool,
+        touch: bool,
+        cx: &App,
+    ) -> Div {
+        let id = row.id;
+        let muted = cx.theme().muted_foreground;
+        div()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .items_center()
+            .gap_1p5()
+            .justify_between()
+            .overflow_x_hidden()
+            .when_some(row.icon.clone(), |this, icon| {
+                this.child(
+                    div()
+                        .flex_none()
+                        .when_some(row.color.clone(), |this, color| {
+                            this.text_color(color.resolve(cx))
+                        })
+                        .child(icon.icon().xsmall()),
+                )
+            })
+            .map(|this| match field {
+                Some(input) => {
+                    let cancel = self.cancel.clone();
+                    this.child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            // Escape keeps the old name.
+                            .capture_key_down(move |event, window, cx| {
+                                if event.keystroke.key == "escape"
+                                    && let Some(cancel) = &cancel
+                                {
+                                    cx.stop_propagation();
+                                    cancel(id, window, cx);
+                                }
+                            })
+                            .child(Input::new(&input).xsmall()),
+                    )
+                }
+                None => this.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .when_some(row.color.clone(), |this, color| {
+                            this.text_color(color.resolve(cx))
+                        })
+                        .child(row.title.clone()),
+                ),
+            })
+            .when_some(row.detail.clone(), |this, detail| {
+                this.child(div().flex_none().text_xs().text_color(muted).child(detail))
+            })
+            .when_some(
+                (touch && !editing).then(|| self.menu.clone()).flatten(),
+                |this, row_menu| {
+                    this.child(
+                        div()
+                            .flex_none()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .child(
+                                Button::new(ElementId::NamedInteger(
+                                    "tree-row-menu".into(),
+                                    index as u64,
+                                ))
+                                .ghost()
+                                .rounded_full()
+                                .w(px(32.))
+                                .h(px(32.))
+                                .p_0()
+                                .icon(IconName::EllipsisVertical)
+                                .accessibility_label(crate::i18n::tr("tabs.document_menu"))
+                                .dropdown_menu(
+                                    move |menu, window, cx| row_menu(id, menu, window, cx),
+                                ),
+                            ),
+                    )
+                },
+            )
+    }
+
+    fn render_row(
+        &self,
+        row: TreeRow,
+        index: usize,
+        position: usize,
+        depth: usize,
+        row_ctx: &RowRenderContext<'_>,
+        cx: &App,
+    ) -> Div {
+        let id = row.id;
+        let field = self
+            .renaming
+            .as_ref()
+            .filter(|(renamed, _)| *renamed == id)
+            .map(|(_, input)| input.clone());
+        let editing = field.is_some();
+        let on_cursor = row_ctx.cursor == Some(id);
+        let open_row = row_ctx.open.contains(&id);
+        // Every folder has its chevron, an empty one too.
+        let expandable = row.folder;
+        let metrics = row_ctx.metrics;
+        let theme = cx.theme().clone();
+        let (state, activate, pointed) =
+            (self.state.clone(), self.open.clone(), self.state.clone());
+        let key = u64::from_be_bytes(id.0[..8].try_into().unwrap_or([0; 8]));
+        // The folders a row is in each draw a guide down the side of their rows.
+        let guides = (0..depth).map(|level| {
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(rems(
+                    metrics.guide_offset + metrics.level_step * level as f32,
+                ))
+                .w_px()
+                .bg(theme.border)
+        });
+        let content = self.render_row_content(&row, index, field, editing, metrics.touch, cx);
+        let row_element = div()
+            .id(ElementId::NamedInteger("tree-row".into(), key))
+            .role(Role::TreeItem)
+            .aria_label(row.title.clone())
+            .aria_selected(row.selected)
+            .aria_level(depth + 1)
+            .aria_position_in_set(position + 1)
+            .aria_size_of_set(row_ctx.count)
+            .when(expandable, |this| this.aria_expanded(open_row))
+            .when(on_cursor, |this| this.aria_active_descendant())
+            .test_support()
+            .relative()
+            .flex()
+            .items_center()
+            .h(rems(metrics.row_height))
+            .ml(rems(metrics.level_step * depth as f32))
+            .pl(rems(metrics.text_inset))
+            .when(metrics.touch, |this| this.pr_3())
+            .when(!metrics.touch, |this| this.pr_2())
+            .rounded(metrics.row_radius)
+            .text_size(metrics.font_size)
+            .border_1()
+            .border_color(transparent_black())
+            .when(!row.selected, |this| {
+                this.text_color(theme.sidebar_foreground.opacity(0.85))
+                    .hover(|this| {
+                        this.bg(theme.sidebar_accent.opacity(0.7))
+                            .text_color(theme.sidebar_accent_foreground)
+                    })
+            })
+            .when(row.selected, |this| {
+                this.bg(theme.tokens.sidebar_accent)
+                    .text_color(theme.sidebar_accent_foreground)
+            })
+            // Where the keyboard is, while the tree has focus.
+            .when(row_ctx.focused && on_cursor, |this| {
+                this.border_color(theme.ring)
+            })
+            .when_some(row.theme.clone(), |this, chain| this.themed(&chain, cx))
+            .when(expandable, |this| {
+                this.child(self.render_row_toggle(id, open_row, metrics.touch, cx))
+            })
+            .child(content)
+            // Dragged into a pane it opens there; onto a folder it moves into it.
+            .when(!editing, |this| {
+                this.on_drag(
+                    DraggedItem {
+                        resource: id,
+                        title: row.title.clone(),
+                        folder: row.folder,
+                    },
+                    |dragged, _, _, cx| DragChip::new(dragged.title.clone(), dragged.folder, cx),
+                )
+            })
+            .when_some(self.on_move.clone(), |this, on_move| {
+                let into = if row.folder { Some(id) } else { row.parent };
+                let accent = theme.sidebar_accent;
+                this.drag_over::<DraggedItem>(move |style, dragged, _, _| {
+                    if dragged.resource == id || !row.folder {
+                        style
+                    } else {
+                        style.bg(accent)
+                    }
+                })
+                .on_drop(move |dragged: &DraggedItem, window, cx| {
+                    cx.stop_propagation();
+                    if dragged.resource != id {
+                        on_move(dragged.resource, into, window, cx);
+                    }
+                })
+            })
+            .when_some(self.on_import.clone(), |this, on_import| {
+                let into = if row.folder { Some(id) } else { row.parent };
+                let accent = theme.sidebar_accent;
+                let folder = row.folder;
+                this.drag_over::<ExternalPaths>(
+                    move |style, _, _, _| {
+                        if folder { style.bg(accent) } else { style }
+                    },
+                )
+                .on_drop(move |paths: &ExternalPaths, window, cx| {
+                    cx.stop_propagation();
+                    on_import(paths.paths().to_vec(), into, window, cx);
+                })
+            })
+            .on_mouse_down(MouseButton::Right, move |_, _, cx| {
+                pointed.update(cx, |state, cx| {
+                    state.cursor = Some(id);
+                    cx.notify();
+                });
+            })
+            .on_click(move |_, window, cx| {
+                if editing {
+                    return;
+                }
+                state.update(cx, |state, _| state.cursor = Some(id));
+                activate(id, window, cx);
             });
+        div()
+            .relative()
+            .w_full()
+            .pb(rems(GAP))
+            .children(guides)
+            .child(row_element)
+    }
+}
+
+impl RenderOnce for KeyboardTree {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let state = self.state.read(cx);
+        // The row the keyboard is on is outlined while the keyboard moves
+        // through the tree, not after a click.
+        let focused = state.focus.contains_focused(window, cx) && window.last_input_was_keyboard();
+        let open = state.open.clone();
+        let cursor = self.resolve_cursor(state);
         let focus = state.focus.clone();
         let visible = shown(&self.rows, &open);
         let count = visible.len();
-        let rows = Rc::new(self.rows);
-        let renaming = self.renaming.clone();
-        let typing = renaming.is_some();
-        let keys = {
-            let (rows, open, state, activate) = (
-                rows.clone(),
-                open.clone(),
-                self.state.clone(),
-                self.open.clone(),
-            );
-            move |event: &KeyDownEvent, window: &mut Window, cx: &mut App| {
-                let keystroke = &event.keystroke;
-                let modifiers = &keystroke.modifiers;
-                if typing {
-                    return;
-                }
-                if modifiers.control || modifiers.alt || modifiers.platform || modifiers.shift {
-                    return;
-                }
-                let current = state.read(cx).cursor.or(cursor);
-                let Some(step) = key_move(&keystroke.key, &rows, &open, current) else {
-                    return;
-                };
-                cx.stop_propagation();
-                match step {
-                    Move::To(id) => state.update(cx, |state, cx| {
-                        state.cursor = Some(id);
-                        cx.notify();
-                    }),
-                    Move::Open(id) => state.update(cx, |state, cx| {
-                        state.open.insert(id);
-                        cx.notify();
-                    }),
-                    Move::Close(id) => state.update(cx, |state, cx| {
-                        state.open.remove(&id);
-                        cx.notify();
-                    }),
-                    Move::Activate(id) => {
-                        state.update(cx, |state, _| state.cursor = Some(id));
-                        activate(id, window, cx);
-                    }
-                }
-            }
-        };
-        let theme = cx.theme().clone();
-        let touch = self.touch;
-        let row_height = if touch { ROW_TOUCH } else { ROW };
-        let text_inset = if touch { TEXT_INSET_TOUCH } else { TEXT_INSET };
-        let level_step = if touch { LEVEL_TOUCH } else { LEVEL };
-        let guide_offset = if touch { 1.0 } else { 0.75 };
-        let font_size = if touch { rems(0.9375) } else { rems(0.8125) };
-        let row_radius = if touch { rems(0.625) } else { rems(0.5) };
+        let rows = Rc::new(self.rows.clone());
+        let typing = self.renaming.is_some();
+        let keys = self.build_key_handler(rows.clone(), open.clone(), cursor, typing);
+        let metrics = TreeMetrics::for_touch(self.touch);
         // The menu of the row the keyboard's cursor is on, which a secondary
         // click on a row moves to it first; Shift+F10 opens it while the
         // tree has focus.
@@ -339,6 +647,13 @@ impl RenderOnce for KeyboardTree {
                     }
                 }
             });
+        let row_ctx = RowRenderContext {
+            focused,
+            cursor,
+            open: &open,
+            metrics: &metrics,
+            count,
+        };
         let tree = div()
             .id(self.id.clone())
             .role(Role::Tree)
@@ -354,267 +669,7 @@ impl RenderOnce for KeyboardTree {
                     .into_iter()
                     .enumerate()
                     .map(|(position, (index, depth))| {
-                        let row = rows[index].clone();
-                        let id = row.id;
-                        let field = renaming
-                            .as_ref()
-                            .filter(|(renamed, _)| *renamed == id)
-                            .map(|(_, input)| input.clone());
-                        let editing = field.is_some();
-                        let on_cursor = cursor == Some(id);
-                        let open_row = open.contains(&id);
-                        // Every folder has its chevron, an empty one too.
-                        let expandable = row.folder;
-                        let (state, activate, toggle_state, pointed) = (
-                            self.state.clone(),
-                            self.open.clone(),
-                            self.state.clone(),
-                            self.state.clone(),
-                        );
-                        let key = u64::from_be_bytes(id.0[..8].try_into().unwrap_or([0; 8]));
-                        // The folders a row is in each draw a guide down the
-                        // side of their rows.
-                        let guides = (0..depth).map(|level| {
-                            div()
-                                .absolute()
-                                .top_0()
-                                .bottom_0()
-                                .left(rems(guide_offset + level_step * level as f32))
-                                .w_px()
-                                .bg(theme.border)
-                        });
-                        let row_element = div()
-                            .id(ElementId::NamedInteger("tree-row".into(), key))
-                            .role(Role::TreeItem)
-                            .aria_label(row.title.clone())
-                            .aria_selected(row.selected)
-                            .aria_level(depth + 1)
-                            .aria_position_in_set(position + 1)
-                            .aria_size_of_set(count)
-                            .when(expandable, |this| this.aria_expanded(open_row))
-                            .when(on_cursor, |this| this.aria_active_descendant())
-                            .test_support()
-                            .relative()
-                            .flex()
-                            .items_center()
-                            .h(rems(row_height))
-                            .ml(rems(level_step * depth as f32))
-                            .pl(rems(text_inset))
-                            .when(touch, |this| this.pr_3())
-                            .when(!touch, |this| this.pr_2())
-                            .rounded(row_radius)
-                            .text_size(font_size)
-                            .border_1()
-                            .border_color(transparent_black())
-                            .when(!row.selected, |this| {
-                                this.text_color(theme.sidebar_foreground.opacity(0.85))
-                                    .hover(|this| {
-                                        this.bg(theme.sidebar_accent.opacity(0.7))
-                                            .text_color(theme.sidebar_accent_foreground)
-                                    })
-                            })
-                            .when(row.selected, |this| {
-                                this.bg(theme.tokens.sidebar_accent)
-                                    .text_color(theme.sidebar_accent_foreground)
-                            })
-                            // Where the keyboard is, while the tree has focus.
-                            .when(focused && on_cursor, |this| this.border_color(theme.ring))
-                            .when_some(row.theme.clone(), |this, chain| this.themed(&chain, cx))
-                            .when(expandable, |this| {
-                                this.child(
-                                    div()
-                                        .id("toggle")
-                                        .absolute()
-                                        .when(touch, |this| {
-                                            this.left(px(4.)).w(px(32.)).justify_center()
-                                        })
-                                        .when(!touch, |this| this.left(rems(0.25)))
-                                        .top_0()
-                                        .bottom_0()
-                                        .flex()
-                                        .items_center()
-                                        .text_color(theme.muted_foreground)
-                                        .child(if touch {
-                                            Icon::new(if open_row {
-                                                IconName::ChevronDown
-                                            } else {
-                                                IconName::ChevronRight
-                                            })
-                                            .with_size(px(18.))
-                                        } else {
-                                            Icon::new(if open_row {
-                                                IconName::ChevronDown
-                                            } else {
-                                                IconName::ChevronRight
-                                            })
-                                            .xsmall()
-                                        })
-                                        .on_click(move |_, _, cx| {
-                                            cx.stop_propagation();
-                                            toggle_state.update(cx, |state, cx| {
-                                                if !state.open.remove(&id) {
-                                                    state.open.insert(id);
-                                                }
-                                                cx.notify();
-                                            });
-                                        }),
-                                )
-                            })
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .items_center()
-                                    .gap_1p5()
-                                    .justify_between()
-                                    .overflow_x_hidden()
-                                    .when_some(row.icon.clone(), |this, icon| {
-                                        this.child(
-                                            div()
-                                                .flex_none()
-                                                .when_some(row.color.clone(), |this, color| {
-                                                    this.text_color(color.resolve(cx))
-                                                })
-                                                .child(icon.icon().xsmall()),
-                                        )
-                                    })
-                                    .map(|this| match field {
-                                        Some(input) => {
-                                            let cancel = self.cancel.clone();
-                                            this.child(
-                                                div()
-                                                    .flex_1()
-                                                    .min_w_0()
-                                                    // Escape keeps the old name.
-                                                    .capture_key_down(move |event, window, cx| {
-                                                        if event.keystroke.key == "escape"
-                                                            && let Some(cancel) = &cancel
-                                                        {
-                                                            cx.stop_propagation();
-                                                            cancel(id, window, cx);
-                                                        }
-                                                    })
-                                                    .child(Input::new(&input).xsmall()),
-                                            )
-                                        }
-                                        None => this.child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .truncate()
-                                                .when_some(row.color.clone(), |this, color| {
-                                                    this.text_color(color.resolve(cx))
-                                                })
-                                                .child(row.title.clone()),
-                                        ),
-                                    })
-                                    .when_some(row.detail.clone(), |this, detail| {
-                                        this.child(
-                                            div()
-                                                .flex_none()
-                                                .text_xs()
-                                                .text_color(theme.muted_foreground)
-                                                .child(detail),
-                                        )
-                                    })
-                                    .when_some(
-                                        (touch && !editing).then(|| self.menu.clone()).flatten(),
-                                        |this, row_menu| {
-                                            this.child(
-                                                div()
-                                                    .flex_none()
-                                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                                        cx.stop_propagation()
-                                                    })
-                                                    .child(
-                                                        Button::new(ElementId::NamedInteger(
-                                                            "tree-row-menu".into(),
-                                                            index as u64,
-                                                        ))
-                                                        .ghost()
-                                                        .rounded_full()
-                                                        .w(px(32.))
-                                                        .h(px(32.))
-                                                        .p_0()
-                                                        .icon(IconName::EllipsisVertical)
-                                                        .accessibility_label(crate::i18n::tr(
-                                                            "tabs.document_menu",
-                                                        ))
-                                                        .dropdown_menu(move |menu, window, cx| {
-                                                            row_menu(id, menu, window, cx)
-                                                        }),
-                                                    ),
-                                            )
-                                        },
-                                    ),
-                            )
-                            // Dragged into a pane it opens there; onto a
-                            // folder it moves into it.
-                            .when(!editing, |this| {
-                                this.on_drag(
-                                    DraggedItem {
-                                        resource: id,
-                                        title: row.title.clone(),
-                                        folder: row.folder,
-                                    },
-                                    |dragged, _, _, cx| {
-                                        DragChip::new(dragged.title.clone(), dragged.folder, cx)
-                                    },
-                                )
-                            })
-                            .when_some(self.on_move.clone(), |this, on_move| {
-                                let into = if row.folder { Some(id) } else { row.parent };
-                                let accent = theme.sidebar_accent;
-                                this.drag_over::<DraggedItem>(move |style, dragged, _, _| {
-                                    if dragged.resource == id || !row.folder {
-                                        style
-                                    } else {
-                                        style.bg(accent)
-                                    }
-                                })
-                                .on_drop(
-                                    move |dragged: &DraggedItem, window, cx| {
-                                        cx.stop_propagation();
-                                        if dragged.resource != id {
-                                            on_move(dragged.resource, into, window, cx);
-                                        }
-                                    },
-                                )
-                            })
-                            .when_some(self.on_import.clone(), |this, on_import| {
-                                let into = if row.folder { Some(id) } else { row.parent };
-                                let accent = theme.sidebar_accent;
-                                let folder = row.folder;
-                                this.drag_over::<ExternalPaths>(move |style, _, _, _| {
-                                    if folder { style.bg(accent) } else { style }
-                                })
-                                .on_drop(
-                                    move |paths: &ExternalPaths, window, cx| {
-                                        cx.stop_propagation();
-                                        on_import(paths.paths().to_vec(), into, window, cx);
-                                    },
-                                )
-                            })
-                            .on_mouse_down(MouseButton::Right, move |_, _, cx| {
-                                pointed.update(cx, |state, cx| {
-                                    state.cursor = Some(id);
-                                    cx.notify();
-                                });
-                            })
-                            .on_click(move |_, window, cx| {
-                                if editing {
-                                    return;
-                                }
-                                state.update(cx, |state, _| state.cursor = Some(id));
-                                activate(id, window, cx);
-                            });
-                        div()
-                            .relative()
-                            .w_full()
-                            .pb(rems(GAP))
-                            .children(guides)
-                            .child(row_element)
+                        self.render_row(rows[index].clone(), index, position, depth, &row_ctx, cx)
                     }),
             );
         // Dropped on the tree's free space, a row moves to the top level,

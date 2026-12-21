@@ -14,6 +14,7 @@ use gpui_kit::*;
 use serde_json::{Value, json};
 
 use super::helpers::*;
+use super::render::{FlowOpts, RenderCtx};
 use super::{
     CachedListRow, ControlState, Field, FieldState, InteractiveStyles, MAX_LIST_ROW_ELEMENTS,
     MarkdownEntry, PluginView, PluginViewEvent, Step, cached_inline_svg, hash_of, marks_regex,
@@ -22,17 +23,12 @@ use crate::shared::plugins::markup::{self, Element, Node};
 use crate::shared::theme_style::States;
 
 impl PluginView {
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn button(
         &self,
         element: &Element,
         element_id: ElementId,
         styles: InteractiveStyles,
-        steps: &mut Vec<Step>,
-        path: &mut Vec<usize>,
-        font: f32,
-        pre: bool,
-        scroll_ctx: Option<&ScrollHandle>,
+        rctx: &mut RenderCtx<'_>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let InteractiveStyles {
@@ -41,14 +37,13 @@ impl PluginView {
             active,
         } = styles;
         let id = element.id().unwrap_or_default().to_owned();
-        let children = self.flow_as_with(
+        let children = self.flow_in(
             &element.children,
-            steps,
-            path,
-            font,
-            pre,
-            true,
-            scroll_ctx,
+            FlowOpts {
+                items: true,
+                skip_summary: false,
+            },
+            rctx,
             cx,
         );
         let label = element
@@ -116,7 +111,7 @@ impl PluginView {
             let key = if !id.is_empty() {
                 id.clone()
             } else {
-                format!("btn:{}", hash_of(&path))
+                format!("btn:{}", hash_of(&rctx.path))
             };
             let bounds_map = self.trigger_bounds.clone();
             let measured = key.clone();
@@ -504,17 +499,12 @@ impl PluginView {
             .into_any_element()
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn details(
         &self,
         element: &Element,
         element_id: ElementId,
         refinement: StyleRefinement,
-        steps: &mut Vec<Step>,
-        path: &mut Vec<usize>,
-        font: f32,
-        pre: bool,
-        scroll_ctx: Option<&ScrollHandle>,
+        rctx: &mut RenderCtx<'_>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let key = element
@@ -534,10 +524,9 @@ impl PluginView {
         let summary_children: Vec<AnyElement> = match summary_idx {
             Some(idx) => {
                 if let Node::Element(summary) = &element.children[idx] {
-                    path.push(idx);
-                    let rendered =
-                        self.flow_with(&summary.children, steps, path, font, pre, scroll_ctx, cx);
-                    path.pop();
+                    rctx.path.push(idx);
+                    let rendered = self.flow_in(&summary.children, FlowOpts::default(), rctx, cx);
+                    rctx.path.pop();
                     rendered
                 } else {
                     Vec::new()
@@ -546,7 +535,15 @@ impl PluginView {
             None => Vec::new(),
         };
         let rest_children: Vec<AnyElement> = if open {
-            self.flow_details_body(&element.children, steps, path, font, pre, scroll_ctx, cx)
+            self.flow_in(
+                &element.children,
+                FlowOpts {
+                    items: false,
+                    skip_summary: true,
+                },
+                rctx,
+                cx,
+            )
         } else {
             Vec::new()
         };
@@ -869,16 +866,12 @@ impl PluginView {
     /// A long list, drawn as it is scrolled: its template filled with each
     /// visible item via GPUI's virtualized `list()` backed by [`ListStore`]
     /// (`Rc<Vec<Value>>`, key-diff `splice`, and LRU key-scoped row caches).
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn list(
         &self,
         element: &Element,
         element_id: ElementId,
         refinement: StyleRefinement,
-        steps: &[Step],
-        path: &[usize],
-        font: f32,
-        pre: bool,
+        rctx: &RenderCtx<'_>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         // Forbid recursive nested `<refmd-list>` inside list rows.
@@ -902,8 +895,10 @@ impl PluginView {
             store.state.clone()
         };
         let view = cx.entity().downgrade();
-        let base_steps = steps.to_vec();
-        let base_path = path.to_vec();
+        let base_steps = rctx.steps.clone();
+        let base_path = rctx.path.clone();
+        let font = rctx.font;
+        let pre = rctx.pre;
         let list_id = id.clone();
         let mut container = div()
             .id(element_id)
@@ -918,18 +913,10 @@ impl PluginView {
                 list(state, move |index, window, cx| {
                     let mut row_steps = base_steps.clone();
                     let mut row_path = base_path.clone();
+                    let mut row_ctx =
+                        RenderCtx::new(&mut row_steps, &mut row_path, font, pre, None);
                     view.update(cx, |this, cx| {
-                        this.list_item(
-                            &list_id,
-                            index,
-                            &template,
-                            &mut row_steps,
-                            &mut row_path,
-                            font,
-                            pre,
-                            window,
-                            cx,
-                        )
+                        this.list_item(&list_id, index, &template, &mut row_ctx, window, cx)
                     })
                     .unwrap_or_else(|_| div().into_any_element())
                 })
@@ -939,16 +926,12 @@ impl PluginView {
             .into_any_element()
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn list_item(
         &mut self,
         list_id: &str,
         index: usize,
         template: &str,
-        steps: &mut Vec<Step>,
-        path: &mut Vec<usize>,
-        font: f32,
-        pre: bool,
+        rctx: &mut RenderCtx<'_>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -968,7 +951,7 @@ impl PluginView {
         // items never invalidates anonymous `<refmd-markdown>` / `<details>`
         // identities inside unaffected rows.
         let stable_slot = hash_of(&(list_id, &item_key)) as usize;
-        path.push(stable_slot);
+        rctx.path.push(stable_slot);
         let lang = crate::i18n::current().tag();
         let (parent_ctx, parent_hash) = self.parent_list_context();
         let fingerprint = hash_of(&(
@@ -1022,7 +1005,7 @@ impl PluginView {
                 return div().into_any_element();
             }
             let mut row_index = StructuralIndex::default();
-            let mut idx_path = path.clone();
+            let mut idx_path = rctx.path.clone();
             row_index.compile_fragment(&parsed, &self.id, None, &mut idx_path);
             if row_index.has_virtual_list {
                 self.note([format!(
@@ -1056,7 +1039,7 @@ impl PluginView {
             nodes_rc
         };
         let was_in_row = self.vlists.in_row.replace(true);
-        let rendered = self.flow_with(&nodes, steps, path, font, pre, None, cx);
+        let rendered = self.flow_in(&nodes, FlowOpts::default(), rctx, cx);
         self.vlists.in_row.set(was_in_row);
         div().w_full().children(rendered).into_any_element()
     }

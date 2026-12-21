@@ -709,338 +709,347 @@ impl NvimBridge {
                 msgid,
                 error,
                 result,
-            } => {
-                let was_sync = self.pending_sync_requests.remove(&msgid);
-                if error != Value::Nil {
-                    events.push(NvimEvent::Error(format!(
-                        "rpc error (id={msgid}): {error:?}"
-                    )));
-                } else if was_sync && let Some(tick) = result.as_u64() {
-                    self.ignored_ticks.insert(tick);
-                }
-                return events;
-            }
+            } => self.handle_rpc_response(msgid, error, result, &mut events),
             RpcMessage::Request {
                 msgid,
                 method,
                 params,
-            } => {
-                if method == "refmd_display_motion"
-                    && let Some(map) = params.first()
-                    && let Some(motion_name) = map.get("motion").and_then(Value::as_str)
-                    && let Some(motion) = DisplayMotion::from_name(motion_name)
-                {
-                    let count =
-                        map.get("count").and_then(Value::as_u64).unwrap_or(1).max(1) as usize;
-                    let mode = map
-                        .get("mode")
-                        .and_then(Value::as_str)
-                        .map(NvimMode::from_nvim_code)
-                        .unwrap_or(self.state.mode);
-                    let line = map
-                        .get("line")
-                        .and_then(Value::as_u64)
-                        .map_or(self.state.line, |v| v as usize);
-                    let col = map
-                        .get("col")
-                        .and_then(Value::as_u64)
-                        .map_or(self.state.col, |v| v as usize);
-                    events.push(NvimEvent::DisplayMotionRequest(DisplayMotionRequest {
-                        msgid,
-                        motion,
-                        count,
-                        mode,
-                        line,
-                        col,
-                    }));
-                }
-                return events;
+            } => self.handle_rpc_request(msgid, &method, &params, &mut events),
+            RpcMessage::Notification { method, params } => {
+                self.handle_rpc_notification(&method, &params, &mut events);
             }
-            RpcMessage::Notification { method, params } => match method.as_str() {
-                "refmd_lines" => {
-                    // [firstline, lastline, linedata] emitted only for genuine
-                    // Neovim edits (host-initiated apply_diff calls are
-                    // suppressed synchronously inside Lua).
-                    if let Some(payload) = params.first().and_then(Value::as_array)
-                        && payload.len() >= 3
-                        && let (Some(first), Some(last), Some(linedata)) = (
-                            payload[0].as_i64(),
-                            payload[1].as_i64(),
-                            payload[2].as_array(),
-                        )
-                    {
-                        let replacement: Vec<String> = linedata
-                            .iter()
-                            .map(|v| v.as_str().unwrap_or_default().to_owned())
-                            .collect();
-                        let start = (first.max(0) as usize).min(self.lines.len());
-                        let end = if last < 0 {
-                            self.lines.len()
-                        } else {
-                            (last as usize).min(self.lines.len())
-                        };
-                        let end = end.max(start);
-                        self.lines.splice(start..end, replacement);
-                        if let Some(doc) = &self.active_doc {
-                            self.doc_lines.insert(doc.clone(), self.lines.clone());
-                        }
-                        events.push(NvimEvent::BufferTextChanged(self.text()));
-                    }
-                }
-                "refmd_error" => {
-                    if let Some(msg) = params
-                        .first()
-                        .and_then(|map| map.get("message"))
-                        .and_then(Value::as_str)
-                    {
-                        events.push(NvimEvent::Error(msg.to_owned()));
-                    }
-                }
-                "refmd_synced_tick" => {
-                    if let Some(tick) = params
-                        .first()
-                        .and_then(|map| map.get("tick"))
-                        .and_then(Value::as_u64)
-                    {
-                        self.ignored_ticks.insert(tick);
-                    }
-                }
-                "nvim_buf_lines_event" => {
-                    // [buf, changedtick, firstline, lastline, linedata, more]
-                    if params.len() >= 5
-                        && let (Some(first), Some(last), Some(linedata)) =
-                            (params[2].as_i64(), params[3].as_i64(), params[4].as_array())
-                    {
-                        let tick = params[1].as_u64();
-                        let more = params.get(5).and_then(Value::as_bool).unwrap_or(false);
-                        let ignored = tick.is_some_and(|t| self.ignored_ticks.remove(&t));
-                        if !ignored {
-                            let replacement: Vec<String> = linedata
-                                .iter()
-                                .map(|v| v.as_str().unwrap_or_default().to_owned())
-                                .collect();
-                            let start = (first.max(0) as usize).min(self.lines.len());
-                            let end = if last < 0 {
-                                self.lines.len()
-                            } else {
-                                (last as usize).min(self.lines.len())
-                            };
-                            let end = end.max(start);
-                            self.lines.splice(start..end, replacement);
-                            self.pending_emit = true;
-                        }
-                        if !more && self.pending_emit {
-                            self.pending_emit = false;
-                            events.push(NvimEvent::BufferTextChanged(self.text()));
-                        }
-                    }
-                }
-                "refmd_state" => {
-                    if let Some(map) = params.first() {
-                        if let Some(mode) = map.get("mode").and_then(Value::as_str) {
-                            let next_mode = NvimMode::from_nvim_code(mode);
-                            if matches!(
-                                next_mode,
-                                NvimMode::Insert
-                                    | NvimMode::Replace
-                                    | NvimMode::Visual
-                                    | NvimMode::VisualLine
-                                    | NvimMode::VisualBlock
-                            ) {
-                                self.state.message = None;
-                            }
-                            self.state.mode = next_mode;
-                        }
-                        if let Some(line) = map.get("line").and_then(Value::as_u64) {
-                            self.state.line = line as usize;
-                        }
-                        if let Some(col) = map.get("col").and_then(Value::as_u64) {
-                            self.state.col = col as usize;
-                        }
-                        self.state.selection = map
-                            .get("selection")
-                            .and_then(Value::as_array)
-                            .filter(|arr| arr.len() == 4)
-                            .and_then(|arr| {
-                                Some(NvimSelection {
-                                    anchor_line: arr[0].as_u64()?.saturating_sub(1) as usize,
-                                    anchor_col: arr[1].as_u64()? as usize,
-                                    head_line: arr[2].as_u64()?.saturating_sub(1) as usize,
-                                    head_col: arr[3].as_u64()? as usize,
-                                })
-                            });
-                        self.state.search_matches = map
-                            .get("search")
-                            .and_then(Value::as_array)
-                            .map(|items| {
-                                items
-                                    .iter()
-                                    .filter_map(|item| {
-                                        let arr = item.as_array()?;
-                                        if arr.len() >= 3 {
-                                            Some((
-                                                arr[0].as_u64()? as usize,
-                                                arr[1].as_u64()? as usize,
-                                                arr[2].as_u64()? as usize,
-                                            ))
-                                        } else {
-                                            None
-                                        }
-                                    })
-                                    .collect()
-                            })
-                            .unwrap_or_default();
-                        events.push(NvimEvent::StateChanged(self.state.clone()));
-                    }
-                }
-                "refmd_action" => {
-                    if let Some(name) = params
-                        .first()
-                        .and_then(|map| map.get("action"))
-                        .and_then(Value::as_str)
-                        && let Some(action) = NvimWorkbenchAction::from_name(name)
-                    {
-                        events.push(NvimEvent::WorkbenchAction(action));
-                    }
-                }
-                "refmd_editor_action" => {
-                    if let Some(map) = params.first()
-                        && let Some(name) = map.get("action").and_then(Value::as_str)
-                    {
-                        let count = map.get("count").and_then(Value::as_u64).unwrap_or(1) as usize;
-                        if let Some(action) = NvimEditorAction::from_name(name, count) {
-                            events.push(NvimEvent::EditorAction(action));
-                        }
-                    }
-                }
-                "refmd_notify" => {
-                    if let Some(msg) = params
-                        .first()
-                        .and_then(|map| map.get("message"))
-                        .and_then(Value::as_str)
-                        && !msg.trim().is_empty()
-                    {
-                        self.state.message = Some(msg.to_owned());
-                        events.push(NvimEvent::StateChanged(self.state.clone()));
-                    }
-                }
-                "refmd_clipboard_write" => {
-                    if let Some(text) = params
-                        .first()
-                        .and_then(|map| map.get("text"))
-                        .and_then(Value::as_str)
-                    {
-                        events.push(NvimEvent::ClipboardWrite(text.to_owned()));
-                    }
-                }
-                "redraw" => {
-                    let mut changed = false;
-                    for batch in &params {
-                        let Some(items) = batch.as_array() else {
-                            continue;
-                        };
-                        let Some(ev_name) = items.first().and_then(Value::as_str) else {
-                            continue;
-                        };
-                        match ev_name {
-                            "cmdline_show" => {
-                                if let Some(args) = items.last().and_then(Value::as_array) {
-                                    // [content, pos, firstc, prompt, indent, level]
-                                    let content = args
-                                        .first()
-                                        .and_then(Value::as_array)
-                                        .map(|chunks| {
-                                            chunks
-                                                .iter()
-                                                .filter_map(|c| c.as_array()?.get(1)?.as_str())
-                                                .collect::<String>()
-                                        })
-                                        .unwrap_or_default();
-                                    let pos =
-                                        args.get(1).and_then(Value::as_u64).unwrap_or(0) as usize;
-                                    let firstc = args.get(2).and_then(Value::as_str).unwrap_or("");
-                                    let prompt = args.get(3).and_then(Value::as_str).unwrap_or("");
-                                    self.state.cmdline = NvimCmdline {
-                                        visible: true,
-                                        prompt: if !firstc.is_empty() {
-                                            firstc.to_owned()
-                                        } else {
-                                            prompt.to_owned()
-                                        },
-                                        content,
-                                        pos,
-                                    };
-                                    self.state.mode = NvimMode::Command;
-                                    changed = true;
-                                }
-                            }
-                            "cmdline_pos" => {
-                                if let Some(args) = items.last().and_then(Value::as_array)
-                                    && let Some(pos) = args.first().and_then(Value::as_u64)
-                                {
-                                    self.state.cmdline.pos = pos as usize;
-                                    changed = true;
-                                }
-                            }
-                            "cmdline_hide" => {
-                                if self.state.cmdline.visible {
-                                    self.state.cmdline.visible = false;
-                                    self.state.cmdline.content.clear();
-                                    changed = true;
-                                }
-                            }
-                            "msg_showcmd" => {
-                                if let Some(args) = items.last().and_then(Value::as_array) {
-                                    let text = args
-                                        .first()
-                                        .and_then(Value::as_array)
-                                        .map(|chunks| {
-                                            chunks
-                                                .iter()
-                                                .filter_map(|c| c.as_array()?.get(1)?.as_str())
-                                                .collect::<String>()
-                                        })
-                                        .unwrap_or_default();
-                                    let trimmed = text.trim().to_owned();
-                                    if self.state.showcmd != trimmed {
-                                        self.state.showcmd = trimmed;
-                                        changed = true;
-                                    }
-                                }
-                            }
-                            "msg_show" => {
-                                for args in items.iter().skip(1).filter_map(Value::as_array) {
-                                    let text = args
-                                        .get(1)
-                                        .and_then(Value::as_array)
-                                        .map(|chunks| {
-                                            chunks
-                                                .iter()
-                                                .filter_map(|c| c.as_array()?.get(1)?.as_str())
-                                                .collect::<String>()
-                                        })
-                                        .unwrap_or_default();
-                                    if !text.trim().is_empty() {
-                                        self.state.message = Some(text);
-                                        changed = true;
-                                    }
-                                }
-                            }
-                            "msg_clear" if self.state.message.take().is_some() => {
-                                changed = true;
-                            }
-                            _ => {}
-                        }
-                    }
-                    if changed {
-                        events.push(NvimEvent::StateChanged(self.state.clone()));
-                    }
-                }
-                _ => {}
-            },
         }
         events
     }
+
+    fn handle_rpc_response(
+        &mut self,
+        msgid: u64,
+        error: Value,
+        result: Value,
+        events: &mut Vec<NvimEvent>,
+    ) {
+        let was_sync = self.pending_sync_requests.remove(&msgid);
+        if error != Value::Nil {
+            events.push(NvimEvent::Error(format!(
+                "rpc error (id={msgid}): {error:?}"
+            )));
+        } else if was_sync && let Some(tick) = result.as_u64() {
+            self.ignored_ticks.insert(tick);
+        }
+    }
+
+    fn handle_rpc_request(
+        &self,
+        msgid: u64,
+        method: &str,
+        params: &[Value],
+        events: &mut Vec<NvimEvent>,
+    ) {
+        if method == "refmd_display_motion"
+            && let Some(map) = params.first()
+            && let Some(motion_name) = map.get("motion").and_then(Value::as_str)
+            && let Some(motion) = DisplayMotion::from_name(motion_name)
+        {
+            let count = map.get("count").and_then(Value::as_u64).unwrap_or(1).max(1) as usize;
+            let mode = map
+                .get("mode")
+                .and_then(Value::as_str)
+                .map(NvimMode::from_nvim_code)
+                .unwrap_or(self.state.mode);
+            let line = map
+                .get("line")
+                .and_then(Value::as_u64)
+                .map_or(self.state.line, |v| v as usize);
+            let col = map
+                .get("col")
+                .and_then(Value::as_u64)
+                .map_or(self.state.col, |v| v as usize);
+            events.push(NvimEvent::DisplayMotionRequest(DisplayMotionRequest {
+                msgid,
+                motion,
+                count,
+                mode,
+                line,
+                col,
+            }));
+        }
+    }
+
+    fn apply_line_splice(&mut self, first: i64, last: i64, linedata: &[Value]) {
+        let replacement: Vec<String> = linedata
+            .iter()
+            .map(|v| v.as_str().unwrap_or_default().to_owned())
+            .collect();
+        let start = (first.max(0) as usize).min(self.lines.len());
+        let end = if last < 0 {
+            self.lines.len()
+        } else {
+            (last as usize).min(self.lines.len())
+        };
+        let end = end.max(start);
+        self.lines.splice(start..end, replacement);
+    }
+
+    fn handle_rpc_notification(
+        &mut self,
+        method: &str,
+        params: &[Value],
+        events: &mut Vec<NvimEvent>,
+    ) {
+        match method {
+            "refmd_lines" => self.handle_refmd_lines(params, events),
+            "refmd_error" => {
+                if let Some(msg) = params
+                    .first()
+                    .and_then(|map| map.get("message"))
+                    .and_then(Value::as_str)
+                {
+                    events.push(NvimEvent::Error(msg.to_owned()));
+                }
+            }
+            "refmd_synced_tick" => {
+                if let Some(tick) = params
+                    .first()
+                    .and_then(|map| map.get("tick"))
+                    .and_then(Value::as_u64)
+                {
+                    self.ignored_ticks.insert(tick);
+                }
+            }
+            "nvim_buf_lines_event" => self.handle_buf_lines_event(params, events),
+            "refmd_state" => {
+                if let Some(map) = params.first() {
+                    self.handle_refmd_state(map, events);
+                }
+            }
+            "refmd_action" => {
+                if let Some(name) = params
+                    .first()
+                    .and_then(|map| map.get("action"))
+                    .and_then(Value::as_str)
+                    && let Some(action) = NvimWorkbenchAction::from_name(name)
+                {
+                    events.push(NvimEvent::WorkbenchAction(action));
+                }
+            }
+            "refmd_editor_action" => {
+                if let Some(map) = params.first()
+                    && let Some(name) = map.get("action").and_then(Value::as_str)
+                {
+                    let count = map.get("count").and_then(Value::as_u64).unwrap_or(1) as usize;
+                    if let Some(action) = NvimEditorAction::from_name(name, count) {
+                        events.push(NvimEvent::EditorAction(action));
+                    }
+                }
+            }
+            "refmd_notify" => {
+                if let Some(msg) = params
+                    .first()
+                    .and_then(|map| map.get("message"))
+                    .and_then(Value::as_str)
+                    && !msg.trim().is_empty()
+                {
+                    self.state.message = Some(msg.to_owned());
+                    events.push(NvimEvent::StateChanged(self.state.clone()));
+                }
+            }
+            "refmd_clipboard_write" => {
+                if let Some(text) = params
+                    .first()
+                    .and_then(|map| map.get("text"))
+                    .and_then(Value::as_str)
+                {
+                    events.push(NvimEvent::ClipboardWrite(text.to_owned()));
+                }
+            }
+            "redraw" => self.handle_redraw(params, events),
+            _ => {}
+        }
+    }
+
+    fn handle_refmd_lines(&mut self, params: &[Value], events: &mut Vec<NvimEvent>) {
+        // [firstline, lastline, linedata] emitted only for genuine Neovim edits
+        // (host-initiated apply_diff calls are suppressed synchronously inside Lua).
+        if let Some(payload) = params.first().and_then(Value::as_array)
+            && payload.len() >= 3
+            && let (Some(first), Some(last), Some(linedata)) = (
+                payload[0].as_i64(),
+                payload[1].as_i64(),
+                payload[2].as_array(),
+            )
+        {
+            self.apply_line_splice(first, last, linedata);
+            if let Some(doc) = &self.active_doc {
+                self.doc_lines.insert(doc.clone(), self.lines.clone());
+            }
+            events.push(NvimEvent::BufferTextChanged(self.text()));
+        }
+    }
+
+    fn handle_buf_lines_event(&mut self, params: &[Value], events: &mut Vec<NvimEvent>) {
+        // [buf, changedtick, firstline, lastline, linedata, more]
+        if params.len() >= 5
+            && let (Some(first), Some(last), Some(linedata)) =
+                (params[2].as_i64(), params[3].as_i64(), params[4].as_array())
+        {
+            let tick = params[1].as_u64();
+            let more = params.get(5).and_then(Value::as_bool).unwrap_or(false);
+            let ignored = tick.is_some_and(|t| self.ignored_ticks.remove(&t));
+            if !ignored {
+                self.apply_line_splice(first, last, linedata);
+                self.pending_emit = true;
+            }
+            if !more && self.pending_emit {
+                self.pending_emit = false;
+                events.push(NvimEvent::BufferTextChanged(self.text()));
+            }
+        }
+    }
+
+    fn handle_refmd_state(&mut self, map: &Value, events: &mut Vec<NvimEvent>) {
+        if let Some(mode) = map.get("mode").and_then(Value::as_str) {
+            let next_mode = NvimMode::from_nvim_code(mode);
+            if matches!(
+                next_mode,
+                NvimMode::Insert
+                    | NvimMode::Replace
+                    | NvimMode::Visual
+                    | NvimMode::VisualLine
+                    | NvimMode::VisualBlock
+            ) {
+                self.state.message = None;
+            }
+            self.state.mode = next_mode;
+        }
+        if let Some(line) = map.get("line").and_then(Value::as_u64) {
+            self.state.line = line as usize;
+        }
+        if let Some(col) = map.get("col").and_then(Value::as_u64) {
+            self.state.col = col as usize;
+        }
+        self.state.selection = map
+            .get("selection")
+            .and_then(Value::as_array)
+            .filter(|arr| arr.len() == 4)
+            .and_then(|arr| {
+                Some(NvimSelection {
+                    anchor_line: arr[0].as_u64()?.saturating_sub(1) as usize,
+                    anchor_col: arr[1].as_u64()? as usize,
+                    head_line: arr[2].as_u64()?.saturating_sub(1) as usize,
+                    head_col: arr[3].as_u64()? as usize,
+                })
+            });
+        self.state.search_matches = map
+            .get("search")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| {
+                        let arr = item.as_array()?;
+                        if arr.len() >= 3 {
+                            Some((
+                                arr[0].as_u64()? as usize,
+                                arr[1].as_u64()? as usize,
+                                arr[2].as_u64()? as usize,
+                            ))
+                        } else {
+                            None
+                        }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        events.push(NvimEvent::StateChanged(self.state.clone()));
+    }
+
+    fn handle_redraw(&mut self, params: &[Value], events: &mut Vec<NvimEvent>) {
+        let mut changed = false;
+        for batch in params {
+            let Some(items) = batch.as_array() else {
+                continue;
+            };
+            let Some(ev_name) = items.first().and_then(Value::as_str) else {
+                continue;
+            };
+            match ev_name {
+                "cmdline_show" => {
+                    if let Some(args) = items.last().and_then(Value::as_array) {
+                        // [content, pos, firstc, prompt, indent, level]
+                        let content = extract_redraw_chunks(args.first());
+                        let pos = args.get(1).and_then(Value::as_u64).unwrap_or(0) as usize;
+                        let firstc = args.get(2).and_then(Value::as_str).unwrap_or("");
+                        let prompt = args.get(3).and_then(Value::as_str).unwrap_or("");
+                        self.state.cmdline = NvimCmdline {
+                            visible: true,
+                            prompt: if !firstc.is_empty() {
+                                firstc.to_owned()
+                            } else {
+                                prompt.to_owned()
+                            },
+                            content,
+                            pos,
+                        };
+                        self.state.mode = NvimMode::Command;
+                        changed = true;
+                    }
+                }
+                "cmdline_pos" => {
+                    if let Some(args) = items.last().and_then(Value::as_array)
+                        && let Some(pos) = args.first().and_then(Value::as_u64)
+                    {
+                        self.state.cmdline.pos = pos as usize;
+                        changed = true;
+                    }
+                }
+                "cmdline_hide" => {
+                    if self.state.cmdline.visible {
+                        self.state.cmdline.visible = false;
+                        self.state.cmdline.content.clear();
+                        changed = true;
+                    }
+                }
+                "msg_showcmd" => {
+                    if let Some(args) = items.last().and_then(Value::as_array) {
+                        let trimmed = extract_redraw_chunks(args.first()).trim().to_owned();
+                        if self.state.showcmd != trimmed {
+                            self.state.showcmd = trimmed;
+                            changed = true;
+                        }
+                    }
+                }
+                "msg_show" => {
+                    for args in items.iter().skip(1).filter_map(Value::as_array) {
+                        let text = extract_redraw_chunks(args.get(1));
+                        if !text.trim().is_empty() {
+                            self.state.message = Some(text);
+                            changed = true;
+                        }
+                    }
+                }
+                "msg_clear" if self.state.message.take().is_some() => {
+                    changed = true;
+                }
+                _ => {}
+            }
+        }
+        if changed {
+            events.push(NvimEvent::StateChanged(self.state.clone()));
+        }
+    }
+}
+
+fn extract_redraw_chunks(value: Option<&Value>) -> String {
+    value
+        .and_then(Value::as_array)
+        .map(|chunks| {
+            chunks
+                .iter()
+                .filter_map(|c| c.as_array()?.get(1)?.as_str())
+                .collect::<String>()
+        })
+        .unwrap_or_default()
 }
 
 /// Converts a Neovim `(0-based line, 0-based UTF-8 byte column)` into a

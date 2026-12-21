@@ -67,19 +67,30 @@ fn mobile_icon_button(
         .child(icon.with_size(icon_size))
 }
 
+/// Viewport geometry and keyboard state for rendering the narrow (mobile) shell.
+#[derive(Clone, Copy)]
+pub(super) struct MobileShellViewport {
+    pub(super) width: Pixels,
+    pub(super) inset_top: Pixels,
+    pub(super) inset_bottom: Pixels,
+    pub(super) keyboard_open: bool,
+}
+
 impl<B: Hooks> Workbench<B> {
     /// Renders the complete narrow (mobile) workbench layout.
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn render_mobile_shell(
         &self,
         main: AnyElement,
-        viewport_width: Pixels,
-        inset_top: Pixels,
-        inset_bottom: Pixels,
-        keyboard_open: bool,
+        viewport: MobileShellViewport,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let MobileShellViewport {
+            width: viewport_width,
+            inset_top,
+            inset_bottom,
+            keyboard_open,
+        } = viewport;
         if self.shell.mobile_sheet == MobileSheet::Tabs {
             return self.render_mobile_tab_switcher_overlay(
                 viewport_width,
