@@ -1,9 +1,9 @@
 [package]
 name = "refmd-plugin-sdk"
 version = "0.1.0"
-edition.workspace = true
-rust-version.workspace = true
-license.workspace = true
+edition = "2024"
+rust-version = "1.100"
+license = "MIT OR Apache-2.0"
 publish = true
 description = "Rust SDK for writing RefMD Micro-WASI WebAssembly plugins"
 readme = "README.md"
@@ -22,3 +22,5 @@ serde_json = "1.0.154"
 # workspace. It denies it, and allows it only in the exports and the host call.
 [lints.rust]
 unsafe_code = "deny"
+
+[workspace]

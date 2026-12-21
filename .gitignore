@@ -51,6 +51,8 @@ npm-debug.log
 /priv/native/
 /priv/storage/
 /plugins/target/
+/sdk/rust/target/
+/sdk/rust/Cargo.lock
 /sdk/ts/runtime/target/
 /examples/plugins/*/dist/
 /examples/plugins/*/target/

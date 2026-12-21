@@ -46,7 +46,7 @@ jobs:
           DRY_RUN: ${{ inputs.dry_run }}
         run: |
           if [ "$DRY_RUN" = "true" ]; then
-            cargo publish -p refmd-plugin-sdk --dry-run --locked
+            (cd sdk/rust && cargo publish --dry-run)
             exit 0
           fi
 
@@ -56,7 +56,7 @@ jobs:
             exit 1
           fi
 
-          CARGO_REGISTRY_TOKEN="$TOKEN" cargo publish -p refmd-plugin-sdk --locked
+          (cd sdk/rust && CARGO_REGISTRY_TOKEN="$TOKEN" cargo publish)
 
   publish-npm:
     name: Publish @refmdio/plugin-sdk (npm)
