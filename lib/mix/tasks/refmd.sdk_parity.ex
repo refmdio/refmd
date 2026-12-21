@@ -1,0 +1,76 @@
+defmodule Mix.Tasks.Refmd.SdkParity do
+  @shortdoc "Verifies host API parity across dispatch.rs, sdk/host-api.json, and all 6 language SDKs"
+  @moduledoc """
+  Verifies that:
+    1. Every method in `sdk/host-api.json` is handled by `crates/plugins/src/dispatch.rs`.
+    2. All 6 official language SDKs under `sdk/` expose every method in `sdk/host-api.json`.
+
+      mix refmd.sdk_parity
+  """
+
+  use Mix.Task
+
+  @dispatch_path "crates/plugins/src/dispatch.rs"
+  @spec_path "sdk/host-api.json"
+  @targets [
+    {"rust", ["sdk/rust/src/host.rs"]},
+    {"ts", ["sdk/ts/src/index.ts"]},
+    {"go", ["sdk/go/refmd.go", "sdk/go/host.go"]},
+    {"zig", ["sdk/zig/src/root.zig"]},
+    {"moonbit", ["sdk/moonbit/src/sdk.mbt"]},
+    {"c", ["sdk/c/refmd_plugin.h"]}
+  ]
+
+  @impl true
+  def run(_args) do
+    spec = @spec_path |> File.read!() |> Jason.decode!()
+    methods = Enum.map(spec["methods"], & &1["name"])
+
+    if length(Enum.uniq(methods)) != length(methods) do
+      Mix.raise("duplicate method found in #{@spec_path}")
+    end
+
+    dispatch_src = File.read!(@dispatch_path)
+    missing_in_host = Enum.reject(methods, &String.contains?(dispatch_src, ~s("#{&1}")))
+
+    if missing_in_host != [] do
+      Mix.raise(
+        "#{@spec_path} lists methods not present in #{@dispatch_path}: " <>
+          Enum.join(missing_in_host, ", ")
+      )
+    end
+
+    Mix.shell().info(
+      "OK   [host]: #{length(methods)}/#{length(methods)} methods present in #{@dispatch_path}"
+    )
+
+    failures =
+      Enum.flat_map(@targets, fn {lang, files} ->
+        combined =
+          files
+          |> Enum.filter(&File.exists?/1)
+          |> Enum.map_join("\n", &File.read!/1)
+
+        missing = Enum.reject(methods, &String.contains?(combined, ~s("#{&1}")))
+
+        if missing == [] do
+          Mix.shell().info(
+            "OK   [#{lang}]: #{length(methods)}/#{length(methods)} host API methods covered"
+          )
+
+          []
+        else
+          Mix.shell().error(
+            "FAIL [#{lang}]: missing #{length(missing)}/#{length(methods)} methods: " <>
+              Enum.join(missing, ", ")
+          )
+
+          [{lang, missing}]
+        end
+      end)
+
+    if failures != [] do
+      Mix.raise("SDK host API parity check failed")
+    end
+  end
+end
