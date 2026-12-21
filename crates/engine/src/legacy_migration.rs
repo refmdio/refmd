@@ -93,6 +93,15 @@ struct MigratedMember {
     email: Option<String>,
 }
 
+struct MigrationSnapshot {
+    private_settings: refmd_protocol::authorization::PrivateSettings,
+    trash_days: u32,
+    history_days: u32,
+    role_defs: Vec<(Id, String, Permissions)>,
+    members: Vec<MigratedMember>,
+    docs: Vec<MigratedDocument>,
+}
+
 impl Engine {
     /// Returns all in-progress `(old_workspace, new_workspace)` pure-v2
     /// rebuild migrations persisted on this device.
@@ -271,10 +280,89 @@ impl Engine {
             return Ok(None);
         }
 
-        let (device, certificate, own_account, own_log) = self.identity()?;
+        let (_, certificate, own_account, own_log) = self.identity()?;
         let account_sequence = own_log.sequence();
         let own_log_clone = own_log.clone();
 
+        let Some(snapshot) = self.collect_migration_snapshot(old_ws, own_account, certificate)?
+        else {
+            return Ok(None);
+        };
+
+        // Allocate the new pure-v2 workspace ID and compute base64url strings
+        // for Git Sync / plugin-data rewriting.
+        let new_ws = Id::random()?;
+        let old_ws_b64 = encode_id(&old_ws);
+        let new_ws_b64 = encode_id(&new_ws);
+
+        // 1. Create the pure-v2 workspace root.
+        let (mut latest_auth_head, wk_id, wk, role_map) = self.create_workspace_with_details(
+            new_ws,
+            &snapshot.private_settings,
+            snapshot.trash_days,
+            snapshot.history_days,
+            &snapshot.role_defs,
+            created,
+        )?;
+
+        // 2. Add non-owner members and deliver the new workspace key to them.
+        if !snapshot.members.is_empty() {
+            latest_auth_head = self.migrate_members(
+                new_ws,
+                latest_auth_head,
+                wk_id,
+                &wk,
+                &snapshot.members,
+                &role_map,
+                created,
+            )?;
+        }
+
+        let content_signer = SignerV2 {
+            authorization: AuthorizationRefV2 {
+                heads: vec![latest_auth_head],
+            },
+            account_sequence,
+            certificate,
+        };
+
+        // 3. Recreate all documents, preserving exact `resource: Id`s, content,
+        //    metadata, trashed state, plugin data (with workspace ID rewritten),
+        //    attachments (preserving `attachment: Id`s), and comments.
+        for migrated in snapshot.docs {
+            self.migrate_document(
+                new_ws,
+                wk_id,
+                &wk,
+                latest_auth_head,
+                &content_signer,
+                migrated,
+                &old_ws_b64,
+                &new_ws_b64,
+                created,
+            )?;
+        }
+
+        // 4. Copy any workspace-scoped plugin secrets (including Git Sync PAT /
+        //    SSH private & public keys) to the new workspace ID.
+        self.copy_plugin_secrets_for_workspace(old_ws, new_ws)?;
+
+        // 5. Update active restricted devices whose scope references `old_ws`
+        //    so they seamlessly switch to `new_ws` (resource IDs are identical!).
+        self.migrate_restricted_device_scopes(old_ws, new_ws, &own_log_clone, created)?;
+
+        // 6. Record the idempotent migration marker so Phase 2 deletes `old_ws`
+        //    only once `new_ws` has completely synced.
+        self.set_device_setting(&marker, Some(&new_ws.0))?;
+        Ok(Some(new_ws))
+    }
+
+    fn collect_migration_snapshot(
+        &self,
+        old_ws: Id,
+        own_account: Id,
+        certificate: Hash,
+    ) -> Result<Option<MigrationSnapshot>, Error> {
         let view = self.workspace(&old_ws).ok_or(Error::NoWorkspace)?.clone();
         let state = view.current_state();
 
@@ -282,11 +370,30 @@ impl Engine {
             // Workspace key not held locally; wait until synced.
             return Ok(None);
         };
-        let trash_days = state.trash_retention_days;
-        let history_days = state.history_retention_days;
+        let role_defs = self.collect_migration_roles(old_ws, state)?;
+        let Some(members) = self.collect_migration_members(&view, state, own_account) else {
+            return Ok(None);
+        };
+        let Some(docs) = self.collect_migration_documents(old_ws, &view, certificate)? else {
+            return Ok(None);
+        };
 
-        // Gather custom roles (preserving names & permissions).
-        let mut role_defs: Vec<(Id, String, Permissions)> = Vec::new();
+        Ok(Some(MigrationSnapshot {
+            private_settings,
+            trash_days: state.trash_retention_days,
+            history_days: state.history_retention_days,
+            role_defs,
+            members,
+            docs,
+        }))
+    }
+
+    fn collect_migration_roles(
+        &self,
+        old_ws: Id,
+        state: &refmd_protocol::federation::ResolvedWorkspaceState,
+    ) -> Result<Vec<(Id, String, Permissions)>, Error> {
+        let mut role_defs = Vec::new();
         for (&role_id, &permissions) in &state.roles {
             if role_id == Id::OWNER_ROLE {
                 continue;
@@ -300,24 +407,26 @@ impl Engine {
             };
             role_defs.push((role_id, name, permissions));
         }
+        Ok(role_defs)
+    }
 
-        // Gather all non-owner members; wait if any member's account log is missing.
-        let mut members: Vec<MigratedMember> = Vec::new();
+    fn collect_migration_members(
+        &self,
+        view: &refmd_protocol::federation::FederatedWorkspaceView,
+        state: &refmd_protocol::federation::ResolvedWorkspaceState,
+        own_account: Id,
+    ) -> Option<Vec<MigratedMember>> {
+        let mut members = Vec::new();
         for (&member_id, member) in &state.members {
             if member_id == own_account {
                 continue;
             }
-            let Some(member_log) = view
+            let member_log = view
                 .directory()
                 .accounts
                 .get(&member_id)
-                .or_else(|| self.account_log(&member_id))
-            else {
-                return Ok(None);
-            };
-            let Some(enc) = member_log.usable_encryption_key() else {
-                return Ok(None);
-            };
+                .or_else(|| self.account_log(&member_id))?;
+            let enc = member_log.usable_encryption_key()?;
             members.push(MigratedMember {
                 account: member_id,
                 old_role: member.role,
@@ -330,11 +439,18 @@ impl Engine {
                     .or_else(|| self.member_email(member_id)),
             });
         }
+        Some(members)
+    }
 
-        // Gather all non-purged held documents, their attachments, and comments.
+    fn collect_migration_documents(
+        &self,
+        old_ws: Id,
+        view: &refmd_protocol::federation::FederatedWorkspaceView,
+        certificate: Hash,
+    ) -> Result<Option<Vec<MigratedDocument>>, Error> {
         let held_resources = self.all_stored_resource_ids(old_ws)?;
         let manifest_map = self.accepted_manifest_attachments_by_resource(old_ws)?;
-        let mut docs: Vec<MigratedDocument> = Vec::new();
+        let mut docs = Vec::new();
         for resource in held_resources {
             if view.is_resource_purged(&resource) {
                 continue;
@@ -389,161 +505,159 @@ impl Engine {
                 comment_threads,
             });
         }
-        let docs = topo_sort_documents(docs);
+        Ok(Some(topo_sort_documents(docs)))
+    }
 
-        // Allocate the new pure-v2 workspace ID and compute base64url strings
-        // for Git Sync / plugin-data rewriting.
-        let new_ws = Id::random()?;
-        let old_ws_b64 = encode_id(&old_ws);
-        let new_ws_b64 = encode_id(&new_ws);
-
-        // 1. Create the pure-v2 workspace root.
-        let (mut latest_auth_head, wk_id, wk, role_map) = self.create_workspace_with_details(
-            new_ws,
-            &private_settings,
-            trash_days,
-            history_days,
-            &role_defs,
-            created,
-        )?;
-
-        // 2. Add non-owner members and deliver the new workspace key to them.
-        if !members.is_empty() {
-            let new_head = self
-                .store_mut()
-                .transaction(|transaction| -> Result<Hash, Error> {
-                    let mut parents = vec![latest_auth_head];
-                    let mut objects = Vec::with_capacity(members.len() * 2);
-                    for member in &members {
-                        let mapped_role = if member.old_role == Id::OWNER_ROLE {
-                            Id::OWNER_ROLE
-                        } else {
-                            *role_map
-                                .get(&member.old_role)
-                                .ok_or(Error::Refused("missing mapped role"))?
-                        };
-                        let address = member
-                            .email
-                            .as_ref()
-                            .map(|addr| {
-                                let generation = counters::reserve(
-                                    transaction,
-                                    &metadata_base(new_ws, wk_id),
-                                    aead::MEMBER_ADDRESS_V2.as_str(),
-                                    1,
-                                )?;
-                                Ok::<_, Error>(seal_member_metadata_v2(
-                                    new_ws,
-                                    wk_id,
-                                    member.account,
-                                    aead::MEMBER_ADDRESS_V2,
-                                    addr.as_bytes(),
-                                    &wk,
-                                    &certificate,
-                                    generation,
-                                )?)
-                            })
-                            .transpose()?;
-                        let entry: AuthorizationEntryV2 = signed(
-                            &device.signing,
-                            sig_label::AUTHORIZATION_ENTRY_V2,
-                            AuthorizationEntryContentV2 {
-                                workspace: new_ws,
-                                parents: parents.clone(),
-                                auth_parents: parents,
-                                created,
-                                author_account: own_account,
-                                author_certificate: certificate,
-                                author_account_sequence: account_sequence,
-                                operation: OperationV2::AddMember(AddMemberV2 {
-                                    account: member.account,
-                                    identity_fingerprint: member.fingerprint,
-                                    role: mapped_role,
-                                    home_server: member
-                                        .home_server
-                                        .as_ref()
-                                        .map(|s| s.as_bytes().to_vec()),
-                                    address,
-                                }),
-                            },
-                        )?;
-                        let h = authorization_entry_hash_v2(&entry);
-                        parents = vec![h];
-                        objects.push(AnyObject::AuthorizationEntryV2(entry).to_object());
-                    }
-                    let final_head = parents[0];
-                    let signer = SignerV2 {
-                        certificate,
-                        account_sequence,
-                        authorization: AuthorizationRefV2 {
-                            heads: vec![final_head],
-                        },
+    #[allow(clippy::too_many_arguments)]
+    fn migrate_members(
+        &mut self,
+        new_ws: Id,
+        latest_auth_head: Hash,
+        wk_id: Hash,
+        wk: &[u8; 32],
+        members: &[MigratedMember],
+        role_map: &BTreeMap<Id, Id>,
+        created: Timestamp,
+    ) -> Result<Hash, Error> {
+        let (device, certificate, own_account, own_log) = self.identity()?;
+        let account_sequence = own_log.sequence();
+        self.store_mut()
+            .transaction(|transaction| -> Result<Hash, Error> {
+                let mut parents = vec![latest_auth_head];
+                let mut objects = Vec::with_capacity(members.len() * 2);
+                for member in members {
+                    let mapped_role = if member.old_role == Id::OWNER_ROLE {
+                        Id::OWNER_ROLE
+                    } else {
+                        *role_map
+                            .get(&member.old_role)
+                            .ok_or(Error::Refused("missing mapped role"))?
                     };
-                    for member in &members {
-                        let delivery = deliver_workspace_key_v2(
-                            WorkspaceKeyContextV2 {
-                                workspace: new_ws,
-                                workspace_key_id: wk_id,
-                                recipient_account: member.account,
-                                encryption_generation: member.encryption_generation,
-                            },
-                            &wk,
-                            &member.encryption_key,
-                            signer.clone(),
-                            &device.signing,
-                        )?;
-                        objects.push(AnyObject::WorkspaceKeyDeliveryV2(delivery).to_object());
-                    }
-                    outbox::queue(
-                        transaction,
-                        Scope::Workspace(new_ws),
-                        &Submission { objects },
-                        created,
+                    let address = member
+                        .email
+                        .as_ref()
+                        .map(|addr| {
+                            let generation = counters::reserve(
+                                transaction,
+                                &metadata_base(new_ws, wk_id),
+                                aead::MEMBER_ADDRESS_V2.as_str(),
+                                1,
+                            )?;
+                            Ok::<_, Error>(seal_member_metadata_v2(
+                                new_ws,
+                                wk_id,
+                                member.account,
+                                aead::MEMBER_ADDRESS_V2,
+                                addr.as_bytes(),
+                                wk,
+                                &certificate,
+                                generation,
+                            )?)
+                        })
+                        .transpose()?;
+                    let entry: AuthorizationEntryV2 = signed(
+                        &device.signing,
+                        sig_label::AUTHORIZATION_ENTRY_V2,
+                        AuthorizationEntryContentV2 {
+                            workspace: new_ws,
+                            parents: parents.clone(),
+                            auth_parents: parents,
+                            created,
+                            author_account: own_account,
+                            author_certificate: certificate,
+                            author_account_sequence: account_sequence,
+                            operation: OperationV2::AddMember(AddMemberV2 {
+                                account: member.account,
+                                identity_fingerprint: member.fingerprint,
+                                role: mapped_role,
+                                home_server: member
+                                    .home_server
+                                    .as_ref()
+                                    .map(|s| s.as_bytes().to_vec()),
+                                address,
+                            }),
+                        },
                     )?;
-                    Ok(final_head)
-                })?;
-            latest_auth_head = new_head;
+                    let h = authorization_entry_hash_v2(&entry);
+                    parents = vec![h];
+                    objects.push(AnyObject::AuthorizationEntryV2(entry).to_object());
+                }
+                let final_head = parents[0];
+                let signer = SignerV2 {
+                    certificate,
+                    account_sequence,
+                    authorization: AuthorizationRefV2 {
+                        heads: vec![final_head],
+                    },
+                };
+                for member in members {
+                    let delivery = deliver_workspace_key_v2(
+                        WorkspaceKeyContextV2 {
+                            workspace: new_ws,
+                            workspace_key_id: wk_id,
+                            recipient_account: member.account,
+                            encryption_generation: member.encryption_generation,
+                        },
+                        wk,
+                        &member.encryption_key,
+                        signer.clone(),
+                        &device.signing,
+                    )?;
+                    objects.push(AnyObject::WorkspaceKeyDeliveryV2(delivery).to_object());
+                }
+                outbox::queue(
+                    transaction,
+                    Scope::Workspace(new_ws),
+                    &Submission { objects },
+                    created,
+                )?;
+                Ok(final_head)
+            })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn migrate_document(
+        &mut self,
+        new_ws: Id,
+        wk_id: Hash,
+        wk: &[u8; 32],
+        latest_auth_head: Hash,
+        content_signer: &SignerV2,
+        migrated: MigratedDocument,
+        old_ws_b64: &str,
+        new_ws_b64: &str,
+        created: Timestamp,
+    ) -> Result<(), Error> {
+        let (device, certificate, _, _) = self.identity()?;
+        let resource = migrated.resource;
+        let new_rk = random_key()?;
+        let mut new_doc = document::Document::new(crdt_peer(resource, &certificate))?;
+        new_doc.set_title(&migrated.title)?;
+        new_doc.set_meta("type", migrated.kind.as_str())?;
+        if let Some(parent) = migrated.parent {
+            new_doc.set_meta("parent", parent.0.to_vec())?;
         }
+        if let Some(trashed_at) = migrated.trashed {
+            new_doc.set_trashed(Some(trashed_at))?;
+        }
+        if !migrated.body.is_empty() {
+            new_doc.replace_body(&migrated.body)?;
+        }
+        if !migrated.tags.is_empty() {
+            new_doc.set_tags(&migrated.tags)?;
+        }
+        for (path_key, att_id) in &migrated.attachments_map {
+            new_doc.set_attachment_entry(path_key, *att_id)?;
+        }
+        for (plugin_id, raw_value) in &migrated.plugins {
+            let rewritten = raw_value.replace(old_ws_b64, new_ws_b64);
+            new_doc.set_plugin_data(plugin_id, Some(&rewritten))?;
+        }
+        let updates = new_doc.take_update()?.expect("initial migrated document");
 
-        let content_signer = SignerV2 {
-            authorization: AuthorizationRefV2 {
-                heads: vec![latest_auth_head],
-            },
-            account_sequence,
-            certificate,
-        };
-
-        // 3. Recreate all documents, preserving exact `resource: Id`s, content,
-        //    metadata, trashed state, plugin data (with workspace ID rewritten),
-        //    attachments (preserving `attachment: Id`s), and comments.
-        for migrated in docs {
-            let resource = migrated.resource;
-            let new_rk = random_key()?;
-            let mut new_doc = document::Document::new(crdt_peer(resource, &certificate))?;
-            new_doc.set_title(&migrated.title)?;
-            new_doc.set_meta("type", migrated.kind.as_str())?;
-            if let Some(parent) = migrated.parent {
-                new_doc.set_meta("parent", parent.0.to_vec())?;
-            }
-            if let Some(trashed_at) = migrated.trashed {
-                new_doc.set_trashed(Some(trashed_at))?;
-            }
-            if !migrated.body.is_empty() {
-                new_doc.replace_body(&migrated.body)?;
-            }
-            if !migrated.tags.is_empty() {
-                new_doc.set_tags(&migrated.tags)?;
-            }
-            for (path_key, att_id) in &migrated.attachments_map {
-                new_doc.set_attachment_entry(path_key, *att_id)?;
-            }
-            for (plugin_id, raw_value) in &migrated.plugins {
-                let rewritten = raw_value.replace(&old_ws_b64, &new_ws_b64);
-                new_doc.set_plugin_data(plugin_id, Some(&rewritten))?;
-            }
-            let updates = new_doc.take_update()?.expect("initial migrated document");
-
-            let rk_id = self.store_mut().transaction(|transaction| -> Result<Hash, Error> {
+        let rk_id = self
+            .store_mut()
+            .transaction(|transaction| -> Result<Hash, Error> {
                 let wrap_gen = counters::reserve(
                     transaction,
                     &resource_wrap_base(new_ws, wk_id),
@@ -554,7 +668,7 @@ impl Engine {
                     new_ws,
                     resource,
                     wk_id,
-                    &wk,
+                    wk,
                     &new_rk,
                     &[],
                     &certificate,
@@ -569,8 +683,7 @@ impl Engine {
                     vec![item],
                     &device.signing,
                 )?;
-                let sequence =
-                    counters::next_header_sequence(transaction, &new_ws.0, &resource.0)?;
+                let sequence = counters::next_header_sequence(transaction, &new_ws.0, &resource.0)?;
                 let mut base = b"update-v2:".to_vec();
                 base.extend_from_slice(&new_ws.0);
                 base.extend_from_slice(&resource.0);
@@ -587,15 +700,15 @@ impl Engine {
                 let batch =
                     seal_update_batch_v2(header, &updates, &new_rk, &device.signing, generation)?;
                 transaction.execute(
-                    "INSERT OR IGNORE INTO resource_keys_v2 (workspace, resource, key_id, key, poisoned)
-                     VALUES (?1, ?2, ?3, ?4, 0)",
-                    params![
-                        new_ws.0.as_slice(),
-                        resource.0.as_slice(),
-                        rk_id.0.as_slice(),
-                        new_rk.as_slice()
-                    ],
-                )?;
+                "INSERT OR IGNORE INTO resource_keys_v2 (workspace, resource, key_id, key, poisoned)
+                 VALUES (?1, ?2, ?3, ?4, 0)",
+                params![
+                    new_ws.0.as_slice(),
+                    resource.0.as_slice(),
+                    rk_id.0.as_slice(),
+                    new_rk.as_slice()
+                ],
+            )?;
                 document::save(transaction, new_ws, resource, &mut new_doc)?;
                 outbox::queue(
                     transaction,
@@ -611,109 +724,136 @@ impl Engine {
                 Ok(rk_id)
             })?;
 
-            if migrated.trashed.is_some() {
-                let trash_event = self.create_trash_event(
-                    new_ws,
-                    resource,
-                    TrashAction::Trash,
-                    Vec::new(),
-                    AuthorizationRefV2 {
-                        heads: vec![latest_auth_head],
-                    },
-                    created,
-                )?;
-                outbox::queue(
-                    self.store().connection(),
-                    Scope::Workspace(new_ws),
-                    &Submission {
-                        objects: vec![AnyObject::ResourceTrashEvent(trash_event).to_object()],
-                    },
-                    created,
-                )?;
-            }
-
-            // Re-encrypt attachments preserving exact `attachment: Id`.
-            for (att_id, plaintext) in &migrated.attachment_payloads {
-                attachments::seal_and_store_attachment_with_id(
-                    self.store_mut(),
-                    new_ws,
-                    resource,
-                    *att_id,
-                    rk_id,
-                    &new_rk,
-                    content_signer.clone(),
-                    &device.signing,
-                    plaintext,
-                    created,
-                )?;
-            }
-
-            // Recreate comments and thread resolved states.
-            for thread in &migrated.comment_threads {
-                let (start, end) = match &thread.range {
-                    Some(range) if !range.is_empty() => {
-                        new_doc.range_cursors(range.clone()).unwrap_or_default()
-                    }
-                    _ => (Vec::new(), Vec::new()),
-                };
-                let mut thread_id = None;
-                for (index, (text, comment_created)) in thread.comments.iter().enumerate() {
-                    let comment_id = Id::random()?;
-                    let tid = *thread_id.get_or_insert(comment_id);
-                    let body = CommentBody {
-                        thread: tid,
-                        start: if index == 0 {
-                            start.clone()
-                        } else {
-                            Vec::new()
-                        },
-                        end: if index == 0 { end.clone() } else { Vec::new() },
-                        created: *comment_created,
-                        text: text.as_bytes().to_vec(),
-                    };
-                    comments::queue_comment_event(
-                        self.store_mut(),
-                        None,
-                        new_ws,
-                        resource,
-                        rk_id,
-                        &new_rk,
-                        content_signer.clone(),
-                        &device.signing,
-                        CommentEventType::Post,
-                        comment_id,
-                        Some(&body),
-                        created,
-                    )?;
-                }
-                if thread.resolved
-                    && let Some(tid) = thread_id
-                {
-                    comments::queue_comment_event(
-                        self.store_mut(),
-                        None,
-                        new_ws,
-                        resource,
-                        rk_id,
-                        &new_rk,
-                        content_signer.clone(),
-                        &device.signing,
-                        CommentEventType::Resolve,
-                        tid,
-                        None,
-                        created,
-                    )?;
-                }
-            }
+        if migrated.trashed.is_some() {
+            let trash_event = self.create_trash_event(
+                new_ws,
+                resource,
+                TrashAction::Trash,
+                Vec::new(),
+                AuthorizationRefV2 {
+                    heads: vec![latest_auth_head],
+                },
+                created,
+            )?;
+            outbox::queue(
+                self.store().connection(),
+                Scope::Workspace(new_ws),
+                &Submission {
+                    objects: vec![AnyObject::ResourceTrashEvent(trash_event).to_object()],
+                },
+                created,
+            )?;
         }
 
-        // 4. Copy any workspace-scoped plugin secrets (including Git Sync PAT /
-        //    SSH private & public keys) to the new workspace ID.
-        self.copy_plugin_secrets_for_workspace(old_ws, new_ws)?;
+        // Re-encrypt attachments preserving exact `attachment: Id`.
+        for (att_id, plaintext) in &migrated.attachment_payloads {
+            attachments::seal_and_store_attachment_with_id(
+                self.store_mut(),
+                new_ws,
+                resource,
+                *att_id,
+                rk_id,
+                &new_rk,
+                content_signer.clone(),
+                &device.signing,
+                plaintext,
+                created,
+            )?;
+        }
 
-        // 5. Update active restricted devices whose scope references `old_ws`
-        //    so they seamlessly switch to `new_ws` (resource IDs are identical!).
-        let restricted_to_update: Vec<(Id, Vec<ScopeEntry>)> = own_log_clone
+        // Recreate comments and thread resolved states.
+        self.migrate_document_comments(
+            new_ws,
+            resource,
+            rk_id,
+            &new_rk,
+            content_signer,
+            &new_doc,
+            &migrated.comment_threads,
+            created,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn migrate_document_comments(
+        &mut self,
+        new_ws: Id,
+        resource: Id,
+        rk_id: Hash,
+        new_rk: &[u8; 32],
+        content_signer: &SignerV2,
+        new_doc: &document::Document,
+        comment_threads: &[MigratedThread],
+        created: Timestamp,
+    ) -> Result<(), Error> {
+        let (device, _, _, _) = self.identity()?;
+        for thread in comment_threads {
+            let (start, end) = match &thread.range {
+                Some(range) if !range.is_empty() => {
+                    new_doc.range_cursors(range.clone()).unwrap_or_default()
+                }
+                _ => (Vec::new(), Vec::new()),
+            };
+            let mut thread_id = None;
+            for (index, (text, comment_created)) in thread.comments.iter().enumerate() {
+                let comment_id = Id::random()?;
+                let tid = *thread_id.get_or_insert(comment_id);
+                let body = CommentBody {
+                    thread: tid,
+                    start: if index == 0 {
+                        start.clone()
+                    } else {
+                        Vec::new()
+                    },
+                    end: if index == 0 { end.clone() } else { Vec::new() },
+                    created: *comment_created,
+                    text: text.as_bytes().to_vec(),
+                };
+                comments::queue_comment_event(
+                    self.store_mut(),
+                    None,
+                    new_ws,
+                    resource,
+                    rk_id,
+                    new_rk,
+                    content_signer.clone(),
+                    &device.signing,
+                    CommentEventType::Post,
+                    comment_id,
+                    Some(&body),
+                    created,
+                )?;
+            }
+            if thread.resolved
+                && let Some(tid) = thread_id
+            {
+                comments::queue_comment_event(
+                    self.store_mut(),
+                    None,
+                    new_ws,
+                    resource,
+                    rk_id,
+                    new_rk,
+                    content_signer.clone(),
+                    &device.signing,
+                    CommentEventType::Resolve,
+                    tid,
+                    None,
+                    created,
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    fn migrate_restricted_device_scopes(
+        &mut self,
+        old_ws: Id,
+        new_ws: Id,
+        own_log: &refmd_protocol::account::AccountLog,
+        created: Timestamp,
+    ) -> Result<(), Error> {
+        let restricted_to_update: Vec<(Id, Vec<ScopeEntry>)> = own_log
             .devices()
             .filter(|entry| entry.revoked_at.is_none())
             .filter_map(|entry| {
@@ -744,11 +884,7 @@ impl Engine {
         for (restricted_device, new_scope) in restricted_to_update {
             self.change_restricted_scope(restricted_device, new_scope, created)?;
         }
-
-        // 6. Record the idempotent migration marker so Phase 2 deletes `old_ws`
-        //    only once `new_ws` has completely synced.
-        self.set_device_setting(&marker, Some(&new_ws.0))?;
-        Ok(Some(new_ws))
+        Ok(())
     }
 
     /// Phase 2 of pure-v2 rebuild migration: deletes `old_ws` once `new_ws` has

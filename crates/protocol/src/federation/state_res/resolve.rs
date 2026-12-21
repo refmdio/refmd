@@ -27,6 +27,27 @@ impl ResolutionScratch {
     }
 }
 
+/// Verified author context for applying a standard member-authored DAG node.
+struct AuthorContext<'a> {
+    node: &'a DagNode,
+    hash: Hash,
+    author_log: &'a AccountLog,
+    author_member_role: Id,
+    perms: Permissions,
+    is_owner: bool,
+    full_device: bool,
+    tier: PowerTier,
+    my_ancestors: Option<&'a BTreeSet<Hash>>,
+}
+
+impl AuthorContext<'_> {
+    fn lww_allowed(&self, prev: Option<&SlotWriter>) -> bool {
+        let causal =
+            prev.is_some_and(|w| self.my_ancestors.is_some_and(|set| set.contains(&w.entry)));
+        lww_slot_allowed(prev.map(|w| w.tier), self.tier, causal)
+    }
+}
+
 impl AuthorizationDag {
     // ---- Two-Pass Dynamic Power-Tier State Resolution ----
 
@@ -354,124 +375,14 @@ impl AuthorizationDag {
         }
         let node = &self.nodes[&hash];
 
-        // Causal-ancestor monotonic `author_account_sequence` check across ALL
-        // non-revoked same-account ancestors in `ancestors[hash]` (covering both
-        // Pass 1 and Pass 2 ancestors so a Pass 1 child cannot regress past a
-        // Pass 2 ancestor's sequence).
-        if let Some(anc_set) = ancestors.get(&hash) {
-            for &anc in anc_set {
-                if let Some(anc_node) = self.nodes.get(&anc)
-                    && anc_node.author_account == node.author_account
-                    && accounts
-                        .account_log(&anc_node.author_account)
-                        .is_some_and(|l| {
-                            l.device_revoked_at(&anc_node.author_certificate).is_none()
-                        })
-                    && node.author_account_sequence < anc_node.author_account_sequence
-                {
-                    return;
-                }
-            }
+        if !self.has_monotonic_author_sequence(hash, node, ancestors, accounts) {
+            return;
         }
 
         // Special case: `AcceptInvite` is authored by the invitee (not yet a
         // member), authorized by the inviter's signed `FederatedInvite`.
-        if let NormalizedOp::AcceptInvite {
-            invite_hash,
-            inviter_account,
-            inviter_certificate,
-            inviter_account_sequence,
-            inviter_authorization,
-            invitee_account,
-            invitee_fingerprint,
-            invitee_home_server,
-            role,
-        } = &node.operation
-        {
-            if node.author_account != *invitee_account
-                || state.members.contains_key(invitee_account)
-                || state.consumed_invites.contains(invite_hash)
-            {
-                return;
-            }
-            // Inviter's cited authorization frontier must lie in the causal past
-            // of this AcceptInvite entry.
-            let Some(anc_set) = ancestors.get(&hash) else {
-                return;
-            };
-            if !inviter_authorization
-                .heads
-                .iter()
-                .all(|h| anc_set.contains(h))
-            {
-                return;
-            }
-            // Enforce inviter `account_sequence` monotonicity against non-revoked
-            // causal ancestors of this entry.
-            for &anc in anc_set {
-                if let Some(anc_node) = self.nodes.get(&anc)
-                    && anc_node.author_account == *inviter_account
-                    && accounts.account_log(inviter_account).is_some_and(|l| {
-                        l.device_revoked_at(&anc_node.author_certificate).is_none()
-                    })
-                    && *inviter_account_sequence < anc_node.author_account_sequence
-                {
-                    return;
-                }
-            }
-            let Some(inviter_log) = accounts.account_log(inviter_account) else {
-                return;
-            };
-            let Some(inviter_cert) =
-                inviter_log.certificate_at(inviter_certificate, *inviter_account_sequence)
-            else {
-                return;
-            };
-            let Some(inviter_member) = state.members.get(inviter_account) else {
-                return;
-            };
-            if inviter_member.fingerprint != inviter_log.fingerprint() {
-                return;
-            }
-            let Some(inviter_perms) =
-                state.effective_permissions(inviter_account, &inviter_cert.kind)
-            else {
-                return;
-            };
-            let inviter_owner = state.is_owner(inviter_account, &inviter_cert.kind);
-            if !inviter_perms.contains(Permission::ManageMembers) {
-                return;
-            }
-            if !can_assign_role(state, inviter_owner, inviter_perms, *role) {
-                return;
-            }
-            let inviter_tier = compute_power_tier(
-                true,
-                inviter_owner,
-                *inviter_account == state.creator,
-                inviter_perms,
-            );
-            let seniority = scratch.seniority_counter;
-            scratch.seniority_counter += 1;
-            state.members.insert(
-                *invitee_account,
-                ResolvedMember {
-                    account: *invitee_account,
-                    fingerprint: *invitee_fingerprint,
-                    role: *role,
-                    home_server: invitee_home_server.clone(),
-                    seniority,
-                },
-            );
-            state.consumed_invites.insert(*invite_hash);
-            scratch.member_role_writers.insert(
-                *invitee_account,
-                SlotWriter {
-                    entry: hash,
-                    tier: inviter_tier,
-                },
-            );
-            state.accepted_entries.insert(hash);
+        if matches!(node.operation, NormalizedOp::AcceptInvite { .. }) {
+            self.try_apply_accept_invite(hash, node, ancestors, accounts, state, scratch);
             return;
         }
 
@@ -494,195 +405,386 @@ impl AuthorizationDag {
         else {
             return;
         };
-        let is_owner = state.is_owner(&node.author_account, &author_cert.kind);
-        let full_device = matches!(author_cert.kind, DeviceKind::Full);
-        let tier = self.author_power_tier(node, state, accounts);
-        let my_ancestors = ancestors.get(&hash);
-
-        let lww_allowed = |prev: Option<&SlotWriter>| -> bool {
-            let causal =
-                prev.is_some_and(|w| my_ancestors.is_some_and(|set| set.contains(&w.entry)));
-            lww_slot_allowed(prev.map(|w| w.tier), tier, causal)
+        let ctx = AuthorContext {
+            node,
+            hash,
+            author_log,
+            author_member_role: author_member.role,
+            perms,
+            is_owner: state.is_owner(&node.author_account, &author_cert.kind),
+            full_device: matches!(author_cert.kind, DeviceKind::Full),
+            tier: self.author_power_tier(node, state, accounts),
+            my_ancestors: ancestors.get(&hash),
         };
 
         let accepted = match &node.operation {
             NormalizedOp::CreateWorkspace { .. } | NormalizedOp::AcceptInvite { .. } => false,
+            NormalizedOp::AddMember { .. }
+            | NormalizedOp::ChangeMemberRole { .. }
+            | NormalizedOp::RemoveMember { .. } => self.apply_membership_op(&ctx, state, scratch),
+            NormalizedOp::DefineRole { .. }
+            | NormalizedOp::ChangeRole { .. }
+            | NormalizedOp::DeleteRole { .. } => self.apply_role_op(&ctx, state, scratch),
+            NormalizedOp::CreateShareLink { .. }
+            | NormalizedOp::ChangeShareLink { .. }
+            | NormalizedOp::RevokeShareLink { .. } => {
+                self.apply_share_link_op(&ctx, state, scratch)
+            }
+            NormalizedOp::ReplaceWorkspaceKey { .. } => {
+                self.apply_replace_workspace_key(&ctx, ancestors, accounts, state, scratch)
+            }
+            NormalizedOp::SetAuditKey { .. } => self.apply_set_audit_key(&ctx, state, scratch),
+            NormalizedOp::ChangeSettings { .. } | NormalizedOp::DeleteWorkspace => {
+                self.apply_settings_or_delete_op(&ctx, state, scratch)
+            }
+        };
 
+        if accepted {
+            state.accepted_entries.insert(hash);
+        }
+    }
+
+    /// Causal-ancestor monotonic `author_account_sequence` check across ALL
+    /// non-revoked same-account ancestors in `ancestors[hash]` (covering both
+    /// Pass 1 and Pass 2 ancestors so a Pass 1 child cannot regress past a
+    /// Pass 2 ancestor's sequence).
+    fn has_monotonic_author_sequence(
+        &self,
+        hash: Hash,
+        node: &DagNode,
+        ancestors: &BTreeMap<Hash, BTreeSet<Hash>>,
+        accounts: &impl Accounts,
+    ) -> bool {
+        let Some(anc_set) = ancestors.get(&hash) else {
+            return true;
+        };
+        for &anc in anc_set {
+            if let Some(anc_node) = self.nodes.get(&anc)
+                && anc_node.author_account == node.author_account
+                && accounts
+                    .account_log(&anc_node.author_account)
+                    .is_some_and(|l| l.device_revoked_at(&anc_node.author_certificate).is_none())
+                && node.author_account_sequence < anc_node.author_account_sequence
+            {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn try_apply_accept_invite(
+        &self,
+        hash: Hash,
+        node: &DagNode,
+        ancestors: &BTreeMap<Hash, BTreeSet<Hash>>,
+        accounts: &impl Accounts,
+        state: &mut ResolvedWorkspaceState,
+        scratch: &mut ResolutionScratch,
+    ) {
+        let NormalizedOp::AcceptInvite {
+            invite_hash,
+            inviter_account,
+            inviter_certificate,
+            inviter_account_sequence,
+            inviter_authorization,
+            invitee_account,
+            invitee_fingerprint,
+            invitee_home_server,
+            role,
+        } = &node.operation
+        else {
+            return;
+        };
+        if node.author_account != *invitee_account
+            || state.members.contains_key(invitee_account)
+            || state.consumed_invites.contains(invite_hash)
+        {
+            return;
+        }
+        // Inviter's cited authorization frontier must lie in the causal past
+        // of this AcceptInvite entry.
+        let Some(anc_set) = ancestors.get(&hash) else {
+            return;
+        };
+        if !inviter_authorization
+            .heads
+            .iter()
+            .all(|h| anc_set.contains(h))
+        {
+            return;
+        }
+        // Enforce inviter `account_sequence` monotonicity against non-revoked
+        // causal ancestors of this entry.
+        for &anc in anc_set {
+            if let Some(anc_node) = self.nodes.get(&anc)
+                && anc_node.author_account == *inviter_account
+                && accounts
+                    .account_log(inviter_account)
+                    .is_some_and(|l| l.device_revoked_at(&anc_node.author_certificate).is_none())
+                && *inviter_account_sequence < anc_node.author_account_sequence
+            {
+                return;
+            }
+        }
+        let Some(inviter_log) = accounts.account_log(inviter_account) else {
+            return;
+        };
+        let Some(inviter_cert) =
+            inviter_log.certificate_at(inviter_certificate, *inviter_account_sequence)
+        else {
+            return;
+        };
+        let Some(inviter_member) = state.members.get(inviter_account) else {
+            return;
+        };
+        if inviter_member.fingerprint != inviter_log.fingerprint() {
+            return;
+        }
+        let Some(inviter_perms) = state.effective_permissions(inviter_account, &inviter_cert.kind)
+        else {
+            return;
+        };
+        let inviter_owner = state.is_owner(inviter_account, &inviter_cert.kind);
+        if !inviter_perms.contains(Permission::ManageMembers)
+            || !can_assign_role(state, inviter_owner, inviter_perms, *role)
+        {
+            return;
+        }
+        let inviter_tier = compute_power_tier(
+            true,
+            inviter_owner,
+            *inviter_account == state.creator,
+            inviter_perms,
+        );
+        let seniority = scratch.seniority_counter;
+        scratch.seniority_counter += 1;
+        state.members.insert(
+            *invitee_account,
+            ResolvedMember {
+                account: *invitee_account,
+                fingerprint: *invitee_fingerprint,
+                role: *role,
+                home_server: invitee_home_server.clone(),
+                seniority,
+            },
+        );
+        state.consumed_invites.insert(*invite_hash);
+        scratch.member_role_writers.insert(
+            *invitee_account,
+            SlotWriter {
+                entry: hash,
+                tier: inviter_tier,
+            },
+        );
+        state.accepted_entries.insert(hash);
+    }
+
+    fn apply_membership_op(
+        &self,
+        ctx: &AuthorContext<'_>,
+        state: &mut ResolvedWorkspaceState,
+        scratch: &mut ResolutionScratch,
+    ) -> bool {
+        match &ctx.node.operation {
             NormalizedOp::AddMember {
                 account,
                 identity_fingerprint,
                 role,
                 home_server,
             } => {
-                if !perms.contains(Permission::ManageMembers)
+                if !ctx.perms.contains(Permission::ManageMembers)
                     || state.members.contains_key(account)
-                    || !can_assign_role(state, is_owner, perms, *role)
+                    || !can_assign_role(state, ctx.is_owner, ctx.perms, *role)
                 {
-                    false
-                } else {
-                    let seniority = scratch.seniority_counter;
-                    scratch.seniority_counter += 1;
-                    state.members.insert(
-                        *account,
-                        ResolvedMember {
-                            account: *account,
-                            fingerprint: *identity_fingerprint,
-                            role: *role,
-                            home_server: home_server.clone(),
-                            seniority,
-                        },
-                    );
-                    scratch
-                        .member_role_writers
-                        .insert(*account, SlotWriter { entry: hash, tier });
-                    true
+                    return false;
                 }
+                let seniority = scratch.seniority_counter;
+                scratch.seniority_counter += 1;
+                state.members.insert(
+                    *account,
+                    ResolvedMember {
+                        account: *account,
+                        fingerprint: *identity_fingerprint,
+                        role: *role,
+                        home_server: home_server.clone(),
+                        seniority,
+                    },
+                );
+                scratch.member_role_writers.insert(
+                    *account,
+                    SlotWriter {
+                        entry: ctx.hash,
+                        tier: ctx.tier,
+                    },
+                );
+                true
             }
-
             NormalizedOp::ChangeMemberRole { account, role } => {
-                if !perms.contains(Permission::ManageMembers)
-                    || !lww_allowed(scratch.member_role_writers.get(account))
-                    || !can_act_on_member(state, is_owner, perms, *account)
-                    || !can_assign_role(state, is_owner, perms, *role)
+                if !ctx.perms.contains(Permission::ManageMembers)
+                    || !ctx.lww_allowed(scratch.member_role_writers.get(account))
+                    || !can_act_on_member(state, ctx.is_owner, ctx.perms, *account)
+                    || !can_assign_role(state, ctx.is_owner, ctx.perms, *role)
                 {
-                    false
-                } else {
-                    let Some(existing) = state.members.get(account).cloned() else {
-                        return;
-                    };
-                    // Rule 6: cannot demote the last owner.
-                    if !preserves_workspace_owner(
-                        existing.role == Id::OWNER_ROLE,
-                        *role == Id::OWNER_ROLE,
-                        owner_count(state),
-                    ) {
-                        false
-                    } else {
-                        let had_audit = role_has_audit(state, existing.role);
-                        let keeps_audit = role_has_audit(state, *role);
-                        if had_audit && !keeps_audit {
-                            scratch.audit_removal_nodes.insert(hash);
-                        }
-                        let old_perms = state.role_permissions(existing.role);
-                        let new_perms = state.role_permissions(*role);
-                        let gained_admin_tier = (!old_perms.contains(Permission::ManageMembers)
-                            && !old_perms.contains(Permission::ManageRoles))
-                            && (new_perms.contains(Permission::ManageMembers)
-                                || new_perms.contains(Permission::ManageRoles));
-                        if let Some(m) = state.members.get_mut(account) {
-                            m.role = *role;
-                            if (*role == Id::OWNER_ROLE && existing.role != Id::OWNER_ROLE)
-                                || gained_admin_tier
-                            {
-                                m.seniority = scratch.seniority_counter;
-                                scratch.seniority_counter += 1;
-                            }
-                        }
-                        scratch
-                            .member_role_writers
-                            .insert(*account, SlotWriter { entry: hash, tier });
-                        true
+                    return false;
+                }
+                let Some(existing) = state.members.get(account).cloned() else {
+                    return false;
+                };
+                // Rule 6: cannot demote the last owner.
+                if !preserves_workspace_owner(
+                    existing.role == Id::OWNER_ROLE,
+                    *role == Id::OWNER_ROLE,
+                    owner_count(state),
+                ) {
+                    return false;
+                }
+                let had_audit = role_has_audit(state, existing.role);
+                let keeps_audit = role_has_audit(state, *role);
+                if had_audit && !keeps_audit {
+                    scratch.audit_removal_nodes.insert(ctx.hash);
+                }
+                let old_perms = state.role_permissions(existing.role);
+                let new_perms = state.role_permissions(*role);
+                let gained_admin_tier = (!old_perms.contains(Permission::ManageMembers)
+                    && !old_perms.contains(Permission::ManageRoles))
+                    && (new_perms.contains(Permission::ManageMembers)
+                        || new_perms.contains(Permission::ManageRoles));
+                if let Some(m) = state.members.get_mut(account) {
+                    m.role = *role;
+                    if (*role == Id::OWNER_ROLE && existing.role != Id::OWNER_ROLE)
+                        || gained_admin_tier
+                    {
+                        m.seniority = scratch.seniority_counter;
+                        scratch.seniority_counter += 1;
                     }
                 }
+                scratch.member_role_writers.insert(
+                    *account,
+                    SlotWriter {
+                        entry: ctx.hash,
+                        tier: ctx.tier,
+                    },
+                );
+                true
             }
-
             NormalizedOp::RemoveMember { account } => {
-                let self_remove = *account == node.author_account;
+                let self_remove = *account == ctx.node.author_account;
                 let allowed = self_remove
-                    || (perms.contains(Permission::ManageMembers)
-                        && can_act_on_member(state, is_owner, perms, *account));
+                    || (ctx.perms.contains(Permission::ManageMembers)
+                        && can_act_on_member(state, ctx.is_owner, ctx.perms, *account));
                 if !allowed || !state.members.contains_key(account) {
-                    false
-                } else {
-                    let target = &state.members[account];
-                    // Rule 6: cannot remove the last owner.
-                    if !preserves_workspace_owner(
-                        target.role == Id::OWNER_ROLE,
-                        false,
-                        owner_count(state),
-                    ) {
-                        false
-                    } else {
-                        if role_has_audit(state, target.role) {
-                            scratch.audit_removal_nodes.insert(hash);
-                        }
-                        state.members.remove(account);
-                        state.accepted_removals.insert(hash);
-                        true
-                    }
+                    return false;
                 }
+                let target = &state.members[account];
+                // Rule 6: cannot remove the last owner.
+                if !preserves_workspace_owner(
+                    target.role == Id::OWNER_ROLE,
+                    false,
+                    owner_count(state),
+                ) {
+                    return false;
+                }
+                if role_has_audit(state, target.role) {
+                    scratch.audit_removal_nodes.insert(ctx.hash);
+                }
+                state.members.remove(account);
+                state.accepted_removals.insert(ctx.hash);
+                true
             }
+            _ => false,
+        }
+    }
 
+    fn apply_role_op(
+        &self,
+        ctx: &AuthorContext<'_>,
+        state: &mut ResolvedWorkspaceState,
+        scratch: &mut ResolutionScratch,
+    ) -> bool {
+        match &ctx.node.operation {
             NormalizedOp::DefineRole {
                 role,
                 permissions,
                 name,
             } => {
-                if !perms.contains(Permission::ManageRoles)
+                if !ctx.perms.contains(Permission::ManageRoles)
                     || *role == Id::OWNER_ROLE
                     || state.roles.contains_key(role)
-                    || !perms.includes(*permissions)
+                    || !ctx.perms.includes(*permissions)
                 {
-                    false
-                } else {
-                    state.roles.insert(*role, *permissions);
-                    state.role_names.insert(*role, name.clone());
-                    scratch
-                        .role_writers
-                        .insert(*role, SlotWriter { entry: hash, tier });
-                    true
+                    return false;
                 }
+                state.roles.insert(*role, *permissions);
+                state.role_names.insert(*role, name.clone());
+                scratch.role_writers.insert(
+                    *role,
+                    SlotWriter {
+                        entry: ctx.hash,
+                        tier: ctx.tier,
+                    },
+                );
+                true
             }
-
             NormalizedOp::ChangeRole {
                 role,
                 permissions,
                 name,
             } => {
-                if !lww_allowed(scratch.role_writers.get(role)) {
-                    false
-                } else if let Some(&current) = state.roles.get(role) {
-                    if !can_change_role_decision(perms, current, *permissions) {
-                        false
-                    } else {
-                        if current.contains(Permission::ViewAudit)
-                            && !permissions.contains(Permission::ViewAudit)
-                            && state.members.values().any(|m| m.role == *role)
-                        {
-                            scratch.audit_removal_nodes.insert(hash);
-                        }
-                        state.roles.insert(*role, *permissions);
-                        state.role_names.insert(*role, name.clone());
-                        scratch
-                            .role_writers
-                            .insert(*role, SlotWriter { entry: hash, tier });
-                        true
-                    }
-                } else {
-                    false
+                if !ctx.lww_allowed(scratch.role_writers.get(role)) {
+                    return false;
                 }
-            }
-
-            NormalizedOp::DeleteRole { role } => {
-                if !perms.contains(Permission::ManageRoles)
-                    || !lww_allowed(scratch.role_writers.get(role))
+                let Some(&current) = state.roles.get(role) else {
+                    return false;
+                };
+                if !can_change_role_decision(ctx.perms, current, *permissions) {
+                    return false;
+                }
+                if current.contains(Permission::ViewAudit)
+                    && !permissions.contains(Permission::ViewAudit)
+                    && state.members.values().any(|m| m.role == *role)
                 {
-                    false
-                } else if let Some(&current) = state.roles.get(role) {
-                    let in_use = state.members.values().any(|m| m.role == *role);
-                    if in_use || !perms.includes(current) {
-                        false
-                    } else {
-                        state.roles.remove(role);
-                        state.role_names.remove(role);
-                        scratch.role_writers.remove(role);
-                        true
-                    }
-                } else {
-                    false
+                    scratch.audit_removal_nodes.insert(ctx.hash);
                 }
+                state.roles.insert(*role, *permissions);
+                state.role_names.insert(*role, name.clone());
+                scratch.role_writers.insert(
+                    *role,
+                    SlotWriter {
+                        entry: ctx.hash,
+                        tier: ctx.tier,
+                    },
+                );
+                true
             }
+            NormalizedOp::DeleteRole { role } => {
+                if !ctx.perms.contains(Permission::ManageRoles)
+                    || !ctx.lww_allowed(scratch.role_writers.get(role))
+                {
+                    return false;
+                }
+                let Some(&current) = state.roles.get(role) else {
+                    return false;
+                };
+                let in_use = state.members.values().any(|m| m.role == *role);
+                if in_use || !ctx.perms.includes(current) {
+                    return false;
+                }
+                state.roles.remove(role);
+                state.role_names.remove(role);
+                scratch.role_writers.remove(role);
+                true
+            }
+            _ => false,
+        }
+    }
 
+    fn apply_share_link_op(
+        &self,
+        ctx: &AuthorContext<'_>,
+        state: &mut ResolvedWorkspaceState,
+        scratch: &mut ResolutionScratch,
+    ) -> bool {
+        match &ctx.node.operation {
             NormalizedOp::CreateShareLink {
                 link,
                 resource,
@@ -694,316 +796,331 @@ impl AuthorizationDag {
                 invitee_name,
             } => {
                 let needed = crate::authorization::required_for_level(*level);
-                if !perms.includes(needed) || state.links.contains_key(link) {
-                    false
-                } else {
-                    state.links.insert(
-                        *link,
-                        ResolvedShareLink {
-                            link: *link,
-                            resource: *resource,
-                            level: *level,
-                            creator: node.author_account,
-                            expires: *expires,
-                            guest_limit: *guest_limit,
-                            grant_key: grant_key.clone(),
-                            access_token: *access_token,
-                            invitee_name: invitee_name.clone(),
-                            revoked_by: None,
-                        },
-                    );
-                    scratch
-                        .link_writers
-                        .insert(*link, SlotWriter { entry: hash, tier });
-                    true
+                if !ctx.perms.includes(needed) || state.links.contains_key(link) {
+                    return false;
                 }
+                state.links.insert(
+                    *link,
+                    ResolvedShareLink {
+                        link: *link,
+                        resource: *resource,
+                        level: *level,
+                        creator: ctx.node.author_account,
+                        expires: *expires,
+                        guest_limit: *guest_limit,
+                        grant_key: grant_key.clone(),
+                        access_token: *access_token,
+                        invitee_name: invitee_name.clone(),
+                        revoked_by: None,
+                    },
+                );
+                scratch.link_writers.insert(
+                    *link,
+                    SlotWriter {
+                        entry: ctx.hash,
+                        tier: ctx.tier,
+                    },
+                );
+                true
             }
-
             NormalizedOp::ChangeShareLink {
                 link,
                 expires,
                 guest_limit,
             } => {
-                if !lww_allowed(scratch.link_writers.get(link)) {
-                    false
-                } else if let Some(existing) = state.links.get_mut(link) {
-                    let can_manage = perms.contains(Permission::ManageSharing)
-                        || (existing.creator == node.author_account
-                            && perms.contains(Permission::Share));
-                    if existing.revoked_by.is_some() || !can_manage {
-                        false
-                    } else {
-                        existing.expires = *expires;
-                        existing.guest_limit = *guest_limit;
-                        scratch
-                            .link_writers
-                            .insert(*link, SlotWriter { entry: hash, tier });
-                        true
-                    }
-                } else {
-                    false
+                if !ctx.lww_allowed(scratch.link_writers.get(link)) {
+                    return false;
                 }
+                let Some(existing) = state.links.get_mut(link) else {
+                    return false;
+                };
+                let can_manage = ctx.perms.contains(Permission::ManageSharing)
+                    || (existing.creator == ctx.node.author_account
+                        && ctx.perms.contains(Permission::Share));
+                if existing.revoked_by.is_some() || !can_manage {
+                    return false;
+                }
+                existing.expires = *expires;
+                existing.guest_limit = *guest_limit;
+                scratch.link_writers.insert(
+                    *link,
+                    SlotWriter {
+                        entry: ctx.hash,
+                        tier: ctx.tier,
+                    },
+                );
+                true
             }
-
             NormalizedOp::RevokeShareLink { link } => {
-                if let Some(existing) = state.links.get_mut(link) {
-                    let expired = existing.expires.is_some_and(|exp| node.created >= exp);
-                    let can_manage = expired
-                        || perms.contains(Permission::ManageSharing)
-                        || (existing.creator == node.author_account
-                            && perms.contains(Permission::Share));
-                    if existing.revoked_by.is_some() || !can_manage {
-                        false
-                    } else {
-                        existing.revoked_by = Some(hash);
-                        true
-                    }
-                } else {
-                    false
+                let Some(existing) = state.links.get_mut(link) else {
+                    return false;
+                };
+                let expired = existing.expires.is_some_and(|exp| ctx.node.created >= exp);
+                let can_manage = expired
+                    || ctx.perms.contains(Permission::ManageSharing)
+                    || (existing.creator == ctx.node.author_account
+                        && ctx.perms.contains(Permission::Share));
+                if existing.revoked_by.is_some() || !can_manage {
+                    return false;
                 }
+                existing.revoked_by = Some(ctx.hash);
+                true
             }
+            _ => false,
+        }
+    }
 
-            NormalizedOp::ReplaceWorkspaceKey {
-                reason,
-                key_id,
-                key_parents,
-                covered_accounts,
-                is_legacy_key,
-            } => {
-                // Reject duplicate key_id (prevents cycle / overwrite attacks).
-                if !full_device || state.workspace_keys.contains_key(key_id) {
-                    false
-                } else {
-                    let active_wk_ids =
-                        maximal_key_ids(&state.workspace_keys, |wk| &wk.key_parents);
-                    // For legacy v1 entries (linear epoch chain), automatically
-                    // link `key_parents` to all currently maximal legacy keys so
-                    // v1 epochs supersede their predecessor cleanly.
-                    let effective_key_parents: Vec<Hash> =
-                        if *is_legacy_key && key_parents.is_empty() {
-                            active_wk_ids
-                                .iter()
-                                .copied()
-                                .filter(|id| state.workspace_keys[id].is_legacy_v1)
-                                .collect()
-                        } else {
-                            key_parents.clone()
-                        };
+    fn apply_replace_workspace_key(
+        &self,
+        ctx: &AuthorContext<'_>,
+        ancestors: &BTreeMap<Hash, BTreeSet<Hash>>,
+        accounts: &impl Accounts,
+        state: &mut ResolvedWorkspaceState,
+        scratch: &mut ResolutionScratch,
+    ) -> bool {
+        let NormalizedOp::ReplaceWorkspaceKey {
+            reason,
+            key_id,
+            key_parents,
+            covered_accounts,
+            is_legacy_key,
+        } = &ctx.node.operation
+        else {
+            return false;
+        };
+        // Reject duplicate key_id (prevents cycle / overwrite attacks).
+        if !ctx.full_device || state.workspace_keys.contains_key(key_id) {
+            return false;
+        }
+        let active_wk_ids = maximal_key_ids(&state.workspace_keys, |wk| &wk.key_parents);
+        // For legacy v1 entries (linear epoch chain), automatically link
+        // `key_parents` to all currently maximal legacy keys so v1 epochs
+        // supersede their predecessor cleanly.
+        let effective_key_parents: Vec<Hash> = if *is_legacy_key && key_parents.is_empty() {
+            active_wk_ids
+                .iter()
+                .copied()
+                .filter(|id| state.workspace_keys[id].is_legacy_v1)
+                .collect()
+        } else {
+            key_parents.clone()
+        };
 
-                    // Every parent key must exist AND its entry must lie in the
-                    // causal past of this rotation entry.
-                    let parents_valid = effective_key_parents.iter().all(|p| {
-                        state.workspace_keys.get(p).is_some_and(|wk| {
-                            ancestors
-                                .get(&hash)
-                                .is_some_and(|anc| anc.contains(&wk.entry_hash))
-                        })
-                    });
+        // Every parent key must exist AND its entry must lie in the causal past
+        // of this rotation entry.
+        let parents_valid = effective_key_parents.iter().all(|p| {
+            state.workspace_keys.get(p).is_some_and(|wk| {
+                ctx.my_ancestors
+                    .is_some_and(|anc| anc.contains(&wk.entry_hash))
+            })
+        });
 
-                    // Validate every `covered_accounts` entry against known
-                    // verified account logs (blocking forged `u64::MAX` values).
-                    let covered_valid = covered_accounts.iter().all(|c| {
-                        accounts
-                            .account_log(&c.account)
-                            .is_some_and(|log| c.sequence <= log.sequence())
-                    });
+        // Validate every `covered_accounts` entry against known verified
+        // account logs (blocking forged `u64::MAX` values).
+        let covered_valid = covered_accounts.iter().all(|c| {
+            accounts
+                .account_log(&c.account)
+                .is_some_and(|log| c.sequence <= log.sequence())
+        });
 
-                    let current_active_entries: Vec<Hash> = active_wk_ids
-                        .iter()
-                        .map(|id| state.workspace_keys[id].entry_hash)
-                        .collect();
+        let current_active_entries: Vec<Hash> = active_wk_ids
+            .iter()
+            .map(|id| state.workspace_keys[id].entry_hash)
+            .collect();
 
-                    let reason_ok = match reason {
-                        KeyReplacementReasonV2::Manual => perms.contains(Permission::ManageMembers),
-                        KeyReplacementReasonV2::MemberRemoved => {
-                            // Allowed only when an accepted removal is not yet
-                            // universally dominated by a unique active key.
-                            !state.accepted_removals.is_empty()
-                                && (current_active_entries.len() != 1
-                                    || state.accepted_removals.iter().any(|rem| {
-                                        let active_e = current_active_entries[0];
-                                        *rem != active_e
-                                            && !ancestors
-                                                .get(&active_e)
-                                                .is_some_and(|anc| anc.contains(rem))
-                                    }))
-                        }
-                        KeyReplacementReasonV2::DeviceRevoked => {
-                            let covered_prev = state
+        let reason_ok = match reason {
+            KeyReplacementReasonV2::Manual => ctx.perms.contains(Permission::ManageMembers),
+            KeyReplacementReasonV2::MemberRemoved => {
+                // Allowed only when an accepted removal is not yet universally
+                // dominated by a unique active key.
+                !state.accepted_removals.is_empty()
+                    && (current_active_entries.len() != 1
+                        || state.accepted_removals.iter().any(|rem| {
+                            let active_e = current_active_entries[0];
+                            *rem != active_e
+                                && !ancestors
+                                    .get(&active_e)
+                                    .is_some_and(|anc| anc.contains(rem))
+                        }))
+            }
+            KeyReplacementReasonV2::DeviceRevoked => {
+                let covered_prev = state
+                    .covered_device_revocations
+                    .get(&ctx.node.author_account)
+                    .copied()
+                    .unwrap_or(0);
+                ctx.author_log
+                    .revoked_device_between(covered_prev, ctx.node.author_account_sequence)
+                    || covered_accounts.iter().any(|c| {
+                        accounts.account_log(&c.account).is_some_and(|log| {
+                            let prev = state
                                 .covered_device_revocations
-                                .get(&node.author_account)
+                                .get(&c.account)
                                 .copied()
                                 .unwrap_or(0);
-                            author_log
-                                .revoked_device_between(covered_prev, node.author_account_sequence)
-                                || covered_accounts.iter().any(|c| {
-                                    accounts.account_log(&c.account).is_some_and(|log| {
-                                        let prev = state
-                                            .covered_device_revocations
-                                            .get(&c.account)
-                                            .copied()
-                                            .unwrap_or(0);
-                                        c.sequence <= log.sequence()
-                                            && log.revoked_device_between(prev, c.sequence)
-                                    })
-                                })
-                        }
-                        KeyReplacementReasonV2::ProtocolUpgrade => {
-                            // Allowed ONCE when upgrading from legacy v1 keys
-                            // into native v2 (no native v2 key accepted yet) and
-                            // chaining all active legacy v1 key(s).
-                            let has_native_v2 =
-                                state.workspace_keys.values().any(|wk| !wk.is_legacy_v1);
-                            let active_legacy: BTreeSet<Hash> = active_wk_ids
-                                .iter()
-                                .copied()
-                                .filter(|id| state.workspace_keys[id].is_legacy_v1)
-                                .collect();
-                            let provided: BTreeSet<Hash> =
-                                effective_key_parents.iter().copied().collect();
-                            !has_native_v2 && !active_legacy.is_empty() && provided == active_legacy
-                        }
-                    };
-                    if parents_valid && covered_valid && reason_ok {
-                        state.workspace_keys.insert(
-                            *key_id,
-                            AcceptedWorkspaceKey {
-                                key_id: *key_id,
-                                entry_hash: hash,
-                                key_parents: effective_key_parents,
-                                is_legacy_v1: *is_legacy_key,
-                            },
-                        );
-                        state.accepted_key_rotations.insert(hash);
-                        let mut this_rot_covered = BTreeMap::new();
-                        if matches!(reason, KeyReplacementReasonV2::DeviceRevoked) {
-                            if role_has_audit(state, author_member.role) {
-                                scratch.audit_removal_nodes.insert(hash);
-                            }
-                            let entry_cov = state
-                                .covered_device_revocations
-                                .entry(node.author_account)
-                                .or_insert(0);
-                            *entry_cov = (*entry_cov).max(node.author_account_sequence);
-                            this_rot_covered
-                                .insert(node.author_account, node.author_account_sequence);
-                        }
-                        for cov in covered_accounts {
-                            if let Some(member) = state.members.get(&cov.account) {
-                                let prev_cov = state
-                                    .covered_device_revocations
-                                    .get(&cov.account)
-                                    .copied()
-                                    .unwrap_or(0);
-                                let covers_revocation =
-                                    matches!(reason, KeyReplacementReasonV2::DeviceRevoked)
-                                        || accounts.account_log(&cov.account).is_some_and(|log| {
-                                            log.revoked_device_between(prev_cov, cov.sequence)
-                                        });
-                                if covers_revocation && role_has_audit(state, member.role) {
-                                    scratch.audit_removal_nodes.insert(hash);
-                                }
-                                let entry_cov = state
-                                    .covered_device_revocations
-                                    .entry(cov.account)
-                                    .or_insert(0);
-                                *entry_cov = (*entry_cov).max(cov.sequence);
-                                let per_rot = this_rot_covered.entry(cov.account).or_insert(0);
-                                *per_rot = (*per_rot).max(cov.sequence);
-                            }
-                        }
-                        if !this_rot_covered.is_empty() {
-                            state
-                                .rotation_covered_accounts
-                                .insert(hash, this_rot_covered);
-                        }
-                        true
-                    } else {
-                        false
-                    }
-                }
-            }
-
-            NormalizedOp::SetAuditKey {
-                key_id,
-                key_parents,
-                key,
-            } => {
-                // Auto-chain legacy v1 SetAuditKey entries to active audit keys.
-                let effective_parents: Vec<Hash> =
-                    if matches!(node.origin, NodeOrigin::LegacyV1 { .. }) && key_parents.is_empty()
-                    {
-                        maximal_key_ids(&state.audit_keys, |ak| &ak.key_parents)
-                            .into_iter()
-                            .collect()
-                    } else {
-                        key_parents.clone()
-                    };
-                // Reject duplicate audit_key_id, non-causal parents, OR replay of
-                // any previously seen KEM public key.
-                let parents_valid = effective_parents.iter().all(|p| {
-                    state.audit_keys.get(p).is_some_and(|ak| {
-                        ancestors
-                            .get(&hash)
-                            .is_some_and(|anc| anc.contains(&ak.entry_hash))
+                            c.sequence <= log.sequence()
+                                && log.revoked_device_between(prev, c.sequence)
+                        })
                     })
-                });
-                let pk_reused = scratch
-                    .seen_audit_pks
-                    .iter()
-                    .any(|existing| existing == key);
-                if !full_device
-                    || !perms.contains(Permission::ViewAudit)
-                    || state.audit_keys.contains_key(key_id)
-                    || !parents_valid
-                    || pk_reused
-                {
-                    false
-                } else {
-                    scratch.seen_audit_pks.push(key.clone());
-                    state.audit_keys.insert(
-                        *key_id,
-                        AcceptedAuditKey {
-                            key_id: *key_id,
-                            entry_hash: hash,
-                            key: key.clone(),
-                            key_parents: effective_parents,
-                        },
-                    );
-                    true
-                }
             }
+            KeyReplacementReasonV2::ProtocolUpgrade => {
+                // Allowed ONCE when upgrading from legacy v1 keys into native
+                // v2 (no native v2 key accepted yet) and chaining all active
+                // legacy v1 key(s).
+                let has_native_v2 = state.workspace_keys.values().any(|wk| !wk.is_legacy_v1);
+                let active_legacy: BTreeSet<Hash> = active_wk_ids
+                    .iter()
+                    .copied()
+                    .filter(|id| state.workspace_keys[id].is_legacy_v1)
+                    .collect();
+                let provided: BTreeSet<Hash> = effective_key_parents.iter().copied().collect();
+                !has_native_v2 && !active_legacy.is_empty() && provided == active_legacy
+            }
+        };
+        if !(parents_valid && covered_valid && reason_ok) {
+            return false;
+        }
 
+        state.workspace_keys.insert(
+            *key_id,
+            AcceptedWorkspaceKey {
+                key_id: *key_id,
+                entry_hash: ctx.hash,
+                key_parents: effective_key_parents,
+                is_legacy_v1: *is_legacy_key,
+            },
+        );
+        state.accepted_key_rotations.insert(ctx.hash);
+        let mut this_rot_covered = BTreeMap::new();
+        if matches!(reason, KeyReplacementReasonV2::DeviceRevoked) {
+            if role_has_audit(state, ctx.author_member_role) {
+                scratch.audit_removal_nodes.insert(ctx.hash);
+            }
+            let entry_cov = state
+                .covered_device_revocations
+                .entry(ctx.node.author_account)
+                .or_insert(0);
+            *entry_cov = (*entry_cov).max(ctx.node.author_account_sequence);
+            this_rot_covered.insert(ctx.node.author_account, ctx.node.author_account_sequence);
+        }
+        for cov in covered_accounts {
+            if let Some(member) = state.members.get(&cov.account) {
+                let prev_cov = state
+                    .covered_device_revocations
+                    .get(&cov.account)
+                    .copied()
+                    .unwrap_or(0);
+                let covers_revocation = matches!(reason, KeyReplacementReasonV2::DeviceRevoked)
+                    || accounts
+                        .account_log(&cov.account)
+                        .is_some_and(|log| log.revoked_device_between(prev_cov, cov.sequence));
+                if covers_revocation && role_has_audit(state, member.role) {
+                    scratch.audit_removal_nodes.insert(ctx.hash);
+                }
+                let entry_cov = state
+                    .covered_device_revocations
+                    .entry(cov.account)
+                    .or_insert(0);
+                *entry_cov = (*entry_cov).max(cov.sequence);
+                let per_rot = this_rot_covered.entry(cov.account).or_insert(0);
+                *per_rot = (*per_rot).max(cov.sequence);
+            }
+        }
+        if !this_rot_covered.is_empty() {
+            state
+                .rotation_covered_accounts
+                .insert(ctx.hash, this_rot_covered);
+        }
+        true
+    }
+
+    fn apply_set_audit_key(
+        &self,
+        ctx: &AuthorContext<'_>,
+        state: &mut ResolvedWorkspaceState,
+        scratch: &mut ResolutionScratch,
+    ) -> bool {
+        let NormalizedOp::SetAuditKey {
+            key_id,
+            key_parents,
+            key,
+        } = &ctx.node.operation
+        else {
+            return false;
+        };
+        // Auto-chain legacy v1 SetAuditKey entries to active audit keys.
+        let effective_parents: Vec<Hash> =
+            if matches!(ctx.node.origin, NodeOrigin::LegacyV1 { .. }) && key_parents.is_empty() {
+                maximal_key_ids(&state.audit_keys, |ak| &ak.key_parents)
+                    .into_iter()
+                    .collect()
+            } else {
+                key_parents.clone()
+            };
+        // Reject duplicate audit_key_id, non-causal parents, OR replay of any
+        // previously seen KEM public key.
+        let parents_valid = effective_parents.iter().all(|p| {
+            state.audit_keys.get(p).is_some_and(|ak| {
+                ctx.my_ancestors
+                    .is_some_and(|anc| anc.contains(&ak.entry_hash))
+            })
+        });
+        let pk_reused = scratch
+            .seen_audit_pks
+            .iter()
+            .any(|existing| existing == key);
+        if !ctx.full_device
+            || !ctx.perms.contains(Permission::ViewAudit)
+            || state.audit_keys.contains_key(key_id)
+            || !parents_valid
+            || pk_reused
+        {
+            return false;
+        }
+        scratch.seen_audit_pks.push(key.clone());
+        state.audit_keys.insert(
+            *key_id,
+            AcceptedAuditKey {
+                key_id: *key_id,
+                entry_hash: ctx.hash,
+                key: key.clone(),
+                key_parents: effective_parents,
+            },
+        );
+        true
+    }
+
+    fn apply_settings_or_delete_op(
+        &self,
+        ctx: &AuthorContext<'_>,
+        state: &mut ResolvedWorkspaceState,
+        scratch: &mut ResolutionScratch,
+    ) -> bool {
+        match &ctx.node.operation {
             NormalizedOp::ChangeSettings {
                 trash_retention_days,
                 history_retention_days,
                 private_settings,
             } => {
-                if !perms.contains(Permission::ManageWorkspace)
-                    || !lww_allowed(scratch.settings_writer.as_ref())
+                if !ctx.perms.contains(Permission::ManageWorkspace)
+                    || !ctx.lww_allowed(scratch.settings_writer.as_ref())
                 {
-                    false
-                } else {
-                    state.trash_retention_days = *trash_retention_days;
-                    state.history_retention_days = *history_retention_days;
-                    state.private_settings = private_settings.clone();
-                    scratch.settings_writer = Some(SlotWriter { entry: hash, tier });
-                    true
+                    return false;
                 }
+                state.trash_retention_days = *trash_retention_days;
+                state.history_retention_days = *history_retention_days;
+                state.private_settings = private_settings.clone();
+                scratch.settings_writer = Some(SlotWriter {
+                    entry: ctx.hash,
+                    tier: ctx.tier,
+                });
+                true
             }
-
-            NormalizedOp::DeleteWorkspace => {
-                if is_owner {
-                    state.deleted = true;
-                    true
-                } else {
-                    false
-                }
+            NormalizedOp::DeleteWorkspace if ctx.is_owner => {
+                state.deleted = true;
+                true
             }
-        };
-
-        if accepted {
-            state.accepted_entries.insert(hash);
+            _ => false,
         }
     }
 
