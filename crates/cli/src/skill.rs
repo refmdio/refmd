@@ -10,7 +10,7 @@ use crate::commands::Report;
 use crate::error::CliError;
 
 /// The canonical RefMD agent skill embedded into the binary.
-pub const SKILL_MD: &str = refmd_engine::AGENT_SKILL_MD;
+pub const SKILL_MD: &str = refmd_model::AGENT_SKILL_MD;
 
 #[derive(Subcommand)]
 pub enum SkillCommand {

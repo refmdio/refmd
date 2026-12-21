@@ -506,18 +506,7 @@ pub fn format_local(milliseconds: i64, format: &str) -> String {
 /// The offset of the device's local time from UTC at `milliseconds`, in
 /// minutes east of UTC.
 pub(crate) fn local_offset_minutes(milliseconds: i64) -> i64 {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        jiff::Timestamp::from_millisecond(milliseconds)
-            .map(|at| i64::from(jiff::tz::TimeZone::system().to_offset(at).seconds()) / 60)
-            .unwrap_or(0)
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        // The browser gives minutes west of UTC.
-        let at = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(milliseconds as f64));
-        -(at.get_timezone_offset() as i64)
-    }
+    crate::shared::text::local_offset_minutes(milliseconds)
 }
 
 /// Writes `seconds`, a local time in seconds since 1970-01-01, with the

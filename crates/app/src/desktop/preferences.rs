@@ -232,7 +232,7 @@ impl Render for PreferencesPanel {
     }
 }
 
-const AGENT_SKILL_MD: &str = refmd_engine::AGENT_SKILL_MD;
+const AGENT_SKILL_MD: &str = refmd_model::AGENT_SKILL_MD;
 
 fn install_agent_skill() -> Result<std::path::PathBuf, String> {
     let home = std::env::var_os("HOME")

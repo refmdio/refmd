@@ -8229,6 +8229,7 @@ dependencies = [
  "clap",
  "dirs 7.0.0",
  "refmd-engine",
+ "refmd-model",
  "refmd-plugins",
  "refmd-protocol",
  "serde_json",

@@ -12,6 +12,9 @@ pub use dto::*;
 pub use theme_package::*;
 pub use util::*;
 
+/// Embedded AI coding agent skill (`SKILL.md`) shared by the CLI and desktop app.
+pub const AGENT_SKILL_MD: &str = include_str!("../assets/SKILL.md");
+
 #[cfg(test)]
 mod tests {
     use super::*;
