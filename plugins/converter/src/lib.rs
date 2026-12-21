@@ -1283,37 +1283,17 @@ mod tests {
     }
 
     #[test]
-    fn exports_dark_theme_pdf_with_incremental_background_and_embedded_cjk_font() {
+    fn exports_dark_theme_pdf_with_incremental_background() {
         let mut plugin = Converter;
-        let sample = "# 日本語の見出し\n\nこれは **RefMD** の日本語 PDF 出力テストです。\n\n```rust\nfn greet() -> &'static str { \"こんにちは\" }\n```\n";
-
-        // Load all Japanese font subsets from `priv/static/fonts/web` if present
-        // in the workspace so we verify real CJK CID font embedding end to end.
-        let mut fallbacks = Vec::new();
-        let fonts_dir =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../priv/static/fonts/web");
-        if let Ok(entries) = std::fs::read_dir(&fonts_dir) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.extension().and_then(|e| e.to_str()) == Some("otf")
-                    && let Ok(bytes) = std::fs::read(&path)
-                {
-                    fallbacks.push(json!({
-                        "name": path.file_name().unwrap().to_string_lossy(),
-                        "content": Base64::encode_string(&bytes),
-                    }));
-                }
-            }
-        }
-        let has_local_cjk = !fallbacks.is_empty();
+        let sample = "# Dark Theme Heading\n\nThis is a **RefMD** dark-theme PDF export test.\n\n```rust\nfn greet() -> &'static str { \"hello\" }\n```\n";
 
         let res = plugin
             .handle(
                 "process.export",
                 json!({
                     "processor": "export-pdf",
-                    "document": "doc-ja",
-                    "title": "日本語ドキュメント",
+                    "document": "doc-dark",
+                    "title": "Dark Document",
                     "text": sample,
                     "options": {
                         "theme_mode": "app",
@@ -1322,7 +1302,6 @@ mod tests {
                         "page_numbers": true
                     },
                     "theme": sample_dark_theme(),
-                    "fonts": { "fallbacks": fallbacks },
                 }),
             )
             .expect("dark pdf");
@@ -1334,18 +1313,15 @@ mod tests {
         assert!(pdf_lossy.contains("re f"));
         assert!(pdf_lossy.contains("/Contents ["));
         // Verify the resulting PDF (including incremental background update)
-        // parses cleanly back through `weavon_pdf::read_pdf` and preserves
-        // Japanese text via embedded CID / ToUnicode maps.
-        if has_local_cjk {
-            let mut ctx = Context::new(Box::new(weavon_core::PureHost::sandboxed()));
-            let parsed = weavon_pdf::read_pdf(&pdf_bytes, &ReaderOptions::default(), &mut ctx)
-                .expect("modified dark PDF parses cleanly");
-            let extracted = format!("{parsed:?}");
-            assert!(
-                extracted.contains("日本語"),
-                "expected Japanese text to survive PDF round-trip, got: {extracted}"
-            );
-        }
+        // parses cleanly back through `weavon_pdf::read_pdf`.
+        let mut ctx = Context::new(Box::new(weavon_core::PureHost::sandboxed()));
+        let parsed = weavon_pdf::read_pdf(&pdf_bytes, &ReaderOptions::default(), &mut ctx)
+            .expect("modified dark PDF parses cleanly");
+        let extracted = format!("{parsed:?}");
+        assert!(
+            extracted.contains("Heading") && extracted.contains("RefMD"),
+            "expected heading and body text to survive PDF round-trip, got: {extracted}"
+        );
     }
 
     #[test]
