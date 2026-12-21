@@ -69,7 +69,7 @@ defmodule Refmd.Federation.Sync.RemovalProofs do
               "records" => Base.encode64(Objects.account_log_batch(id))
             }
           end)
-          |> Jason.encode!()
+          |> JSON.encode!()
 
         rows =
           Enum.map(local_removed, fn acct ->
@@ -113,7 +113,7 @@ defmodule Refmd.Federation.Sync.RemovalProofs do
            )
          ) do
       {entries_batch, accounts_json} ->
-        case Jason.decode(accounts_json) do
+        case JSON.decode(accounts_json) do
           {:ok, accounts} when is_list(accounts) ->
             %{entries: entries_batch, accounts: accounts}
 

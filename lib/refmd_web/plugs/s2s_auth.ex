@@ -276,7 +276,7 @@ defmodule RefmdWeb.Plugs.S2sAuth do
   defp unauthorized(conn, reason) do
     conn
     |> put_resp_content_type("application/json")
-    |> send_resp(401, Jason.encode!(%{error: reason}))
+    |> send_resp(401, JSON.encode!(%{error: reason}))
     |> halt()
   end
 end

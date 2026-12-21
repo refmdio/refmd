@@ -210,7 +210,7 @@ if config_env() == :prod and
 
   if raw_oidc_providers = System.get_env("REFMD_OIDC_PROVIDERS") do
     if String.trim(raw_oidc_providers) != "" do
-      case Jason.decode(raw_oidc_providers) do
+      case JSON.decode(raw_oidc_providers) do
         {:ok, %{} = providers} ->
           config :refmd, :oidc_providers, providers
 

@@ -386,7 +386,7 @@ defmodule Refmd.Federation.ServerKeyStore do
   end
 
   defp extract_key_document_bytes(body) when is_binary(body) do
-    case Jason.decode(body) do
+    case JSON.decode(body) do
       {:ok, %{"document" => b64}} when is_binary(b64) ->
         case Base.decode64(b64) do
           {:ok, raw} -> {:ok, raw}

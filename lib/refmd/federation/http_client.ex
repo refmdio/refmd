@@ -173,7 +173,7 @@ defmodule Refmd.Federation.HttpClient do
   end
 
   defp parse_well_known(body) when is_binary(body) do
-    with {:ok, %{"server" => target}} when is_binary(target) <- Jason.decode(body),
+    with {:ok, %{"server" => target}} when is_binary(target) <- JSON.decode(body),
          normalized = String.downcase(String.trim(target)),
          true <- Protocol.validate_server_name(normalized),
          true <- allowed_delegated_port?(normalized),

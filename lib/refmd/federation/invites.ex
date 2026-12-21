@@ -79,7 +79,7 @@ defmodule Refmd.Federation.Invites do
     path = "/_refmd/federation/v1/invites/#{ws_b64}"
 
     payload =
-      Jason.encode!(%{
+      JSON.encode!(%{
         invite: Base.encode64(raw_invite),
         inviter_account: Base.url_encode64(inviter_account, padding: false),
         inviter_records: Accounts.export_account_records_b64(inviter_account)
@@ -367,7 +367,7 @@ defmodule Refmd.Federation.Invites do
     path = "/_refmd/federation/v1/workspaces/#{ws_b64}/join"
 
     payload =
-      Jason.encode!(%{
+      JSON.encode!(%{
         accept_entry: Base.encode64(accept_entry_bytes),
         account: Base.url_encode64(account, padding: false),
         account_records: Accounts.export_account_records_b64(account)
@@ -378,7 +378,7 @@ defmodule Refmd.Federation.Invites do
            body_limit: 8 * 1024 * 1024
          ) do
       {:ok, %{status: 200, body: body}} ->
-        with {:ok, decoded} <- Jason.decode(body) do
+        with {:ok, decoded} <- JSON.decode(body) do
           Sync.import_join_state(workspace, inviter_server, decoded)
         end
 

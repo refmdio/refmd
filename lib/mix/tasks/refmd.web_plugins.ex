@@ -61,7 +61,7 @@ defmodule Mix.Tasks.Refmd.WebPlugins do
           end)
 
         manifest = %{plugins: Enum.map(entries, fn {entry, _} -> entry end)}
-        File.write!(Path.join(@out, "manifest.json"), Jason.encode!(manifest))
+        File.write!(Path.join(@out, "manifest.json"), JSON.encode!(manifest))
 
         for name <- File.ls!(@out), name not in ["manifest.json" | files] do
           File.rm!(Path.join(@out, name))
@@ -76,7 +76,7 @@ defmodule Mix.Tasks.Refmd.WebPlugins do
     System.get_env("REFMD_PREBUILT_PLUGINS") == "1" and
       case File.read(Path.join(@out, "manifest.json")) do
         {:ok, json} ->
-          case Jason.decode(json) do
+          case JSON.decode(json) do
             {:ok, %{"plugins" => plugins}} when is_list(plugins) ->
               length(plugins) == length(@packages) and
                 Enum.all?(plugins, fn %{"file" => file} ->
@@ -113,9 +113,9 @@ defmodule Mix.Tasks.Refmd.WebPlugins do
       with {:ok, module} <- File.read(path),
            {:ok, sections} <- sections_of(module),
            {:ok, json} <- Map.fetch(sections, "refmd-plugin") |> found(:no_manifest),
-           {:ok, manifest} <- Jason.decode(json),
-           {:ok, templates} <- Jason.decode(Map.get(sections, "refmd-templates", "{}")),
-           {:ok, locales} <- Jason.decode(Map.get(sections, "refmd-locales", "{}")) do
+           {:ok, manifest} <- JSON.decode(json),
+           {:ok, templates} <- JSON.decode(Map.get(sections, "refmd-templates", "{}")),
+           {:ok, locales} <- JSON.decode(Map.get(sections, "refmd-locales", "{}")) do
         manifest = merge_locales(manifest, locales)
         digest = :crypto.hash(:sha384, module)
         hex = Base.encode16(digest, case: :lower)

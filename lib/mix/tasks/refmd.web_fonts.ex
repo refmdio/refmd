@@ -100,7 +100,7 @@ defmodule Mix.Tasks.Refmd.WebFonts do
 
     with {:ok, fonts} <- fonts do
       plan = Path.join(@cache, "plan.json")
-      File.write!(plan, Jason.encode!(%{latin: @latin, out: @out, fonts: fonts}))
+      File.write!(plan, JSON.encode!(%{latin: @latin, out: @out, fonts: fonts}))
       subset(plan)
     end
   end

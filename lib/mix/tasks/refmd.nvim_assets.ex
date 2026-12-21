@@ -90,6 +90,6 @@ defmodule Mix.Tasks.Refmd.NvimAssets do
         end)
     }
 
-    File.write!(Path.join(@out, "manifest.json"), Jason.encode!(manifest))
+    File.write!(Path.join(@out, "manifest.json"), JSON.encode!(manifest))
   end
 end

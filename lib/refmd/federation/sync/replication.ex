@@ -309,7 +309,7 @@ defmodule Refmd.Federation.Sync.Replication do
          ws_b64 = Base.url_encode64(workspace, padding: false),
          path = "/_refmd/federation/v1/workspaces/#{ws_b64}/missing",
          payload =
-           Jason.encode!(%{
+           JSON.encode!(%{
              "known_heads" => Enum.map(state.heads, &Base.encode64/1),
              "limit" => @max_backfill_limit
            }),
@@ -318,7 +318,7 @@ defmodule Refmd.Federation.Sync.Replication do
              deadline_ms: 10_000,
              body_limit: @max_backfill_bytes
            ),
-         {:ok, %{"objects" => objs, "accounts" => accts}} <- Jason.decode(body),
+         {:ok, %{"objects" => objs, "accounts" => accts}} <- JSON.decode(body),
          :ok <- import_accounts_payload(accts, peer_server, {:workspace, workspace}),
          {:ok, decoded} <- decode_typed_objects(objs, @max_backfill_limit) do
       apply_imported_objects(workspace, decoded, peer_server, importing: true)

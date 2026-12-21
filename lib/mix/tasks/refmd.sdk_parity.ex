@@ -26,7 +26,7 @@ defmodule Mix.Tasks.Refmd.SdkParity do
 
   @impl true
   def run(_args) do
-    spec = @spec_path |> File.read!() |> Jason.decode!()
+    spec = @spec_path |> File.read!() |> JSON.decode!()
     methods = Enum.map(spec["methods"], & &1["name"])
 
     if length(Enum.uniq(methods)) != length(methods) do

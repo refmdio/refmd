@@ -61,7 +61,7 @@ defmodule Refmd.Federation.Outbox do
           end)
 
         payload =
-          Jason.encode!(%{
+          JSON.encode!(%{
             "workspace" => Base.url_encode64(workspace, padding: false),
             "objects" => encoded_objects,
             "account_records" => []
@@ -107,7 +107,7 @@ defmodule Refmd.Federation.Outbox do
 
       if peers != [] do
         payload =
-          Jason.encode!(%{
+          JSON.encode!(%{
             "workspace" => nil,
             "objects" => [],
             "account_records" => [

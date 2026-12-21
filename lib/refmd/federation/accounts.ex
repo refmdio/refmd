@@ -211,7 +211,7 @@ defmodule Refmd.Federation.Accounts do
 
   defp ingest_resolved_account(body, expected_handle, server_name) do
     with {:ok, %{"account" => account_b64, "records" => records_b64}}
-         when is_binary(account_b64) and is_list(records_b64) <- Jason.decode(body),
+         when is_binary(account_b64) and is_list(records_b64) <- JSON.decode(body),
          {:ok, <<_::128>> = account} <- Base.url_decode64(account_b64, padding: false),
          false <- local_account?(account),
          {:ok, decoded_records} <-

@@ -99,7 +99,7 @@ defmodule Refmd.Federation.Presence do
 
       if peers != [] and allow_outbound_workspace?(workspace) do
         payload =
-          Jason.encode!(%{
+          JSON.encode!(%{
             "workspace" => Base.url_encode64(workspace, padding: false),
             "resource" => Base.url_encode64(resource, padding: false),
             "message" => Base.encode64(message)
