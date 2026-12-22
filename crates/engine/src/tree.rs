@@ -398,11 +398,7 @@ impl Engine {
 
     /// Forgets a batch of purged resources (and any remaining known descendants)
     /// on this device in a single workspace scan and SQLite savepoint.
-    pub fn forget_documents_batch(
-        &mut self,
-        workspace: Id,
-        resources: &[Id],
-    ) -> Result<(), Error> {
+    pub fn forget_documents_batch(&mut self, workspace: Id, resources: &[Id]) -> Result<(), Error> {
         if resources.is_empty() {
             return Ok(());
         }

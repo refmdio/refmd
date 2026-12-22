@@ -407,9 +407,7 @@ impl<B: Hooks> Workbench<B> {
             PluginsEvent::DeviceEnabledChanged {
                 workspace, enabled, ..
             } => {
-                if *enabled
-                    && let Some(workspace) = workspace
-                {
+                if *enabled && let Some(workspace) = workspace {
                     self.dismissed_pending_grants.remove(workspace);
                 }
                 self.apply_active_workspace_plugins(cx);

@@ -232,12 +232,7 @@ impl<B: Manage> Render for TrashView<B> {
                                     .rounded_full()
                                     .bg(cx.theme().muted)
                                     .overflow_hidden()
-                                    .child(
-                                        div()
-                                            .h_full()
-                                            .w(relative(ratio))
-                                            .bg(cx.theme().danger),
-                                    ),
+                                    .child(div().h_full().w(relative(ratio)).bg(cx.theme().danger)),
                             ),
                     )
                 },

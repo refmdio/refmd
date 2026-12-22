@@ -1678,7 +1678,12 @@ mod tests {
             |_| None,
         );
         registry.set_personal("org.refmd.math", false, false);
-        assert!(registry.plugin("org.refmd.mermaid").unwrap().personal_enabled());
+        assert!(
+            registry
+                .plugin("org.refmd.mermaid")
+                .unwrap()
+                .personal_enabled()
+        );
         assert!(!registry.plugin("org.refmd.math").unwrap().in_personal());
 
         // Remote catalog adds `math` and removes `mermaid`.

@@ -150,34 +150,35 @@ impl<B: Hooks> Workbench<B> {
     pub(super) fn load_synced_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let reply = self.backend.setting("features");
         crate::shared::backend::settle_in(self, window, cx, reply, |this, result, window, cx| {
-            let apply_synced_config = |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-                let cfg_reply = this.backend.setting("features_config");
-                crate::shared::backend::settle_in(
-                    this,
-                    window,
-                    cx,
-                    cfg_reply,
-                    |this, result, _window, cx| {
-                        if let Ok(Some(ref json)) = result
-                            && let Ok(cfg) = serde_json::from_str::<
-                                crate::shared::features::FeaturesConfig,
-                            >(json)
-                        {
-                            this.features.daily_notes_config = cfg.daily_notes_config;
-                            this.features.templates_config = cfg.templates_config;
-                            cx.notify();
-                        } else if matches!(result, Ok(None))
-                            && (this.features.daily_notes_config
-                                != crate::shared::features::DailyNotesConfig::default()
-                                || this.features.templates_config
-                                    != crate::shared::features::TemplatesConfig::default())
-                        {
-                            // One-time migration from legacy `"features"` JSON.
-                            this.save_features_config(cx);
-                        }
-                    },
-                );
-            };
+            let apply_synced_config =
+                |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                    let cfg_reply = this.backend.setting("features_config");
+                    crate::shared::backend::settle_in(
+                        this,
+                        window,
+                        cx,
+                        cfg_reply,
+                        |this, result, _window, cx| {
+                            if let Ok(Some(ref json)) = result
+                                && let Ok(cfg) = serde_json::from_str::<
+                                    crate::shared::features::FeaturesConfig,
+                                >(json)
+                            {
+                                this.features.daily_notes_config = cfg.daily_notes_config;
+                                this.features.templates_config = cfg.templates_config;
+                                cx.notify();
+                            } else if matches!(result, Ok(None))
+                                && (this.features.daily_notes_config
+                                    != crate::shared::features::DailyNotesConfig::default()
+                                    || this.features.templates_config
+                                        != crate::shared::features::TemplatesConfig::default())
+                            {
+                                // One-time migration from legacy `"features"` JSON.
+                                this.save_features_config(cx);
+                            }
+                        },
+                    );
+                };
             if let Ok(Some(json)) = result
                 && let Ok(parsed) = serde_json::from_str::<crate::shared::features::Features>(&json)
             {

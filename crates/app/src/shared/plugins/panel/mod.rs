@@ -645,7 +645,13 @@ impl Render for PluginsPanel {
                     )
                     .children(missing_third_party.into_iter().enumerate().map(
                         |(row_index, (plugin_id, source))| {
-                            self.render_missing_plugin(row_index, plugin_id, source, can_manage_ws, cx)
+                            self.render_missing_plugin(
+                                row_index,
+                                plugin_id,
+                                source,
+                                can_manage_ws,
+                                cx,
+                            )
                         },
                     )),
             )
